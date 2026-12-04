@@ -52,6 +52,20 @@ millimetre conversion error (failed trajectory check), and R2 (9 N/m, period
 2π/3 s, pending acceptance). Evidence links the SVG to the frozen worker, input,
 environment and both numerical verdicts. Export and restore require new destinations.
 
+### Harness qualification
+
+Live P0 probes completed on Windows with Codex CLI 0.173.0-alpha.4.1
+(`codex app-server`) and Kimi Code CLI 2.9.0 (`kimi acp`). Each returned the
+expected streamed marker, confirmed interruption of a second turn and issued
+a tool approval request which the client declined. The probes run in disposable
+directories. The fixtures contain protocol method names, normalized kinds and
+counts. Text, conversation identifiers and credentials are excluded.
+
+To repeat with authenticated CLIs, run `node scripts/probe.ts codex .p0/codex.json`
+and `node scripts/probe.ts kimi .p0/kimi.json`. A project-local npm installation
+of `@moonshot-ai/kimi-code` under `.tools` is also supported. CI replays the
+sanitized packets from both real sessions.
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.
