@@ -30,6 +30,28 @@ It checks a competing writer, removes the index, restores a portable archive,
 compares evidence and rejects missing objects. These are process-death tests.
 Power-loss durability on Windows requires separate filesystem qualification.
 
+### Reproduce the scientific trace
+
+Install the scientific libraries with `python -m pip install -r science/requirements.txt`.
+Set `ADEPT_PYTHON` to the environment's Python executable if needed.
+From the repository root run:
+
+```sh
+node src/cli.ts demo .p0/original
+node src/cli.ts evidence .p0/original R2
+node src/cli.ts export .p0/original .p0/portable.json
+node src/cli.ts restore .p0/restored .p0/portable.json
+node src/cli.ts inspect .p0/restored
+```
+
+The original oscillator has mass 1 kg, stiffness 4 N/m, displacement 0.1 m and
+zero initial velocity. SymPy checks the equation and SciPy independently integrates
+the ODE over two periods on 801 points. The distance tolerance is 10⁻⁵ m.
+The restored timeline contains R1 (published, now stale, period π s), the seeded
+millimetre conversion error (failed trajectory check), and R2 (9 N/m, period
+2π/3 s, pending acceptance). Evidence links the SVG to the frozen worker, input,
+environment and both numerical verdicts. Export and restore require new destinations.
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.
