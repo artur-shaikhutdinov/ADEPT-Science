@@ -32,6 +32,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb
       - run: pnpm package
+      - name: Configure Chromium's packaged sandbox helper on the ephemeral runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo chown root:root release/linux-unpacked/chrome-sandbox
+          sudo chmod 4755 release/linux-unpacked/chrome-sandbox
       - name: Measure the packaged desktop
         if: runner.os != 'Linux'
         run: pnpm bench

@@ -30,12 +30,14 @@ async function launch(project,mode,index){
   const child=spawn(executable,[],{env:{...process.env,ADEPT_PROJECT:project,ADEPT_PROFILE:profile,ADEPT_PROBE_FILE:file,ADEPT_PROBE_MODE:mode},
     stdio:["ignore","ignore","pipe"],windowsHide:true});
   let diagnostics="";child.stderr.on("data",data=>{diagnostics=(diagnostics+data).slice(-3000);});
-  const timeout=setTimeout(()=>child.kill(),45000);
-  let code;
-  try {code=await new Promise((ok,fail)=>{child.on("error",fail);child.on("exit",ok);});}finally{clearTimeout(timeout);}
-  if(code!==0||!fs.existsSync(file))throw Error("Desktop probe "+mode+" failed: "+diagnostics);
+  let timedOut=false;
+  const timeout=setTimeout(()=>{timedOut=true;child.kill();},45000);
+  let exit;
+  try {exit=await new Promise((ok,fail)=>{child.on("error",fail);child.on("exit",(code,signal)=>ok({code,signal}));});}finally{clearTimeout(timeout);}
+  if(!fs.existsSync(file))throw Error("Desktop probe "+mode+" failed: "+JSON.stringify({exe,exit,timedOut})+" "+diagnostics);
   const data=JSON.parse(fs.readFileSync(file,"utf8"));
   if(data.error)throw Error(data.error);
+  if(exit.code!==0)throw Error("Unexpected desktop exit "+JSON.stringify(exit));
   return {...data,elapsed:data.ready-start};
 }
 try{
@@ -46,7 +48,19 @@ try{
     report.idleSamples.push((r.metrics.reduce((v,m)=>v+m.kib,0)*1024+r.daemon.rss)/1048576);
     command(project,"shutdown");projects.delete(project);
   }
-  const project=path.join(root,"reconnect");
+  const original=path.join(root,"original"),project=path.join(root,"restored"),archive=path.join(root,"portable.json");
+  projects.add(original);
+  const history=command(original,"demo");
+  command(original,"export",archive);
+  // Restore prints no response, so run this offline command directly.
+  execFileSync(executable,[cli,"restore",project,archive],{env:{...process.env,ELECTRON_RUN_AS_NODE:"1"},windowsHide:true});
+  assert.deepEqual(command(project,"inspect"),history);
+  const evidence=command(project,"evidence","R2");
+  const inspected=await launch(project,"science","science");
+  assert.deepEqual(inspected.review.execution,evidence.manifest.attempt);
+  for(const field of ["input","source","environment","svg"])assert.deepEqual(inspected.review[field],evidence[field]);
+  assert.deepEqual(inspected.review.checks,evidence.manifest.checks.map(c=>c.name+" · "+(c.passed?"Passed":"Failed")));
+  report.review={sequence:history.sequence,accepted:history.accepted,figure:evidence.manifest.artifact,execution:inspected.review.execution};
   const first=await launch(project,"load",5);
   const j=command(project,"job");assert.equal(j.id,first.job.id);assert.equal(j.state,"running");
   assert.equal(command(project,"ping").pid,first.daemon.pid);

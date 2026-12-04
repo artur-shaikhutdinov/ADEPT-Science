@@ -22,8 +22,6 @@ ipcMain.handle("research",(event,method,args)=>{
   return call(project,method,args);
 });
 app.on("window-all-closed",()=>app.quit());
-await app.whenReady();
-await ensure(project);
 ipcMain.once("workspace-ready",async()=>{
   const file=process.env.ADEPT_PROBE_FILE;
   if(!file)return;
@@ -35,6 +33,19 @@ ipcMain.once("workspace-ready",async()=>{
     const mode=process.env.ADEPT_PROBE_MODE;
     if(mode==="startup")await delay(1500);
     const daemon=await call(project,"ping");
+    let review=null;
+    if(mode==="science"){
+      await read("Array.from(document.querySelectorAll('article')).find(el=>el.querySelector('h2').textContent==='R2').querySelector('button').click()");
+      for(let i=0;i<100 && !await read("Boolean(document.querySelector('img'))");i++)await delay(30);
+      review=await read(`(()=>{
+        const details=Array.from(document.querySelectorAll("details"));
+        const value=label=>details.find(d=>d.querySelector("summary").textContent===label).querySelector("pre").textContent;
+        return {execution:JSON.parse(value("Execution")),input:JSON.parse(value("Inputs")),
+          source:value("Source"),environment:JSON.parse(value("Environment")),
+          svg:decodeURIComponent(document.querySelector("img").src.split(",").slice(1).join(",")),
+          checks:Array.from(document.querySelectorAll(".panel dt")).map(el=>el.textContent)};
+      })()`);
+    }
     if(mode==="load"){
       win.webContents.debugger.attach("1.3");
       await read("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent==='Process output').click()");
@@ -61,8 +72,15 @@ ipcMain.once("workspace-ready",async()=>{
     // Electron reports workingSetSize in KiB. The independent project service is outside this tree.
     const metrics=app.getAppMetrics().map(({type,memory})=>({type,kib:memory.workingSetSize}));
     const history=await call(project,"inspect");
-    fs.writeFileSync(file,JSON.stringify({ready,metrics,daemon,cursor,samples,history:history.sequence,job:await call(project,"job")}));
+    fs.writeFileSync(file,JSON.stringify({ready,metrics,daemon,cursor,samples,review,history:history.sequence,job:await call(project,"job")}));
   } catch(e){fs.writeFileSync(file,JSON.stringify({error:String(e)}));process.exitCode=1;}
   finally {win.close();}
 });
-await open();
+app.whenReady().then(async()=>{
+  await ensure(project);
+  await open();
+}).catch(error=>{
+  if(process.env.ADEPT_PROBE_FILE)fs.writeFileSync(process.env.ADEPT_PROBE_FILE,JSON.stringify({error:String(error)}));
+  console.error(error);
+  app.exit(1);
+});

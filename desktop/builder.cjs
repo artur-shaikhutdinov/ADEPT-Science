@@ -6,6 +6,6 @@ module.exports = {
   asar: false,
   files: ["dist/**", "fixtures/**", "science/**", "!**/__pycache__/**"],
   win: {target:"nsis", signAndEditExecutable:false},
-  mac: {target:"dmg", identity:null, category:"public.app-category.education"},
+  mac: {target:"dmg", identity:"-", category:"public.app-category.education"},
   linux: {target:"AppImage", category:"Science"}
 };
