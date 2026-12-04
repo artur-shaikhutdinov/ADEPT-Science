@@ -1,0 +1,36 @@
+[
+  {
+    "executionId": "A1",
+    "cell": "A",
+    "revision": "k=4",
+    "epoch": "kernel-1",
+    "predecessors": []
+  },
+  {
+    "executionId": "B1",
+    "cell": "B",
+    "revision": "plot(k)",
+    "epoch": "kernel-1",
+    "predecessors": [
+      "A1"
+    ]
+  },
+  {
+    "executionId": "B2",
+    "cell": "B",
+    "revision": "plot(k)",
+    "epoch": "kernel-1",
+    "predecessors": [
+      "A1",
+      "B1"
+    ],
+    "output": "4"
+  },
+  {
+    "executionId": "B3",
+    "cell": "B",
+    "revision": "plot(k)",
+    "epoch": "kernel-2",
+    "predecessors": null
+  }
+]

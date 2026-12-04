@@ -1,0 +1,7 @@
+{
+  "massKg": 1,
+  "stiffnessNm": 4,
+  "displacementM": 0.1,
+  "velocityMs": 0,
+  "toleranceM": 0.00001
+}

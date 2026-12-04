@@ -1,0 +1,7 @@
+node_modules/
+dist/
+release/
+.p0/
+*.sqlite*
+__pycache__/
+.tools/

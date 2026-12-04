@@ -2,6 +2,19 @@
 
 **ADEPT Science** — a multi-harness **A**gent **D**evelopment **E**nvironment for the **P**hysical and **T**echnical Sciences. The scope includes physics, engineering, computer science and mathematics.
 
+## P0 architecture
+
+P0 is an unversioned engineering experiment for the first public release, v0.0.1.
+The desktop and CLI share a local service. The project journal establishes which
+revisions exist. SHA-256 objects preserve their scientific inputs and outputs.
+SQLite indexes can be reconstructed by replay. An accepted publication and a
+fresh candidate awaiting review are separate records.
+
+Use Node 24.12 or later in the 24.x series. Run `pnpm test` to exercise the contracts.
+The notebook fixture records execution identities, kernel epochs and executed
+predecessors. Editing a cell does not retroactively change the provenance of
+its outputs. Missing execution history is displayed as unknown.
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.

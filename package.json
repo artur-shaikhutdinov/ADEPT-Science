@@ -1,0 +1,21 @@
+{
+  "name": "adept-science",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ADEPT Science local P0 prototype",
+  "author": "Artur Shaikhutdinov",
+  "license": "MIT",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=24.12 <25"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "adept": "node src/cli.ts",
+    "build": "node scripts/build.mjs",
+    "desktop": "electron .",
+    "package": "pnpm build && electron-builder --publish never"
+  }
+}
