@@ -6,7 +6,7 @@
   "description": "ADEPT Science local P0 prototype",
   "author": "Artur Shaikhutdinov",
   "license": "MIT",
-  "main": "dist/main.cjs",
+  "main": "dist/main.mjs",
   "engines": {
     "node": ">=24.12 <25"
   },
@@ -16,6 +16,20 @@
     "adept": "node src/cli.ts",
     "build": "node scripts/build.mjs",
     "desktop": "electron .",
-    "package": "pnpm build && electron-builder --publish never"
+    "package": "pnpm build && electron-builder --config desktop/builder.cjs --publish never",
+    "bench": "node scripts/bench.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
   }
 }

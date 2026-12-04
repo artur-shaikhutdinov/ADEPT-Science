@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { Project } from "../src/storage.ts";
 import { demo } from "../src/science.ts";
-test("scientific review and restore include the failed unit conversion",t=>{
+test("scientific review and restore include the failed unit conversion",async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"Осциллятор P0 "));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const p=new Project(path.join(root,"project"));
   try {
-    const s=demo(p);
+    const s=await demo(p);
     assert.equal(s.accepted,"R1");
     const [r1,bad,r2]=s.attempts;
     assert.equal(r1.freshness,"stale");assert.equal(r1.period,Math.PI);

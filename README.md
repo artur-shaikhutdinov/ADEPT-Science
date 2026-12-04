@@ -66,6 +66,32 @@ and `node scripts/probe.ts kimi .p0/kimi.json`. A project-local npm installation
 of `@moonshot-ai/kimi-code` under `.tools` is also supported. CI replays the
 sanitized packets from both real sessions.
 
+### Desktop acceptance
+
+The CLI and Electron/React renderer connect to the same per-project service
+through a named pipe on Windows or a Unix-domain socket. Closing the window
+leaves the writer and its worker alive. Open the restored project by setting
+`ADEPT_PROJECT` to its absolute path, running `pnpm install --frozen-lockfile`,
+`node node_modules/electron/install.js`, `pnpm build`, then `pnpm desktop`.
+In Results, select **Figure & evidence** on R2 to inspect the executed source,
+inputs and verification. Use **Notebook trace** for the recorded kernel example.
+
+The acceptance budgets fixed before measurement are 3 s median process-cold
+startup across five launches, 350 MiB idle process-tree working set, 200 MiB
+for the installer and 100 ms p95 text-input latency while consuming 100,000
+numbered lines. Startup ends when the renderer has read project state; OS
+filesystem caches are retained. Memory includes Chromium helpers and the
+independent project daemon. The input measurement spans Chromium insertion
+through the rendered frame. All five startup samples and input samples travel
+with the CI commit SHA, OS, architecture and CPU model.
+
+Run `pnpm package` and `pnpm bench` on the target OS. Linux CI uses Xvfb.
+The benchmark starts the packaged executable, closes its window during a job,
+reconnects using the bundled CLI, opens a second window, and checks that all
+100,000 numbered records replay exactly. The service test separately checks
+that cancellation terminates both worker and grandchild. Stop an idle service
+with `node src/cli.ts shutdown PROJECT`. No release tag is created for P0.
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.
