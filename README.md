@@ -15,6 +15,21 @@ The notebook fixture records execution identities, kernel epochs and executed
 predecessors. Editing a cell does not retroactively change the provenance of
 its outputs. Missing execution history is displayed as unknown.
 
+### Persistence and crash recovery
+
+A SQLite exclusive transaction on a dedicated lock file provides an OS-released
+single-writer lease. The journal and SHA-256 objects carry the project history.
+The query index is disposable. Input, source and environment objects precede
+the attempt intent. The result manifest and its bytes precede the durable
+`ResultCommitted` event. After that event, retrying the same request recovers
+the same result. A different payload with the same request ID is a conflict.
+
+`node --test test/storage.test.ts` terminates a separate Node process at intent,
+object installation, event publication, index update and pre-acknowledgement.
+It checks a competing writer, removes the index, restores a portable archive,
+compares evidence and rejects missing objects. These are process-death tests.
+Power-loss durability on Windows requires separate filesystem qualification.
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.
