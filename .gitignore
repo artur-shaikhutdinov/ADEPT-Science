@@ -6,3 +6,4 @@ release/
 __pycache__/
 .tools/
 comparison/target/
+packages/execution/native/win-sandbox/target/

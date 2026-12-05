@@ -1,0 +1,705 @@
+import * as fs from "node:fs";
+import path from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  normalizeSandboxGrant,
+  ServiceError,
+  validateScriptRunSpec,
+  type AttemptLifecycle,
+  type AttemptOutcome,
+  type FrozenFileEntry,
+  type FrozenSnapshot,
+  type LogStreamName,
+  type SandboxGrant,
+  type SandboxReport,
+  type ScriptRunSpec,
+} from "../../contracts/src/index.ts";
+import type { Project } from "../../storage/src/index.ts";
+import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
+import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+
+const CHUNK_FLUSH_BYTES = 32 * 1024;
+
+type RuntimeStateFile = {
+  attemptId: string;
+  pid: number;
+  state: "starting" | "running" | "cancelling" | AttemptOutcome;
+  startedAt: string;
+  finishedAt?: string;
+  sandbox: SandboxReport;
+};
+
+type ActiveAttempt = {
+  attemptId: string;
+  requestId: string;
+  child: ChildProcess;
+  pid: number;
+  detached: boolean;
+  controlViaStdin: boolean;
+  state: "running" | "cancelling";
+  grant: SandboxGrant;
+  sandbox: SandboxReport;
+  snapshot: FrozenSnapshot;
+  attemptDir: string;
+  attemptIn: string;
+  attemptOut: string;
+  attemptTmp: string;
+  stdoutPath: string;
+  stderrPath: string;
+  stdoutBuf: Buffer[];
+  stderrBuf: Buffer[];
+  stdoutBufBytes: number;
+  stderrBufBytes: number;
+  stdoutCommittedBytes: number;
+  stderrCommittedBytes: number;
+  stdoutChunkIndex: number;
+  stderrChunkIndex: number;
+  totalOutputBytes: number;
+  cancelled: boolean;
+  limitExceeded?: string;
+  timeoutTimer?: NodeJS.Timeout;
+  done: Promise<void>;
+};
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    if (process.platform === "linux") {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      if (/\) Z /.test(stat)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function collectOutputFiles(project: Project, outDir: string): FrozenFileEntry[] {
+  if (!fs.existsSync(outDir)) return [];
+  const entries: FrozenFileEntry[] = [];
+  const walk = (dir: string, prefix: string) => {
+    for (const item of fs.readdirSync(dir).sort()) {
+      const full = path.join(dir, item);
+      const stat = fs.lstatSync(full);
+      const rel = prefix ? `${prefix}/${item}` : item;
+      if (stat.isDirectory()) {
+        walk(full, rel);
+      } else if (stat.isFile()) {
+        const bytes = fs.readFileSync(full);
+        const digest = project.put(bytes);
+        entries.push({ logicalPath: rel, digest, size: bytes.length, origin: "inline" });
+      }
+    }
+  };
+  walk(outDir, "");
+  return entries;
+}
+
+export class ScriptSupervisor {
+  private readonly project: Project;
+  private readonly workspaceRoot: string;
+  private readonly attemptsRoot: string;
+  private readonly active = new Map<string, ActiveAttempt>();
+
+  constructor(project: Project, workspaceRoot?: string) {
+    this.project = project;
+    this.workspaceRoot = path.resolve(workspaceRoot ?? project.root);
+    this.attemptsRoot = path.join(project.dir, "runtime", "attempts");
+    fs.mkdirSync(this.attemptsRoot, { recursive: true });
+  }
+
+  private stateFilePath(attemptId: string): string {
+    return path.join(this.attemptsRoot, attemptId, "state.json");
+  }
+
+  private writeStateFile(attemptId: string, state: RuntimeStateFile) {
+    const file = this.stateFilePath(attemptId);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, file);
+  }
+
+  private readStateFile(attemptId: string): RuntimeStateFile | null {
+    const file = this.stateFilePath(attemptId);
+    if (!fs.existsSync(file)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8")) as RuntimeStateFile;
+    } catch {
+      return null;
+    }
+  }
+
+  hasActive(): boolean {
+    return this.active.size > 0;
+  }
+
+  reconcile(): string[] {
+    const markedUnknown: string[] = [];
+    for (const [attemptId, job] of this.project.jobs.entries()) {
+      // Only reconcile supervised script attempts (which have a frozen snapshot / runtime state).
+      // Leave legacy P0/V-01 oscillator demo attempts untouched so existing transport crash semantics stay exact.
+      const rtState = this.readStateFile(attemptId);
+      if (!job.snapshot && !rtState) continue;
+      if (this.project.terminals.has(attemptId) || this.project.results.has(attemptId)) continue;
+      if (this.active.has(attemptId)) continue;
+
+      if (rtState?.pid && isProcessAlive(rtState.pid)) {
+        try {
+          if (process.platform === "win32") {
+            spawnSync("taskkill", ["/PID", String(rtState.pid), "/T", "/F"], { windowsHide: true });
+          } else {
+            try {
+              process.kill(-rtState.pid, "SIGKILL");
+            } catch {
+              process.kill(rtState.pid, "SIGKILL");
+            }
+          }
+        } catch {}
+      }
+
+      const attemptDir = path.join(this.attemptsRoot, attemptId);
+      cleanupDirectory(path.join(attemptDir, "in"));
+      cleanupDirectory(path.join(attemptDir, "tmp"));
+
+      this.project.commit({
+        requestId: `reconcile/${attemptId}/unknown`,
+        type: "AttemptTerminal",
+        data: {
+          attempt: attemptId,
+          outcome: "unknown",
+          exitCode: null,
+          signal: null,
+          reason:
+            "Service restarted before attempt completion could be verified; start a new attempt ID to rerun",
+          ...(job.sandbox ? { sandbox: job.sandbox } : {}),
+        },
+      });
+      if (rtState) {
+        this.writeStateFile(attemptId, {
+          ...rtState,
+          state: "unknown",
+          finishedAt: new Date().toISOString(),
+        });
+      }
+      markedUnknown.push(attemptId);
+    }
+    return markedUnknown;
+  }
+
+  private flushStream(run: ActiveAttempt, stream: LogStreamName, force = false) {
+    const bufs = stream === "stdout" ? run.stdoutBuf : run.stderrBuf;
+    const pendingBytes = stream === "stdout" ? run.stdoutBufBytes : run.stderrBufBytes;
+    if (!pendingBytes || (!force && pendingBytes < CHUNK_FLUSH_BYTES)) return;
+
+    const merged = Buffer.concat(bufs);
+    if (stream === "stdout") {
+      run.stdoutBuf = [];
+      run.stdoutBufBytes = 0;
+    } else {
+      run.stderrBuf = [];
+      run.stderrBufBytes = 0;
+    }
+    const chunkIndex = stream === "stdout" ? run.stdoutChunkIndex++ : run.stderrChunkIndex++;
+    const byteOffset = stream === "stdout" ? run.stdoutCommittedBytes : run.stderrCommittedBytes;
+    if (stream === "stdout") run.stdoutCommittedBytes += merged.length;
+    else run.stderrCommittedBytes += merged.length;
+
+    const hash = this.project.put(merged);
+    this.project.commit({
+      requestId: `chunk/${run.attemptId}/${stream}/${chunkIndex}`,
+      type: "AttemptChunkCommitted",
+      data: {
+        attempt: run.attemptId,
+        stream,
+        chunkIndex,
+        byteOffset,
+        byteLength: merged.length,
+        digest: hash,
+      },
+    });
+  }
+
+  private terminateTree(run: ActiveAttempt, force = false) {
+    if (run.controlViaStdin) {
+      try {
+        if (run.child.stdin && !run.child.stdin.destroyed) {
+          run.child.stdin.write("cancel\n");
+          run.child.stdin.end();
+        }
+      } catch {}
+      if (force && run.pid && isProcessAlive(run.pid)) {
+        try {
+          run.child.kill("SIGKILL");
+        } catch {}
+      }
+      return;
+    }
+    const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+    if (run.detached && process.platform !== "win32" && run.pid) {
+      try {
+        process.kill(-run.pid, sig);
+        return;
+      } catch {}
+    }
+    try {
+      run.child.kill(sig);
+    } catch {}
+  }
+
+  start(rawSpec: ScriptRunSpec, workspaceOverride?: string) {
+    this.project.assertHealthy();
+    const spec = validateScriptRunSpec(rawSpec);
+    const grant = normalizeSandboxGrant(spec.grant);
+    const wsRoot = path.resolve(workspaceOverride ?? this.workspaceRoot);
+
+    // Guard against silently relaunching an uncertain, active, or previously used attempt ID.
+    const existingTerminal = this.project.terminals.get(spec.attemptId);
+    if (existingTerminal?.outcome === "unknown") {
+      throw new ServiceError(
+        "ATTEMPT_UNCERTAIN",
+        "Attempt has unknown outcome and cannot be silently relaunched; use a new attempt ID",
+        { attemptId: spec.attemptId, terminal: existingTerminal },
+      );
+    }
+    if (this.active.has(spec.attemptId)) {
+      throw new ServiceError("ATTEMPT_ACTIVE", "Attempt is already running", {
+        attemptId: spec.attemptId,
+      });
+    }
+    if (this.project.jobs.has(spec.attemptId)) {
+      throw new ServiceError(
+        "ATTEMPT_ACTIVE",
+        "Attempt ID already exists in project history; use a new attempt ID",
+        { attemptId: spec.attemptId, outcome: existingTerminal?.outcome ?? "incomplete" },
+      );
+    }
+
+    // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
+    const snapshot = captureFrozenSnapshot(
+      this.project,
+      wsRoot,
+      spec.entrypointPath,
+      spec.inputPaths ?? [],
+    );
+
+    const attemptDir = path.join(this.attemptsRoot, spec.attemptId);
+    const attemptIn = path.join(attemptDir, "in");
+    const attemptOut = path.join(attemptDir, "out");
+    const attemptTmp = path.join(attemptDir, "tmp");
+    cleanupDirectory(attemptDir);
+    fs.mkdirSync(attemptIn, { recursive: true });
+    fs.mkdirSync(attemptOut, { recursive: true });
+    fs.mkdirSync(attemptTmp, { recursive: true });
+
+    // 2. Prepare sandbox spawn (fails closed with SANDBOX_DENIED if required OS sandbox is unavailable).
+    let spawnSpec;
+    try {
+      spawnSpec = prepareSandboxSpawn({
+        runtime: spec.runtime ?? "python",
+        entrypointLogical: snapshot.entrypoint.logicalPath,
+        scriptArgs: spec.args ?? [],
+        attemptDir,
+        attemptIn,
+        attemptOut,
+        attemptTmp,
+        grant,
+      });
+    } catch (error) {
+      cleanupDirectory(attemptDir);
+      throw error;
+    }
+
+    // 3. Materialize frozen inputs strictly from CAS (read-only) before launch.
+    materializeSnapshot(this.project, snapshot, attemptIn);
+
+    const targetHash = this.project.json(snapshot);
+    const environmentHash = this.project.json({
+      runtime: spawnSpec.runtimeInfo,
+      platform: process.platform,
+      arch: process.arch,
+      sandbox: spawnSpec.report,
+    });
+
+    // 4. Commit RunRequested intent with stable attemptId before spawning child process.
+    const intentEvent = this.project.commit({
+      requestId: spec.requestId,
+      type: "RunRequested",
+      data: {
+        attempt: spec.attemptId,
+        target: targetHash,
+        source: snapshot.entrypoint.digest,
+        environment: environmentHash,
+        snapshot,
+        grant,
+        sandbox: spawnSpec.report,
+        runtime: spec.runtime ?? "python",
+      },
+    });
+
+    const stdoutPath = path.join(attemptDir, "spool.stdout");
+    const stderrPath = path.join(attemptDir, "spool.stderr");
+    fs.writeFileSync(stdoutPath, "");
+    fs.writeFileSync(stderrPath, "");
+
+    const startedAt = new Date().toISOString();
+    this.writeStateFile(spec.attemptId, {
+      attemptId: spec.attemptId,
+      pid: 0,
+      state: "starting",
+      startedAt,
+      sandbox: spawnSpec.report,
+    });
+
+    const child = spawn(spawnSpec.command, spawnSpec.args, {
+      cwd: spawnSpec.cwd,
+      env: spawnSpec.env,
+      detached: spawnSpec.detached,
+      stdio: [spawnSpec.controlViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const pid = child.pid || 0;
+    this.writeStateFile(spec.attemptId, {
+      attemptId: spec.attemptId,
+      pid,
+      state: "running",
+      startedAt,
+      sandbox: spawnSpec.report,
+    });
+
+    let resolveDone!: () => void;
+    const done = new Promise<void>(resolve => {
+      resolveDone = resolve;
+    });
+
+    const run: ActiveAttempt = {
+      attemptId: spec.attemptId,
+      requestId: spec.requestId,
+      child,
+      pid,
+      detached: spawnSpec.detached,
+      controlViaStdin: spawnSpec.controlViaStdin,
+      state: "running",
+      grant,
+      sandbox: spawnSpec.report,
+      snapshot,
+      attemptDir,
+      attemptIn,
+      attemptOut,
+      attemptTmp,
+      stdoutPath,
+      stderrPath,
+      stdoutBuf: [],
+      stderrBuf: [],
+      stdoutBufBytes: 0,
+      stderrBufBytes: 0,
+      stdoutCommittedBytes: 0,
+      stderrCommittedBytes: 0,
+      stdoutChunkIndex: 0,
+      stderrChunkIndex: 0,
+      totalOutputBytes: 0,
+      cancelled: false,
+      done,
+    };
+    this.active.set(spec.attemptId, run);
+
+    const onOutput = (stream: LogStreamName, chunk: Buffer) => {
+      if (run.limitExceeded === "output-limit") return;
+      const remaining = run.grant.maxOutputBytes - run.totalOutputBytes;
+      if (remaining <= 0) {
+        run.limitExceeded = "output-limit";
+        this.terminateTree(run, true);
+        return;
+      }
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      run.totalOutputBytes += slice.length;
+      const targetFile = stream === "stdout" ? run.stdoutPath : run.stderrPath;
+      fs.appendFileSync(targetFile, slice);
+      if (stream === "stdout") {
+        run.stdoutBuf.push(slice);
+        run.stdoutBufBytes += slice.length;
+      } else {
+        run.stderrBuf.push(slice);
+        run.stderrBufBytes += slice.length;
+      }
+      try {
+        this.flushStream(run, stream, false);
+      } catch {}
+      if (chunk.length > remaining) {
+        run.limitExceeded = "output-limit";
+        this.terminateTree(run, true);
+      }
+    };
+
+    child.stdout?.on("data", (d: Buffer) => onOutput("stdout", d));
+    child.stderr?.on("data", (d: Buffer) => onOutput("stderr", d));
+    child.stdin?.on("error", () => {});
+
+    // Watchdog timeout (slightly above helper timeout on Windows so helper reports 124 cleanly first).
+    const watchdogMs = run.grant.timeoutMs + (process.platform === "win32" ? 1500 : 0);
+    run.timeoutTimer = setTimeout(() => {
+      if (!run.cancelled && !run.limitExceeded) {
+        run.limitExceeded = "timeout";
+        this.terminateTree(run, false);
+        setTimeout(() => {
+          if (this.active.has(run.attemptId)) this.terminateTree(run, true);
+        }, 1500).unref();
+      }
+    }, watchdogMs);
+    run.timeoutTimer.unref();
+
+    let finalized = false;
+    const finalize = (exitCode: number | null, signal: NodeJS.Signals | null, spawnErr?: Error) => {
+      if (finalized) return;
+      finalized = true;
+      if (run.timeoutTimer) clearTimeout(run.timeoutTimer);
+      try {
+        this.flushStream(run, "stdout", true);
+        this.flushStream(run, "stderr", true);
+      } catch {}
+
+      let outputs: FrozenFileEntry[] = [];
+      let outcome: AttemptOutcome = "failed";
+      let reason = "";
+      let limitExceeded = run.limitExceeded;
+
+      if (spawnErr) {
+        outcome = "failed";
+        reason = "Spawn failed: " + spawnErr.message;
+      } else if (run.cancelled || (process.platform === "win32" && exitCode === 137)) {
+        outcome = "cancelled";
+        reason = "Cancelled by client request";
+      } else if (limitExceeded) {
+        outcome = "failed";
+        reason = "Resource limit exceeded: " + limitExceeded;
+      } else if (process.platform === "win32" && exitCode === 124) {
+        outcome = "failed";
+        limitExceeded = "timeout";
+        reason = "Resource limit exceeded: timeout";
+      } else if (exitCode === 0 && !signal) {
+        outcome = "completed";
+        reason = "Exited cleanly";
+        try {
+          outputs = collectOutputFiles(this.project, run.attemptOut);
+        } catch (err) {
+          outcome = "failed";
+          reason = "Failed to capture outputs: " + (err as Error).message;
+        }
+      } else {
+        outcome = "failed";
+        reason = signal ? `Terminated by signal ${signal}` : `Exited with status ${exitCode}`;
+      }
+
+      try {
+        if (!this.project.terminals.has(run.attemptId)) {
+          this.project.commit({
+            requestId: `terminal/${run.attemptId}`,
+            type: "AttemptTerminal",
+            data: {
+              attempt: run.attemptId,
+              outcome,
+              exitCode,
+              signal,
+              reason,
+              ...(limitExceeded ? { limitExceeded } : {}),
+              sandbox: run.sandbox,
+              ...(outputs.length ? { outputs } : {}),
+            },
+          });
+        }
+      } catch {}
+
+      cleanupDirectory(run.attemptIn);
+      cleanupDirectory(run.attemptTmp);
+      cleanupDirectory(run.attemptOut);
+
+      this.writeStateFile(run.attemptId, {
+        attemptId: run.attemptId,
+        pid: run.pid,
+        state: outcome,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        sandbox: run.sandbox,
+      });
+
+      this.active.delete(run.attemptId);
+      resolveDone();
+    };
+
+    child.on("error", err => finalize(null, null, err));
+    child.on("close", (code, sig) => finalize(code, sig));
+
+    return {
+      attemptId: spec.attemptId,
+      seq: intentEvent.seq,
+      lifecycle: "running" as AttemptLifecycle,
+      pid,
+      snapshot,
+      grant,
+      sandbox: spawnSpec.report,
+    };
+  }
+
+  async cancel(attemptId: string) {
+    this.project.assertHealthy();
+    const run = this.active.get(attemptId);
+    if (!run) {
+      if (this.project.jobs.has(attemptId)) return this.status(attemptId);
+      throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
+    }
+    run.cancelled = true;
+    run.state = "cancelling";
+    const rt = this.readStateFile(attemptId);
+    if (rt) this.writeStateFile(attemptId, { ...rt, state: "cancelling" });
+
+    this.terminateTree(run, false);
+    const graceful = await Promise.race([
+      run.done.then(() => true),
+      delay(2500).then(() => false),
+    ]);
+    if (!graceful) {
+      this.terminateTree(run, true);
+      const forced = await Promise.race([
+        run.done.then(() => true),
+        delay(5000).then(() => false),
+      ]);
+      if (!forced) {
+        throw new ServiceError("CANCEL_BLOCKED", "Process tree did not exit after SIGKILL", {
+          attemptId,
+          pid: run.pid,
+          lifecycle: "cancelling",
+        });
+      }
+    }
+    return this.status(attemptId);
+  }
+
+  status(attemptId: string) {
+    this.project.assertHealthy();
+    const job = this.project.jobs.get(attemptId);
+    if (!job) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
+    const active = this.active.get(attemptId);
+    const terminal = this.project.terminals.get(attemptId) ?? null;
+    const result = this.project.results.get(attemptId) ?? null;
+    const chunks = this.project.chunks.get(attemptId) ?? [];
+
+    let lifecycle: AttemptLifecycle;
+    if (active) lifecycle = active.state;
+    else if (terminal) lifecycle = terminal.outcome;
+    else if (result) lifecycle = "completed";
+    else lifecycle = "requested";
+
+    const stdoutPath = path.join(this.attemptsRoot, attemptId, "spool.stdout");
+    const stderrPath = path.join(this.attemptsRoot, attemptId, "spool.stderr");
+    const stdoutCommitted = chunks
+      .filter(c => c.stream === "stdout")
+      .reduce((s, c) => s + c.byteLength, 0);
+    const stderrCommitted = chunks
+      .filter(c => c.stream === "stderr")
+      .reduce((s, c) => s + c.byteLength, 0);
+    const stdoutBytes = fs.existsSync(stdoutPath)
+      ? Math.max(fs.statSync(stdoutPath).size, stdoutCommitted)
+      : stdoutCommitted;
+    const stderrBytes = fs.existsSync(stderrPath)
+      ? Math.max(fs.statSync(stderrPath).size, stderrCommitted)
+      : stderrCommitted;
+
+    return {
+      attemptId,
+      lifecycle,
+      pid: active?.pid ?? null,
+      target: job.target,
+      source: job.source,
+      environment: job.environment,
+      snapshot: job.snapshot ?? null,
+      grant: job.grant ?? null,
+      sandbox: terminal?.sandbox ?? job.sandbox ?? null,
+      terminal,
+      stdoutBytes,
+      stderrBytes,
+      stdoutCommittedBytes: stdoutCommitted,
+      stderrCommittedBytes: stderrCommitted,
+      chunkCount: chunks.length,
+    };
+  }
+
+  logs(attemptId: string, stream: LogStreamName = "stdout", byteOffset = 0, maxBytes = 65_536) {
+    this.project.assertHealthy();
+    if (!this.project.jobs.has(attemptId)) {
+      throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
+    }
+    if (stream !== "stdout" && stream !== "stderr") {
+      throw new ServiceError("INVALID_REQUEST", "Stream must be stdout or stderr");
+    }
+    if (!Number.isSafeInteger(byteOffset) || byteOffset < 0) {
+      throw new ServiceError("INVALID_REQUEST", "Invalid byteOffset");
+    }
+    if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024) {
+      throw new ServiceError("INVALID_REQUEST", "Invalid maxBytes");
+    }
+
+    const chunks = (this.project.chunks.get(attemptId) ?? []).filter(c => c.stream === stream);
+    const committedBytes = chunks.reduce((s, c) => s + c.byteLength, 0);
+    const spoolPath = path.join(this.attemptsRoot, attemptId, `spool.${stream}`);
+
+    if (fs.existsSync(spoolPath)) {
+      const totalBytes = fs.statSync(spoolPath).size;
+      const toRead = Math.min(maxBytes, Math.max(0, totalBytes - byteOffset));
+      const buf = Buffer.alloc(toRead);
+      if (toRead > 0) {
+        const fd = fs.openSync(spoolPath, "r");
+        try {
+          fs.readSync(fd, buf, 0, toRead, byteOffset);
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      const nextOffset = byteOffset + toRead;
+      return {
+        attemptId,
+        stream,
+        byteOffset,
+        nextOffset,
+        totalBytes,
+        committedBytes,
+        provisional: nextOffset > committedBytes,
+        text: buf.toString("utf8"),
+      };
+    }
+
+    // Restored or cleaned-up attempt: reconstruct exact byte slice from CAS-backed committed chunks.
+    const parts: Buffer[] = [];
+    let collected = 0;
+    const endTarget = byteOffset + maxBytes;
+    for (const c of chunks) {
+      const cStart = c.byteOffset;
+      const cEnd = c.byteOffset + c.byteLength;
+      if (cEnd <= byteOffset) continue;
+      if (cStart >= endTarget) break;
+      const raw = this.project.bytes(c.digest);
+      const sliceStart = Math.max(0, byteOffset - cStart);
+      const sliceEnd = Math.min(raw.length, endTarget - cStart);
+      const piece = raw.subarray(sliceStart, sliceEnd);
+      parts.push(piece);
+      collected += piece.length;
+    }
+    const merged = Buffer.concat(parts);
+    return {
+      attemptId,
+      stream,
+      byteOffset,
+      nextOffset: byteOffset + collected,
+      totalBytes: committedBytes,
+      committedBytes,
+      provisional: false,
+      text: merged.toString("utf8"),
+    };
+  }
+
+  probe() {
+    return probeSandbox();
+  }
+}
