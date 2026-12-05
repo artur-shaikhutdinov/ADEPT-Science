@@ -22,6 +22,7 @@ import {
   applyDomainEvent,
   buildProjectSummary,
   createProjectState,
+  listPendingInboxItems,
   receiptFromEvent,
   validateDomainEvent,
   type ProjectState,
@@ -73,6 +74,10 @@ function collectEventHashes(e: EventRecord): string[] {
     }
   } else if (e.type === "ResultCommitted") {
     hashes.push(String(d.manifest));
+  } else if (e.type === "TurnStarted") {
+    if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
+  } else if (e.type === "TurnCompleted") {
+    if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
   }
   return hashes;
 }
@@ -88,6 +93,7 @@ export class Project {
   private lock: DatabaseSync;
   private index!: DatabaseSync;
   private boundary: (b: Boundary, kind: string) => void;
+  private commitListeners = new Set<(e: EventRecord) => void>();
 
   constructor(
     root: string,
@@ -251,6 +257,27 @@ export class Project {
   get target() {
     return this.state.target;
   }
+  get sessions() {
+    return this.state.sessions;
+  }
+  get turns() {
+    return this.state.turns;
+  }
+  get approvals() {
+    return this.state.approvals;
+  }
+
+  onCommit(listener: (e: EventRecord) => void): () => void {
+    this.commitListeners.add(listener);
+    return () => {
+      this.commitListeners.delete(listener);
+    };
+  }
+
+  pendingInboxItems() {
+    this.assertHealthy();
+    return listPendingInboxItems(this.state, this.root);
+  }
 
   close() {
     this.index.close();
@@ -404,6 +431,11 @@ export class Project {
     }
     this.boundary("index", type);
     this.boundary("ack", type);
+    for (const listener of this.commitListeners) {
+      try {
+        listener(e);
+      } catch {}
+    }
     return e;
   }
 
