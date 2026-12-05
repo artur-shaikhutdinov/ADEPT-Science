@@ -114,7 +114,16 @@ export type FailureCode =
   | "ATTEMPT_UNCERTAIN"
   | "ATTEMPT_ACTIVE"
   | "ATTEMPT_NOT_FOUND"
-  | "CANCEL_BLOCKED";
+  | "CANCEL_BLOCKED"
+  | "UNAUTHORIZED"
+  | "PROTOCOL_UNSUPPORTED"
+  | "PROJECT_LOCKED"
+  | "PROJECT_NOT_OPEN"
+  | "HARNESS_UNAVAILABLE"
+  | "CAPABILITY_UNSUPPORTED"
+  | "APPROVAL_REQUIRED"
+  | "APPROVAL_REVOKED"
+  | "MODEL_PIN_VIOLATION";
 
 export type Failure = {
   version: 1;
@@ -389,5 +398,195 @@ export function validateScriptRunSpec(value: unknown): ScriptRunSpec {
     args,
     runtime,
     grant,
+  };
+}
+
+// --- V-03 host protocol v1 and multi-harness contracts ---
+
+export const PROTOCOL_VERSION = 1 as const;
+
+export type RpcReqFrame = {
+  kind: "req";
+  id: string;
+  method: string;
+  params?: Record<string, unknown>;
+  meta?: { projectId?: string; requestId?: string };
+};
+
+export type RpcResFrame =
+  | { kind: "res"; id: string; ok: true; result: unknown }
+  | { kind: "res"; id: string; ok: false; failure: Failure };
+
+export type RpcEvtFrame = {
+  kind: "evt";
+  streamId: string;
+  topic: string;
+  seq?: number;
+  provisional?: boolean;
+  payload: unknown;
+};
+
+export type RpcPingFrame = { kind: "ping"; ts: number };
+export type RpcPongFrame = { kind: "pong"; ts: number };
+export type RpcFrame = RpcReqFrame | RpcResFrame | RpcEvtFrame | RpcPingFrame | RpcPongFrame;
+
+export type PermissionMode = "supervised" | "auto-edit" | "auto" | "full";
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "supervised";
+export const PERMISSION_RANK: Record<PermissionMode, number> = {
+  supervised: 0,
+  "auto-edit": 1,
+  auto: 2,
+  full: 3,
+};
+
+export function validatePermissionMode(value: unknown): PermissionMode {
+  if (value === undefined) return DEFAULT_PERMISSION_MODE;
+  if (value === "supervised" || value === "auto-edit" || value === "auto" || value === "full") {
+    return value;
+  }
+  throw new ServiceError("INVALID_REQUEST", "Invalid permission mode: " + String(value));
+}
+
+export type HarnessSupportTier = "tier-1" | "tier-2" | "experimental";
+export type HarnessTransportKind = "acp" | "codex-app-server" | "stream-json";
+
+export type HarnessCapabilities = {
+  streaming: boolean;
+  toolCalls: boolean;
+  approvals: boolean;
+  steering: boolean;
+  cancellation: boolean;
+  resume: boolean;
+  usage: boolean;
+  subagents: boolean;
+  modelPinning: boolean;
+  rawWireInspection: boolean;
+};
+
+export type HarnessProfile = {
+  id: string;
+  name: string;
+  builtin: boolean;
+  transport: HarnessTransportKind;
+  executable: string;
+  arguments: string[];
+  fallbackTransport?: HarnessTransportKind;
+  fallbackExecutable?: string;
+  fallbackArguments?: string[];
+  nativeBinary?: string;
+  envRefs: string[];
+  searchSubdirs?: string[];
+  setupUrl?: string;
+  tier: HarnessSupportTier;
+};
+
+export type HarnessDegradedControl = {
+  control: keyof HarnessCapabilities;
+  reason: string;
+};
+
+export type HarnessProbeResult = {
+  profileId: string;
+  name: string;
+  builtin: boolean;
+  tier: HarnessSupportTier;
+  cliStatus: "found" | "missing" | "broken";
+  cliPath: string | null;
+  cliVersion: string | null;
+  bridgeStatus: "not-needed" | "found" | "missing";
+  bridgePath: string | null;
+  bridgeVersion: string | null;
+  authStatus: "ready" | "needs-login" | "unknown";
+  authHint: string;
+  effectiveTransport: HarnessTransportKind | null;
+  capabilities: HarnessCapabilities;
+  degradedControls: HarnessDegradedControl[];
+  ready: boolean;
+};
+
+export type ApprovalDecision = "allow-once" | "allow-session" | "deny" | "revoked";
+export type TurnOutcome = "completed" | "cancelled" | "failed";
+
+export type TokenUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+};
+
+export type NormalizedTurnEvent =
+  | { type: "session.started"; sessionId: string; profileId: string; model: string | null; permissionMode: PermissionMode }
+  | { type: "turn.started"; sessionId: string; turnId: string }
+  | { type: "text.delta"; sessionId: string; turnId: string; text: string }
+  | { type: "tool.call"; sessionId: string; turnId: string; toolCallId: string; name: string; input?: unknown }
+  | { type: "tool.result"; sessionId: string; turnId: string; toolCallId: string; status: string; output?: unknown }
+  | { type: "approval.requested"; sessionId: string; turnId: string; approvalId: string; toolName: string; summary: string }
+  | { type: "approval.resolved"; sessionId: string; turnId: string; approvalId: string; decision: ApprovalDecision; reason?: string }
+  | { type: "usage.reported"; sessionId: string; turnId: string; usage: TokenUsage }
+  | { type: "turn.completed"; sessionId: string; turnId: string; outcome: TurnOutcome; text: string; error?: string };
+
+export type InboxItem = {
+  id: string;
+  kind: "approval" | "review";
+  projectId: string;
+  projectRoot: string;
+  summary: string;
+  payload: Record<string, unknown>;
+};
+
+export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ServiceError("INVALID_REQUEST", "Expected a custom ACP profile object");
+  }
+  const p = raw as Record<string, unknown>;
+  const id = p.id;
+  if (typeof id !== "string" || !/^acp:[a-z0-9][a-z0-9._-]{0,62}$/.test(id)) {
+    throw new ServiceError("INVALID_REQUEST", "Custom ACP profile id must match acp:<slug>");
+  }
+  const name = p.name;
+  if (typeof name !== "string" || !name.trim() || name.length > 120 || name.includes("\0")) {
+    throw new ServiceError("INVALID_REQUEST", "Invalid profile name");
+  }
+  const executable = p.executable;
+  if (typeof executable !== "string" || !executable.trim() || executable.includes("\0")) {
+    throw new ServiceError("INVALID_REQUEST", "Executable must be a non-empty command or path");
+  }
+  // Allow either a single command name on PATH or an absolute path; reject relative path traversal.
+  const isAbs = executable.startsWith("/") || /^[A-Za-z]:[\\/]/.test(executable);
+  if (!isAbs && (executable.includes("/") || executable.includes("\\") || executable.includes(".."))) {
+    throw new ServiceError("INVALID_REQUEST", "Executable must be a command name on PATH or an absolute path");
+  }
+  const args = p.arguments ?? [];
+  if (!Array.isArray(args) || args.some(a => typeof a !== "string" || a.includes("\0") || a.length > 4096)) {
+    throw new ServiceError("INVALID_REQUEST", "arguments must be an array of strings without NUL");
+  }
+  const envRefs = p.envRefs ?? [];
+  if (
+    !Array.isArray(envRefs) ||
+    envRefs.some(k => typeof k !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+  ) {
+    throw new ServiceError("INVALID_REQUEST", "envRefs must be an array of valid environment variable names");
+  }
+  let nativeBinary: string | undefined;
+  if (p.nativeBinary !== undefined) {
+    if (typeof p.nativeBinary !== "string" || !p.nativeBinary.trim() || p.nativeBinary.includes("\0")) {
+      throw new ServiceError("INVALID_REQUEST", "Invalid nativeBinary");
+    }
+    nativeBinary = p.nativeBinary.trim();
+  }
+  const tier = (p.tier ?? "experimental") as HarnessSupportTier;
+  if (tier !== "tier-1" && tier !== "tier-2" && tier !== "experimental") {
+    throw new ServiceError("INVALID_REQUEST", "Invalid support tier");
+  }
+  return {
+    id,
+    name: name.trim(),
+    builtin: false,
+    transport: "acp",
+    executable: executable.trim(),
+    arguments: args as string[],
+    ...(nativeBinary ? { nativeBinary } : {}),
+    envRefs: [...new Set(envRefs as string[])].sort(),
+    ...(typeof p.setupUrl === "string" && p.setupUrl.trim() ? { setupUrl: p.setupUrl.trim() } : {}),
+    tier,
   };
 }

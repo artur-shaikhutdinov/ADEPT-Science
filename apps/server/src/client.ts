@@ -1,0 +1,218 @@
+import * as fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { setTimeout as wait } from "node:timers/promises";
+import {
+  PROTOCOL_VERSION,
+  ServiceError,
+  type RpcEvtFrame,
+  type RpcFrame,
+} from "../../../packages/contracts/src/index.ts";
+import { hostIpcAddress, resolveHostDir } from "./host.ts";
+
+export type HostTransportMode = "ipc" | "ws";
+
+export class HostClient {
+  private nextId = 0;
+  private pending = new Map<string, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  private eventHandlers = new Map<string, (ev: RpcEvtFrame) => void>();
+  private anyEventHandlers = new Set<(ev: RpcEvtFrame) => void>();
+  private sendRaw!: (text: string) => void;
+  private closeRaw!: () => void;
+  private closed = false;
+
+  static async connect(opts: {
+    hostDir?: string;
+    transport?: HostTransportMode;
+    clientKind?: string;
+    tokenOverride?: string;
+  } = {}): Promise<{ client: HostClient; hello: any }> {
+    const dir = resolveHostDir(opts.hostDir);
+    const token = opts.tokenOverride ?? fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
+    const client = new HostClient();
+
+    if (opts.transport === "ws") {
+      const wsInfo = JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8"));
+      await client.openWs(wsInfo.url);
+    } else {
+      const endpoint = fs.existsSync(path.join(dir, "endpoint"))
+        ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
+        : hostIpcAddress(dir);
+      await client.openIpc(endpoint);
+    }
+
+    const hello = await client.request("host.hello", {
+      protocolVersion: PROTOCOL_VERSION,
+      token,
+      clientKind: opts.clientKind ?? "cli",
+      clientVersion: "0.0.1",
+    });
+    return { client, hello };
+  }
+
+  private openIpc(endpoint: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const sock = net.createConnection(endpoint);
+      sock.setEncoding("utf8");
+      let settled = false;
+      let buf = "";
+      sock.once("connect", () => {
+        settled = true;
+        this.sendRaw = text => sock.write(text + "\n");
+        this.closeRaw = () => sock.destroy();
+        resolve();
+      });
+      sock.on("data", (chunk: string) => {
+        buf += chunk;
+        let idx: number;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) this.onFrame(line);
+        }
+      });
+      sock.on("error", err => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.failAll(err);
+        }
+      });
+      sock.on("close", () => this.failAll(new ServiceError("TRANSPORT_ERROR", "Host IPC connection closed")));
+    });
+  }
+
+  private openWs(url: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const ws = new globalThis.WebSocket(url);
+      let settled = false;
+      ws.addEventListener("open", () => {
+        settled = true;
+        this.sendRaw = text => ws.send(text);
+        this.closeRaw = () => ws.close();
+        resolve();
+      });
+      ws.addEventListener("message", ev => {
+        if (typeof ev.data === "string") this.onFrame(ev.data);
+      });
+      ws.addEventListener("error", () => {
+        const err = new ServiceError("TRANSPORT_ERROR", "Host WebSocket error");
+        if (!settled) {
+          settled = true;
+          reject(err);
+        } else {
+          this.failAll(err);
+        }
+      });
+      ws.addEventListener("close", () => {
+        this.failAll(new ServiceError("TRANSPORT_ERROR", "Host WebSocket closed"));
+      });
+    });
+  }
+
+  private failAll(err: Error) {
+    this.closed = true;
+    for (const p of this.pending.values()) p.fail(err);
+    this.pending.clear();
+  }
+
+  private onFrame(raw: string) {
+    let frame: RpcFrame;
+    try {
+      frame = JSON.parse(raw) as RpcFrame;
+    } catch {
+      return;
+    }
+    if (frame.kind === "res") {
+      const p = this.pending.get(frame.id);
+      if (!p) return;
+      this.pending.delete(frame.id);
+      if (frame.ok) p.ok(frame.result);
+      else p.fail(new ServiceError(frame.failure.code, frame.failure.message, frame.failure.details));
+    } else if (frame.kind === "evt") {
+      const specific = this.eventHandlers.get(frame.streamId);
+      specific?.(frame);
+      for (const fn of this.anyEventHandlers) fn(frame);
+    }
+  }
+
+  onStream(streamId: string, fn: (ev: RpcEvtFrame) => void): () => void {
+    this.eventHandlers.set(streamId, fn);
+    return () => this.eventHandlers.delete(streamId);
+  }
+
+  onAnyEvent(fn: (ev: RpcEvtFrame) => void): () => void {
+    this.anyEventHandlers.add(fn);
+    return () => this.anyEventHandlers.delete(fn);
+  }
+
+  request<T = any>(
+    method: string,
+    params: Record<string, unknown> = {},
+    meta?: { projectId?: string; requestId?: string },
+  ): Promise<T> {
+    if (this.closed) {
+      return Promise.reject(new ServiceError("TRANSPORT_ERROR", "Host client is closed"));
+    }
+    const id = String(++this.nextId);
+    return new Promise((ok, fail) => {
+      this.pending.set(id, { ok, fail });
+      this.sendRaw(JSON.stringify({ kind: "req", id, method, params, ...(meta ? { meta } : {}) }));
+    });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeRaw();
+  }
+}
+
+function daemonEntryPath(): string {
+  const here = fileURLToPath(import.meta.url);
+  if (here.endsWith(".mjs")) {
+    return fileURLToPath(new URL("./host-daemon.mjs", import.meta.url));
+  }
+  return fileURLToPath(new URL("./daemon.ts", import.meta.url));
+}
+
+export async function ensureHost(hostDir?: string): Promise<string> {
+  const dir = resolveHostDir(hostDir);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+    client.close();
+    return dir;
+  } catch {}
+
+  const child = spawn(process.execPath, [daemonEntryPath(), dir], {
+    detached: true,
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    windowsHide: true,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  let startupError = "";
+  child.on("error", e => {
+    startupError = e.message;
+  });
+  child.on("message", m => {
+    if (typeof m === "string") startupError = m;
+  });
+  child.unref();
+  child.channel?.unref();
+
+  for (let i = 0; i < 160; i++) {
+    if (startupError) throw Error(startupError);
+    try {
+      const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+      client.close();
+      return dir;
+    } catch {
+      await wait(50);
+    }
+  }
+  throw Error("Could not start ADEPT host server in " + dir);
+}

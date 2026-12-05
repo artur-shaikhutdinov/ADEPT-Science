@@ -17,6 +17,15 @@ await Promise.all([
     external: ["electron"],
   }),
   build({
+    entryPoints: ["apps/server/src/daemon.ts"],
+    bundle: true,
+    outfile: "dist/host-daemon.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    external: ["electron"],
+  }),
+  build({
     entryPoints: ["desktop/preload.ts"],
     bundle: true,
     outfile: "dist/preload.cjs",

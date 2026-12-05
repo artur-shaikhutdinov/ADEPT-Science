@@ -1,0 +1,667 @@
+import * as fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import {
+  digest,
+  failureOf,
+  PROTOCOL_VERSION,
+  ServiceError,
+  type EventRecord,
+  type InboxItem,
+  type NormalizedTurnEvent,
+  type RpcEvtFrame,
+  type RpcFrame,
+  type RpcReqFrame,
+  type RpcResFrame,
+} from "../../../packages/contracts/src/index.ts";
+import { Project } from "../../../packages/storage/src/index.ts";
+import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import {
+  HarnessManager,
+  probeHarnessProfile,
+  ProfileStore,
+  type ProbeEnv,
+  type WireRecord,
+} from "../../../packages/harness/src/index.ts";
+import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
+
+const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
+
+export function resolveHostDir(explicit?: string): string {
+  if (explicit) return path.resolve(explicit);
+  if (process.env.ADEPT_HOME) return path.resolve(process.env.ADEPT_HOME, "host");
+  return path.join(os.homedir(), ".adept", "host");
+}
+
+export function hostIpcAddress(hostDir: string): string {
+  const real = fs.existsSync(hostDir) ? fs.realpathSync(hostDir) : path.resolve(hostDir);
+  const key = digest(
+    (process.platform === "win32" ? real.toLowerCase() : real) + "|" + os.userInfo().username,
+  ).slice(0, 32);
+  return process.platform === "win32"
+    ? `\\\\.\\pipe\\adept-host-${key}`
+    : path.join(os.tmpdir(), `adept-host-${key}.sock`);
+}
+
+type ProjectRuntime = {
+  projectId: string;
+  root: string;
+  project: Project;
+  supervisor: ScriptSupervisor;
+  harness: HarnessManager;
+  unsubCommit: () => void;
+  unsubHarnessEvent: () => void;
+  unsubHarnessWire: () => void;
+  journalSubs: Map<string, (e: EventRecord) => void>;
+  harnessEventSubs: Map<string, (ev: NormalizedTurnEvent) => void>;
+  harnessWireSubs: Map<string, (rec: WireRecord) => void>;
+};
+
+type ClientConn = {
+  clientId: string;
+  authenticated: boolean;
+  send: (frame: RpcFrame) => void;
+  close: () => void;
+  cleanups: Map<string, () => void>;
+};
+
+export class HostServer {
+  readonly hostDir: string;
+  readonly hostId: string;
+  readonly token: string;
+  readonly ipcEndpoint: string;
+  wsUrl = "";
+  wsPort = 0;
+
+  private readonly lock: DatabaseSync;
+  private readonly profiles: ProfileStore;
+  private readonly probeEnv: ProbeEnv;
+  private readonly projects = new Map<string, ProjectRuntime>();
+  private readonly rootToId = new Map<string, string>();
+  private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
+  private readonly clients = new Set<ClientConn>();
+  private ipcServer: net.Server | null = null;
+  private wsServer: http.Server | null = null;
+  private closed = false;
+
+  constructor(hostDir?: string, probeEnv: ProbeEnv = {}) {
+    this.hostDir = resolveHostDir(hostDir);
+    this.probeEnv = probeEnv;
+    fs.mkdirSync(this.hostDir, { recursive: true });
+
+    this.lock = new DatabaseSync(path.join(this.hostDir, "host.lock.sqlite"));
+    try {
+      this.lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    } catch (e) {
+      this.lock.close();
+      throw e;
+    }
+
+    this.hostId = randomUUID();
+    this.token = randomBytes(32).toString("hex");
+    this.ipcEndpoint = hostIpcAddress(this.hostDir);
+    this.profiles = new ProfileStore(this.hostDir);
+  }
+
+  async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; wsPort: number; hostId: string }> {
+    if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) {
+      fs.unlinkSync(this.ipcEndpoint);
+    }
+
+    const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer));
+    this.wsServer = ws.server;
+    this.wsUrl = ws.url;
+    this.wsPort = ws.port;
+
+    await new Promise<void>((resolve, reject) => {
+      const srv = net.createServer(sock => this.attachIpcClient(sock));
+      this.ipcServer = srv;
+      srv.on("error", reject);
+      srv.listen(this.ipcEndpoint, () => {
+        if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
+        resolve();
+      });
+    });
+
+    fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
+    fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
+    fs.writeFileSync(
+      path.join(this.hostDir, "ws.json"),
+      JSON.stringify({ url: this.wsUrl, port: this.wsPort, pid: process.pid, hostId: this.hostId }),
+      { mode: 0o600 },
+    );
+
+    return {
+      ipcEndpoint: this.ipcEndpoint,
+      wsUrl: this.wsUrl,
+      wsPort: this.wsPort,
+      hostId: this.hostId,
+    };
+  }
+
+  private attachIpcClient(sock: net.Socket) {
+    sock.setEncoding("utf8");
+    const conn: ClientConn = {
+      clientId: randomUUID(),
+      authenticated: false,
+      send: frame => {
+        if (!sock.destroyed) sock.write(JSON.stringify(frame) + "\n");
+      },
+      close: () => sock.destroy(),
+      cleanups: new Map(),
+    };
+    this.clients.add(conn);
+    let buf = "";
+    sock.on("data", (chunk: string) => {
+      buf += chunk;
+      if (buf.length > MAX_IPC_LINE_BYTES) {
+        sock.destroy();
+        return;
+      }
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) void this.handleRawFrame(conn, line);
+      }
+    });
+    sock.on("close", () => this.detachClient(conn));
+    sock.on("error", () => this.detachClient(conn));
+  }
+
+  private attachWsClient(peer: WsPeer) {
+    const conn: ClientConn = {
+      clientId: randomUUID(),
+      authenticated: false,
+      send: frame => peer.sendText(JSON.stringify(frame)),
+      close: () => peer.close(1000),
+      cleanups: new Map(),
+    };
+    this.clients.add(conn);
+    peer.onMessage(text => void this.handleRawFrame(conn, text));
+    peer.onClose(() => this.detachClient(conn));
+  }
+
+  private detachClient(conn: ClientConn) {
+    if (!this.clients.has(conn)) return;
+    this.clients.delete(conn);
+    for (const fn of conn.cleanups.values()) {
+      try {
+        fn();
+      } catch {}
+    }
+    conn.cleanups.clear();
+    // Revoke any pending harness approvals owned by the disconnected client.
+    let changed = false;
+    for (const rt of this.projects.values()) {
+      const revoked = rt.harness.revokePendingApprovals(
+        { ownerClientId: conn.clientId },
+        "Owning client disconnected",
+      );
+      if (revoked.length > 0) changed = true;
+    }
+    if (changed) this.broadcastInbox();
+  }
+
+  private async handleRawFrame(conn: ClientConn, raw: string) {
+    let frame: RpcFrame;
+    try {
+      frame = JSON.parse(raw) as RpcFrame;
+    } catch {
+      conn.close();
+      return;
+    }
+    if (frame.kind === "ping") {
+      conn.send({ kind: "pong", ts: frame.ts });
+      return;
+    }
+    if (frame.kind !== "req" || typeof frame.id !== "string" || typeof frame.method !== "string") {
+      return;
+    }
+    try {
+      const result = await this.dispatch(conn, frame);
+      const res: RpcResFrame = { kind: "res", id: frame.id, ok: true, result };
+      conn.send(res);
+    } catch (err) {
+      const res: RpcResFrame = { kind: "res", id: frame.id, ok: false, failure: failureOf(err) };
+      conn.send(res);
+    }
+  }
+
+  private normalizeRootKey(root: string): string {
+    const resolved = path.resolve(root);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  }
+
+  private requireProject(projectIdOrRoot: unknown): ProjectRuntime {
+    if (typeof projectIdOrRoot !== "string" || !projectIdOrRoot.trim()) {
+      throw new ServiceError("INVALID_REQUEST", "projectId is required");
+    }
+    const byId = this.projects.get(projectIdOrRoot);
+    if (byId) return byId;
+    const mapped = this.rootToId.get(this.normalizeRootKey(projectIdOrRoot));
+    if (mapped) {
+      const rt = this.projects.get(mapped);
+      if (rt) return rt;
+    }
+    throw new ServiceError("PROJECT_NOT_OPEN", "Project is not open in host: " + projectIdOrRoot);
+  }
+
+  private listProjectsSummary() {
+    return [...this.projects.values()].map(rt => ({
+      projectId: rt.projectId,
+      root: rt.root,
+      sequence: rt.project.events.length,
+      activeRuns: rt.supervisor.hasActive(),
+      activeTurns: rt.harness.hasActiveTurns(),
+      pendingInboxCount: rt.project.pendingInboxItems().length,
+    }));
+  }
+
+  private listInbox(): InboxItem[] {
+    const items: InboxItem[] = [];
+    for (const rt of this.projects.values()) {
+      items.push(...rt.project.pendingInboxItems());
+    }
+    return items;
+  }
+
+  private broadcastInbox() {
+    if (this.inboxSubs.size === 0) return;
+    const items = this.listInbox();
+    for (const fn of this.inboxSubs.values()) {
+      try {
+        fn(items);
+      } catch {}
+    }
+  }
+
+  openProject(root: string): ProjectRuntime {
+    const resolved = path.resolve(root);
+    const key = this.normalizeRootKey(resolved);
+    const existingId = this.rootToId.get(key);
+    if (existingId && this.projects.has(existingId)) {
+      return this.projects.get(existingId)!;
+    }
+    fs.mkdirSync(resolved, { recursive: true });
+    let project: Project;
+    try {
+      project = new Project(resolved);
+    } catch (err) {
+      const msg = (err as Error).message || "";
+      if (/database is (locked|busy)/i.test(msg)) {
+        throw new ServiceError("PROJECT_LOCKED", "Project is locked by another writer: " + resolved);
+      }
+      throw err;
+    }
+    const supervisor = new ScriptSupervisor(project, resolved);
+    supervisor.reconcile();
+    const harness = new HarnessManager(project, this.profiles, this.probeEnv);
+
+    const journalSubs = new Map<string, (e: EventRecord) => void>();
+    const harnessEventSubs = new Map<string, (ev: NormalizedTurnEvent) => void>();
+    const harnessWireSubs = new Map<string, (rec: WireRecord) => void>();
+
+    const unsubCommit = project.onCommit(ev => {
+      for (const fn of journalSubs.values()) {
+        try {
+          fn(ev);
+        } catch {}
+      }
+      if (
+        ev.type === "ApprovalRequested" ||
+        ev.type === "ApprovalResolved" ||
+        ev.type === "ResultCommitted" ||
+        ev.type === "Accepted" ||
+        ev.type === "Rejected"
+      ) {
+        this.broadcastInbox();
+      }
+    });
+    const unsubHarnessEvent = harness.onEvent(ev => {
+      for (const fn of harnessEventSubs.values()) {
+        try {
+          fn(ev);
+        } catch {}
+      }
+    });
+    const unsubHarnessWire = harness.onWire(rec => {
+      for (const fn of harnessWireSubs.values()) {
+        try {
+          fn(rec);
+        } catch {}
+      }
+    });
+
+    const rt: ProjectRuntime = {
+      projectId: project.projectId,
+      root: resolved,
+      project,
+      supervisor,
+      harness,
+      unsubCommit,
+      unsubHarnessEvent,
+      unsubHarnessWire,
+      journalSubs,
+      harnessEventSubs,
+      harnessWireSubs,
+    };
+    this.projects.set(project.projectId, rt);
+    this.rootToId.set(key, project.projectId);
+    this.broadcastInbox();
+    return rt;
+  }
+
+  async closeProject(projectIdOrRoot: string) {
+    const rt = this.requireProject(projectIdOrRoot);
+    if (rt.supervisor.hasActive() || rt.harness.hasActiveTurns()) {
+      throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
+    }
+    rt.unsubCommit();
+    rt.unsubHarnessEvent();
+    rt.unsubHarnessWire();
+    rt.journalSubs.clear();
+    rt.harnessEventSubs.clear();
+    rt.harnessWireSubs.clear();
+    await rt.harness.closeAll();
+    rt.project.close();
+    this.projects.delete(rt.projectId);
+    this.rootToId.delete(this.normalizeRootKey(rt.root));
+    this.broadcastInbox();
+    return { closed: rt.projectId };
+  }
+
+  private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
+    const p = (req.params ?? {}) as Record<string, any>;
+    const projectId = req.meta?.projectId ?? p.projectId;
+    const requestId = req.meta?.requestId ?? p.requestId;
+
+    if (req.method === "host.hello") {
+      if (p.protocolVersion !== PROTOCOL_VERSION) {
+        throw new ServiceError(
+          "PROTOCOL_UNSUPPORTED",
+          `Unsupported protocol version: ${String(p.protocolVersion)}`,
+          { supported: [PROTOCOL_VERSION] },
+        );
+      }
+      if (p.token !== this.token) {
+        throw new ServiceError("UNAUTHORIZED", "Invalid host session token");
+      }
+      conn.authenticated = true;
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        hostId: this.hostId,
+        pid: process.pid,
+        serverVersion: "0.0.1",
+        features: ["push", "ws", "ipc", "sandbox", "acp", "inbox"],
+        projects: this.listProjectsSummary(),
+      };
+    }
+
+    if (!conn.authenticated) {
+      throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
+    }
+
+    switch (req.method) {
+      case "host.ping":
+        return { pid: process.pid, hostId: this.hostId, rss: process.memoryUsage.rss() };
+      case "host.info":
+        return {
+          hostId: this.hostId,
+          pid: process.pid,
+          hostDir: this.hostDir,
+          ipcEndpoint: this.ipcEndpoint,
+          wsUrl: this.wsUrl,
+          projects: this.listProjectsSummary(),
+          inboxCount: this.listInbox().length,
+        };
+      case "host.projects.list":
+        return { projects: this.listProjectsSummary() };
+      case "host.projects.open": {
+        if (typeof p.root !== "string" || !p.root.trim()) {
+          throw new ServiceError("INVALID_REQUEST", "root path is required");
+        }
+        const rt = this.openProject(p.root);
+        return {
+          projectId: rt.projectId,
+          root: rt.root,
+          sequence: rt.project.events.length,
+          summary: rt.project.summary(),
+        };
+      }
+      case "host.projects.close":
+        return await this.closeProject(projectId);
+      case "host.inbox.list":
+        return { items: this.listInbox() };
+      case "host.inbox.subscribe": {
+        const streamId = randomUUID();
+        const push = (items: InboxItem[]) => {
+          const evt: RpcEvtFrame = { kind: "evt", streamId, topic: "host.inbox", payload: { items } };
+          conn.send(evt);
+        };
+        this.inboxSubs.set(streamId, push);
+        conn.cleanups.set(streamId, () => this.inboxSubs.delete(streamId));
+        return { streamId, items: this.listInbox() };
+      }
+      case "host.shutdown": {
+        for (const rt of this.projects.values()) {
+          if (rt.supervisor.hasActive() || rt.harness.hasActiveTurns()) {
+            throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
+          }
+        }
+        setImmediate(() => void this.close());
+        return { stopping: true };
+      }
+
+      // --- Journal & Review ---
+      case "journal.subscribe": {
+        const rt = this.requireProject(projectId);
+        const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
+        const page = rt.project.subscribe(rt.projectId, after);
+        const streamId = randomUUID();
+        let lastSent = page.events.at(-1)?.seq ?? after;
+        const listener = (ev: EventRecord) => {
+          if (ev.seq <= lastSent) return;
+          lastSent = ev.seq;
+          conn.send({
+            kind: "evt",
+            streamId,
+            topic: "journal.event",
+            seq: ev.seq,
+            payload: ev,
+          });
+        };
+        rt.journalSubs.set(streamId, listener);
+        conn.cleanups.set(streamId, () => rt.journalSubs.delete(streamId));
+        return {
+          streamId,
+          projectId: rt.projectId,
+          events: page.events,
+          sequence: page.sequence,
+          ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
+        };
+      }
+      case "journal.unsubscribe": {
+        const streamId = String(p.streamId || "");
+        const fn = conn.cleanups.get(streamId);
+        if (fn) {
+          fn();
+          conn.cleanups.delete(streamId);
+        }
+        return { unsubscribed: Boolean(fn) };
+      }
+      case "journal.receipt": {
+        const rt = this.requireProject(projectId);
+        return rt.project.receipt(rt.projectId, p.requestId);
+      }
+      case "journal.verify": {
+        const rt = this.requireProject(projectId);
+        return rt.project.verify();
+      }
+      case "review.submit": {
+        const rt = this.requireProject(projectId);
+        return rt.project.review({ ...p, projectId: p.projectId ?? rt.projectId });
+      }
+
+      // --- Execution ---
+      case "exec.sandbox.probe": {
+        const rt = this.requireProject(projectId);
+        return rt.supervisor.probe();
+      }
+      case "exec.run.start": {
+        const rt = this.requireProject(projectId);
+        return rt.supervisor.start(p.spec ?? p, p.workspaceRoot);
+      }
+      case "exec.run.status": {
+        const rt = this.requireProject(projectId);
+        return rt.supervisor.status(String(p.attemptId || ""));
+      }
+      case "exec.run.logs": {
+        const rt = this.requireProject(projectId);
+        return rt.supervisor.logs(
+          String(p.attemptId || ""),
+          (p.stream ?? "stdout") as "stdout" | "stderr",
+          Number(p.byteOffset ?? 0),
+          Number(p.maxBytes ?? 65536),
+        );
+      }
+      case "exec.run.cancel": {
+        const rt = this.requireProject(projectId);
+        return await rt.supervisor.cancel(String(p.attemptId || ""));
+      }
+
+      // --- Harnesses ---
+      case "harness.catalog.list":
+        return { profiles: this.profiles.list() };
+      case "harness.profile.register":
+        return this.profiles.register(p.profile ?? p);
+      case "harness.profile.remove":
+        return { removed: this.profiles.remove(String(p.profileId || "")) };
+      case "harness.profile.probe": {
+        const checkVersion = p.checkVersion !== false;
+        if (p.profileId) {
+          const prof = this.profiles.get(String(p.profileId));
+          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
+          return probeHarnessProfile(prof, { ...this.probeEnv, checkVersion });
+        }
+        return {
+          results: this.profiles
+            .list()
+            .map(prof => probeHarnessProfile(prof, { ...this.probeEnv, checkVersion })),
+        };
+      }
+      case "harness.session.start": {
+        const rt = this.requireProject(projectId);
+        return await rt.harness.startSession({
+          sessionId: p.sessionId,
+          requestId,
+          profileId: String(p.profileId || ""),
+          model: p.model ?? null,
+          permissionMode: p.permissionMode,
+          parentSessionId: p.parentSessionId ?? null,
+          cwd: p.cwd,
+          ownerClientId: conn.clientId,
+          allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
+        });
+      }
+      case "harness.session.list": {
+        const rt = this.requireProject(projectId);
+        return { sessions: rt.harness.listSessions() };
+      }
+      case "harness.turn.send": {
+        const rt = this.requireProject(projectId);
+        return await rt.harness.sendTurn({
+          sessionId: String(p.sessionId || ""),
+          turnId: p.turnId,
+          requestId,
+          prompt: String(p.prompt || ""),
+          pinnedModel: p.pinnedModel,
+          ownerClientId: conn.clientId,
+          awaitCompletion: p.awaitCompletion !== false,
+        });
+      }
+      case "harness.turn.cancel": {
+        const rt = this.requireProject(projectId);
+        return await rt.harness.cancelTurn(String(p.sessionId || ""), p.turnId);
+      }
+      case "harness.approval.decide": {
+        const rt = this.requireProject(projectId);
+        return rt.harness.decideApproval({
+          approvalId: String(p.approvalId || ""),
+          requestId,
+          decision: p.decision,
+          reason: p.reason,
+        });
+      }
+      case "harness.events.subscribe": {
+        const rt = this.requireProject(projectId);
+        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
+        const streamId = randomUUID();
+        const fn = (ev: NormalizedTurnEvent) => {
+          if (filterSession && ev.sessionId !== filterSession) return;
+          conn.send({ kind: "evt", streamId, topic: "harness.event", provisional: true, payload: ev });
+        };
+        rt.harnessEventSubs.set(streamId, fn);
+        conn.cleanups.set(streamId, () => rt.harnessEventSubs.delete(streamId));
+        return { streamId };
+      }
+      case "harness.wire.read": {
+        const rt = this.requireProject(projectId);
+        return {
+          records: rt.harness.readWire(
+            String(p.sessionId || ""),
+            Number(p.afterSeq ?? 0),
+            Number(p.limit ?? 200),
+          ),
+        };
+      }
+      case "harness.wire.subscribe": {
+        const rt = this.requireProject(projectId);
+        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
+        const streamId = randomUUID();
+        const fn = (rec: WireRecord) => {
+          if (filterSession && rec.sessionId !== filterSession) return;
+          conn.send({ kind: "evt", streamId, topic: "harness.wire", provisional: true, payload: rec });
+        };
+        rt.harnessWireSubs.set(streamId, fn);
+        conn.cleanups.set(streamId, () => rt.harnessWireSubs.delete(streamId));
+        return { streamId };
+      }
+      default:
+        throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
+    }
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const c of [...this.clients]) c.close();
+    this.clients.clear();
+    for (const rt of [...this.projects.values()]) {
+      rt.unsubCommit();
+      rt.unsubHarnessEvent();
+      rt.unsubHarnessWire();
+      await rt.harness.closeAll().catch(() => {});
+      try {
+        rt.project.close();
+      } catch {}
+    }
+    this.projects.clear();
+    this.rootToId.clear();
+    await new Promise<void>(resolve => {
+      if (!this.ipcServer) return resolve();
+      this.ipcServer.close(() => resolve());
+    });
+    await new Promise<void>(resolve => {
+      if (!this.wsServer) return resolve();
+      this.wsServer.close(() => resolve());
+    });
+    try {
+      this.lock.close();
+    } catch {}
+  }
+}

@@ -111,6 +111,32 @@ mutations, process-tree cancellation, uncertain attempt reconciliation (`unknown
 `ATTEMPT_UNCERTAIN`), and portable export/restore, writing `release/v02-sandbox.json`.
 [Cross-platform sandbox checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v02.yml)
 
+### Host control plane and multi-harness catalog (V-03)
+
+`apps/server` runs a single user-level Host Control Plane daemon (`$ADEPT_HOME/host/`)
+serving multiplexed `v1` RPC and server-push subscriptions over both local NDJSON IPC
+and loopback WebSocket (`ws://127.0.0.1:<port>/rpc`). Each open project keeps its own
+exclusive `.adept/writer.sqlite` lease. `packages/harness` ships ready profiles for all
+ten built-in harnesses in FR-AGT-03 (`claude-code`, `codex`, `opencode`, `cursor`,
+`antigravity`, `kimi`, `minimax`, `zcode`, `deepseek`, `qoder`) plus custom ACP profile
+registration, safe default `supervised` permissions, approval revocation on disconnect
+or cancel, model pinning, and secret-scrubbed raw wire inspection.
+
+```sh
+node src/cli.ts host-info
+node src/cli.ts host-open .p0/project-a
+node src/cli.ts host-inbox
+node src/cli.ts harness-list
+node src/cli.ts harness-probe
+node scripts/probe-catalog.ts --live --only kimi,minimax,deepseek,codex,antigravity
+pnpm test:v03
+```
+
+`pnpm test:v03` runs the cross-platform `packages/harness-conformance` matrix, multi-project
+WebSocket/IPC push subscriptions, and approval revocation checks, writing
+`release/v03-harness-matrix.json`.
+[Cross-platform harness checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v03.yml)
+
 ### Reproduce the scientific trace
 
 Install the scientific libraries with `python -m pip install -r science/requirements.txt`.

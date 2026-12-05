@@ -1,0 +1,254 @@
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts";
+import {
+  spawnHarnessProcess,
+  type HarnessTransportHandle,
+  type TurnRunOptions,
+  type TurnRunResult,
+} from "./types.ts";
+
+type Wire = { jsonrpc?: string; id?: number | string; method?: string; params?: any; result?: any; error?: any };
+
+function mapCodexPolicy(mode: PermissionMode): { sandbox: string; approvalPolicy: string } {
+  if (mode === "full") return { sandbox: "danger-full-access", approvalPolicy: "never" };
+  if (mode === "auto") return { sandbox: "workspace-write", approvalPolicy: "on-failure" };
+  if (mode === "auto-edit") return { sandbox: "workspace-write", approvalPolicy: "on-request" };
+  return { sandbox: "read-only", approvalPolicy: "on-request" };
+}
+
+export class CodexAppServerTransport implements HarnessTransportHandle {
+  private readonly executable: string;
+  private readonly args: string[];
+  private readonly env: NodeJS.ProcessEnv;
+  private child: ChildProcess | null = null;
+  private threadId = "";
+  private activeRemoteTurnId = "";
+  private nextId = 0;
+  private pending = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  private activeTurn: TurnRunOptions | null = null;
+  private activeText = "";
+  private activeUsage: TokenUsage | undefined;
+  private turnFinish: { resolve: (status: string) => void; reject: (err: Error) => void } | null = null;
+  private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
+  private cancelledTurn = false;
+
+  constructor(executable: string, args: string[], env: NodeJS.ProcessEnv) {
+    this.executable = executable;
+    this.args = args;
+    this.env = env;
+  }
+
+  private send(packet: Wire) {
+    const full = { jsonrpc: "2.0", ...packet };
+    this.onWireSink?.("out", full);
+    this.child?.stdin?.write(JSON.stringify(full) + "\n");
+  }
+
+  private request(method: string, params: unknown): Promise<any> {
+    const id = ++this.nextId;
+    return new Promise((ok, fail) => {
+      this.pending.set(id, { ok, fail });
+      this.send({ id, method, params });
+    });
+  }
+
+  async start(
+    cwd: string,
+    model: string | null,
+    permissionMode: PermissionMode,
+  ): Promise<{ remoteSessionId: string }> {
+    const child = spawnHarnessProcess(this.executable, this.args, cwd, this.env);
+    this.child = child;
+    const abortAll = (err: Error) => {
+      for (const p of this.pending.values()) p.fail(err);
+      this.pending.clear();
+      this.turnFinish?.reject(err);
+    };
+    child.on("error", abortAll);
+    child.on("close", () => abortAll(Error("Codex app-server transport closed")));
+    child.stdin?.on("error", abortAll);
+    child.stderr?.resume();
+
+    createInterface({ input: child.stdout! }).on("line", line => {
+      let pkt: Wire;
+      try {
+        pkt = JSON.parse(line);
+      } catch {
+        return;
+      }
+      this.onWireSink?.("in", pkt);
+      if (pkt.id != null && !pkt.method) {
+        const entry = this.pending.get(Number(pkt.id));
+        if (entry) {
+          this.pending.delete(Number(pkt.id));
+          if (pkt.error) {
+            entry.fail(Error(`Codex RPC ${pkt.error.code}: ${String(pkt.error.message || "").slice(0, 400)}`));
+          } else {
+            entry.ok(pkt.result);
+          }
+        }
+        return;
+      }
+      if (!pkt.method) return;
+      this.handleNotificationOrRequest(pkt);
+    });
+
+    await this.request("initialize", {
+      clientInfo: { name: "adept-science", version: "0.0.1" },
+      capabilities: { experimentalApi: true },
+    });
+    this.send({ method: "initialized" });
+
+    const policy = mapCodexPolicy(permissionMode);
+    const s = await this.request("thread/start", {
+      cwd,
+      sandbox: policy.sandbox,
+      approvalPolicy: policy.approvalPolicy,
+      ephemeral: true,
+      ...(model ? { model } : {}),
+    });
+    this.threadId = String(s?.thread?.id || randomUUID());
+    return { remoteSessionId: this.threadId };
+  }
+
+  private handleNotificationOrRequest(pkt: Wire) {
+    const turn = this.activeTurn;
+    const method = pkt.method || "";
+    if (method === "item/agentMessage/delta" && turn) {
+      const delta = String(pkt.params?.delta || "");
+      if (delta) {
+        this.activeText += delta;
+        turn.onEvent({ type: "text.delta", sessionId: turn.sessionId, turnId: turn.turnId, text: delta });
+      }
+      return;
+    }
+    if (method === "turn/completed") {
+      const usage = pkt.params?.turn?.usage ?? pkt.params?.usage;
+      if (usage && turn) {
+        this.activeUsage = {
+          inputTokens: typeof usage.input_tokens === "number" ? usage.input_tokens : usage.inputTokens,
+          outputTokens: typeof usage.output_tokens === "number" ? usage.output_tokens : usage.outputTokens,
+          totalTokens: typeof usage.total_tokens === "number" ? usage.total_tokens : usage.totalTokens,
+        };
+        turn.onEvent({
+          type: "usage.reported",
+          sessionId: turn.sessionId,
+          turnId: turn.turnId,
+          usage: this.activeUsage,
+        });
+      }
+      this.turnFinish?.resolve(String(pkt.params?.turn?.status || "completed"));
+      return;
+    }
+    if (pkt.id != null && method.endsWith("/requestApproval")) {
+      if (!turn) {
+        this.send({ id: pkt.id, result: { decision: "decline" } });
+        return;
+      }
+      const approvalId = randomUUID();
+      const toolName = method.split("/")[1] || "commandExecution";
+      const summary = String(pkt.params?.command || pkt.params?.reason || toolName);
+      turn
+        .requestApproval({ approvalId, toolName, summary, raw: pkt.params })
+        .then(decision => {
+          const mapped =
+            decision === "allow-session"
+              ? "acceptForSession"
+              : decision === "allow-once"
+                ? "accept"
+                : "decline";
+          this.send({ id: pkt.id, result: { decision: mapped } });
+        })
+        .catch(() => {
+          this.send({ id: pkt.id, result: { decision: "decline" } });
+        });
+      return;
+    }
+    if (pkt.id != null) {
+      this.send({ id: pkt.id, error: { code: -32601, message: "Client does not support " + method } });
+    }
+  }
+
+  async runTurn(opts: TurnRunOptions): Promise<TurnRunResult> {
+    this.activeTurn = opts;
+    this.onWireSink = opts.onWire;
+    this.activeText = "";
+    this.activeUsage = undefined;
+    this.cancelledTurn = false;
+    opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
+
+    const done = new Promise<string>((resolve, reject) => {
+      this.turnFinish = { resolve, reject };
+    });
+    done.catch(() => {});
+
+    try {
+      const started = await this.request("turn/start", {
+        threadId: this.threadId,
+        input: [{ type: "text", text: opts.prompt, text_elements: [] }],
+      });
+      this.activeRemoteTurnId = String(started?.turn?.id || "");
+      const status = await done;
+      const cancelled = this.cancelledTurn || ["interrupted", "cancelled", "canceled"].includes(status);
+      const outcome = cancelled ? "cancelled" : status === "failed" ? "failed" : "completed";
+      opts.onEvent({
+        type: "turn.completed",
+        sessionId: opts.sessionId,
+        turnId: opts.turnId,
+        outcome,
+        text: this.activeText,
+      });
+      return { outcome, text: this.activeText, ...(this.activeUsage ? { usage: this.activeUsage } : {}) };
+    } catch (err) {
+      const outcome = this.cancelledTurn ? "cancelled" : "failed";
+      const message = (err as Error).message;
+      opts.onEvent({
+        type: "turn.completed",
+        sessionId: opts.sessionId,
+        turnId: opts.turnId,
+        outcome,
+        text: this.activeText,
+        ...(outcome === "failed" ? { error: message } : {}),
+      });
+      return {
+        outcome,
+        text: this.activeText,
+        ...(this.activeUsage ? { usage: this.activeUsage } : {}),
+        ...(outcome === "failed" ? { error: message } : {}),
+      };
+    } finally {
+      this.activeTurn = null;
+      this.turnFinish = null;
+      this.activeRemoteTurnId = "";
+    }
+  }
+
+  async cancelTurn(_turnId: string): Promise<void> {
+    this.cancelledTurn = true;
+    if (this.activeRemoteTurnId) {
+      try {
+        await this.request("turn/interrupt", {
+          threadId: this.threadId,
+          turnId: this.activeRemoteTurnId,
+        });
+      } catch {}
+    }
+  }
+
+  async close(): Promise<void> {
+    const child = this.child;
+    this.child = null;
+    if (!child) return;
+    try {
+      child.stdin?.end();
+    } catch {}
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, "close");
+      child.kill();
+      await Promise.race([closed, new Promise(r => setTimeout(r, 1500))]).catch(() => {});
+    }
+  }
+}

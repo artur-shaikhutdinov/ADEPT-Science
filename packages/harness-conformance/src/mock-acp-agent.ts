@@ -1,0 +1,148 @@
+import { createInterface } from "node:readline";
+
+// Deterministic mock ACP v1 agent for conformance tests across all platforms.
+if (process.argv.includes("--version")) {
+  console.log("mock-acp-agent 1.0.0");
+  process.exit(0);
+}
+
+let nextReqId = 1000;
+let activeTimer: NodeJS.Timeout | null = null;
+let activePromptRpcId: number | string | null = null;
+let pendingPerm = new Map<number, (result: any) => void>();
+
+function send(msg: Record<string, unknown>) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+}
+
+function sendChunk(sessionId: string, text: string) {
+  send({
+    method: "session/update",
+    params: {
+      sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+    },
+  });
+}
+
+createInterface({ input: process.stdin }).on("line", line => {
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (msg.id != null && !msg.method) {
+    const fn = pendingPerm.get(Number(msg.id));
+    if (fn) {
+      pendingPerm.delete(Number(msg.id));
+      fn(msg.result);
+    }
+    return;
+  }
+
+  if (msg.method === "initialize") {
+    send({
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "mock-acp-agent", version: "1.0.0" },
+        agentCapabilities: { loadSession: true },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "acp-sess-1" } });
+    return;
+  }
+
+  if (msg.method === "session/set_config_option") {
+    send({ id: msg.id, result: { ok: true } });
+    return;
+  }
+
+  if (msg.method === "session/cancel") {
+    if (activeTimer) {
+      clearInterval(activeTimer);
+      activeTimer = null;
+    }
+    if (activePromptRpcId != null) {
+      const id = activePromptRpcId;
+      activePromptRpcId = null;
+      send({ id, result: { stopReason: "cancelled" } });
+    }
+    return;
+  }
+
+  if (msg.method === "session/prompt") {
+    const sessionId = String(msg.params?.sessionId || "acp-sess-1");
+    const prompt = String(msg.params?.prompt?.[0]?.text || "");
+    activePromptRpcId = msg.id;
+
+    if (prompt.includes("[APPROVAL]")) {
+      const reqId = ++nextReqId;
+      send({
+        id: reqId,
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          toolCall: { toolCallId: "tc-1", title: "Write verification artifact", kind: "edit" },
+          options: [
+            { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+            { optionId: "allow_always", kind: "allow_always", name: "Always allow" },
+            { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
+      pendingPerm.set(reqId, result => {
+        const outcome = result?.outcome?.outcome;
+        const opt = result?.outcome?.optionId;
+        if (outcome === "selected" && (opt === "allow_once" || opt === "allow_always")) {
+          sendChunk(sessionId, "APPROVED:" + opt);
+        } else {
+          sendChunk(sessionId, "DENIED_BY_CLIENT");
+        }
+        activePromptRpcId = null;
+        send({ id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } } });
+      });
+      return;
+    }
+
+    if (prompt.includes("[SLOW]")) {
+      let tick = 0;
+      activeTimer = setInterval(() => {
+        tick++;
+        sendChunk(sessionId, `tick-${tick} `);
+        if (tick >= 200) {
+          clearInterval(activeTimer!);
+          activeTimer = null;
+          if (activePromptRpcId != null) {
+            const id = activePromptRpcId;
+            activePromptRpcId = null;
+            send({ id, result: { stopReason: "end_turn" } });
+          }
+        }
+      }, 40);
+      return;
+    }
+
+    // Echo with a simulated secret field in wire metadata to verify scrubbing.
+    send({
+      method: "session/update",
+      params: {
+        sessionId,
+        apiKey: "sk-mocksecret1234567890",
+        update: { sessionUpdate: "tool_call", toolCallId: "tc-echo", title: "cas_verify", rawInput: { expr: "pi" } },
+      },
+    });
+    sendChunk(sessionId, "ADEPT_CONFORMANCE_");
+    sendChunk(sessionId, "OK");
+    activePromptRpcId = null;
+    send({
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+    });
+  }
+});

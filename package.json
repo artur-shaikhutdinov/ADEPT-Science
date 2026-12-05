@@ -15,6 +15,8 @@
     "test": "node --test test/*.test.ts",
     "test:review": "pnpm build && node test/desktop-review.ts",
     "test:v02": "node test/v02-acceptance.ts",
+    "test:v03": "node test/v03-acceptance.ts",
+    "probe:harnesses": "node scripts/probe-catalog.ts",
     "build:win-sandbox": "cargo build --release --manifest-path packages/execution/native/win-sandbox/Cargo.toml",
     "adept": "node src/cli.ts",
     "build": "node scripts/build.mjs",

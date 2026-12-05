@@ -1,0 +1,102 @@
+import { createInterface } from "node:readline";
+
+// Deterministic mock Codex app-server for conformance tests across all platforms.
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.173.0-mock");
+  process.exit(0);
+}
+
+let nextReqId = 2000;
+let activeTimer: NodeJS.Timeout | null = null;
+let pendingApproval = new Map<number, (result: any) => void>();
+
+function send(msg: Record<string, unknown>) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+}
+
+createInterface({ input: process.stdin }).on("line", line => {
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (msg.id != null && !msg.method) {
+    const fn = pendingApproval.get(Number(msg.id));
+    if (fn) {
+      pendingApproval.delete(Number(msg.id));
+      fn(msg.result);
+    }
+    return;
+  }
+
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { serverInfo: { name: "codex-app-server", version: "0.173.0-mock" } } });
+    return;
+  }
+  if (msg.method === "initialized") return;
+
+  if (msg.method === "thread/start") {
+    send({ id: msg.id, result: { thread: { id: "thread-mock-1" } } });
+    return;
+  }
+
+  if (msg.method === "turn/interrupt") {
+    if (activeTimer) {
+      clearInterval(activeTimer);
+      activeTimer = null;
+    }
+    send({ id: msg.id, result: { ok: true } });
+    send({ method: "turn/completed", params: { turn: { id: msg.params?.turnId, status: "interrupted" } } });
+    return;
+  }
+
+  if (msg.method === "turn/start") {
+    const turnId = "codex-turn-" + (++nextReqId);
+    const prompt = String(msg.params?.input?.[0]?.text || "");
+    send({ id: msg.id, result: { turn: { id: turnId } } });
+    send({ method: "turn/started", params: { turn: { id: turnId } } });
+
+    if (prompt.includes("[APPROVAL]")) {
+      const reqId = ++nextReqId;
+      send({
+        id: reqId,
+        method: "item/commandExecution/requestApproval",
+        params: { command: "python check.py", reason: "Run verification script" },
+      });
+      pendingApproval.set(reqId, result => {
+        const dec = String(result?.decision || "decline");
+        send({
+          method: "item/agentMessage/delta",
+          params: { delta: dec === "accept" || dec === "acceptForSession" ? "APPROVED:" + dec : "DENIED_BY_CLIENT" },
+        });
+        send({
+          method: "turn/completed",
+          params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 14, output_tokens: 6, total_tokens: 20 } } },
+        });
+      });
+      return;
+    }
+
+    if (prompt.includes("[SLOW]")) {
+      let tick = 0;
+      activeTimer = setInterval(() => {
+        tick++;
+        send({ method: "item/agentMessage/delta", params: { delta: `c-${tick} ` } });
+        if (tick >= 200) {
+          clearInterval(activeTimer!);
+          activeTimer = null;
+          send({ method: "turn/completed", params: { turn: { id: turnId, status: "completed" } } });
+        }
+      }, 40);
+      return;
+    }
+
+    send({ method: "item/agentMessage/delta", params: { delta: "CODEX_CONFORMANCE_" } });
+    send({ method: "item/agentMessage/delta", params: { delta: "OK" } });
+    send({
+      method: "turn/completed",
+      params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 9, output_tokens: 4, total_tokens: 13 } } },
+    });
+  }
+});
