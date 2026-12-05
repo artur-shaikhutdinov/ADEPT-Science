@@ -1,0 +1,335 @@
+import * as fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  digest,
+  type SandboxControl,
+  type SandboxDegradedControl,
+  type SandboxGrant,
+  type SandboxReport,
+} from "../../contracts/src/index.ts";
+import type { SandboxSpawnSpec } from "./sandbox-linux.ts";
+
+const PROFILE_NAME = "ADEPT.Science.Sandbox.v1";
+
+function findWinSandboxHelper(): string | null {
+  const fromEnv = process.env.ADEPT_WIN_SANDBOX;
+  if (fromEnv && fs.existsSync(fromEnv)) return path.resolve(fromEnv);
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "adept-win-sandbox.exe"),
+    path.resolve(here, "../native/win-sandbox/target/release/adept-win-sandbox.exe"),
+    path.resolve(process.cwd(), "dist/adept-win-sandbox.exe"),
+    path.resolve(process.cwd(), "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+
+  // Fallback: compile the tiny Win32 P/Invoke helper once using built-in Windows .NET csc.exe.
+  const csSourceCandidates = [
+    path.resolve(here, "../native/win-sandbox-cs/AdeptWinSandbox.cs"),
+    path.resolve(process.cwd(), "packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs"),
+  ];
+  const csSource = csSourceCandidates.find(c => fs.existsSync(c));
+  const csc = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "Microsoft.NET",
+    "Framework64",
+    "v4.0.30319",
+    "csc.exe",
+  );
+  if (!csSource || !fs.existsSync(csc)) return null;
+
+  const sourceBytes = fs.readFileSync(csSource);
+  const hash = digest(sourceBytes).slice(0, 16);
+  const cacheDir = path.join(os.tmpdir(), "adept-win-sandbox-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const compiled = path.join(cacheDir, `adept-win-sandbox-${hash}.exe`);
+  if (fs.existsSync(compiled)) return compiled;
+
+  const tmpOut = compiled + "." + process.pid + ".tmp.exe";
+  const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${tmpOut}`, csSource], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 30_000,
+  });
+  if (res.status === 0 && fs.existsSync(tmpOut)) {
+    try {
+      fs.renameSync(tmpOut, compiled);
+    } catch {
+      if (fs.existsSync(tmpOut)) fs.rmSync(tmpOut, { force: true });
+    }
+    if (fs.existsSync(compiled)) return compiled;
+  } else if (fs.existsSync(tmpOut)) {
+    fs.rmSync(tmpOut, { force: true });
+  }
+  return null;
+}
+
+let cachedProbe: { helper: string | null; report: SandboxReport } | null = null;
+
+export function resetWinSandboxCache() {
+  cachedProbe = null;
+}
+
+export function probeWindowsSandbox(): { helper: string | null; report: SandboxReport } {
+  if (cachedProbe) return cachedProbe;
+  const helper = findWinSandboxHelper();
+  if (!helper) {
+    const reason = "Windows sandbox helper binary unavailable";
+    const report: SandboxReport = {
+      platform: "win32",
+      driver: "none",
+      enforcedControls: ["env-scrub", "timeout", "output-limit"],
+      degradedControls: [
+        { control: "proc-tree-kill", reason },
+        { control: "mem-limit", reason },
+        { control: "proc-limit", reason },
+        { control: "fs-ro-inputs", reason },
+        { control: "fs-staging-only", reason },
+        { control: "net-deny", reason },
+      ],
+    };
+    cachedProbe = { helper: null, report };
+    return cachedProbe;
+  }
+
+  const probe = spawnSync(helper, ["--probe", "--profile", PROFILE_NAME], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  let jobObject = false;
+  let appContainer = false;
+  let appContainerError = "probe failed";
+  if (probe.status === 0 && probe.stdout.trim()) {
+    try {
+      const parsed = JSON.parse(probe.stdout.trim());
+      jobObject = Boolean(parsed.jobObject);
+      appContainer = Boolean(parsed.appContainer);
+      appContainerError = String(parsed.appContainerError || "");
+    } catch {}
+  }
+
+  // Verify actual Python startup in AppContainer before claiming full AppContainer enforcement.
+  if (jobObject && appContainer) {
+    const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "adept-ac-probe-"));
+    try {
+      const pyRaw = process.env.ADEPT_PYTHON || "python";
+      let pyExe = pyRaw;
+      if (!path.isAbsolute(pyRaw)) {
+        const w = spawnSync("where.exe", [pyRaw], { encoding: "utf8", windowsHide: true });
+        if (w.status === 0) {
+          const first = w.stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+          if (first) pyExe = first;
+        }
+      }
+      const pyDir = path.dirname(pyExe);
+      const systemRoot = process.env.SystemRoot || "C:\\Windows";
+      const testSpawn = spawnSync(
+        helper,
+        [
+          "--no-stdin-cancel",
+          "--appcontainer",
+          "--profile",
+          PROFILE_NAME,
+          "--cwd",
+          tmpCwd,
+          "--ro",
+          pyDir,
+          "--rw",
+          tmpCwd,
+          "--timeout-ms",
+          "10000",
+          "--env",
+          `SystemRoot=${systemRoot}`,
+          "--env",
+          `TEMP=${tmpCwd}`,
+          "--env",
+          `TMP=${tmpCwd}`,
+          "--",
+          pyExe,
+          "-I",
+          "-c",
+          "print('AC_OK')",
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: 15_000 },
+      );
+      if (testSpawn.status !== 0 || !testSpawn.stdout.includes("AC_OK")) {
+        appContainer = false;
+        appContainerError = (testSpawn.stderr || "AppContainer Python probe exited " + testSpawn.status).trim();
+      }
+    } finally {
+      fs.rmSync(tmpCwd, { recursive: true, force: true });
+    }
+  }
+
+  if (jobObject && appContainer) {
+    cachedProbe = {
+      helper,
+      report: {
+        platform: "win32",
+        driver: "win-job-appcontainer",
+        enforcedControls: [
+          "fs-ro-inputs",
+          "fs-staging-only",
+          "net-deny",
+          "env-scrub",
+          "proc-tree-kill",
+          "mem-limit",
+          "proc-limit",
+          "timeout",
+          "output-limit",
+        ],
+        degradedControls: [],
+      },
+    };
+    return cachedProbe;
+  }
+
+  if (jobObject) {
+    const reason = appContainerError || "AppContainer unavailable in current session";
+    cachedProbe = {
+      helper,
+      report: {
+        platform: "win32",
+        driver: "win-job",
+        enforcedControls: [
+          "env-scrub",
+          "proc-tree-kill",
+          "mem-limit",
+          "proc-limit",
+          "timeout",
+          "output-limit",
+        ],
+        degradedControls: [
+          { control: "fs-ro-inputs", reason },
+          { control: "fs-staging-only", reason },
+          { control: "net-deny", reason },
+        ],
+      },
+    };
+    return cachedProbe;
+  }
+
+  const reason = (probe.stderr || "Win32 Job Object unavailable").trim();
+  cachedProbe = {
+    helper: null,
+    report: {
+      platform: "win32",
+      driver: "none",
+      enforcedControls: ["env-scrub", "timeout", "output-limit"],
+      degradedControls: [
+        { control: "proc-tree-kill", reason },
+        { control: "mem-limit", reason },
+        { control: "proc-limit", reason },
+        { control: "fs-ro-inputs", reason },
+        { control: "fs-staging-only", reason },
+        { control: "net-deny", reason },
+      ],
+    },
+  };
+  return cachedProbe;
+}
+
+export function buildWindowsSpawn(opts: {
+  runtimeExe: string;
+  runtimeArgs: string[];
+  entrypointLogical: string;
+  scriptArgs: string[];
+  attemptIn: string;
+  attemptOut: string;
+  attemptTmp: string;
+  grant: SandboxGrant;
+  env: Record<string, string>;
+  helper: string;
+  probe: SandboxReport;
+}): SandboxSpawnSpec {
+  const {
+    runtimeExe,
+    runtimeArgs,
+    entrypointLogical,
+    scriptArgs,
+    attemptIn,
+    attemptOut,
+    attemptTmp,
+    grant,
+    env,
+    helper,
+    probe,
+  } = opts;
+
+  const useAppContainer = probe.driver === "win-job-appcontainer" && grant.network === "deny";
+  const entrypointFile = path.join(attemptIn, entrypointLogical);
+
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  const innerEnv: Record<string, string> = {
+    ...env,
+    SystemRoot: systemRoot,
+    WINDIR: systemRoot,
+    COMSPEC: process.env.ComSpec || path.join(systemRoot, "System32", "cmd.exe"),
+    PATH: [path.dirname(runtimeExe), path.join(systemRoot, "System32"), systemRoot].join(";"),
+    TEMP: attemptTmp,
+    TMP: attemptTmp,
+    ADEPT_INPUT_DIR: attemptIn,
+    ADEPT_OUTPUT_DIR: attemptOut,
+  };
+
+  const helperArgs: string[] = [
+    "--cwd",
+    attemptOut,
+    "--timeout-ms",
+    String(grant.timeoutMs),
+    "--max-memory-mib",
+    String(grant.maxMemoryMiB),
+    "--max-processes",
+    String(grant.maxProcesses),
+  ];
+
+  if (useAppContainer) {
+    helperArgs.push("--appcontainer", "--profile", PROFILE_NAME);
+    const roSet = new Set<string>([attemptIn, path.dirname(runtimeExe)]);
+    try {
+      roSet.add(path.dirname(fs.realpathSync(runtimeExe)));
+    } catch {}
+    for (const ro of roSet) helperArgs.push("--ro", ro);
+    helperArgs.push("--rw", attemptOut, "--rw", attemptTmp);
+  }
+
+  for (const [k, v] of Object.entries(innerEnv)) {
+    helperArgs.push("--env", `${k}=${v}`);
+  }
+  helperArgs.push("--", runtimeExe, ...runtimeArgs, entrypointFile, ...scriptArgs);
+
+  let report: SandboxReport = probe;
+  if (!useAppContainer && probe.driver === "win-job-appcontainer") {
+    const degradedReason = "Loopback network policy requested; AppContainer disabled for this attempt";
+    const enforced: SandboxControl[] = probe.enforcedControls.filter(
+      c => c !== "net-deny" && c !== "fs-ro-inputs" && c !== "fs-staging-only",
+    );
+    report = {
+      platform: "win32",
+      driver: "win-job",
+      enforcedControls: enforced,
+      degradedControls: [
+        { control: "fs-ro-inputs", reason: degradedReason },
+        { control: "fs-staging-only", reason: degradedReason },
+        { control: "net-deny", reason: degradedReason },
+      ],
+    };
+  }
+
+  return {
+    command: helper,
+    args: helperArgs,
+    cwd: attemptOut,
+    env: {},
+    detached: false,
+    controlViaStdin: true,
+    report,
+  };
+}

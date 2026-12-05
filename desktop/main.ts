@@ -8,7 +8,7 @@ if(process.env.ADEPT_PROFILE) app.setPath("userData",process.env.ADEPT_PROFILE);
 const project=path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"),"research"));
 const page=fileURLToPath(new URL("./index.html",import.meta.url));
 const preload=fileURLToPath(new URL("./preload.cjs",import.meta.url));
-const methods=new Set(["inspect","subscribe","review","receipt","notebook","evidence","demo","job","load","cancel","lines"]);
+const methods=new Set(["inspect","verify","subscribe","review","receipt","notebook","evidence","demo","sandbox.probe","run.start","run.status","run.logs","run.cancel","job","load","cancel","lines"]);
 const probe=process.env.ADEPT_PROBE_FILE;
 function stage(name:string){if(probe)fs.appendFileSync(probe+".stage",name+"\n");}
 let win:BrowserWindow;
