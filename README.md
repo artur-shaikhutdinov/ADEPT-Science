@@ -30,6 +30,11 @@ It checks a competing writer, removes the index, restores a portable archive,
 compares evidence and rejects missing objects. These are process-death tests.
 Power-loss durability on Windows requires separate filesystem qualification.
 
+`node --test test/transport.test.ts` sends the real demo request over local
+IPC and terminates the service at each of the five boundaries. After a lost
+reply, the client reconnects. An interrupted attempt stays identifiable and
+retrying a committed result preserves its original artifact digest.
+
 ### Reproduce the scientific trace
 
 Install the scientific libraries with `python -m pip install -r science/requirements.txt`.

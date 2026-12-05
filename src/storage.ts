@@ -41,9 +41,9 @@ export class Project {
   private requests = new Map<string,EventRecord>();
   private lock: DatabaseSync;
   private index!: DatabaseSync;
-  private boundary: (b: Boundary)=>void;
+  private boundary: (b: Boundary, kind: string)=>void;
 
-  constructor(root: string, boundary: (b: Boundary)=>void = ()=>{}) {
+  constructor(root: string, boundary: (b: Boundary, kind: string)=>void = ()=>{}) {
     this.dir = path.resolve(root, ".adept");
     this.boundary = boundary;
     for (const part of ["events","objects/sha256"]) fs.mkdirSync(path.join(this.dir,part), {recursive:true});
@@ -126,15 +126,15 @@ export class Project {
     const e: EventRecord={schema:1,seq:this.events.length+1,requestId,type,data,fingerprint};
     this.validate(e);
     publish(path.join(this.dir,"events",this.name(e.seq)),Buffer.from(JSON.stringify(e)));
-    this.boundary(type==="RunRequested"?"intent":"event");
+    this.boundary(type==="RunRequested"?"intent":"event",type);
     this.observe(e);
     this.indexEvent(e);
-    this.boundary("index"); this.boundary("ack");
+    this.boundary("index",type); this.boundary("ack",type);
     return e;
   }
   finish(requestId: string, manifest: ResultManifest) {
     const hash=this.json(manifest);
-    this.boundary("object");
+    this.boundary("object","ResultCommitted");
     return this.commit({requestId,type:"ResultCommitted",data:{manifest:hash}});
   }
   summary() {
