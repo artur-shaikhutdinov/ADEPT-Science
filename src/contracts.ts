@@ -15,7 +15,10 @@ export type ResultManifest = {
   schema: 1; attempt: Attempt; artifact: string; period: number; checks: Check[];
 };
 export type Command = { requestId: string; type: string; data: Record<string, unknown> };
-export type EventRecord = Command & { schema: 1; seq: number; fingerprint: string };
+export type EventRecord = Command & { seq: number; fingerprint: string } & (
+  {schema: 1} |
+  {schema: 2; projectId: string; eventId: string; actor: string; checksum: string}
+);
 
 export function provenance(trace: CellExecution[], id: string) {
   const end = trace.findIndex(e => e.executionId === id);

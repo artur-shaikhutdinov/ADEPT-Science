@@ -3,17 +3,21 @@ import {fileURLToPath} from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import {ensure,call} from "../src/local.ts";
+import {failureOf} from "../src/review.ts";
 if(process.env.ADEPT_PROFILE) app.setPath("userData",process.env.ADEPT_PROFILE);
 const project=path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"),"research"));
 const page=fileURLToPath(new URL("./index.html",import.meta.url));
 const preload=fileURLToPath(new URL("./preload.cjs",import.meta.url));
-const methods=new Set(["inspect","notebook","evidence","demo","accept","reject","job","load","cancel","lines"]);
+const methods=new Set(["inspect","subscribe","review","receipt","notebook","evidence","demo","job","load","cancel","lines"]);
 const probe=process.env.ADEPT_PROBE_FILE;
 function stage(name:string){if(probe)fs.appendFileSync(probe+".stage",name+"\n");}
 let win:BrowserWindow;
-ipcMain.handle("research",(event,method,args)=>{
+ipcMain.handle("research",async(event,method,args)=>{
   if(event.sender!==win.webContents||!methods.has(method)||!Array.isArray(args))throw Error("Invalid request");
-  return call(project,method,args);
+  try {
+    if(method==="inspect")await ensure(project);
+    return {ok:true,value:await call(project,method,args)};
+  } catch (error) {return {ok:false,failure:failureOf(error,"TRANSPORT_ERROR")};}
 });
 ipcMain.handle("workspace-ready",async()=>{
   if(!probe)return null;
@@ -33,7 +37,6 @@ ipcMain.handle("trial-end",async(event,data)=>{
 app.on("window-all-closed",()=>app.quit());
 app.whenReady().then(async()=>{
   stage("Electron ready");
-  await ensure(project);
   win=new BrowserWindow({width:1090,height:760,minWidth:650,minHeight:430,backgroundColor:"#f5f4ee",
     webPreferences:{preload,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
   win.webContents.on("will-navigate",event=>event.preventDefault());

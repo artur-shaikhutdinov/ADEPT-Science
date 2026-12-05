@@ -29,7 +29,7 @@ fn request(root: &Path, method: &str, args: &Value) -> Result<Value, Failure> {
     let mut line = String::new();
     BufReader::new(socket).read_line(&mut line).map_err(|e|format!("{method} reply: {e}"))?;
     let reply: Value = serde_json::from_str(&line)?;
-    if reply["ok"] == true { Ok(reply["value"].clone()) } else { Err(reply["error"].to_string().into()) }
+    Ok(reply)
 }
 
 fn main() -> Result<(), Failure> {
@@ -83,7 +83,7 @@ fn main() -> Result<(), Failure> {
                             for _ in 0..300 {if Path::new(&(file.clone()+".ack")).exists(){break;}thread::sleep(Duration::from_millis(20));}
                             let _=proxy.send_event(Message::Close);Ok(Value::Null)
                         }
-                        "inspect"|"notebook"|"evidence"|"demo"|"accept"|"reject"|"job"|"load"|"cancel"|"lines" =>
+                        "inspect"|"subscribe"|"review"|"receipt"|"notebook"|"evidence"|"demo"|"job"|"load"|"cancel"|"lines" =>
                             request(&root,&method,&msg["args"]),
                         _ => Err("Unsupported operation".into()),
                     }
