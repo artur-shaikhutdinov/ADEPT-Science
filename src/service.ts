@@ -26,7 +26,11 @@ export function serve(root:string,p:Project) {
       case "demo":if(busy)throw Error("An experiment is already running");busy=true;try{return await demo(p);}finally{busy=false;}
       case "review":return p.review(a[0]);
       case "receipt":return p.receipt(a[1] ?? p.projectId,a[0]);
-      case "subscribe":return p.subscribe(a[1] ?? p.projectId,a[0]);
+      case "subscribe":{
+        const page=p.subscribe(a[1] ?? p.projectId,a[0]);
+        return a[2]===true && page.events.at(-1)?.seq===page.sequence ?
+          {...page,snapshot:p.summary()} : page;
+      }
       case "accept":case "reject":return p.review({projectId:p.projectId,bindingId,requestId:a[3],
         decision:method==="accept"?"Accepted":"Rejected",candidate:a[0],expectedTarget:a[1],
         expectedAccepted:a[2]==="null"?null:a[2],reason:a[4]});
