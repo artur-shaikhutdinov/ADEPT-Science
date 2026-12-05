@@ -19,7 +19,7 @@ function App(){
           const job=await api.request("job");
           if(job){
             if(job.id!==id){id=job.id;cursor=0;tail=[];}
-            const page=await api.request("lines",id,cursor,5000);
+            const page=await api.request("lines",id,cursor,1000);
             for(const line of page.lines){
               if(line!==String(cursor++).padStart(6,"0"))throw Error("Log sequence interrupted");
             }

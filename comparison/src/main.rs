@@ -21,6 +21,8 @@ fn request(root: &Path, method: &str, args: &Value) -> Result<Value, Failure> {
     let token = fs::read_to_string(dir.join("session.key"))?;
     #[cfg(unix)]
     let mut socket = std::os::unix::net::UnixStream::connect(address)?;
+    #[cfg(unix)]
+    socket.set_read_timeout(Some(Duration::from_secs(25)))?;
     #[cfg(windows)]
     let mut socket = fs::OpenOptions::new().read(true).write(true).open(address)?;
     writeln!(socket, "{}", json!({"token":token,"method":method,"args":args}))?;

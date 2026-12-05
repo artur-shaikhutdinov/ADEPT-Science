@@ -121,6 +121,47 @@ memory, input and reconnect for this host. Installer size refers to the
 packaged Electron application. The comparison host is built from source.
 [Wry platform requirements](https://docs.rs/wry/0.58.2/wry/)
 
+### P0 acceptance results and desktop decision
+
+On a fresh Windows clone with Python 3.15.2, the restored journal contained
+10 events and retained R1 as its accepted revision. R1's period was π s and
+its maximum trajectory error was 1.76 × 10⁻¹¹ m. The intentional unit error
+produced a 99.9 m deviation and failed. The replacement R2 had period 2π/3 s
+and error 1.73 × 10⁻¹¹ m, with acceptance pending. The restored CLI evidence
+matched the original byte for byte. The packaged timeline also matched the
+CLI on the figure, inputs, executed source, environment and verdicts.
+
+| Platform and build | Host | Cold median | Idle RSS | Installer | Input p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows CI, `811ec83` | Electron | 0.606 s | 335 MiB | 117.15 MiB | 4.7 ms |
+| Windows CI, `811ec83` | WebView2 | 1.927 s | 358 MiB | — | 4.4 ms |
+| Windows workstation, `0f3f774` | Electron | 0.580 s | 443 MiB | 117.23 MiB | 4.6 ms |
+| Windows workstation, `0f3f774` | WebView2 | 0.713 s | 415 MiB | — | 2.4 ms |
+| Ubuntu CI with Xvfb, `811ec83` | Electron | 0.415 s | 852 MiB | 121.68 MiB | 5.3 ms |
+| Ubuntu CI with Xvfb, `811ec83` | WebKitGTK | 31.020 s | 613 MiB | — | 11.0 ms |
+| macOS CI, `0f3f774` | Electron | 1.014 s | 456 MiB | 115.44 MiB | 53.5 ms |
+| macOS CI, `0f3f774` | WKWebView | 2.278 s | 132 MiB | — | 17.0 ms |
+
+The Linux and Windows CI runners used AMD EPYC 7763 hosts. macOS used a
+virtual Apple M1. The local Windows machine used an Intel Core Ultra 9 275HX
+and 32 GiB RAM. The archived reports capture the full platform versions,
+samples, workload and build SHAs. The local Windows Electron trial measured
+the built NSIS package and ran its packaged executable. The Rust comparator
+uses a preinstalled Node runtime and has no installer measurement.
+
+Keep Electron as the reference host for the P0 prototype. It ran the same
+scientific and reconnect tests on all three operating systems. Its idle RSS
+exceeded the budget on Linux, macOS and the Windows workstation. The system
+WebView reduced idle RSS on macOS substantially. The Linux comparator still
+missed both startup and idle RSS budgets. Results on Windows varied by
+machine. The RSS misses remain open for public-release qualification. The
+350 MiB target is unchanged. The P0 comparison justifies retaining the
+shared service and frontend boundaries while the shell choice is reviewed
+for v0.0.1. The CI gate fails on broken reproduction and records individual
+budget misses for review.
+
+[CI evidence for `0f3f774`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47465582712) · [CI evidence for `811ec83`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47466055432)
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.

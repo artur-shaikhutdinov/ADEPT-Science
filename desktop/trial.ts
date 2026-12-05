@@ -40,8 +40,13 @@ export async function trial(api:any){
     }
     if(config.mode==="reconnect"){
       clickTab("Process output");
-      for(let i=0;i<600 && cursor()!==100000;i++)await delay(50);
-      if(cursor()!==100000)throw Error("Incomplete replay after reopening the window");
+      const deadline=performance.now()+30000;
+      while(cursor()!==100000 && performance.now()<deadline){
+        const alert=document.querySelector("[role=alert]");
+        if(alert)throw Error("Renderer replay: "+alert.textContent);
+        await delay(50);
+      }
+      if(cursor()!==100000)throw Error("Incomplete replay after reopening the window at line "+cursor());
     }
     report.cursor=cursor();report.job=await api.request("job");report.history=(await api.request("inspect")).sequence;
   }catch(e){report.error=String(e);}
