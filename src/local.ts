@@ -6,6 +6,7 @@ import {spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {setTimeout as wait} from "node:timers/promises";
 import {digest} from "./contracts.ts";
+import {ServiceError} from "./review.ts";
 
 export function address(root:string) {
   const parent=fs.realpathSync(root);
@@ -26,15 +27,24 @@ export function call(root:string,method:string,args:unknown[]=[]):Promise<any> {
     sock.on("error",fail);
     sock.on("connect",()=>sock.write(JSON.stringify({token,method,args})+"\n"));
     sock.on("data",chunk=>{buffer+=chunk;});
-    sock.on("end",()=>{try{const reply=JSON.parse(buffer);if(!reply.ok)throw Error(reply.error);ok(reply.value);}catch(e){fail(e);}});
+    sock.on("end",()=>{
+      try {
+        if(!buffer.endsWith("\n")) throw new ServiceError("TRANSPORT_ERROR","Connection closed before the service replied");
+        const reply=JSON.parse(buffer);
+        if(!reply.ok)throw new ServiceError(reply.failure?.code ?? "SERVICE_ERROR", reply.error, reply.failure?.details);
+        ok(reply.value);
+      }catch(e){fail(e);}
+    });
   });
 }
 export async function ensure(root:string) {
   fs.mkdirSync(root,{recursive:true});
   try {await call(root,"ping");return;}catch(e){if(!["ENOENT","ECONNREFUSED"].includes((e as NodeJS.ErrnoException).code||""))throw e;}
-  const launch=spawn(process.execPath,[entry("daemon"),path.resolve(root)],{detached:true,stdio:"ignore",windowsHide:true,
+  const launch=spawn(process.execPath,[entry("daemon"),path.resolve(root)],{detached:true,stdio:["ignore","ignore","ignore","ipc"],windowsHide:true,
       env:{...process.env,ELECTRON_RUN_AS_NODE:"1"}});
-  let startupError="";launch.on("error",e=>{startupError=e.message;});launch.unref();
+  let startupError="";launch.on("error",e=>{startupError=e.message;});
+  launch.on("message",message=>{if(typeof message==="string")startupError=message;});
+  launch.unref();launch.channel?.unref();
   for(let i=0;i<160;i++){
     if(startupError)throw Error(startupError);
     try{await call(root,"ping");return;}catch{await wait(50);}
