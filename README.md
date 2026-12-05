@@ -66,6 +66,11 @@ and `node scripts/probe.ts kimi .p0/kimi.json`. A project-local npm installation
 of `@moonshot-ai/kimi-code` under `.tools` is also supported. CI replays the
 sanitized packets from both real sessions.
 
+The v0.0.1 catalog covers Claude Code, Codex, OpenCode, Cursor, Google
+Antigravity, Kimi Code, MiniMax Code, ZCode, DeepSeek Harness and Qoder.
+P0 qualifies two live protocols. Multicore CPU instrumentation and the
+physical GPU correctness gate are scheduled for v0.0.2.
+
 ### Desktop acceptance
 
 The CLI and Electron/React renderer connect to the same per-project service
@@ -81,8 +86,8 @@ startup across five launches, 350 MiB idle process-tree working set, 200 MiB
 for the installer and 100 ms p95 text-input latency while consuming 100,000
 numbered lines. Startup ends when the renderer has read project state; OS
 filesystem caches are retained. Memory includes Chromium helpers and the
-independent project daemon. The input measurement spans Chromium insertion
-through the rendered frame. All five startup samples and input samples travel
+independent project daemon. The input measurement spans a scheduled editing
+command through the next animation frame. All five startup samples and input samples travel
 with the CI commit SHA, OS, architecture and CPU model.
 
 Run `pnpm package` and `pnpm bench` on the target OS. Linux CI uses Xvfb.

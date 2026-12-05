@@ -27,6 +27,7 @@ ipcMain.handle("trial-end",async(event,data)=>{
   fs.writeFileSync(probe,JSON.stringify({...data,metrics}));
   // The observer samples memory from outside the measured process tree.
   for(let i=0;i<300 && !fs.existsSync(probe+".ack");i++)await new Promise(r=>setTimeout(r,20));
+  stage("Observer acknowledged");
   setImmediate(()=>win.close());
 });
 app.on("window-all-closed",()=>app.quit());
@@ -37,6 +38,7 @@ app.whenReady().then(async()=>{
     webPreferences:{preload,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
   win.webContents.on("will-navigate",event=>event.preventDefault());
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+  win.once("closed",()=>{if(probe)fs.writeFileSync(probe+".closed","");});
   win.webContents.on("render-process-gone",(_event,details)=>stage("Renderer exited "+details.reason));
   win.webContents.on("preload-error",(_event,_file,error)=>stage("Preload error "+error.message));
   await win.loadFile(page);

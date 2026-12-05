@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::{env, fs, io::{Read, Write}, path::{Path, PathBuf}, process::Command,
           thread, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoopBuilder}, window::WindowBuilder};
@@ -6,6 +7,13 @@ use wry::{WebContext, WebViewBuilder};
 
 type Failure = Box<dyn std::error::Error>;
 enum Message { Reply(u64, Value), Close }
+fn stage(name: &str) {
+    if let Ok(file)=env::var("ADEPT_PROBE_FILE") {
+        if let Ok(mut log)=fs::OpenOptions::new().create(true).append(true).open(file+".stage") {
+            let _=writeln!(log,"{name}");
+        }
+    }
+}
 
 fn request(root: &Path, method: &str, args: &Value) -> Result<Value, Failure> {
     let dir = root.join(".adept");
@@ -35,16 +43,30 @@ fn main() -> Result<(), Failure> {
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new().with_title("ADEPT Science").with_inner_size(LogicalSize::new(1090,760)).build(&event_loop)?;
     let mut context = WebContext::new(Some(profile));
-    let url = url::Url::from_file_path(dist.join("index.html")).map_err(|_| "Invalid asset path")?.to_string();
-    let allowed = url.clone();
+    let url=if cfg!(windows){"http://adept.localhost/index.html"}else{"adept://localhost/index.html"};
+    stage("Service ready");
     let builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(&url)
-        .with_navigation_handler(move |uri| uri == allowed)
+        .with_custom_protocol("adept".into(),move |_,request|{
+            let (name,mime)=match request.uri().path(){
+                "/"|"/index.html"=>("index.html","text/html; charset=utf-8"),
+                "/ui.js"=>("ui.js","text/javascript; charset=utf-8"),
+                "/styles.css"=>("styles.css","text/css; charset=utf-8"),
+                _=>return wry::http::Response::builder().status(404).body(Cow::Borrowed(&[][..])).unwrap()
+            };
+            let bytes=fs::read(dist.join(name)).unwrap_or_default();
+            stage(&format!("Loaded {name} ({} bytes)",bytes.len()));
+            wry::http::Response::builder().header("Content-Type",mime).body(Cow::Owned(bytes)).unwrap()
+        })
+        .with_url(url)
+        .with_navigation_handler(move |uri| uri==url || uri=="about:blank")
+        .with_on_page_load_handler(|event,_|stage(&format!("Page {event:?}")))
         .with_initialization_script(include_str!("../bridge.js"))
         .with_ipc_handler(move |message| {
             let Ok(msg) = serde_json::from_str::<Value>(message.body()) else { return };
             let (Some(id), Some(method)) = (msg["id"].as_u64(), msg["method"].as_str()) else { return };
             let method=method.to_owned();
+            if method=="diagnostic" { stage(&msg["args"].to_string()); return; }
+            if method=="notebook" || method.starts_with("trial/") {stage(&method);}
             let (root,proxy,probe,daemon)=(root.clone(),proxy.clone(),probe.clone(),daemon.clone());
             thread::spawn(move || {
                 let result: Result<Value,Failure>=(||{

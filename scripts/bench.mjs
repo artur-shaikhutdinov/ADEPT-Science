@@ -21,6 +21,7 @@ const root=fs.mkdtempSync(path.join(os.tmpdir(),"ADEPT научный проек
 const command=(project,method,...args)=>JSON.parse(execFileSync(node,[cli,method,project,...args.map(String)],{
   env:{...process.env,ELECTRON_RUN_AS_NODE:"1"},encoding:"utf8",timeout:90000,maxBuffer:4*1024*1024,windowsHide:true}));
 const projects=new Set();
+const desktops=[];
 const budgets={coldMedianMs:3000,idleMiB:350,installerMiB:200,inputP95Ms:100};
 const report={sha:execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),os:os.platform()+" "+os.release(),
   architecture:os.arch(),cpu:os.cpus()[0].model,cores:os.cpus().length,ramMiB:Math.round(os.totalmem()/1048576),
@@ -32,11 +33,14 @@ async function launch(project,mode,index){
   const start=Date.now();
   const child=spawn(executable,[],{env:{...process.env,ADEPT_NODE:process.execPath,ADEPT_DIST:path.resolve("dist"),ADEPT_PROJECT:project,ADEPT_PROFILE:profile,ADEPT_PROBE_FILE:file,ADEPT_PROBE_MODE:mode},
     stdio:["ignore","ignore","pipe"],windowsHide:true});
+  desktops.push(child);
   let diagnostics="";child.stderr.on("data",data=>{diagnostics=(diagnostics+data).slice(-3000);});
   let timedOut=false;
   const timeout=setTimeout(()=>{timedOut=true;child.kill();},45000);
-  let memory=null;
+  let memory=null,windowClosed;
+  const closed=new Promise(resolve=>{windowClosed=resolve;});
   const observe=setInterval(()=>{
+    if(fs.existsSync(file+".closed"))windowClosed({code:0,windowClosed:true});
     if(!fs.existsSync(file)||fs.existsSync(file+".ack"))return;
     try{
       const data=JSON.parse(fs.readFileSync(file,"utf8"));
@@ -45,10 +49,11 @@ async function launch(project,mode,index){
     }catch(e){diagnostics+=String(e);}
   },70);
   let exit;
-  try {exit=await new Promise((ok,fail)=>{child.on("error",fail);child.on("exit",(code,signal)=>ok({code,signal}));});}finally{clearTimeout(timeout);clearInterval(observe);}
+  const exited=new Promise((ok,fail)=>{child.on("error",fail);child.on("exit",(code,signal)=>ok({code,signal}));});
+  try {exit=await Promise.race([exited,closed]);}finally{clearTimeout(timeout);clearInterval(observe);}
   if(!fs.existsSync(file)){
     const steps=fs.existsSync(file+".stage")?fs.readFileSync(file+".stage","utf8"):"";
-    throw Error("Desktop probe "+mode+" failed: "+JSON.stringify({exe,exit,timedOut})+" "+steps+" "+diagnostics);
+    throw Error("Desktop probe "+mode+" failed: "+JSON.stringify({binary:path.basename(executable),exit,timedOut})+" "+steps+" "+diagnostics);
   }
   const data=JSON.parse(fs.readFileSync(file,"utf8"));
   if(data.error)throw Error(data.error);
@@ -94,10 +99,13 @@ try{
   // Budget misses require an explicit shell comparison and disposition in the release gate.
 } catch(e){report.error=e.message;console.error(e);process.exitCode=1;}
 finally{
-  fs.writeFileSync(path.join(release,comparator?"webview-measurements.json":"p0-measurements.json"),JSON.stringify(report,null,2));
   for(const project of projects){
     try{const j=command(project,"job");if(j?.state==="running"){command(project,"cancel",j.id);await pause(400);}command(project,"shutdown");}catch{}
   }
+  const live=()=>desktops.filter(child=>child.exitCode===null&&child.signalCode===null);
+  for(let n=0;n<150&&live().length;n++)await pause(100);
+  if(live().length){report.error??="Desktop process survived service shutdown";process.exitCode=1;for(const child of live())child.kill();}
+  fs.writeFileSync(path.join(release,comparator?"webview-measurements.json":"p0-measurements.json"),JSON.stringify(report,null,2));
   await pause(200);
   fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:150});
 }

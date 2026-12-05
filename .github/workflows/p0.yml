@@ -59,7 +59,7 @@ jobs:
           path: release/*measurements.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows' && success()
+        if: runner.os == 'Windows' && always() && hashFiles('comparison/target/release/adept-webview.exe') != ''
         with:
           name: windows-webview-comparator-${{ github.sha }}
           path: comparison/target/release/adept-webview.exe

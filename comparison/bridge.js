@@ -1,5 +1,9 @@
 (() => {
   let sequence=0;
+  const diagnostic=text=>window.ipc.postMessage(JSON.stringify({id:0,method:"diagnostic",args:[String(text).slice(0,450)]}));
+  window.addEventListener("error",event=>diagnostic(event.message||"Resource failed to load"),true);
+  window.addEventListener("unhandledrejection",event=>diagnostic(event.reason));
+  window.addEventListener("DOMContentLoaded",()=>diagnostic("DOM ready"));
   const pending=new Map();
   window.adeptReply=(id,response)=>{
     const pair=pending.get(id);if(!pair)return;pending.delete(id);
