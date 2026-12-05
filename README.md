@@ -35,6 +35,59 @@ IPC and terminates the service at each of the five boundaries. After a lost
 reply, the client reconnects. An interrupted attempt stays identifiable and
 retrying a committed result preserves its original artifact digest.
 
+### Review a result from desktop and CLI
+
+In the oscillator project, event 10 shows R1 published and stale and R2
+verified and pending. In **Results**, choose **Accept result** or **Reject
+result** on R2. A decision records the local OS account, candidate, event ID
+and sequence. Rejections can include a reason. A competing decision returns
+`REVIEW_CONFLICT` with the current binding and the winning decision.
+
+From a fresh checkout, use Node 24.12+ (24.x), pnpm as pinned in
+`package.json`, and Python with the scientific dependencies. Run:
+
+```sh
+pnpm install --frozen-lockfile
+node node_modules/electron/install.js
+python -m pip install -r science/requirements.txt
+pnpm test
+pnpm test:review
+```
+
+The last command opens isolated Electron windows and runs a separate CLI.
+On a headless Linux host use `xvfb-run -a pnpm test:review`. The eight cases
+write their observed outcomes and checkout SHA to `release/v01-decisions.json`.
+The pull request workflow runs them on Windows, Linux and macOS.
+[Cross-platform review checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v01.yml)
+
+For manual review, run the demo below, then copy the exact `target` digest
+from `inspect`. For the commands below, replace `TARGET_FROM_INSPECT` with that
+digest. The prior accepted candidate is R1.
+
+```sh
+node src/cli.ts inspect .p0/original
+node src/cli.ts reject .p0/original R2 TARGET_FROM_INSPECT R1 my-review "Check calibration"
+node src/cli.ts receipt .p0/original my-review
+node src/cli.ts subscribe .p0/original 10
+```
+
+Use `accept` with the same positional arguments through the request ID for
+acceptance. For a project-scoped client use `review PROJECT JSON`. The JSON
+object carries `projectId`, `requestId`, `bindingId` (`oscillator.period`),
+`candidate`, `decision` (`Accepted` or `Rejected`), `expectedTarget`,
+`expectedAccepted` (a candidate ID or JSON null), and an optional rejection
+`reason`. `receipt PROJECT ID [PROJECT_ID]` returns the original receipt or
+JSON null. `subscribe PROJECT AFTER [PROJECT_ID]` returns up to 256 events
+after the cursor and the journal head. Continue with the last returned sequence.
+CLI failures emit versioned JSON on stderr and exit with a nonzero status.
+
+Repeat the identical command after a lost reply to receive the original
+receipt. Changing its payload under the same ID gives `REQUEST_ID_REUSED`.
+The desktop saves the command in its profile before sending it. On reconnect
+it looks up the receipt. If it is absent, **Retry original decision** sends
+the saved command with its original preconditions. Reopening an older P0
+project preserves its events and displays an unknown author for legacy decisions.
+
 ### Reproduce the scientific trace
 
 Install the scientific libraries with `python -m pip install -r science/requirements.txt`.

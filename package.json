@@ -13,6 +13,7 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "test": "node --test test/*.test.ts",
+    "test:review": "pnpm build && node test/desktop-review.ts",
     "adept": "node src/cli.ts",
     "build": "node scripts/build.mjs",
     "desktop": "electron .",

@@ -9,6 +9,37 @@ import {DatabaseSync} from "node:sqlite";
 import {Project} from "../src/storage.ts";
 import {bindingId} from "../src/review.ts";
 
+test("review compares the observed binding and target independently of unrelated sequence changes", t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-preconditions-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  execFileSync(process.execPath,[fileURLToPath(new URL("./crash-worker.ts",import.meta.url)),root]);
+  const p=new Project(root);
+  try{
+    const cmd={projectId:p.projectId,requestId:"publish-R1",bindingId,candidate:"R1",decision:"Accepted",
+      expectedAccepted:null,expectedTarget:p.target};
+    const {source,target,environment}=p.jobs.get("R1")!;
+    p.commit({requestId:"background",type:"RunRequested",data:{source,target,environment,attempt:"background"}});
+    for(const delta of [{expectedTarget:"other"},{expectedAccepted:"other"}]){
+      assert.throws(()=>p.review({...cmd,...delta}),(e:any)=>e.failure?.code==="REVIEW_CONFLICT");
+    }
+    assert.equal(p.review(cmd).seq,5);
+    // Build the original P0 wire format from precisely the fields present in schema 1.
+    const archive=path.join(root,"portable.json");p.archive(archive);
+    const data=JSON.parse(fs.readFileSync(archive,"utf8"));
+    const legacy=data.events.map(({type,data,requestId,seq,fingerprint})=>({schema:1,type,data,requestId,seq,fingerprint}));
+    fs.writeFileSync(archive,JSON.stringify({schema:1,objects:data.objects,events:legacy}));
+    const copy=path.join(root,"old");Project.restore(archive,copy);
+    const old=new Project(copy);
+    try{
+      assert.deepEqual(old.events,legacy);
+      const receipt=old.review({...cmd,projectId:old.projectId});
+      assert.equal(receipt.seq,5);assert.equal(receipt.actor,null);
+      assert.deepEqual(old.receipt(old.projectId,"publish-R1"),receipt);
+      assert.equal(old.summary().accepted,"R1");
+    }finally{old.close();}
+  }finally{p.close();}
+});
+
 test("failed index write fences the writer until replay; receipt survives replay and later edits", t => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-review-"));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
