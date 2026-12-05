@@ -111,7 +111,7 @@ export function buildLinuxSpawn(opts: {
 }): SandboxSpawnSpec {
   const { runtimeExe, runtimeArgs, entrypointLogical, scriptArgs, attemptIn, attemptOut, attemptTmp, grant, env, probe } = opts;
   const bwrapArgs: string[] = [
-    "--unshare-user",
+    "--unshare-user-try",
     "--unshare-ipc",
     "--unshare-pid",
     "--unshare-uts",

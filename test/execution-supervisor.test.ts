@@ -126,23 +126,32 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
     await pause(50);
   }
   assert.ok(pids.root > 0 && pids.child > 0 && pids.grand > 0, JSON.stringify(pids));
-  assert.ok(isProcessAlive(pids.root) && isProcessAlive(pids.child) && isProcessAlive(pids.grand));
+  const hostPid = Number(treeStart.value.pid);
+  const pidNamespaced = treeStart.value.sandbox?.driver === "bwrap";
+  assert.ok(hostPid > 0 && isProcessAlive(hostPid), "host supervisor PID should be alive");
+  if (!pidNamespaced) {
+    assert.ok(isProcessAlive(pids.root) && isProcessAlive(pids.child) && isProcessAlive(pids.grand));
+  }
 
   const cancelled = runCli(root, "run-cancel", "tree-cancel");
   assert.equal(cancelled.status, 0, JSON.stringify(cancelled));
   assert.equal(cancelled.value.lifecycle, "cancelled");
 
-  // Confirm all 3 descendants exited and staging in/out/tmp removed.
+  // Confirm host sandbox process (and all 3 descendants on non-PID-namespaced OSes) exited and staging removed.
   const deadDeadline = Date.now() + 5000;
   while (
     Date.now() < deadDeadline &&
-    (isProcessAlive(pids.root) || isProcessAlive(pids.child) || isProcessAlive(pids.grand))
+    (isProcessAlive(hostPid) ||
+      (!pidNamespaced && (isProcessAlive(pids.root) || isProcessAlive(pids.child) || isProcessAlive(pids.grand))))
   ) {
     await pause(40);
   }
-  assert.equal(isProcessAlive(pids.root), false, "root survived cancel");
-  assert.equal(isProcessAlive(pids.child), false, "child survived cancel");
-  assert.equal(isProcessAlive(pids.grand), false, "grandchild survived cancel");
+  assert.equal(isProcessAlive(hostPid), false, "host sandbox process survived cancel");
+  if (!pidNamespaced) {
+    assert.equal(isProcessAlive(pids.root), false, "root survived cancel");
+    assert.equal(isProcessAlive(pids.child), false, "child survived cancel");
+    assert.equal(isProcessAlive(pids.grand), false, "grandchild survived cancel");
+  }
   assert.equal(fs.existsSync(path.join(root, ".adept", "runtime", "attempts", "tree-cancel", "in")), false);
 
   // 3. Uncertain attempt after daemon crash is reconciled to 'unknown' and NEVER silently relaunched.

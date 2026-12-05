@@ -125,20 +125,20 @@ try {
       "  time.sleep(60)",
     ].join("\n") + "\n",
   );
-  assert.equal(
-    cli(
-      root,
-      "run",
-      JSON.stringify({
-        attemptId: "v02-cancel-1",
-        requestId: "req-v02-cancel-1",
-        entrypointPath: "cancel_tree.py",
-        runtime: "python",
-        grant: { timeoutMs: 30_000 },
-      }),
-    ).status,
-    0,
+  const cancelStart = cli(
+    root,
+    "run",
+    JSON.stringify({
+      attemptId: "v02-cancel-1",
+      requestId: "req-v02-cancel-1",
+      entrypointPath: "cancel_tree.py",
+      runtime: "python",
+      grant: { timeoutMs: 30_000 },
+    }),
   );
+  assert.equal(cancelStart.status, 0);
+  const hostCancelPid = Number(cancelStart.value.pid);
+  const pidNamespaced = cancelStart.value.sandbox?.driver === "bwrap";
   let pR = 0, pC = 0, pG = 0;
   for (let i = 0; i < 200; i++) {
     const txt = cli(root, "run-logs", "v02-cancel-1", "stdout", "0", "4096").value.text as string;
@@ -154,10 +154,19 @@ try {
   assert.equal(cancelRes.status, 0);
   assert.equal(cancelRes.value.lifecycle, "cancelled");
   await pause(200);
-  assert.equal(isProcessAlive(pR), false);
-  assert.equal(isProcessAlive(pC), false);
-  assert.equal(isProcessAlive(pG), false);
-  record({ scenario: "process-tree-cancellation", pids: [pR, pC, pG], lifecycle: cancelRes.value.lifecycle });
+  assert.equal(isProcessAlive(hostCancelPid), false);
+  if (!pidNamespaced) {
+    assert.equal(isProcessAlive(pR), false);
+    assert.equal(isProcessAlive(pC), false);
+    assert.equal(isProcessAlive(pG), false);
+  }
+  record({
+    scenario: "process-tree-cancellation",
+    hostPid: hostCancelPid,
+    pidNamespaced,
+    reportedPids: [pR, pC, pG],
+    lifecycle: cancelRes.value.lifecycle,
+  });
 
   // 3. Uncertain attempt after abrupt service termination.
   await call(root, "shutdown");
