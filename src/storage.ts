@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
+import {bindingId, identifier, reviewCommand, ServiceError, type Receipt} from "./review.ts";
 import { digest, type EventRecord, type ResultManifest, type Command } from "./contracts.ts";
 
 type Boundary = "intent" | "object" | "event" | "index" | "ack";
@@ -41,6 +42,8 @@ export class Project {
   accepted: string | null = null;
   target = "";
   private requests = new Map<string,EventRecord>();
+  private reviews = new Map<string,Receipt>();
+  private needsRecovery = false;
   private lock: DatabaseSync;
   private index!: DatabaseSync;
   private boundary: (b: Boundary, kind: string)=>void;
@@ -59,7 +62,9 @@ export class Project {
           !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(meta.projectId)) throw Error("Invalid project identity");
       this.projectId = meta.projectId;
       this.index = new DatabaseSync(path.join(this.dir,"index.sqlite"));
-      this.index.exec("CREATE TABLE IF NOT EXISTS timeline(seq INTEGER PRIMARY KEY, kind TEXT, request TEXT UNIQUE); BEGIN; DELETE FROM timeline");
+      this.index.exec(`CREATE TABLE IF NOT EXISTS timeline(seq INTEGER PRIMARY KEY, kind TEXT, request TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS projection(id INTEGER PRIMARY KEY CHECK(id=1), sequence INTEGER NOT NULL);
+        BEGIN; DELETE FROM timeline; INSERT OR REPLACE INTO projection VALUES(1,0)`);
       for (const name of fs.readdirSync(path.join(this.dir,"events")).filter(n=>n.endsWith(".json")).sort()) {
         try {
           if (name !== this.name(this.events.length+1)) throw Error("Expected " + this.name(this.events.length+1));
@@ -74,6 +79,9 @@ export class Project {
     } catch (e) { this.index?.close(); this.lock.close(); throw e; }
   }
   close() { this.index.close(); this.lock.close(); }
+  assertHealthy() {
+    if (this.needsRecovery) throw new ServiceError("RECOVERY_REQUIRED", "Reopen the project to recover the committed journal");
+  }
   private name(n: number) { return String(n).padStart(12,"0") + ".json"; }
   private objectFile(hash: string) { checkHash(hash); return path.join(this.dir,"objects","sha256",hash); }
   bytes(hash: string) {
@@ -112,8 +120,13 @@ export class Project {
       }
       case "Accepted": case "Rejected": {
         const result=this.results.get(String(d.attempt));
-        if (!result || d.expectedAccepted!==this.accepted || d.expectedTarget!==this.target || this.decisions.has(String(d.attempt))) throw Error("Review conflict");
-        if (e.type==="Accepted" && (result.attempt.inputRevision!==this.target || result.checks.some(c=>!c.passed))) throw Error("Stale or failed candidate");
+        if (!result || d.expectedAccepted!==this.accepted || d.expectedTarget!==this.target || this.decisions.has(String(d.attempt))) {
+          throw new ServiceError("REVIEW_CONFLICT","Review conflict", {projectId:this.projectId, bindingId,
+            target:this.target, accepted:this.accepted, sequence:this.events.length, candidate:d.attempt,
+            review:this.reviews.get(String(d.attempt)) ?? (result ? "pending" : null)});
+        }
+        if (e.type==="Accepted" && (result.attempt.inputRevision!==this.target || result.checks.some(c=>!c.passed)))
+          throw new ServiceError("CANDIDATE_INELIGIBLE","Stale or failed candidate");
         break;
       }
       default: throw Error("Unknown event type " + e.type);
@@ -124,19 +137,24 @@ export class Project {
     if (e.type==="TargetChanged") this.target=String(d.target);
     if (e.type==="RunRequested") this.jobs.set(String(d.attempt), {target:String(d.target),source:String(d.source),environment:String(d.environment)});
     if (e.type==="ResultCommitted") {const m=JSON.parse(this.bytes(String(d.manifest)).toString()); this.results.set(m.attempt.attemptId,m);}
-    if (e.type==="Accepted" || e.type==="Rejected") this.decisions.set(String(d.attempt),e.type);
+    if (e.type==="Accepted" || e.type==="Rejected") {
+      this.decisions.set(String(d.attempt),e.type);
+      this.reviews.set(String(d.attempt),this.toReceipt(e));
+    }
     if (e.type==="Accepted") this.accepted=String(d.attempt);
     this.events.push(e); this.requests.set(e.requestId,e);
   }
   private indexEvent(e: EventRecord) {
     this.index.prepare("INSERT INTO timeline VALUES (?,?,?)").run(e.seq,e.type,e.requestId);
+    this.index.prepare("UPDATE projection SET sequence=? WHERE id=1").run(e.seq);
   }
   commit(command: Command) {
+    this.assertHealthy();
     const {type,data,requestId}=command;
     const fingerprint=digest(canonical({type,data}));
     const prior=this.requests.get(requestId);
     if (prior) {
-      if (prior.fingerprint!==fingerprint) throw Error("Request identity conflict");
+      if (prior.fingerprint!==fingerprint) throw new ServiceError("REQUEST_ID_REUSED","Request identity conflict");
       return prior;
     }
     const original = {schema:2 as const, projectId:this.projectId, eventId:randomUUID(), actor:userInfo().username,
@@ -146,12 +164,50 @@ export class Project {
   private append(e: EventRecord) {
     const {type} = e;
     this.validate(e);
-    publish(path.join(this.dir,"events",this.name(e.seq)),Buffer.from(JSON.stringify(e)));
-    this.boundary(type==="RunRequested"?"intent":"event",type);
-    this.observe(e);
-    this.indexEvent(e);
+    try {
+      publish(path.join(this.dir,"events",this.name(e.seq)),Buffer.from(JSON.stringify(e)));
+      this.boundary(type==="RunRequested"?"intent":"event",type);
+      this.index.exec("BEGIN");
+      this.indexEvent(e);
+      this.index.exec("COMMIT");
+      this.observe(e);
+    } catch (error) {
+      this.needsRecovery=true;
+      throw new ServiceError("RECOVERY_REQUIRED", "Reopen project after write failure: " + (error as Error).message);
+    }
     this.boundary("index",type); this.boundary("ack",type);
     return e;
+  }
+  private toReceipt(e: EventRecord): Receipt {
+    if (e.type!=="Accepted" && e.type!=="Rejected") throw new ServiceError("REQUEST_ID_REUSED","ID belongs to another operation");
+    return {projectId:this.projectId, bindingId, requestId:e.requestId, seq:e.seq,
+      eventId:e.schema===2 ? e.eventId : this.projectId+"/"+e.seq, actor:e.schema===2 ? e.actor : null,
+      decision:e.type, candidate:String(e.data.attempt), ...(typeof e.data.reason==="string" ? {reason:e.data.reason} : {})};
+  }
+  checkProject(projectId: unknown) {
+    if (projectId!==this.projectId) throw new ServiceError("PROJECT_MISMATCH","This command belongs to a different project");
+  }
+  review(value: unknown) {
+    const r = reviewCommand(value);
+    this.checkProject(r.projectId);
+    return this.toReceipt(this.commit({requestId:r.requestId, type:r.decision, data:{attempt:r.candidate,
+      expectedTarget:r.expectedTarget, expectedAccepted:r.expectedAccepted, ...(r.reason===undefined ? {} : {reason:r.reason})}}));
+  }
+  receipt(projectId: unknown, requestId: unknown) {
+    this.assertHealthy();
+    this.checkProject(projectId);
+    if (!identifier(requestId)) throw new ServiceError("INVALID_REQUEST","Missing request ID");
+    const event=this.requests.get(requestId);
+    return event ? this.toReceipt(event) : null;
+  }
+  subscribe(projectId: unknown, after: number) {
+    this.assertHealthy();
+    this.checkProject(projectId);
+    if (!Number.isSafeInteger(after) || after<0 || after>this.events.length)
+      throw new ServiceError("INVALID_REQUEST","Cursor outside the journal");
+    const events=this.events.slice(after,after+256).map(e=>e.schema===2 ? e :
+      {...e,projectId:this.projectId,eventId:this.projectId+"/"+e.seq,actor:null});
+    return {projectId:this.projectId, events, sequence:this.events.length};
   }
   finish(requestId: string, manifest: ResultManifest) {
     const hash=this.json(manifest);
@@ -159,10 +215,11 @@ export class Project {
     return this.commit({requestId,type:"ResultCommitted",data:{manifest:hash}});
   }
   summary() {
-    return {sequence:this.events.length,target:this.target,accepted:this.accepted,attempts:[...this.jobs].map(([id,j])=>{
+    this.assertHealthy();
+    return {projectId:this.projectId,bindingId,sequence:this.events.length,target:this.target,accepted:this.accepted,attempts:[...this.jobs].map(([id,j])=>{
       const r=this.results.get(id);
       return {id,execution:r?"complete":"incomplete",freshness:j.target===this.target?"current":"stale",
-        review:this.decisions.get(id)??(r?"pending":null),published:this.accepted===id,
+        review:this.decisions.get(id)??(r?"pending":null),receipt:this.reviews.get(id)??null,published:this.accepted===id,
         period:r?.period,artifact:r?.artifact,checks:r?.checks};
     })};
   }
