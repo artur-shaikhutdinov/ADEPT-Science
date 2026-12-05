@@ -59,7 +59,9 @@ fn main() -> Result<(), Failure> {
         })
         .with_url(url)
         .with_navigation_handler(move |uri| uri==url || uri=="about:blank")
-        .with_on_page_load_handler(|event,_|stage(&format!("Page {event:?}")))
+        .with_on_page_load_handler(|event,_|stage(match event {
+            wry::PageLoadEvent::Started=>"Navigation started",wry::PageLoadEvent::Finished=>"Navigation finished"
+        }))
         .with_initialization_script(include_str!("../bridge.js"))
         .with_ipc_handler(move |message| {
             let Ok(msg) = serde_json::from_str::<Value>(message.body()) else { return };
