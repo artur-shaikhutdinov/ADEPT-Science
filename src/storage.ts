@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { userInfo } from "node:os";
 import { digest, type EventRecord, type ResultManifest, type Command } from "./contracts.ts";
 
 type Boundary = "intent" | "object" | "event" | "index" | "ack";
@@ -32,6 +33,7 @@ function canonical(value: unknown): string {
 }
 export class Project {
   readonly dir: string;
+  readonly projectId: string;
   readonly events: EventRecord[] = [];
   readonly jobs = new Map<string,Job>();
   readonly results = new Map<string,ResultManifest>();
@@ -43,23 +45,32 @@ export class Project {
   private index!: DatabaseSync;
   private boundary: (b: Boundary, kind: string)=>void;
 
-  constructor(root: string, boundary: (b: Boundary, kind: string)=>void = ()=>{}) {
+  constructor(root: string, boundary: (b: Boundary, kind: string)=>void = ()=>{}, archiveId?: string) {
     this.dir = path.resolve(root, ".adept");
     this.boundary = boundary;
     for (const part of ["events","objects/sha256"]) fs.mkdirSync(path.join(this.dir,part), {recursive:true});
     this.lock = new DatabaseSync(path.join(this.dir,"writer.sqlite"));
     try {
       this.lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+      const identity = path.join(this.dir, "project.json");
+      const meta = fs.existsSync(identity) ? JSON.parse(fs.readFileSync(identity, "utf8")) :
+        {schema: 1, projectId: archiveId ?? randomUUID()};
+      if (meta.schema !== 1 || typeof meta.projectId !== "string" ||
+          !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(meta.projectId)) throw Error("Invalid project identity");
+      this.projectId = meta.projectId;
       this.index = new DatabaseSync(path.join(this.dir,"index.sqlite"));
       this.index.exec("CREATE TABLE IF NOT EXISTS timeline(seq INTEGER PRIMARY KEY, kind TEXT, request TEXT UNIQUE); BEGIN; DELETE FROM timeline");
       for (const name of fs.readdirSync(path.join(this.dir,"events")).filter(n=>n.endsWith(".json")).sort()) {
-        if (name !== this.name(this.events.length+1)) throw Error("Journal sequence gap");
-        const event = JSON.parse(fs.readFileSync(path.join(this.dir,"events",name),"utf8"));
-        this.validate(event);
-        this.observe(event);
-        this.indexEvent(event);
+        try {
+          if (name !== this.name(this.events.length+1)) throw Error("Expected " + this.name(this.events.length+1));
+          const event = JSON.parse(fs.readFileSync(path.join(this.dir,"events",name),"utf8"));
+          this.validate(event);
+          this.observe(event);
+          this.indexEvent(event);
+        } catch (error) { throw Error("Cannot replay events/" + name + ": " + (error as Error).message); }
       }
       this.index.exec("COMMIT");
+      if (!fs.existsSync(identity)) publish(identity, Buffer.from(JSON.stringify(meta)));
     } catch (e) { this.index?.close(); this.lock.close(); throw e; }
   }
   close() { this.index.close(); this.lock.close(); }
@@ -77,7 +88,12 @@ export class Project {
   }
   json(value: unknown) { return this.put(Buffer.from(canonical(value))); }
   private validate(e: EventRecord) {
-    if (e.schema!==1 || e.seq!==this.events.length+1 || !e.requestId || this.requests.has(e.requestId)) throw Error("Invalid journal identity");
+    if ((e.schema!==1 && e.schema!==2) || e.seq!==this.events.length+1 || typeof e.requestId!=="string" || !e.requestId || this.requests.has(e.requestId)) throw Error("Invalid journal identity");
+    if (e.schema === 2) {
+      const {checksum, ...original} = e;
+      if (e.projectId !== this.projectId || !e.eventId || !e.actor || digest(canonical(original)) !== checksum)
+        throw Error("Invalid event identity or checksum");
+    }
     const d=e.data;
     if (e.fingerprint !== digest(canonical({type:e.type,data:d}))) throw Error("Journal fingerprint mismatch");
     switch(e.type) {
@@ -123,7 +139,12 @@ export class Project {
       if (prior.fingerprint!==fingerprint) throw Error("Request identity conflict");
       return prior;
     }
-    const e: EventRecord={schema:1,seq:this.events.length+1,requestId,type,data,fingerprint};
+    const original = {schema:2 as const, projectId:this.projectId, eventId:randomUUID(), actor:userInfo().username,
+      seq:this.events.length+1,requestId,type,data,fingerprint};
+    return this.append({...original, checksum:digest(canonical(original))});
+  }
+  private append(e: EventRecord) {
+    const {type} = e;
     this.validate(e);
     publish(path.join(this.dir,"events",this.name(e.seq)),Buffer.from(JSON.stringify(e)));
     this.boundary(type==="RunRequested"?"intent":"event",type);
@@ -160,21 +181,21 @@ export class Project {
     for(const m of this.results.values()) reachable.add(m.artifact);
     const objects=Object.fromEntries([...reachable].map(h=>[h,this.bytes(h).toString("base64")]));
     if(fs.existsSync(file)) throw Error("Archive path already exists");
-    publish(file,Buffer.from(JSON.stringify({schema:1,events:this.events,objects})));
+    publish(file,Buffer.from(JSON.stringify({schema:2,projectId:this.projectId,events:this.events,objects})));
   }
   static restore(archive: string, root: string) {
     if(fs.existsSync(root)) throw Error("Restore destination must be new");
     const data=JSON.parse(fs.readFileSync(archive,"utf8"));
-    if(data.schema!==1 || !Array.isArray(data.events)) throw Error("Unsupported archive");
+    if((data.schema!==1 && data.schema!==2) || (data.schema===2 && typeof data.projectId!=="string") || !Array.isArray(data.events)) throw Error("Unsupported archive");
     const staging=fs.mkdtempSync(path.join(path.dirname(path.resolve(root)),".restore-"));
     try {
-      const p=new Project(staging);
+      const p=new Project(staging, undefined, data.schema===2 ? data.projectId : undefined);
       try {
         for(const [hash,b64] of Object.entries(data.objects)) {
           if(typeof b64!=="string" || p.put(Buffer.from(b64,"base64"))!==hash) throw Error("Invalid archived object");
         }
         for(const event of data.events) {
-          p.validate(event); p.commit({requestId:event.requestId,type:event.type,data:event.data});
+          p.append(event);
         }
       } finally {p.close();}
       fs.renameSync(staging,root);
