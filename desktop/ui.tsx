@@ -17,6 +17,7 @@ function App(){
           const h=await api.request("inspect");
           if(h.sequence!==sequence){sequence=h.sequence;setHistory(h);}
           const job=await api.request("job");
+          let hasBacklog=false;
           if(job){
             if(job.id!==id){id=job.id;cursor=0;tail=[];}
             const page=await api.request("lines",id,cursor,1000);
@@ -25,9 +26,10 @@ function App(){
             }
             tail=tail.concat(page.lines).slice(-24);
             setLog({count:cursor,tail,job});
+            hasBacklog=page.next<page.total;
           }
           if(!ready){ready=true;requestAnimationFrame(()=>trial(api).catch(e=>setError(e.message)));}
-          await pause(40);
+          if(!hasBacklog)await pause(40);
         }
       }catch(e){if(!stopped)setError(e.message);}
     }

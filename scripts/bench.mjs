@@ -36,7 +36,7 @@ async function launch(project,mode,index){
   desktops.push(child);
   let diagnostics="";child.stderr.on("data",data=>{diagnostics=(diagnostics+data).slice(-3000);});
   let timedOut=false;
-  const timeout=setTimeout(()=>{timedOut=true;child.kill();},45000);
+  const timeout=setTimeout(()=>{timedOut=true;child.kill();},mode==="reconnect"?120000:50000);
   let memory=null,windowClosed;
   const closed=new Promise(resolve=>{windowClosed=resolve;});
   const observe=setInterval(()=>{

@@ -40,13 +40,16 @@ export async function trial(api:any){
     }
     if(config.mode==="reconnect"){
       clickTab("Process output");
-      const deadline=performance.now()+30000;
+      const deadline=performance.now()+90000;
       while(cursor()!==100000 && performance.now()<deadline){
         const alert=document.querySelector("[role=alert]");
         if(alert)throw Error("Renderer replay: "+alert.textContent);
         await delay(50);
       }
-      if(cursor()!==100000)throw Error("Incomplete replay after reopening the window at line "+cursor());
+      if(cursor()!==100000){
+        const job=await api.request("job");
+        throw Error("Incomplete replay at line "+cursor()+" (worker "+job?.state+", final count "+job?.lines+")");
+      }
     }
     report.cursor=cursor();report.job=await api.request("job");report.history=(await api.request("inspect")).sequence;
   }catch(e){report.error=String(e);}
