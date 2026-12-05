@@ -2,9 +2,9 @@
 
 **ADEPT Science** — a multi-harness **A**gent **D**evelopment **E**nvironment for the **P**hysical and **T**echnical Sciences. The scope includes physics, engineering, computer science and mathematics.
 
-## P0 architecture
+## Current prototype
 
-P0 is an unversioned engineering experiment for the first public release, v0.0.1.
+The local research prototype is the basis for the first public release, v0.0.1.
 The desktop and CLI share a local service. The project journal establishes which
 revisions exist. SHA-256 objects preserve their scientific inputs and outputs.
 SQLite indexes can be reconstructed by replay. An accepted publication and a
@@ -57,14 +57,12 @@ millimetre conversion error (failed trajectory check), and R2 (9 N/m, period
 2π/3 s, pending acceptance). Evidence links the SVG to the frozen worker, input,
 environment and both numerical verdicts. Export and restore require new destinations.
 
-### Harness qualification
+### Harness probes
 
-Live P0 probes completed on Windows with Codex CLI 0.173.0-alpha.4.1
-(`codex app-server`) and Kimi Code CLI 2.9.0 (`kimi acp`). Each returned the
-expected streamed marker, confirmed interruption of a second turn and issued
-a tool approval request which the client declined. The probes run in disposable
-directories. The fixtures contain protocol method names, normalized kinds and
-counts. Text, conversation identifiers and credentials are excluded.
+The probe supports Codex CLI through `codex app-server` and Kimi Code CLI
+through `kimi acp`. It checks a streamed response, interrupts a turn and
+declines a tool approval request in a disposable directory. The replay
+fixtures retain protocol method names, normalized event kinds and counts.
 
 To repeat with authenticated CLIs, run `node scripts/probe.ts codex .p0/codex.json`
 and `node scripts/probe.ts kimi .p0/kimi.json`. A project-local npm installation
@@ -73,10 +71,10 @@ sanitized packets from both real sessions.
 
 The v0.0.1 catalog covers Claude Code, Codex, OpenCode, Cursor, Google
 Antigravity, Kimi Code, MiniMax Code, ZCode, DeepSeek Harness and Qoder.
-P0 qualifies two live protocols. Multicore CPU instrumentation and the
-physical GPU correctness gate are scheduled for v0.0.2.
+Multicore CPU instrumentation and the physical GPU correctness gate are
+scheduled for v0.0.2.
 
-### Desktop acceptance
+### Run the desktop
 
 The CLI and Electron/React renderer connect to the same per-project service
 through a named pipe on Windows or a Unix-domain socket. Closing the window
@@ -86,84 +84,27 @@ leaves the writer and its worker alive. Open the restored project by setting
 In Results, select **Figure & evidence** on R2 to inspect the executed source,
 inputs and verification. Use **Notebook trace** for the recorded kernel example.
 
-The acceptance budgets fixed before measurement are 3 s median process-cold
-startup across five launches, 350 MiB idle process-tree working set, 200 MiB
-for the installer and 100 ms p95 text-input latency while consuming 100,000
-numbered lines. Startup ends when the renderer has read project state; OS
-filesystem caches are retained. Memory includes Chromium helpers and the
-independent project daemon. The input measurement spans a scheduled editing
-command through the next animation frame. All five startup samples and input samples travel
-with the CI commit SHA, OS, architecture and CPU model.
+### Test a packaged build
 
-Run `pnpm package` and `pnpm bench` on the target OS. Linux CI uses Xvfb.
+Install `psutil==7.2.2` in the benchmarking Python environment. Run
+`pnpm package` and `pnpm bench` on the target OS. Linux CI uses Xvfb.
 The benchmark starts the packaged executable, closes its window during a job,
 reconnects using the bundled CLI, opens a second window, and checks that all
 100,000 numbered records replay exactly. The service test separately checks
 that cancellation terminates both worker and grandchild. Stop an idle service
-with `node src/cli.ts shutdown PROJECT`. No release tag is created for P0.
+with `node src/cli.ts shutdown PROJECT`. Benchmark reports include the build
+SHA, host configuration, measured samples and budget misses.
 
 ### Comparing desktop shells
 
-Both hosts load the same React bundle and run the same renderer-side trial.
-The driver measures the time from a scheduled browser editing command through
-React input handling to the next animation frame. It takes 60 samples while
-the worker emits 100,000 lines and checks every line again after reconnecting.
-Install `psutil==7.2.2` in the benchmarking Python environment. An external
-observer sums resident bytes for distinct desktop, child and service PIDs.
-Shared memory pages may appear in several processes' working sets.
-
-The native comparison host uses the OS WebView and the installed Node 24
-runtime. After packaging Electron, run
+The Rust comparison host uses the OS WebView and the installed Node 24
+runtime. Both shells load the same React bundle and use the same project
+service and workload. After packaging Electron, run
 `cargo build --release --locked --manifest-path comparison/Cargo.toml`, then
 `node scripts/bench.mjs --webview` (under Xvfb on Linux). Linux builds require
-the WebKitGTK 4.1 development package. The comparison measures startup, idle
-memory, input and reconnect for this host. Installer size refers to the
-packaged Electron application. The comparison host is built from source.
+the WebKitGTK 4.1 development package. The comparison host is built from
+source.
 [Wry platform requirements](https://docs.rs/wry/0.58.2/wry/)
-
-### P0 acceptance results and desktop decision
-
-On a fresh Windows clone with Python 3.15.2, the restored journal contained
-10 events and retained R1 as its accepted revision. R1's period was π s and
-its maximum trajectory error was 1.76 × 10⁻¹¹ m. The intentional unit error
-produced a 99.9 m deviation and failed. The replacement R2 had period 2π/3 s
-and error 1.73 × 10⁻¹¹ m, with acceptance pending. The restored CLI evidence
-matched the original byte for byte. The packaged timeline also matched the
-CLI on the figure, inputs, executed source, environment and verdicts.
-
-| Platform and build | Host | Cold median | Idle RSS | Installer | Input p95 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Windows CI, `811ec83` | Electron | 0.606 s | 335 MiB | 117.15 MiB | 4.7 ms |
-| Windows CI, `811ec83` | WebView2 | 1.927 s | 358 MiB | — | 4.4 ms |
-| Windows workstation, `0f3f774` | Electron | 0.580 s | 443 MiB | 117.23 MiB | 4.6 ms |
-| Windows workstation, `0f3f774` | WebView2 | 0.713 s | 415 MiB | — | 2.4 ms |
-| Ubuntu CI with Xvfb, `811ec83` | Electron | 0.415 s | 852 MiB | 121.68 MiB | 5.3 ms |
-| Ubuntu CI with Xvfb, `811ec83` | WebKitGTK | 31.020 s | 613 MiB | — | 11.0 ms |
-| macOS CI, `0f3f774` | Electron | 1.014 s | 456 MiB | 115.44 MiB | 53.5 ms |
-| macOS CI, `0f3f774` | WKWebView | 2.278 s | 132 MiB | — | 17.0 ms |
-
-The Linux and Windows CI runners used AMD EPYC 7763 hosts. macOS used a
-virtual Apple M1. The local Windows machine used an Intel Core Ultra 9 275HX
-and 32 GiB RAM. The archived reports capture the full platform versions,
-samples, workload and build SHAs. The local Windows Electron trial measured
-the built NSIS package and ran its packaged executable. The Rust comparator
-uses a preinstalled Node runtime and has no installer measurement.
-
-Keep Electron as the reference host for the P0 prototype. It ran the same
-scientific and reconnect tests on all three operating systems. Its idle RSS
-exceeded the budget on Linux, macOS and the Windows workstation. The system
-WebView reduced idle RSS on macOS substantially. The Linux comparator still
-missed both startup and idle RSS budgets. Results on Windows varied by
-machine. The RSS misses remain open for public-release qualification. The
-350 MiB target is unchanged. The P0 comparison justifies retaining the
-shared service and frontend boundaries while the shell choice is reviewed
-for v0.0.1. The CI gate requires the packaged Electron reproduction on each
-platform and records individual budget misses for review. The experimental
-comparator has its own diagnostic steps and reports failures as warnings.
-WKWebView replay succeeded at `0f3f774`, with later runs exposing intermittent
-IPC timeouts on the macOS runner.
-
-[CI evidence for `0f3f774`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47465582712) · [CI evidence for `811ec83`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47466055432)
 
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
