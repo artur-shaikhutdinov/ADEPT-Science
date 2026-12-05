@@ -40,8 +40,9 @@ export function serve(root:string,p:Project) {
       buf+=data;if(buf.length>65536){sock.destroy();return;}if(!buf.includes("\n"))return;
       sock.off("data",read);
       try {const r=JSON.parse(buf);if(r.token!==token||!Array.isArray(r.args))throw Error("Invalid client");
-        const value=await dispatch(r.method,r.args);sock.end(JSON.stringify({ok:true,value}));
-      }catch(e){sock.end(JSON.stringify({ok:false,error:(e as Error).message}));}
+        const value=await dispatch(r.method,r.args);
+        sock.end(JSON.stringify({ok:true,value})+"\n");
+      }catch(e){sock.end(JSON.stringify({ok:false,error:(e as Error).message})+"\n");}
     };
     sock.on("data",read);
   });

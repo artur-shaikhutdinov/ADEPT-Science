@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::{env, fs, io::{Read, Write}, path::{Path, PathBuf}, process::Command,
+use std::{env, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::Command,
           thread, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoopBuilder}, window::WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
@@ -26,9 +26,9 @@ fn request(root: &Path, method: &str, args: &Value) -> Result<Value, Failure> {
     #[cfg(windows)]
     let mut socket = fs::OpenOptions::new().read(true).write(true).open(address)?;
     writeln!(socket, "{}", json!({"token":token,"method":method,"args":args}))?;
-    let mut bytes = Vec::new();
-    socket.read_to_end(&mut bytes)?;
-    let reply: Value = serde_json::from_slice(&bytes)?;
+    let mut line = String::new();
+    BufReader::new(socket).read_line(&mut line).map_err(|e|format!("{method} reply: {e}"))?;
+    let reply: Value = serde_json::from_str(&line)?;
     if reply["ok"] == true { Ok(reply["value"].clone()) } else { Err(reply["error"].to_string().into()) }
 }
 

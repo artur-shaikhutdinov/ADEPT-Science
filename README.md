@@ -157,8 +157,11 @@ missed both startup and idle RSS budgets. Results on Windows varied by
 machine. The RSS misses remain open for public-release qualification. The
 350 MiB target is unchanged. The P0 comparison justifies retaining the
 shared service and frontend boundaries while the shell choice is reviewed
-for v0.0.1. The CI gate fails on broken reproduction and records individual
-budget misses for review.
+for v0.0.1. The CI gate requires the packaged Electron reproduction on each
+platform and records individual budget misses for review. The experimental
+comparator has its own diagnostic steps and reports failures as warnings.
+WKWebView replay succeeded at `0f3f774`, with later runs exposing intermittent
+IPC timeouts on the macOS runner.
 
 [CI evidence for `0f3f774`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47465582712) · [CI evidence for `811ec83`](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/47466055432)
 
