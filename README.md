@@ -92,6 +92,25 @@ reconnects using the bundled CLI, opens a second window, and checks that all
 that cancellation terminates both worker and grandchild. Stop an idle service
 with `node src/cli.ts shutdown PROJECT`. No release tag is created for P0.
 
+### Comparing desktop shells
+
+Both hosts load the same React bundle and run the same renderer-side trial.
+The driver measures the time from a scheduled browser editing command through
+React input handling to the next animation frame. It takes 60 samples while
+the worker emits 100,000 lines and checks every line again after reconnecting.
+Install `psutil==7.2.2` in the benchmarking Python environment. An external
+observer sums resident bytes for distinct desktop, child and service PIDs.
+Shared memory pages may appear in several processes' working sets.
+
+The native comparison host uses the OS WebView and the installed Node 24
+runtime. After packaging Electron, run
+`cargo build --release --locked --manifest-path comparison/Cargo.toml`, then
+`node scripts/bench.mjs --webview` (under Xvfb on Linux). Linux builds require
+the WebKitGTK 4.1 development package. The comparison measures startup, idle
+memory, input and reconnect for this host. Installer size refers to the
+packaged Electron application. The comparison host is built from source.
+[Wry platform requirements](https://docs.rs/wry/0.58.2/wry/)
+
 # User Stories: Scientific ADE for engineering, computer, and physical-mathematical sciences
 
 **Format:** epic → stories with an ID, a role, acceptance criteria (AC), a MoSCoW priority, and a source of inspiration (which product does this today). Boundaries: **lab equipment management is excluded**; computational experiment and experimental data management, experiment theory, and mathematical statistics are in the core.

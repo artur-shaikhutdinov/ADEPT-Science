@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -25,12 +25,13 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -r science/requirements.txt
+      - run: python -m pip install psutil==7.2.2
       - run: pnpm install --frozen-lockfile
       - run: node node_modules/electron/install.js
       - run: pnpm test
       - name: Install Linux packaging and virtual display dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb
+        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 xvfb libwebkit2gtk-4.1-dev
       - run: pnpm package
       - name: Configure Chromium's packaged sandbox helper on the ephemeral runner
         if: runner.os == 'Linux'
@@ -43,9 +44,22 @@ jobs:
       - name: Measure the packaged Linux desktop
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm bench
+      - name: Build the Rust system-WebView comparator
+        run: cargo build --locked --manifest-path comparison/Cargo.toml --release
+      - name: Compare the same timeline and input workload
+        if: runner.os != 'Linux'
+        run: node scripts/bench.mjs --webview
+      - name: Compare the same timeline on WebKitGTK
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/bench.mjs --webview
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: p0-${{ matrix.os }}-${{ github.sha }}
-          path: release/p0-measurements.json
+          path: release/*measurements.json
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && success()
+        with:
+          name: windows-webview-comparator-${{ github.sha }}
+          path: comparison/target/release/adept-webview.exe

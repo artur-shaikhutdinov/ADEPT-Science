@@ -1,5 +1,6 @@
 import React,{useState,useEffect} from "react";
 import {createRoot} from "react-dom/client";
+import {trial} from "./trial.ts";
 const api=window.adept;
 const pause=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 function App(){
@@ -25,7 +26,7 @@ function App(){
             tail=tail.concat(page.lines).slice(-24);
             setLog({count:cursor,tail,job});
           }
-          if(!ready){ready=true;requestAnimationFrame(()=>api.ready());}
+          if(!ready){ready=true;requestAnimationFrame(()=>trial(api).catch(e=>setError(e.message)));}
           await pause(40);
         }
       }catch(e){if(!stopped)setError(e.message);}

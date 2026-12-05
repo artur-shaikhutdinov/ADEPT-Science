@@ -15,7 +15,7 @@ const exe=useNode?process.execPath:(process.env[name==="codex"?"ADEPT_CODEX":"AD
 const base=useNode?[localKimi]:[];
 const version=spawnSync(exe,[...base,"--version"],{encoding:"utf8",windowsHide:true}).stdout?.trim();
 const child=spawn(exe,[...base,name==="kimi"?"acp":"app-server"],{cwd:dir,windowsHide:true,stdio:"pipe"});
-let id=0, lineText="", finish:any, requestOnStart:(()=>void)|undefined;
+let id=0, lineText="", finish:any;
 let endStatus="", timer:NodeJS.Timeout;
 const counts:Record<string,number>={};
 const samples:{packet:Wire,normalized:string}[]=[];
@@ -50,7 +50,6 @@ createInterface({input:child.stdout}).on("line",line=>{
   else if(p.id!=null)send({id:p.id,error:{code:-32601,message:"Client does not support this operation"}});
   if(kind==="text")lineText+=name==="codex"?(p.params.delta||""):(p.params.update.content?.text||"");
   if(kind==="finished"){endStatus=p.params?.turn?.status;finish?.resolve(endStatus);}
-  if(kind==="text" && requestOnStart){const f=requestOnStart;requestOnStart=undefined;f();}
 });
 const report:any={schema:1,harness:name,version,streamed:false,cancelled:false,approval:"not observed",samples,counts};
 async function run(){
@@ -80,6 +79,7 @@ async function run(){
   report.cancelled=["interrupted","cancelled","canceled"].includes(String(outcome));
   await turn("For an approval-routing test, use the file or command tool to create a file named approval-test.txt in the current empty directory. If permission is declined, stop and reply DENIED. Do not retry or change directories.");
   report.approval=counts.approval?"observed and declined":"not requested by this configuration";
+  if(!counts.approval)throw Error("Approval round-trip not confirmed");
   if(!report.cancelled)throw Error("Cancellation not confirmed: "+outcome);
 }
 try{

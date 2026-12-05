@@ -12,6 +12,7 @@ const token=randomBytes(32).toString("hex");
 const endpoint=address(root);
 if(process.platform!=="win32" && fs.existsSync(endpoint))fs.unlinkSync(endpoint);
 fs.writeFileSync(path.join(p.dir,"session.key"),token,{mode:0o600});
+fs.writeFileSync(path.join(p.dir,"endpoint"),endpoint,{mode:0o600});
 let busy=false;
 async function dispatch(method:string,a:any[]){
   switch(method){
