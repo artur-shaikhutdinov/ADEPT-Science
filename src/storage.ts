@@ -1,0 +1,183 @@
+import { DatabaseSync } from "node:sqlite";
+import * as fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { digest, type EventRecord, type ResultManifest, type Command } from "./contracts.ts";
+
+type Boundary = "intent" | "object" | "event" | "index" | "ack";
+type Job = { target: string; source: string; environment: string };
+export function syncDir(dir: string) {
+  // Windows does not expose directory fsync through node:fs. P0 tests process death.
+  if (process.platform === "win32") return;
+  const fd = fs.openSync(dir, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+function publish(file: string, bytes: Buffer) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+  syncDir(path.dirname(file));
+}
+function checkHash(hash: unknown): asserts hash is string {
+  if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid object digest");
+}
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  if (value && typeof value === "object") {
+    return "{" + Object.entries(value).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([k,v]) => JSON.stringify(k) + ":" + canonical(v)).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+export class Project {
+  readonly dir: string;
+  readonly events: EventRecord[] = [];
+  readonly jobs = new Map<string,Job>();
+  readonly results = new Map<string,ResultManifest>();
+  readonly decisions = new Map<string,string>();
+  accepted: string | null = null;
+  target = "";
+  private requests = new Map<string,EventRecord>();
+  private lock: DatabaseSync;
+  private index!: DatabaseSync;
+  private boundary: (b: Boundary, kind: string)=>void;
+
+  constructor(root: string, boundary: (b: Boundary, kind: string)=>void = ()=>{}) {
+    this.dir = path.resolve(root, ".adept");
+    this.boundary = boundary;
+    for (const part of ["events","objects/sha256"]) fs.mkdirSync(path.join(this.dir,part), {recursive:true});
+    this.lock = new DatabaseSync(path.join(this.dir,"writer.sqlite"));
+    try {
+      this.lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+      this.index = new DatabaseSync(path.join(this.dir,"index.sqlite"));
+      this.index.exec("CREATE TABLE IF NOT EXISTS timeline(seq INTEGER PRIMARY KEY, kind TEXT, request TEXT UNIQUE); BEGIN; DELETE FROM timeline");
+      for (const name of fs.readdirSync(path.join(this.dir,"events")).filter(n=>n.endsWith(".json")).sort()) {
+        if (name !== this.name(this.events.length+1)) throw Error("Journal sequence gap");
+        const event = JSON.parse(fs.readFileSync(path.join(this.dir,"events",name),"utf8"));
+        this.validate(event);
+        this.observe(event);
+        this.indexEvent(event);
+      }
+      this.index.exec("COMMIT");
+    } catch (e) { this.index?.close(); this.lock.close(); throw e; }
+  }
+  close() { this.index.close(); this.lock.close(); }
+  private name(n: number) { return String(n).padStart(12,"0") + ".json"; }
+  private objectFile(hash: string) { checkHash(hash); return path.join(this.dir,"objects","sha256",hash); }
+  bytes(hash: string) {
+    const bytes = fs.readFileSync(this.objectFile(hash));
+    if (digest(bytes)!==hash) throw Error("Corrupt local object " + hash);
+    return bytes;
+  }
+  put(bytes: Buffer) {
+    const hash=digest(bytes), filename=this.objectFile(hash);
+    if (fs.existsSync(filename)) this.bytes(hash); else publish(filename,bytes);
+    return hash;
+  }
+  json(value: unknown) { return this.put(Buffer.from(canonical(value))); }
+  private validate(e: EventRecord) {
+    if (e.schema!==1 || e.seq!==this.events.length+1 || !e.requestId || this.requests.has(e.requestId)) throw Error("Invalid journal identity");
+    const d=e.data;
+    if (e.fingerprint !== digest(canonical({type:e.type,data:d}))) throw Error("Journal fingerprint mismatch");
+    switch(e.type) {
+      case "TargetChanged": this.bytes(String(d.target)); break;
+      case "RunRequested":
+        if (this.jobs.has(String(d.attempt))) throw Error("Attempt already exists");
+        for (const k of ["target","source","environment"]) this.bytes(String(d[k]));
+        break;
+      case "ResultCommitted": {
+        const m: ResultManifest=JSON.parse(this.bytes(String(d.manifest)).toString());
+        const job=this.jobs.get(m.attempt.attemptId);
+        if (!job || this.results.has(m.attempt.attemptId) || m.schema!==1 || job.target!==m.attempt.inputRevision || job.source!==m.attempt.source || job.environment!==m.attempt.environment) throw Error("Manifest disagrees with attempt");
+        if (!Number.isFinite(m.period) || !m.checks.length || !m.checks.every(c=>typeof c.passed==="boolean" && Number.isFinite(c.observed))) throw Error("Invalid scientific result");
+        this.bytes(m.artifact);
+        break;
+      }
+      case "Accepted": case "Rejected": {
+        const result=this.results.get(String(d.attempt));
+        if (!result || d.expectedAccepted!==this.accepted || d.expectedTarget!==this.target || this.decisions.has(String(d.attempt))) throw Error("Review conflict");
+        if (e.type==="Accepted" && (result.attempt.inputRevision!==this.target || result.checks.some(c=>!c.passed))) throw Error("Stale or failed candidate");
+        break;
+      }
+      default: throw Error("Unknown event type " + e.type);
+    }
+  }
+  private observe(e: EventRecord) {
+    const d=e.data;
+    if (e.type==="TargetChanged") this.target=String(d.target);
+    if (e.type==="RunRequested") this.jobs.set(String(d.attempt), {target:String(d.target),source:String(d.source),environment:String(d.environment)});
+    if (e.type==="ResultCommitted") {const m=JSON.parse(this.bytes(String(d.manifest)).toString()); this.results.set(m.attempt.attemptId,m);}
+    if (e.type==="Accepted" || e.type==="Rejected") this.decisions.set(String(d.attempt),e.type);
+    if (e.type==="Accepted") this.accepted=String(d.attempt);
+    this.events.push(e); this.requests.set(e.requestId,e);
+  }
+  private indexEvent(e: EventRecord) {
+    this.index.prepare("INSERT INTO timeline VALUES (?,?,?)").run(e.seq,e.type,e.requestId);
+  }
+  commit(command: Command) {
+    const {type,data,requestId}=command;
+    const fingerprint=digest(canonical({type,data}));
+    const prior=this.requests.get(requestId);
+    if (prior) {
+      if (prior.fingerprint!==fingerprint) throw Error("Request identity conflict");
+      return prior;
+    }
+    const e: EventRecord={schema:1,seq:this.events.length+1,requestId,type,data,fingerprint};
+    this.validate(e);
+    publish(path.join(this.dir,"events",this.name(e.seq)),Buffer.from(JSON.stringify(e)));
+    this.boundary(type==="RunRequested"?"intent":"event",type);
+    this.observe(e);
+    this.indexEvent(e);
+    this.boundary("index",type); this.boundary("ack",type);
+    return e;
+  }
+  finish(requestId: string, manifest: ResultManifest) {
+    const hash=this.json(manifest);
+    this.boundary("object","ResultCommitted");
+    return this.commit({requestId,type:"ResultCommitted",data:{manifest:hash}});
+  }
+  summary() {
+    return {sequence:this.events.length,target:this.target,accepted:this.accepted,attempts:[...this.jobs].map(([id,j])=>{
+      const r=this.results.get(id);
+      return {id,execution:r?"complete":"incomplete",freshness:j.target===this.target?"current":"stale",
+        review:this.decisions.get(id)??(r?"pending":null),published:this.accepted===id,
+        period:r?.period,artifact:r?.artifact,checks:r?.checks};
+    })};
+  }
+  evidence(id: string) {
+    const m=this.results.get(id); if(!m) throw Error("No committed result for attempt");
+    return {manifest:m, input:JSON.parse(this.bytes(m.attempt.inputRevision).toString()),
+      source:this.bytes(m.attempt.source).toString(), environment:JSON.parse(this.bytes(m.attempt.environment).toString())};
+  }
+  archive(file: string) {
+    const reachable=new Set<string>();
+    for(const e of this.events) {
+      if(e.type==="TargetChanged") reachable.add(String(e.data.target));
+      if(e.type==="RunRequested") for(const k of ["target","source","environment"]) reachable.add(String(e.data[k]));
+      if(e.type==="ResultCommitted") reachable.add(String(e.data.manifest));
+    }
+    for(const m of this.results.values()) reachable.add(m.artifact);
+    const objects=Object.fromEntries([...reachable].map(h=>[h,this.bytes(h).toString("base64")]));
+    if(fs.existsSync(file)) throw Error("Archive path already exists");
+    publish(file,Buffer.from(JSON.stringify({schema:1,events:this.events,objects})));
+  }
+  static restore(archive: string, root: string) {
+    if(fs.existsSync(root)) throw Error("Restore destination must be new");
+    const data=JSON.parse(fs.readFileSync(archive,"utf8"));
+    if(data.schema!==1 || !Array.isArray(data.events)) throw Error("Unsupported archive");
+    const staging=fs.mkdtempSync(path.join(path.dirname(path.resolve(root)),".restore-"));
+    try {
+      const p=new Project(staging);
+      try {
+        for(const [hash,b64] of Object.entries(data.objects)) {
+          if(typeof b64!=="string" || p.put(Buffer.from(b64,"base64"))!==hash) throw Error("Invalid archived object");
+        }
+        for(const event of data.events) {
+          p.validate(event); p.commit({requestId:event.requestId,type:event.type,data:event.data});
+        }
+      } finally {p.close();}
+      fs.renameSync(staging,root);
+    } finally {if(fs.existsSync(staging)) fs.rmSync(staging,{recursive:true,force:true});}
+  }
+}

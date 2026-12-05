@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "harness": "codex",
+  "version": "codex-cli 0.173.0-alpha.4.1",
+  "streamed": true,
+  "cancelled": true,
+  "approval": "observed and declined",
+  "samples": [
+    {
+      "packet": {
+        "method": "turn/started"
+      },
+      "normalized": "started"
+    },
+    {
+      "packet": {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "delta": "[redacted]"
+        }
+      },
+      "normalized": "text"
+    },
+    {
+      "packet": {
+        "method": "turn/completed"
+      },
+      "normalized": "finished"
+    },
+    {
+      "packet": {
+        "method": "item/commandExecution/requestApproval",
+        "id": 1
+      },
+      "normalized": "approval"
+    }
+  ],
+  "counts": {
+    "other": 49,
+    "started": 3,
+    "text": 23,
+    "finished": 3,
+    "approval": 1
+  },
+  "protocol": "codex-app-server"
+}

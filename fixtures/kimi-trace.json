@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "harness": "kimi",
+  "version": "2.9.0",
+  "streamed": true,
+  "cancelled": true,
+  "approval": "observed and declined",
+  "samples": [
+    {
+      "packet": {
+        "method": "session/update",
+        "params": {
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": "[redacted]"
+            }
+          }
+        }
+      },
+      "normalized": "text"
+    },
+    {
+      "packet": {
+        "method": "session/request_permission",
+        "id": 1
+      },
+      "normalized": "approval"
+    }
+  ],
+  "counts": {
+    "other": 119,
+    "text": 13,
+    "approval": 1
+  },
+  "protocol": 1
+}
