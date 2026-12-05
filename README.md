@@ -88,6 +88,29 @@ it looks up the receipt. If it is absent, **Retry original decision** sends
 the saved command with its original preconditions. Reopening an older P0
 project preserves its events and displays an unknown author for legacy decisions.
 
+### Run sandboxed scientific scripts (V-02)
+
+Core modules live under `packages/contracts`, `packages/domain`, `packages/storage`
+(with incremental SQLite projection), and `packages/execution` (frozen dirty/untracked
+input snapshots, OS sandbox drivers for Linux `bwrap`, macOS `sandbox-exec`, and
+Windows Win32 Job Object / AppContainer, plus process-tree supervision and
+reconciliation).
+
+```sh
+node src/cli.ts sandbox-probe .p0/v02-demo
+node src/cli.ts run .p0/v02-demo '{"attemptId":"a1","requestId":"r1","entrypointPath":"solver.py","inputPaths":["case.json"]}'
+node src/cli.ts run-status .p0/v02-demo a1
+node src/cli.ts run-logs .p0/v02-demo a1 stdout 0 65536
+node src/cli.ts run-cancel .p0/v02-demo a1
+node src/cli.ts verify .p0/v02-demo
+pnpm test:v02
+```
+
+`pnpm test:v02` exercises dirty source and untracked input freezing, post-launch
+mutations, process-tree cancellation, uncertain attempt reconciliation (`unknown` /
+`ATTEMPT_UNCERTAIN`), and portable export/restore, writing `release/v02-sandbox.json`.
+[Cross-platform sandbox checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v02.yml)
+
 ### Reproduce the scientific trace
 
 Install the scientific libraries with `python -m pip install -r science/requirements.txt`.

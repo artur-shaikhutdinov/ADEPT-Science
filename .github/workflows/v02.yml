@@ -1,0 +1,48 @@
+name: V-02 sandboxed script runner
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "v0.0.1/v-02-sandbox-runner"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r science/requirements.txt
+      - run: pnpm install --frozen-lockfile
+      - name: Build Windows sandbox helper
+        if: runner.os == 'Windows'
+        run: pnpm build:win-sandbox
+      - name: Install and enable Linux bubblewrap sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm test:v02
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v02-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: release/v02-sandbox.json
+          if-no-files-found: warn
