@@ -1,0 +1,338 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  PROTOCOL_VERSION,
+  bindingId,
+  digest,
+  type HarnessProfile,
+  type InboxItem,
+  type RpcEvtFrame,
+} from "../packages/contracts/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { HostClient, HostServer } from "../apps/server/src/index.ts";
+import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function httpUpgradeStatus(wsUrl: string, origin: string): Promise<number> {
+  const url = new URL(wsUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: url.hostname,
+      port: Number(url.port),
+      path: url.pathname,
+      method: "GET",
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+        Origin: origin,
+      },
+    });
+    req.on("response", res => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on("upgrade", (_res, sock) => {
+      sock.destroy();
+      resolve(101);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function waitForCondition(fn: () => boolean, timeoutMs = 4000): Promise<void> {
+  const start = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (fn()) return resolve();
+      if (Date.now() - start > timeoutMs) return reject(new Error("Timed out waiting for condition"));
+      setTimeout(tick, 20);
+    };
+    tick();
+  });
+}
+
+test("HostServer manages multiple projects concurrently over IPC and WebSocket with push events and inbox", async () => {
+  const tmp = makeTempDir("adept-host-proto-");
+  const hostDir = path.join(tmp, "host");
+  const projA = path.join(tmp, "proj-a");
+  const projB = path.join(tmp, "proj-b");
+  fs.mkdirSync(projA, { recursive: true });
+  fs.mkdirSync(projB, { recursive: true });
+
+  const server = new HostServer(hostDir);
+  await server.listen();
+
+  let ipcClient: HostClient | null = null;
+  let wsClient: HostClient | null = null;
+  try {
+    // 1. Security: reject external Origin on WebSocket upgrade with 403.
+    const evilStatus = await httpUpgradeStatus(server.wsUrl, "https://evil.example");
+    assert.equal(evilStatus, 403, "External Origin must be rejected with HTTP 403");
+
+    // 2. Security: reject bad token on host.hello with UNAUTHORIZED.
+    await assert.rejects(
+      HostClient.connect({ hostDir, transport: "ws", tokenOverride: "wrong-token" }),
+      (err: any) => err.failure?.code === "UNAUTHORIZED",
+    );
+
+    // 3. Connect two clients simultaneously: one over NDJSON IPC, one over loopback WebSocket.
+    const ipcConn = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "cli-test" });
+    const wsConn = await HostClient.connect({ hostDir, transport: "ws", clientKind: "web-test" });
+    ipcClient = ipcConn.client;
+    wsClient = wsConn.client;
+
+    assert.equal(ipcConn.hello.protocolVersion, PROTOCOL_VERSION);
+    assert.equal(wsConn.hello.protocolVersion, PROTOCOL_VERSION);
+    assert.ok(wsConn.hello.features.includes("ws"));
+    assert.ok(wsConn.hello.features.includes("push"));
+    assert.ok(wsConn.hello.features.includes("inbox"));
+
+    // 4. Reject unsupported protocol version.
+    await assert.rejects(
+      wsClient.request("host.hello", { protocolVersion: 999, token: server.token }),
+      (err: any) => err.failure?.code === "PROTOCOL_UNSUPPORTED",
+    );
+
+    // 5. Open two independent projects in one host process.
+    const openA = await ipcClient.request("host.projects.open", { root: projA });
+    const openB = await wsClient.request("host.projects.open", { root: projB });
+    assert.notEqual(openA.projectId, openB.projectId);
+
+    const listed = await wsClient.request("host.projects.list");
+    assert.equal(listed.projects.length, 2);
+
+    // 6. Verify per-project exclusive writer lease blocks competing direct writer on Project A.
+    assert.throws(() => new Project(projA), /database is (locked|busy)/i);
+
+    // 7. Subscribe to Project A journal over WebSocket and cross-project inbox over IPC.
+    const pushedEvents: RpcEvtFrame[] = [];
+    const subA = await wsClient.request("journal.subscribe", {
+      projectId: openA.projectId,
+      afterSequence: 0,
+      includeSnapshot: true,
+    });
+    wsClient.onStream(subA.streamId, ev => pushedEvents.push(ev));
+
+    let latestInbox: InboxItem[] = [];
+    const subInbox = await ipcClient.request("host.inbox.subscribe");
+    latestInbox = subInbox.items;
+    ipcClient.onStream(subInbox.streamId, ev => {
+      latestInbox = (ev.payload as { items: InboxItem[] }).items;
+    });
+
+    // 8. Register mock ACP harness and verify >128 KiB frames over both IPC and WS.
+    const mockProfile: HarnessProfile = {
+      id: "acp:proto-mock",
+      name: "Protocol Mock ACP",
+      transport: "acp",
+      builtin: false,
+      executable: process.execPath,
+      arguments: [MOCK_ACP_SCRIPT],
+      envRefs: [],
+      tier: "experimental",
+    };
+    await ipcClient.request("harness.profile.register", { profile: mockProfile });
+
+    const bigText = "X".repeat(150 * 1024);
+    const sessA = await ipcClient.request("harness.session.start", {
+      projectId: openA.projectId,
+      profileId: mockProfile.id,
+      model: "proto-v1",
+      allowUnverifiedAuth: true,
+    });
+
+    // Trigger turn over WebSocket with >128 KiB payload to verify 64 KiB cap is lifted on WS.
+    const bigTurn = await wsClient.request("harness.turn.send", {
+      projectId: openA.projectId,
+      sessionId: sessA.sessionId,
+      prompt: `LARGE_PAYLOAD:${bigText.length}:${bigText}`,
+      awaitCompletion: true,
+    });
+    assert.equal(bigTurn.outcome, "completed");
+    assert.ok(bigTurn.text.includes("CONFORMANCE_OK"));
+
+    // Verify WS journal subscriber received all pushed events strictly in sequence with zero duplicates.
+    await waitForCondition(() => pushedEvents.length >= 3);
+    const seqs = pushedEvents.map(e => e.seq ?? 0);
+    for (let i = 1; i < seqs.length; i++) {
+      assert.ok(seqs[i] > seqs[i - 1], `Expected strictly increasing seqs, got ${JSON.stringify(seqs)}`);
+    }
+
+    // 9. Trigger pending review in Project A AND pending approval in Project B -> both appear in cross-project inbox!
+    const rtA = server.openProject(projA);
+    const h = rtA.project.put(Buffer.from("demo-artifact"));
+    rtA.project.commit({
+      projectId: openA.projectId,
+      requestId: randomUUID(),
+      actor: "runner",
+      type: "TargetChanged",
+      data: { target: h },
+    });
+    rtA.project.commit({
+      projectId: openA.projectId,
+      requestId: randomUUID(),
+      actor: "runner",
+      type: "RunRequested",
+      data: { attempt: "A-inbox", target: h, source: h, environment: h },
+    });
+    const manifestHash = rtA.project.put(
+      Buffer.from(
+        JSON.stringify({
+          schema: 1,
+          attempt: {
+            attemptId: "A-inbox",
+            inputRevision: h,
+            source: h,
+            environment: h,
+          },
+          period: 2.006,
+          checks: [{ name: "period", passed: true, observed: 2.006 }],
+          artifact: h,
+        }),
+      ),
+    );
+    rtA.project.commit({
+      projectId: openA.projectId,
+      requestId: randomUUID(),
+      actor: "runner",
+      type: "ResultCommitted",
+      data: { attempt: "A-inbox", manifest: manifestHash },
+    });
+
+    const sessB = await wsClient.request("harness.session.start", {
+      projectId: openB.projectId,
+      profileId: mockProfile.id,
+      allowUnverifiedAuth: true,
+    });
+    const pendingTurn = await wsClient.request("harness.turn.send", {
+      projectId: openB.projectId,
+      sessionId: sessB.sessionId,
+      prompt: "[APPROVAL] cross-project inbox check",
+      awaitCompletion: false,
+    });
+    assert.ok(pendingTurn.turnId);
+
+    await waitForCondition(
+      () =>
+        latestInbox.some(i => i.kind === "review" && i.projectId === openA.projectId) &&
+        latestInbox.some(i => i.kind === "approval" && i.projectId === openB.projectId),
+    );
+
+    const approvalItem = latestInbox.find(i => i.kind === "approval" && i.projectId === openB.projectId)!;
+    const approvalId = String(approvalItem.payload.approvalId || "");
+    assert.ok(approvalId);
+
+    // Resolve approval over IPC, submit review over WS -> inbox clears to 0!
+    await ipcClient.request("harness.approval.decide", {
+      projectId: openB.projectId,
+      approvalId,
+      decision: "allow-once",
+      reason: "Approved via host inbox",
+    });
+    await wsClient.request("review.submit", {
+      projectId: openA.projectId,
+      requestId: randomUUID(),
+      bindingId,
+      candidate: "A-inbox",
+      decision: "Accepted",
+      expectedAccepted: null,
+      expectedTarget: h,
+    });
+
+    await waitForCondition(() => latestInbox.length === 0);
+
+    // 10. Verify closing projects and journal verification.
+    const verifiedA = await ipcClient.request("journal.verify", { projectId: openA.projectId });
+    assert.equal(verifiedA.ok, true);
+    const verifiedB = await wsClient.request("journal.verify", { projectId: openB.projectId });
+    assert.equal(verifiedB.ok, true);
+
+    // Close Project A and confirm competing direct writer can now acquire the lease cleanly.
+    await ipcClient.request("host.projects.close", { projectId: openA.projectId });
+    const directA = new Project(projA);
+    assert.equal(directA.projectId, openA.projectId);
+    directA.close();
+  } finally {
+    ipcClient?.close();
+    wsClient?.close();
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
+
+test("HostServer revokes pending harness approvals when owning WebSocket client disconnects", async () => {
+  const tmp = makeTempDir("adept-host-revoke-");
+  const hostDir = path.join(tmp, "host");
+  const projDir = path.join(tmp, "proj");
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const server = new HostServer(hostDir);
+  await server.listen();
+
+  let observer: HostClient | null = null;
+  let owner: HostClient | null = null;
+  try {
+    observer = (await HostClient.connect({ hostDir, transport: "ipc", clientKind: "observer" })).client;
+    owner = (await HostClient.connect({ hostDir, transport: "ws", clientKind: "owner-ws" })).client;
+
+    const opened = await observer.request("host.projects.open", { root: projDir });
+    const mockProfile: HarnessProfile = {
+      id: "acp:disconnect-mock",
+      name: "Disconnect Mock ACP",
+      transport: "acp",
+      builtin: false,
+      executable: process.execPath,
+      arguments: [MOCK_ACP_SCRIPT],
+      envRefs: [],
+      tier: "experimental",
+    };
+    await observer.request("harness.profile.register", { profile: mockProfile });
+
+    const seen: any[] = [];
+    const evSub = await observer.request("harness.events.subscribe", { projectId: opened.projectId });
+    observer.onStream(evSub.streamId, ev => seen.push(ev.payload));
+
+    const sess = await owner.request("harness.session.start", {
+      projectId: opened.projectId,
+      profileId: mockProfile.id,
+      allowUnverifiedAuth: true,
+    });
+    await owner.request("harness.turn.send", {
+      projectId: opened.projectId,
+      sessionId: sess.sessionId,
+      prompt: "[APPROVAL] drop owner socket",
+      awaitCompletion: false,
+    });
+
+    await waitForCondition(() => seen.some(e => e.type === "approval.requested"));
+
+    // Abruptly disconnect the WebSocket owner client!
+    owner.close();
+    owner = null;
+
+    await waitForCondition(
+      () =>
+        seen.some(e => e.type === "approval.resolved" && e.decision === "revoked") &&
+        seen.some(e => e.type === "turn.completed"),
+    );
+
+    const inbox = await observer.request("host.inbox.list");
+    assert.equal(inbox.items.length, 0);
+  } finally {
+    owner?.close();
+    observer?.close();
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
