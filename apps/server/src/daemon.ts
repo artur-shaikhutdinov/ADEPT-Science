@@ -1,8 +1,21 @@
+import * as fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { HostServer, resolveHostDir } from "./host.ts";
+
+function resolveStaticWebDir(): string | undefined {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(here, "web"),
+    path.resolve(here, "../../../dist/web"),
+    path.resolve(process.cwd(), "dist/web"),
+  ];
+  return candidates.find(dir => fs.existsSync(path.join(dir, "index.html")));
+}
 
 const hostDir = resolveHostDir(process.argv[2]);
 try {
-  const server = new HostServer(hostDir);
+  const server = new HostServer(hostDir, {}, { staticWebDir: resolveStaticWebDir() });
   await server.listen();
   process.disconnect?.();
 } catch (error) {

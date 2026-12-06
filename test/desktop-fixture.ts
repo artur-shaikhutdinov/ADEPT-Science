@@ -1,89 +1,296 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
-import {randomBytes} from "node:crypto";
-import {execFile,spawn} from "node:child_process";
-import {once} from "node:events";
-import {createRequire} from "node:module";
-import {promisify} from "node:util";
-import {setTimeout as pause} from "node:timers/promises";
-import {address,call,entry} from "../src/local.ts";
-import {failureOf} from "../src/review.ts";
+import { randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { setTimeout as pause } from "node:timers/promises";
+import {
+  createLoopbackWsServer,
+  HostClient,
+  readHostConnectionInfo,
+  type WsPeer,
+} from "../apps/server/src/index.ts";
+import type { RpcReqFrame, RpcResFrame } from "../packages/contracts/src/index.ts";
 
-export async function until<T>(read:()=>Promise<T>, matches:(value:T)=>boolean, label:string):Promise<T>{
-  let last:T|undefined;
-  const end=Date.now()+25000;
-  while(Date.now()<end){
-    last=await read();
-    if(matches(last))return last;
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+export async function until<T>(read: () => Promise<T>, matches: (value: T) => boolean, label: string): Promise<T> {
+  let last: T | undefined;
+  const end = Date.now() + 30000;
+  while (Date.now() < end) {
+    last = await read();
+    if (matches(last)) return last;
     await pause(30);
   }
-  throw Error(label+" timed out. Last observation: "+JSON.stringify(last));
+  throw Error(label + " timed out. Last observation: " + JSON.stringify(last));
 }
-export async function cli(root:string,method:string,...args:string[]){
-  try {const {stdout}=await promisify(execFile)(process.execPath,[entry("cli"),method,root,...args],{timeout:35000});
-    return {status:0,value:JSON.parse(stdout)};
-  }catch(e){if(e.code!==1)throw e;return {status:1,value:JSON.parse(e.stderr.trim())};}
+
+export async function cli(
+  hostDir: string,
+  root: string,
+  method: string,
+  args: string[] = [],
+  envExtra: Record<string, string> = {},
+) {
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [CLI, method, root, ...args], {
+      timeout: 35000,
+      env: { ...process.env, ADEPT_HOST_DIR: hostDir, ...envExtra },
+      windowsHide: true,
+    });
+    return { status: 0, value: stdout.trim() ? JSON.parse(stdout) : null };
+  } catch (e: any) {
+    if (e.code !== 1) throw e;
+    return { status: 1, value: JSON.parse(String(e.stderr || "").trim()) };
+  }
 }
-export async function desktop(profile:string,project:string,base:string){
-  const folder=fs.mkdtempSync(path.join(base,"driver-"));
-  const env={...process.env,ADEPT_PROJECT:project,ADEPT_PROFILE:profile,ADEPT_DRIVER:folder};
+
+export async function hostCall(hostDir: string, method: string, params: Record<string, unknown> = {}, projectId?: string) {
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  try {
+    return await client.request(method, params, projectId ? { projectId } : undefined);
+  } finally {
+    client.close();
+  }
+}
+
+export async function desktop(
+  profile: string,
+  project: string,
+  base: string,
+  opts: { hostDir?: string; wsUrl?: string; token?: string } = {},
+) {
+  const folder = fs.mkdtempSync(path.join(base, "driver-"));
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ADEPT_PROJECT: project,
+    ADEPT_PROFILE: profile,
+    ADEPT_DRIVER: folder,
+    ...(opts.hostDir ? { ADEPT_HOST_DIR: opts.hostDir } : {}),
+    ...(opts.wsUrl ? { ADEPT_WS_URL: opts.wsUrl } : {}),
+    ...(opts.token ? { ADEPT_HOST_TOKEN: opts.token } : {}),
+  };
   delete env.ELECTRON_RUN_AS_NODE;
-  const electron=createRequire(import.meta.url)("electron");
-  const child=spawn(electron,[path.resolve("test/desktop-driver.cjs")],{env,stdio:"inherit",windowsHide:true});
-  const exited=once(child,"exit");
-  let sequence=0;
-  async function run(action:string){
-    const file=path.join(folder,++sequence+".json");
-    fs.writeFileSync(file+".tmp",JSON.stringify({action}));fs.renameSync(file+".tmp",file);
-    await until(async()=>{
-      if(child.exitCode!==null || child.signalCode)throw Error("Electron exited while waiting for "+action);
-      return fs.existsSync(file+".reply");
-    },Boolean,action);
-    const result=JSON.parse(fs.readFileSync(file+".reply","utf8"));
-    assert.ok(!result.error,result.error);
+  const electron = createRequire(import.meta.url)("electron");
+  const child = spawn(electron, [path.resolve("test/desktop-driver.cjs")], {
+    env: env as NodeJS.ProcessEnv,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  const exited = once(child, "exit");
+  let sequence = 0;
+
+  async function run(action: string, payload?: unknown) {
+    const file = path.join(folder, ++sequence + ".json");
+    fs.writeFileSync(file + ".tmp", JSON.stringify({ action, payload }));
+    fs.renameSync(file + ".tmp", file);
+    await until(
+      async () => {
+        if (child.exitCode !== null || child.signalCode) {
+          throw Error("Electron exited while waiting for " + action);
+        }
+        return fs.existsSync(file + ".reply");
+      },
+      Boolean,
+      action,
+    );
+    const result = JSON.parse(fs.readFileSync(file + ".reply", "utf8"));
+    assert.ok(!result.error, result.error);
     return result;
   }
-  return {run, state:(matches:(s:any)=>boolean,label:string)=>until(()=>run("read"),matches,label),
-    async close(){
-      if(child.exitCode===null && !child.signalCode){
-        try{await run("close");}catch(err){if(child.exitCode===null && !child.signalCode){child.kill();throw err;}}
+
+  return {
+    run,
+    state: (matches: (s: any) => boolean, label: string) => until(() => run("read"), matches, label),
+    async close() {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          await run("close");
+        } catch (err) {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill();
+            throw err;
+          }
+        }
       }
       await exited;
-    }};
+    },
+  };
 }
-// Both clients use this authenticated local relay. Tests can hold or drop a frame
-// while the real writer behind it continues to use its production transport.
-export async function relay(root:string,backend:string){
-  const token=randomBytes(32).toString("hex");
-  fs.mkdirSync(path.join(root,".adept"),{recursive:true});
-  fs.writeFileSync(path.join(root,".adept","session.key"),token,{mode:0o600});
-  type Frame={method:string;args:any[]};
-  const hooks={before:async(_r:Frame):Promise<boolean>=>true,after:async(_r:Frame):Promise<boolean>=>true};
-  const server=net.createServer(sock=>{
-    let text="";
-    sock.on("error",()=>{});
-    const read=async(chunk:string)=>{
-      text+=chunk;
-      if(text.length>65536){sock.destroy();return;}
-      if(!text.includes("\n"))return;
-      sock.off("data",read);
+
+// Protocol-v1 WS + IPC relay forwarding frames to the real HostServer in hostDir.
+export async function relay(hostDir: string) {
+  const hooks = {
+    before: async (_req: RpcReqFrame, _source: "ws" | "ipc"): Promise<boolean> => true,
+    after: async (_req: RpcReqFrame, _res: RpcResFrame, _source: "ws" | "ipc"): Promise<boolean> => true,
+  };
+
+  const ipcEndpoint =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\adept-relay-${randomUUID().replace(/-/g, "")}`
+      : path.join(os.tmpdir(), `adept-relay-${randomUUID().slice(0, 16)}.sock`);
+
+  const activeSockets = new Set<() => void>();
+
+  function bridgeConnection(
+    source: "ws" | "ipc",
+    sendDown: (text: string) => void,
+    closeDown: () => void,
+    onDownMessage: (cb: (text: string) => void) => void,
+    onDownClose: (cb: () => void) => void,
+  ) {
+    let upstream: net.Socket | null = null;
+    let closed = false;
+    const inflight = new Map<string, RpcReqFrame>();
+    const pendingUp: string[] = [];
+
+    const teardown = () => {
+      if (closed) return;
+      closed = true;
+      activeSockets.delete(teardown);
       try {
-        const frame=JSON.parse(text);
-        if(frame.token!==token || !Array.isArray(frame.args)){sock.destroy();return;}
-        if(!await hooks.before(frame)){sock.destroy();return;}
-        const value=await call(backend,frame.method,frame.args);
-        if(!await hooks.after(frame)){sock.destroy();return;}
-        sock.end(JSON.stringify({ok:true,value})+"\n");
-      }catch(error){
-        const failure=failureOf(error,"TRANSPORT_ERROR");
-        sock.end(JSON.stringify({ok:false,error:failure.message,failure})+"\n");
-      }
+        upstream?.destroy();
+      } catch {}
+      try {
+        closeDown();
+      } catch {}
     };
-    sock.setEncoding("utf8");sock.on("data",read);
+    activeSockets.add(teardown);
+
+    const ensureUpstream = () => {
+      if (upstream || closed) return;
+      let info;
+      try {
+        info = readHostConnectionInfo(hostDir);
+      } catch {
+        teardown();
+        return;
+      }
+      const sock = net.createConnection(info.ipcEndpoint);
+      sock.setEncoding("utf8");
+      upstream = sock;
+      let upBuf = "";
+      sock.on("connect", () => {
+        for (const msg of pendingUp) sock.write(msg + "\n");
+        pendingUp.length = 0;
+      });
+      sock.on("data", (chunk: string) => {
+        upBuf += chunk;
+        let idx: number;
+        while ((idx = upBuf.indexOf("\n")) >= 0) {
+          const line = upBuf.slice(0, idx).trim();
+          upBuf = upBuf.slice(idx + 1);
+          if (!line) continue;
+          void (async () => {
+            if (closed) return;
+            try {
+              const frame = JSON.parse(line);
+              if (frame.kind === "res" && inflight.has(frame.id)) {
+                const req = inflight.get(frame.id)!;
+                inflight.delete(frame.id);
+                const allow = await hooks.after(req, frame, source);
+                if (!allow) {
+                  teardown();
+                  return;
+                }
+              }
+              if (!closed) sendDown(line);
+            } catch {}
+          })();
+        }
+      });
+      sock.on("error", teardown);
+      sock.on("close", teardown);
+    };
+
+    onDownMessage(text => {
+      void (async () => {
+        if (closed) return;
+        let frame: any;
+        try {
+          frame = JSON.parse(text);
+        } catch {
+          teardown();
+          return;
+        }
+        if (frame.kind === "req") {
+          const allow = await hooks.before(frame as RpcReqFrame, source);
+          if (!allow) {
+            teardown();
+            return;
+          }
+          inflight.set(frame.id, frame as RpcReqFrame);
+        }
+        ensureUpstream();
+        if (!upstream || closed) return;
+        if (upstream.connecting) pendingUp.push(text);
+        else upstream.write(text + "\n");
+      })();
+    });
+    onDownClose(teardown);
+  }
+
+  const wsSrv = await createLoopbackWsServer((peer: WsPeer) => {
+    bridgeConnection(
+      "ws",
+      text => peer.sendText(text),
+      () => peer.close(1011),
+      cb => peer.onMessage(cb),
+      cb => peer.onClose(cb),
+    );
   });
-  server.listen(address(root));await once(server,"listening");
-  if(process.platform!=="win32")fs.chmodSync(address(root),0o600);
-  return {hooks,close:()=>new Promise<void>(resolve=>server.close(()=>resolve()))};
+
+  const ipcSrv = net.createServer(sock => {
+    sock.setEncoding("utf8");
+    let buf = "";
+    let msgCb: ((t: string) => void) | null = null;
+    let closeCb: (() => void) | null = null;
+    sock.on("data", (chunk: string) => {
+      buf += chunk;
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) msgCb?.(line);
+      }
+    });
+    sock.on("close", () => closeCb?.());
+    sock.on("error", () => closeCb?.());
+    bridgeConnection(
+      "ipc",
+      text => {
+        if (!sock.destroyed) sock.write(text + "\n");
+      },
+      () => sock.destroy(),
+      cb => {
+        msgCb = cb;
+      },
+      cb => {
+        closeCb = cb;
+      },
+    );
+  });
+  ipcSrv.listen(ipcEndpoint);
+  await once(ipcSrv, "listening");
+  if (process.platform !== "win32") fs.chmodSync(ipcEndpoint, 0o600);
+
+  return {
+    hooks,
+    wsUrl: wsSrv.url,
+    ipcEndpoint,
+    dropClients() {
+      for (const fn of [...activeSockets]) fn();
+    },
+    async close() {
+      for (const fn of [...activeSockets]) fn();
+      await new Promise<void>(r => ipcSrv.close(() => r()));
+      await new Promise<void>(r => wsSrv.server.close(() => r()));
+    },
+  };
 }

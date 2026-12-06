@@ -14,6 +14,38 @@ import { hostIpcAddress, resolveHostDir } from "./host.ts";
 
 export type HostTransportMode = "ipc" | "ws";
 
+export type HostConnectionInfo = {
+  hostDir: string;
+  token: string;
+  ipcEndpoint: string;
+  wsUrl: string;
+  httpUrl: string;
+  port: number;
+  pid: number;
+  hostId: string;
+};
+
+export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
+  const dir = resolveHostDir(hostDir);
+  const token = process.env.ADEPT_HOST_TOKEN ?? fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
+  const wsInfo = JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8"));
+  const ipcEndpoint =
+    process.env.ADEPT_IPC_ENDPOINT ??
+    (fs.existsSync(path.join(dir, "endpoint"))
+      ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
+      : hostIpcAddress(dir));
+  return {
+    hostDir: dir,
+    token,
+    ipcEndpoint,
+    wsUrl: process.env.ADEPT_WS_URL ?? wsInfo.url,
+    httpUrl: wsInfo.httpUrl ?? `http://127.0.0.1:${wsInfo.port}`,
+    port: Number(wsInfo.port),
+    pid: Number(wsInfo.pid),
+    hostId: String(wsInfo.hostId || ""),
+  };
+}
+
 export class HostClient {
   private nextId = 0;
   private pending = new Map<string, { ok: (v: any) => void; fail: (e: Error) => void }>();
@@ -28,18 +60,29 @@ export class HostClient {
     transport?: HostTransportMode;
     clientKind?: string;
     tokenOverride?: string;
+    wsUrlOverride?: string;
+    ipcEndpointOverride?: string;
   } = {}): Promise<{ client: HostClient; hello: any }> {
     const dir = resolveHostDir(opts.hostDir);
-    const token = opts.tokenOverride ?? fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
+    const token =
+      opts.tokenOverride ??
+      process.env.ADEPT_HOST_TOKEN ??
+      fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
     const client = new HostClient();
 
     if (opts.transport === "ws") {
-      const wsInfo = JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8"));
-      await client.openWs(wsInfo.url);
+      const url =
+        opts.wsUrlOverride ??
+        process.env.ADEPT_WS_URL ??
+        JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8")).url;
+      await client.openWs(url);
     } else {
-      const endpoint = fs.existsSync(path.join(dir, "endpoint"))
-        ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
-        : hostIpcAddress(dir);
+      const endpoint =
+        opts.ipcEndpointOverride ??
+        process.env.ADEPT_IPC_ENDPOINT ??
+        (fs.existsSync(path.join(dir, "endpoint"))
+          ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
+          : hostIpcAddress(dir));
       await client.openIpc(endpoint);
     }
 

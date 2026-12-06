@@ -1,7 +1,14 @@
-import {Project} from "../src/storage.ts";
-import {serve} from "../src/service.ts";
-const [root,point,eventKind]=process.argv.slice(2);
-const project=new Project(root,(phase,kind)=>{
-  if(phase===point && kind===(eventKind ?? (point==="intent"?"RunRequested":"ResultCommitted"))) process.exit(73);
+import { Project } from "../packages/storage/src/index.ts";
+import { HostServer } from "../apps/server/src/index.ts";
+
+const [hostDir, root, point, eventKind] = process.argv.slice(2);
+const server = new HostServer(hostDir, {}, {
+  projectFactory: projectRoot =>
+    new Project(projectRoot, (phase, kind) => {
+      if (phase === point && kind === (eventKind ?? (point === "intent" ? "RunRequested" : "ResultCommitted"))) {
+        process.exit(73);
+      }
+    }),
 });
-serve(root,project);
+await server.listen();
+server.openProject(root);

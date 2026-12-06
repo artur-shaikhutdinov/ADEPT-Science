@@ -1,0 +1,7 @@
+{
+  "name": "@adept/web",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "ADEPT Science shell-agnostic scientific control-plane UI over apps/server WS v1"
+}

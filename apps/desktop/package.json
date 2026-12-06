@@ -1,0 +1,7 @@
+{
+  "name": "@adept/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Thin Electron host shell for ADEPT Science loading apps/web over apps/server WS v1"
+}

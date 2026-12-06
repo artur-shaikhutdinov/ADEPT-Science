@@ -1,9 +1,24 @@
+import * as fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+};
 
 export function isAllowedOrigin(origin: string | undefined): boolean {
   if (!origin || origin === "null") return true;
@@ -167,9 +182,31 @@ export class WsPeer {
 
 export function createLoopbackWsServer(
   onConnect: (peer: WsPeer) => void,
-): Promise<{ server: http.Server; port: number; url: string }> {
+  opts: { staticWebDir?: string } = {},
+): Promise<{ server: http.Server; port: number; url: string; httpUrl: string }> {
   return new Promise((resolve, reject) => {
-    const server = http.createServer((_req, res) => {
+    const webRoot = opts.staticWebDir ? path.resolve(opts.staticWebDir) : null;
+    const server = http.createServer((req, res) => {
+      if (webRoot && req.method === "GET" && fs.existsSync(webRoot)) {
+        const rawPath = (req.url || "/").split("?")[0];
+        let rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+        if (!rel) rel = "index.html";
+        const full = path.resolve(webRoot, rel);
+        const inside = path.relative(webRoot, full);
+        if (!inside.startsWith("..") && !path.isAbsolute(inside) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+          const ext = path.extname(full).toLowerCase();
+          res.writeHead(200, {
+            "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          fs.createReadStream(full).pipe(res);
+          return;
+        }
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not Found");
+        return;
+      }
       res.writeHead(426, { "Content-Type": "text/plain" });
       res.end("Upgrade Required");
     });
@@ -210,7 +247,12 @@ export function createLoopbackWsServer(
         reject(Error("Failed to bind loopback WebSocket server"));
         return;
       }
-      resolve({ server, port: addr.port, url: `ws://127.0.0.1:${addr.port}/rpc` });
+      resolve({
+        server,
+        port: addr.port,
+        url: `ws://127.0.0.1:${addr.port}/rpc`,
+        httpUrl: `http://127.0.0.1:${addr.port}`,
+      });
     });
   });
 }

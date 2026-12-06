@@ -6,27 +6,39 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
-import { call, ensure, entry } from "../src/local.ts";
+import { fileURLToPath } from "node:url";
+import { ensureHost, HostClient } from "../apps/server/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 
-function runCli(root: string, command: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [entry("cli"), command, root, ...args], {
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const HOST_DAEMON = fileURLToPath(new URL("../apps/server/src/daemon.ts", import.meta.url));
+
+function runCli(hostDir: string, root: string, command: string, ...args: string[]) {
+  const r = spawnSync(process.execPath, [CLI, command, root, ...args], {
     encoding: "utf8",
     timeout: 30_000,
+    env: { ...process.env, ADEPT_HOST_DIR: hostDir },
     windowsHide: true,
   });
   assert.ok(r.status === 0 || r.status === 1, r.stderr);
   return { status: r.status, value: JSON.parse(r.status === 0 ? r.stdout : r.stderr) };
 }
 
+async function shutdownHost(hostDir: string) {
+  try {
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+    await client.request("host.shutdown");
+    client.close();
+  } catch {}
+}
+
 test("client disconnect/reconnect, propagated process-tree cancellation, and uncertain attempt after daemon death", async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 супервизор "));
+  const hostDir = path.join(base, "host");
   const root = path.join(base, "project");
   fs.mkdirSync(root, { recursive: true });
   t.after(async () => {
-    try {
-      await call(root, "shutdown");
-    } catch {}
+    await shutdownHost(hostDir);
     await pause(150);
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 80 });
   });
@@ -43,8 +55,9 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
     ].join("\n") + "\n",
   );
 
-  await ensure(root);
+  await ensureHost(hostDir);
   const started = runCli(
+    hostDir,
     root,
     "run",
     JSON.stringify({
@@ -63,11 +76,11 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   const deadline = Date.now() + 20_000;
   let finalStatus: any = null;
   while (Date.now() < deadline) {
-    const page = runCli(root, "run-logs", "stream-1", "stdout", String(offset), "128");
+    const page = runCli(hostDir, root, "run-logs", "stream-1", "stdout", String(offset), "128");
     assert.equal(page.status, 0);
     fullText += page.value.text;
     offset = page.value.nextOffset;
-    const st = runCli(root, "run-status", "stream-1");
+    const st = runCli(hostDir, root, "run-status", "stream-1");
     assert.equal(st.status, 0);
     finalStatus = st.value;
     if (finalStatus.lifecycle === "completed" && offset >= finalStatus.stdoutBytes) break;
@@ -99,6 +112,7 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   );
 
   const treeStart = runCli(
+    hostDir,
     root,
     "run",
     JSON.stringify({
@@ -115,7 +129,7 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   let pids = { root: 0, child: 0, grand: 0 };
   const pidDeadline = Date.now() + 15_000;
   while (Date.now() < pidDeadline) {
-    const log = runCli(root, "run-logs", "tree-cancel", "stdout", "0", "4096").value.text as string;
+    const log = runCli(hostDir, root, "run-logs", "tree-cancel", "stdout", "0", "4096").value.text as string;
     const mR = log.match(/ROOT_PID=(\d+)/);
     const mC = log.match(/CHILD_PID=(\d+)/);
     const mG = log.match(/GRAND_PID=(\d+)/);
@@ -133,7 +147,7 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
     assert.ok(isProcessAlive(pids.root) && isProcessAlive(pids.child) && isProcessAlive(pids.grand));
   }
 
-  const cancelled = runCli(root, "run-cancel", "tree-cancel");
+  const cancelled = runCli(hostDir, root, "run-cancel", "tree-cancel");
   assert.equal(cancelled.status, 0, JSON.stringify(cancelled));
   assert.equal(cancelled.value.lifecycle, "cancelled");
 
@@ -155,18 +169,21 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   assert.equal(fs.existsSync(path.join(root, ".adept", "runtime", "attempts", "tree-cancel", "in")), false);
 
   // 3. Uncertain attempt after daemon crash is reconciled to 'unknown' and NEVER silently relaunched.
-  await call(root, "shutdown");
+  await shutdownHost(hostDir);
   await pause(150);
 
-  // Start a foreground daemon process so we can terminate it abruptly mid-attempt.
-  const daemon = spawn(process.execPath, [entry("daemon"), root], {
+  // Start a foreground host daemon process so we can terminate it abruptly mid-attempt.
+  const daemon = spawn(process.execPath, [HOST_DAEMON, hostDir], {
     stdio: "ignore",
     windowsHide: true,
   });
   const daemonDead = once(daemon, "exit");
   for (let i = 0; i < 100; i++) {
     try {
-      if ((await call(root, "ping")).pid === daemon.pid) break;
+      const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+      const ping = await client.request("host.ping");
+      client.close();
+      if (ping.pid === daemon.pid) break;
     } catch {
       await pause(30);
     }
@@ -174,6 +191,7 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
 
   fs.writeFileSync(path.join(root, "sleep.py"), "import time\nprint('STARTED', flush=True)\ntime.sleep(30)\n");
   const inflight = runCli(
+    hostDir,
     root,
     "run",
     JSON.stringify({
@@ -192,14 +210,15 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   await daemonDead;
   await pause(150);
 
-  // Restart service via ensure -> reconcile marks uncertain-1 as 'unknown'.
-  await ensure(root);
-  const reconciled = runCli(root, "run-status", "uncertain-1");
+  // Restart service via ensureHost -> reconcile marks uncertain-1 as 'unknown'.
+  await ensureHost(hostDir);
+  const reconciled = runCli(hostDir, root, "run-status", "uncertain-1");
   assert.equal(reconciled.status, 0);
   assert.equal(reconciled.value.lifecycle, "unknown");
 
   // Re-submitting the same attemptId MUST fail with ATTEMPT_UNCERTAIN (never silently relaunched).
   const retrySame = runCli(
+    hostDir,
     root,
     "run",
     JSON.stringify({
@@ -216,6 +235,7 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   // Explicit retry with a brand-new attemptId succeeds cleanly.
   fs.writeFileSync(path.join(root, "sleep.py"), "print('EXPLICIT_RETRY_OK')\n");
   const retryNew = runCli(
+    hostDir,
     root,
     "run",
     JSON.stringify({
@@ -228,16 +248,16 @@ test("client disconnect/reconnect, propagated process-tree cancellation, and unc
   );
   assert.equal(retryNew.status, 0);
   const retryDeadline = Date.now() + 15_000;
-  let st2 = runCli(root, "run-status", "uncertain-2").value;
+  let st2 = runCli(hostDir, root, "run-status", "uncertain-2").value;
   while (st2.lifecycle === "running" && Date.now() < retryDeadline) {
     await pause(40);
-    st2 = runCli(root, "run-status", "uncertain-2").value;
+    st2 = runCli(hostDir, root, "run-status", "uncertain-2").value;
   }
   assert.equal(st2.lifecycle, "completed");
-  assert.match(runCli(root, "run-logs", "uncertain-2", "stdout", "0", "4096").value.text, /EXPLICIT_RETRY_OK/);
+  assert.match(runCli(hostDir, root, "run-logs", "uncertain-2", "stdout", "0", "4096").value.text, /EXPLICIT_RETRY_OK/);
 
   // Verify full store integrity.
-  const verify = runCli(root, "verify");
+  const verify = runCli(hostDir, root, "verify");
   assert.equal(verify.status, 0);
   assert.equal(verify.value.ok, true);
 });

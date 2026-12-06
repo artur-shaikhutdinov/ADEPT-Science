@@ -1,16 +1,63 @@
 import path from "node:path";
 import { Project } from "./storage.ts";
-import { call, ensure } from "./local.ts";
-import { failureOf, ServiceError } from "./review.ts";
-import { ensureHost, HostClient } from "../apps/server/src/index.ts";
+import { bindingId, failureOf, ServiceError } from "./review.ts";
+import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
-async function runHostCommand(cmd: string, args: string[]) {
-  if (cmd !== "host-shutdown") await ensureHost();
-  const { client } = await HostClient.connect({ transport: "ipc", clientKind: "cli" });
+async function connectCliHost(startIfMissing = true): Promise<HostClient> {
+  const hostDir = process.env.ADEPT_HOST_DIR;
+  if (startIfMissing && !process.env.ADEPT_IPC_ENDPOINT) {
+    await ensureHost(hostDir);
+  }
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "cli" });
+  return client;
+}
+
+async function openProject(client: HostClient, root: string): Promise<{ projectId: string; root: string }> {
+  const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+  return { projectId: opened.projectId, root: opened.root };
+}
+
+async function runCommand(cmd: string, args: string[]) {
+  if (cmd === "restore") {
+    const [root, archive] = args;
+    if (!root || !archive) throw new ServiceError("INVALID_REQUEST", "adept restore PROJECT ARCHIVE");
+    Project.restore(archive, root);
+    return { restored: path.resolve(root) };
+  }
+
+  if (cmd === "web") {
+    const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR);
+    const info = readHostConnectionInfo(hostDir);
+    let projectId: string | undefined;
+    const projectRoot = args[0] ? path.resolve(args[0]) : undefined;
+    if (projectRoot) {
+      const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "cli" });
+      try {
+        const opened = await openProject(client, projectRoot);
+        projectId = opened.projectId;
+      } finally {
+        client.close();
+      }
+    }
+    const hash = new URLSearchParams({
+      ws: info.wsUrl,
+      token: info.token,
+      ...(projectRoot ? { project: projectRoot } : {}),
+    });
+    return {
+      url: `${info.httpUrl}/#${hash.toString()}`,
+      wsUrl: info.wsUrl,
+      httpUrl: info.httpUrl,
+      ...(projectRoot ? { project: projectRoot, projectId } : {}),
+    };
+  }
+
+  const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
     switch (cmd) {
+      // --- Host & Control Plane ---
       case "host-info":
         return await client.request("host.info");
       case "host-projects":
@@ -24,7 +71,12 @@ async function runHostCommand(cmd: string, args: string[]) {
       case "host-inbox":
         return await client.request("host.inbox.list");
       case "host-shutdown":
+      case "shutdown":
         return await client.request("host.shutdown");
+      case "ping":
+        return await client.request("host.ping");
+
+      // --- Harnesses ---
       case "harness-list":
         return await client.request("harness.catalog.list");
       case "harness-probe":
@@ -42,15 +94,15 @@ async function runHostCommand(cmd: string, args: string[]) {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept harness-remove PROFILE_ID");
         return await client.request("harness.profile.remove", { profileId: args[0] });
       case "harness-turn": {
-        const root = args[0];
-        if (!root || !args[1]) throw new ServiceError("INVALID_REQUEST", "adept harness-turn PROJECT JSON");
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-turn PROJECT JSON");
         let payload: any;
         try {
-          payload = JSON.parse(args[1]);
+          payload = JSON.parse(jsonArg);
         } catch {
           throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
         }
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         let sessionId = payload.sessionId;
         if (!sessionId) {
           const started = await client.request(
@@ -77,15 +129,15 @@ async function runHostCommand(cmd: string, args: string[]) {
         );
       }
       case "harness-approve": {
-        const root = args[0];
-        if (!root || !args[1]) throw new ServiceError("INVALID_REQUEST", "adept harness-approve PROJECT JSON");
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-approve PROJECT JSON");
         let payload: any;
         try {
-          payload = JSON.parse(args[1]);
+          payload = JSON.parse(jsonArg);
         } catch {
           throw new ServiceError("INVALID_REQUEST", "Expected a JSON approval payload");
         }
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         return await client.request("harness.approval.decide", payload, { projectId: opened.projectId });
       }
       case "harness-cancel": {
@@ -93,7 +145,7 @@ async function runHostCommand(cmd: string, args: string[]) {
         if (!root || !sessionId) {
           throw new ServiceError("INVALID_REQUEST", "adept harness-cancel PROJECT SESSION_ID [TURN_ID]");
         }
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         return await client.request("harness.turn.cancel", { sessionId, turnId }, { projectId: opened.projectId });
       }
       case "harness-wire": {
@@ -101,22 +153,24 @@ async function runHostCommand(cmd: string, args: string[]) {
         if (!root || !sessionId) {
           throw new ServiceError("INVALID_REQUEST", "adept harness-wire PROJECT SESSION_ID [AFTER_SEQ]");
         }
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         return await client.request(
           "harness.wire.read",
           { sessionId, afterSeq: afterSeq ? Number(afterSeq) : 0 },
           { projectId: opened.projectId },
         );
       }
+
+      // --- Research Graph & Provenance ---
       case "graph-snapshot": {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept graph-snapshot PROJECT");
-        const opened = await client.request("host.projects.open", { root: path.resolve(args[0]) });
+        const opened = await openProject(client, args[0]);
         return await client.request("graph.snapshot", {}, { projectId: opened.projectId });
       }
       case "graph-lineage": {
         const [root, nodeId] = args;
         if (!root || !nodeId) throw new ServiceError("INVALID_REQUEST", "adept graph-lineage PROJECT NODE_OR_BINDING");
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         return await client.request("graph.lineage.get", { nodeId }, { projectId: opened.projectId });
       }
       case "graph-compare": {
@@ -124,21 +178,23 @@ async function runHostCommand(cmd: string, args: string[]) {
         if (!root || !leftId || !rightId) {
           throw new ServiceError("INVALID_REQUEST", "adept graph-compare PROJECT LEFT_ATTEMPT RIGHT_ATTEMPT");
         }
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        const opened = await openProject(client, root);
         return await client.request("graph.compare", { leftId, rightId }, { projectId: opened.projectId });
       }
-      case "graph-evidence": {
+      case "graph-evidence":
+      case "evidence": {
         const [root, attemptId] = args;
-        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept graph-evidence PROJECT ATTEMPT_ID");
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept evidence PROJECT ATTEMPT_ID");
+        const opened = await openProject(client, root);
         return await client.request("graph.evidence.get", { attemptId }, { projectId: opened.projectId });
       }
+
+      // --- Science Worker ---
       case "science-oscillator": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept science-oscillator PROJECT JSON");
-        const payload = JSON.parse(jsonArg);
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
-        return await client.request("science.oscillator.run", payload, { projectId: opened.projectId });
+        const opened = await openProject(client, root);
+        return await client.request("science.oscillator.run", JSON.parse(jsonArg), { projectId: opened.projectId });
       }
       case "science-cas": {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept science-cas JSON");
@@ -148,134 +204,203 @@ async function runHostCommand(cmd: string, args: string[]) {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept science-units JSON");
         return await client.request("science.units.check", JSON.parse(args[0]));
       }
+
+      // --- Project & Review (Unified over apps/server v1) ---
+      case "inspect": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept inspect PROJECT");
+        const opened = await openProject(client, args[0]);
+        return await client.request("project.inspect", {}, { projectId: opened.projectId });
+      }
+      case "demo": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept demo PROJECT");
+        const opened = await openProject(client, args[0]);
+        return await client.request("project.demo", {}, { projectId: opened.projectId });
+      }
+      case "verify": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept verify PROJECT");
+        const opened = await openProject(client, args[0]);
+        return await client.request("journal.verify", {}, { projectId: opened.projectId });
+      }
+      case "notebook": {
+        return await client.request("project.notebook");
+      }
+      case "export": {
+        const [root, dest] = args;
+        if (!root || !dest) throw new ServiceError("INVALID_REQUEST", "adept export PROJECT DEST");
+        const opened = await openProject(client, root);
+        return await client.request("project.export", { dest: path.resolve(dest) }, { projectId: opened.projectId });
+      }
+      case "accept":
+      case "reject": {
+        const [root, candidate, expectedTarget, expectedAccepted, requestId, reason] = args;
+        if (!root) throw new ServiceError("INVALID_REQUEST", `adept ${cmd} PROJECT CANDIDATE TARGET ACCEPTED REQ_ID [REASON]`);
+        const opened = await openProject(client, root);
+        return await client.request(
+          "review.submit",
+          {
+            projectId: opened.projectId,
+            bindingId,
+            requestId,
+            decision: cmd === "accept" ? "Accepted" : "Rejected",
+            candidate,
+            expectedTarget,
+            expectedAccepted: expectedAccepted === "null" ? null : expectedAccepted,
+            ...(reason !== undefined ? { reason } : {}),
+          },
+          { projectId: opened.projectId, requestId },
+        );
+      }
+      case "review":
       case "review-submit": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-submit PROJECT JSON");
-        const payload = JSON.parse(jsonArg);
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        let payload: any;
+        try {
+          payload = JSON.parse(jsonArg);
+        } catch {
+          throw new ServiceError("INVALID_REQUEST", "Expected a JSON review command");
+        }
+        const opened = await openProject(client, root);
         return await client.request(
           "review.submit",
-          { ...payload, projectId: opened.projectId },
-          { projectId: opened.projectId },
+          { ...payload, projectId: payload.projectId ?? opened.projectId },
+          { projectId: opened.projectId, requestId: payload.requestId },
         );
       }
       case "review-record": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-record PROJECT JSON");
-        const payload = JSON.parse(jsonArg);
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
-        return await client.request("review.record", payload, { projectId: opened.projectId });
+        const opened = await openProject(client, root);
+        return await client.request("review.record", JSON.parse(jsonArg), { projectId: opened.projectId });
       }
       case "objection-decide": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept objection-decide PROJECT JSON");
-        const payload = JSON.parse(jsonArg);
-        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
-        return await client.request("review.objection.decide", payload, { projectId: opened.projectId });
+        const opened = await openProject(client, root);
+        return await client.request("review.objection.decide", JSON.parse(jsonArg), { projectId: opened.projectId });
       }
+      case "receipt": {
+        const [root, requestId, explicitProjectId] = args;
+        if (!root) throw new ServiceError("INVALID_REQUEST", "adept receipt PROJECT REQUEST_ID");
+        const opened = await openProject(client, root);
+        if (explicitProjectId && explicitProjectId !== opened.projectId) {
+          throw new ServiceError("PROJECT_MISMATCH", "Project id mismatch");
+        }
+        return await client.request("journal.receipt", { requestId }, { projectId: opened.projectId });
+      }
+      case "subscribe": {
+        const [root, afterArg, explicitProjectId] = args;
+        if (!root) throw new ServiceError("INVALID_REQUEST", "adept subscribe PROJECT AFTER_SEQ [PROJECT_ID]");
+        if (!/^\d+$/.test(afterArg || "")) {
+          throw new ServiceError("INVALID_REQUEST", "Invalid subscribe sequence: " + afterArg);
+        }
+        const opened = await openProject(client, root);
+        if (explicitProjectId && explicitProjectId !== opened.projectId) {
+          throw new ServiceError("PROJECT_MISMATCH", "Project id mismatch");
+        }
+        return await client.request(
+          "journal.subscribe",
+          { afterSequence: Number(afterArg) },
+          { projectId: opened.projectId },
+        );
+      }
+
+      // --- Execution & Sandbox ---
+      case "sandbox-probe": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept sandbox-probe PROJECT");
+        const opened = await openProject(client, args[0]);
+        return await client.request("exec.sandbox.probe", {}, { projectId: opened.projectId });
+      }
+      case "run": {
+        const [root, specArg, workspaceRoot] = args;
+        if (!root || !specArg) throw new ServiceError("INVALID_REQUEST", "adept run PROJECT SPEC_JSON [WORKSPACE_ROOT]");
+        let spec: any;
+        try {
+          spec = JSON.parse(specArg);
+        } catch {
+          throw new ServiceError("INVALID_REQUEST", "Expected a JSON script run specification");
+        }
+        const opened = await openProject(client, root);
+        return await client.request(
+          "exec.run.start",
+          { spec, ...(workspaceRoot ? { workspaceRoot: path.resolve(workspaceRoot) } : {}) },
+          { projectId: opened.projectId },
+        );
+      }
+      case "run-status": {
+        const [root, attemptId] = args;
+        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept run-status PROJECT ATTEMPT_ID");
+        const opened = await openProject(client, root);
+        return await client.request("exec.run.status", { attemptId }, { projectId: opened.projectId });
+      }
+      case "run-logs": {
+        const [root, attemptId, stream, byteOffset, maxBytes] = args;
+        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept run-logs PROJECT ATTEMPT_ID [STREAM] [OFFSET] [MAX]");
+        const opened = await openProject(client, root);
+        return await client.request(
+          "exec.run.logs",
+          {
+            attemptId,
+            stream: stream || "stdout",
+            byteOffset: byteOffset !== undefined ? Number(byteOffset) : 0,
+            maxBytes: maxBytes !== undefined ? Number(maxBytes) : 65536,
+          },
+          { projectId: opened.projectId },
+        );
+      }
+      case "run-cancel": {
+        const [root, attemptId] = args;
+        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept run-cancel PROJECT ATTEMPT_ID");
+        const opened = await openProject(client, root);
+        return await client.request("exec.run.cancel", { attemptId }, { projectId: opened.projectId });
+      }
+
+      // --- Log Benchmark Jobs (P0/V-07) ---
+      case "load": {
+        const [root, count, delay] = args;
+        if (!root) throw new ServiceError("INVALID_REQUEST", "adept load PROJECT [COUNT] [DELAY]");
+        const opened = await openProject(client, root);
+        return await client.request(
+          "jobs.load",
+          { count: count ? Number(count) : 100000, delay: delay ? Number(delay) : 5 },
+          { projectId: opened.projectId },
+        );
+      }
+      case "job": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept job PROJECT");
+        const opened = await openProject(client, args[0]);
+        return await client.request("jobs.status", {}, { projectId: opened.projectId });
+      }
+      case "lines": {
+        const [root, jobId, from, limit] = args;
+        if (!root || !jobId) throw new ServiceError("INVALID_REQUEST", "adept lines PROJECT JOB_ID [FROM] [LIMIT]");
+        const opened = await openProject(client, root);
+        return await client.request(
+          "jobs.lines",
+          { jobId, from: from ? Number(from) : 0, limit: limit ? Number(limit) : 2000 },
+          { projectId: opened.projectId },
+        );
+      }
+      case "cancel": {
+        const [root, jobId] = args;
+        if (!root || !jobId) throw new ServiceError("INVALID_REQUEST", "adept cancel PROJECT JOB_ID");
+        const opened = await openProject(client, root);
+        return await client.request("jobs.cancel", { jobId }, { projectId: opened.projectId });
+      }
+
       default:
-        throw new ServiceError("INVALID_REQUEST", "Unknown host command: " + cmd);
+        throw new ServiceError("INVALID_REQUEST", "Unknown command: " + cmd);
     }
   } finally {
     client.close();
   }
 }
 
-const HOST_COMMANDS = new Set([
-  "host-info",
-  "host-projects",
-  "host-open",
-  "host-close",
-  "host-inbox",
-  "host-shutdown",
-  "harness-list",
-  "harness-probe",
-  "harness-register",
-  "harness-remove",
-  "harness-turn",
-  "harness-approve",
-  "harness-cancel",
-  "harness-wire",
-  "graph-snapshot",
-  "graph-lineage",
-  "graph-compare",
-  "graph-evidence",
-  "science-oscillator",
-  "science-cas",
-  "science-units",
-  "review-submit",
-  "review-record",
-  "objection-decide",
-]);
-
 try {
-  if (!command) throw Error("adept COMMAND [PROJECT] [ARGUMENTS]");
-  if (HOST_COMMANDS.has(command)) {
-    console.log(JSON.stringify(await runHostCommand(command, rest), null, 2));
-  } else {
-    const [root, ...args] = rest;
-    if (!root) throw Error("adept COMMAND PROJECT [ARGUMENTS]");
-    if (command === "restore") {
-      Project.restore(args[0], root);
-    } else {
-      const commandMap: Record<string, string> = {
-        ping: "ping",
-        demo: "demo",
-        inspect: "inspect",
-        verify: "verify",
-        notebook: "notebook",
-        evidence: "evidence",
-        export: "export",
-        accept: "accept",
-        reject: "reject",
-        review: "review",
-        receipt: "receipt",
-        subscribe: "subscribe",
-        "sandbox-probe": "sandbox.probe",
-        run: "run.start",
-        "run-status": "run.status",
-        "run-logs": "run.logs",
-        "run-cancel": "run.cancel",
-        load: "load",
-        job: "job",
-        lines: "lines",
-        cancel: "cancel",
-        shutdown: "shutdown",
-      };
-      const method = commandMap[command];
-      if (!method) {
-        throw Error(
-          "Available commands: " +
-            [...Object.keys(commandMap), ...HOST_COMMANDS, "restore"].join(", "),
-        );
-      }
-      if (command === "export") args[0] = path.resolve(args[0]);
-      if (command !== "shutdown") await ensure(root);
-      let params: unknown[] = args;
-      if (command === "review") {
-        try {
-          params = [JSON.parse(args[0])];
-        } catch {
-          throw new ServiceError("INVALID_REQUEST", "Expected a JSON review command");
-        }
-      } else if (command === "run") {
-        try {
-          params = [JSON.parse(args[0]), ...(args[1] ? [path.resolve(args[1])] : [])];
-        } catch {
-          throw new ServiceError("INVALID_REQUEST", "Expected a JSON script run specification");
-        }
-      } else if (command === "subscribe") {
-        params = [/^\d+$/.test(args[0]) ? Number(args[0]) : -1, ...args.slice(1)];
-      } else if (command === "run-logs") {
-        params = [
-          args[0],
-          args[1] || "stdout",
-          args[2] !== undefined ? Number(args[2]) : 0,
-          args[3] !== undefined ? Number(args[3]) : 65536,
-        ];
-      }
-      console.log(JSON.stringify(await call(root, method, params), null, 2));
-    }
+  if (!command) throw new ServiceError("INVALID_REQUEST", "adept COMMAND [PROJECT] [ARGUMENTS]");
+  const result = await runCommand(command, rest);
+  if (command !== "restore") {
+    console.log(JSON.stringify(result, null, 2));
   }
 } catch (error) {
   console.error(JSON.stringify(failureOf(error, "TRANSPORT_ERROR")));
