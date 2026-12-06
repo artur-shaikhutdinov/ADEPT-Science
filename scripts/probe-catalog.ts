@@ -122,5 +122,7 @@ try {
   project.close();
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n");
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  } catch {}
 }

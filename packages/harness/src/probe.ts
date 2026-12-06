@@ -49,7 +49,9 @@ export function resolveExecutable(
   const isAbs = path.isAbsolute(nameOrPath);
   const exts =
     process.platform === "win32"
-      ? ["", ".exe", ".cmd", ".bat", ".mjs"]
+      ? /\.[a-z0-9]+$/i.test(nameOrPath)
+        ? [""]
+        : [".exe", ".cmd", ".bat", ".mjs"]
       : [""];
 
   if (isAbs) {
@@ -148,7 +150,11 @@ function detectAuth(
       path.join(home, ".claude", ".credentials.json"),
       path.join(home, ".claude.json"),
     ],
-    opencode: [path.join(home, ".local", "share", "opencode", "auth.json")],
+    opencode: [
+      path.join(home, ".local", "share", "opencode", "auth.json"),
+      path.join(home, ".local", "share", "opencode", "opencode.db"),
+      path.join(home, ".config", "opencode", "service.json"),
+    ],
     antigravity: [
       path.join(home, ".gemini", "antigravity-cli", "settings.json"),
       path.join(home, ".gemini", "antigravity", "config"),
