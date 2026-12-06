@@ -203,7 +203,12 @@ export class HarnessManager {
     const cwd = path.resolve(input.cwd ?? this.project.root);
     const model = input.model ?? null;
 
-    await transport.start(cwd, model, permissionMode);
+    try {
+      await transport.start(cwd, model, permissionMode);
+    } catch (err) {
+      await transport.close().catch(() => {});
+      throw err;
+    }
 
     const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
