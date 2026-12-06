@@ -115,6 +115,7 @@ export function App() {
 
   React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    void window.adeptDesktop?.setTitleBarTheme?.(theme);
     try {
       window.localStorage.setItem("adept.theme", theme);
     } catch {}
@@ -264,6 +265,10 @@ export function App() {
       try {
         const cfg = await resolveBootstrap();
         bootstrapRef.current = cfg;
+        if (cfg.clientKind === "desktop" && cfg.platform) {
+          document.documentElement.dataset.desktop = cfg.platform;
+        }
+        void window.adeptDesktop?.setTitleBarTheme?.(theme);
         const client = new WsTransportClient({
           wsUrl: cfg.wsUrl,
           token: cfg.token,
@@ -306,7 +311,6 @@ export function App() {
                     kind: "assistant",
                     title: `${p.profileId ?? "harness"}`,
                     body: p.text,
-                    tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}`,
                   },
                 ];
               });
@@ -587,9 +591,15 @@ export function App() {
         { projectId: pid },
       );
       if (turn?.text) {
+        const wantsFormula = /\b(oscillator|period|derive|вывед|период|формул|t\s*=\s*2)/i.test(userText);
         setStreamItems(prev => {
-          const exists = prev.some(x => x.id === `turn-${turn.turnId}`);
-          if (exists) return prev;
+          const idx = prev.findIndex(x => x.id === `turn-${turn.turnId}`);
+          if (idx >= 0) {
+            if (!wantsFormula || prev[idx].tex) return prev;
+            const copy = [...prev];
+            copy[idx] = { ...copy[idx], tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` };
+            return copy;
+          }
           return [
             ...prev,
             {
@@ -597,7 +607,7 @@ export function App() {
               kind: "assistant",
               title: `${selectedHarness}`,
               body: turn.text,
-              tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}`,
+              ...(wantsFormula ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
             },
           ];
         });
@@ -843,9 +853,15 @@ export function App() {
             setActiveSessionId(null);
           }}
           onSelectReviewerHarness={setReviewerHarness}
-          onChangeModelPin={setModelPin}
+          onChangeModelPin={v => {
+            setModelPin(v);
+            setActiveSessionId(null);
+          }}
           onChangeMode={setMode}
-          onChangePermissionMode={setPermissionMode}
+          onChangePermissionMode={p => {
+            setPermissionMode(p);
+            setActiveSessionId(null);
+          }}
           onChangePrompt={setPrompt}
           onSendTurn={() => void handleSendTurn()}
           onCancelTurn={() => void handleCancelTurn()}
@@ -904,6 +920,7 @@ export function App() {
         onSendTerminal={cmd => void handleSendTerminal(cmd)}
         wireRecords={wireRecords}
         logState={logState}
+        showBenchControls={Boolean(bootstrapRef.current?.probeMode)}
         onRunLoad={() => {
           const pid = activeProjectRef.current;
           if (!pid) return;

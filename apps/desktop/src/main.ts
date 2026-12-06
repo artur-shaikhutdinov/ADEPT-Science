@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ let bootstrapPromise: Promise<{
   token: string;
   initialProject: string;
   clientKind: "desktop";
+  platform: string;
   probeMode?: string;
 }> | null = null;
 
@@ -35,6 +36,7 @@ async function resolveHostBootstrap() {
       token: process.env.ADEPT_HOST_TOKEN,
       initialProject,
       clientKind: "desktop" as const,
+      platform: process.platform,
       ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
     };
   }
@@ -45,6 +47,7 @@ async function resolveHostBootstrap() {
     token: info.token,
     initialProject,
     clientKind: "desktop" as const,
+    platform: process.platform,
     ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
   };
 }
@@ -59,6 +62,17 @@ ipcMain.handle("desktop:pick-project", async event => {
   if (!win || event.sender !== win.webContents) throw Error("Unauthorized picker caller");
   const res = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+});
+
+ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "light") => {
+  if (!win || event.sender !== win.webContents) throw Error("Unauthorized theme caller");
+  try {
+    win.setTitleBarOverlay?.({
+      color: theme === "light" ? "#ffffff" : "#12151c",
+      symbolColor: theme === "light" ? "#141824" : "#edf1f8",
+      height: 44,
+    });
+  } catch {}
 });
 
 ipcMain.handle("desktop:trial-end", async (event, data) => {
@@ -80,6 +94,9 @@ app
   .whenReady()
   .then(async () => {
     stage("Electron ready");
+    if (process.platform !== "darwin") {
+      Menu.setApplicationMenu(null);
+    }
     bootstrapPromise = resolveHostBootstrap();
     await bootstrapPromise;
 
@@ -89,6 +106,11 @@ app
       minWidth: 820,
       minHeight: 520,
       backgroundColor: "#0c0e13",
+      autoHideMenuBar: true,
+      titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+      ...(process.platform !== "darwin"
+        ? { titleBarOverlay: { color: "#12151c", symbolColor: "#edf1f8", height: 44 } }
+        : {}),
       webPreferences: {
         preload,
         sandbox: true,

@@ -109,6 +109,24 @@ textarea:focus {
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   gap: 10px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.topbar button,
+.topbar input,
+.topbar select,
+.topbar .lang-group {
+  -webkit-app-region: no-drag;
+}
+
+html[data-desktop="win32"] .topbar,
+html[data-desktop="linux"] .topbar {
+  padding-right: 148px;
+}
+
+html[data-desktop="darwin"] .topbar {
+  padding-left: 78px;
 }
 
 .topbar-left,

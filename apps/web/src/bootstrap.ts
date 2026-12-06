@@ -3,6 +3,7 @@ export type BootstrapConfig = {
   token: string;
   initialProject?: string;
   clientKind: "desktop" | "web";
+  platform?: string;
   probeMode?: string;
 };
 
@@ -11,6 +12,7 @@ declare global {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
+      setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       finishTrial?: (report: unknown) => Promise<void>;
     };
     frameComplete?: boolean;
