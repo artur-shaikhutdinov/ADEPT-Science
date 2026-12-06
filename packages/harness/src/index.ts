@@ -1,4 +1,5 @@
 export { BUILTIN_HARNESS_PROFILES, ProfileStore } from "./catalog.ts";
+export { discoverHarnessModels } from "./models.ts";
 export {
   capabilitiesForTransport,
   probeHarnessProfile,
