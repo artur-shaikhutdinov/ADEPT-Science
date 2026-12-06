@@ -23,6 +23,7 @@ export type HostConnectionInfo = {
   port: number;
   pid: number;
   hostId: string;
+  daemonEntry?: string;
 };
 
 export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
@@ -43,6 +44,7 @@ export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
     port: Number(wsInfo.port),
     pid: Number(wsInfo.pid),
     hostId: String(wsInfo.hostId || ""),
+    ...(typeof wsInfo.daemonEntry === "string" ? { daemonEntry: wsInfo.daemonEntry } : {}),
   };
 }
 
@@ -222,16 +224,49 @@ function daemonEntryPath(): string {
   return fileURLToPath(new URL("./daemon.ts", import.meta.url));
 }
 
+function normalizeEntry(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 export async function ensureHost(hostDir?: string): Promise<string> {
   const dir = resolveHostDir(hostDir);
   fs.mkdirSync(dir, { recursive: true });
+  const expectedEntry = daemonEntryPath();
   try {
     const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
-    client.close();
-    return dir;
+    try {
+      const info = await client.request("host.info");
+      const runningEntry = typeof info?.daemonEntry === "string" ? info.daemonEntry : "";
+      const stale =
+        !runningEntry ||
+        !fs.existsSync(runningEntry) ||
+        normalizeEntry(runningEntry) !== normalizeEntry(expectedEntry);
+      if (!stale) {
+        return dir;
+      }
+      // Existing daemon belongs to an older/moved installation: restart gracefully if idle.
+      try {
+        await client.request("host.shutdown");
+      } catch {
+        // Active work is in flight; keep using the running daemon without interrupting it.
+        return dir;
+      }
+    } finally {
+      client.close();
+    }
+    for (let i = 0; i < 60; i++) {
+      try {
+        const { client: probe } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+        probe.close();
+        await wait(40);
+      } catch {
+        break;
+      }
+    }
   } catch {}
 
-  const child = spawn(process.execPath, [daemonEntryPath(), dir], {
+  const child = spawn(process.execPath, [expectedEntry, dir], {
     detached: true,
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     windowsHide: true,
