@@ -1,0 +1,94 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+
+const mcpEntry = fileURLToPath(new URL("../packages/science/src/mcp.ts", import.meta.url));
+
+test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillator ODE (k=4, k=9, and unit error)", async () => {
+  const worker = new ScienceWorkerClient();
+
+  const env = await worker.environment();
+  assert.ok(env.sympy);
+  assert.ok(env.scipy);
+  assert.ok(env.numpy);
+  assert.ok(env.pint);
+
+  // 1. SymPy CAS identity & oscillator verification
+  const casOsc = await worker.verifyOscillatorCas({ massKg: 1, stiffnessNm: 4 });
+  assert.equal(casOsc.passed, true);
+  assert.ok(Math.abs(casOsc.period - Math.PI) < 1e-12);
+
+  const casId = await worker.verifyIdentityCas({
+    lhs: "sin(x)**2 + cos(x)**2",
+    rhs: "1",
+    symbols: ["x"],
+  });
+  assert.equal(casId.passed, true);
+
+  // 2. Pint SI dimensional unit check: valid vs dimensionality error vs mm/m scale error
+  const unitsOk = await worker.checkUnits({ massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" });
+  assert.equal(unitsOk.passed, true);
+  assert.ok(Math.abs(Number(unitsOk.period) - (2 * Math.PI) / 3) < 1e-12);
+
+  const unitsBadDim = await worker.checkUnits({
+    mode: "convert",
+    value: 1,
+    fromUnit: "kilogram",
+    toUnit: "second",
+  });
+  assert.equal(unitsBadDim.passed, false);
+
+  const unitsScaleErr = await worker.checkUnits({
+    massKg: 1,
+    stiffnessNm: 4,
+    trajectoryUnit: "millimeter",
+    expectedLengthUnit: "meter",
+  });
+  assert.equal(unitsScaleErr.passed, false);
+
+  // 3. Full oscillator solve: valid k=9 vs seeded unit error
+  const r2 = await worker.solveOscillator({ massKg: 1, stiffnessNm: 9 });
+  assert.ok(Math.abs(r2.period - (2 * Math.PI) / 3) < 1e-12);
+  assert.equal(r2.checks.length, 3);
+  assert.equal(r2.checks.every(c => c.passed), true);
+
+  const bad = await worker.solveOscillator({ massKg: 1, stiffnessNm: 4, seedUnitError: true });
+  const pintCheck = bad.checks.find(c => c.engine === "units");
+  const odeCheck = bad.checks.find(c => c.engine === "ode");
+  assert.equal(pintCheck?.passed, false, "Pint SI units check must catch seeded unit error");
+  assert.equal(odeCheck?.passed, false, "SciPy ODE check must catch seeded unit error");
+});
+
+test("packages/science MCP stdio server exposes verified tools via @modelcontextprotocol/sdk", async () => {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [mcpEntry],
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "adept-v04-test", version: "0.0.1" });
+  await client.connect(transport);
+  try {
+    const listed = await client.listTools();
+    const names = listed.tools.map(t => t.name).sort();
+    assert.deepEqual(names, [
+      "adept_cas_verify",
+      "adept_numeric_compare",
+      "adept_oscillator_solve",
+      "adept_units_check",
+    ]);
+
+    const res = await client.callTool({
+      name: "adept_units_check",
+      arguments: { mode: "oscillator", massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" },
+    });
+    const text = (res.content as Array<{ type: string; text?: string }>)[0]?.text ?? "{}";
+    const parsed = JSON.parse(text);
+    assert.equal(parsed.passed, true);
+    assert.ok(Math.abs(parsed.period - (2 * Math.PI) / 3) < 1e-12);
+  } finally {
+    await client.close();
+  }
+});
