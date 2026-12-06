@@ -1,25 +1,44 @@
 import {
-  bindingId,
+  adversarialReviewSchema,
+  bindingId as defaultBindingId,
+  bindingIdSchema,
+  GRAPH_EDGE_KINDS,
+  GRAPH_NODE_KINDS,
+  objectionDecisionSchema,
   PERMISSION_RANK,
   ServiceError,
   validatePermissionMode,
+  verificationCheckSchema,
+  type AdversarialReview,
   type ApprovalDecision,
   type AttemptOutcome,
+  type BindingRevision,
+  type BindingState,
+  type ComparisonAttemptSide,
+  type ComparisonReport,
   type Decision,
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
+  type GraphEdge,
+  type GraphEdgeKind,
+  type GraphNode,
+  type GraphNodeKind,
+  type GraphSnapshot,
   type HarnessCapabilities,
   type HarnessTransportKind,
   type InboxItem,
+  type LineageChain,
   type LogChunkRef,
   type PermissionMode,
   type Receipt,
   type ResultManifest,
+  type ReviewObjection,
   type SandboxGrant,
   type SandboxReport,
   type TokenUsage,
   type TurnOutcome,
+  type VerificationCheck,
 } from "../../contracts/src/index.ts";
 
 export type SessionRecord = {
@@ -73,6 +92,7 @@ export function enforcePermissionCeiling(
 }
 
 export type JobRecord = {
+  bindingId: string;
   target: string;
   source: string;
   environment: string;
@@ -107,10 +127,64 @@ export type ProjectState = {
   sessions: Map<string, SessionRecord>;
   turns: Map<string, TurnRecord>;
   approvals: Map<string, ApprovalRecord>;
+  // V-04 canonical research graph & multi-binding state
+  bindings: Map<string, BindingState>;
+  verifications: Map<string, VerificationCheck[]>;
+  adversarialReviews: Map<string, AdversarialReview>;
+  objections: Map<string, ReviewObjection>;
+  nodes: Map<string, GraphNode>;
+  edges: Map<string, GraphEdge>;
 };
 
+const VALID_NODE_KINDS: ReadonlySet<string> = new Set(GRAPH_NODE_KINDS);
+const VALID_EDGE_KINDS: ReadonlySet<string> = new Set(GRAPH_EDGE_KINDS);
+
+function ensureBinding(state: ProjectState, bId: string, label?: string): BindingState {
+  let b = state.bindings.get(bId);
+  if (!b) {
+    b = {
+      bindingId: bId,
+      label: label || bId,
+      target: "",
+      accepted: null,
+      revisions: [],
+      decisions: {},
+      reviews: {},
+    };
+    state.bindings.set(bId, b);
+  } else if (label) {
+    b.label = label;
+  }
+  return b;
+}
+
+function upsertNode(
+  state: ProjectState,
+  seq: number,
+  node: Omit<GraphNode, "createdSeq" | "updatedSeq">,
+) {
+  const prev = state.nodes.get(node.id);
+  state.nodes.set(node.id, {
+    ...node,
+    createdSeq: prev ? prev.createdSeq : seq,
+    updatedSeq: seq,
+  });
+}
+
+function addEdge(
+  state: ProjectState,
+  seq: number,
+  kind: GraphEdgeKind,
+  from: string,
+  to: string,
+  data?: Record<string, unknown>,
+) {
+  const id = `${kind}:${from}->${to}`;
+  state.edges.set(id, { id, kind, from, to, createdSeq: seq, ...(data ? { data } : {}) });
+}
+
 export function createProjectState(projectId: string): ProjectState {
-  return {
+  const state: ProjectState = {
     projectId,
     events: [],
     target: "",
@@ -125,16 +199,30 @@ export function createProjectState(projectId: string): ProjectState {
     sessions: new Map(),
     turns: new Map(),
     approvals: new Map(),
+    bindings: new Map(),
+    verifications: new Map(),
+    adversarialReviews: new Map(),
+    objections: new Map(),
+    nodes: new Map(),
+    edges: new Map(),
   };
+  upsertNode(state, 0, {
+    id: `project:${projectId}`,
+    kind: "project",
+    label: projectId,
+    data: { projectId },
+  });
+  return state;
 }
 
 export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
   if (e.type !== "Accepted" && e.type !== "Rejected") {
     throw new ServiceError("REQUEST_ID_REUSED", "ID belongs to another operation");
   }
+  const bId = typeof e.data.bindingId === "string" && e.data.bindingId ? e.data.bindingId : defaultBindingId;
   return {
     projectId,
-    bindingId,
+    bindingId: bId,
     requestId: e.requestId,
     seq: e.seq,
     eventId: e.schema === 2 ? e.eventId : projectId + "/" + e.seq,
@@ -142,6 +230,79 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
     decision: e.type,
     candidate: String(e.data.attempt),
     ...(typeof e.data.reason === "string" ? { reason: e.data.reason } : {}),
+  };
+}
+
+export function combinedChecksForAttempt(state: ProjectState, attemptId: string) {
+  const result = state.results.get(attemptId);
+  const manifestChecks = (result?.checks ?? []).map(c => ({
+    name: c.name,
+    engine: "manifest",
+    criterion: c.criterion,
+    observed: c.observed as number | string,
+    passed: c.passed,
+    blocking: true,
+  }));
+  const recorded = (state.verifications.get(attemptId) ?? []).map(v => ({
+    name: v.name,
+    engine: v.engine,
+    criterion: v.criterion,
+    observed: v.observed,
+    passed: v.passed,
+    blocking: v.blocking,
+    sourceDigest: v.sourceDigest,
+  }));
+  return [...manifestChecks, ...recorded];
+}
+
+export function openBlockingObjectionsForAttempt(state: ProjectState, attemptId: string): ReviewObjection[] {
+  const out: ReviewObjection[] = [];
+  for (const obj of state.objections.values()) {
+    if (obj.targetAttempt === attemptId && obj.severity === "blocking" && obj.status === "open") {
+      out.push(obj);
+    }
+  }
+  return out;
+}
+
+export function evaluateCandidateEligibility(
+  state: ProjectState,
+  attemptId: string,
+  bId?: string,
+): {
+  eligible: boolean;
+  freshness: "current" | "stale" | "unknown";
+  reasons: Array<"stale" | "failed_checks" | "open_blocking_objections">;
+  failedChecks: Array<{ name: string; engine: string; criterion: string; observed: number | string }>;
+  openObjections: ReviewObjection[];
+} {
+  const job = state.jobs.get(attemptId);
+  const result = state.results.get(attemptId);
+  const resolvedBindingId = bId ?? job?.bindingId ?? defaultBindingId;
+  const binding = state.bindings.get(resolvedBindingId);
+  const target = binding?.target ?? state.target;
+
+  const freshness: "current" | "stale" | "unknown" =
+    !result || !target ? "unknown" : result.attempt.inputRevision === target ? "current" : "stale";
+
+  const checks = combinedChecksForAttempt(state, attemptId);
+  const failedChecks = checks
+    .filter(c => c.blocking && !c.passed)
+    .map(c => ({ name: c.name, engine: c.engine, criterion: c.criterion, observed: c.observed }));
+
+  const openObjections = openBlockingObjectionsForAttempt(state, attemptId);
+
+  const reasons: Array<"stale" | "failed_checks" | "open_blocking_objections"> = [];
+  if (freshness !== "current") reasons.push("stale");
+  if (failedChecks.length > 0) reasons.push("failed_checks");
+  if (openObjections.length > 0) reasons.push("open_blocking_objections");
+
+  return {
+    eligible: Boolean(result) && reasons.length === 0,
+    freshness,
+    reasons,
+    failedChecks,
+    openObjections,
   };
 }
 
@@ -168,8 +329,21 @@ export function validateDomainEvent(
   switch (e.type) {
     case "TargetChanged":
       break;
+    case "BindingTargetChanged": {
+      const parsed = bindingIdSchema.safeParse(d.bindingId);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid bindingId in BindingTargetChanged");
+      }
+      if (typeof d.target !== "string" || !d.target) {
+        throw new ServiceError("INVALID_REQUEST", "Missing target digest in BindingTargetChanged");
+      }
+      break;
+    }
     case "RunRequested": {
       const attempt = String(d.attempt);
+      if (d.bindingId !== undefined && !bindingIdSchema.safeParse(d.bindingId).success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid bindingId in RunRequested");
+      }
       if (state.jobs.has(attempt)) {
         const terminal = state.terminals.get(attempt);
         if (terminal?.outcome === "unknown") {
@@ -252,31 +426,130 @@ export function validateDomainEvent(
       }
       break;
     }
+    case "VerificationRecorded": {
+      const parsed = verificationCheckSchema.safeParse(d.check);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid VerificationCheck payload", parsed.error.issues);
+      }
+      const check = parsed.data;
+      if (!state.jobs.has(check.targetAttempt)) {
+        throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt for verification: " + check.targetAttempt);
+      }
+      const existing = state.verifications.get(check.targetAttempt) ?? [];
+      if (existing.some(v => v.checkId === check.checkId)) {
+        throw new ServiceError("INVALID_REQUEST", "Duplicate verification checkId: " + check.checkId);
+      }
+      break;
+    }
+    case "AdversarialReviewRecorded": {
+      const parsed = adversarialReviewSchema.safeParse(d);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid AdversarialReview payload", parsed.error.issues);
+      }
+      const rev = parsed.data;
+      if (!state.results.has(rev.attempt)) {
+        throw new ServiceError("ATTEMPT_NOT_FOUND", "Cannot review attempt without committed result: " + rev.attempt);
+      }
+      if (state.adversarialReviews.has(rev.reviewId)) {
+        throw new ServiceError("INVALID_REQUEST", "Duplicate reviewId: " + rev.reviewId);
+      }
+      for (const obj of rev.objections) {
+        if (state.objections.has(obj.objectionId)) {
+          throw new ServiceError("INVALID_REQUEST", "Duplicate objectionId: " + obj.objectionId);
+        }
+      }
+      break;
+    }
+    case "ObjectionDecided": {
+      const parsed = objectionDecisionSchema.safeParse(d);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid ObjectionDecided payload", parsed.error.issues);
+      }
+      const dec = parsed.data;
+      const existing = state.objections.get(dec.objectionId);
+      if (!existing || existing.reviewId !== dec.reviewId) {
+        throw new ServiceError("INVALID_REQUEST", "Unknown objectionId or reviewId mismatch: " + dec.objectionId);
+      }
+      if (existing.status !== "open") {
+        throw new ServiceError("REVIEW_CONFLICT", "Objection already decided: " + dec.objectionId, {
+          objectionId: dec.objectionId,
+          status: existing.status,
+          dispositionReason: existing.dispositionReason,
+        });
+      }
+      if (dec.resolvedByAttempt && !state.results.has(dec.resolvedByAttempt)) {
+        throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown resolvedByAttempt: " + dec.resolvedByAttempt);
+      }
+      break;
+    }
+    case "GraphNodeUpserted": {
+      const id = String(d.id || "");
+      const kind = String(d.kind || "");
+      const label = String(d.label || "");
+      if (!id || !label || !VALID_NODE_KINDS.has(kind)) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid GraphNodeUpserted fields");
+      }
+      break;
+    }
+    case "GraphEdgeAdded": {
+      const kind = String(d.kind || "");
+      const from = String(d.from || "");
+      const to = String(d.to || "");
+      if (!VALID_EDGE_KINDS.has(kind) || !from || !to) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid GraphEdgeAdded fields");
+      }
+      if (!state.nodes.has(from) || !state.nodes.has(to)) {
+        throw new ServiceError("INVALID_REQUEST", `Graph edge endpoints must exist (${from} -> ${to})`);
+      }
+      break;
+    }
     case "Accepted":
     case "Rejected": {
       const attempt = String(d.attempt);
+      const bId =
+        typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId;
+      if (!bindingIdSchema.safeParse(bId).success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid bindingId: " + bId);
+      }
       const result = state.results.get(attempt);
+      const binding = state.bindings.get(bId);
+      const currentAccepted = binding ? binding.accepted : bId === defaultBindingId ? state.accepted : null;
+      const currentTarget = binding ? binding.target : bId === defaultBindingId ? state.target : "";
+      const alreadyDecided = binding
+        ? Boolean(binding.decisions[attempt])
+        : state.decisions.has(attempt);
+
       if (
         !result ||
-        d.expectedAccepted !== state.accepted ||
-        d.expectedTarget !== state.target ||
-        state.decisions.has(attempt)
+        d.expectedAccepted !== currentAccepted ||
+        d.expectedTarget !== currentTarget ||
+        alreadyDecided
       ) {
         throw new ServiceError("REVIEW_CONFLICT", "Review conflict", {
           projectId: state.projectId,
-          bindingId,
-          target: state.target,
-          accepted: state.accepted,
+          bindingId: bId,
+          target: currentTarget,
+          accepted: currentAccepted,
           sequence: state.events.length,
           candidate: attempt,
-          review: state.reviews.get(attempt) ?? (result ? "pending" : null),
+          review: (binding?.reviews[attempt] ?? state.reviews.get(attempt)) ?? (result ? "pending" : null),
         });
       }
-      if (
-        e.type === "Accepted" &&
-        (result.attempt.inputRevision !== state.target || result.checks.some(c => !c.passed))
-      ) {
-        throw new ServiceError("CANDIDATE_INELIGIBLE", "Stale or failed candidate");
+      if (e.type === "Accepted") {
+        const elig = evaluateCandidateEligibility(state, attempt, bId);
+        if (!elig.eligible) {
+          throw new ServiceError("CANDIDATE_INELIGIBLE", "Candidate blocked from normal acceptance: " + elig.reasons.join(", "), {
+            bindingId: bId,
+            candidate: attempt,
+            reasons: elig.reasons,
+            failedChecks: elig.failedChecks,
+            openObjections: elig.openObjections.map(o => ({
+              objectionId: o.objectionId,
+              category: o.category,
+              summary: o.summary,
+            })),
+          });
+        }
       }
       break;
     }
@@ -354,6 +627,19 @@ export function validateDomainEvent(
   }
 }
 
+function refreshBindingGraphFreshness(state: ProjectState, bId: string, seq: number) {
+  const binding = state.bindings.get(bId);
+  if (!binding) return;
+  for (const [attemptId, job] of state.jobs.entries()) {
+    if (job.bindingId !== bId) continue;
+    const node = state.nodes.get(`attempt:${attemptId}`);
+    if (node) {
+      node.freshness = job.target === binding.target ? "current" : "stale";
+      node.updatedSeq = seq;
+    }
+  }
+}
+
 export function applyDomainEvent(
   state: ProjectState,
   e: EventRecord,
@@ -361,9 +647,41 @@ export function applyDomainEvent(
 ): void {
   const d = e.data;
   if (e.type === "TargetChanged") {
-    state.target = String(d.target);
+    const target = String(d.target);
+    state.target = target;
+    const binding = ensureBinding(state, defaultBindingId, defaultBindingId);
+    binding.target = target;
+    upsertNode(state, e.seq, {
+      id: `binding:${defaultBindingId}`,
+      kind: "binding",
+      label: binding.label,
+      status: binding.accepted ? "published" : "unbound",
+      digest: target,
+      data: { bindingId: defaultBindingId, target, accepted: binding.accepted },
+    });
+    refreshBindingGraphFreshness(state, defaultBindingId, e.seq);
+  } else if (e.type === "BindingTargetChanged") {
+    const bId = String(d.bindingId);
+    const target = String(d.target);
+    const label = typeof d.label === "string" && d.label.trim() ? d.label.trim() : undefined;
+    if (bId === defaultBindingId) state.target = target;
+    const binding = ensureBinding(state, bId, label);
+    binding.target = target;
+    upsertNode(state, e.seq, {
+      id: `binding:${bId}`,
+      kind: "binding",
+      label: binding.label,
+      status: binding.accepted ? "published" : "unbound",
+      digest: target,
+      data: { bindingId: bId, target, accepted: binding.accepted },
+    });
+    refreshBindingGraphFreshness(state, bId, e.seq);
   } else if (e.type === "RunRequested") {
+    const attempt = String(d.attempt);
+    const bId = typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId;
+    const binding = ensureBinding(state, bId);
     const record: JobRecord = {
+      bindingId: bId,
       target: String(d.target),
       source: String(d.source),
       environment: String(d.environment),
@@ -372,7 +690,26 @@ export function applyDomainEvent(
     if (d.grant) record.grant = d.grant as SandboxGrant;
     if (d.sandbox) record.sandbox = d.sandbox as SandboxReport;
     if (typeof d.runtime === "string") record.runtime = d.runtime;
-    state.jobs.set(String(d.attempt), record);
+    state.jobs.set(attempt, record);
+
+    upsertNode(state, e.seq, {
+      id: `attempt:${attempt}`,
+      kind: "attempt",
+      label: attempt,
+      status: "running",
+      freshness: record.target === binding.target ? "current" : "stale",
+      digest: record.source,
+      data: {
+        attemptId: attempt,
+        bindingId: bId,
+        target: record.target,
+        source: record.source,
+        environment: record.environment,
+      },
+    });
+    if (state.nodes.has(`binding:${bId}`)) {
+      addEdge(state, e.seq, "targets", `attempt:${attempt}`, `binding:${bId}`);
+    }
   } else if (e.type === "AttemptChunkCommitted") {
     const attempt = String(d.attempt);
     const list = state.chunks.get(attempt) ?? [];
@@ -396,13 +733,204 @@ export function applyDomainEvent(
     if (d.sandbox) term.sandbox = d.sandbox as SandboxReport;
     if (Array.isArray(d.outputs)) term.outputs = d.outputs as FrozenFileEntry[];
     state.terminals.set(attempt, term);
+    const node = state.nodes.get(`attempt:${attempt}`);
+    if (node) {
+      node.status = term.outcome;
+      node.updatedSeq = e.seq;
+    }
   } else if (e.type === "ResultCommitted" && resolvedManifest) {
-    state.results.set(resolvedManifest.attempt.attemptId, resolvedManifest);
+    const attemptId = resolvedManifest.attempt.attemptId;
+    state.results.set(attemptId, resolvedManifest);
+    const job = state.jobs.get(attemptId);
+    const bId = job?.bindingId ?? defaultBindingId;
+    const binding = ensureBinding(state, bId);
+    const freshness = resolvedManifest.attempt.inputRevision === binding.target ? "current" : "stale";
+
+    upsertNode(state, e.seq, {
+      id: `attempt:${attemptId}`,
+      kind: "attempt",
+      label: attemptId,
+      status: "complete",
+      freshness,
+      digest: resolvedManifest.attempt.source,
+      data: {
+        attemptId,
+        bindingId: bId,
+        target: resolvedManifest.attempt.inputRevision,
+        source: resolvedManifest.attempt.source,
+        environment: resolvedManifest.attempt.environment,
+        period: resolvedManifest.period,
+        artifact: resolvedManifest.artifact,
+      },
+    });
+    const artifactNodeId = `artifact:${resolvedManifest.artifact}`;
+    upsertNode(state, e.seq, {
+      id: artifactNodeId,
+      kind: "artifact",
+      label: `${attemptId} artifact`,
+      digest: resolvedManifest.artifact,
+      data: { digest: resolvedManifest.artifact, attemptId, bindingId: bId, period: resolvedManifest.period },
+    });
+    addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
+
+    for (let i = 0; i < resolvedManifest.checks.length; i++) {
+      const c = resolvedManifest.checks[i];
+      const checkNodeId = `check:${attemptId}:manifest-${i}`;
+      upsertNode(state, e.seq, {
+        id: checkNodeId,
+        kind: "check",
+        label: c.name,
+        status: c.passed ? "passed" : "failed",
+        data: { attemptId, bindingId: bId, engine: "manifest", ...c },
+      });
+      addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
+    }
+  } else if (e.type === "VerificationRecorded") {
+    const check = verificationCheckSchema.parse(d.check);
+    const list = state.verifications.get(check.targetAttempt) ?? [];
+    list.push(check);
+    state.verifications.set(check.targetAttempt, list);
+    const checkNodeId = `check:${check.checkId}`;
+    upsertNode(state, e.seq, {
+      id: checkNodeId,
+      kind: "check",
+      label: check.name,
+      status: check.passed ? "passed" : "failed",
+      digest: check.sourceDigest,
+      data: check as unknown as Record<string, unknown>,
+    });
+    addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${check.targetAttempt}`);
+  } else if (e.type === "AdversarialReviewRecorded") {
+    const parsed = adversarialReviewSchema.parse(d);
+    const rev: AdversarialReview = {
+      reviewId: parsed.reviewId,
+      attempt: parsed.attempt,
+      bindingId: parsed.bindingId,
+      reviewerProfileId: parsed.reviewerProfileId,
+      ...(parsed.reviewerModel !== undefined ? { reviewerModel: parsed.reviewerModel } : {}),
+      ...(parsed.reviewerSessionId !== undefined ? { reviewerSessionId: parsed.reviewerSessionId } : {}),
+      verdict: parsed.verdict,
+      summary: parsed.summary,
+      summaryDigest: parsed.summaryDigest,
+      evidenceDigests: parsed.evidenceDigests,
+      objectionIds: parsed.objections.map(o => o.objectionId),
+      seq: e.seq,
+    };
+    state.adversarialReviews.set(rev.reviewId, rev);
+    const reviewNodeId = `review:${rev.reviewId}`;
+    upsertNode(state, e.seq, {
+      id: reviewNodeId,
+      kind: "review",
+      label: `${rev.reviewerProfileId} (${rev.verdict})`,
+      status: rev.verdict,
+      digest: rev.summaryDigest,
+      data: rev as unknown as Record<string, unknown>,
+    });
+    addEdge(state, e.seq, "verifies", reviewNodeId, `attempt:${rev.attempt}`);
+
+    for (const o of parsed.objections) {
+      const fullObj: ReviewObjection = {
+        objectionId: o.objectionId,
+        reviewId: rev.reviewId,
+        targetAttempt: rev.attempt,
+        bindingId: rev.bindingId,
+        severity: o.severity,
+        category: o.category,
+        summary: o.summary,
+        status: "open",
+      };
+      state.objections.set(fullObj.objectionId, fullObj);
+      const objNodeId = `objection:${fullObj.objectionId}`;
+      upsertNode(state, e.seq, {
+        id: objNodeId,
+        kind: "objection",
+        label: `[${fullObj.severity}/${fullObj.category}] ${fullObj.summary.slice(0, 60)}`,
+        status: "open",
+        data: fullObj as unknown as Record<string, unknown>,
+      });
+      addEdge(state, e.seq, "raisesObjection", reviewNodeId, objNodeId);
+      addEdge(state, e.seq, "contradicts", objNodeId, `attempt:${rev.attempt}`);
+    }
+  } else if (e.type === "ObjectionDecided") {
+    const dec = objectionDecisionSchema.parse(d);
+    const existing = state.objections.get(dec.objectionId);
+    if (existing) {
+      existing.status = dec.status;
+      existing.dispositionReason = dec.reason;
+      if (dec.resolvedByAttempt) existing.resolvedByAttempt = dec.resolvedByAttempt;
+      existing.resolvedSeq = e.seq;
+      const objNodeId = `objection:${existing.objectionId}`;
+      upsertNode(state, e.seq, {
+        id: objNodeId,
+        kind: "objection",
+        label: `[${existing.severity}/${existing.category}] ${existing.summary.slice(0, 60)}`,
+        status: existing.status,
+        data: existing as unknown as Record<string, unknown>,
+      });
+      if (dec.resolvedByAttempt && state.nodes.has(`attempt:${dec.resolvedByAttempt}`)) {
+        addEdge(state, e.seq, "resolvedBy", objNodeId, `attempt:${dec.resolvedByAttempt}`);
+      }
+    }
+  } else if (e.type === "GraphNodeUpserted") {
+    upsertNode(state, e.seq, {
+      id: String(d.id),
+      kind: d.kind as GraphNodeKind,
+      label: String(d.label),
+      ...(typeof d.status === "string" ? { status: d.status } : {}),
+      ...(typeof d.digest === "string" ? { digest: d.digest } : {}),
+      data: (d.data && typeof d.data === "object" ? d.data : {}) as Record<string, unknown>,
+    });
+  } else if (e.type === "GraphEdgeAdded") {
+    addEdge(
+      state,
+      e.seq,
+      d.kind as GraphEdgeKind,
+      String(d.from),
+      String(d.to),
+      d.data && typeof d.data === "object" ? (d.data as Record<string, unknown>) : undefined,
+    );
   } else if (e.type === "Accepted" || e.type === "Rejected") {
     const attempt = String(d.attempt);
-    state.decisions.set(attempt, e.type);
-    state.reviews.set(attempt, receiptFromEvent(state.projectId, e));
-    if (e.type === "Accepted") state.accepted = attempt;
+    const receipt = receiptFromEvent(state.projectId, e);
+    const bId = receipt.bindingId;
+    const binding = ensureBinding(state, bId);
+
+    binding.decisions[attempt] = e.type;
+    binding.reviews[attempt] = receipt;
+    if (bId === defaultBindingId) {
+      state.decisions.set(attempt, e.type);
+      state.reviews.set(attempt, receipt);
+    }
+
+    if (e.type === "Accepted") {
+      const prevAccepted = binding.accepted;
+      binding.accepted = attempt;
+      if (bId === defaultBindingId) state.accepted = attempt;
+      const rev: BindingRevision = {
+        seq: e.seq,
+        eventId: receipt.eventId,
+        requestId: receipt.requestId,
+        candidate: attempt,
+        target: binding.target,
+        previousAccepted: prevAccepted,
+        actor: receipt.actor,
+      };
+      binding.revisions.push(rev);
+
+      const bindingNodeId = `binding:${bId}`;
+      upsertNode(state, e.seq, {
+        id: bindingNodeId,
+        kind: "binding",
+        label: binding.label,
+        status: "published",
+        digest: binding.target,
+        data: { bindingId: bId, target: binding.target, accepted: attempt },
+      });
+      addEdge(state, e.seq, "binds", bindingNodeId, `attempt:${attempt}`, { seq: e.seq });
+      if (prevAccepted && state.nodes.has(`attempt:${prevAccepted}`)) {
+        addEdge(state, e.seq, "supersedes", `attempt:${attempt}`, `attempt:${prevAccepted}`);
+      }
+    }
   } else if (e.type === "SessionStarted") {
     const sessionId = String(d.sessionId);
     state.sessions.set(sessionId, {
@@ -455,6 +983,198 @@ export function applyDomainEvent(
   state.requests.set(e.requestId, e);
 }
 
+export function buildGraphSnapshot(state: ProjectState): GraphSnapshot {
+  return {
+    projectId: state.projectId,
+    sequence: state.events.length,
+    target: state.target,
+    bindings: [...state.bindings.values()].map(b => ({
+      ...b,
+      revisions: [...b.revisions],
+      decisions: { ...b.decisions },
+      reviews: { ...b.reviews },
+    })),
+    nodes: [...state.nodes.values()],
+    edges: [...state.edges.values()],
+  };
+}
+
+export function queryGraphNodes(
+  state: ProjectState,
+  filter: {
+    kind?: GraphNodeKind;
+    freshness?: "current" | "stale" | "unknown";
+    status?: string;
+    bindingId?: string;
+  } = {},
+): GraphNode[] {
+  return [...state.nodes.values()].filter(n => {
+    if (filter.kind && n.kind !== filter.kind) return false;
+    if (filter.freshness && n.freshness !== filter.freshness) return false;
+    if (filter.status && n.status !== filter.status) return false;
+    if (filter.bindingId && n.data.bindingId !== filter.bindingId) return false;
+    return true;
+  });
+}
+
+export function buildLineageChain(state: ProjectState, startIdOrDigest: string): LineageChain {
+  let attemptId: string | null = null;
+  let bId: string | null = null;
+  let startNodeId = startIdOrDigest;
+  let hops = 0;
+
+  if (startIdOrDigest.startsWith("binding:") || state.bindings.has(startIdOrDigest)) {
+    const id = startIdOrDigest.startsWith("binding:") ? startIdOrDigest.slice("binding:".length) : startIdOrDigest;
+    const binding = state.bindings.get(id);
+    if (!binding) throw new ServiceError("INVALID_REQUEST", "Unknown binding: " + id);
+    startNodeId = `binding:${id}`;
+    bId = id;
+    attemptId = binding.accepted;
+    hops = attemptId ? 1 : 0;
+  } else if (startIdOrDigest.startsWith("artifact:") || /^[a-f0-9]{64}$/.test(startIdOrDigest)) {
+    const digest = startIdOrDigest.startsWith("artifact:") ? startIdOrDigest.slice("artifact:".length) : startIdOrDigest;
+    startNodeId = `artifact:${digest}`;
+    for (const [id, res] of state.results.entries()) {
+      if (res.artifact === digest) {
+        attemptId = id;
+        bId = state.jobs.get(id)?.bindingId ?? defaultBindingId;
+        hops = 1;
+        break;
+      }
+    }
+    if (!attemptId) throw new ServiceError("INVALID_REQUEST", "Unknown artifact digest: " + digest);
+  } else {
+    const id = startIdOrDigest.startsWith("attempt:") ? startIdOrDigest.slice("attempt:".length) : startIdOrDigest;
+    if (!state.jobs.has(id)) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt or node: " + startIdOrDigest);
+    startNodeId = `attempt:${id}`;
+    attemptId = id;
+    bId = state.jobs.get(id)?.bindingId ?? defaultBindingId;
+    hops = 0;
+  }
+
+  const binding = bId ? state.bindings.get(bId) : undefined;
+  const job = attemptId ? state.jobs.get(attemptId) : undefined;
+  const result = attemptId ? state.results.get(attemptId) : undefined;
+  const checks = attemptId ? combinedChecksForAttempt(state, attemptId) : [];
+  const reviews = attemptId
+    ? [...state.adversarialReviews.values()].filter(r => r.attempt === attemptId)
+    : [];
+  const objections = attemptId
+    ? [...state.objections.values()].filter(o => o.targetAttempt === attemptId)
+    : [];
+  const receipt = attemptId && binding ? binding.reviews[attemptId] ?? null : null;
+  const freshness: "current" | "stale" | "unknown" =
+    !job || !binding?.target ? "unknown" : job.target === binding.target ? "current" : "stale";
+
+  const relatedNodeIds = new Set<string>();
+  if (state.nodes.has(startNodeId)) relatedNodeIds.add(startNodeId);
+  if (bId && state.nodes.has(`binding:${bId}`)) relatedNodeIds.add(`binding:${bId}`);
+  if (attemptId && state.nodes.has(`attempt:${attemptId}`)) relatedNodeIds.add(`attempt:${attemptId}`);
+  if (result && state.nodes.has(`artifact:${result.artifact}`)) relatedNodeIds.add(`artifact:${result.artifact}`);
+  for (const edge of state.edges.values()) {
+    if (
+      attemptId &&
+      (edge.to === `attempt:${attemptId}` || edge.from === `attempt:${attemptId}`)
+    ) {
+      relatedNodeIds.add(edge.from);
+      relatedNodeIds.add(edge.to);
+    }
+  }
+  const nodes = [...relatedNodeIds].map(id => state.nodes.get(id)!).filter(Boolean);
+  const edges = [...state.edges.values()].filter(
+    ed => relatedNodeIds.has(ed.from) && relatedNodeIds.has(ed.to),
+  );
+
+  return {
+    projectId: state.projectId,
+    startNodeId,
+    hops: Math.min(hops + (checks.length > 0 ? 1 : 0), 2),
+    bindingId: bId,
+    attemptId,
+    artifactDigest: result?.artifact ?? null,
+    inputRevision: job?.target ?? null,
+    sourceDigest: job?.source ?? null,
+    environmentDigest: job?.environment ?? null,
+    published: Boolean(attemptId && binding?.accepted === attemptId),
+    freshness,
+    checks,
+    reviews,
+    objections,
+    receipt,
+    nodes,
+    edges,
+  };
+}
+
+function buildComparisonSide(state: ProjectState, attemptId: string): ComparisonAttemptSide {
+  const job = state.jobs.get(attemptId);
+  const result = state.results.get(attemptId);
+  if (!job) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
+  const bId = job.bindingId;
+  const binding = state.bindings.get(bId);
+  const elig = evaluateCandidateEligibility(state, attemptId, bId);
+  const checks = combinedChecksForAttempt(state, attemptId);
+  return {
+    attemptId,
+    bindingId: bId,
+    freshness: elig.freshness,
+    review: binding?.decisions[attemptId] ?? (result ? "pending" : null),
+    published: binding?.accepted === attemptId,
+    eligibleForAcceptance: elig.eligible,
+    blockingReasons: elig.reasons,
+    ...(result ? { period: result.period, artifactDigest: result.artifact } : {}),
+    inputRevision: job.target,
+    sourceDigest: job.source,
+    environmentDigest: job.environment,
+    checks,
+    openObjections: elig.openObjections,
+  };
+}
+
+export function compareAttempts(
+  state: ProjectState,
+  leftAttemptId: string,
+  rightAttemptId: string,
+  leftInput?: Record<string, unknown>,
+  rightInput?: Record<string, unknown>,
+): ComparisonReport {
+  const left = buildComparisonSide(state, leftAttemptId);
+  const right = buildComparisonSide(state, rightAttemptId);
+  const bId = right.bindingId;
+  const binding = state.bindings.get(bId);
+
+  const periodDelta =
+    left.period !== undefined && right.period !== undefined ? right.period - left.period : null;
+  const periodRatio =
+    left.period !== undefined && right.period !== undefined && left.period !== 0
+      ? right.period / left.period
+      : null;
+
+  const inputDiff: Array<{ key: string; left: unknown; right: unknown }> = [];
+  if (leftInput || rightInput) {
+    const keys = [...new Set([...Object.keys(leftInput ?? {}), ...Object.keys(rightInput ?? {})])].sort();
+    for (const key of keys) {
+      const lv = leftInput?.[key];
+      const rv = rightInput?.[key];
+      if (JSON.stringify(lv) !== JSON.stringify(rv)) {
+        inputDiff.push({ key, left: lv, right: rv });
+      }
+    }
+  }
+
+  return {
+    projectId: state.projectId,
+    bindingId: bId,
+    currentTarget: binding?.target ?? state.target,
+    acceptedAttempt: binding?.accepted ?? state.accepted,
+    left,
+    right,
+    periodDelta,
+    periodRatio,
+    inputDiff,
+  };
+}
+
 export function listPendingInboxItems(state: ProjectState, projectRoot: string): InboxItem[] {
   const items: InboxItem[] = [];
   for (const a of state.approvals.values()) {
@@ -475,22 +1195,47 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
       });
     }
   }
+  for (const obj of state.objections.values()) {
+    if (obj.status === "open" && obj.severity === "blocking") {
+      items.push({
+        id: `objection:${obj.objectionId}`,
+        kind: "objection",
+        projectId: state.projectId,
+        projectRoot,
+        summary: `Blocking objection (${obj.category}) on ${obj.targetAttempt}: ${obj.summary}`,
+        payload: {
+          objectionId: obj.objectionId,
+          reviewId: obj.reviewId,
+          candidate: obj.targetAttempt,
+          bindingId: obj.bindingId,
+          category: obj.category,
+          severity: obj.severity,
+        },
+      });
+    }
+  }
   for (const [id, result] of state.results.entries()) {
-    if (!state.decisions.has(id)) {
-      const job = state.jobs.get(id);
-      const freshness = job?.target === state.target ? "current" : "stale";
+    const job = state.jobs.get(id);
+    const bId = job?.bindingId ?? defaultBindingId;
+    const binding = state.bindings.get(bId);
+    const decided = binding ? Boolean(binding.decisions[id]) : state.decisions.has(id);
+    if (!decided) {
+      const elig = evaluateCandidateEligibility(state, id, bId);
       items.push({
         id: `review:${id}`,
         kind: "review",
         projectId: state.projectId,
         projectRoot,
-        summary: `Candidate ${id} (${freshness}) awaiting review`,
+        summary: `Candidate ${id} (${elig.freshness}) awaiting review on ${bId}`,
         payload: {
           candidate: id,
-          bindingId,
-          freshness,
+          bindingId: bId,
+          freshness: elig.freshness,
           period: result.period,
-          checksPassed: result.checks.every(c => c.passed),
+          checksPassed: elig.failedChecks.length === 0,
+          blockingObjections: elig.openObjections.length,
+          eligible: elig.eligible,
+          blockingReasons: elig.reasons,
         },
       });
     }
@@ -501,24 +1246,31 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
 export function buildProjectSummary(state: ProjectState) {
   return {
     projectId: state.projectId,
-    bindingId,
+    bindingId: defaultBindingId,
     sequence: state.events.length,
     target: state.target,
     accepted: state.accepted,
     attempts: [...state.jobs].map(([id, j]) => {
       const r = state.results.get(id);
       const t = state.terminals.get(id);
+      const binding = state.bindings.get(j.bindingId);
+      const target = binding?.target ?? state.target;
+      const accepted = binding?.accepted ?? state.accepted;
+      const decision = binding?.decisions[id] ?? state.decisions.get(id);
+      const receipt = binding?.reviews[id] ?? state.reviews.get(id) ?? null;
       const execution = r ? "complete" : t?.outcome ?? "incomplete";
+      const extraVerifications = state.verifications.get(id);
       return {
         id,
         execution,
-        freshness: j.target === state.target ? "current" : "stale",
-        review: state.decisions.get(id) ?? (r ? "pending" : null),
-        receipt: state.reviews.get(id) ?? null,
-        published: state.accepted === id,
+        freshness: j.target === target ? "current" : "stale",
+        review: decision ?? (r ? "pending" : null),
+        receipt,
+        published: accepted === id,
         period: r?.period,
         artifact: r?.artifact,
         checks: r?.checks,
+        ...(extraVerifications?.length ? { verifications: extraVerifications } : {}),
         ...(t ? { terminal: t } : {}),
         ...(j.snapshot ? { snapshot: j.snapshot } : {}),
         ...(j.sandbox ? { sandbox: j.sandbox } : {}),

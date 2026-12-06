@@ -68,8 +68,10 @@ test("failed index write fences the writer until replay; receipt survives replay
     assert.equal(p.subscribe(p.projectId,4).events.length,1);
     assert.equal(p.receipt(p.projectId,"absent"),null);
   } finally {p.close();}
-  const corrupt=path.join(root,".adept","events","000000000004.json");
-  const record=JSON.parse(fs.readFileSync(corrupt,"utf8"));
-  fs.writeFileSync(corrupt,JSON.stringify({...record,actor:"changed"}));
-  assert.throws(()=>new Project(root),/000000000004.json.*checksum/);
+  const segFile=path.join(root,".adept","events","seg-000001.ndjson");
+  const lines=fs.readFileSync(segFile,"utf8").trimEnd().split("\n");
+  const record=JSON.parse(lines[3]);
+  lines[3]=JSON.stringify({...record,actor:"changed"});
+  fs.writeFileSync(segFile,lines.join("\n")+"\n");
+  assert.throws(()=>new Project(root),/seg-000001\.ndjson:4.*checksum/);
 });

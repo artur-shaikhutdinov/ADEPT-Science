@@ -108,6 +108,71 @@ async function runHostCommand(cmd: string, args: string[]) {
           { projectId: opened.projectId },
         );
       }
+      case "graph-snapshot": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept graph-snapshot PROJECT");
+        const opened = await client.request("host.projects.open", { root: path.resolve(args[0]) });
+        return await client.request("graph.snapshot", {}, { projectId: opened.projectId });
+      }
+      case "graph-lineage": {
+        const [root, nodeId] = args;
+        if (!root || !nodeId) throw new ServiceError("INVALID_REQUEST", "adept graph-lineage PROJECT NODE_OR_BINDING");
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("graph.lineage.get", { nodeId }, { projectId: opened.projectId });
+      }
+      case "graph-compare": {
+        const [root, leftId, rightId] = args;
+        if (!root || !leftId || !rightId) {
+          throw new ServiceError("INVALID_REQUEST", "adept graph-compare PROJECT LEFT_ATTEMPT RIGHT_ATTEMPT");
+        }
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("graph.compare", { leftId, rightId }, { projectId: opened.projectId });
+      }
+      case "graph-evidence": {
+        const [root, attemptId] = args;
+        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept graph-evidence PROJECT ATTEMPT_ID");
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("graph.evidence.get", { attemptId }, { projectId: opened.projectId });
+      }
+      case "science-oscillator": {
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept science-oscillator PROJECT JSON");
+        const payload = JSON.parse(jsonArg);
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("science.oscillator.run", payload, { projectId: opened.projectId });
+      }
+      case "science-cas": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept science-cas JSON");
+        return await client.request("science.cas.verify", JSON.parse(args[0]));
+      }
+      case "science-units": {
+        if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept science-units JSON");
+        return await client.request("science.units.check", JSON.parse(args[0]));
+      }
+      case "review-submit": {
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-submit PROJECT JSON");
+        const payload = JSON.parse(jsonArg);
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request(
+          "review.submit",
+          { ...payload, projectId: opened.projectId },
+          { projectId: opened.projectId },
+        );
+      }
+      case "review-record": {
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-record PROJECT JSON");
+        const payload = JSON.parse(jsonArg);
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("review.record", payload, { projectId: opened.projectId });
+      }
+      case "objection-decide": {
+        const [root, jsonArg] = args;
+        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept objection-decide PROJECT JSON");
+        const payload = JSON.parse(jsonArg);
+        const opened = await client.request("host.projects.open", { root: path.resolve(root) });
+        return await client.request("review.objection.decide", payload, { projectId: opened.projectId });
+      }
       default:
         throw new ServiceError("INVALID_REQUEST", "Unknown host command: " + cmd);
     }
@@ -131,6 +196,16 @@ const HOST_COMMANDS = new Set([
   "harness-approve",
   "harness-cancel",
   "harness-wire",
+  "graph-snapshot",
+  "graph-lineage",
+  "graph-compare",
+  "graph-evidence",
+  "science-oscillator",
+  "science-cas",
+  "science-units",
+  "review-submit",
+  "review-record",
+  "objection-decide",
 ]);
 
 try {

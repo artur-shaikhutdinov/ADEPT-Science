@@ -27,6 +27,7 @@ import {
   type ProbeEnv,
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
+import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
 
 const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
@@ -80,6 +81,7 @@ export class HostServer {
   private readonly lock: DatabaseSync;
   private readonly profiles: ProfileStore;
   private readonly probeEnv: ProbeEnv;
+  private readonly science = new ScienceWorkerClient();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
@@ -317,7 +319,12 @@ export class HostServer {
         ev.type === "ApprovalResolved" ||
         ev.type === "ResultCommitted" ||
         ev.type === "Accepted" ||
-        ev.type === "Rejected"
+        ev.type === "Rejected" ||
+        ev.type === "TargetChanged" ||
+        ev.type === "BindingTargetChanged" ||
+        ev.type === "VerificationRecorded" ||
+        ev.type === "AdversarialReviewRecorded" ||
+        ev.type === "ObjectionDecided"
       ) {
         this.broadcastInbox();
       }
@@ -504,7 +511,102 @@ export class HostServer {
       }
       case "review.submit": {
         const rt = this.requireProject(projectId);
-        return rt.project.review({ ...p, projectId: p.projectId ?? rt.projectId });
+        return rt.project.reviewBinding({ ...p, projectId: p.projectId ?? rt.projectId });
+      }
+      case "review.record": {
+        const rt = this.requireProject(projectId);
+        const reqId = requestId || `review/${p.reviewId || randomUUID()}`;
+        return rt.project.recordAdversarialReview(reqId, p as any);
+      }
+      case "review.objection.decide": {
+        const rt = this.requireProject(projectId);
+        const reqId = requestId || `objection/${p.objectionId || randomUUID()}/${p.status || "decide"}`;
+        return rt.project.decideObjection(reqId, {
+          objectionId: String(p.objectionId || ""),
+          reviewId: String(p.reviewId || ""),
+          status: p.status,
+          reason: String(p.reason || ""),
+          ...(p.resolvedByAttempt ? { resolvedByAttempt: String(p.resolvedByAttempt) } : {}),
+        });
+      }
+
+      // --- Research Graph & Provenance (V-04) ---
+      case "graph.snapshot": {
+        const rt = this.requireProject(projectId);
+        return rt.project.graphSnapshot();
+      }
+      case "graph.query": {
+        const rt = this.requireProject(projectId);
+        return {
+          nodes: rt.project.queryGraph({
+            ...(p.kind ? { kind: p.kind } : {}),
+            ...(p.freshness ? { freshness: p.freshness } : {}),
+            ...(p.status ? { status: p.status } : {}),
+            ...(p.bindingId ? { bindingId: p.bindingId } : {}),
+          }),
+        };
+      }
+      case "graph.node.get": {
+        const rt = this.requireProject(projectId);
+        const snap = rt.project.graphSnapshot();
+        const nodeId = String(p.nodeId || "");
+        const node = snap.nodes.find(n => n.id === nodeId);
+        if (!node) throw new ServiceError("INVALID_REQUEST", "Unknown graph node: " + nodeId);
+        const edges = snap.edges.filter(e => e.from === nodeId || e.to === nodeId);
+        return { node, edges };
+      }
+      case "graph.evidence.get": {
+        const rt = this.requireProject(projectId);
+        const attemptId = String(p.resultId || p.attemptId || "");
+        return {
+          ...rt.project.evidence(attemptId),
+          lineage: rt.project.lineage(attemptId),
+        };
+      }
+      case "graph.lineage.get": {
+        const rt = this.requireProject(projectId);
+        return rt.project.lineage(String(p.nodeId || p.bindingId || p.digest || p.attemptId || ""));
+      }
+      case "graph.compare": {
+        const rt = this.requireProject(projectId);
+        return rt.project.compare(String(p.leftId || ""), String(p.rightId || ""));
+      }
+
+      // --- Science Worker (V-04) ---
+      case "science.env":
+        return await this.science.environment();
+      case "science.cas.verify":
+        return p.mode === "oscillator"
+          ? await this.science.verifyOscillatorCas(p)
+          : await this.science.verifyIdentityCas({
+              lhs: String(p.lhs || "0"),
+              rhs: String(p.rhs || "0"),
+              symbols: Array.isArray(p.symbols) ? p.symbols.map(String) : undefined,
+            });
+      case "science.units.check":
+        return await this.science.checkUnits(p);
+      case "science.oscillator.run": {
+        const rt = this.requireProject(projectId);
+        return await runOscillatorWorkflow(
+          rt.project,
+          {
+            attemptId: String(p.attemptId || ""),
+            ...(p.bindingId ? { bindingId: String(p.bindingId) } : {}),
+            ...(p.massKg !== undefined ? { massKg: Number(p.massKg) } : {}),
+            stiffnessNm: Number(p.stiffnessNm ?? 4),
+            ...(p.displacementM !== undefined ? { displacementM: Number(p.displacementM) } : {}),
+            ...(p.velocityMs !== undefined ? { velocityMs: Number(p.velocityMs) } : {}),
+            ...(p.toleranceM !== undefined ? { toleranceM: Number(p.toleranceM) } : {}),
+            seedUnitError: Boolean(p.seedUnitError),
+            updateTarget: p.updateTarget !== false,
+          },
+          this.science,
+        );
+      }
+      case "science.verify.record": {
+        const rt = this.requireProject(projectId);
+        const reqId = requestId || `verify/${p.check?.checkId || randomUUID()}`;
+        return rt.project.recordVerification(reqId, p.check);
       }
 
       // --- Execution ---

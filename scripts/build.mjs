@@ -26,6 +26,14 @@ await Promise.all([
     external: ["electron"],
   }),
   build({
+    entryPoints: ["packages/science/src/mcp.ts"],
+    bundle: true,
+    outfile: "dist/science-mcp.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+  }),
+  build({
     entryPoints: ["desktop/preload.ts"],
     bundle: true,
     outfile: "dist/preload.cjs",
