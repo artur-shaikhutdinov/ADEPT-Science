@@ -11,6 +11,7 @@ import {
 import {
   BUILTIN_HARNESS_PROFILES,
   ProfileStore,
+  discoverHarnessModels,
   probeHarnessProfile,
 } from "../packages/harness/src/index.ts";
 
@@ -161,6 +162,79 @@ test("probeHarnessProfile separately diagnoses missing CLI, missing ACP bridge, 
     assert.equal(claudeFallback.effectiveTransport, "stream-json");
     assert.equal(claudeFallback.ready, true);
     assert.equal(claudeFallback.capabilities.approvals, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
+
+test("discoverHarnessModels reads live Codex models_cache.json and reports not_installed honestly", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-models-"));
+  const fakeHome = path.join(tmp, "home");
+  const fakeBin = path.join(tmp, "bin");
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  fs.mkdirSync(fakeBin, { recursive: true });
+  try {
+    const codex = BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!;
+    createStubExecutable(fakeBin, "codex");
+    fs.writeFileSync(
+      path.join(fakeHome, ".codex", "models_cache.json"),
+      JSON.stringify({
+        models: [
+          {
+            slug: "gpt-6.2-astra",
+            display_name: "GPT-6.2-Astra",
+            description: "Reasoning flagship",
+            default_reasoning_level: "medium",
+            supported_reasoning_levels: [
+              { effort: "low" },
+              { effort: "medium" },
+              { effort: "high" },
+              { effort: "xhigh" },
+              { effort: "max" },
+            ],
+            additional_speed_tiers: ["fast"],
+          },
+          {
+            slug: "hidden-internal",
+            display_name: "Hidden",
+            visibility: "hide",
+          },
+        ],
+      }),
+    );
+
+    const res = await discoverHarnessModels(
+      codex,
+      { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome, cwd: tmp },
+      tmp,
+    );
+    assert.equal(res.status, "cache");
+    assert.equal(res.models.length, 2);
+    assert.equal(res.models[0].isDefault, true);
+    assert.equal(res.models[1].id, "gpt-6.2-astra");
+    assert.equal(res.models[1].label, "GPT-6.2-Astra");
+    assert.deepEqual(res.models[1].reasoningEfforts, ["low", "medium", "high", "xhigh", "max"]);
+    assert.equal(res.models[1].supportsFast, true);
+
+    // Missing executable for a custom ACP harness returns not_installed with only the Default entry (no fabricated models).
+    const missingProfile: HarnessProfile = {
+      id: "acp:missing-cli",
+      name: "Missing CLI",
+      transport: "acp",
+      builtin: false,
+      executable: "definitely-not-installed-adept-xyz",
+      arguments: [],
+      envRefs: [],
+      tier: "experimental",
+    };
+    const missingRes = await discoverHarnessModels(
+      missingProfile,
+      { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome, cwd: tmp },
+      tmp,
+    );
+    assert.equal(missingRes.status, "not_installed");
+    assert.equal(missingRes.models.length, 1);
+    assert.equal(missingRes.models[0].isDefault, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }

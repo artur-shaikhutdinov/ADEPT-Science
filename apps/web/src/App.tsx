@@ -4,6 +4,7 @@ import type {
   ComparisonReport,
   Decision,
   GraphSnapshot,
+  HarnessModelsResult,
   HarnessProfile,
   InboxItem,
   PermissionMode,
@@ -71,6 +72,8 @@ export function App() {
 
   const [harnesses, setHarnesses] = React.useState<HarnessProfile[]>([]);
   const [probeMap, setProbeMap] = React.useState<Record<string, { cliStatus: string; authStatus: string }>>({});
+  const [modelsByProfile, setModelsByProfile] = React.useState<Record<string, HarnessModelsResult>>({});
+  const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [selectedHarness, setSelectedHarness] = React.useState("codex");
   const [reviewerHarness, setReviewerHarness] = React.useState("kimi");
   const [modelPin, setModelPin] = React.useState("");
@@ -112,6 +115,10 @@ export function App() {
   const activeProjectRef = React.useRef<string | null>(null);
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
+  const pendingTurnCardIdRef = React.useRef<string | null>(null);
+  const pendingTurnStartRef = React.useRef<number>(0);
+  const harnessesRef = React.useRef<HarnessProfile[]>([]);
+  harnessesRef.current = harnesses;
 
   const t = React.useCallback(
     (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v),
@@ -303,19 +310,30 @@ export function App() {
             const p = ev.payload;
             if (p?.type === "text.delta" && typeof p.text === "string") {
               setStreamItems(prev => {
-                const idx = prev.findIndex(x => x.id === `turn-${p.turnId}`);
-                if (idx >= 0) {
+                const pendingId = pendingTurnCardIdRef.current;
+                const targetIdx = pendingId
+                  ? prev.findIndex(x => x.id === pendingId)
+                  : prev.findIndex(x => x.id === `turn-${p.turnId}`);
+                if (targetIdx >= 0) {
                   const copy = [...prev];
-                  copy[idx] = { ...copy[idx], body: copy[idx].body + p.text };
+                  copy[targetIdx] = {
+                    ...copy[targetIdx],
+                    body: copy[targetIdx].body + p.text,
+                    status: "streaming",
+                  };
                   return copy;
                 }
+                const profileName =
+                  harnessesRef.current.find(h => h.id === p.profileId)?.name ?? p.profileId ?? "Assistant";
                 return [
                   ...prev,
                   {
                     id: `turn-${p.turnId}`,
                     kind: "assistant",
-                    title: `${p.profileId ?? "harness"}`,
+                    title: profileName,
                     body: p.text,
+                    status: "streaming",
+                    startedAt: Date.now(),
                   },
                 ];
               });
@@ -552,21 +570,57 @@ export function App() {
     }
   };
 
+  const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
+    const client = clientRef.current;
+    if (!client) return;
+    setLoadingProfileId(profileId);
+    void client
+      .request<HarnessModelsResult>(
+        "harness.models.list",
+        { profileId, refresh },
+        activeProjectRef.current ? { projectId: activeProjectRef.current } : undefined,
+      )
+      .then(res => {
+        if (res && res.profileId) {
+          setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoadingProfileId(curr => (curr === profileId ? null : curr));
+      });
+  }, []);
+
   const handleSendTurn = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
     if (!pid || !client || !prompt.trim()) return;
     const userText = prompt.trim();
+    const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
+    const activeTitle = modelPin ? `${profileDisplayName} · ${modelPin}` : profileDisplayName;
+    const startedAt = Date.now();
+    const pendingId = `pending-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+    pendingTurnCardIdRef.current = pendingId;
+    pendingTurnStartRef.current = startedAt;
+
     setPrompt("");
     setSendingTurn(true);
     setAlert("");
     setStreamItems(prev => [
       ...prev,
       {
-        id: `user-${Date.now()}`,
+        id: `user-${startedAt}`,
         kind: "user",
-        title: `${mode.toUpperCase()} · ${selectedHarness} (${permissionMode})`,
+        title: `${mode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
         body: userText,
+      },
+      {
+        id: pendingId,
+        kind: "assistant",
+        title: activeTitle,
+        body: "",
+        status: "thinking",
+        startedAt,
       },
     ]);
     try {
@@ -595,32 +649,54 @@ export function App() {
         },
         { projectId: pid },
       );
-      if (turn?.text) {
-        const wantsFormula = /\b(oscillator|period|derive|вывед|период|формул|t\s*=\s*2)/i.test(userText);
-        setStreamItems(prev => {
-          const idx = prev.findIndex(x => x.id === `turn-${turn.turnId}`);
-          if (idx >= 0) {
-            if (!wantsFormula || prev[idx].tex) return prev;
-            const copy = [...prev];
-            copy[idx] = { ...copy[idx], tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` };
-            return copy;
-          }
-          return [
-            ...prev,
-            {
-              id: `turn-${turn.turnId}`,
-              kind: "assistant",
-              title: `${selectedHarness}`,
-              body: turn.text,
-              ...(wantsFormula ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
-            },
-          ];
-        });
-      }
+      const elapsedMs = Date.now() - startedAt;
+      const wantsFormula = /\b(oscillator|period|derive|вывед|период|формул|t\s*=\s*2)/i.test(userText);
+      setStreamItems(prev => {
+        const idx = prev.findIndex(x => x.id === pendingId);
+        if (idx >= 0) {
+          const copy = [...prev];
+          const existing = copy[idx];
+          copy[idx] = {
+            ...existing,
+            body: existing.body || turn?.text || "",
+            status: "done",
+            elapsedMs,
+            ...(wantsFormula && !existing.tex ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
+          };
+          return copy;
+        }
+        return [
+          ...prev,
+          {
+            id: `turn-${turn?.turnId ?? startedAt}`,
+            kind: "assistant",
+            title: activeTitle,
+            body: turn?.text || "",
+            status: "done",
+            elapsedMs,
+            ...(wantsFormula ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
+          },
+        ];
+      });
       await refreshProjectState(pid);
     } catch (err) {
-      setAlert((err as Error).message);
+      const msg = (err as Error).message;
+      const elapsedMs = Date.now() - startedAt;
+      setAlert(msg);
+      setStreamItems(prev => {
+        const idx = prev.findIndex(x => x.id === pendingId);
+        if (idx < 0) return prev;
+        const copy = [...prev];
+        copy[idx] = {
+          ...copy[idx],
+          body: copy[idx].body ? `${copy[idx].body}\n\n[Error: ${msg}]` : msg,
+          status: "error",
+          elapsedMs,
+        };
+        return copy;
+      });
     } finally {
+      pendingTurnCardIdRef.current = null;
       setSendingTurn(false);
     }
   };
@@ -844,6 +920,8 @@ export function App() {
           locale={locale}
           harnesses={harnesses}
           probeMap={probeMap}
+          modelsByProfile={modelsByProfile}
+          loadingProfileId={loadingProfileId}
           selectedHarness={selectedHarness}
           reviewerHarness={reviewerHarness}
           modelPin={modelPin}
@@ -856,6 +934,7 @@ export function App() {
           busy={busy}
           connected={connection === "connected"}
           items={streamItems}
+          onLoadModels={handleLoadModels}
           onSelectModel={(harnessId, pin) => {
             setSelectedHarness(harnessId);
             setModelPin(pin);

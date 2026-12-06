@@ -1,79 +1,27 @@
 import React from "react";
-import { Check, ChevronDown, Search, Shield, Star, Zap } from "lucide-react";
-import type { HarnessProfile, PermissionMode } from "../../../../packages/contracts/src/index.ts";
+import { Check, ChevronDown, Loader2, RefreshCw, Search, Shield, Sparkles, Star, Terminal, Zap } from "lucide-react";
+import type {
+  DiscoveredModel,
+  HarnessModelsResult,
+  HarnessProfile,
+  PermissionMode,
+} from "../../../../packages/contracts/src/index.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
-export type ReasoningEffort = "low" | "medium" | "high" | "extra-high";
+export type ReasoningEffort = string;
 export type SpeedMode = "standard" | "fast";
 
 type ModelChoice = {
   harnessId: string;
   harnessName: string;
-  modelId: string; // "" means harness default
+  modelId: string;
   label: string;
-  tag: string;
+  description?: string;
+  reasoningEfforts?: string[];
+  supportsFast?: boolean;
 };
 
-const HARNESS_MODELS: Record<string, Array<{ id: string; label: string }>> = {
-  codex: [
-    { id: "", label: "Codex Default" },
-    { id: "gpt-5.4", label: "GPT-5.4" },
-    { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
-    { id: "o3", label: "o3" },
-    { id: "codex-mini-latest", label: "Codex Mini" },
-  ],
-  "claude-code": [
-    { id: "", label: "Claude Code Default" },
-    { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
-    { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-    { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
-  ],
-  antigravity: [
-    { id: "", label: "Antigravity Default" },
-    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
-    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-  ],
-  kimi: [
-    { id: "", label: "Kimi Code Default" },
-    { id: "kimi-k2.5", label: "Kimi K2.5" },
-    { id: "kimi-k2-thinking", label: "Kimi K2 Thinking" },
-  ],
-  minimax: [
-    { id: "", label: "MiniMax Code Default" },
-    { id: "MiniMax-M2.5", label: "MiniMax M2.5" },
-  ],
-  deepseek: [
-    { id: "", label: "DeepSeek Default" },
-    { id: "deepseek-reasoner", label: "DeepSeek Reasoner (R1)" },
-    { id: "deepseek-chat", label: "DeepSeek Chat (V3)" },
-  ],
-  opencode: [
-    { id: "", label: "OpenCode Default" },
-    { id: "openrouter/auto", label: "OpenRouter Auto" },
-    { id: "deepseek/deepseek-r1:free", label: "DeepSeek R1 (Free)" },
-  ],
-  cursor: [
-    { id: "", label: "Cursor / Grok Default" },
-    { id: "auto", label: "Auto" },
-  ],
-  zcode: [{ id: "", label: "ZCode Default" }],
-  qoder: [{ id: "", label: "Qoder Default" }],
-};
-
-const HARNESS_BADGE: Record<string, string> = {
-  codex: "CX",
-  "claude-code": "CL",
-  antigravity: "AG",
-  kimi: "KM",
-  minimax: "MM",
-  deepseek: "DS",
-  opencode: "OC",
-  cursor: "CR",
-  zcode: "ZC",
-  qoder: "QD",
-};
-
-const FAV_STORAGE_KEY = "adept.modelPicker.favorites.v1";
+const FAV_STORAGE_KEY = "adept.modelPicker.favorites.v2";
 
 function loadFavorites(): string[] {
   try {
@@ -87,15 +35,31 @@ function modelKey(harnessId: string, modelId: string): string {
   return `${harnessId}::${modelId}`;
 }
 
+function effortLabel(locale: Locale, effort: string): string {
+  const k = effort.toLowerCase();
+  if (k === "low") return translate(locale, "picker.reasoningLow");
+  if (k === "medium") return translate(locale, "picker.reasoningMedium");
+  if (k === "high") return translate(locale, "picker.reasoningHigh");
+  if (k === "xhigh" || k === "extra-high" || k === "extra_high") {
+    return translate(locale, "picker.reasoningExtraHigh");
+  }
+  if (k === "max") return translate(locale, "picker.reasoningMax");
+  if (k === "ultra") return translate(locale, "picker.reasoningUltra");
+  return effort;
+}
+
 type Props = {
   locale: Locale;
   harnesses: HarnessProfile[];
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
+  modelsByProfile: Record<string, HarnessModelsResult>;
+  loadingProfileId: string | null;
   selectedHarness: string;
   modelPin: string;
   reasoning: ReasoningEffort;
   speed: SpeedMode;
   permissionMode: PermissionMode;
+  onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
   onChangeReasoning: (r: ReasoningEffort) => void;
   onChangeSpeed: (s: SpeedMode) => void;
@@ -107,23 +71,45 @@ export function ModelPicker(props: Props) {
     translate(props.locale, k, v);
 
   const [open, setOpen] = React.useState(false);
-  const [providerTab, setProviderTab] = React.useState<string>("favorites");
+  const [providerTab, setProviderTab] = React.useState<string>(props.selectedHarness || "codex");
   const [query, setQuery] = React.useState("");
   const [favorites, setFavorites] = React.useState<string[]>(loadFavorites);
   const rootRef = React.useRef<HTMLDivElement>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
 
+  // Fetch live models for the active harness on mount / switch, and whenever a provider tab is opened.
+  React.useEffect(() => {
+    if (props.selectedHarness && !props.modelsByProfile[props.selectedHarness]) {
+      props.onLoadModels(props.selectedHarness, false);
+    }
+  }, [props.selectedHarness]);
+
+  React.useEffect(() => {
+    if (open && providerTab !== "favorites" && !props.modelsByProfile[providerTab]) {
+      props.onLoadModels(providerTab, false);
+    }
+  }, [open, providerTab]);
+
   const allChoices = React.useMemo<ModelChoice[]>(() => {
     const out: ModelChoice[] = [];
     for (const h of props.harnesses) {
-      const models = HARNESS_MODELS[h.id] ?? [{ id: "", label: `${h.name} Default` }];
-      const tag = HARNESS_BADGE[h.id] ?? h.name.slice(0, 2).toUpperCase();
-      for (const m of models) {
-        out.push({ harnessId: h.id, harnessName: h.name, modelId: m.id, label: m.label, tag });
+      const discovered: DiscoveredModel[] = props.modelsByProfile[h.id]?.models ?? [
+        { id: "", label: `${h.name} Default`, isDefault: true },
+      ];
+      for (const m of discovered) {
+        out.push({
+          harnessId: h.id,
+          harnessName: h.name,
+          modelId: m.id,
+          label: m.label,
+          description: m.description,
+          reasoningEfforts: m.reasoningEfforts,
+          supportsFast: m.supportsFast,
+        });
       }
     }
     return out;
-  }, [props.harnesses]);
+  }, [props.harnesses, props.modelsByProfile]);
 
   const toggleFavorite = (key: string) => {
     setFavorites(prev => {
@@ -135,7 +121,6 @@ export function ModelPicker(props: Props) {
     });
   };
 
-  // Close on outside click or Escape
   React.useEffect(() => {
     if (!open) return;
     setTimeout(() => searchRef.current?.focus(), 0);
@@ -153,7 +138,6 @@ export function ModelPicker(props: Props) {
     };
   }, [open]);
 
-  // Global Ctrl+1..Ctrl+9 quick switch across favorites
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9") {
@@ -192,19 +176,16 @@ export function ModelPicker(props: Props) {
   const activeChoice = allChoices.find(
     c => c.harnessId === props.selectedHarness && c.modelId === props.modelPin,
   );
-  const activeTag = HARNESS_BADGE[props.selectedHarness] ?? activeHarness?.name.slice(0, 2).toUpperCase() ?? "AI";
-  const activeLabel = props.modelPin
-    ? activeChoice?.label ?? props.modelPin
-    : activeHarness?.name ?? props.selectedHarness;
+  const activeHarnessName = activeHarness?.name ?? props.selectedHarness;
+  const activeModelLabel = props.modelPin ? activeChoice?.label ?? props.modelPin : t("picker.defaultModel");
 
-  const reasoningOptions: Array<{ id: ReasoningEffort; label: string }> = [
-    { id: "low", label: t("picker.reasoningLow") },
-    { id: "medium", label: t("picker.reasoningMedium") },
-    { id: "high", label: t("picker.reasoningHigh") },
-    { id: "extra-high", label: t("picker.reasoningExtraHigh") },
-  ];
+  const efforts =
+    activeChoice?.reasoningEfforts && activeChoice.reasoningEfforts.length > 0
+      ? activeChoice.reasoningEfforts
+      : ["low", "medium", "high", "xhigh"];
 
-  const reasoningLabel = reasoningOptions.find(r => r.id === props.reasoning)?.label ?? props.reasoning;
+  const currentTabInfo = providerTab !== "favorites" ? props.modelsByProfile[providerTab] : undefined;
+  const isLoadingTab = providerTab !== "favorites" && props.loadingProfileId === providerTab;
   const targetHarnessForCustom = providerTab !== "favorites" ? providerTab : props.selectedHarness;
 
   return (
@@ -212,33 +193,39 @@ export function ModelPicker(props: Props) {
       <button
         type="button"
         className="model-picker-trigger"
-        onClick={() => setOpen(v => !v)}
+        onClick={() => {
+          setOpen(v => {
+            const next = !v;
+            if (next) setProviderTab(props.selectedHarness || "favorites");
+            return next;
+          });
+        }}
         data-testid="model-picker-trigger"
       >
-        <span className="provider-chip">{activeTag}</span>
-        <span>{activeLabel}</span>
-        <span className="muted">· {reasoningLabel}</span>
+        <Sparkles size={12} className="accent-icon" />
+        <strong>{activeHarnessName}</strong>
+        <span className="muted">· {activeModelLabel}</span>
+        <span className="muted">· {effortLabel(props.locale, props.reasoning)}</span>
         <ChevronDown size={12} />
       </button>
 
       {open && (
         <div className="model-picker-popover" data-testid="model-picker-popover">
           <div className="model-picker-body">
-            {/* Left vertical provider icon rail */}
+            {/* Left readable provider list with full harness names */}
             <div className="picker-rail">
               <button
                 type="button"
                 className={`picker-rail-btn ${providerTab === "favorites" ? "active" : ""}`}
                 onClick={() => setProviderTab("favorites")}
-                title={t("picker.favorites")}
                 data-testid="provider-tab-favorites"
               >
-                <Star size={14} />
+                <Star size={13} />
+                <span className="picker-rail-name">{t("picker.favorites")}</span>
               </button>
               {props.harnesses.map(h => {
                 const pr = props.probeMap[h.id];
                 const isReady = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
-                const tag = HARNESS_BADGE[h.id] ?? h.name.slice(0, 2).toUpperCase();
                 return (
                   <button
                     key={h.id}
@@ -248,16 +235,15 @@ export function ModelPicker(props: Props) {
                     title={`${h.name} (${h.id})`}
                     data-testid={`provider-tab-${h.id}`}
                   >
-                    <span className="mono" style={{ fontSize: 10, fontWeight: 700 }}>
-                      {tag}
-                    </span>
+                    <Terminal size={12} className="muted" />
+                    <span className="picker-rail-name">{h.name}</span>
                     {isReady && <span className="rail-dot" />}
                   </button>
                 );
               })}
             </div>
 
-            {/* Center search + model list */}
+            {/* Center search + real discovered models */}
             <div className="picker-models">
               <div className="picker-search">
                 <Search size={13} className="muted" />
@@ -268,8 +254,36 @@ export function ModelPicker(props: Props) {
                   placeholder={t("picker.searchPlaceholder")}
                   data-testid="model-search-input"
                 />
+                {providerTab !== "favorites" && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ padding: "2px 4px" }}
+                    disabled={isLoadingTab}
+                    onClick={() => props.onLoadModels(providerTab, true)}
+                    title={t("picker.refreshModels")}
+                    data-testid="model-refresh-btn"
+                  >
+                    <RefreshCw size={12} className={isLoadingTab ? "spin" : ""} />
+                  </button>
+                )}
               </div>
+
               <div className="picker-list">
+                {isLoadingTab && (
+                  <div className="picker-hint row">
+                    <Loader2 size={13} className="spin" />
+                    <span>{t("picker.loadingModels")}</span>
+                  </div>
+                )}
+
+                {!isLoadingTab && currentTabInfo?.status === "auth_required" && (
+                  <div className="picker-hint">{t("picker.authRequired")}</div>
+                )}
+                {!isLoadingTab && currentTabInfo?.status === "not_installed" && (
+                  <div className="picker-hint">{t("picker.notInstalled")}</div>
+                )}
+
                 {visibleChoices.map((c, idx) => {
                   const k = modelKey(c.harnessId, c.modelId);
                   const isActive = c.harnessId === props.selectedHarness && c.modelId === props.modelPin;
@@ -282,10 +296,12 @@ export function ModelPicker(props: Props) {
                         props.onSelectModel(c.harnessId, c.modelId);
                         setOpen(false);
                       }}
+                      title={c.description || c.modelId || c.label}
                       data-testid={`model-option-${c.harnessId}-${c.modelId || "default"}`}
                     >
-                      <span className="provider-chip">{c.tag}</span>
-                      <span className="picker-row-label">{c.label}</span>
+                      <span className="picker-row-label">
+                        {providerTab === "favorites" ? `${c.harnessName} · ${c.label}` : c.label}
+                      </span>
                       {providerTab === "favorites" && idx < 9 && (
                         <span className="muted mono" style={{ fontSize: 10 }}>
                           Ctrl+{idx + 1}
@@ -306,6 +322,7 @@ export function ModelPicker(props: Props) {
                     </div>
                   );
                 })}
+
                 {q && (
                   <div
                     className="picker-row"
@@ -316,7 +333,6 @@ export function ModelPicker(props: Props) {
                     }}
                     data-testid="model-option-custom"
                   >
-                    <span className="provider-chip">+</span>
                     <span className="picker-row-label">
                       {t("picker.useCustom", { model: query.trim() })}
                     </span>
@@ -325,30 +341,26 @@ export function ModelPicker(props: Props) {
               </div>
             </div>
 
-            {/* Right reasoning column */}
+            {/* Right reasoning column (dynamic per selected model) */}
             <div className="picker-reasoning">
               <div className="picker-col-header">
                 <span>{t("picker.reasoning")}</span>
-                <span className="muted mono" style={{ fontSize: 10 }}>
-                  {activeTag}
-                </span>
               </div>
-              {reasoningOptions.map(opt => (
+              {efforts.map(eff => (
                 <button
-                  key={opt.id}
+                  key={eff}
                   type="button"
-                  className={`picker-reason-btn ${props.reasoning === opt.id ? "active" : ""}`}
-                  onClick={() => props.onChangeReasoning(opt.id)}
-                  data-testid={`reasoning-${opt.id}`}
+                  className={`picker-reason-btn ${props.reasoning === eff ? "active" : ""}`}
+                  onClick={() => props.onChangeReasoning(eff)}
+                  data-testid={`reasoning-${eff}`}
                 >
-                  <span>{opt.label}</span>
-                  {props.reasoning === opt.id && <Check size={12} />}
+                  <span>{effortLabel(props.locale, eff)}</span>
+                  {props.reasoning === eff && <Check size={12} />}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Bottom bar: Standard / Fast + Permission mode */}
           <div className="model-picker-footer">
             <div className="lang-group">
               <button

@@ -592,8 +592,8 @@ html[data-desktop="darwin"] .topbar {
   position: absolute;
   bottom: calc(100% + 8px);
   right: 0;
-  width: 520px;
-  max-width: 92vw;
+  width: 650px;
+  max-width: 94vw;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -606,46 +606,94 @@ html[data-desktop="darwin"] .topbar {
 
 .model-picker-body {
   display: grid;
-  grid-template-columns: 44px 1fr 148px;
-  height: 290px;
+  grid-template-columns: 168px 1fr 144px;
+  height: 310px;
 }
 
 .picker-rail {
   border-right: 1px solid var(--border);
   background: var(--bg-app);
-  padding: 6px 4px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  gap: 2px;
   overflow-y: auto;
 }
 
 .picker-rail-btn {
   position: relative;
-  width: 32px;
-  height: 30px;
-  padding: 0;
-  justify-content: center;
+  width: 100%;
+  justify-content: flex-start;
+  padding: 6px 8px;
   border-radius: 6px;
   border-color: transparent;
   background: transparent;
+  font-size: 12px;
+  gap: 7px;
+}
+
+.picker-rail-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .picker-rail-btn.active {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+  font-weight: 600;
 }
 
 .rail-dot {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--ok);
+  flex-shrink: 0;
+}
+
+.picker-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 6px 8px;
+}
+
+.accent-icon {
+  color: var(--accent);
+}
+
+.spin {
+  animation: adept-spin 0.9s linear infinite;
+}
+
+@keyframes adept-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.stream-cursor {
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--accent);
+  animation: adept-blink 1s steps(2, start) infinite;
+}
+
+@keyframes adept-blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.turn-card.working {
+  border-color: var(--accent);
 }
 
 .picker-models {

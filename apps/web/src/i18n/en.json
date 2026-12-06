@@ -47,6 +47,10 @@
   "center.unitsTitle": "SI Dimensional Check (Pint)",
   "center.passed": "PASS",
   "center.failed": "FAIL",
+  "center.thinking": "Thinking",
+  "center.streaming": "Streaming",
+  "center.waitingForResponse": "Prompt sent — waiting for response from harness…",
+  "center.workedFor": "Worked for {sec}s",
   "inspector.tabEvidence": "Evidence & Review",
   "inspector.tabDiff": "Diff & Files",
   "inspector.tabGraph": "Graph & Reviews",
@@ -116,7 +120,14 @@
   "picker.reasoningMedium": "Medium",
   "picker.reasoningHigh": "High",
   "picker.reasoningExtraHigh": "Extra High",
+  "picker.reasoningMax": "Max",
+  "picker.reasoningUltra": "Ultra",
   "picker.speedStandard": "Standard",
   "picker.speedFast": "Fast",
-  "picker.useCustom": "Pin custom model: {model}"
+  "picker.useCustom": "Pin custom model: {model}",
+  "picker.defaultModel": "Default",
+  "picker.refreshModels": "Refresh models",
+  "picker.loadingModels": "Loading models from harness…",
+  "picker.authRequired": "Sign in to this harness CLI to load its live models.",
+  "picker.notInstalled": "Harness CLI not installed on this machine."
 }

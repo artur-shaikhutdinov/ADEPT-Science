@@ -946,3 +946,20 @@ export type ClientOutboxEntry = {
   createdAt: string;
 };
 
+export type DiscoveredModel = {
+  id: string;
+  label: string;
+  description?: string;
+  isDefault?: boolean;
+  reasoningEfforts?: string[];
+  defaultReasoning?: string;
+  supportsFast?: boolean;
+};
+
+export type HarnessModelsResult = {
+  profileId: string;
+  status: "live" | "cache" | "auth_required" | "not_installed" | "default_only";
+  models: DiscoveredModel[];
+  message?: string;
+};
+

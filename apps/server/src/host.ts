@@ -24,6 +24,7 @@ import {
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
+  discoverHarnessModels,
   HarnessManager,
   probeHarnessProfile,
   ProfileStore,
@@ -104,6 +105,7 @@ export class HostServer {
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
+  private readonly modelCache = new Map<string, any>();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
@@ -849,6 +851,23 @@ export class HostServer {
             .list()
             .map(prof => probeHarnessProfile(prof, { ...this.probeEnv, checkVersion })),
         };
+      }
+      case "harness.models.list": {
+        const refresh = Boolean(p.refresh);
+        if (p.profileId) {
+          const pid = String(p.profileId);
+          const prof = this.profiles.get(pid);
+          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+          if (!refresh && this.modelCache.has(pid)) {
+            return this.modelCache.get(pid);
+          }
+          const res = await discoverHarnessModels(prof, this.probeEnv);
+          this.modelCache.set(pid, res);
+          return res;
+        }
+        const byProfile: Record<string, unknown> = {};
+        for (const [k, v] of this.modelCache.entries()) byProfile[k] = v;
+        return { byProfile };
       }
       case "harness.session.start": {
         const rt = this.requireProject(projectId);

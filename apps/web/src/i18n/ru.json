@@ -47,6 +47,10 @@
   "center.unitsTitle": "Проверка размерностей СИ (Pint)",
   "center.passed": "OK",
   "center.failed": "ОШИБКА",
+  "center.thinking": "Думает",
+  "center.streaming": "Отвечает",
+  "center.waitingForResponse": "Промпт отправлен — ожидание ответа от харнеса…",
+  "center.workedFor": "Готово за {sec} с",
   "inspector.tabEvidence": "Доказательства и рецензия",
   "inspector.tabDiff": "Diff и файлы",
   "inspector.tabGraph": "Граф и рецензии",
@@ -115,8 +119,15 @@
   "picker.reasoningLow": "Низкий",
   "picker.reasoningMedium": "Средний",
   "picker.reasoningHigh": "Высокий",
-  "picker.reasoningExtraHigh": "Макс.",
+  "picker.reasoningExtraHigh": "Очень высокий",
+  "picker.reasoningMax": "Максимум",
+  "picker.reasoningUltra": "Ультра",
   "picker.speedStandard": "Стандарт",
   "picker.speedFast": "Быстро",
-  "picker.useCustom": "Закрепить модель: {model}"
+  "picker.useCustom": "Закрепить модель: {model}",
+  "picker.defaultModel": "По умолчанию",
+  "picker.refreshModels": "Обновить модели",
+  "picker.loadingModels": "Загрузка моделей из харнеса…",
+  "picker.authRequired": "Выполните вход в CLI этого харнеса, чтобы загрузить список моделей.",
+  "picker.notInstalled": "CLI этого харнеса не установлен на этой машине."
 }
