@@ -113,7 +113,7 @@ export const BUILTIN_HARNESS_PROFILES: readonly HarnessProfile[] = [
     executable: "mcode",
     arguments: ["acp"],
     envRefs: ["MINIMAX_API_KEY"],
-    searchSubdirs: [".minimax-code/bin", ".minimax/bin", ".local/bin"],
+    searchSubdirs: [".minimax-code", ".minimax-code/bin", ".minimax/bin", ".local/bin"],
     setupUrl: "https://github.com/MiniMax-AI/minimax-code",
     tier: "tier-1",
   },

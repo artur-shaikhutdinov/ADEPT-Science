@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import type {
   ApprovalDecision,
   PermissionMode,
@@ -272,8 +272,20 @@ export class AcpTransport implements HarnessTransportHandle {
     } catch {}
     if (child.exitCode === null && child.signalCode === null) {
       const closed = once(child, "close");
+      if (process.platform === "win32" && child.pid) {
+        try {
+          spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+            stdio: "ignore",
+            timeout: 2000,
+            windowsHide: true,
+          });
+        } catch {}
+      }
       child.kill();
       await Promise.race([closed, new Promise(r => setTimeout(r, 1500))]).catch(() => {});
     }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
   }
 }

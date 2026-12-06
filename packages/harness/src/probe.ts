@@ -152,6 +152,8 @@ function detectAuth(
     antigravity: [
       path.join(home, ".gemini", "antigravity-cli", "settings.json"),
       path.join(home, ".gemini", "antigravity", "config"),
+      path.join(home, ".gemini", "antigravity"),
+      path.join(home, "AppData", "Roaming", "Antigravity", "Preferences"),
     ],
     kimi: [
       path.join(home, ".kimi-code", "credentials"),
