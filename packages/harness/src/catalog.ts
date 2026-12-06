@@ -72,7 +72,7 @@ export const BUILTIN_HARNESS_PROFILES: readonly HarnessProfile[] = [
     fallbackArguments: ["--print", "--output-format", "stream-json", "--stream-partial-output"],
     nativeBinary: "cursor-agent",
     envRefs: ["CURSOR_API_KEY"],
-    searchSubdirs: [".local/bin"],
+    searchSubdirs: ["AppData/Local/cursor-agent", ".local/bin"],
     setupUrl: "https://cursor.com/install",
     tier: "tier-2",
   },
