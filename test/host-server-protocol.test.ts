@@ -252,6 +252,47 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
 
     await waitForCondition(() => latestInbox.length === 0);
 
+    // 9b. Verify agentLang / manuscriptLang directive injection on harness.turn.send wire payload.
+    await wsClient.request("harness.turn.send", {
+      projectId: openB.projectId,
+      sessionId: sessB.sessionId,
+      prompt: "Что здесь происходит?",
+      agentLang: "en",
+      manuscriptLang: "ru",
+      awaitCompletion: true,
+    });
+    const wireAfterLang = await wsClient.request("harness.wire.read", {
+      projectId: openB.projectId,
+      sessionId: sessB.sessionId,
+      afterSeq: 0,
+      limit: 200,
+    });
+    const langPrompts = (wireAfterLang.records as any[])
+      .map(r => JSON.stringify(r))
+      .filter(s => s.includes("session/prompt"));
+    const lastLangPrompt = langPrompts.at(-1) ?? "";
+    assert.match(lastLangPrompt, /ADEPT Language Policy: Reply to the user strictly in English/i);
+    assert.match(lastLangPrompt, /на русском языке/i);
+
+    await wsClient.request("harness.turn.send", {
+      projectId: openB.projectId,
+      sessionId: sessB.sessionId,
+      prompt: "Plain prompt without language override",
+      awaitCompletion: true,
+    });
+    const wireAfterPlain = await wsClient.request("harness.wire.read", {
+      projectId: openB.projectId,
+      sessionId: sessB.sessionId,
+      afterSeq: 0,
+      limit: 200,
+    });
+    const plainPrompts = (wireAfterPlain.records as any[])
+      .map(r => JSON.stringify(r))
+      .filter(s => s.includes("session/prompt"));
+    const lastPlainPrompt = plainPrompts.at(-1) ?? "";
+    assert.match(lastPlainPrompt, /Plain prompt without language override/);
+    assert.doesNotMatch(lastPlainPrompt, /ADEPT Language Policy:/i);
+
     // 10. Verify closing projects and journal verification.
     const verifiedA = await ipcClient.request("journal.verify", { projectId: openA.projectId });
     assert.equal(verifiedA.ok, true);

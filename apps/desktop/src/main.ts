@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,6 +67,7 @@ ipcMain.handle("desktop:pick-project", async event => {
 ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "light") => {
   if (!win || event.sender !== win.webContents) throw Error("Unauthorized theme caller");
   try {
+    nativeTheme.themeSource = theme === "light" ? "light" : "dark";
     win.setTitleBarOverlay?.({
       color: theme === "light" ? "#ffffff" : "#12151c",
       symbolColor: theme === "light" ? "#141824" : "#edf1f8",
@@ -94,6 +95,7 @@ app
   .whenReady()
   .then(async () => {
     stage("Electron ready");
+    nativeTheme.themeSource = "dark";
     if (process.platform !== "darwin") {
       Menu.setApplicationMenu(null);
     }

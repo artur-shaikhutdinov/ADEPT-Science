@@ -1,5 +1,33 @@
 * {
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 html,
@@ -118,6 +146,12 @@ textarea:focus {
 .topbar select,
 .topbar .lang-group {
   -webkit-app-region: no-drag;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.topbar {
+  overflow: hidden;
 }
 
 html[data-desktop="win32"] .topbar,
@@ -143,6 +177,8 @@ html[data-desktop="darwin"] .topbar {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pill {

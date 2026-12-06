@@ -889,11 +889,28 @@ export class HostServer {
       }
       case "harness.turn.send": {
         const rt = this.requireProject(projectId);
+        const rawPrompt = String(p.prompt || "");
+        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        let finalPrompt = rawPrompt;
+        if (agentLang) {
+          const msNote =
+            manuscriptLang === "en"
+              ? " Write manuscript/LaTeX text in English (EN)."
+              : manuscriptLang === "ru"
+                ? " Пиши текст рукописи и LaTeX на русском языке (RU)."
+                : "";
+          const directive =
+            agentLang === "en"
+              ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${msNote}]`
+              : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${msNote}]`;
+          finalPrompt = `${directive}\n\n${rawPrompt}`;
+        }
         return await rt.harness.sendTurn({
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
-          prompt: String(p.prompt || ""),
+          prompt: finalPrompt,
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
