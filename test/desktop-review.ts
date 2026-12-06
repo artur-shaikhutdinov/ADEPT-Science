@@ -127,7 +127,9 @@ try{
     await screen().run("accept");assert.equal((await exited!)[0],73);
     const index=new DatabaseSync(path.join(backend,".adept","index.sqlite"),{readOnly:true});
     try{assert.equal(index.prepare("SELECT sequence FROM projection").get()?.sequence,10);}finally{index.close();}
-    assert.ok(fs.existsSync(path.join(backend,".adept","events","000000000011.json")));
+    const segPath=path.join(backend,".adept","events","seg-000001.ndjson");
+    assert.ok(fs.existsSync(segPath));
+    assert.equal(fs.readFileSync(segPath,"utf8").trimEnd().split("\n").length,11);
     await ensure(backend);
     const h=(await cli(front,"inspect")).value;
     const r=h.attempts.find(a=>a.id==="R2").receipt;
