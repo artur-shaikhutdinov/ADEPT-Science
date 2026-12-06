@@ -18,8 +18,9 @@ const executable=comparator?path.resolve("comparison/target/release/adept-webvie
 const node=comparator?process.execPath:packaged;
 const cli=comparator?path.resolve("dist/cli.mjs"):path.join(path.dirname(packaged),platform==="darwin"?"../Resources":"resources","app","dist","cli.mjs");
 const root=fs.mkdtempSync(path.join(os.tmpdir(),"ADEPT научный проект "));
+const hostDir=path.join(root,"host");
 const command=(project,method,...args)=>JSON.parse(execFileSync(node,[cli,method,project,...args.map(String)],{
-  env:{...process.env,ELECTRON_RUN_AS_NODE:"1"},encoding:"utf8",timeout:90000,maxBuffer:4*1024*1024,windowsHide:true}));
+  env:{...process.env,ELECTRON_RUN_AS_NODE:"1",ADEPT_HOST_DIR:hostDir},encoding:"utf8",timeout:90000,maxBuffer:4*1024*1024,windowsHide:true}));
 const projects=new Set();
 const desktops=[];
 const budgets={coldMedianMs:3000,idleMiB:350,installerMiB:200,inputP95Ms:100};
@@ -31,7 +32,7 @@ async function launch(project,mode,index){
   const profile=path.join(root,"profile-"+index),file=path.join(root,"measurement-"+index+".json");
   fs.mkdirSync(profile,{recursive:true});projects.add(project);
   const start=Date.now();
-  const child=spawn(executable,[],{env:{...process.env,ADEPT_NODE:process.execPath,ADEPT_DIST:path.resolve("dist"),ADEPT_PROJECT:project,ADEPT_PROFILE:profile,ADEPT_PROBE_FILE:file,ADEPT_PROBE_MODE:mode},
+  const child=spawn(executable,[],{env:{...process.env,ADEPT_NODE:process.execPath,ADEPT_DIST:path.resolve("dist"),ADEPT_HOST_DIR:hostDir,ADEPT_PROJECT:project,ADEPT_PROFILE:profile,ADEPT_PROBE_FILE:file,ADEPT_PROBE_MODE:mode},
     stdio:["ignore","ignore","pipe"],windowsHide:true});
   desktops.push(child);
   let diagnostics="";child.stderr.on("data",data=>{diagnostics=(diagnostics+data).slice(-3000);});

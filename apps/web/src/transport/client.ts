@@ -1,0 +1,245 @@
+import type { RpcEvtFrame, RpcFrame, Failure } from "../../../packages/contracts/src/index.ts";
+
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
+
+export class ClientRpcError extends Error {
+  readonly failure: Failure;
+  constructor(failure: Failure) {
+    super(failure.message);
+    this.name = "ClientRpcError";
+    this.failure = failure;
+  }
+}
+
+export class WsTransportClient {
+  private ws: WebSocket | null = null;
+  private nextId = 0;
+  private pending = new Map<string, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  private eventListeners = new Set<(ev: RpcEvtFrame) => void>();
+  private statusListeners = new Set<(state: ConnectionState, reason?: string) => void>();
+  private reconnectListeners = new Set<() => void>();
+  private pingTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private stopped = false;
+  private state: ConnectionState = "connecting";
+  private readonly wsUrl: string;
+  private readonly token: string;
+  private readonly clientKind: "desktop" | "web";
+  private locale: string;
+  private connectAttempt = 0;
+
+  constructor(opts: { wsUrl: string; token: string; clientKind: "desktop" | "web"; locale?: string }) {
+    this.wsUrl = opts.wsUrl;
+    this.token = opts.token;
+    this.clientKind = opts.clientKind;
+    this.locale = opts.locale ?? "en";
+  }
+
+  setLocale(locale: string) {
+    this.locale = locale;
+  }
+
+  getState(): ConnectionState {
+    return this.state;
+  }
+
+  onStatus(fn: (state: ConnectionState, reason?: string) => void): () => void {
+    this.statusListeners.add(fn);
+    return () => this.statusListeners.delete(fn);
+  }
+
+  onEvent(fn: (ev: RpcEvtFrame) => void): () => void {
+    this.eventListeners.add(fn);
+    return () => this.eventListeners.delete(fn);
+  }
+
+  onReconnect(fn: () => void): () => void {
+    this.reconnectListeners.add(fn);
+    return () => this.reconnectListeners.delete(fn);
+  }
+
+  private setStatus(next: ConnectionState, reason?: string) {
+    this.state = next;
+    for (const fn of this.statusListeners) {
+      try {
+        fn(next, reason);
+      } catch {}
+    }
+  }
+
+  async connect(): Promise<any> {
+    if (this.stopped) throw new Error("Transport client stopped");
+    this.clearTimers();
+    this.setStatus(this.connectAttempt === 0 ? "connecting" : "reconnecting");
+    this.connectAttempt++;
+
+    return await new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      let settled = false;
+
+      ws.addEventListener("open", async () => {
+        try {
+          const hello = await this.request("host.hello", {
+            protocolVersion: 1,
+            token: this.token,
+            clientKind: this.clientKind,
+            clientVersion: "0.0.1",
+            locale: this.locale,
+          });
+          settled = true;
+          this.setStatus("connected");
+          this.startPing();
+          resolve(hello);
+          if (this.connectAttempt > 1) {
+            for (const fn of this.reconnectListeners) {
+              try {
+                fn();
+              } catch {}
+            }
+          }
+        } catch (err) {
+          settled = true;
+          ws.close();
+          reject(err);
+        }
+      });
+
+      ws.addEventListener("message", ev => {
+        if (typeof ev.data === "string") this.handleFrame(ev.data);
+      });
+
+      ws.addEventListener("error", () => {
+        const err = new ClientRpcError({
+          version: 1,
+          code: "TRANSPORT_ERROR",
+          message: "Host WebSocket connection error",
+          retryable: true,
+        });
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        this.clearPing();
+        this.failPending(
+          new ClientRpcError({
+            version: 1,
+            code: "TRANSPORT_ERROR",
+            message: "Host WebSocket closed",
+            retryable: true,
+          }),
+        );
+        if (!this.stopped) {
+          this.setStatus("reconnecting", "Connection closed");
+          this.scheduleReconnect();
+        } else {
+          this.setStatus("disconnected");
+        }
+      });
+    });
+  }
+
+  private startPing() {
+    this.clearPing();
+    this.pingTimer = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({ kind: "ping", ts: Date.now() }));
+        } catch {}
+      }
+    }, 15000);
+  }
+
+  private clearPing() {
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private clearTimers() {
+    this.clearPing();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect() {
+    if (this.stopped || this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.stopped) return;
+      this.connect().catch(() => {
+        if (!this.stopped) this.scheduleReconnect();
+      });
+    }, 250);
+  }
+
+  private failPending(err: Error) {
+    for (const p of this.pending.values()) p.fail(err);
+    this.pending.clear();
+  }
+
+  private handleFrame(raw: string) {
+    let frame: RpcFrame;
+    try {
+      frame = JSON.parse(raw) as RpcFrame;
+    } catch {
+      return;
+    }
+    if (frame.kind === "res") {
+      const p = this.pending.get(frame.id);
+      if (!p) return;
+      this.pending.delete(frame.id);
+      if (frame.ok) p.ok(frame.result);
+      else p.fail(new ClientRpcError(frame.failure));
+    } else if (frame.kind === "evt") {
+      for (const fn of this.eventListeners) {
+        try {
+          fn(frame);
+        } catch {}
+      }
+    }
+  }
+
+  request<T = any>(
+    method: string,
+    params: Record<string, unknown> = {},
+    meta?: { projectId?: string; requestId?: string },
+  ): Promise<T> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(
+        new ClientRpcError({
+          version: 1,
+          code: "TRANSPORT_ERROR",
+          message: "Host WebSocket is not connected",
+          retryable: true,
+        }),
+      );
+    }
+    const id = String(++this.nextId);
+    return new Promise((ok, fail) => {
+      this.pending.set(id, { ok, fail });
+      try {
+        this.ws!.send(JSON.stringify({ kind: "req", id, method, params, ...(meta ? { meta } : {}) }));
+      } catch (err) {
+        this.pending.delete(id);
+        fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  close() {
+    this.stopped = true;
+    this.clearTimers();
+    try {
+      this.ws?.close();
+    } catch {}
+    this.ws = null;
+    this.setStatus("disconnected");
+  }
+}

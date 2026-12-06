@@ -1,40 +1,111 @@
-// Test-only entry point. Load the production main, preload and renderer and drive their controls.
-const {app,BrowserWindow}=require("electron");
-const fs=require("node:fs/promises");
-const path=require("node:path");
-const {setTimeout:pause}=require("node:timers/promises");
-const folder=process.env.ADEPT_DRIVER;
-function controls(action){
-  const cards=Array.from(document.querySelectorAll("article"));
-  const card=cards.find(el=>el.querySelector("h2")?.textContent==="R2");
-  const label=action==="accept"?"Accept result":action==="reject"?"Reject result":"Retry original decision";
-  const button=Array.from((action==="retry"?document:card??document).querySelectorAll("button")).find(b=>b.textContent===label);
-  if(["accept","reject","retry"].includes(action)){
-    if(!button || button.disabled)throw Error("Control unavailable: "+label);
-    button.click();
+// Test-only entry point. Load the production thin Electron main, preload, and apps/web renderer and drive controls.
+const { app, BrowserWindow } = require("electron");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { setTimeout: pause } = require("node:timers/promises");
+const folder = process.env.ADEPT_DRIVER;
+
+function controls(action, payload) {
+  const byId = id => document.querySelector(`[data-testid="${id}"]`);
+  const card = byId("attempt-card-R2");
+
+  if (action === "accept") {
+    const btn = byId("review-accept-R2");
+    if (!btn || btn.disabled) throw Error("Control unavailable: review-accept-R2");
+    btn.click();
+  } else if (action === "reject") {
+    const btn = byId("review-reject-R2");
+    if (!btn || btn.disabled) throw Error("Control unavailable: review-reject-R2");
+    btn.click();
+  } else if (action === "retry") {
+    const btn = byId("outbox-retry");
+    if (!btn || btn.disabled) throw Error("Control unavailable: outbox-retry");
+    btn.click();
+  } else if (action === "click") {
+    const el = byId(payload);
+    if (!el || el.disabled) throw Error("Control unavailable: " + payload);
+    el.click();
+  } else if (action === "type") {
+    const el = byId(payload.id);
+    if (!el) throw Error("Input unavailable: " + payload.id);
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    setter.call(el, payload.value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    if (payload.enter) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    }
+  } else if (action === "select") {
+    const el = byId(payload.id);
+    if (!el) throw Error("Select unavailable: " + payload.id);
+    el.value = payload.value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
-  return {sequence:document.querySelector(".actions small")?.textContent,card:card?.innerText,
-    alert:document.querySelector("[role=alert]")?.textContent, status:[...document.querySelectorAll("[role=status]")].map(el=>el.textContent),
-    pending:document.querySelector('[aria-label="Pending review"]')?.textContent, cards:cards.length,
-    canAccept:!!card?.querySelector("button:not(:disabled)") && [...(card?.querySelectorAll("button")??[])].some(b=>b.textContent==="Accept result"&&!b.disabled)};
+
+  return {
+    sequence: byId("event-counter")?.textContent?.trim() ?? "",
+    connection: byId("connection-status")?.textContent?.trim() ?? "",
+    card: card?.innerText ?? "",
+    alert: document.querySelector("[role=alert]")?.textContent ?? null,
+    status: [...document.querySelectorAll("[role=status]")].map(el => el.textContent),
+    pending: document.querySelector('[aria-label="Pending review"]')?.textContent ?? null,
+    cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
+    canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
+    hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
+    hasFigure: Boolean(byId("evidence-figure")),
+    sourceOpen: Boolean(byId("evidence-source")?.hasAttribute("open")),
+    sourceText: byId("evidence-source")?.textContent ?? "",
+    checksText: byId("evidence-checks")?.textContent ?? "",
+    diffText: byId("git-diff-view")?.textContent ?? "",
+    terminalText: byId("terminal-output")?.textContent ?? "",
+    streamText: byId("turn-stream")?.textContent ?? "",
+    graphText: byId("graph-panel")?.textContent ?? "",
+    bodyText: document.body.innerText.slice(0, 600),
+  };
 }
-async function drive(){
-  for(let n=1; ;n++){
-    const command=path.join(folder,n+".json");
-    let action;
-    while(!action){
-      try{action=JSON.parse(await fs.readFile(command,"utf8")).action;}
-      catch(e){if(e.code!=="ENOENT")throw e;await pause(15);}
+
+async function drive() {
+  for (let n = 1; ; n++) {
+    const command = path.join(folder, n + ".json");
+    let parsed;
+    while (!parsed) {
+      try {
+        parsed = JSON.parse(await fs.readFile(command, "utf8"));
+      } catch (e) {
+        if (e.code !== "ENOENT") throw e;
+        await pause(15);
+      }
     }
     let response;
-    try{
-      const win=BrowserWindow.getAllWindows()[0];
-      response=action==="close"?{}:await win.webContents.executeJavaScript("("+controls.toString()+")("+JSON.stringify(action)+")");
-    }catch(e){response={error:e.message};}
-    await fs.writeFile(command+".tmp",JSON.stringify(response));
-    await fs.rename(command+".tmp",command+".reply");
-    if(action==="close"){app.quit();return;}
+    try {
+      const win = BrowserWindow.getAllWindows()[0];
+      response =
+        parsed.action === "close"
+          ? {}
+          : await win.webContents.executeJavaScript(
+              `(${controls.toString()})(${JSON.stringify(parsed.action)}, ${JSON.stringify(parsed.payload ?? null)})`,
+            );
+    } catch (e) {
+      response = { error: e.message };
+    }
+    await fs.writeFile(command + ".tmp", JSON.stringify(response));
+    await fs.rename(command + ".tmp", command + ".reply");
+    if (parsed.action === "close") {
+      app.quit();
+      return;
+    }
   }
 }
-app.once("browser-window-created",(_,win)=>win.webContents.once("did-finish-load",()=>drive().catch(err=>{console.error(err);app.exit(1);})));
-import("../dist/main.mjs").catch(err=>{console.error(err);app.exit(1);});
+
+app.once("browser-window-created", (_, win) =>
+  win.webContents.once("did-finish-load", () =>
+    drive().catch(err => {
+      console.error(err);
+      app.exit(1);
+    }),
+  ),
+);
+import("../dist/main.mjs").catch(err => {
+  console.error(err);
+  app.exit(1);
+});

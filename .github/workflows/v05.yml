@@ -1,0 +1,49 @@
+name: V-05 web and thin desktop workflow
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "v0.0.1/v-05-web-and-desktop"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workflow:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r science/requirements.txt
+      - run: pnpm install --frozen-lockfile
+      - run: node node_modules/electron/install.js
+      - run: pnpm build
+      - run: pnpm test
+      - name: Prepare Linux desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm test:v05
+      - if: runner.os != 'Linux'
+        run: pnpm test:v05
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v05-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: release/v05-workflow-report.json
+          if-no-files-found: warn

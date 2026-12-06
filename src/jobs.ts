@@ -2,7 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import {spawn,spawnSync,type ChildProcess} from "node:child_process";
 import {randomUUID} from "node:crypto";
-import {entry} from "./local.ts";
+import {fileURLToPath} from "node:url";
+
+function resolveLogWorker(): string {
+  const here = fileURLToPath(import.meta.url);
+  if (here.endsWith(".mjs")) {
+    return fileURLToPath(new URL("./log-worker.mjs", import.meta.url));
+  }
+  return fileURLToPath(new URL("./log-worker.ts", import.meta.url));
+}
 
 export class LogJobs {
   private active: ChildProcess|null=null;
@@ -27,7 +35,7 @@ export class LogJobs {
     if(this.active||!Number.isInteger(count)||count<1||count>100000||!Number.isInteger(delay)||delay<0||delay>100)throw Error("Invalid or overlapping workload");
     const id=randomUUID(),log=path.join(this.dir,id+".log"), fd=fs.openSync(log,"wx");
     let child:ChildProcess;
-    try{child=spawn(process.execPath,[entry("log-worker"),String(count),String(delay)],{detached:process.platform!=="win32",stdio:["ignore",fd,"ignore","ipc"],windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:"1"}});}
+    try{child=spawn(process.execPath,[resolveLogWorker(),String(count),String(delay)],{detached:process.platform!=="win32",stdio:["ignore",fd,"ignore","ipc"],windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:"1"}});}
     finally{fs.closeSync(fd);}
     const job={id,state:"running",pid:child.pid||0,grandchild:0,lines:0};
     this.current=job;this.active=child;this.save();

@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
+import { cli, desktop, hostCall } from "./desktop-fixture.ts";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
+const hostDir = path.join(tmp, "host");
+const projectDir = path.join(tmp, "project");
+const profile = path.join(tmp, "profile");
+fs.mkdirSync(projectDir, { recursive: true });
+
+const output = path.resolve("release/v05-workflow-report.json");
+const report = {
+  sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  os: os.platform(),
+  steps: [] as Record<string, unknown>[],
+};
+
+function record(step: string, details: Record<string, unknown>) {
+  const entry = { step, ...details };
+  report.steps.push(entry);
+  console.log("PASS " + step + " " + JSON.stringify(details));
+}
+
+try {
+  // Prepare a git-backed research workspace so Diff & Plan has a real diff to inspect.
+  spawnSync("git", ["init", projectDir], { windowsHide: true });
+  spawnSync("git", ["-C", projectDir, "config", "user.name", "ADEPT Science"], { windowsHide: true });
+  spawnSync("git", ["-C", projectDir, "config", "user.email", "qa@adept.science"], { windowsHide: true });
+  fs.writeFileSync(path.join(projectDir, "oscillator_notes.py"), "m = 1.0\nk = 4.0\n");
+  spawnSync("git", ["-C", projectDir, "add", "oscillator_notes.py"], { windowsHide: true });
+  spawnSync("git", ["-C", projectDir, "commit", "-m", "initial oscillator"], { windowsHide: true });
+  fs.writeFileSync(path.join(projectDir, "oscillator_notes.py"), "m = 1.0\nk = 9.0  # updated stiffness\n");
+
+  await ensureHost(hostDir);
+  const info = readHostConnectionInfo(hostDir);
+
+  // Register two deterministic mock ACP harnesses (author + independent reviewer).
+  const mockAcp = fileURLToPath(new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url));
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  try {
+    await client.request("harness.profile.register", {
+      profile: {
+        id: "acp:mock-author",
+        name: "Mock Author ACP",
+        executable: process.execPath,
+        arguments: [mockAcp],
+        envRefs: [],
+        tier: "tier-1",
+      },
+    });
+    await client.request("harness.profile.register", {
+      profile: {
+        id: "acp:mock-reviewer",
+        name: "Mock Reviewer ACP",
+        executable: process.execPath,
+        arguments: [mockAcp],
+        envRefs: [],
+        tier: "tier-1",
+      },
+    });
+  } finally {
+    client.close();
+  }
+
+  let win = await desktop(profile, projectDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
+  try {
+    // 1. Verify EN UI loads and switch live to RU -> back to EN via Command Palette & toggle.
+    await win.state(s => s.connection === "Connected" && s.sequence === "Event 0", "EN desktop connected");
+    await win.run("click", "lang-ru");
+    const ruState = await win.state(s => s.connection === "Подключено" && s.sequence === "Событие 0", "RU live switch");
+    assert.ok(
+      ruState.bodyText.toLowerCase().includes("проекты") &&
+        ruState.bodyText.toLowerCase().includes("требует внимания"),
+      ruState.bodyText,
+    );
+    record("i18n-en-ru-switch", { en: "Connected", ru: ruState.connection });
+
+    // Switch back to EN via Command Palette
+    await win.run("click", "cmd-palette-open");
+    await win.run("click", "palette-action-lang-en");
+    await win.state(s => s.connection === "Connected", "EN restored via Command Palette");
+
+    // 2. Request derivation via Composer using mock ACP harness and verify KaTeX rendering.
+    await win.run("select", { id: "composer-harness", value: "acp:mock-author" });
+    await win.run("type", { id: "composer-input", value: "Derive the undamped harmonic oscillator period T = 2*pi*sqrt(m/k)" });
+    await win.run("click", "composer-send");
+    const turnState = await win.state(
+      s => s.hasKatex && s.streamText.includes("Derive the undamped"),
+      "derivation streamed with KaTeX",
+    );
+    record("derivation-and-katex", { hasKatex: turnState.hasKatex });
+
+    // 3. Inspect Diff & Plan tab + interactive Terminal in Bottom Drawer.
+    await win.run("click", "tab-diff");
+    const diffState = await win.state(s => s.diffText.includes("k = 9.0"), "git diff visible");
+    await win.run("click", "drawer-tab-terminal");
+    await win.run("click", "terminal-open-btn");
+    await win.state(s => s.terminalText !== undefined, "terminal opened");
+    await win.run("type", { id: "terminal-input", value: "echo V05_TERMINAL_OK", enter: true });
+    const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
+    await win.run("click", "terminal-close-btn");
+    record("diff-and-terminal", { diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"), terminalOk: termState.terminalText.includes("V05_TERMINAL_OK") });
+
+    // 4. Run oscillator suite + SymPy CAS & Pint SI checks.
+    await win.run("click", "tab-evidence");
+    await win.run("click", "btn-run-oscillator");
+    await win.state(s => s.cards === 3 && s.canAccept, "oscillator R1/R2/unit-error committed");
+    await win.run("click", "btn-run-checks");
+    const checkState = await win.state(s => s.streamText.includes("SymPy") && s.streamText.includes("Pint"), "SymPy + Pint cards rendered");
+    record("oscillator-and-checks", { cards: checkState.cards });
+
+    // 5. Record a blocking adversarial review objection, verify R2 accept is blocked, resolve it via UI, then cross-review.
+    const opened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
+    const ev = await hostCall(hostDir, "graph.evidence.get", { attemptId: "R2" }, opened.projectId);
+    await hostCall(
+      hostDir,
+      "review.record",
+      {
+        reviewId: "rev-block-1",
+        attempt: "R2",
+        bindingId: "oscillator.period",
+        reviewerProfileId: "acp:mock-reviewer",
+        reviewerModel: "mock-v1",
+        verdict: "request-changes",
+        summary: "Verify tolerance bound on R2",
+        evidenceDigests: [ev.manifest.artifact],
+        objections: [
+          {
+            objectionId: "obj-tol-1",
+            severity: "blocking",
+            category: "numerical",
+            summary: "Confirm 1e-4 tolerance margin",
+          },
+        ],
+      },
+      opened.projectId,
+    );
+    await win.state(s => !s.canAccept, "R2 blocked by open blocking objection");
+    await win.run("click", "tab-graph");
+    await win.run("click", "objection-address-obj-tol-1");
+    await win.run("click", "tab-evidence");
+    await win.state(s => s.canAccept, "R2 unblocked after objection addressed");
+
+    await win.run("select", { id: "reviewer-harness-select", value: "acp:mock-reviewer" });
+    await win.run("click", "btn-cross-review");
+    await win.state(s => s.graphText.includes("acp:mock-reviewer"), "cross-harness approval recorded");
+    record("cross-harness-review-and-objection", { objectionAddressed: true, reviewer: "acp:mock-reviewer" });
+
+    // 6. Verify <= 2 selections from figure to producing script & checks.
+    await win.run("click", "tab-evidence");
+    let clicks = 0;
+    await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
+    clicks++;
+    await win.state(s => s.hasFigure, "figure rendered");
+    await win.run("click", "figure-to-source-btn"); // Click 2: jump directly to producing script & checks
+    clicks++;
+    const provState = await win.state(
+      s => s.sourceOpen && s.sourceText.includes("solve_ivp") && s.checksText.includes("CAS residual"),
+      "source and checks reachable within 2 clicks",
+    );
+    assert.ok(clicks <= 2, "Expected <= 2 clicks from figure to source/checks");
+    record("figure-to-source-within-2-clicks", { clicks, sourceOpen: provState.sourceOpen });
+
+    // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree.
+    await win.run("accept");
+    await win.state(s => s.card.includes("Published"), "R2 accepted in Desktop");
+    await win.close();
+
+    const cliState = (await cli(hostDir, projectDir, "inspect")).value;
+    assert.equal(cliState.accepted, "R2");
+
+    win = await desktop(profile, projectDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
+    const reconnected = await win.state(
+      s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published"),
+      "reconnected Desktop agrees with CLI",
+    );
+    record("desktop-cli-reconnect-agreement", {
+      cliSequence: cliState.sequence,
+      cliAccepted: cliState.accepted,
+      desktopSequence: reconnected.sequence,
+    });
+  } finally {
+    await win.close();
+  }
+} finally {
+  try {
+    await hostCall(hostDir, "host.shutdown");
+  } catch {}
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, JSON.stringify(report, null, 2) + "\n");
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 25, retryDelay: 80 });
+}

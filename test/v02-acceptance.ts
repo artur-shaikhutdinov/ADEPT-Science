@@ -5,24 +5,38 @@ import path from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
-import { call, ensure, entry } from "../src/local.ts";
+import { fileURLToPath } from "node:url";
+import { ensureHost, HostClient } from "../apps/server/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { isProcessAlive, probeSandbox } from "../packages/execution/src/index.ts";
 import { digest } from "../packages/contracts/src/index.ts";
 
-function cli(root: string, command: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [entry("cli"), command, root, ...args], {
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+const HOST_DAEMON = fileURLToPath(new URL("../apps/server/src/daemon.ts", import.meta.url));
+
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 приемка "));
+const hostDir = path.join(base, "host");
+const root = path.join(base, "project");
+fs.mkdirSync(root, { recursive: true });
+
+function cli(projectRoot: string, command: string, ...args: string[]) {
+  const r = spawnSync(process.execPath, [CLI, command, projectRoot, ...args], {
     encoding: "utf8",
     timeout: 35_000,
+    env: { ...process.env, ADEPT_HOST_DIR: hostDir },
     windowsHide: true,
   });
   assert.ok(r.status === 0 || r.status === 1, r.stderr);
   return { status: r.status, value: JSON.parse(r.status === 0 ? r.stdout : r.stderr) };
 }
 
-const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 приемка "));
-const root = path.join(base, "project");
-fs.mkdirSync(root, { recursive: true });
+async function shutdownHost() {
+  try {
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+    await client.request("host.shutdown");
+    client.close();
+  } catch {}
+}
 
 const report = {
   sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
@@ -64,7 +78,7 @@ try {
   const srcDigest = digest(Buffer.from(dirtyScript));
   const inpDigest = digest(Buffer.from(untrackedCase));
 
-  await ensure(root);
+  await ensureHost(hostDir);
   const probeResp = cli(root, "sandbox-probe");
   assert.equal(probeResp.status, 0);
   record({ scenario: "sandbox-probe", probe: probeResp.value });
@@ -169,13 +183,16 @@ try {
   });
 
   // 3. Uncertain attempt after abrupt service termination.
-  await call(root, "shutdown");
+  await shutdownHost();
   await pause(150);
-  const daemon = spawn(process.execPath, [entry("daemon"), root], { stdio: "ignore", windowsHide: true });
+  const daemon = spawn(process.execPath, [HOST_DAEMON, hostDir], { stdio: "ignore", windowsHide: true });
   const daemonExited = once(daemon, "exit");
   for (let i = 0; i < 100; i++) {
     try {
-      if ((await call(root, "ping")).pid === daemon.pid) break;
+      const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+      const ping = await client.request("host.ping");
+      client.close();
+      if (ping.pid === daemon.pid) break;
     } catch {
       await pause(30);
     }
@@ -200,7 +217,7 @@ try {
   await daemonExited;
   await pause(150);
 
-  await ensure(root);
+  await ensureHost(hostDir);
   const unk = cli(root, "run-status", "v02-uncertain-1");
   assert.equal(unk.value.lifecycle, "unknown");
   const blockedRetry = cli(
@@ -233,9 +250,7 @@ try {
     pRestored.close();
   }
 } finally {
-  try {
-    await call(root, "shutdown");
-  } catch {}
+  await shutdownHost();
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n");
   await pause(150);

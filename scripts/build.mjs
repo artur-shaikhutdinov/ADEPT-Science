@@ -1,19 +1,26 @@
 import { build } from "esbuild";
-import { mkdir, copyFile } from "node:fs/promises";
+import { mkdir, copyFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
-await mkdir("dist", { recursive: true });
+await rm("dist", { recursive: true, force: true });
+await mkdir("dist/web", { recursive: true });
+
 await Promise.all([
   build({
-    entryPoints: ["desktop/main.ts", "src/daemon.ts", "src/log-worker.ts", "src/cli.ts"],
+    entryPoints: ["apps/desktop/src/main.ts"],
     bundle: true,
-    outdir: "dist",
-    outbase: ".",
-    entryNames: "[name]",
-    outExtension: { ".js": ".mjs" },
+    outfile: "dist/main.mjs",
     platform: "node",
     format: "esm",
     target: "node24",
+    external: ["electron"],
+  }),
+  build({
+    entryPoints: ["apps/desktop/src/preload.ts"],
+    bundle: true,
+    outfile: "dist/preload.cjs",
+    platform: "node",
+    format: "cjs",
     external: ["electron"],
   }),
   build({
@@ -26,6 +33,23 @@ await Promise.all([
     external: ["electron"],
   }),
   build({
+    entryPoints: ["src/cli.ts"],
+    bundle: true,
+    outfile: "dist/cli.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    external: ["electron"],
+  }),
+  build({
+    entryPoints: ["src/log-worker.ts"],
+    bundle: true,
+    outfile: "dist/log-worker.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+  }),
+  build({
     entryPoints: ["packages/science/src/mcp.ts"],
     bundle: true,
     outfile: "dist/science-mcp.mjs",
@@ -34,22 +58,20 @@ await Promise.all([
     target: "node24",
   }),
   build({
-    entryPoints: ["desktop/preload.ts"],
+    entryPoints: ["apps/web/src/main.tsx"],
     bundle: true,
-    outfile: "dist/preload.cjs",
-    platform: "node",
-    format: "cjs",
-    external: ["electron"],
-  }),
-  build({
-    entryPoints: ["desktop/ui.tsx"],
-    bundle: true,
-    outfile: "dist/ui.js",
+    outfile: "dist/web/app.js",
     platform: "browser",
     jsx: "automatic",
     minify: true,
+    loader: {
+      ".woff2": "file",
+      ".woff": "file",
+      ".ttf": "file",
+    },
+    assetNames: "fonts/[name]",
   }),
-  ...["index.html", "styles.css"].map(f => copyFile("desktop/" + f, "dist/" + f)),
+  copyFile("apps/web/index.html", "dist/web/index.html"),
 ]);
 
 const winSandboxExe = "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe";

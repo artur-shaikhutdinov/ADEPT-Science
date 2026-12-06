@@ -9,6 +9,7 @@ import {
   digest,
   failureOf,
   PROTOCOL_VERSION,
+  provenance,
   ServiceError,
   type EventRecord,
   type InboxItem,
@@ -17,6 +18,7 @@ import {
   type RpcFrame,
   type RpcReqFrame,
   type RpcResFrame,
+  type TerminalDataEvent,
 } from "../../../packages/contracts/src/index.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
@@ -28,12 +30,22 @@ import {
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import { LogJobs } from "../../../src/jobs.ts";
+import { demo as runOscillatorDemo } from "../../../src/science.ts";
+import { TerminalManager } from "./terminal.ts";
+import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
 import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
 
 const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
 
+export type HostServerOptions = {
+  projectFactory?: (root: string) => Project;
+  staticWebDir?: string;
+};
+
 export function resolveHostDir(explicit?: string): string {
   if (explicit) return path.resolve(explicit);
+  if (process.env.ADEPT_HOST_DIR) return path.resolve(process.env.ADEPT_HOST_DIR);
   if (process.env.ADEPT_HOME) return path.resolve(process.env.ADEPT_HOME, "host");
   return path.join(os.homedir(), ".adept", "host");
 }
@@ -54,12 +66,17 @@ type ProjectRuntime = {
   project: Project;
   supervisor: ScriptSupervisor;
   harness: HarnessManager;
+  terminals: TerminalManager;
+  jobs: LogJobs;
+  demoBusy: boolean;
   unsubCommit: () => void;
   unsubHarnessEvent: () => void;
   unsubHarnessWire: () => void;
+  unsubTerminalData: () => void;
   journalSubs: Map<string, (e: EventRecord) => void>;
   harnessEventSubs: Map<string, (ev: NormalizedTurnEvent) => void>;
   harnessWireSubs: Map<string, (rec: WireRecord) => void>;
+  terminalSubs: Map<string, (ev: TerminalDataEvent) => void>;
 };
 
 type ClientConn = {
@@ -76,11 +93,13 @@ export class HostServer {
   readonly token: string;
   readonly ipcEndpoint: string;
   wsUrl = "";
+  httpUrl = "";
   wsPort = 0;
 
   private readonly lock: DatabaseSync;
   private readonly profiles: ProfileStore;
   private readonly probeEnv: ProbeEnv;
+  private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
@@ -90,9 +109,10 @@ export class HostServer {
   private wsServer: http.Server | null = null;
   private closed = false;
 
-  constructor(hostDir?: string, probeEnv: ProbeEnv = {}) {
+  constructor(hostDir?: string, probeEnv: ProbeEnv = {}, options: HostServerOptions = {}) {
     this.hostDir = resolveHostDir(hostDir);
     this.probeEnv = probeEnv;
+    this.options = options;
     fs.mkdirSync(this.hostDir, { recursive: true });
 
     this.lock = new DatabaseSync(path.join(this.hostDir, "host.lock.sqlite"));
@@ -109,14 +129,17 @@ export class HostServer {
     this.profiles = new ProfileStore(this.hostDir);
   }
 
-  async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; wsPort: number; hostId: string }> {
+  async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
     if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) {
       fs.unlinkSync(this.ipcEndpoint);
     }
 
-    const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer));
+    const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer), {
+      staticWebDir: this.options.staticWebDir,
+    });
     this.wsServer = ws.server;
     this.wsUrl = ws.url;
+    this.httpUrl = ws.httpUrl;
     this.wsPort = ws.port;
 
     await new Promise<void>((resolve, reject) => {
@@ -133,13 +156,20 @@ export class HostServer {
     fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
     fs.writeFileSync(
       path.join(this.hostDir, "ws.json"),
-      JSON.stringify({ url: this.wsUrl, port: this.wsPort, pid: process.pid, hostId: this.hostId }),
+      JSON.stringify({
+        url: this.wsUrl,
+        httpUrl: this.httpUrl,
+        port: this.wsPort,
+        pid: process.pid,
+        hostId: this.hostId,
+      }),
       { mode: 0o600 },
     );
 
     return {
       ipcEndpoint: this.ipcEndpoint,
       wsUrl: this.wsUrl,
+      httpUrl: this.httpUrl,
       wsPort: this.wsPort,
       hostId: this.hostId,
     };
@@ -292,7 +322,7 @@ export class HostServer {
     fs.mkdirSync(resolved, { recursive: true });
     let project: Project;
     try {
-      project = new Project(resolved);
+      project = this.options.projectFactory ? this.options.projectFactory(resolved) : new Project(resolved);
     } catch (err) {
       const msg = (err as Error).message || "";
       if (/database is (locked|busy)/i.test(msg)) {
@@ -303,10 +333,13 @@ export class HostServer {
     const supervisor = new ScriptSupervisor(project, resolved);
     supervisor.reconcile();
     const harness = new HarnessManager(project, this.profiles, this.probeEnv);
+    const terminals = new TerminalManager(project.projectId, resolved);
+    const jobs = new LogJobs(project.dir);
 
     const journalSubs = new Map<string, (e: EventRecord) => void>();
     const harnessEventSubs = new Map<string, (ev: NormalizedTurnEvent) => void>();
     const harnessWireSubs = new Map<string, (rec: WireRecord) => void>();
+    const terminalSubs = new Map<string, (ev: TerminalDataEvent) => void>();
 
     const unsubCommit = project.onCommit(ev => {
       for (const fn of journalSubs.values()) {
@@ -343,6 +376,13 @@ export class HostServer {
         } catch {}
       }
     });
+    const unsubTerminalData = terminals.onData(ev => {
+      for (const fn of terminalSubs.values()) {
+        try {
+          fn(ev);
+        } catch {}
+      }
+    });
 
     const rt: ProjectRuntime = {
       projectId: project.projectId,
@@ -350,12 +390,17 @@ export class HostServer {
       project,
       supervisor,
       harness,
+      terminals,
+      jobs,
+      demoBusy: false,
       unsubCommit,
       unsubHarnessEvent,
       unsubHarnessWire,
+      unsubTerminalData,
       journalSubs,
       harnessEventSubs,
       harnessWireSubs,
+      terminalSubs,
     };
     this.projects.set(project.projectId, rt);
     this.rootToId.set(key, project.projectId);
@@ -365,15 +410,23 @@ export class HostServer {
 
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
-    if (rt.supervisor.hasActive() || rt.harness.hasActiveTurns()) {
+    if (
+      rt.demoBusy ||
+      rt.supervisor.hasActive() ||
+      rt.harness.hasActiveTurns() ||
+      ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
+    ) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
     }
     rt.unsubCommit();
     rt.unsubHarnessEvent();
     rt.unsubHarnessWire();
+    rt.unsubTerminalData();
     rt.journalSubs.clear();
     rt.harnessEventSubs.clear();
     rt.harnessWireSubs.clear();
+    rt.terminalSubs.clear();
+    rt.terminals.closeAll();
     await rt.harness.closeAll();
     rt.project.close();
     this.projects.delete(rt.projectId);
@@ -404,7 +457,7 @@ export class HostServer {
         hostId: this.hostId,
         pid: process.pid,
         serverVersion: "0.0.1",
-        features: ["push", "ws", "ipc", "sandbox", "acp", "inbox"],
+        features: ["push", "ws", "ipc", "sandbox", "acp", "inbox", "terminal", "workspace", "science", "graph"],
         projects: this.listProjectsSummary(),
       };
     }
@@ -423,6 +476,7 @@ export class HostServer {
           hostDir: this.hostDir,
           ipcEndpoint: this.ipcEndpoint,
           wsUrl: this.wsUrl,
+          httpUrl: this.httpUrl,
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
@@ -456,12 +510,139 @@ export class HostServer {
       }
       case "host.shutdown": {
         for (const rt of this.projects.values()) {
-          if (rt.supervisor.hasActive() || rt.harness.hasActiveTurns()) {
+          if (
+            rt.demoBusy ||
+            rt.supervisor.hasActive() ||
+            rt.harness.hasActiveTurns() ||
+            ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
+          ) {
             throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
           }
         }
         setImmediate(() => void this.close());
         return { stopping: true };
+      }
+
+      // --- Project Convenience & Parity ---
+      case "project.inspect": {
+        const rt = this.requireProject(projectId);
+        rt.project.assertHealthy();
+        return rt.project.summary();
+      }
+      case "project.demo": {
+        const rt = this.requireProject(projectId);
+        rt.project.assertHealthy();
+        if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
+        rt.demoBusy = true;
+        try {
+          return await runOscillatorDemo(rt.project);
+        } finally {
+          rt.demoBusy = false;
+        }
+      }
+      case "project.export": {
+        const rt = this.requireProject(projectId);
+        rt.project.assertHealthy();
+        const dest = String(p.dest || "");
+        if (!dest) throw new ServiceError("INVALID_REQUEST", "dest path is required");
+        rt.project.archive(dest);
+        return { exported: dest };
+      }
+      case "project.notebook": {
+        const fixtureUrl = new URL("../../../fixtures/notebook.json", import.meta.url);
+        const altPath = path.resolve(process.cwd(), "fixtures", "notebook.json");
+        const raw = fs.existsSync(fixtureUrl)
+          ? fs.readFileSync(fixtureUrl, "utf8")
+          : fs.readFileSync(altPath, "utf8");
+        const trace = JSON.parse(raw);
+        return trace.map((e: any) => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
+      }
+      case "project.evidence": {
+        const rt = this.requireProject(projectId);
+        rt.project.assertHealthy();
+        const attemptId = String(p.resultId || p.attemptId || "");
+        const ev = rt.project.evidence(attemptId);
+        let svg: string | undefined;
+        try {
+          const text = rt.project.bytes(ev.manifest.artifact).toString("utf8");
+          if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) svg = text;
+        } catch {}
+        return { ...ev, ...(svg ? { svg } : {}), lineage: rt.project.lineage(attemptId) };
+      }
+
+      // --- Workspace Inspection (V-05) ---
+      case "workspace.files.list": {
+        const rt = this.requireProject(projectId);
+        return { files: listWorkspaceFiles(rt.root, typeof p.dir === "string" ? p.dir : "") };
+      }
+      case "workspace.files.read": {
+        const rt = this.requireProject(projectId);
+        return readWorkspaceFile(rt.root, String(p.path || ""));
+      }
+      case "workspace.git.status": {
+        const rt = this.requireProject(projectId);
+        return getGitStatus(rt.root);
+      }
+      case "workspace.diff.turn": {
+        const rt = this.requireProject(projectId);
+        return getTurnDiff(rt.root, typeof p.path === "string" ? p.path : undefined);
+      }
+
+      // --- Interactive Terminal (V-05) ---
+      case "terminal.open": {
+        const rt = this.requireProject(projectId);
+        return rt.terminals.open({
+          ...(typeof p.cwd === "string" ? { cwd: p.cwd } : {}),
+          ...(typeof p.cols === "number" ? { cols: p.cols } : {}),
+          ...(typeof p.rows === "number" ? { rows: p.rows } : {}),
+        });
+      }
+      case "terminal.list": {
+        const rt = this.requireProject(projectId);
+        return { terminals: rt.terminals.list() };
+      }
+      case "terminal.input": {
+        const rt = this.requireProject(projectId);
+        return rt.terminals.input(String(p.terminalId || ""), String(p.data ?? ""));
+      }
+      case "terminal.resize": {
+        const rt = this.requireProject(projectId);
+        return rt.terminals.resize(String(p.terminalId || ""), Number(p.cols ?? 80), Number(p.rows ?? 24));
+      }
+      case "terminal.close": {
+        const rt = this.requireProject(projectId);
+        return rt.terminals.close(String(p.terminalId || ""));
+      }
+      case "terminal.subscribe": {
+        const rt = this.requireProject(projectId);
+        const filterTerm = typeof p.terminalId === "string" ? p.terminalId : null;
+        const streamId = randomUUID();
+        const fn = (ev: TerminalDataEvent) => {
+          if (filterTerm && ev.terminalId !== filterTerm) return;
+          conn.send({ kind: "evt", streamId, topic: "terminal.data", seq: ev.seq, provisional: true, payload: ev });
+        };
+        rt.terminalSubs.set(streamId, fn);
+        conn.cleanups.set(streamId, () => rt.terminalSubs.delete(streamId));
+        const initial = filterTerm ? rt.terminals.getBuffer(filterTerm) : { buffer: "", seq: 0 };
+        return { streamId, ...initial };
+      }
+
+      // --- Log Jobs (P0/V-07 Benchmark Compatibility) ---
+      case "jobs.load": {
+        const rt = this.requireProject(projectId);
+        return rt.jobs.start(Number(p.count ?? 100000), Number(p.delay ?? 5));
+      }
+      case "jobs.status": {
+        const rt = this.requireProject(projectId);
+        return rt.jobs.status();
+      }
+      case "jobs.lines": {
+        const rt = this.requireProject(projectId);
+        return rt.jobs.lines(String(p.jobId || ""), Number(p.from ?? 0), Number(p.limit ?? 2000));
+      }
+      case "jobs.cancel": {
+        const rt = this.requireProject(projectId);
+        return rt.jobs.cancel(String(p.jobId || ""));
       }
 
       // --- Journal & Review ---
@@ -558,8 +739,15 @@ export class HostServer {
       case "graph.evidence.get": {
         const rt = this.requireProject(projectId);
         const attemptId = String(p.resultId || p.attemptId || "");
+        const ev = rt.project.evidence(attemptId);
+        let svg: string | undefined;
+        try {
+          const text = rt.project.bytes(ev.manifest.artifact).toString("utf8");
+          if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) svg = text;
+        } catch {}
         return {
-          ...rt.project.evidence(attemptId),
+          ...ev,
+          ...(svg ? { svg } : {}),
           lineage: rt.project.lineage(attemptId),
         };
       }
@@ -747,6 +935,8 @@ export class HostServer {
       rt.unsubCommit();
       rt.unsubHarnessEvent();
       rt.unsubHarnessWire();
+      rt.unsubTerminalData();
+      rt.terminals.closeAll();
       await rt.harness.closeAll().catch(() => {});
       try {
         rt.project.close();

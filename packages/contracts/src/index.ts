@@ -894,3 +894,55 @@ export type LineageChain = {
   nodes: GraphNode[];
   edges: GraphEdge[];
 };
+
+// --- V-05 workspace inspection, interactive terminal, and client outbox types ---
+
+export type WorkspaceFileEntry = {
+  path: string;
+  name: string;
+  kind: "file" | "dir";
+  sizeBytes?: number;
+};
+
+export type WorkspaceGitStatus = {
+  isGitRepo: boolean;
+  branch: string | null;
+  entries: Array<{ status: string; path: string }>;
+};
+
+export type WorkspaceDiffResult = {
+  isGitRepo: boolean;
+  diff: string;
+  untracked: string[];
+};
+
+export type TerminalSessionInfo = {
+  terminalId: string;
+  projectId: string;
+  cwd: string;
+  shell: string;
+  pid: number;
+  state: "running" | "exited";
+  exitCode: number | null;
+};
+
+export type TerminalDataEvent = {
+  terminalId: string;
+  projectId: string;
+  stream: "stdout" | "stderr" | "system";
+  data: string;
+  seq: number;
+};
+
+export type ClientOutboxEntry = {
+  projectId: string;
+  requestId: string;
+  bindingId: string;
+  candidate: string;
+  decision: Decision;
+  expectedTarget: string;
+  expectedAccepted: string | null;
+  reason?: string;
+  createdAt: string;
+};
+

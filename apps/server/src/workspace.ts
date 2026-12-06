@@ -1,0 +1,133 @@
+import * as fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  digest,
+  ServiceError,
+  type WorkspaceDiffResult,
+  type WorkspaceFileEntry,
+  type WorkspaceGitStatus,
+} from "../../../packages/contracts/src/index.ts";
+
+const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv"]);
+const MAX_READ_BYTES = 512 * 1024;
+const MAX_LIST_ENTRIES = 500;
+
+function safeResolveInProject(root: string, relPath = ""): string {
+  const base = path.resolve(root);
+  const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const target = cleaned ? path.resolve(base, cleaned) : base;
+  const rel = path.relative(base, target);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new ServiceError("INVALID_REQUEST", "Path escapes project root: " + relPath);
+  }
+  return target;
+}
+
+export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntry[] {
+  const base = path.resolve(root);
+  const start = safeResolveInProject(base, relDir);
+  if (!fs.existsSync(start)) return [];
+  const stat = fs.statSync(start);
+  if (!stat.isDirectory()) {
+    throw new ServiceError("INVALID_REQUEST", "Not a directory: " + relDir);
+  }
+
+  const out: WorkspaceFileEntry[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (out.length >= MAX_LIST_ENTRIES || depth > 5) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const ent of entries) {
+      if (out.length >= MAX_LIST_ENTRIES) break;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(base, full).replace(/\\/g, "/");
+      if (ent.isDirectory()) {
+        if (IGNORED_DIRS.has(ent.name)) continue;
+        if (rel === ".adept/runtime" || rel.startsWith(".adept/objects")) continue;
+        out.push({ path: rel, name: ent.name, kind: "dir" });
+        if (ent.name !== ".adept") walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        let sizeBytes = 0;
+        try {
+          sizeBytes = fs.statSync(full).size;
+        } catch {}
+        out.push({ path: rel, name: ent.name, kind: "file", sizeBytes });
+      }
+    }
+  };
+  walk(start, 0);
+  return out;
+}
+
+export function readWorkspaceFile(
+  root: string,
+  relPath: string,
+): { path: string; content: string; sizeBytes: number; digest: string; truncated: boolean } {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    throw new ServiceError("INVALID_REQUEST", "File path is required");
+  }
+  const full = safeResolveInProject(root, relPath);
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    throw new ServiceError("INVALID_REQUEST", "File not found: " + relPath);
+  }
+  const buf = fs.readFileSync(full);
+  const truncated = buf.length > MAX_READ_BYTES;
+  const slice = truncated ? buf.subarray(0, MAX_READ_BYTES) : buf;
+  return {
+    path: relPath.replace(/\\/g, "/"),
+    content: slice.toString("utf8"),
+    sizeBytes: buf.length,
+    digest: digest(buf),
+    truncated,
+  };
+}
+
+export function getGitStatus(root: string): WorkspaceGitStatus {
+  const res = spawnSync("git", ["-C", root, "status", "--porcelain=v1", "-b"], {
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  if (res.status !== 0 || res.error) {
+    return { isGitRepo: false, branch: null, entries: [] };
+  }
+  const lines = (res.stdout || "").split(/\r?\n/).filter(Boolean);
+  let branch: string | null = null;
+  const entries: Array<{ status: string; path: string }> = [];
+  for (const line of lines) {
+    if (line.startsWith("## ")) {
+      branch = line.slice(3).split("...")[0].trim();
+    } else if (line.length >= 4) {
+      entries.push({ status: line.slice(0, 2).trim() || "M", path: line.slice(3).trim() });
+    }
+  }
+  return { isGitRepo: true, branch, entries };
+}
+
+export function getTurnDiff(root: string, relPath?: string): WorkspaceDiffResult {
+  const status = getGitStatus(root);
+  if (!status.isGitRepo) {
+    return { isGitRepo: false, diff: "", untracked: [] };
+  }
+  const args = ["-C", root, "diff", "--no-color"];
+  if (relPath) {
+    safeResolveInProject(root, relPath);
+    args.push("--", relPath);
+  }
+  const res = spawnSync("git", args, {
+    encoding: "utf8",
+    timeout: 8000,
+    maxBuffer: 2 * 1024 * 1024,
+    windowsHide: true,
+  });
+  const untracked = status.entries.filter(e => e.status === "??").map(e => e.path);
+  return {
+    isGitRepo: true,
+    diff: (res.stdout || "").slice(0, 512 * 1024),
+    untracked,
+  };
+}
