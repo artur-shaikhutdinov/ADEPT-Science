@@ -99,6 +99,7 @@
   "drawer.runLoad": "Run 100,000 lines",
   "drawer.cancelTree": "Cancel process tree",
   "drawer.linesStatus": "{count} lines · {state}",
+  "drawer.logsEmpty": "Output from sandboxed script runs appears here.",
   "palette.placeholder": "Type a command, project, attempt, or switch language…",
   "palette.empty": "No matching commands",
   "palette.switchEn": "Switch UI language to English (EN)",

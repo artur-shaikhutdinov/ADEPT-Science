@@ -17,6 +17,7 @@ type Props = {
   onSendTerminal: (cmd: string) => void;
   wireRecords: any[];
   logState: { count: number; tail: string[]; job: any };
+  showBenchControls?: boolean;
   onRunLoad: () => void;
   onCancelLoad: () => void;
 };
@@ -123,25 +124,29 @@ export function BottomDrawer(props: Props) {
 
           {props.tab === "logs" && (
             <>
-              <div className="row">
-                <button disabled={props.logState.job?.state === "running"} onClick={props.onRunLoad}>
-                  {t("drawer.runLoad")}
-                </button>
-                <button
-                  className="danger"
-                  disabled={props.logState.job?.state !== "running"}
-                  onClick={props.onCancelLoad}
-                >
-                  {t("drawer.cancelTree")}
-                </button>
-                <span className="muted mono">
-                  {t("drawer.linesStatus", {
-                    count: props.logState.count.toLocaleString(),
-                    state: props.logState.job?.state ?? "idle",
-                  })}
-                </span>
-              </div>
-              <pre className="terminal-output">{props.logState.tail.join("\n")}</pre>
+              {props.showBenchControls && (
+                <div className="row">
+                  <button disabled={props.logState.job?.state === "running"} onClick={props.onRunLoad}>
+                    {t("drawer.runLoad")}
+                  </button>
+                  <button
+                    className="danger"
+                    disabled={props.logState.job?.state !== "running"}
+                    onClick={props.onCancelLoad}
+                  >
+                    {t("drawer.cancelTree")}
+                  </button>
+                  <span className="muted mono">
+                    {t("drawer.linesStatus", {
+                      count: props.logState.count.toLocaleString(),
+                      state: props.logState.job?.state ?? "idle",
+                    })}
+                  </span>
+                </div>
+              )}
+              <pre className="terminal-output">
+                {props.logState.tail.length > 0 ? props.logState.tail.join("\n") : t("drawer.logsEmpty")}
+              </pre>
             </>
           )}
         </div>

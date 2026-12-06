@@ -124,7 +124,7 @@ export function LeftRail(props: Props) {
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {props.harnesses.map(h => {
               const pr = props.probeMap[h.id];
-              const ok = pr?.cliStatus === "installed";
+              const ok = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
               return (
                 <div key={h.id} className="row-between" style={{ fontSize: 12, padding: "2px 4px" }}>
                   <span>{h.name}</span>

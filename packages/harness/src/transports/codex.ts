@@ -14,7 +14,7 @@ type Wire = { jsonrpc?: string; id?: number | string; method?: string; params?: 
 
 function mapCodexPolicy(mode: PermissionMode): { sandbox: string; approvalPolicy: string } {
   if (mode === "full") return { sandbox: "danger-full-access", approvalPolicy: "never" };
-  if (mode === "auto") return { sandbox: "workspace-write", approvalPolicy: "on-failure" };
+  if (mode === "auto") return { sandbox: "workspace-write", approvalPolicy: "never" };
   if (mode === "auto-edit") return { sandbox: "workspace-write", approvalPolicy: "on-request" };
   return { sandbox: "read-only", approvalPolicy: "on-request" };
 }

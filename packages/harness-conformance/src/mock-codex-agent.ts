@@ -37,6 +37,18 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (msg.method === "initialized") return;
 
   if (msg.method === "thread/start") {
+    const validPolicies = new Set(["untrusted", "on-request", "granular", "never"]);
+    const ap = msg.params?.approvalPolicy;
+    if (ap !== undefined && !validPolicies.has(String(ap))) {
+      send({
+        id: msg.id,
+        error: {
+          code: -32600,
+          message: `Invalid request: unknown variant '${ap}', expected one of 'untrusted', 'on-request', 'granular', 'never'`,
+        },
+      });
+      return;
+    }
     send({ id: msg.id, result: { thread: { id: "thread-mock-1" } } });
     return;
   }
