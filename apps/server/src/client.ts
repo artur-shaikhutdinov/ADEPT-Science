@@ -238,10 +238,11 @@ export async function ensureHost(hostDir?: string): Promise<string> {
     try {
       const info = await client.request("host.info");
       const runningEntry = typeof info?.daemonEntry === "string" ? info.daemonEntry : "";
+      const bothBundled = runningEntry.endsWith(".mjs") && expectedEntry.endsWith(".mjs");
       const stale =
         !runningEntry ||
         !fs.existsSync(runningEntry) ||
-        normalizeEntry(runningEntry) !== normalizeEntry(expectedEntry);
+        (bothBundled && normalizeEntry(runningEntry) !== normalizeEntry(expectedEntry));
       if (!stale) {
         return dir;
       }
