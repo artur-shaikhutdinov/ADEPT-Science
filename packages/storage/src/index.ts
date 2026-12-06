@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
 import {
   bindingId,
+  bindingReviewCommand,
   canonical,
   checkHash,
   digest,
@@ -12,23 +13,43 @@ import {
   reviewCommand,
   ServiceError,
   type Command,
+  type ComparisonReport,
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
+  type GraphNodeKind,
+  type GraphSnapshot,
+  type LineageChain,
+  type ObjectionDecision,
   type Receipt,
   type ResultManifest,
+  type VerificationCheck,
 } from "../../contracts/src/index.ts";
 import {
   applyDomainEvent,
+  buildGraphSnapshot,
+  buildLineageChain,
   buildProjectSummary,
+  compareAttempts,
   createProjectState,
   listPendingInboxItems,
+  queryGraphNodes,
   receiptFromEvent,
   validateDomainEvent,
   type ProjectState,
 } from "../../domain/src/index.ts";
 
 export type Boundary = "intent" | "object" | "event" | "index" | "ack";
+
+export type ProjectOptions = {
+  segmentMaxEvents?: number;
+  segmentMaxBytes?: number;
+};
+
+const DEFAULT_SEGMENT_MAX_EVENTS = 4096;
+const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
+const LEGACY_EVENT_RE = /^\d{12}\.json$/;
+const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 
 export function syncDir(dir: string) {
   // Windows does not expose directory fsync through node:fs. Process death is verified in CI.
@@ -42,6 +63,7 @@ export function syncDir(dir: string) {
 }
 
 export function publishFile(file: string, bytes: Buffer) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + "." + randomUUID() + ".tmp";
   const fd = fs.openSync(tmp, "wx", 0o600);
   try {
@@ -54,10 +76,14 @@ export function publishFile(file: string, bytes: Buffer) {
   syncDir(path.dirname(file));
 }
 
+function segmentFileName(index: number): string {
+  return `seg-${String(index).padStart(6, "0")}.ndjson`;
+}
+
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
-  if (e.type === "TargetChanged") {
+  if (e.type === "TargetChanged" || e.type === "BindingTargetChanged") {
     hashes.push(String(d.target));
   } else if (e.type === "RunRequested") {
     for (const k of ["target", "source", "environment"]) hashes.push(String(d[k]));
@@ -74,6 +100,17 @@ function collectEventHashes(e: EventRecord): string[] {
     }
   } else if (e.type === "ResultCommitted") {
     hashes.push(String(d.manifest));
+  } else if (e.type === "VerificationRecorded") {
+    const check = d.check as Partial<VerificationCheck> | undefined;
+    if (typeof check?.sourceDigest === "string") hashes.push(check.sourceDigest);
+    if (typeof check?.envDigest === "string") hashes.push(check.envDigest);
+  } else if (e.type === "AdversarialReviewRecorded") {
+    if (typeof d.summaryDigest === "string") hashes.push(d.summaryDigest);
+    if (Array.isArray(d.evidenceDigests)) {
+      for (const h of d.evidenceDigests) {
+        if (typeof h === "string") hashes.push(h);
+      }
+    }
   } else if (e.type === "TurnStarted") {
     if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
   } else if (e.type === "TurnCompleted") {
@@ -81,6 +118,11 @@ function collectEventHashes(e: EventRecord): string[] {
   }
   return hashes;
 }
+
+type LoadedEventEntry = {
+  sourceLabel: string;
+  event: EventRecord;
+};
 
 export class Project {
   readonly root: string;
@@ -94,15 +136,24 @@ export class Project {
   private index!: DatabaseSync;
   private boundary: (b: Boundary, kind: string) => void;
   private commitListeners = new Set<(e: EventRecord) => void>();
+  private readonly segmentMaxEvents: number;
+  private readonly segmentMaxBytes: number;
+  private activeSegmentIndex = 1;
+  private activeSegmentEvents = 0;
+  private activeSegmentBytes = 0;
 
   constructor(
     root: string,
     boundary: (b: Boundary, kind: string) => void = () => {},
     archiveId?: string,
+    options: ProjectOptions = {},
   ) {
     this.root = path.resolve(root);
     this.dir = path.resolve(root, ".adept");
     this.boundary = boundary;
+    this.segmentMaxEvents = Math.max(1, options.segmentMaxEvents ?? DEFAULT_SEGMENT_MAX_EVENTS);
+    this.segmentMaxBytes = Math.max(256, options.segmentMaxBytes ?? DEFAULT_SEGMENT_MAX_BYTES);
+
     for (const part of ["events", "objects/sha256"]) {
       fs.mkdirSync(path.join(this.dir, part), { recursive: true });
     }
@@ -112,7 +163,7 @@ export class Project {
       const identity = path.join(this.dir, "project.json");
       const meta = fs.existsSync(identity)
         ? JSON.parse(fs.readFileSync(identity, "utf8"))
-        : { schema: 1, projectId: archiveId ?? randomUUID() };
+        : { schema: 1, projectId: archiveId ?? randomUUID(), journalFormat: "segmented" };
       if (
         meta.schema !== 1 ||
         typeof meta.projectId !== "string" ||
@@ -123,19 +174,20 @@ export class Project {
       this.projectId = meta.projectId;
       this.state = createProjectState(this.projectId);
 
-      const indexExisted = fs.existsSync(path.join(this.dir, "index.sqlite"));
-      this.index = new DatabaseSync(path.join(this.dir, "index.sqlite"));
+      const indexPath = path.join(this.dir, "index.sqlite");
+      const indexExisted = fs.existsSync(indexPath);
+      this.index = new DatabaseSync(indexPath);
       this.index.exec(`
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS timeline(seq INTEGER PRIMARY KEY, kind TEXT, request TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS projection(id INTEGER PRIMARY KEY CHECK(id=1), sequence INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS projection_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS graph_nodes(id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, status TEXT, freshness TEXT, updated_seq INTEGER NOT NULL, data_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS graph_edges(id TEXT PRIMARY KEY, kind TEXT NOT NULL, from_node TEXT NOT NULL, to_node TEXT NOT NULL, created_seq INTEGER NOT NULL, data_json TEXT);
+        CREATE TABLE IF NOT EXISTS bindings(binding_id TEXT PRIMARY KEY, label TEXT NOT NULL, target TEXT NOT NULL, accepted TEXT, data_json TEXT NOT NULL);
       `);
 
-      const eventFiles = fs
-        .readdirSync(path.join(this.dir, "events"))
-        .filter(n => n.endsWith(".json"))
-        .sort();
+      const loaded = this.readAllJournalEntries();
 
       // Determine whether existing SQLite index is clean and eligible for incremental catch-up.
       let appliedSeq = 0;
@@ -153,32 +205,27 @@ export class Project {
         const metaHead = this.index
           .prepare("SELECT value FROM projection_meta WHERE key='head_fingerprint'")
           .get() as { value?: string } | undefined;
+        const metaSchema = this.index
+          .prepare("SELECT value FROM projection_meta WHERE key='index_schema'")
+          .get() as { value?: string } | undefined;
 
         const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
         const count = typeof countRow?.n === "number" ? countRow.n : -1;
         if (
+          metaSchema?.value === "v04" &&
           seq >= 0 &&
           seq === count &&
-          seq <= eventFiles.length &&
+          seq <= loaded.length &&
           metaProject?.value === this.projectId
         ) {
           if (seq === 0) {
             canIncremental = true;
             appliedSeq = 0;
           } else {
-            const headFile = this.name(seq);
-            if (eventFiles[seq - 1] === headFile) {
-              try {
-                const headEvent = JSON.parse(
-                  fs.readFileSync(path.join(this.dir, "events", headFile), "utf8"),
-                ) as EventRecord;
-                if (headEvent.fingerprint === metaHead?.value) {
-                  canIncremental = true;
-                  appliedSeq = seq;
-                }
-              } catch {
-                canIncremental = false;
-              }
+            const headEvent = loaded[seq - 1]?.event;
+            if (headEvent && headEvent.fingerprint === metaHead?.value) {
+              canIncremental = true;
+              appliedSeq = seq;
             }
           }
         }
@@ -188,33 +235,38 @@ export class Project {
       let newlyIndexed = 0;
 
       if (!canIncremental) {
-        this.index.exec("BEGIN; DELETE FROM timeline; INSERT OR REPLACE INTO projection VALUES(1,0)");
+        this.index.exec(`
+          BEGIN;
+          DELETE FROM timeline;
+          DELETE FROM graph_nodes;
+          DELETE FROM graph_edges;
+          DELETE FROM bindings;
+          INSERT OR REPLACE INTO projection VALUES(1,0);
+        `);
         this.setMeta("project_id", this.projectId);
         this.setMeta("head_fingerprint", "");
-      } else if (appliedSeq < eventFiles.length) {
+        this.setMeta("index_schema", "v04");
+      } else if (appliedSeq < loaded.length) {
         this.index.exec("BEGIN");
       }
 
       try {
-        for (const name of eventFiles) {
+        for (const entry of loaded) {
           try {
             const expectedSeq = this.state.events.length + 1;
-            if (name !== this.name(expectedSeq)) throw Error("Expected " + this.name(expectedSeq));
-            const event = JSON.parse(
-              fs.readFileSync(path.join(this.dir, "events", name), "utf8"),
-            ) as EventRecord;
             const verifyFullBytes = !canIncremental || expectedSeq > appliedSeq;
-            const resolvedManifest = this.validate(event, verifyFullBytes);
-            applyDomainEvent(this.state, event, resolvedManifest);
+            const resolvedManifest = this.validate(entry.event, verifyFullBytes);
+            applyDomainEvent(this.state, entry.event, resolvedManifest);
             if (!canIncremental || expectedSeq > appliedSeq) {
-              this.indexEvent(event);
+              this.indexEvent(entry.event);
               newlyIndexed++;
             }
           } catch (error) {
-            throw Error("Cannot replay events/" + name + ": " + (error as Error).message);
+            throw Error(`Cannot replay events/${entry.sourceLabel}: ${(error as Error).message}`);
           }
         }
-        if (!canIncremental || appliedSeq < eventFiles.length) {
+        if (!canIncremental || appliedSeq < loaded.length) {
+          this.syncGraphTables();
           this.index.exec("COMMIT");
         }
       } catch (err) {
@@ -231,6 +283,71 @@ export class Project {
       this.lock.close();
       throw e;
     }
+  }
+
+  private readAllJournalEntries(): LoadedEventEntry[] {
+    const eventsDir = path.join(this.dir, "events");
+    const names = fs.readdirSync(eventsDir);
+    const legacyFiles = names.filter(n => LEGACY_EVENT_RE.test(n)).sort();
+    const segmentFiles = names
+      .filter(n => SEGMENT_FILE_RE.test(n))
+      .sort((a, b) => Number(SEGMENT_FILE_RE.exec(a)![1]) - Number(SEGMENT_FILE_RE.exec(b)![1]));
+
+    const entries: LoadedEventEntry[] = [];
+    for (const name of legacyFiles) {
+      const expectedSeq = entries.length + 1;
+      const expectedName = String(expectedSeq).padStart(12, "0") + ".json";
+      if (name !== expectedName) {
+        throw Error(`Cannot replay events/${name}: Expected ${expectedName}`);
+      }
+      try {
+        const event = JSON.parse(fs.readFileSync(path.join(eventsDir, name), "utf8")) as EventRecord;
+        entries.push({ sourceLabel: name, event });
+      } catch (err) {
+        throw Error(`Cannot replay events/${name}: ${(err as Error).message}`);
+      }
+    }
+
+    let lastSegIndex = 1;
+    let lastSegEvents = 0;
+    let lastSegBytes = 0;
+
+    for (const segName of segmentFiles) {
+      const segNum = Number(SEGMENT_FILE_RE.exec(segName)![1]);
+      const fullPath = path.join(eventsDir, segName);
+      const rawBuf = fs.readFileSync(fullPath);
+      const rawText = rawBuf.toString("utf8");
+      if (rawText.length > 0 && !rawText.endsWith("\n")) {
+        throw new ServiceError(
+          "CORRUPT_STORE",
+          `Cannot replay events/${segName}: torn trailing journal line without newline terminator`,
+        );
+      }
+      const lines = rawText.split("\n");
+      let countInSeg = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        try {
+          const event = JSON.parse(line) as EventRecord;
+          entries.push({ sourceLabel: `${segName}:${i + 1}`, event });
+          countInSeg++;
+        } catch (err) {
+          throw new ServiceError(
+            "CORRUPT_STORE",
+            `Cannot replay events/${segName}:${i + 1}: corrupt JSON line (${(err as Error).message})`,
+          );
+        }
+      }
+      lastSegIndex = segNum;
+      lastSegEvents = countInSeg;
+      lastSegBytes = rawBuf.length;
+    }
+
+    this.activeSegmentIndex = lastSegIndex;
+    this.activeSegmentEvents = lastSegEvents;
+    this.activeSegmentBytes = lastSegBytes;
+    return entries;
   }
 
   get events() {
@@ -266,6 +383,18 @@ export class Project {
   get approvals() {
     return this.state.approvals;
   }
+  get bindings() {
+    return this.state.bindings;
+  }
+  get verifications() {
+    return this.state.verifications;
+  }
+  get adversarialReviews() {
+    return this.state.adversarialReviews;
+  }
+  get objections() {
+    return this.state.objections;
+  }
 
   onCommit(listener: (e: EventRecord) => void): () => void {
     this.commitListeners.add(listener);
@@ -299,59 +428,67 @@ export class Project {
       .run(key, value);
   }
 
-  private name(n: number) {
-    return String(n).padStart(12, "0") + ".json";
+  private shardedObjectFile(hash: string): string {
+    checkHash(hash);
+    return path.join(this.dir, "objects", "sha256", hash.slice(0, 2), hash);
   }
 
-  private objectFile(hash: string) {
+  private legacyObjectFile(hash: string): string {
     checkHash(hash);
     return path.join(this.dir, "objects", "sha256", hash);
   }
 
+  private resolveObjectFile(hash: string): string {
+    const sharded = this.shardedObjectFile(hash);
+    if (fs.existsSync(sharded)) return sharded;
+    const legacy = this.legacyObjectFile(hash);
+    if (fs.existsSync(legacy)) return legacy;
+    return sharded;
+  }
+
+  put(bytes: Buffer): string {
+    const hash = digest(bytes);
+    const file = this.shardedObjectFile(hash);
+    if (fs.existsSync(file)) {
+      if (digest(fs.readFileSync(file)) !== hash) throw Error("Corrupt local object " + hash);
+    } else {
+      publishFile(file, bytes);
+    }
+    return hash;
+  }
+
+  json(value: unknown): string {
+    return this.put(Buffer.from(canonical(value)));
+  }
+
+  bytes(hash: string): Buffer {
+    const file = this.resolveObjectFile(hash);
+    const data = fs.readFileSync(file);
+    if (digest(data) !== hash) throw Error("Corrupt local object " + hash);
+    return data;
+  }
+
   private assertObjectPresent(hash: string, verifyBytes: boolean) {
-    const file = this.objectFile(hash);
     if (verifyBytes) {
       this.bytes(hash);
-    } else if (!fs.existsSync(file)) {
+      return;
+    }
+    const file = this.resolveObjectFile(hash);
+    if (!fs.existsSync(file)) {
       throw Error("Missing local object " + hash);
     }
   }
 
-  bytes(hash: string) {
-    const bytes = fs.readFileSync(this.objectFile(hash));
-    if (digest(bytes) !== hash) throw Error("Corrupt local object " + hash);
-    return bytes;
-  }
-
-  put(bytes: Buffer) {
-    const hash = digest(bytes);
-    const filename = this.objectFile(hash);
-    if (fs.existsSync(filename)) this.bytes(hash);
-    else publishFile(filename, bytes);
-    return hash;
-  }
-
-  json(value: unknown) {
-    return this.put(Buffer.from(canonical(value)));
-  }
-
-  private validate(e: EventRecord, verifyBytes = true): ResultManifest | undefined {
-    if (
-      (e.schema !== 1 && e.schema !== 2) ||
-      e.seq !== this.state.events.length + 1 ||
-      typeof e.requestId !== "string" ||
-      !e.requestId ||
-      this.state.requests.has(e.requestId)
-    ) {
-      throw Error("Invalid journal identity");
-    }
+  private validate(e: EventRecord, verifyBytes: boolean): ResultManifest | undefined {
+    if (e.seq !== this.state.events.length + 1) throw Error("Journal sequence mismatch");
+    if (e.schema !== 1 && e.schema !== 2) throw Error("Unsupported event schema");
     if (e.schema === 2) {
-      const { checksum, ...original } = e;
+      const { checksum, ...rest } = e;
       if (
         e.projectId !== this.projectId ||
-        !e.eventId ||
-        !e.actor ||
-        digest(canonical(original)) !== checksum
+        !identifier(e.eventId) ||
+        !identifier(e.actor) ||
+        checksum !== digest(canonical(rest))
       ) {
         throw Error("Invalid event identity or checksum");
       }
@@ -364,7 +501,7 @@ export class Project {
     let resolvedManifest: ResultManifest | undefined;
     if (e.type === "ResultCommitted") {
       const manifestHash = String(d.manifest);
-      const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.objectFile(manifestHash));
+      const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.resolveObjectFile(manifestHash));
       resolvedManifest = JSON.parse(raw.toString()) as ResultManifest;
       this.assertObjectPresent(resolvedManifest.artifact, verifyBytes);
     } else {
@@ -382,18 +519,79 @@ export class Project {
     this.index.prepare("UPDATE projection SET sequence=? WHERE id=1").run(e.seq);
     this.setMeta("project_id", this.projectId);
     this.setMeta("head_fingerprint", e.fingerprint);
+    this.setMeta("index_schema", "v04");
   }
 
-  commit(command: Command) {
+  private syncGraphTables() {
+    this.index.exec("DELETE FROM graph_nodes; DELETE FROM graph_edges; DELETE FROM bindings;");
+    const insNode = this.index.prepare(
+      "INSERT INTO graph_nodes(id, kind, label, status, freshness, updated_seq, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const n of this.state.nodes.values()) {
+      insNode.run(
+        n.id,
+        n.kind,
+        n.label,
+        n.status ?? null,
+        n.freshness ?? null,
+        n.updatedSeq,
+        JSON.stringify(n.data),
+      );
+    }
+    const insEdge = this.index.prepare(
+      "INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const ed of this.state.edges.values()) {
+      insEdge.run(
+        ed.id,
+        ed.kind,
+        ed.from,
+        ed.to,
+        ed.createdSeq,
+        ed.data ? JSON.stringify(ed.data) : null,
+      );
+    }
+    const insBind = this.index.prepare(
+      "INSERT INTO bindings(binding_id, label, target, accepted, data_json) VALUES (?, ?, ?, ?, ?)",
+    );
+    for (const b of this.state.bindings.values()) {
+      insBind.run(b.bindingId, b.label, b.target, b.accepted, JSON.stringify(b));
+    }
+  }
+
+  private appendToSegment(e: EventRecord) {
+    const eventsDir = path.join(this.dir, "events");
+    const lineBuf = Buffer.from(JSON.stringify(e) + "\n", "utf8");
+    if (
+      this.activeSegmentEvents > 0 &&
+      (this.activeSegmentEvents >= this.segmentMaxEvents ||
+        this.activeSegmentBytes + lineBuf.length > this.segmentMaxBytes)
+    ) {
+      this.activeSegmentIndex++;
+      this.activeSegmentEvents = 0;
+      this.activeSegmentBytes = 0;
+    }
+    const segPath = path.join(eventsDir, segmentFileName(this.activeSegmentIndex));
+    const existed = fs.existsSync(segPath);
+    const fd = fs.openSync(segPath, "a", 0o600);
+    try {
+      fs.writeFileSync(fd, lineBuf);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!existed) syncDir(eventsDir);
+    this.activeSegmentEvents++;
+    this.activeSegmentBytes += lineBuf.length;
+  }
+
+  commit({ requestId, type, data }: Command) {
     this.assertHealthy();
-    const { type, data, requestId } = command;
     const fingerprint = digest(canonical({ type, data }));
     const prior = this.state.requests.get(requestId);
     if (prior) {
-      if (prior.fingerprint !== fingerprint) {
-        throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict");
-      }
-      return prior;
+      if (prior.fingerprint === fingerprint) return prior;
+      throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict for " + requestId);
     }
     const original = {
       schema: 2 as const,
@@ -413,12 +611,13 @@ export class Project {
     const { type } = e;
     const resolvedManifest = this.validate(e, true);
     try {
-      publishFile(path.join(this.dir, "events", this.name(e.seq)), Buffer.from(JSON.stringify(e)));
+      this.appendToSegment(e);
       this.boundary(type === "RunRequested" ? "intent" : "event", type);
       this.index.exec("BEGIN");
       this.indexEvent(e);
-      this.index.exec("COMMIT");
       applyDomainEvent(this.state, e, resolvedManifest);
+      this.syncGraphTables();
+      this.index.exec("COMMIT");
     } catch (error) {
       try {
         this.index.exec("ROLLBACK");
@@ -463,6 +662,120 @@ export class Project {
     );
   }
 
+  reviewBinding(value: unknown) {
+    const r = bindingReviewCommand(value);
+    this.checkProject(r.projectId);
+    return receiptFromEvent(
+      this.projectId,
+      this.commit({
+        requestId: r.requestId,
+        type: r.decision,
+        data: {
+          ...(r.bindingId === bindingId ? {} : { bindingId: r.bindingId }),
+          attempt: r.candidate,
+          expectedTarget: r.expectedTarget,
+          expectedAccepted: r.expectedAccepted,
+          ...(r.reason === undefined ? {} : { reason: r.reason }),
+        },
+      }),
+    );
+  }
+
+  recordVerification(requestId: string, check: VerificationCheck) {
+    return this.commit({
+      requestId,
+      type: "VerificationRecorded",
+      data: { checkId: check.checkId, attempt: check.targetAttempt, bindingId: check.bindingId, check },
+    });
+  }
+
+  recordAdversarialReview(
+    requestId: string,
+    payload: {
+      reviewId: string;
+      attempt: string;
+      bindingId?: string;
+      reviewerProfileId: string;
+      reviewerModel?: string | null;
+      reviewerSessionId?: string | null;
+      verdict: "approve" | "request-changes" | "reject";
+      summary: string;
+      evidenceDigests?: string[];
+      objections?: Array<{
+        objectionId: string;
+        severity: "blocking" | "major" | "minor" | "note";
+        category: "units" | "math" | "numerical" | "provenance" | "methodology";
+        summary: string;
+      }>;
+    },
+  ) {
+    const summaryDigest = this.put(Buffer.from(payload.summary, "utf8"));
+    return this.commit({
+      requestId,
+      type: "AdversarialReviewRecorded",
+      data: {
+        reviewId: payload.reviewId,
+        attempt: payload.attempt,
+        bindingId: payload.bindingId ?? bindingId,
+        reviewerProfileId: payload.reviewerProfileId,
+        ...(payload.reviewerModel !== undefined ? { reviewerModel: payload.reviewerModel } : {}),
+        ...(payload.reviewerSessionId !== undefined ? { reviewerSessionId: payload.reviewerSessionId } : {}),
+        verdict: payload.verdict,
+        summary: payload.summary,
+        summaryDigest,
+        evidenceDigests: payload.evidenceDigests ?? [],
+        objections: payload.objections ?? [],
+      },
+    });
+  }
+
+  decideObjection(requestId: string, decision: ObjectionDecision) {
+    return this.commit({
+      requestId,
+      type: "ObjectionDecided",
+      data: decision as unknown as Record<string, unknown>,
+    });
+  }
+
+  graphSnapshot(): GraphSnapshot {
+    this.assertHealthy();
+    return buildGraphSnapshot(this.state);
+  }
+
+  queryGraph(filter: {
+    kind?: GraphNodeKind;
+    freshness?: "current" | "stale" | "unknown";
+    status?: string;
+    bindingId?: string;
+  } = {}) {
+    this.assertHealthy();
+    return queryGraphNodes(this.state, filter);
+  }
+
+  lineage(startIdOrDigest: string): LineageChain {
+    this.assertHealthy();
+    return buildLineageChain(this.state, startIdOrDigest);
+  }
+
+  compare(leftAttemptId: string, rightAttemptId: string): ComparisonReport {
+    this.assertHealthy();
+    const leftJob = this.state.jobs.get(leftAttemptId);
+    const rightJob = this.state.jobs.get(rightAttemptId);
+    let leftInput: Record<string, unknown> | undefined;
+    let rightInput: Record<string, unknown> | undefined;
+    if (leftJob) {
+      try {
+        leftInput = JSON.parse(this.bytes(leftJob.target).toString("utf8"));
+      } catch {}
+    }
+    if (rightJob) {
+      try {
+        rightInput = JSON.parse(this.bytes(rightJob.target).toString("utf8"));
+      } catch {}
+    }
+    return compareAttempts(this.state, leftAttemptId, rightAttemptId, leftInput, rightInput);
+  }
+
   receipt(projectId: unknown, requestId: unknown): Receipt | null {
     this.assertHealthy();
     this.checkProject(projectId);
@@ -503,6 +816,9 @@ export class Project {
     if (!m) throw Error("No committed result for attempt");
     const job = this.state.jobs.get(id);
     const terminal = this.state.terminals.get(id);
+    const verifications = this.state.verifications.get(id) ?? [];
+    const reviews = [...this.state.adversarialReviews.values()].filter(r => r.attempt === id);
+    const objections = [...this.state.objections.values()].filter(o => o.targetAttempt === id);
     return {
       manifest: m,
       input: JSON.parse(this.bytes(m.attempt.inputRevision).toString()),
@@ -511,6 +827,9 @@ export class Project {
       ...(job?.snapshot ? { snapshot: job.snapshot } : {}),
       ...(job?.sandbox ? { sandbox: job.sandbox } : {}),
       ...(terminal ? { terminal } : {}),
+      ...(verifications.length ? { verifications } : {}),
+      ...(reviews.length ? { reviews } : {}),
+      ...(objections.length ? { objections } : {}),
     };
   }
 

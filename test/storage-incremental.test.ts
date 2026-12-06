@@ -45,8 +45,8 @@ test("storage opens incrementally on warm SQLite index, rebuilds when missing, a
     p3.close();
   }
 
-  // Simulate CAS bit-rot on an already-projected object -> verify() detects corruption.
-  const objPath = path.join(root, ".adept", "objects", "sha256", targetHash);
+  // Simulate CAS bit-rot on an already-projected sharded object -> verify() detects corruption.
+  const objPath = path.join(root, ".adept", "objects", "sha256", targetHash.slice(0, 2), targetHash);
   fs.writeFileSync(objPath, Buffer.from("CORRUPTED_BYTES"));
   const p4 = new Project(root);
   try {

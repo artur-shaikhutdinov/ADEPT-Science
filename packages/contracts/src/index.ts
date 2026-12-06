@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 
 export const digest = (bytes: string | Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
@@ -91,10 +92,13 @@ export type Review = {
   reason?: string;
 };
 
-export type Receipt = Pick<
-  Review,
-  "projectId" | "requestId" | "candidate" | "decision" | "bindingId" | "reason"
-> & {
+export type Receipt = {
+  projectId: string;
+  requestId: string;
+  bindingId: string;
+  candidate: string;
+  decision: Decision;
+  reason?: string;
   eventId: string;
   seq: number;
   actor: string | null;
@@ -123,7 +127,8 @@ export type FailureCode =
   | "CAPABILITY_UNSUPPORTED"
   | "APPROVAL_REQUIRED"
   | "APPROVAL_REVOKED"
-  | "MODEL_PIN_VIOLATION";
+  | "MODEL_PIN_VIOLATION"
+  | "CORRUPT_STORE";
 
 export type Failure = {
   version: 1;
@@ -526,7 +531,7 @@ export type NormalizedTurnEvent =
 
 export type InboxItem = {
   id: string;
-  kind: "approval" | "review";
+  kind: "approval" | "review" | "objection";
   projectId: string;
   projectRoot: string;
   summary: string;
@@ -590,3 +595,302 @@ export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
     tier,
   };
 }
+
+// --- V-04 canonical research graph, verification checks, adversarial reviews, and bindings ---
+
+export type JournalFormat = "segmented" | "per-file";
+
+export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/, "Expected 64-char hex SHA-256 digest");
+
+export const bindingIdSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/, "Invalid bindingId format");
+
+export const bindingReviewCommandSchema = z
+  .object({
+    projectId: z.string().trim().min(1).max(512),
+    requestId: z.string().trim().min(1).max(512),
+    bindingId: bindingIdSchema.default(bindingId),
+    candidate: z.string().trim().min(1).max(512),
+    decision: z.enum(["Accepted", "Rejected"]),
+    expectedAccepted: z.string().trim().min(1).max(512).nullable(),
+    expectedTarget: z.string().trim().min(1).max(512),
+    reason: z.string().max(2048).optional(),
+  })
+  .strict()
+  .refine(
+    v => v.reason === undefined || v.decision === "Rejected",
+    { message: "reason is only allowed for Rejected decisions" },
+  );
+
+export type BindingReviewCommand = z.infer<typeof bindingReviewCommandSchema>;
+
+export function bindingReviewCommand(value: unknown): BindingReviewCommand {
+  const parsed = bindingReviewCommandSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new ServiceError("INVALID_REQUEST", "Invalid binding review fields", parsed.error.issues);
+  }
+  return parsed.data;
+}
+
+export type GraphNodeKind =
+  | "project"
+  | "question"
+  | "hypothesis"
+  | "claim"
+  | "evidence"
+  | "dataset"
+  | "experiment"
+  | "run"
+  | "attempt"
+  | "artifact"
+  | "derivation"
+  | "check"
+  | "review"
+  | "objection"
+  | "binding"
+  | "publication";
+
+export const GRAPH_NODE_KINDS: readonly GraphNodeKind[] = [
+  "project",
+  "question",
+  "hypothesis",
+  "claim",
+  "evidence",
+  "dataset",
+  "experiment",
+  "run",
+  "attempt",
+  "artifact",
+  "derivation",
+  "check",
+  "review",
+  "objection",
+  "binding",
+  "publication",
+];
+
+export type GraphEdgeKind =
+  | "derivedFrom"
+  | "supports"
+  | "contradicts"
+  | "verifies"
+  | "producedBy"
+  | "binds"
+  | "targets"
+  | "supersedes"
+  | "raisesObjection"
+  | "resolvedBy";
+
+export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
+  "derivedFrom",
+  "supports",
+  "contradicts",
+  "verifies",
+  "producedBy",
+  "binds",
+  "targets",
+  "supersedes",
+  "raisesObjection",
+  "resolvedBy",
+];
+
+export type GraphNode = {
+  id: string;
+  kind: GraphNodeKind;
+  label: string;
+  status?: string;
+  freshness?: "current" | "stale" | "unknown";
+  digest?: string;
+  createdSeq: number;
+  updatedSeq: number;
+  data: Record<string, unknown>;
+};
+
+export type GraphEdge = {
+  id: string;
+  kind: GraphEdgeKind;
+  from: string;
+  to: string;
+  createdSeq: number;
+  data?: Record<string, unknown>;
+};
+
+export type BindingRevision = {
+  seq: number;
+  eventId: string;
+  requestId: string;
+  candidate: string;
+  target: string;
+  previousAccepted: string | null;
+  actor: string | null;
+};
+
+export type BindingState = {
+  bindingId: string;
+  label: string;
+  target: string;
+  accepted: string | null;
+  revisions: BindingRevision[];
+  decisions: Record<string, Decision>;
+  reviews: Record<string, Receipt>;
+};
+
+export type GraphSnapshot = {
+  projectId: string;
+  sequence: number;
+  target: string;
+  bindings: BindingState[];
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+};
+
+export type VerificationEngine = "cas" | "ode" | "units" | "script" | "custom";
+
+export const verificationCheckSchema = z.object({
+  checkId: z.string().trim().min(1).max(256),
+  targetAttempt: z.string().trim().min(1).max(256),
+  bindingId: bindingIdSchema.default(bindingId),
+  name: z.string().trim().min(1).max(256),
+  engine: z.enum(["cas", "ode", "units", "script", "custom"]),
+  criterion: z.string().trim().min(1).max(1024),
+  observed: z.union([z.number().finite(), z.string().max(1024)]),
+  expected: z.union([z.number().finite(), z.string().max(1024)]).optional(),
+  tolerance: z.number().finite().nonnegative().optional(),
+  unit: z.string().max(128).optional(),
+  passed: z.boolean(),
+  blocking: z.boolean().default(true),
+  sourceDigest: sha256Schema,
+  envDigest: sha256Schema,
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type VerificationCheck = z.infer<typeof verificationCheckSchema>;
+
+export type ObjectionSeverity = "blocking" | "major" | "minor" | "note";
+export type ObjectionCategory = "units" | "math" | "numerical" | "provenance" | "methodology";
+export type ObjectionStatus = "open" | "addressed" | "waived" | "rejected";
+
+export const reviewObjectionInputSchema = z.object({
+  objectionId: z.string().trim().min(1).max(256),
+  severity: z.enum(["blocking", "major", "minor", "note"]),
+  category: z.enum(["units", "math", "numerical", "provenance", "methodology"]),
+  summary: z.string().trim().min(1).max(2048),
+});
+
+export type ReviewObjection = {
+  objectionId: string;
+  reviewId: string;
+  targetAttempt: string;
+  bindingId: string;
+  severity: ObjectionSeverity;
+  category: ObjectionCategory;
+  summary: string;
+  status: ObjectionStatus;
+  dispositionReason?: string;
+  resolvedByAttempt?: string;
+  resolvedSeq?: number;
+};
+
+export const adversarialReviewSchema = z.object({
+  reviewId: z.string().trim().min(1).max(256),
+  attempt: z.string().trim().min(1).max(256),
+  bindingId: bindingIdSchema.default(bindingId),
+  reviewerProfileId: z.string().trim().min(1).max(128),
+  reviewerModel: z.string().trim().max(256).nullable().optional(),
+  reviewerSessionId: z.string().trim().max(256).nullable().optional(),
+  verdict: z.enum(["approve", "request-changes", "reject"]),
+  summary: z.string().trim().min(1).max(8192),
+  summaryDigest: sha256Schema,
+  evidenceDigests: z.array(sha256Schema).default([]),
+  objections: z.array(reviewObjectionInputSchema).default([]),
+});
+
+export type AdversarialReview = {
+  reviewId: string;
+  attempt: string;
+  bindingId: string;
+  reviewerProfileId: string;
+  reviewerModel?: string | null;
+  reviewerSessionId?: string | null;
+  verdict: "approve" | "request-changes" | "reject";
+  summary: string;
+  summaryDigest: string;
+  evidenceDigests: string[];
+  objectionIds: string[];
+  seq: number;
+};
+
+export const objectionDecisionSchema = z.object({
+  objectionId: z.string().trim().min(1).max(256),
+  reviewId: z.string().trim().min(1).max(256),
+  status: z.enum(["addressed", "waived", "rejected"]),
+  reason: z.string().trim().min(1).max(2048),
+  resolvedByAttempt: z.string().trim().min(1).max(256).optional(),
+});
+
+export type ObjectionDecision = z.infer<typeof objectionDecisionSchema>;
+
+export type ComparisonAttemptSide = {
+  attemptId: string;
+  bindingId: string;
+  freshness: "current" | "stale" | "unknown";
+  review: Decision | "pending" | null;
+  published: boolean;
+  eligibleForAcceptance: boolean;
+  blockingReasons: string[];
+  period?: number;
+  artifactDigest?: string;
+  inputRevision?: string;
+  sourceDigest?: string;
+  environmentDigest?: string;
+  checks: Array<{
+    name: string;
+    engine: string;
+    criterion: string;
+    observed: number | string;
+    passed: boolean;
+    blocking: boolean;
+  }>;
+  openObjections: ReviewObjection[];
+};
+
+export type ComparisonReport = {
+  projectId: string;
+  bindingId: string;
+  currentTarget: string;
+  acceptedAttempt: string | null;
+  left: ComparisonAttemptSide;
+  right: ComparisonAttemptSide;
+  periodDelta: number | null;
+  periodRatio: number | null;
+  inputDiff: Array<{ key: string; left: unknown; right: unknown }>;
+};
+
+export type LineageChain = {
+  projectId: string;
+  startNodeId: string;
+  hops: number;
+  bindingId: string | null;
+  attemptId: string | null;
+  artifactDigest: string | null;
+  inputRevision: string | null;
+  sourceDigest: string | null;
+  environmentDigest: string | null;
+  published: boolean;
+  freshness: "current" | "stale" | "unknown";
+  checks: Array<{
+    name: string;
+    engine: string;
+    criterion: string;
+    observed: number | string;
+    passed: boolean;
+    blocking: boolean;
+    sourceDigest?: string;
+  }>;
+  reviews: AdversarialReview[];
+  objections: ReviewObjection[];
+  receipt: Receipt | null;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+};
