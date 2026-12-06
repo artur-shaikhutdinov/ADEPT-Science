@@ -108,5 +108,15 @@
   "palette.toggleDrawer": "Toggle Bottom Drawer (Terminal / Wire)",
   "notice.reviewStatusCheck": "Review status needs checking. {message}",
   "notice.storeVerified": "Store verified: {objects} objects · sequence {seq}",
-  "notice.openProjectPrompt": "Enter absolute path to project directory:"
+  "notice.openProjectPrompt": "Enter absolute path to project directory:",
+  "picker.favorites": "Favorites",
+  "picker.searchPlaceholder": "Search models…",
+  "picker.reasoning": "Reasoning",
+  "picker.reasoningLow": "Low",
+  "picker.reasoningMedium": "Medium",
+  "picker.reasoningHigh": "High",
+  "picker.reasoningExtraHigh": "Extra High",
+  "picker.speedStandard": "Standard",
+  "picker.speedFast": "Fast",
+  "picker.useCustom": "Pin custom model: {model}"
 }

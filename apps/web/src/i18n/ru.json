@@ -108,5 +108,15 @@
   "palette.toggleDrawer": "Переключить нижнюю панель (Терминал / Wire)",
   "notice.reviewStatusCheck": "Требуется проверка статуса решения. {message}",
   "notice.storeVerified": "Хранилище проверено: {objects} объектов · событие {seq}",
-  "notice.openProjectPrompt": "Введите абсолютный путь к каталогу проекта:"
+  "notice.openProjectPrompt": "Введите абсолютный путь к каталогу проекта:",
+  "picker.favorites": "Избранное",
+  "picker.searchPlaceholder": "Поиск моделей…",
+  "picker.reasoning": "Рассуждение",
+  "picker.reasoningLow": "Низкий",
+  "picker.reasoningMedium": "Средний",
+  "picker.reasoningHigh": "Высокий",
+  "picker.reasoningExtraHigh": "Макс.",
+  "picker.speedStandard": "Стандарт",
+  "picker.speedFast": "Быстро",
+  "picker.useCustom": "Закрепить модель: {model}"
 }

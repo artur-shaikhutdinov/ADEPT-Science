@@ -18,6 +18,7 @@ import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./store/ou
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
+import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
@@ -73,6 +74,10 @@ export function App() {
   const [selectedHarness, setSelectedHarness] = React.useState("codex");
   const [reviewerHarness, setReviewerHarness] = React.useState("kimi");
   const [modelPin, setModelPin] = React.useState("");
+  const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() =>
+    readSaved("adept.reasoning", "medium"),
+  );
+  const [speed, setSpeed] = React.useState<SpeedMode>(() => readSaved("adept.speed", "standard"));
   const [mode, setMode] = React.useState<"plan" | "research" | "build" | "review">("research");
   const [permissionMode, setPermissionMode] = React.useState<PermissionMode>("supervised");
   const [prompt, setPrompt] = React.useState("");
@@ -838,9 +843,12 @@ export function App() {
         <CenterStage
           locale={locale}
           harnesses={harnesses}
+          probeMap={probeMap}
           selectedHarness={selectedHarness}
           reviewerHarness={reviewerHarness}
           modelPin={modelPin}
+          reasoning={reasoning}
+          speed={speed}
           mode={mode}
           permissionMode={permissionMode}
           prompt={prompt}
@@ -848,14 +856,23 @@ export function App() {
           busy={busy}
           connected={connection === "connected"}
           items={streamItems}
-          onSelectHarness={id => {
-            setSelectedHarness(id);
+          onSelectModel={(harnessId, pin) => {
+            setSelectedHarness(harnessId);
+            setModelPin(pin);
             setActiveSessionId(null);
           }}
           onSelectReviewerHarness={setReviewerHarness}
-          onChangeModelPin={v => {
-            setModelPin(v);
-            setActiveSessionId(null);
+          onChangeReasoning={r => {
+            setReasoning(r);
+            try {
+              window.localStorage.setItem("adept.reasoning", r);
+            } catch {}
+          }}
+          onChangeSpeed={s => {
+            setSpeed(s);
+            try {
+              window.localStorage.setItem("adept.speed", s);
+            } catch {}
           }}
           onChangeMode={setMode}
           onChangePermissionMode={p => {

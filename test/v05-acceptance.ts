@@ -85,8 +85,10 @@ try {
     await win.run("click", "palette-action-lang-en");
     await win.state(s => s.connection === "Connected", "EN restored via Command Palette");
 
-    // 2. Request derivation via Composer using mock ACP harness and verify KaTeX rendering.
-    await win.run("select", { id: "composer-harness", value: "acp:mock-author" });
+    // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify KaTeX rendering.
+    await win.run("click", "model-picker-trigger");
+    await win.run("click", "provider-tab-acp:mock-author");
+    await win.run("click", "model-option-acp:mock-author-default");
     await win.run("type", { id: "composer-input", value: "Derive the undamped harmonic oscillator period T = 2*pi*sqrt(m/k)" });
     await win.run("click", "composer-send");
     const turnState = await win.state(

@@ -3,6 +3,7 @@ import { Beaker, CheckCircle2, FlaskConical, Play, Scale, Send, Square, XCircle 
 import type { HarnessProfile, PermissionMode } from "../../../../packages/contracts/src/index.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { MathBlock } from "./MathBlock.tsx";
+import { ModelPicker, type ReasoningEffort, type SpeedMode } from "./ModelPicker.tsx";
 
 export type WorkbenchItem = {
   id: string;
@@ -18,9 +19,12 @@ export type WorkbenchItem = {
 type Props = {
   locale: Locale;
   harnesses: HarnessProfile[];
+  probeMap: Record<string, { cliStatus: string; authStatus: string }>;
   selectedHarness: string;
   reviewerHarness: string;
   modelPin: string;
+  reasoning: ReasoningEffort;
+  speed: SpeedMode;
   mode: "plan" | "research" | "build" | "review";
   permissionMode: PermissionMode;
   prompt: string;
@@ -28,9 +32,10 @@ type Props = {
   busy: boolean;
   connected: boolean;
   items: WorkbenchItem[];
-  onSelectHarness: (id: string) => void;
+  onSelectModel: (harnessId: string, modelPin: string) => void;
   onSelectReviewerHarness: (id: string) => void;
-  onChangeModelPin: (v: string) => void;
+  onChangeReasoning: (r: ReasoningEffort) => void;
+  onChangeSpeed: (s: SpeedMode) => void;
   onChangeMode: (m: "plan" | "research" | "build" | "review") => void;
   onChangePermissionMode: (p: PermissionMode) => void;
   onChangePrompt: (v: string) => void;
@@ -140,50 +145,6 @@ export function CenterStage(props: Props) {
       </div>
 
       <div className="composer">
-        <div className="composer-row">
-          <select
-            value={props.selectedHarness}
-            onChange={e => props.onSelectHarness(e.target.value)}
-            data-testid="composer-harness"
-          >
-            {props.harnesses.map(h => (
-              <option key={h.id} value={h.id}>
-                {h.name} ({h.id})
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={props.mode}
-            onChange={e => props.onChangeMode(e.target.value as Props["mode"])}
-            data-testid="composer-mode"
-          >
-            <option value="plan">{t("center.modePlan")}</option>
-            <option value="research">{t("center.modeResearch")}</option>
-            <option value="build">{t("center.modeBuild")}</option>
-            <option value="review">{t("center.modeReview")}</option>
-          </select>
-
-          <select
-            value={props.permissionMode}
-            onChange={e => props.onChangePermissionMode(e.target.value as PermissionMode)}
-            data-testid="composer-permission"
-          >
-            <option value="supervised">{t("center.permSupervised")}</option>
-            <option value="auto-edit">{t("center.permAutoEdit")}</option>
-            <option value="auto">{t("center.permAuto")}</option>
-            <option value="full">{t("center.permFull")}</option>
-          </select>
-
-          <input
-            value={props.modelPin}
-            onChange={e => props.onChangeModelPin(e.target.value)}
-            placeholder={t("center.modelPlaceholder")}
-            style={{ flex: 1, minWidth: 180 }}
-            data-testid="composer-model"
-          />
-        </div>
-
         <textarea
           value={props.prompt}
           onChange={e => props.onChangePrompt(e.target.value)}
@@ -199,6 +160,16 @@ export function CenterStage(props: Props) {
 
         <div className="row-between">
           <div className="row">
+            <select
+              value={props.mode}
+              onChange={e => props.onChangeMode(e.target.value as Props["mode"])}
+              data-testid="composer-mode"
+            >
+              <option value="plan">{t("center.modePlan")}</option>
+              <option value="research">{t("center.modeResearch")}</option>
+              <option value="build">{t("center.modeBuild")}</option>
+              <option value="review">{t("center.modeReview")}</option>
+            </select>
             <button
               className="ghost"
               type="button"
@@ -217,6 +188,20 @@ export function CenterStage(props: Props) {
             </button>
           </div>
           <div className="row">
+            <ModelPicker
+              locale={props.locale}
+              harnesses={props.harnesses}
+              probeMap={props.probeMap}
+              selectedHarness={props.selectedHarness}
+              modelPin={props.modelPin}
+              reasoning={props.reasoning}
+              speed={props.speed}
+              permissionMode={props.permissionMode}
+              onSelectModel={props.onSelectModel}
+              onChangeReasoning={props.onChangeReasoning}
+              onChangeSpeed={props.onChangeSpeed}
+              onChangePermissionMode={props.onChangePermissionMode}
+            />
             {props.sendingTurn && (
               <button className="danger" onClick={props.onCancelTurn} data-testid="composer-cancel">
                 <Square size={12} />
