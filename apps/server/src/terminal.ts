@@ -51,8 +51,8 @@ export class TerminalManager {
   open(opts: { cwd?: string; cols?: number; rows?: number } = {}): TerminalSessionInfo {
     const cwd = opts.cwd || this.root;
     const isWin = process.platform === "win32";
-    const shell = isWin ? "powershell.exe" : process.env.SHELL || "/bin/sh";
-    const args = isWin ? ["-NoLogo", "-NoProfile", "-NoExit", "-Command", "-"] : [];
+    const shell = isWin ? process.env.ComSpec || "cmd.exe" : process.env.SHELL || "/bin/sh";
+    const args = isWin ? ["/Q", "/K"] : [];
 
     const proc = spawn(shell, args, {
       cwd,

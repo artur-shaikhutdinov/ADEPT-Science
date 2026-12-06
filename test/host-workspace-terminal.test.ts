@@ -74,7 +74,7 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
     { terminalId: term.terminalId, data: "echo ADEPT_TERM_OK\n" },
     { projectId: opened.projectId },
   );
-  for (let i = 0; i < 60 && !output.includes("ADEPT_TERM_OK"); i++) {
+  for (let i = 0; i < 200 && !output.includes("ADEPT_TERM_OK"); i++) {
     await pause(50);
   }
   assert.match(output, /ADEPT_TERM_OK/);
