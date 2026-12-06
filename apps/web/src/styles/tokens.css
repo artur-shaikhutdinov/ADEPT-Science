@@ -1,6 +1,10 @@
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-app: #0c0e13;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.24);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.44);
   --bg-surface: #12151c;
   --bg-elevated: #181c26;
   --bg-hover: #1e2432;
@@ -22,7 +26,11 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg-app: #f4f5f7;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.28);
+  --scrollbar-thumb-hover: rgba(100, 116, 139, 0.50);
   --bg-surface: #ffffff;
   --bg-elevated: #f8f9fb;
   --bg-hover: #eef1f6;

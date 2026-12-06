@@ -644,6 +644,8 @@ export function App() {
         {
           sessionId: sid,
           prompt: userText,
+          agentLang,
+          manuscriptLang,
           ...(modelPin ? { pinnedModel: modelPin } : {}),
           awaitCompletion: true,
         },
