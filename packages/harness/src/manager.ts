@@ -181,6 +181,10 @@ export class HarnessManager {
     }
 
     const env = { ...(this.probeEnv.env ?? process.env) };
+    if (profile.id === "zcode" && !env.ZCODE_BIN && process.platform === "win32" && env.LOCALAPPDATA) {
+      const bundledZcode = path.join(env.LOCALAPPDATA, "Programs", "ZCode", "resources", "glm", "zcode.cjs");
+      if (fs.existsSync(bundledZcode)) env.ZCODE_BIN = bundledZcode;
+    }
     const secretValues = profile.envRefs
       .map(k => env[k])
       .filter((v): v is string => typeof v === "string" && v.length >= 8);
