@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import {
   digest,
   failureOf,
@@ -41,6 +42,7 @@ const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
 export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
   staticWebDir?: string;
+  daemonEntry?: string;
 };
 
 export function resolveHostDir(explicit?: string): string {
@@ -92,6 +94,7 @@ export class HostServer {
   readonly hostId: string;
   readonly token: string;
   readonly ipcEndpoint: string;
+  readonly daemonEntry: string;
   wsUrl = "";
   httpUrl = "";
   wsPort = 0;
@@ -126,6 +129,7 @@ export class HostServer {
     this.hostId = randomUUID();
     this.token = randomBytes(32).toString("hex");
     this.ipcEndpoint = hostIpcAddress(this.hostDir);
+    this.daemonEntry = path.resolve(options.daemonEntry ?? fileURLToPath(import.meta.url));
     this.profiles = new ProfileStore(this.hostDir);
   }
 
@@ -162,6 +166,7 @@ export class HostServer {
         port: this.wsPort,
         pid: process.pid,
         hostId: this.hostId,
+        daemonEntry: this.daemonEntry,
       }),
       { mode: 0o600 },
     );
@@ -477,6 +482,7 @@ export class HostServer {
           ipcEndpoint: this.ipcEndpoint,
           wsUrl: this.wsUrl,
           httpUrl: this.httpUrl,
+          daemonEntry: this.daemonEntry,
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };

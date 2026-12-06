@@ -1,10 +1,20 @@
 import * as fs from "node:fs";
+import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { Project } from "./storage.ts";
-export const solverFile=fileURLToPath(new URL("../science/oscillator.py",import.meta.url));
-export const caseFile=fileURLToPath(new URL("../fixtures/oscillator.json",import.meta.url));
+
+function resolveAsset(relFromRoot: string): string {
+  const candidates = [
+    fileURLToPath(new URL("../" + relFromRoot, import.meta.url)),
+    path.resolve(process.cwd(), relFromRoot),
+  ];
+  return candidates.find(p => fs.existsSync(p)) ?? candidates[0];
+}
+
+export const solverFile = resolveAsset("science/oscillator.py");
+export const caseFile = resolveAsset("fixtures/oscillator.json");
 
 const runPython = promisify(execFile);
 async function python(source: string, input: unknown) {
