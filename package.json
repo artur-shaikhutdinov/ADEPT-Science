@@ -16,6 +16,7 @@
     "test:review": "pnpm build && node test/desktop-review.ts",
     "test:v02": "node test/v02-acceptance.ts",
     "test:v03": "node test/v03-acceptance.ts",
+    "test:v04": "node test/v04-acceptance.ts",
     "probe:harnesses": "node scripts/probe-catalog.ts",
     "build:win-sandbox": "cargo build --release --manifest-path packages/execution/native/win-sandbox/Cargo.toml",
     "adept": "node src/cli.ts",
@@ -25,8 +26,10 @@
     "bench": "node scripts/bench.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
