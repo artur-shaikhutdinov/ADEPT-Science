@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, copyFile, cp, rm } from "node:fs/promises";
+import { mkdir, copyFile, cp, rm, chmod } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -112,6 +112,19 @@ if (existsSync(nodePtyPkg)) {
     const srcPart = path.join(realNodePty, part);
     if (existsSync(srcPart)) {
       await cp(srcPart, path.join(destNodePty, part), { recursive: true, dereference: true });
+    }
+  }
+  if (process.platform !== "win32") {
+    for (const rel of [
+      `prebuilds/darwin-${process.arch}/spawn-helper`,
+      "prebuilds/darwin-arm64/spawn-helper",
+      "prebuilds/darwin-x64/spawn-helper",
+      "build/Release/spawn-helper",
+    ]) {
+      const helper = path.join(destNodePty, rel);
+      if (existsSync(helper)) {
+        await chmod(helper, 0o755).catch(() => {});
+      }
     }
   }
 }

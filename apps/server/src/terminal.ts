@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 import {
   ServiceError,
   type TerminalDataEvent,
@@ -38,6 +40,22 @@ type NodePtyModule = {
 let cachedNodePty: NodePtyModule | null = null;
 function loadNodePty(): NodePtyModule {
   if (!cachedNodePty) {
+    if (process.platform === "darwin") {
+      try {
+        const pkgRoot = path.dirname(require.resolve("node-pty/package.json"));
+        for (const rel of [
+          `prebuilds/darwin-${process.arch}/spawn-helper`,
+          "build/Release/spawn-helper",
+        ]) {
+          const helper = path.join(pkgRoot, rel);
+          if (fs.existsSync(helper)) {
+            try {
+              fs.chmodSync(helper, 0o755);
+            } catch {}
+          }
+        }
+      } catch {}
+    }
     cachedNodePty = require("node-pty") as NodePtyModule;
   }
   return cachedNodePty;
