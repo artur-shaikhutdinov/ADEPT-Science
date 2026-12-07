@@ -272,7 +272,7 @@ export function evaluateCandidateEligibility(
 ): {
   eligible: boolean;
   freshness: "current" | "stale" | "unknown";
-  reasons: Array<"stale" | "failed_checks" | "open_blocking_objections">;
+  reasons: Array<"stale" | "failed_checks" | "open_blocking_objections" | "rejected_by_review">;
   failedChecks: Array<{ name: string; engine: string; criterion: string; observed: number | string }>;
   openObjections: ReviewObjection[];
 } {
@@ -292,10 +292,17 @@ export function evaluateCandidateEligibility(
 
   const openObjections = openBlockingObjectionsForAttempt(state, attemptId);
 
-  const reasons: Array<"stale" | "failed_checks" | "open_blocking_objections"> = [];
+  const attemptReviews = [...state.adversarialReviews.values()]
+    .filter(r => r.attempt === attemptId && r.bindingId === resolvedBindingId)
+    .sort((a, b) => a.seq - b.seq);
+  const latestReview = attemptReviews.at(-1);
+  const rejectedByReview = latestReview?.verdict === "reject";
+
+  const reasons: Array<"stale" | "failed_checks" | "open_blocking_objections" | "rejected_by_review"> = [];
   if (freshness !== "current") reasons.push("stale");
   if (failedChecks.length > 0) reasons.push("failed_checks");
   if (openObjections.length > 0) reasons.push("open_blocking_objections");
+  if (rejectedByReview) reasons.push("rejected_by_review");
 
   return {
     eligible: Boolean(result) && reasons.length === 0,
@@ -312,7 +319,12 @@ const VALID_OUTCOMES: ReadonlySet<string> = new Set([
   "cancelled",
   "unknown",
 ]);
-const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "cancelled", "failed"]);
+const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set([
+  "completed",
+  "cancelled",
+  "failed",
+  "stop_unconfirmed",
+]);
 const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
   "allow-once",
   "allow-session",
@@ -453,6 +465,14 @@ export function validateDomainEvent(
       if (state.adversarialReviews.has(rev.reviewId)) {
         throw new ServiceError("INVALID_REQUEST", "Duplicate reviewId: " + rev.reviewId);
       }
+      if (rev.origin === "harness_dispatch") {
+        if (!rev.reviewerSessionId || !rev.reviewerTurnId || !rev.evidencePacketDigest) {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "harness_dispatch review requires reviewerSessionId, reviewerTurnId, and evidencePacketDigest",
+          );
+        }
+      }
       for (const obj of rev.objections) {
         if (state.objections.has(obj.objectionId)) {
           throw new ServiceError("INVALID_REQUEST", "Duplicate objectionId: " + obj.objectionId);
@@ -476,6 +496,9 @@ export function validateDomainEvent(
           status: existing.status,
           dispositionReason: existing.dispositionReason,
         });
+      }
+      if (dec.status === "waived" && !dec.reason.trim()) {
+        throw new ServiceError("INVALID_REQUEST", "Waiving an objection requires a non-empty reason");
       }
       if (dec.resolvedByAttempt && !state.results.has(dec.resolvedByAttempt)) {
         throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown resolvedByAttempt: " + dec.resolvedByAttempt);
@@ -806,9 +829,12 @@ export function applyDomainEvent(
       reviewId: parsed.reviewId,
       attempt: parsed.attempt,
       bindingId: parsed.bindingId,
+      origin: parsed.origin,
       reviewerProfileId: parsed.reviewerProfileId,
       ...(parsed.reviewerModel !== undefined ? { reviewerModel: parsed.reviewerModel } : {}),
       ...(parsed.reviewerSessionId !== undefined ? { reviewerSessionId: parsed.reviewerSessionId } : {}),
+      ...(parsed.reviewerTurnId !== undefined ? { reviewerTurnId: parsed.reviewerTurnId } : {}),
+      ...(parsed.evidencePacketDigest ? { evidencePacketDigest: parsed.evidencePacketDigest } : {}),
       verdict: parsed.verdict,
       summary: parsed.summary,
       summaryDigest: parsed.summaryDigest,
@@ -1185,11 +1211,14 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
         projectId: state.projectId,
         projectRoot,
         summary: `${a.toolName}: ${a.summary}`,
+        summaryKey: "inbox.approvalSummary",
+        summaryParams: { tool: a.toolName, detail: a.summary },
         payload: {
           approvalId: a.approvalId,
           sessionId: a.sessionId,
           turnId: a.turnId,
           toolName: a.toolName,
+          scopeSummary: a.summary,
           permissionMode: a.permissionMode,
         },
       });
@@ -1203,6 +1232,8 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
         projectId: state.projectId,
         projectRoot,
         summary: `Blocking objection (${obj.category}) on ${obj.targetAttempt}: ${obj.summary}`,
+        summaryKey: "inbox.objectionSummary",
+        summaryParams: { category: obj.category, candidate: obj.targetAttempt, detail: obj.summary },
         payload: {
           objectionId: obj.objectionId,
           reviewId: obj.reviewId,
@@ -1227,6 +1258,8 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
         projectId: state.projectId,
         projectRoot,
         summary: `Candidate ${id} (${elig.freshness}) awaiting review on ${bId}`,
+        summaryKey: "inbox.reviewSummary",
+        summaryParams: { candidate: id, freshness: elig.freshness, bindingId: bId },
         payload: {
           candidate: id,
           bindingId: bId,

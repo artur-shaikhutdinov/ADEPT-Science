@@ -5,7 +5,7 @@ import type {
   PermissionMode,
   TokenUsage,
   TurnOutcome,
-} from "../../contracts/src/index.ts";
+} from "../../../contracts/src/index.ts";
 
 export type ApprovalPromptRequest = {
   approvalId: string;

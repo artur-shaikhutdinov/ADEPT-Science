@@ -1,6 +1,6 @@
 import React from "react";
-import { AlertTriangle, Check, FolderOpen, Inbox, RefreshCw, TerminalSquare, X } from "lucide-react";
-import type { HarnessProfile, InboxItem } from "../../../../packages/contracts/src/index.ts";
+import { AlertTriangle, Check, FolderOpen, Inbox, RefreshCw, ShieldAlert, TerminalSquare, X } from "lucide-react";
+import type { ApprovalDecision, HarnessProfile, InboxItem } from "../../../../packages/contracts/src/index.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
 export type ProjectSummaryItem = {
@@ -21,7 +21,7 @@ type Props = {
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
-  onDecideApproval: (projectId: string, approvalId: string, decision: "approved" | "denied") => void;
+  onDecideApproval: (projectId: string, approvalId: string, decision: ApprovalDecision) => void;
   onInspectInboxItem: (item: InboxItem) => void;
   onProbeHarnesses: () => void;
   onSetAgentLang: (loc: Locale) => void;
@@ -36,6 +36,14 @@ function baseName(p: string): string {
 export function LeftRail(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
+  const [pendingApprovals, setPendingApprovals] = React.useState<Record<string, boolean>>({});
+
+  const formatInboxSummary = (item: InboxItem): string => {
+    if (item.summaryKey) {
+      return t(item.summaryKey as Parameters<typeof translate>[1], item.summaryParams);
+    }
+    return item.summary || item.id;
+  };
 
   return (
     <aside className="pane">
@@ -76,37 +84,68 @@ export function LeftRail(props: Props) {
               {t("rail.inboxEmpty")}
             </p>
           ) : (
-            props.inbox.map(item => (
-              <div key={item.id} className="inbox-card" data-testid={`inbox-item-${item.kind}`}>
-                <div className="row-between">
-                  <span className={`pill ${item.kind === "failed-check" ? "danger" : "warn"}`}>
-                    <AlertTriangle size={11} />
-                    {item.kind}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12 }}>{(item as any).summary || (item as any).title || item.id}</div>
-                {item.kind === "approval" ? (
-                  <div className="row">
-                    <button
-                      className="ok"
-                      onClick={() => props.onDecideApproval(item.projectId, item.id, "approved")}
-                    >
-                      <Check size={12} />
-                      {t("rail.approve")}
-                    </button>
-                    <button
-                      className="danger"
-                      onClick={() => props.onDecideApproval(item.projectId, item.id, "denied")}
-                    >
-                      <X size={12} />
-                      {t("rail.deny")}
-                    </button>
+            props.inbox.map(item => {
+              const rawApprovalId =
+                item.kind === "approval"
+                  ? String(item.payload?.approvalId || item.id.replace(/^approval:/, ""))
+                  : "";
+              const busyApproval = rawApprovalId ? Boolean(pendingApprovals[rawApprovalId]) : false;
+              const triggerApproval = (decision: ApprovalDecision) => {
+                if (!rawApprovalId || busyApproval) return;
+                setPendingApprovals(prev => ({ ...prev, [rawApprovalId]: true }));
+                props.onDecideApproval(item.projectId, rawApprovalId, decision);
+              };
+              return (
+                <div
+                  key={item.id}
+                  className={item.kind === "approval" ? "inbox-card security-surface" : "inbox-card"}
+                  data-testid={`inbox-item-${item.kind}`}
+                >
+                  <div className="row-between">
+                    <span className={`pill ${item.kind === "approval" ? "danger" : "warn"}`}>
+                      {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
+                      {item.kind === "approval" ? t("inbox.approvalScope") : item.kind}
+                    </span>
+                    {item.kind === "approval" && typeof item.payload?.permissionMode === "string" && (
+                      <span className="pill mono">{String(item.payload.permissionMode)}</span>
+                    )}
                   </div>
-                ) : (
-                  <button onClick={() => props.onInspectInboxItem(item)}>{t("rail.inspect")}</button>
-                )}
-              </div>
-            ))
+                  <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
+                  {item.kind === "approval" ? (
+                    <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
+                      <button
+                        className="ok"
+                        disabled={busyApproval}
+                        data-testid={`approval-allow-once-${rawApprovalId}`}
+                        onClick={() => triggerApproval("allow-once")}
+                      >
+                        <Check size={12} />
+                        {t("rail.allowOnce")}
+                      </button>
+                      <button
+                        className="ghost"
+                        disabled={busyApproval}
+                        data-testid={`approval-allow-session-${rawApprovalId}`}
+                        onClick={() => triggerApproval("allow-session")}
+                      >
+                        {t("rail.allowSession")}
+                      </button>
+                      <button
+                        className="danger"
+                        disabled={busyApproval}
+                        data-testid={`approval-deny-${rawApprovalId}`}
+                        onClick={() => triggerApproval("deny")}
+                      >
+                        <X size={12} />
+                        {t("rail.deny")}
+                      </button>
+                    </div>
+                  ) : (
+                    <button onClick={() => props.onInspectInboxItem(item)}>{t("rail.inspect")}</button>
+                  )}
+                </div>
+              );
+            })
           )}
         </section>
 

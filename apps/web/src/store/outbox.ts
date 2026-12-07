@@ -1,4 +1,4 @@
-import type { ClientOutboxEntry } from "../../../packages/contracts/src/index.ts";
+import type { ClientOutboxEntry } from "../../../../packages/contracts/src/index.ts";
 
 const DB_NAME = "adept-outbox-v2";
 const STORE_NAME = "outbox";

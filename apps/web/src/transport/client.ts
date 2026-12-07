@@ -1,4 +1,4 @@
-import type { RpcEvtFrame, RpcFrame, Failure } from "../../../packages/contracts/src/index.ts";
+import type { RpcEvtFrame, RpcFrame, Failure } from "../../../../packages/contracts/src/index.ts";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -114,7 +114,6 @@ export class WsTransportClient {
           version: 1,
           code: "TRANSPORT_ERROR",
           message: "Host WebSocket connection error",
-          retryable: true,
         });
         if (!settled) {
           settled = true;
@@ -129,7 +128,6 @@ export class WsTransportClient {
             version: 1,
             code: "TRANSPORT_ERROR",
             message: "Host WebSocket closed",
-            retryable: true,
           }),
         );
         if (!this.stopped) {
@@ -195,8 +193,11 @@ export class WsTransportClient {
       const p = this.pending.get(frame.id);
       if (!p) return;
       this.pending.delete(frame.id);
-      if (frame.ok) p.ok(frame.result);
-      else p.fail(new ClientRpcError(frame.failure));
+      if (frame.ok === true) p.ok(frame.result);
+      else {
+        const failFrame = frame as { failure: Failure };
+        p.fail(new ClientRpcError(failFrame.failure));
+      }
     } else if (frame.kind === "evt") {
       for (const fn of this.eventListeners) {
         try {
@@ -217,7 +218,6 @@ export class WsTransportClient {
           version: 1,
           code: "TRANSPORT_ERROR",
           message: "Host WebSocket is not connected",
-          retryable: true,
         }),
       );
     }

@@ -1,5 +1,6 @@
 import React from "react";
 import type {
+  ApprovalDecision,
   ClientOutboxEntry,
   ComparisonReport,
   Decision,
@@ -297,17 +298,18 @@ export function App() {
 
         client.onEvent(ev => {
           if (!mounted) return;
+          const payload = ev.payload as any;
           if (ev.topic === "host.inbox") {
-            setInbox(ev.payload?.items ?? []);
+            setInbox(payload?.items ?? []);
           } else if (ev.topic === "journal.event") {
             const pid = activeProjectRef.current;
-            if (pid && ev.payload?.projectId === pid) {
-              seqByProjectRef.current.set(pid, ev.seq ?? ev.payload.seq ?? 0);
+            if (pid && payload?.projectId === pid) {
+              seqByProjectRef.current.set(pid, ev.seq ?? payload.seq ?? 0);
               void refreshProjectState(pid);
               void reconcileOutbox(pid);
             }
           } else if (ev.topic === "harness.event") {
-            const p = ev.payload;
+            const p = payload;
             if (p?.type === "text.delta" && typeof p.text === "string") {
               setStreamItems(prev => {
                 const pendingId = pendingTurnCardIdRef.current;
@@ -339,9 +341,9 @@ export function App() {
               });
             }
           } else if (ev.topic === "harness.wire") {
-            setWireRecords(prev => [...prev.slice(-150), ev.payload]);
+            setWireRecords(prev => [...prev.slice(-150), payload]);
           } else if (ev.topic === "terminal.data") {
-            setTerminalOutput(prev => (prev + String(ev.payload?.data ?? "")).slice(-128000));
+            setTerminalOutput(prev => (prev + String(payload?.data ?? "")).slice(-128000));
           }
         });
 
@@ -531,39 +533,39 @@ export function App() {
     if (!pid || !client) return;
     setBusy(true);
     setAlert("");
+    setNotice(t("center.reviewDispatching"));
     try {
       const targetAttempt = (summary?.attempts ?? []).some((a: any) => a.id === "R2")
         ? "R2"
         : summary?.attempts?.[0]?.id;
       if (!targetAttempt) throw new Error("Run oscillator first to generate an attempt to review");
-      const ev = await client.request("graph.evidence.get", { attemptId: targetAttempt }, { projectId: pid });
-      const revId = `rev-${Date.now()}`;
-      const reviewPayload = {
-        reviewId: revId,
-        attempt: targetAttempt,
-        bindingId: summary?.bindingId ?? "oscillator.period",
-        reviewerProfileId: reviewerHarness,
-        reviewerModel: modelPin || "independent-reviewer",
-        verdict: "approve",
-        summary: `Independent cross-harness audit of ${targetAttempt} frozen evidence (${ev.manifest.artifact.slice(0, 12)}).`,
-        evidenceDigests: [ev.manifest.artifact, ev.manifest.attempt.source],
-        objections: [],
-      };
-      await client.request("review.record", reviewPayload, { projectId: pid });
+      const dispatched = await client.request(
+        "review.dispatch",
+        {
+          attempt: targetAttempt,
+          bindingId: summary?.bindingId ?? "oscillator.period",
+          reviewerProfileId: reviewerHarness,
+          ...(modelPin ? { reviewerModel: modelPin } : {}),
+        },
+        { projectId: pid },
+      );
       await refreshProjectState(pid);
       setStreamItems(prev => [
         ...prev,
         {
-          id: revId,
+          id: dispatched.reviewId,
           kind: "review",
           title: `${t("center.quickCrossReview")} (${reviewerHarness})`,
-          passed: true,
-          body: reviewPayload.summary,
+          passed: dispatched.verdict === "approve",
+          meta: `${dispatched.verdict} · packet ${String(dispatched.evidencePacketDigest || "").slice(0, 10)}`,
+          body: dispatched.summary,
           attemptRefs: [targetAttempt],
         },
       ]);
+      setNotice("");
       setInspectorTab("graph");
     } catch (err) {
+      setNotice("");
       setAlert((err as Error).message);
     } finally {
       setBusy(false);
@@ -652,7 +654,12 @@ export function App() {
         { projectId: pid },
       );
       const elapsedMs = Date.now() - startedAt;
-      const wantsFormula = /\b(oscillator|period|derive|вывед|период|формул|t\s*=\s*2)/i.test(userText);
+      const finalStatus: WorkbenchItem["status"] =
+        turn?.outcome === "cancelled"
+          ? "cancelled"
+          : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
+            ? "error"
+            : "done";
       setStreamItems(prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         if (idx >= 0) {
@@ -660,10 +667,9 @@ export function App() {
           const existing = copy[idx];
           copy[idx] = {
             ...existing,
-            body: existing.body || turn?.text || "",
-            status: "done",
+            body: existing.body || turn?.text || (turn?.error ? `[${turn.error}]` : ""),
+            status: finalStatus,
             elapsedMs,
-            ...(wantsFormula && !existing.tex ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
           };
           return copy;
         }
@@ -673,10 +679,9 @@ export function App() {
             id: `turn-${turn?.turnId ?? startedAt}`,
             kind: "assistant",
             title: activeTitle,
-            body: turn?.text || "",
-            status: "done",
+            body: turn?.text || (turn?.error ? `[${turn.error}]` : ""),
+            status: finalStatus,
             elapsedMs,
-            ...(wantsFormula ? { tex: String.raw`T = 2\pi\sqrt{\frac{m}{k}}` } : {}),
           },
         ];
       });
@@ -891,7 +896,7 @@ export function App() {
           probeMap={probeMap}
           onSelectProject={pid => void subscribeToProject(pid)}
           onOpenProject={() => void handleOpenProject()}
-          onDecideApproval={(pid, approvalId, decision) => {
+          onDecideApproval={(pid, approvalId, decision: ApprovalDecision) => {
             void clientRef.current
               ?.request("harness.approval.decide", { approvalId, decision }, { projectId: pid })
               .catch(err => setAlert((err as Error).message));

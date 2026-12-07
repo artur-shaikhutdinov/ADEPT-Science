@@ -510,7 +510,7 @@ export type HarnessProbeResult = {
 };
 
 export type ApprovalDecision = "allow-once" | "allow-session" | "deny" | "revoked";
-export type TurnOutcome = "completed" | "cancelled" | "failed";
+export type TurnOutcome = "completed" | "cancelled" | "failed" | "stop_unconfirmed";
 
 export type TokenUsage = {
   inputTokens?: number;
@@ -535,6 +535,8 @@ export type InboxItem = {
   projectId: string;
   projectRoot: string;
   summary: string;
+  summaryKey?: string;
+  summaryParams?: Record<string, string | number>;
   payload: Record<string, unknown>;
 };
 
@@ -792,28 +794,47 @@ export type ReviewObjection = {
   resolvedSeq?: number;
 };
 
+export type ReviewOrigin = "harness_dispatch" | "manual_import";
+export type ReviewVerdict = "approve" | "request-changes" | "reject" | "inconclusive" | "invalid";
+
 export const adversarialReviewSchema = z.object({
   reviewId: z.string().trim().min(1).max(256),
   attempt: z.string().trim().min(1).max(256),
   bindingId: bindingIdSchema.default(bindingId),
+  origin: z.enum(["harness_dispatch", "manual_import"]).default("manual_import"),
   reviewerProfileId: z.string().trim().min(1).max(128),
   reviewerModel: z.string().trim().max(256).nullable().optional(),
   reviewerSessionId: z.string().trim().max(256).nullable().optional(),
-  verdict: z.enum(["approve", "request-changes", "reject"]),
+  reviewerTurnId: z.string().trim().max(256).nullable().optional(),
+  evidencePacketDigest: sha256Schema.optional(),
+  verdict: z.enum(["approve", "request-changes", "reject", "inconclusive", "invalid"]),
   summary: z.string().trim().min(1).max(8192),
   summaryDigest: sha256Schema,
   evidenceDigests: z.array(sha256Schema).default([]),
   objections: z.array(reviewObjectionInputSchema).default([]),
 });
 
+export const reviewDispatchCommandSchema = z.object({
+  attempt: z.string().trim().min(1).max(256),
+  bindingId: bindingIdSchema.default(bindingId),
+  reviewerProfileId: z.string().trim().min(1).max(128),
+  reviewerModel: z.string().trim().max(256).nullable().optional(),
+  testDirective: z.string().max(128).optional(),
+});
+
+export type ReviewDispatchCommand = z.infer<typeof reviewDispatchCommandSchema>;
+
 export type AdversarialReview = {
   reviewId: string;
   attempt: string;
   bindingId: string;
+  origin: ReviewOrigin;
   reviewerProfileId: string;
   reviewerModel?: string | null;
   reviewerSessionId?: string | null;
-  verdict: "approve" | "request-changes" | "reject";
+  reviewerTurnId?: string | null;
+  evidencePacketDigest?: string;
+  verdict: ReviewVerdict;
   summary: string;
   summaryDigest: string;
   evidenceDigests: string[];

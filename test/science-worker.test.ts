@@ -27,6 +27,36 @@ test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillato
     symbols: ["x"],
   });
   assert.equal(casId.passed, true);
+  assert.equal(casId.status, "passed");
+
+  // 1b. Safe AST SymPy parser rejects code injection and respects explicit assumptions (real default vs positive)
+  await assert.rejects(
+    worker.verifyIdentityCas({ lhs: "__import__('os').system('echo pwn')", rhs: "0", symbols: [] }),
+    /Unsupported|Unknown|syntax/i,
+  );
+  await assert.rejects(
+    worker.verifyIdentityCas({ lhs: "open('/etc/passwd')", rhs: "0", symbols: [] }),
+    /Unsupported|Unknown|syntax/i,
+  );
+  await assert.rejects(
+    worker.verifyIdentityCas({ lhs: "().__class__", rhs: "0", symbols: [] }),
+    /Unsupported|Unknown|syntax/i,
+  );
+
+  const sqrtReal = await worker.verifyIdentityCas({
+    lhs: "sqrt(x**2)",
+    rhs: "x",
+    symbols: ["x"],
+  });
+  assert.equal(sqrtReal.passed, false, "sqrt(x^2) = x must fail for arbitrary real x");
+
+  const sqrtPos = await worker.verifyIdentityCas({
+    lhs: "sqrt(x**2)",
+    rhs: "x",
+    symbols: ["x"],
+    assumptions: { x: "positive" },
+  });
+  assert.equal(sqrtPos.passed, true, "sqrt(x^2) = x must pass for positive x");
 
   // 2. Pint SI dimensional unit check: valid vs dimensionality error vs mm/m scale error
   const unitsOk = await worker.checkUnits({ massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" });
