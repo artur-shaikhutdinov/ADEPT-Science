@@ -520,6 +520,38 @@ html[data-desktop="darwin"] .topbar {
   white-space: pre-wrap;
 }
 
+.xterm-shell {
+  position: relative;
+  flex: 1;
+  min-height: 120px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #090b0f;
+}
+
+[data-theme="light"] .xterm-shell {
+  background: #f8fafc;
+}
+
+.xterm-host {
+  width: 100%;
+  height: 100%;
+  padding: 4px 6px;
+}
+
+.sr-only-terminal-mirror {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: pre-wrap;
+  margin: 0;
+  border: 0;
+  pointer-events: none;
+}
+
 .palette-backdrop {
   position: fixed;
   inset: 0;

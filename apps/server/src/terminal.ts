@@ -1,25 +1,97 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import {
   ServiceError,
   type TerminalDataEvent,
   type TerminalSessionInfo,
 } from "../../../packages/contracts/src/index.ts";
 
-const MAX_BUFFER_CHARS = 256 * 1024;
+const require = createRequire(import.meta.url);
+
+type IPty = {
+  pid: number;
+  cols: number;
+  rows: number;
+  onData: (listener: (data: string) => void) => { dispose: () => void };
+  onExit: (listener: (e: { exitCode: number; signal?: number }) => void) => { dispose: () => void };
+  write: (data: string) => void;
+  resize: (columns: number, rows: number) => void;
+  kill: (signal?: string) => void;
+};
+
+type NodePtyModule = {
+  spawn: (
+    file: string,
+    args: string[] | string,
+    options: {
+      name?: string;
+      cols?: number;
+      rows?: number;
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      useConpty?: boolean;
+    },
+  ) => IPty;
+};
+
+let cachedNodePty: NodePtyModule | null = null;
+function loadNodePty(): NodePtyModule {
+  if (!cachedNodePty) {
+    if (process.platform === "darwin") {
+      try {
+        const pkgRoot = path.dirname(require.resolve("node-pty/package.json"));
+        for (const rel of [
+          `prebuilds/darwin-${process.arch}/spawn-helper`,
+          "build/Release/spawn-helper",
+        ]) {
+          const helper = path.join(pkgRoot, rel);
+          if (fs.existsSync(helper)) {
+            try {
+              fs.chmodSync(helper, 0o755);
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    cachedNodePty = require("node-pty") as NodePtyModule;
+  }
+  return cachedNodePty;
+}
+
+const MAX_SCROLLBACK_LINES = 5000;
+const MAX_BUFFER_CHARS = 512 * 1024;
 
 type TerminalEntry = {
   info: TerminalSessionInfo;
-  proc: ChildProcess;
+  pty: IPty;
   buffer: string;
   seq: number;
+  disposables: Array<{ dispose: () => void }>;
 };
+
+function clampDim(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function trimScrollback(text: string): string {
+  let out = text.length > MAX_BUFFER_CHARS ? text.slice(-MAX_BUFFER_CHARS) : text;
+  const lines = out.split("\n");
+  if (lines.length > MAX_SCROLLBACK_LINES) {
+    out = lines.slice(-MAX_SCROLLBACK_LINES).join("\n");
+  }
+  return out;
+}
 
 export class TerminalManager {
   private readonly projectId: string;
   private readonly root: string;
   private readonly sessions = new Map<string, TerminalEntry>();
   private readonly listeners = new Set<(ev: TerminalDataEvent) => void>();
+  private generationCounter = 0;
 
   constructor(projectId: string, root: string) {
     this.projectId = projectId;
@@ -33,13 +105,14 @@ export class TerminalManager {
 
   private emit(entry: TerminalEntry, stream: TerminalDataEvent["stream"], data: string) {
     if (!data) return;
-    entry.buffer = (entry.buffer + data).slice(-MAX_BUFFER_CHARS);
+    entry.buffer = trimScrollback(entry.buffer + data);
     const ev: TerminalDataEvent = {
       terminalId: entry.info.terminalId,
       projectId: this.projectId,
       stream,
       data,
       seq: ++entry.seq,
+      ptyGeneration: entry.info.ptyGeneration,
     };
     for (const fn of this.listeners) {
       try {
@@ -49,44 +122,61 @@ export class TerminalManager {
   }
 
   open(opts: { cwd?: string; cols?: number; rows?: number } = {}): TerminalSessionInfo {
+    const ptyMod = loadNodePty();
     const cwd = opts.cwd || this.root;
+    const cols = clampDim(opts.cols, 100, 10, 400);
+    const rows = clampDim(opts.rows, 28, 4, 200);
     const isWin = process.platform === "win32";
-    const shell = isWin ? process.env.ComSpec || "cmd.exe" : process.env.SHELL || "/bin/sh";
-    const args = isWin ? ["/Q", "/K"] : [];
+    const shell = isWin ? process.env.ComSpec || "cmd.exe" : process.env.SHELL || "/bin/bash";
+    const args = isWin ? ["/Q", "/K", "chcp 65001 >nul"] : [];
 
-    const proc = spawn(shell, args, {
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      LANG: process.env.LANG || "en_US.UTF-8",
+      LC_ALL: process.env.LC_ALL || "en_US.UTF-8",
+    };
+
+    const ptyProc = ptyMod.spawn(shell, args, {
+      name: "xterm-256color",
+      cols,
+      rows,
       cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: { ...process.env, TERM: "dumb" },
+      env,
+      ...(isWin ? { useConpty: true } : {}),
     });
 
     const terminalId = randomUUID();
+    const ptyGeneration = ++this.generationCounter;
     const info: TerminalSessionInfo = {
       terminalId,
       projectId: this.projectId,
       cwd,
       shell,
-      pid: proc.pid || 0,
+      pid: ptyProc.pid || 0,
+      cols,
+      rows,
+      ptyGeneration,
+      backend: "node-pty",
       state: "running",
       exitCode: null,
     };
-    const entry: TerminalEntry = { info, proc, buffer: "", seq: 0 };
+    const entry: TerminalEntry = { info, pty: ptyProc, buffer: "", seq: 0, disposables: [] };
     this.sessions.set(terminalId, entry);
 
-    proc.stdout?.setEncoding("utf8");
-    proc.stderr?.setEncoding("utf8");
-    proc.stdout?.on("data", (chunk: string) => this.emit(entry, "stdout", chunk));
-    proc.stderr?.on("data", (chunk: string) => this.emit(entry, "stderr", chunk));
-    proc.on("exit", code => {
-      entry.info.state = "exited";
-      entry.info.exitCode = code;
-      this.emit(entry, "system", `\n[process exited with code ${code ?? -1}]\n`);
-    });
-    proc.on("error", err => {
-      entry.info.state = "exited";
-      this.emit(entry, "stderr", `\n[terminal error: ${err.message}]\n`);
-    });
+    entry.disposables.push(
+      ptyProc.onData(chunk => {
+        this.emit(entry, "stdout", chunk);
+      }),
+    );
+    entry.disposables.push(
+      ptyProc.onExit(({ exitCode }) => {
+        entry.info.state = "exited";
+        entry.info.exitCode = exitCode;
+        this.emit(entry, "system", `\r\n[process exited with code ${exitCode ?? -1}]\r\n`);
+      }),
+    );
 
     return { ...info };
   }
@@ -95,42 +185,73 @@ export class TerminalManager {
     return [...this.sessions.values()].map(s => ({ ...s.info }));
   }
 
-  getBuffer(terminalId: string): { buffer: string; seq: number } {
+  getBuffer(terminalId: string): {
+    buffer: string;
+    seq: number;
+    ptyGeneration: number;
+    cols: number;
+    rows: number;
+    isReplay: true;
+  } {
     const entry = this.sessions.get(terminalId);
     if (!entry) throw new ServiceError("INVALID_REQUEST", "Unknown terminal: " + terminalId);
-    return { buffer: entry.buffer, seq: entry.seq };
+    return {
+      buffer: entry.buffer,
+      seq: entry.seq,
+      ptyGeneration: entry.info.ptyGeneration,
+      cols: entry.info.cols,
+      rows: entry.info.rows,
+      isReplay: true,
+    };
   }
 
   input(terminalId: string, data: string): { accepted: boolean } {
     const entry = this.sessions.get(terminalId);
     if (!entry) throw new ServiceError("INVALID_REQUEST", "Unknown terminal: " + terminalId);
-    if (entry.info.state !== "running" || !entry.proc.stdin?.writable) {
+    if (entry.info.state !== "running") {
       throw new ServiceError("INVALID_REQUEST", "Terminal is not running: " + terminalId);
     }
-    entry.proc.stdin.write(data);
+    // ConPTY / Unix PTY interactive Enter expects \r; normalize bare \n from programmatic senders.
+    const normalized = data === "\n" ? "\r" : data.replace(/\r?\n/g, "\r");
+    entry.pty.write(normalized);
     return { accepted: true };
   }
 
-  resize(terminalId: string, _cols: number, _rows: number): { resized: boolean } {
-    if (!this.sessions.has(terminalId)) {
+  resize(terminalId: string, cols: number, rows: number): { resized: boolean; cols: number; rows: number } {
+    const entry = this.sessions.get(terminalId);
+    if (!entry) {
       throw new ServiceError("INVALID_REQUEST", "Unknown terminal: " + terminalId);
     }
-    return { resized: true };
+    const safeCols = clampDim(cols, entry.info.cols, 10, 400);
+    const safeRows = clampDim(rows, entry.info.rows, 4, 200);
+    if (entry.info.state === "running") {
+      try {
+        entry.pty.resize(safeCols, safeRows);
+      } catch {}
+    }
+    entry.info.cols = safeCols;
+    entry.info.rows = safeRows;
+    return { resized: true, cols: safeCols, rows: safeRows };
   }
 
   close(terminalId: string): { closed: boolean } {
     const entry = this.sessions.get(terminalId);
     if (!entry) return { closed: false };
     this.sessions.delete(terminalId);
-    if (entry.info.state === "running" && entry.proc.pid) {
+    for (const d of entry.disposables) {
       try {
-        entry.proc.stdin?.end();
+        d.dispose();
       } catch {}
-      if (process.platform === "win32") {
-        spawnSync("taskkill", ["/PID", String(entry.proc.pid), "/T", "/F"], { windowsHide: true });
-      } else {
+    }
+    entry.disposables.length = 0;
+    if (entry.info.state === "running") {
+      const pid = entry.info.pid;
+      try {
+        entry.pty.kill();
+      } catch {}
+      if (process.platform === "win32" && pid > 0) {
         try {
-          entry.proc.kill("SIGTERM");
+          spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
         } catch {}
       }
       entry.info.state = "exited";

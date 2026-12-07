@@ -112,4 +112,23 @@ test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path 
   assert.equal(cas.passed, true);
   const units = await client.request("science.units.check", { massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" });
   assert.equal(units.passed, true);
+
+  // 5. Verify bundled dist/node_modules/node-pty works from clean-room os.tmpdir()!
+  const term = await client.request("terminal.open", { projectId: opened.projectId, cols: 80, rows: 24 });
+  assert.equal(term.backend, "node-pty");
+  const tsub = await client.request("terminal.subscribe", { projectId: opened.projectId, terminalId: term.terminalId });
+  let termOut = String(tsub.buffer ?? "");
+  client.onStream(tsub.streamId, ev => {
+    termOut += String((ev.payload as any)?.data ?? "");
+  });
+  await client.request("terminal.input", {
+    projectId: opened.projectId,
+    terminalId: term.terminalId,
+    data: "echo CLEAN_ROOM_PTY_OK\r",
+  });
+  for (let i = 0; i < 120 && !termOut.includes("CLEAN_ROOM_PTY_OK"); i++) {
+    await pause(50);
+  }
+  assert.match(termOut, /CLEAN_ROOM_PTY_OK/);
+  await client.request("terminal.close", { projectId: opened.projectId, terminalId: term.terminalId });
 });

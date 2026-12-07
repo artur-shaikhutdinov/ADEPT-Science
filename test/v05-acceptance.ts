@@ -113,7 +113,7 @@ try {
     const diffState = await win.state(s => s.diffText.includes("k = 9.0"), "git diff visible");
     await win.run("click", "drawer-tab-terminal");
     await win.run("click", "terminal-open-btn");
-    await win.state(s => s.terminalText !== undefined, "terminal opened");
+    await win.state(s => s.hasTerminalInput, "terminal opened");
     await win.run("type", { id: "terminal-input", value: "echo V05_TERMINAL_OK", enter: true });
     const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
     await win.run("click", "terminal-close-btn");
