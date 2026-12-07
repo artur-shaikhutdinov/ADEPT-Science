@@ -146,6 +146,7 @@ export function buildMacosSpawn(opts: {
     TMPDIR: realTmp,
     ADEPT_INPUT_DIR: realIn,
     ADEPT_OUTPUT_DIR: realOut,
+    PYTHONPATH: realIn,
   };
 
   const enforced: SandboxControl[] =

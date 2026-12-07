@@ -331,6 +331,42 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     });
     assert.ok((revWire.records as any[]).length > 0, "Blind review.dispatch must produce real reviewer wire traffic");
 
+    // 9d. Verify journal.subscribe delivers ALL >256 events with zero drops past page 1.
+    const bigProjDir = path.join(tmp, "proj-big-catchup");
+    fs.mkdirSync(bigProjDir, { recursive: true });
+    const openBig = await wsClient.request("host.projects.open", { root: bigProjDir });
+    const rtBig = server.openProject(bigProjDir);
+    const bigHash = rtBig.project.json({ k: 1 });
+    for (let i = 1; i <= 310; i++) {
+      rtBig.project.commit({
+        requestId: `big-ev-${i}`,
+        type: "GraphNodeUpserted",
+        data: { id: `claim:c-${i}`, kind: "claim", label: `Claim ${i}`, digest: bigHash },
+      });
+    }
+    const receivedSeqs: number[] = [];
+    const unsubBigAny = wsClient.onAnyEvent(ev => {
+      if (
+        ev.topic === "journal.event" &&
+        (ev.payload as any)?.projectId === openBig.projectId &&
+        typeof ev.seq === "number"
+      ) {
+        receivedSeqs.push(ev.seq);
+      }
+    });
+    const bigSub = await wsClient.request("journal.subscribe", {
+      projectId: openBig.projectId,
+      afterSequence: 0,
+      includeSnapshot: false,
+    });
+    for (const ev of bigSub.events as any[]) receivedSeqs.push(ev.seq);
+    await waitForCondition(() => new Set(receivedSeqs).size >= 310);
+    unsubBigAny();
+    const uniqueSorted = [...new Set(receivedSeqs)].sort((a, b) => a - b);
+    assert.equal(uniqueSorted.length, 310);
+    assert.equal(uniqueSorted[0], 1);
+    assert.equal(uniqueSorted[309], 310);
+
     // 10. Verify closing projects and journal verification.
     const verifiedA = await ipcClient.request("journal.verify", { projectId: openA.projectId });
     assert.equal(verifiedA.ok, true);

@@ -36,8 +36,8 @@ export function resolveRuntime(runtime: ScriptRuntime): { exe: string; baseArgs:
   const exe = resolveExecutablePath(configured);
   const ver = spawnSync(exe, ["--version"], { encoding: "utf8", windowsHide: true });
   const version = (ver.stdout || ver.stderr || "unknown").trim();
-  // -I: isolated mode (ignores PYTHONPATH, user site-packages, and script dir on sys.path? Wait: -I does not add script dir; -s -E is cleaner if scripts import sibling frozen modules, -I is stricter.)
-  return { exe, baseArgs: ["-I", "-X", "utf8", "-u"], version };
+  // -s: ignore user site-packages; allow explicit sandbox-provided PYTHONPATH=/work/in for multi-file frozen imports.
+  return { exe, baseArgs: ["-s", "-X", "utf8", "-u"], version };
 }
 
 function resolveExecutablePath(nameOrPath: string): string {

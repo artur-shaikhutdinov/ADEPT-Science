@@ -70,15 +70,20 @@ export function probeLinuxSandbox(): SandboxReport {
       "timeout",
       "output-limit",
     ];
-    const degraded: SandboxDegradedControl[] = [];
-    if (hasPrlimit) {
-      enforced.push("mem-limit", "proc-limit");
-    } else {
-      degraded.push(
-        { control: "mem-limit", reason: "prlimit binary not available" },
-        { control: "proc-limit", reason: "prlimit binary not available" },
-      );
-    }
+    const degraded: SandboxDegradedControl[] = [
+      {
+        control: "mem-limit",
+        reason: hasPrlimit
+          ? "prlimit enforces CPU/fsize only; cgroup v2 memory cap pending"
+          : "prlimit binary not available",
+      },
+      {
+        control: "proc-limit",
+        reason: hasPrlimit
+          ? "prlimit enforces CPU/fsize only; cgroup v2 pids cap pending"
+          : "prlimit binary not available",
+      },
+    ];
     return { platform: "linux", driver: "bwrap", enforcedControls: enforced, degradedControls: degraded };
   }
   const reason =
@@ -148,6 +153,7 @@ export function buildLinuxSpawn(opts: {
     TMPDIR: "/work/tmp",
     ADEPT_INPUT_DIR: "/work/in",
     ADEPT_OUTPUT_DIR: "/work/out",
+    PYTHONPATH: "/work/in",
   };
   for (const [k, v] of Object.entries(innerEnv)) {
     bwrapArgs.push("--setenv", k, v);
@@ -156,7 +162,7 @@ export function buildLinuxSpawn(opts: {
   const entrypointInContainer = "/work/in/" + entrypointLogical;
   const targetCmd = [runtimeExe, ...runtimeArgs, entrypointInContainer, ...scriptArgs];
 
-  const usePrlimit = probe.enforcedControls.includes("mem-limit");
+  const usePrlimit = spawnSync("prlimit", ["--version"], { encoding: "utf8" }).status === 0;
   if (usePrlimit) {
     const cpuSec = String(Math.max(2, Math.ceil(grant.timeoutMs / 1000) + 2));
     const fsizeBytes = String(Math.max(64 * 1024 * 1024, grant.maxOutputBytes * 4));

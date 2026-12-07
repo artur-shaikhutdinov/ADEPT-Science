@@ -1,6 +1,8 @@
 import { build } from "esbuild";
 import { mkdir, copyFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/web", { recursive: true });
@@ -77,4 +79,24 @@ await Promise.all([
 const winSandboxExe = "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe";
 if (existsSync(winSandboxExe)) {
   await copyFile(winSandboxExe, "dist/adept-win-sandbox.exe");
+} else if (process.platform === "win32") {
+  const csSource = path.resolve("packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs");
+  const csc = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "Microsoft.NET",
+    "Framework64",
+    "v4.0.30319",
+    "csc.exe",
+  );
+  if (existsSync(csSource) && existsSync(csc)) {
+    const outExe = path.resolve("dist/adept-win-sandbox.exe");
+    const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${outExe}`, csSource], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    if (res.status !== 0) {
+      console.warn("[build] csc.exe failed to compile adept-win-sandbox.exe:", res.stderr || res.stdout);
+    }
+  }
 }

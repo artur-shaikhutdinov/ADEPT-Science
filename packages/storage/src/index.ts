@@ -80,6 +80,79 @@ function segmentFileName(index: number): string {
   return `seg-${String(index).padStart(6, "0")}.ndjson`;
 }
 
+type SerializedProjectState = {
+  projectId: string;
+  target: string;
+  accepted: string | null;
+  events: EventRecord[];
+  jobs: Array<[string, any]>;
+  results: Array<[string, any]>;
+  decisions: Array<[string, any]>;
+  reviews: Array<[string, any]>;
+  requests: Array<[string, any]>;
+  chunks: Array<[string, any]>;
+  terminals: Array<[string, any]>;
+  sessions: Array<[string, any]>;
+  turns: Array<[string, any]>;
+  approvals: Array<[string, any]>;
+  bindings: Array<[string, any]>;
+  nodes: Array<[string, any]>;
+  edges: Array<[string, any]>;
+  verifications: Array<[string, any]>;
+  adversarialReviews: Array<[string, any]>;
+  objections: Array<[string, any]>;
+};
+
+function serializeProjectState(s: ProjectState): SerializedProjectState {
+  return {
+    projectId: s.projectId,
+    target: s.target,
+    accepted: s.accepted,
+    events: s.events,
+    jobs: [...s.jobs.entries()],
+    results: [...s.results.entries()],
+    decisions: [...s.decisions.entries()],
+    reviews: [...s.reviews.entries()],
+    requests: [...s.requests.entries()],
+    chunks: [...s.chunks.entries()],
+    terminals: [...s.terminals.entries()],
+    sessions: [...s.sessions.entries()],
+    turns: [...s.turns.entries()],
+    approvals: [...s.approvals.entries()],
+    bindings: [...s.bindings.entries()],
+    nodes: [...s.nodes.entries()],
+    edges: [...s.edges.entries()],
+    verifications: [...s.verifications.entries()],
+    adversarialReviews: [...s.adversarialReviews.entries()],
+    objections: [...s.objections.entries()],
+  };
+}
+
+function deserializeProjectState(raw: SerializedProjectState): ProjectState {
+  return {
+    projectId: raw.projectId,
+    target: raw.target,
+    accepted: raw.accepted,
+    events: raw.events,
+    jobs: new Map(raw.jobs),
+    results: new Map(raw.results),
+    decisions: new Map(raw.decisions),
+    reviews: new Map(raw.reviews),
+    requests: new Map(raw.requests),
+    chunks: new Map(raw.chunks),
+    terminals: new Map(raw.terminals),
+    sessions: new Map(raw.sessions),
+    turns: new Map(raw.turns),
+    approvals: new Map(raw.approvals),
+    bindings: new Map(raw.bindings),
+    nodes: new Map(raw.nodes),
+    edges: new Map(raw.edges),
+    verifications: new Map(raw.verifications),
+    adversarialReviews: new Map(raw.adversarialReviews),
+    objections: new Map(raw.objections),
+  };
+}
+
 function collectEventHashes(e: EventRecord): string[] {
   const d = e.data;
   const hashes: string[] = [];
@@ -129,7 +202,9 @@ export class Project {
   readonly dir: string;
   readonly projectId: string;
   readonly lastOpenMode: "incremental" | "rebuilt";
+  readonly warmStartMethod: "snapshot-delta" | "full-replay";
   readonly replayedIntoIndex: number;
+  lastSyncRowsWritten = 0;
   private state: ProjectState;
   private needsRecovery = false;
   private lock: DatabaseSync;
@@ -187,6 +262,96 @@ export class Project {
         CREATE TABLE IF NOT EXISTS bindings(binding_id TEXT PRIMARY KEY, label TEXT NOT NULL, target TEXT NOT NULL, accepted TEXT, data_json TEXT NOT NULL);
       `);
 
+      // Fast O(Delta) warm open using snapshot-head.json + byte cursor when index & snapshot match.
+      const snapshotPath = path.join(this.dir, "snapshot-head.json");
+      let usedSnapshotDelta = false;
+      let newlyIndexed = 0;
+
+      if (indexExisted && fs.existsSync(snapshotPath)) {
+        try {
+          const projRow = this.index
+            .prepare("SELECT sequence FROM projection WHERE id=1")
+            .get() as { sequence?: number } | undefined;
+          const countRow = this.index
+            .prepare("SELECT COUNT(*) AS n FROM timeline")
+            .get() as { n?: number } | undefined;
+          const metaProject = this.index
+            .prepare("SELECT value FROM projection_meta WHERE key='project_id'")
+            .get() as { value?: string } | undefined;
+          const metaHead = this.index
+            .prepare("SELECT value FROM projection_meta WHERE key='head_fingerprint'")
+            .get() as { value?: string } | undefined;
+          const metaSchema = this.index
+            .prepare("SELECT value FROM projection_meta WHERE key='index_schema'")
+            .get() as { value?: string } | undefined;
+
+          const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+          const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
+          const count = typeof countRow?.n === "number" ? countRow.n : -1;
+          const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
+          const segSize = fs.existsSync(segPath) ? fs.statSync(segPath).size : 0;
+
+          if (
+            metaSchema?.value === "v05" &&
+            snap?.schema === "v05" &&
+            snap.projectId === this.projectId &&
+            metaProject?.value === this.projectId &&
+            seq >= 0 &&
+            seq === count &&
+            snap.headSeq === seq &&
+            (seq === 0 || snap.headFingerprint === metaHead?.value) &&
+            typeof snap.activeSegmentIndex === "number" &&
+            typeof snap.activeSegmentBytes === "number" &&
+            (seq === 0 || segSize >= snap.activeSegmentBytes)
+          ) {
+            this.state = deserializeProjectState(snap.state);
+            this.activeSegmentIndex = snap.activeSegmentIndex;
+            this.activeSegmentEvents = Number(snap.activeSegmentEvents ?? 0);
+            this.activeSegmentBytes = snap.activeSegmentBytes;
+
+            const deltaEntries = this.readDeltaSegmentEntries(
+              snap.activeSegmentIndex,
+              snap.activeSegmentBytes,
+            );
+            if (deltaEntries.length > 0) {
+              this.index.exec("BEGIN");
+              try {
+                const startSeq = this.state.events.length + 1;
+                for (const entry of deltaEntries) {
+                  const resolvedManifest = this.validate(entry.event, true);
+                  applyDomainEvent(this.state, entry.event, resolvedManifest);
+                  this.indexEvent(entry.event);
+                  newlyIndexed++;
+                }
+                this.syncGraphTablesIncremental(startSeq);
+                this.index.exec("COMMIT");
+              } catch (err) {
+                try {
+                  this.index.exec("ROLLBACK");
+                } catch {}
+                throw err;
+              }
+            }
+            usedSnapshotDelta = true;
+          }
+        } catch {
+          // Fall back cleanly to full replay on missing/stale/corrupt snapshot-head.json or modified segment bytes,
+          // so full replay reports exact line numbers and checksum diagnostics.
+          this.state = createProjectState(this.projectId);
+          usedSnapshotDelta = false;
+          newlyIndexed = 0;
+        }
+      }
+
+      if (usedSnapshotDelta) {
+        this.lastOpenMode = "incremental";
+        this.warmStartMethod = "snapshot-delta";
+        this.replayedIntoIndex = newlyIndexed;
+        if (!fs.existsSync(identity)) publishFile(identity, Buffer.from(JSON.stringify(meta)));
+        return;
+      }
+
+      this.warmStartMethod = "full-replay";
       const loaded = this.readAllJournalEntries();
 
       // Determine whether existing SQLite index is clean and eligible for incremental catch-up.
@@ -212,7 +377,7 @@ export class Project {
         const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
         const count = typeof countRow?.n === "number" ? countRow.n : -1;
         if (
-          metaSchema?.value === "v04" &&
+          (metaSchema?.value === "v05" || metaSchema?.value === "v04") &&
           seq >= 0 &&
           seq === count &&
           seq <= loaded.length &&
@@ -232,7 +397,6 @@ export class Project {
       }
 
       this.lastOpenMode = canIncremental ? "incremental" : "rebuilt";
-      let newlyIndexed = 0;
 
       if (!canIncremental) {
         this.index.exec(`
@@ -245,7 +409,7 @@ export class Project {
         `);
         this.setMeta("project_id", this.projectId);
         this.setMeta("head_fingerprint", "");
-        this.setMeta("index_schema", "v04");
+        this.setMeta("index_schema", "v05");
       } else if (appliedSeq < loaded.length) {
         this.index.exec("BEGIN");
       }
@@ -265,8 +429,11 @@ export class Project {
             throw Error(`Cannot replay events/${entry.sourceLabel}: ${(error as Error).message}`);
           }
         }
-        if (!canIncremental || appliedSeq < loaded.length) {
-          this.syncGraphTables();
+        if (!canIncremental) {
+          this.syncGraphTablesFull();
+          this.index.exec("COMMIT");
+        } else if (appliedSeq < loaded.length) {
+          this.syncGraphTablesIncremental(appliedSeq + 1);
           this.index.exec("COMMIT");
         }
       } catch (err) {
@@ -283,6 +450,51 @@ export class Project {
       this.lock.close();
       throw e;
     }
+  }
+
+  private readDeltaSegmentEntries(startSegIndex: number, startByteOffset: number): LoadedEventEntry[] {
+    const eventsDir = path.join(this.dir, "events");
+    const names = fs.readdirSync(eventsDir);
+    const segmentFiles = names
+      .filter(n => SEGMENT_FILE_RE.test(n))
+      .map(n => ({ name: n, num: Number(SEGMENT_FILE_RE.exec(n)![1]) }))
+      .filter(s => s.num >= startSegIndex)
+      .sort((a, b) => a.num - b.num);
+
+    const entries: LoadedEventEntry[] = [];
+    for (const seg of segmentFiles) {
+      const fullPath = path.join(eventsDir, seg.name);
+      const rawBuf = fs.readFileSync(fullPath);
+      const slice = seg.num === startSegIndex ? rawBuf.subarray(startByteOffset) : rawBuf;
+      if (slice.length === 0) continue;
+      const rawText = slice.toString("utf8");
+      if (rawText.length > 0 && !rawText.endsWith("\n")) {
+        throw new ServiceError(
+          "CORRUPT_STORE",
+          `Cannot replay events/${seg.name}: torn trailing journal line without newline terminator`,
+        );
+      }
+      const lines = rawText.split("\n");
+      let countInSeg = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line) continue;
+        try {
+          const event = JSON.parse(line) as EventRecord;
+          entries.push({ sourceLabel: `${seg.name}:+${i + 1}`, event });
+          countInSeg++;
+        } catch (err) {
+          throw new ServiceError(
+            "CORRUPT_STORE",
+            `Cannot replay events/${seg.name}:+${i + 1}: corrupt JSON line (${(err as Error).message})`,
+          );
+        }
+      }
+      this.activeSegmentIndex = seg.num;
+      this.activeSegmentEvents = seg.num === startSegIndex ? this.activeSegmentEvents + countInSeg : countInSeg;
+      this.activeSegmentBytes = rawBuf.length;
+    }
+    return entries;
   }
 
   private readAllJournalEntries(): LoadedEventEntry[] {
@@ -408,7 +620,31 @@ export class Project {
     return listPendingInboxItems(this.state, this.root);
   }
 
+  checkpoint() {
+    if (this.needsRecovery) return;
+    try {
+      const head = this.state.events.at(-1);
+      const snapshotPath = path.join(this.dir, "snapshot-head.json");
+      publishFile(
+        snapshotPath,
+        Buffer.from(
+          JSON.stringify({
+            schema: "v05",
+            projectId: this.projectId,
+            headSeq: this.state.events.length,
+            headFingerprint: head?.fingerprint ?? "",
+            activeSegmentIndex: this.activeSegmentIndex,
+            activeSegmentEvents: this.activeSegmentEvents,
+            activeSegmentBytes: this.activeSegmentBytes,
+            state: serializeProjectState(this.state),
+          }),
+        ),
+      );
+    } catch {}
+  }
+
   close() {
+    this.checkpoint();
     this.index.close();
     this.lock.close();
   }
@@ -519,11 +755,12 @@ export class Project {
     this.index.prepare("UPDATE projection SET sequence=? WHERE id=1").run(e.seq);
     this.setMeta("project_id", this.projectId);
     this.setMeta("head_fingerprint", e.fingerprint);
-    this.setMeta("index_schema", "v04");
+    this.setMeta("index_schema", "v05");
   }
 
-  private syncGraphTables() {
+  private syncGraphTablesFull() {
     this.index.exec("DELETE FROM graph_nodes; DELETE FROM graph_edges; DELETE FROM bindings;");
+    let rows = 0;
     const insNode = this.index.prepare(
       "INSERT INTO graph_nodes(id, kind, label, status, freshness, updated_seq, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
@@ -537,6 +774,7 @@ export class Project {
         n.updatedSeq,
         JSON.stringify(n.data),
       );
+      rows++;
     }
     const insEdge = this.index.prepare(
       "INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
@@ -550,13 +788,78 @@ export class Project {
         ed.createdSeq,
         ed.data ? JSON.stringify(ed.data) : null,
       );
+      rows++;
     }
     const insBind = this.index.prepare(
       "INSERT INTO bindings(binding_id, label, target, accepted, data_json) VALUES (?, ?, ?, ?, ?)",
     );
     for (const b of this.state.bindings.values()) {
       insBind.run(b.bindingId, b.label, b.target, b.accepted, JSON.stringify(b));
+      rows++;
     }
+    this.lastSyncRowsWritten = rows;
+  }
+
+  private syncGraphTablesIncremental(minSeq: number) {
+    let rows = 0;
+    const upsertNode = this.index.prepare(`
+      INSERT INTO graph_nodes(id, kind, label, status, freshness, updated_seq, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        kind = excluded.kind,
+        label = excluded.label,
+        status = excluded.status,
+        freshness = excluded.freshness,
+        updated_seq = excluded.updated_seq,
+        data_json = excluded.data_json
+    `);
+    for (const n of this.state.nodes.values()) {
+      if (n.updatedSeq >= minSeq) {
+        upsertNode.run(
+          n.id,
+          n.kind,
+          n.label,
+          n.status ?? null,
+          n.freshness ?? null,
+          n.updatedSeq,
+          JSON.stringify(n.data),
+        );
+        rows++;
+      }
+    }
+    const insertEdge = this.index.prepare(
+      "INSERT OR IGNORE INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const ed of this.state.edges.values()) {
+      if (ed.createdSeq >= minSeq) {
+        insertEdge.run(
+          ed.id,
+          ed.kind,
+          ed.from,
+          ed.to,
+          ed.createdSeq,
+          ed.data ? JSON.stringify(ed.data) : null,
+        );
+        rows++;
+      }
+    }
+    const upsertBind = this.index.prepare(`
+      INSERT INTO bindings(binding_id, label, target, accepted, data_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(binding_id) DO UPDATE SET
+        label = excluded.label,
+        target = excluded.target,
+        accepted = excluded.accepted,
+        data_json = excluded.data_json
+    `);
+    for (const b of this.state.bindings.values()) {
+      const bindNode = this.state.nodes.get(`binding:${b.bindingId}`);
+      if (!bindNode || bindNode.updatedSeq >= minSeq) {
+        upsertBind.run(b.bindingId, b.label, b.target, b.accepted, JSON.stringify(b));
+        rows++;
+      }
+    }
+    this.lastSyncRowsWritten = rows;
   }
 
   private appendToSegment(e: EventRecord) {
@@ -616,7 +919,7 @@ export class Project {
       this.index.exec("BEGIN");
       this.indexEvent(e);
       applyDomainEvent(this.state, e, resolvedManifest);
-      this.syncGraphTables();
+      this.syncGraphTablesIncremental(e.seq);
       this.index.exec("COMMIT");
     } catch (error) {
       try {
@@ -630,6 +933,7 @@ export class Project {
     }
     this.boundary("index", type);
     this.boundary("ack", type);
+    if (e.seq % 100 === 0) this.checkpoint();
     for (const listener of this.commitListeners) {
       try {
         listener(e);
@@ -790,20 +1094,28 @@ export class Project {
     return event ? receiptFromEvent(this.projectId, event) : null;
   }
 
-  subscribe(projectId: unknown, after: number) {
+  subscribe(projectId: unknown, after: number, limit = 256) {
     this.assertHealthy();
     this.checkProject(projectId);
     if (!Number.isSafeInteger(after) || after < 0 || after > this.state.events.length) {
       throw new ServiceError("INVALID_REQUEST", "Cursor outside the journal");
     }
+    const safeLimit = Math.max(1, Math.min(2048, Number.isSafeInteger(limit) ? limit : 256));
     const events = this.state.events
-      .slice(after, after + 256)
+      .slice(after, after + safeLimit)
       .map(e =>
         e.schema === 2
           ? e
           : { ...e, projectId: this.projectId, eventId: this.projectId + "/" + e.seq, actor: null },
       );
-    return { projectId: this.projectId, events, sequence: this.state.events.length };
+    const nextAfter = after + events.length;
+    return {
+      projectId: this.projectId,
+      events,
+      sequence: this.state.events.length,
+      hasMore: nextAfter < this.state.events.length,
+      nextAfter,
+    };
   }
 
   finish(requestId: string, manifest: ResultManifest) {
