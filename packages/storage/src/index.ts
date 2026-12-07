@@ -289,7 +289,13 @@ export class Project {
           const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
           const count = typeof countRow?.n === "number" ? countRow.n : -1;
           const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
-          const segSize = fs.existsSync(segPath) ? fs.statSync(segPath).size : 0;
+          const segBuf = fs.existsSync(segPath) ? fs.readFileSync(segPath) : Buffer.alloc(0);
+          const segSize = segBuf.length;
+          const prefixDigestOk =
+            snap?.activeSegmentBytes === 0 ||
+            (typeof snap?.activeSegmentDigest === "string" &&
+              segSize >= snap.activeSegmentBytes &&
+              digest(segBuf.subarray(0, snap.activeSegmentBytes)) === snap.activeSegmentDigest);
 
           if (
             metaSchema?.value === "v05" &&
@@ -302,7 +308,7 @@ export class Project {
             (seq === 0 || snap.headFingerprint === metaHead?.value) &&
             typeof snap.activeSegmentIndex === "number" &&
             typeof snap.activeSegmentBytes === "number" &&
-            (seq === 0 || segSize >= snap.activeSegmentBytes)
+            (seq === 0 || (segSize >= snap.activeSegmentBytes && prefixDigestOk))
           ) {
             this.state = deserializeProjectState(snap.state);
             this.activeSegmentIndex = snap.activeSegmentIndex;
@@ -625,6 +631,14 @@ export class Project {
     try {
       const head = this.state.events.at(-1);
       const snapshotPath = path.join(this.dir, "snapshot-head.json");
+      const segPath = path.join(this.dir, "events", segmentFileName(this.activeSegmentIndex));
+      let activeSegmentDigest = "";
+      if (this.activeSegmentBytes > 0 && fs.existsSync(segPath)) {
+        const segBuf = fs.readFileSync(segPath);
+        if (segBuf.length >= this.activeSegmentBytes) {
+          activeSegmentDigest = digest(segBuf.subarray(0, this.activeSegmentBytes));
+        }
+      }
       publishFile(
         snapshotPath,
         Buffer.from(
@@ -636,6 +650,7 @@ export class Project {
             activeSegmentIndex: this.activeSegmentIndex,
             activeSegmentEvents: this.activeSegmentEvents,
             activeSegmentBytes: this.activeSegmentBytes,
+            activeSegmentDigest,
             state: serializeProjectState(this.state),
           }),
         ),
