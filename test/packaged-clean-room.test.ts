@@ -3,13 +3,19 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
 import { HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 
 test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path with OS sandbox, multi-file Python, notebook, and SymPy/Pint", async t => {
   const distDaemon = path.resolve("dist/host-daemon.mjs");
-  assert.ok(fs.existsSync(distDaemon), "dist/host-daemon.mjs must exist (run pnpm build first)");
+  if (!fs.existsSync(distDaemon)) {
+    execFileSync(process.execPath, [path.resolve("scripts/build.mjs")], {
+      stdio: "inherit",
+      windowsHide: true,
+    });
+  }
+  assert.ok(fs.existsSync(distDaemon), "dist/host-daemon.mjs must exist after build");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT чистая комната "));
   const hostDir = path.join(tmp, "host");
