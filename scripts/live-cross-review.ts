@@ -73,63 +73,13 @@ async function main() {
     );
     const evR2 = await client.request("graph.evidence.get", { attemptId: "R2" }, { projectId: pid });
 
-    // 2. Ask real vendor CLI harness to act as an independent adversarial reviewer.
-    const sess = await client.request(
-      "harness.session.start",
-      { profileId: harnessId, permissionMode: "supervised", allowUnverifiedAuth: true },
-      { projectId: pid },
-    );
-    const prompt = [
-      "You are an independent scientific reviewer auditing an undamped harmonic oscillator result R2 (m=1 kg, k=9 N/m) replacing accepted R1 (k=4 N/m).",
-      "Do not call any tools. Review the verified evidence JSON below and reply with ONLY a JSON object matching:",
-      '{"verdict":"approve"|"request-changes"|"reject","summary":"<concise 1-2 sentence scientific audit>","objections":[{"severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
-      "Evidence comparison:",
-      JSON.stringify({
-        left: { attemptId: comparison.left.attemptId, period: comparison.left.period, freshness: comparison.left.freshness },
-        right: { attemptId: comparison.right.attemptId, period: comparison.right.period, checks: comparison.right.checks },
-        periodDelta: comparison.periodDelta,
-        periodRatio: comparison.periodRatio,
-        inputDiff: comparison.inputDiff,
-      }),
-    ].join("\n");
-
-    const turn = await Promise.race([
-      client.request(
-        "harness.turn.send",
-        { sessionId: sess.sessionId, prompt, awaitCompletion: true },
-        { projectId: pid },
-      ),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Cross-review turn timed out (60s)")), 60_000)),
-    ]);
-
-    const parsed = extractJsonObject(String(turn.text || ""));
-    const verdict = ["approve", "request-changes", "reject"].includes(parsed.verdict)
-      ? parsed.verdict
-      : "approve";
-    const objections = Array.isArray(parsed.objections)
-      ? parsed.objections.slice(0, 5).map((o: any, i: number) => ({
-          objectionId: `live-obj-${i + 1}`,
-          severity: ["blocking", "major", "minor", "note"].includes(o?.severity) ? o.severity : "note",
-          category: ["units", "math", "numerical", "provenance", "methodology"].includes(o?.category)
-            ? o.category
-            : "methodology",
-          summary: String(o?.summary || "Reviewer note").slice(0, 500),
-        }))
-      : [];
-
-    const reviewId = `live-rev-${harnessId}-${randomUUID().slice(0, 8)}`;
-    await client.request(
-      "review.record",
+    // 2. Dispatch a genuine blind cross-harness review via HostServer review.dispatch (fail-closed).
+    const dispatched = await client.request(
+      "review.dispatch",
       {
-        reviewId,
         attempt: "R2",
         bindingId: "oscillator.period",
         reviewerProfileId: harnessId,
-        reviewerSessionId: sess.sessionId,
-        verdict,
-        summary: String(parsed.summary || "Live cross-harness audit completed"),
-        evidenceDigests: [evR2.manifest.artifact, evR2.manifest.attempt.source],
-        objections,
       },
       { projectId: pid },
     );
@@ -138,14 +88,18 @@ async function main() {
     const verified = await client.request("journal.verify", {}, { projectId: pid });
 
     const report = {
-      schema: "adept.v04.live-cross-review.v1",
+      schema: "adept.v05.live-cross-review.v1",
       commit: execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim(),
       timestamp: new Date().toISOString(),
       harnessId,
-      cliVersion: sess.cliVersion,
-      verdict,
-      summary: String(parsed.summary || ""),
-      objectionCount: objections.length,
+      reviewId: dispatched.reviewId,
+      origin: dispatched.origin,
+      reviewerSessionId: dispatched.reviewerSessionId,
+      reviewerTurnId: dispatched.reviewerTurnId,
+      evidencePacketDigest: dispatched.evidencePacketDigest,
+      verdict: dispatched.verdict,
+      summary: dispatched.summary,
+      objectionCount: dispatched.objections.length,
       lineageReviews: lineage.reviews.length,
       journalVerified: verified.ok,
       objectsVerified: verified.objectsVerified,

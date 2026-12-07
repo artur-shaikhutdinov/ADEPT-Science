@@ -85,17 +85,28 @@ try {
     await win.run("click", "palette-action-lang-en");
     await win.state(s => s.connection === "Connected", "EN restored via Command Palette");
 
-    // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify KaTeX rendering.
+    // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify REAL agent KaTeX rendering (no synthetic wantsFormula).
     await win.run("click", "model-picker-trigger");
     await win.run("click", "provider-tab-acp:mock-author");
     await win.run("click", "model-option-acp:mock-author-default");
-    await win.run("type", { id: "composer-input", value: "Derive the undamped harmonic oscillator period T = 2*pi*sqrt(m/k)" });
+    await win.run("type", { id: "composer-input", value: "[DERIVE_MATH] Derive the damped oscillator quasi-period" });
     await win.run("click", "composer-send");
     const turnState = await win.state(
-      s => s.hasKatex && s.streamText.includes("Derive the undamped"),
-      "derivation streamed with KaTeX",
+      s => s.hasKatex && s.streamText.includes("quasi-period") && s.streamText.includes("T_d"),
+      "real agent LaTeX derivation streamed with KaTeX",
     );
     record("derivation-and-katex", { hasKatex: turnState.hasKatex });
+
+    // 2b. Verify Needs You approval card buttons actually work end-to-end (Allow once -> APPROVED:allow_once).
+    await win.run("type", { id: "composer-input", value: "[APPROVAL] Verify Needs You Allow once button" });
+    await win.run("click", "composer-send");
+    await win.state(s => s.approvalCount === 1, "Needs You approval card appeared");
+    await win.run("clickSelector", '[data-testid^="approval-allow-once-"]');
+    const approvedState = await win.state(
+      s => s.approvalCount === 0 && s.streamText.includes("APPROVED:allow_once") && !s.alert,
+      "Needs You Allow once resolved approval cleanly",
+    );
+    record("needs-you-approval-click", { approvalResolved: approvedState.approvalCount === 0 });
 
     // 3. Inspect Diff & Plan tab + interactive Terminal in Bottom Drawer.
     await win.run("click", "tab-diff");
@@ -150,8 +161,15 @@ try {
 
     await win.run("select", { id: "reviewer-harness-select", value: "acp:mock-reviewer" });
     await win.run("click", "btn-cross-review");
-    await win.state(s => s.graphText.includes("acp:mock-reviewer"), "cross-harness approval recorded");
-    record("cross-harness-review-and-objection", { objectionAddressed: true, reviewer: "acp:mock-reviewer" });
+    const reviewState = await win.state(
+      s => s.graphText.includes("acp:mock-reviewer") && !s.wireTabText.includes("(0)"),
+      "real blind cross-harness review dispatched with non-zero Raw Wire",
+    );
+    record("cross-harness-review-and-objection", {
+      objectionAddressed: true,
+      reviewer: "acp:mock-reviewer",
+      wireTab: reviewState.wireTabText,
+    });
 
     // 6. Verify <= 2 selections from figure to producing script & checks.
     await win.run("click", "tab-evidence");

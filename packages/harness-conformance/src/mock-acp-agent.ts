@@ -128,6 +128,56 @@ createInterface({ input: process.stdin }).on("line", line => {
       return;
     }
 
+    if (prompt.includes("[DERIVE_MATH]")) {
+      sendChunk(
+        sessionId,
+        "For a damped harmonic oscillator with damping rate $\\gamma$ and natural frequency $\\omega_0$, the quasi-period is:\n\n$$T_d = \\frac{2\\pi}{\\sqrt{\\omega_0^2 - \\gamma^2}}$$\n\nLinked attempt: <run:R2/>",
+      );
+      activePromptRpcId = null;
+      send({
+        id: msg.id,
+        result: { stopReason: "end_turn", usage: { inputTokens: 14, outputTokens: 28, totalTokens: 42 } },
+      });
+      return;
+    }
+
+    if (prompt.includes("[ADEPT_BLIND_REVIEW]")) {
+      if (prompt.includes("[FORCE_INVALID_REVIEW]")) {
+        sendChunk(sessionId, "This is not valid JSON and does not follow the schema.");
+      } else if (prompt.includes("[FORCE_REJECT_REVIEW]")) {
+        sendChunk(
+          sessionId,
+          JSON.stringify({
+            verdict: "reject",
+            summary: "Independent blind audit rejected the result due to missing convergence margin.",
+            objections: [
+              {
+                objectionId: "obj-blind-1",
+                severity: "blocking",
+                category: "numerical",
+                summary: "Verify ODE tolerance margin against refined step size",
+              },
+            ],
+          }),
+        );
+      } else {
+        sendChunk(
+          sessionId,
+          JSON.stringify({
+            verdict: "approve",
+            summary: "Independent blind audit verified frozen evidence packet and checks.",
+            objections: [],
+          }),
+        );
+      }
+      activePromptRpcId = null;
+      send({
+        id: msg.id,
+        result: { stopReason: "end_turn", usage: { inputTokens: 40, outputTokens: 32, totalTokens: 72 } },
+      });
+      return;
+    }
+
     // Echo with a simulated secret field in wire metadata to verify scrubbing.
     send({
       method: "session/update",

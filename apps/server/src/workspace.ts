@@ -13,19 +13,39 @@ const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "v
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_LIST_ENTRIES = 500;
 
+function isInsideBase(base: string, candidate: string): boolean {
+  const rel = path.relative(base, candidate);
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function resolveRealAncestor(target: string): string {
+  let cur = target;
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+}
+
 function safeResolveInProject(root: string, relPath = ""): string {
-  const base = path.resolve(root);
+  const resolvedBase = path.resolve(root);
+  const base = fs.existsSync(resolvedBase) ? fs.realpathSync(resolvedBase) : resolvedBase;
   const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   const target = cleaned ? path.resolve(base, cleaned) : base;
-  const rel = path.relative(base, target);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (!isInsideBase(base, target)) {
     throw new ServiceError("INVALID_REQUEST", "Path escapes project root: " + relPath);
   }
-  return target;
+  const realTarget = fs.existsSync(target) ? fs.realpathSync(target) : resolveRealAncestor(target);
+  if (!isInsideBase(base, realTarget)) {
+    throw new ServiceError("INVALID_REQUEST", "Symlink escapes project root: " + relPath);
+  }
+  return fs.existsSync(target) ? realTarget : target;
 }
 
 export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntry[] {
-  const base = path.resolve(root);
+  const resolvedRoot = path.resolve(root);
+  const base = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
   const start = safeResolveInProject(base, relDir);
   if (!fs.existsSync(start)) return [];
   const stat = fs.statSync(start);
@@ -44,6 +64,14 @@ export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntr
     for (const ent of entries) {
       if (out.length >= MAX_LIST_ENTRIES) break;
       const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        try {
+          const real = fs.realpathSync(full);
+          if (!isInsideBase(base, real)) continue;
+        } catch {
+          continue;
+        }
+      }
       const rel = path.relative(base, full).replace(/\\/g, "/");
       if (ent.isDirectory()) {
         if (IGNORED_DIRS.has(ent.name)) continue;

@@ -695,10 +695,13 @@ export class Project {
       reviewId: string;
       attempt: string;
       bindingId?: string;
+      origin?: "harness_dispatch" | "manual_import";
       reviewerProfileId: string;
       reviewerModel?: string | null;
       reviewerSessionId?: string | null;
-      verdict: "approve" | "request-changes" | "reject";
+      reviewerTurnId?: string | null;
+      evidencePacketDigest?: string;
+      verdict: "approve" | "request-changes" | "reject" | "inconclusive" | "invalid";
       summary: string;
       evidenceDigests?: string[];
       objections?: Array<{
@@ -717,9 +720,12 @@ export class Project {
         reviewId: payload.reviewId,
         attempt: payload.attempt,
         bindingId: payload.bindingId ?? bindingId,
+        origin: payload.origin ?? "manual_import",
         reviewerProfileId: payload.reviewerProfileId,
         ...(payload.reviewerModel !== undefined ? { reviewerModel: payload.reviewerModel } : {}),
         ...(payload.reviewerSessionId !== undefined ? { reviewerSessionId: payload.reviewerSessionId } : {}),
+        ...(payload.reviewerTurnId !== undefined ? { reviewerTurnId: payload.reviewerTurnId } : {}),
+        ...(payload.evidencePacketDigest ? { evidencePacketDigest: payload.evidencePacketDigest } : {}),
         verdict: payload.verdict,
         summary: payload.summary,
         summaryDigest,
@@ -819,11 +825,19 @@ export class Project {
     const verifications = this.state.verifications.get(id) ?? [];
     const reviews = [...this.state.adversarialReviews.values()].filter(r => r.attempt === id);
     const objections = [...this.state.objections.values()].filter(o => o.targetAttempt === id);
+    const safeParseJson = (hash: string) => {
+      const raw = this.bytes(hash).toString("utf8");
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return raw;
+      }
+    };
     return {
       manifest: m,
-      input: JSON.parse(this.bytes(m.attempt.inputRevision).toString()),
-      source: this.bytes(m.attempt.source).toString(),
-      environment: JSON.parse(this.bytes(m.attempt.environment).toString()),
+      input: safeParseJson(m.attempt.inputRevision),
+      source: this.bytes(m.attempt.source).toString("utf8"),
+      environment: safeParseJson(m.attempt.environment),
       ...(job?.snapshot ? { snapshot: job.snapshot } : {}),
       ...(job?.sandbox ? { sandbox: job.sandbox } : {}),
       ...(terminal ? { terminal } : {}),

@@ -25,6 +25,10 @@ function controls(action, payload) {
     const el = byId(payload);
     if (!el || el.disabled) throw Error("Control unavailable: " + payload);
     el.click();
+  } else if (action === "clickSelector") {
+    const el = document.querySelector(payload);
+    if (!el || el.disabled) throw Error("Selector unavailable: " + payload);
+    el.click();
   } else if (action === "type") {
     const el = byId(payload.id);
     if (!el) throw Error("Input unavailable: " + payload.id);
@@ -50,6 +54,8 @@ function controls(action, payload) {
     status: [...document.querySelectorAll("[role=status]")].map(el => el.textContent),
     pending: document.querySelector('[aria-label="Pending review"]')?.textContent ?? null,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
+    approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
+    wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
     hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
     hasFigure: Boolean(byId("evidence-figure")),

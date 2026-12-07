@@ -54,6 +54,23 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
     /escapes project root/,
   );
 
+  // 2b. Symlink / junction escape guard (realpathSync)
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-outside-"));
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outsideDir, "secret.txt"), "TOP_SECRET_OUTSIDE");
+  const linkPath = path.join(projectDir, "escape-link");
+  let linkCreated = false;
+  try {
+    fs.symlinkSync(outsideDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    linkCreated = true;
+  } catch {}
+  if (linkCreated) {
+    await assert.rejects(
+      client.request("workspace.files.read", { path: "escape-link/secret.txt" }, { projectId: opened.projectId }),
+      /escapes project root/i,
+    );
+  }
+
   const gitSt = await client.request("workspace.git.status", {}, { projectId: opened.projectId });
   assert.equal(gitSt.isGitRepo, true);
   assert.ok(gitSt.entries.some((e: any) => e.path === "model.py"));
@@ -67,7 +84,7 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   let output = "";
   const sub = await client.request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: opened.projectId });
   client.onStream(sub.streamId, ev => {
-    output += String(ev.payload?.data ?? "");
+    output += String((ev.payload as any)?.data ?? "");
   });
   await client.request(
     "terminal.input",

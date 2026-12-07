@@ -171,18 +171,14 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
 
     // 9. Trigger pending review in Project A AND pending approval in Project B -> both appear in cross-project inbox!
     const rtA = server.openProject(projA);
-    const h = rtA.project.put(Buffer.from("demo-artifact"));
+    const h = rtA.project.json({ demo: true, stiffnessNm: 9 });
     rtA.project.commit({
-      projectId: openA.projectId,
       requestId: randomUUID(),
-      actor: "runner",
       type: "TargetChanged",
       data: { target: h },
     });
     rtA.project.commit({
-      projectId: openA.projectId,
       requestId: randomUUID(),
-      actor: "runner",
       type: "RunRequested",
       data: { attempt: "A-inbox", target: h, source: h, environment: h },
     });
@@ -203,9 +199,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
       ),
     );
     rtA.project.commit({
-      projectId: openA.projectId,
       requestId: randomUUID(),
-      actor: "runner",
       type: "ResultCommitted",
       data: { attempt: "A-inbox", manifest: manifestHash },
     });
@@ -292,6 +286,50 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     const lastPlainPrompt = plainPrompts.at(-1) ?? "";
     assert.match(lastPlainPrompt, /Plain prompt without language override/);
     assert.doesNotMatch(lastPlainPrompt, /ADEPT Language Policy:/i);
+
+    // 9c. Blind cross-harness review.dispatch: real wire traffic, fail-closed invalid, reject blocks acceptance,
+    //     and client review.record cannot forge origin: "harness_dispatch".
+    await assert.rejects(
+      wsClient.request("review.record", {
+        projectId: openA.projectId,
+        reviewId: "forged-rev-1",
+        attempt: "A-inbox",
+        origin: "harness_dispatch",
+        reviewerProfileId: mockProfile.id,
+        verdict: "approve",
+        summary: "Forged harness dispatch",
+      }),
+      /cannot assert origin/i,
+    );
+
+    const invalidRev = await wsClient.request("review.dispatch", {
+      projectId: openA.projectId,
+      attempt: "A-inbox",
+      bindingId,
+      reviewerProfileId: mockProfile.id,
+      testDirective: "[FORCE_INVALID_REVIEW]",
+    });
+    assert.equal(invalidRev.origin, "harness_dispatch");
+    assert.equal(invalidRev.verdict, "invalid", "Malformed reviewer output must fail closed as invalid");
+    assert.ok(invalidRev.reviewerSessionId);
+    assert.ok(invalidRev.reviewerTurnId);
+    assert.match(String(invalidRev.evidencePacketDigest || ""), /^[a-f0-9]{64}$/);
+
+    const validRev = await wsClient.request("review.dispatch", {
+      projectId: openA.projectId,
+      attempt: "A-inbox",
+      bindingId,
+      reviewerProfileId: mockProfile.id,
+    });
+    assert.equal(validRev.origin, "harness_dispatch");
+    assert.equal(validRev.verdict, "approve");
+    const revWire = await wsClient.request("harness.wire.read", {
+      projectId: openA.projectId,
+      sessionId: validRev.reviewerSessionId,
+      afterSeq: 0,
+      limit: 100,
+    });
+    assert.ok((revWire.records as any[]).length > 0, "Blind review.dispatch must produce real reviewer wire traffic");
 
     // 10. Verify closing projects and journal verification.
     const verifiedA = await ipcClient.request("journal.verify", { projectId: openA.projectId });

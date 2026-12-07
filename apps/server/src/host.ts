@@ -7,10 +7,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
+  bindingId as defaultBindingId,
   digest,
   failureOf,
   PROTOCOL_VERSION,
   provenance,
+  reviewDispatchCommandSchema,
+  reviewObjectionInputSchema,
   ServiceError,
   type EventRecord,
   type InboxItem,
@@ -21,6 +24,7 @@ import {
   type RpcResFrame,
   type TerminalDataEvent,
 } from "../../../packages/contracts/src/index.ts";
+import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
@@ -33,12 +37,30 @@ import {
 } from "../../../packages/harness/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
-import { demo as runOscillatorDemo } from "../../../src/science.ts";
 import { TerminalManager } from "./terminal.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
 import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
 
 const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
+
+const blindReviewResponseSchema = z.object({
+  verdict: z.enum(["approve", "request-changes", "reject"]),
+  summary: z.string().trim().min(1).max(8192),
+  objections: z.array(reviewObjectionInputSchema).max(20).default([]),
+});
+
+function extractFirstJsonObject(raw: string): unknown | null {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : raw.trim();
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
 
 export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
@@ -543,7 +565,34 @@ export class HostServer {
         if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
         rt.demoBusy = true;
         try {
-          return await runOscillatorDemo(rt.project);
+          await runOscillatorWorkflow(
+            rt.project,
+            { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
+            this.science,
+          );
+          const sumAfterR1 = rt.project.summary();
+          if (!sumAfterR1.accepted) {
+            rt.project.reviewBinding({
+              projectId: rt.projectId,
+              requestId: "demo/accept-R1",
+              bindingId: defaultBindingId,
+              candidate: "R1",
+              decision: "Accepted",
+              expectedAccepted: null,
+              expectedTarget: sumAfterR1.target,
+            });
+          }
+          await runOscillatorWorkflow(
+            rt.project,
+            { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
+            this.science,
+          );
+          await runOscillatorWorkflow(
+            rt.project,
+            { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
+            this.science,
+          );
+          return rt.project.summary();
         } finally {
           rt.demoBusy = false;
         }
@@ -704,8 +753,198 @@ export class HostServer {
       }
       case "review.record": {
         const rt = this.requireProject(projectId);
+        if (p.origin === "harness_dispatch") {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "Client RPC review.record cannot assert origin 'harness_dispatch'; use review.dispatch instead",
+          );
+        }
         const reqId = requestId || `review/${p.reviewId || randomUUID()}`;
-        return rt.project.recordAdversarialReview(reqId, p as any);
+        return rt.project.recordAdversarialReview(reqId, {
+          ...(p as any),
+          origin: "manual_import",
+        });
+      }
+      case "review.dispatch": {
+        const rt = this.requireProject(projectId);
+        const parsedCmd = reviewDispatchCommandSchema.safeParse(p);
+        if (!parsedCmd.success) {
+          throw new ServiceError("INVALID_REQUEST", "Invalid review.dispatch fields", parsedCmd.error.issues);
+        }
+        const cmd = parsedCmd.data;
+        const prof = this.profiles.get(cmd.reviewerProfileId);
+        if (!prof) {
+          throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown reviewer profile: " + cmd.reviewerProfileId);
+        }
+        const probe = probeHarnessProfile(prof, { ...this.probeEnv, checkVersion: false });
+        if (probe.cliStatus === "missing") {
+          throw new ServiceError(
+            "HARNESS_UNAVAILABLE",
+            `Reviewer harness '${prof.name}' CLI is not installed on this machine`,
+          );
+        }
+        if (probe.authStatus === "needs-login") {
+          throw new ServiceError(
+            "HARNESS_UNAVAILABLE",
+            `Reviewer harness '${prof.name}' requires authentication before dispatching a blind review (${probe.authHint})`,
+          );
+        }
+
+        const ev = rt.project.evidence(cmd.attempt);
+        // Frozen blind EvidencePacket: strictly NO author chat history and NO sibling reviews/objections.
+        const evidencePacket = {
+          schema: 1,
+          attemptId: cmd.attempt,
+          bindingId: cmd.bindingId,
+          artifactDigest: ev.manifest.artifact,
+          sourceDigest: ev.manifest.attempt.source,
+          inputRevision: ev.manifest.attempt.inputRevision,
+          environmentDigest: ev.manifest.attempt.environment,
+          period: ev.manifest.period,
+          inputs: ev.input,
+          environment: ev.environment,
+          checks: [...(ev.manifest.checks ?? []), ...(ev.verifications ?? [])],
+          sourceCode: String(ev.source || "").slice(0, 16_000),
+          conventions: { unitSystem: "SI" },
+        };
+        const evidencePacketDigest = rt.project.json(evidencePacket);
+
+        const sess = await rt.harness.startSession({
+          profileId: prof.id,
+          model: cmd.reviewerModel ?? null,
+          permissionMode: "supervised",
+          ownerClientId: conn.clientId,
+          allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
+        });
+
+        const blindPrompt = [
+          "[ADEPT_BLIND_REVIEW]",
+          ...(cmd.testDirective ? [cmd.testDirective] : []),
+          "You are an independent blind scientific reviewer auditing a frozen evidence packet.",
+          "Do NOT call any tools or modify files. Reply with ONLY a strict JSON object matching:",
+          '{"verdict":"approve"|"request-changes"|"reject","summary":"<1-2 sentence audit>","objections":[{"objectionId":"<id>","severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
+          "Frozen EvidencePacket:",
+          JSON.stringify(evidencePacket),
+        ].join("\n");
+
+        const reviewId = `rev-${prof.id.replace(/[^a-z0-9_-]/gi, "-")}-${randomUUID().slice(0, 8)}`;
+        let reviewerTurnId = `turn-failed-${randomUUID().slice(0, 8)}`;
+        let verdict: "approve" | "request-changes" | "reject" | "inconclusive" | "invalid" = "invalid";
+        let summary = "";
+        let objections: Array<{
+          objectionId: string;
+          severity: "blocking" | "major" | "minor" | "note";
+          category: "units" | "math" | "numerical" | "provenance" | "methodology";
+          summary: string;
+        }> = [];
+
+        try {
+          const turn = await Promise.race([
+            rt.harness.sendTurn({
+              sessionId: sess.sessionId,
+              prompt: blindPrompt,
+              ...(cmd.reviewerModel ? { pinnedModel: cmd.reviewerModel } : {}),
+              ownerClientId: conn.clientId,
+              awaitCompletion: true,
+            }),
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error("Blind reviewer turn timed out (60s)")), 60_000),
+            ),
+          ]);
+          reviewerTurnId = turn.turnId;
+          const turnOutcome = "outcome" in turn ? turn.outcome : "failed";
+          const turnError = "error" in turn ? turn.error : undefined;
+          const turnText = "text" in turn ? turn.text : "";
+
+          if (turnOutcome === "cancelled") {
+            verdict = "inconclusive";
+            summary = "Blind review turn was cancelled before producing a verdict.";
+            objections = [
+              {
+                objectionId: `obj-cancelled-${randomUUID().slice(0, 8)}`,
+                severity: "blocking",
+                category: "provenance",
+                summary,
+              },
+            ];
+          } else if (turnOutcome === "failed" || turnOutcome === "stop_unconfirmed") {
+            verdict = "invalid";
+            summary = `Blind review turn failed: ${turnError || "unknown error"}`;
+            objections = [
+              {
+                objectionId: `obj-failed-${randomUUID().slice(0, 8)}`,
+                severity: "blocking",
+                category: "provenance",
+                summary,
+              },
+            ];
+          } else {
+            const rawObj = extractFirstJsonObject(String(turnText || ""));
+            const validated = blindReviewResponseSchema.safeParse(rawObj);
+            if (validated.success) {
+              verdict = validated.data.verdict;
+              summary = validated.data.summary;
+              objections = validated.data.objections.map((o, idx) => ({
+                ...o,
+                objectionId: `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`,
+              }));
+            } else {
+              // Fail closed: malformed or unknown verdict is NEVER coerced to approve.
+              verdict = "invalid";
+              summary = "Blind reviewer response failed structured schema validation (fail-closed).";
+              objections = [
+                {
+                  objectionId: `obj-invalid-${randomUUID().slice(0, 8)}`,
+                  severity: "blocking",
+                  category: "provenance",
+                  summary,
+                },
+              ];
+            }
+          }
+        } catch (err) {
+          verdict = "inconclusive";
+          summary = `Blind review execution failed: ${(err as Error).message}`;
+          objections = [
+            {
+              objectionId: `obj-err-${randomUUID().slice(0, 8)}`,
+              severity: "blocking",
+              category: "provenance",
+              summary,
+            },
+          ];
+        }
+
+        const reqId = requestId || `review-dispatch/${reviewId}`;
+        rt.project.recordAdversarialReview(reqId, {
+          reviewId,
+          attempt: cmd.attempt,
+          bindingId: cmd.bindingId,
+          origin: "harness_dispatch",
+          reviewerProfileId: prof.id,
+          reviewerModel: cmd.reviewerModel ?? sess.model ?? null,
+          reviewerSessionId: sess.sessionId,
+          reviewerTurnId,
+          evidencePacketDigest,
+          verdict,
+          summary,
+          evidenceDigests: [evidencePacketDigest, ev.manifest.artifact, ev.manifest.attempt.source],
+          objections,
+        });
+
+        return {
+          reviewId,
+          attempt: cmd.attempt,
+          bindingId: cmd.bindingId,
+          origin: "harness_dispatch",
+          reviewerProfileId: prof.id,
+          reviewerSessionId: sess.sessionId,
+          reviewerTurnId,
+          evidencePacketDigest,
+          verdict,
+          summary,
+          objections,
+        };
       }
       case "review.objection.decide": {
         const rt = this.requireProject(projectId);
@@ -778,6 +1017,9 @@ export class HostServer {
               lhs: String(p.lhs || "0"),
               rhs: String(p.rhs || "0"),
               symbols: Array.isArray(p.symbols) ? p.symbols.map(String) : undefined,
+              ...(p.assumptions && typeof p.assumptions === "object"
+                ? { assumptions: p.assumptions as Record<string, any> }
+                : {}),
             });
       case "science.units.check":
         return await this.science.checkUnits(p);

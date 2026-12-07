@@ -4,6 +4,7 @@ import type { HarnessModelsResult, HarnessProfile, PermissionMode } from "../../
 import { translate, type Locale } from "../i18n/index.ts";
 import { MathBlock } from "./MathBlock.tsx";
 import { ModelPicker, type ReasoningEffort, type SpeedMode } from "./ModelPicker.tsx";
+import { RichMessageBody } from "./RichMessageBody.tsx";
 
 export type WorkbenchItem = {
   id: string;
@@ -14,7 +15,7 @@ export type WorkbenchItem = {
   passed?: boolean;
   attemptRefs?: string[];
   meta?: string;
-  status?: "thinking" | "streaming" | "done" | "error";
+  status?: "thinking" | "streaming" | "done" | "cancelled" | "error";
   startedAt?: number;
   elapsedMs?: number;
 };
@@ -152,6 +153,12 @@ export function CenterStage(props: Props) {
                         {elapsedSec ? ` · ${elapsedSec}s` : ""}
                       </span>
                     )}
+                    {!isWorking && item.status === "cancelled" && (
+                      <span className="pill warn">{t("center.cancelled")}</span>
+                    )}
+                    {!isWorking && item.status === "error" && (
+                      <span className="pill danger">{t("center.failed")}</span>
+                    )}
                     {!isWorking && item.status === "done" && elapsedSec && (
                       <span className="muted mono" style={{ fontSize: 11 }}>
                         {t("center.workedFor", { sec: elapsedSec })}
@@ -171,9 +178,11 @@ export function CenterStage(props: Props) {
                   <div className="muted" style={{ fontStyle: "italic" }}>
                     {t("center.waitingForResponse")}
                   </div>
+                ) : item.kind === "user" ? (
+                  <div style={{ whiteSpace: "pre-wrap" }}>{item.body}</div>
                 ) : (
-                  <div style={{ whiteSpace: "pre-wrap" }}>
-                    {item.body}
+                  <div>
+                    <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
                     {item.status === "streaming" && <span className="stream-cursor">▍</span>}
                   </div>
                 )}

@@ -79,9 +79,16 @@ export class ScienceWorkerClient {
     }>("cas.verify_oscillator", params);
   }
 
-  verifyIdentityCas(params: { lhs: string; rhs: string; symbols?: string[] }) {
+  verifyIdentityCas(params: {
+    lhs: string;
+    rhs: string;
+    symbols?: string[];
+    assumptions?: Record<string, "real" | "positive" | "nonnegative" | "integer" | "complex">;
+  }) {
     return this.call<{
       passed: boolean;
+      status: "passed" | "failed" | "inconclusive";
+      assumptions: Record<string, string>;
       lhs: string;
       rhs: string;
       simplifiedDiff: string;
@@ -195,7 +202,36 @@ export async function runOscillatorWorkflow(
   });
 
   if (project.results.has(input.attemptId)) {
-    return project.evidence(input.attemptId);
+    const existing = project.evidence(input.attemptId);
+    const recordedCount = existing.verifications?.length ?? 0;
+    if (recordedCount < existing.manifest.checks.length) {
+      for (let i = 0; i < existing.manifest.checks.length; i++) {
+        const c = existing.manifest.checks[i];
+        const engine: VerificationCheck["engine"] = /cas/i.test(c.name)
+          ? "cas"
+          : /unit|pint/i.test(c.name)
+            ? "units"
+            : /ode|scipy|traj/i.test(c.name)
+              ? "ode"
+              : "custom";
+        const verification: VerificationCheck = {
+          checkId: `${input.attemptId}:${engine}:${i}`,
+          targetAttempt: input.attemptId,
+          bindingId: bId,
+          name: c.name,
+          engine,
+          criterion: c.criterion,
+          observed: c.observed,
+          passed: c.passed,
+          blocking: true,
+          sourceDigest: existing.manifest.attempt.source,
+          envDigest: existing.manifest.attempt.environment,
+        };
+        project.recordVerification(`${input.attemptId}/verify/${i}`, verification);
+      }
+      return project.evidence(input.attemptId);
+    }
+    return existing;
   }
   if (!fresh) {
     throw new ServiceError(

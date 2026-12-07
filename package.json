@@ -23,6 +23,7 @@
     "adept": "node src/cli.ts",
     "web": "node src/cli.ts web",
     "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
     "desktop": "electron .",
     "package": "pnpm build && electron-builder --config apps/desktop/builder.cjs --publish never",
     "bench": "node scripts/bench.mjs"

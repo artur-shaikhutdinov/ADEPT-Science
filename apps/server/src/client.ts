@@ -175,8 +175,11 @@ export class HostClient {
       const p = this.pending.get(frame.id);
       if (!p) return;
       this.pending.delete(frame.id);
-      if (frame.ok) p.ok(frame.result);
-      else p.fail(new ServiceError(frame.failure.code, frame.failure.message, frame.failure.details));
+      if (frame.ok === true) p.ok(frame.result);
+      else {
+        const errFrame = frame as { failure: { code: any; message: string; details?: unknown } };
+        p.fail(new ServiceError(errFrame.failure.code, errFrame.failure.message, errFrame.failure.details));
+      }
     } else if (frame.kind === "evt") {
       const specific = this.eventHandlers.get(frame.streamId);
       specific?.(frame);

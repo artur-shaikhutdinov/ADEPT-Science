@@ -2,6 +2,7 @@
 
 Reads one JSON request object from stdin and prints one strict JSON response (allow_nan=False) to stdout.
 """
+import ast
 import json
 import math
 import sys
@@ -11,9 +12,102 @@ import pint
 import scipy
 from scipy.integrate import solve_ivp
 import sympy as sp
-from sympy.parsing.sympy_parser import parse_expr
 
 ureg = pint.UnitRegistry()
+
+SAFE_FUNCS = {
+    "sin": sp.sin,
+    "cos": sp.cos,
+    "tan": sp.tan,
+    "asin": sp.asin,
+    "acos": sp.acos,
+    "atan": sp.atan,
+    "sinh": sp.sinh,
+    "cosh": sp.cosh,
+    "tanh": sp.tanh,
+    "exp": sp.exp,
+    "log": sp.log,
+    "ln": sp.log,
+    "sqrt": sp.sqrt,
+    "Abs": sp.Abs,
+    "abs": sp.Abs,
+    "Rational": sp.Rational,
+    "factorial": sp.factorial,
+}
+
+SAFE_CONSTS = {
+    "pi": sp.pi,
+    "E": sp.E,
+    "I": sp.I,
+    "oo": sp.oo,
+}
+
+ALLOWED_ASSUMPTIONS = {
+    "real": {"real": True},
+    "positive": {"positive": True},
+    "nonnegative": {"nonnegative": True},
+    "integer": {"integer": True},
+    "complex": {"complex": True},
+}
+
+
+def safe_parse_sympy(expr_str: str, sym_map: dict):
+    if not isinstance(expr_str, str) or not expr_str.strip() or len(expr_str) > 2048:
+        raise ValueError("Expression must be a non-empty string up to 2048 characters")
+    try:
+        tree = ast.parse(expr_str.strip(), mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid mathematical expression syntax: {exc.msg}") from None
+
+    def visit(node):
+        if isinstance(node, ast.Expression):
+            return visit(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+                raise ValueError("Unsupported literal in mathematical expression")
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise ValueError("Non-finite float literal")
+            return sp.Integer(node.value) if isinstance(node.value, int) else sp.Float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id in sym_map:
+                return sym_map[node.id]
+            if node.id in SAFE_CONSTS:
+                return SAFE_CONSTS[node.id]
+            raise ValueError(f"Unknown symbol or constant: {node.id}")
+        if isinstance(node, ast.UnaryOp):
+            operand = visit(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return +operand
+            if isinstance(node.op, ast.USub):
+                return -operand
+            raise ValueError("Unsupported unary operator")
+        if isinstance(node, ast.BinOp):
+            left = visit(node.left)
+            right = visit(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            if isinstance(node.op, ast.Pow):
+                if right.is_number and abs(float(right.evalf())) > 1000:
+                    raise ValueError("Exponent magnitude exceeds safety limit (1000)")
+                return left ** right
+            raise ValueError("Unsupported binary operator")
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in SAFE_FUNCS:
+                raise ValueError("Unsupported function call in mathematical expression")
+            if node.keywords:
+                raise ValueError("Keyword arguments are not allowed in mathematical expressions")
+            fn = SAFE_FUNCS[node.func.id]
+            args = [visit(a) for a in node.args]
+            return fn(*args)
+        raise ValueError(f"Unsupported or unsafe expression syntax: {type(node).__name__}")
+
+    return visit(tree)
 
 
 def action_environment():
@@ -52,14 +146,40 @@ def action_cas_verify_identity(params):
     lhs_str = str(params["lhs"])
     rhs_str = str(params["rhs"])
     symbol_names = params.get("symbols") or []
-    local_dict = {}
+    assumptions_in = params.get("assumptions") or {}
+    sym_map = {}
+    used_assumptions = {}
     for name in symbol_names:
-        local_dict[str(name)] = sp.Symbol(str(name), positive=True)
-    lhs = parse_expr(lhs_str, local_dict=local_dict)
-    rhs = parse_expr(rhs_str, local_dict=local_dict)
+        sname = str(name)
+        domain = str(assumptions_in.get(sname, "real"))
+        if domain not in ALLOWED_ASSUMPTIONS:
+            raise ValueError(f"Unsupported assumption '{domain}' for symbol '{sname}'")
+        sym_map[sname] = sp.Symbol(sname, **ALLOWED_ASSUMPTIONS[domain])
+        used_assumptions[sname] = domain
+    for sname, domain in assumptions_in.items():
+        if str(sname) not in sym_map:
+            d_str = str(domain)
+            if d_str not in ALLOWED_ASSUMPTIONS:
+                raise ValueError(f"Unsupported assumption '{d_str}' for symbol '{sname}'")
+            sym_map[str(sname)] = sp.Symbol(str(sname), **ALLOWED_ASSUMPTIONS[d_str])
+            used_assumptions[str(sname)] = d_str
+
+    lhs = safe_parse_sympy(lhs_str, sym_map)
+    rhs = safe_parse_sympy(rhs_str, sym_map)
     diff = sp.simplify(lhs - rhs)
+    if diff == 0:
+        status = "passed"
+        passed = True
+    elif diff.is_zero is False or diff.free_symbols:
+        status = "failed"
+        passed = False
+    else:
+        status = "inconclusive"
+        passed = False
     return {
-        "passed": diff == 0,
+        "passed": passed,
+        "status": status,
+        "assumptions": used_assumptions,
         "lhs": str(lhs),
         "rhs": str(rhs),
         "simplifiedDiff": str(diff),
