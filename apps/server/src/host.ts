@@ -142,7 +142,7 @@ export class HostServer {
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
-  private readonly modelCache = new Map<string, any>();
+  private readonly modelCache = new Map<string, { fetchedAt: number; result: any }>();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
@@ -271,13 +271,10 @@ export class HostServer {
       } catch {}
     }
     conn.cleanups.clear();
-    // Revoke any pending harness approvals owned by the disconnected client.
+    // Release ThreadLeases owned by the disconnected client; revoke approvals only when no leases remain.
     let changed = false;
     for (const rt of this.projects.values()) {
-      const revoked = rt.harness.revokePendingApprovals(
-        { ownerClientId: conn.clientId },
-        "Owning client disconnected",
-      );
+      const revoked = rt.harness.releaseClientLeases(conn.clientId, "Owning client disconnected");
       if (revoked.length > 0) changed = true;
     }
     if (changed) this.broadcastInbox();
@@ -376,7 +373,8 @@ export class HostServer {
     }
     const supervisor = new ScriptSupervisor(project, resolved);
     supervisor.reconcile();
-    const harness = new HarnessManager(project, this.profiles, this.probeEnv);
+    const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
+    const harness = new HarnessManager(project, this.profiles, this.probeEnv, { scienceMcpPath });
     const terminals = new TerminalManager(project.projectId, resolved);
     const jobs = new LogJobs(project.dir);
 
@@ -1176,19 +1174,22 @@ export class HostServer {
       }
       case "harness.models.list": {
         const refresh = Boolean(p.refresh);
+        const TTL_MS = 5 * 60 * 1000;
+        const now = Date.now();
         if (p.profileId) {
           const pid = String(p.profileId);
           const prof = this.profiles.get(pid);
           if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
-          if (!refresh && this.modelCache.has(pid)) {
-            return this.modelCache.get(pid);
+          const cached = this.modelCache.get(pid);
+          if (!refresh && cached && now - cached.fetchedAt < TTL_MS) {
+            return cached.result;
           }
           const res = await discoverHarnessModels(prof, this.probeEnv);
-          this.modelCache.set(pid, res);
+          this.modelCache.set(pid, { fetchedAt: now, result: res });
           return res;
         }
         const byProfile: Record<string, unknown> = {};
-        for (const [k, v] of this.modelCache.entries()) byProfile[k] = v;
+        for (const [k, v] of this.modelCache.entries()) byProfile[k] = v.result;
         return { byProfile };
       }
       case "harness.session.start": {
@@ -1203,6 +1204,7 @@ export class HostServer {
           cwd: p.cwd,
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
+          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
         });
       }
       case "harness.session.list": {
@@ -1233,14 +1235,66 @@ export class HostServer {
           turnId: p.turnId,
           requestId,
           prompt: finalPrompt,
+          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
         });
       }
+      case "harness.turn.queue": {
+        const rt = this.requireProject(projectId);
+        return await rt.harness.queueTurn({
+          sessionId: String(p.sessionId || ""),
+          turnId: p.turnId,
+          requestId,
+          prompt: String(p.prompt || ""),
+          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
+          pinnedModel: p.pinnedModel,
+          ownerClientId: conn.clientId,
+          awaitCompletion: Boolean(p.awaitCompletion),
+        });
+      }
+      case "harness.turn.steer": {
+        const rt = this.requireProject(projectId);
+        return await rt.harness.steerTurn({
+          sessionId: String(p.sessionId || ""),
+          turnId: p.turnId,
+          requestId,
+          prompt: String(p.prompt || ""),
+          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
+          pinnedModel: p.pinnedModel,
+          ownerClientId: conn.clientId,
+          awaitCompletion: p.awaitCompletion !== false,
+        });
+      }
+      case "harness.turn.interrupt":
       case "harness.turn.cancel": {
         const rt = this.requireProject(projectId);
-        return await rt.harness.cancelTurn(String(p.sessionId || ""), p.turnId);
+        return await rt.harness.cancelTurn(
+          String(p.sessionId || ""),
+          p.turnId,
+          typeof p.timeoutMs === "number" ? p.timeoutMs : 4000,
+        );
+      }
+      case "harness.plan.list": {
+        const rt = this.requireProject(projectId);
+        return { plans: rt.harness.listPlans(typeof p.sessionId === "string" ? p.sessionId : undefined) };
+      }
+      case "harness.plan.approve": {
+        const rt = this.requireProject(projectId);
+        return rt.harness.approvePlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+      }
+      case "harness.plan.reject": {
+        const rt = this.requireProject(projectId);
+        return rt.harness.rejectPlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+      }
+      case "harness.lease.acquire": {
+        const rt = this.requireProject(projectId);
+        return rt.harness.acquireLease(String(p.sessionId || ""), conn.clientId);
+      }
+      case "harness.lease.release": {
+        const rt = this.requireProject(projectId);
+        return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
       }
       case "harness.approval.decide": {
         const rt = this.requireProject(projectId);

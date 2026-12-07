@@ -9,6 +9,9 @@ import {
   type HarnessProfile,
   type NormalizedTurnEvent,
   type PermissionMode,
+  type ProposedPlan,
+  type QueuedTurnItem,
+  type ThreadLease,
   type TurnOutcome,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling } from "../../domain/src/index.ts";
@@ -20,6 +23,7 @@ import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
 import type { HarnessTransportHandle } from "./transports/types.ts";
+import { materializeMcpConfig, materializePlaybook } from "./workspace-assets.ts";
 
 export type WireRecord = {
   seq: number;
@@ -40,6 +44,7 @@ type PendingApproval = {
 
 type LiveSession = {
   sessionId: string;
+  remoteSessionId: string;
   profile: HarnessProfile;
   model: string | null;
   permissionMode: PermissionMode;
@@ -50,7 +55,11 @@ type LiveSession = {
   secretValues: string[];
   activeTurnId: string | null;
   activeTurnPromise: Promise<unknown> | null;
+  turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
+  steering: boolean;
   allowSessionApproved: boolean;
+  mcpConfigPath: string;
+  playbookPath: string;
 };
 
 export type StartSessionInput = {
@@ -63,6 +72,8 @@ export type StartSessionInput = {
   cwd?: string;
   ownerClientId?: string | null;
   allowUnverifiedAuth?: boolean;
+  resumeThreadId?: string;
+  scienceMcpPath?: string | null;
 };
 
 export type SendTurnInput = {
@@ -70,25 +81,60 @@ export type SendTurnInput = {
   turnId?: string;
   requestId?: string;
   prompt: string;
+  mode?: "research" | "plan" | "review";
   pinnedModel?: string | null;
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
 };
 
+function buildProposedPlan(sessionId: string, turnId: string, prompt: string, responseText: string): ProposedPlan {
+  const lines = responseText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  const stepLines = lines.filter(l => /^(\d+[.)]|[-*])\s+/.test(l));
+  const steps = (stepLines.length > 0 ? stepLines : [responseText.slice(0, 240) || prompt.slice(0, 240)]).map(
+    (s, idx) => ({
+      id: `step-${idx + 1}`,
+      description: s.replace(/^(\d+[.)]|[-*])\s+/, "").trim(),
+    }),
+  );
+  const titleLine = lines.find(l => l.startsWith("#"))?.replace(/^#+\s*/, "");
+  return {
+    planId: `plan-${randomUUID().slice(0, 12)}`,
+    sessionId,
+    turnId,
+    title: titleLine || `Proposed plan: ${prompt.slice(0, 64)}`,
+    summary: lines.slice(0, 3).join(" ").slice(0, 320),
+    steps,
+    status: "pending",
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export class HarnessManager {
   private readonly project: Project;
   private readonly profiles: ProfileStore;
   private readonly probeEnv: ProbeEnv;
+  private readonly scienceMcpPath: string | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly plans = new Map<string, ProposedPlan>();
+  private readonly leases = new Map<string, Map<string, ThreadLease>>();
   private readonly eventListeners = new Set<(ev: NormalizedTurnEvent) => void>();
   private readonly wireListeners = new Set<(rec: WireRecord) => void>();
 
-  constructor(project: Project, profiles: ProfileStore, probeEnv: ProbeEnv = {}) {
+  constructor(
+    project: Project,
+    profiles: ProfileStore,
+    probeEnv: ProbeEnv = {},
+    opts: { scienceMcpPath?: string | null } = {},
+  ) {
     this.project = project;
     this.profiles = profiles;
     this.probeEnv = probeEnv;
+    this.scienceMcpPath = opts.scienceMcpPath ?? null;
     this.wireDir = path.join(project.dir, "streams", "harness");
     fs.mkdirSync(this.wireDir, { recursive: true });
   }
@@ -203,8 +249,17 @@ export class HarnessManager {
     const cwd = path.resolve(input.cwd ?? this.project.root);
     const model = input.model ?? null;
 
+    const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
+    const playbookPath = materializePlaybook(this.project.root);
+
+    let remoteSessionId = sessionId;
     try {
-      await transport.start(cwd, model, permissionMode);
+      const started = await transport.start(cwd, model, permissionMode, {
+        mcpServers: mcp.servers,
+        mcpConfigPath: mcp.configPath,
+        ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
+      });
+      remoteSessionId = started.remoteSessionId;
     } catch (err) {
       await transport.close().catch(() => {});
       throw err;
@@ -215,6 +270,7 @@ export class HarnessManager {
 
     const live: LiveSession = {
       sessionId,
+      remoteSessionId,
       profile,
       model,
       permissionMode,
@@ -225,9 +281,16 @@ export class HarnessManager {
       secretValues,
       activeTurnId: null,
       activeTurnPromise: null,
+      turnQueue: [],
+      steering: false,
       allowSessionApproved: false,
+      mcpConfigPath: mcp.configPath,
+      playbookPath,
     };
     this.sessions.set(sessionId, live);
+    if (input.ownerClientId) {
+      this.acquireLease(sessionId, input.ownerClientId);
+    }
 
     const event = this.project.commit({
       requestId,
@@ -284,7 +347,11 @@ export class HarnessManager {
     const turnId = input.turnId || randomUUID();
     const requestId = input.requestId || `turn/${turnId}/start`;
     const pinnedModel = input.pinnedModel ?? live.model;
-    const promptDigest = this.project.put(Buffer.from(input.prompt, "utf8"));
+    const effectivePrompt =
+      input.mode === "plan"
+        ? `[PLAN_GATE: Propose a structured step-by-step plan ONLY. Do NOT mutate files or run destructive commands until approved.]\n\n${input.prompt}`
+        : input.prompt;
+    const promptDigest = this.project.put(Buffer.from(effectivePrompt, "utf8"));
 
     // Domain validates MODEL_PIN_VIOLATION before launching turn.
     this.project.commit({
@@ -305,7 +372,7 @@ export class HarnessManager {
       .runTurn({
         sessionId: live.sessionId,
         turnId,
-        prompt: input.prompt,
+        prompt: effectivePrompt,
         model: live.model,
         permissionMode: live.permissionMode,
         onEvent: ev => this.emitEvent(ev),
@@ -393,6 +460,18 @@ export class HarnessManager {
         }
         live.activeTurnId = null;
         live.activeTurnPromise = null;
+        let proposedPlan: ProposedPlan | undefined;
+        if (input.mode === "plan" && result.outcome === "completed") {
+          proposedPlan = buildProposedPlan(live.sessionId, turnId, input.prompt, result.text);
+          this.plans.set(proposedPlan.planId, proposedPlan);
+          this.emitEvent({
+            type: "plan.proposed",
+            sessionId: live.sessionId,
+            turnId,
+            plan: proposedPlan,
+          });
+        }
+        this.drainQueue(live);
         return {
           sessionId: live.sessionId,
           turnId,
@@ -400,6 +479,7 @@ export class HarnessManager {
           text: result.text,
           responseDigest,
           wireStreamId: live.sessionId,
+          ...(proposedPlan ? { proposedPlan } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
         };
@@ -407,6 +487,7 @@ export class HarnessManager {
       .catch(err => {
         live.activeTurnId = null;
         live.activeTurnPromise = null;
+        this.drainQueue(live);
         throw err;
       });
 
@@ -507,7 +588,150 @@ export class HarnessManager {
     return revoked;
   }
 
-  async cancelTurn(sessionId: string, turnId?: string) {
+  private drainQueue(live: LiveSession) {
+    if (live.steering || live.activeTurnId || live.turnQueue.length === 0) return;
+    const next = live.turnQueue.shift()!;
+    void this.sendTurn({ ...next.input, awaitCompletion: false }).catch(() => {});
+  }
+
+  async queueTurn(input: SendTurnInput) {
+    const live = this.sessions.get(input.sessionId);
+    if (!live) {
+      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + input.sessionId);
+    }
+    if (!live.activeTurnId) {
+      return await this.sendTurn(input);
+    }
+    const item: QueuedTurnItem & { input: SendTurnInput } = {
+      queueId: randomUUID(),
+      sessionId: live.sessionId,
+      prompt: input.prompt,
+      mode: input.mode,
+      pinnedModel: input.pinnedModel ?? live.model,
+      enqueuedAt: new Date().toISOString(),
+      input,
+    };
+    live.turnQueue.push(item);
+    const position = live.turnQueue.length;
+    this.emitEvent({
+      type: "turn.queued",
+      sessionId: live.sessionId,
+      queueId: item.queueId,
+      position,
+    });
+    return {
+      sessionId: live.sessionId,
+      queueId: item.queueId,
+      status: "queued",
+      position,
+    };
+  }
+
+  async steerTurn(input: SendTurnInput) {
+    const live = this.sessions.get(input.sessionId);
+    if (!live) {
+      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + input.sessionId);
+    }
+    live.steering = true;
+    try {
+      if (live.activeTurnId) {
+        await this.cancelTurn(live.sessionId, live.activeTurnId, 2000);
+      }
+      if (live.activeTurnId) {
+        // Steering turn goes to the front of the queue if stop was unconfirmed.
+        const item: QueuedTurnItem & { input: SendTurnInput } = {
+          queueId: randomUUID(),
+          sessionId: live.sessionId,
+          prompt: input.prompt,
+          mode: input.mode,
+          pinnedModel: input.pinnedModel ?? live.model,
+          enqueuedAt: new Date().toISOString(),
+          input,
+        };
+        live.turnQueue.unshift(item);
+        return { sessionId: live.sessionId, queueId: item.queueId, status: "queued", position: 1 };
+      }
+      return await this.sendTurn(input);
+    } finally {
+      live.steering = false;
+      this.drainQueue(live);
+    }
+  }
+
+  listPlans(sessionId?: string): ProposedPlan[] {
+    const all = [...this.plans.values()];
+    return sessionId ? all.filter(p => p.sessionId === sessionId) : all;
+  }
+
+  approvePlan(planId: string, reason?: string): ProposedPlan {
+    const plan = this.plans.get(planId);
+    if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
+    plan.status = "approved";
+    plan.decidedAt = new Date().toISOString();
+    if (reason) plan.reason = reason;
+    return { ...plan };
+  }
+
+  rejectPlan(planId: string, reason?: string): ProposedPlan {
+    const plan = this.plans.get(planId);
+    if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
+    plan.status = "rejected";
+    plan.decidedAt = new Date().toISOString();
+    if (reason) plan.reason = reason;
+    return { ...plan };
+  }
+
+  acquireLease(sessionId: string, clientId: string): ThreadLease {
+    let map = this.leases.get(sessionId);
+    if (!map) {
+      map = new Map();
+      this.leases.set(sessionId, map);
+    }
+    const existing = map.get(clientId);
+    if (existing) return existing;
+    const lease: ThreadLease = {
+      leaseId: randomUUID(),
+      sessionId,
+      clientId,
+      acquiredAt: new Date().toISOString(),
+    };
+    map.set(clientId, lease);
+    return lease;
+  }
+
+  releaseLease(sessionId: string, clientId: string): { released: boolean; remainingLeases: number } {
+    const map = this.leases.get(sessionId);
+    if (!map) return { released: false, remainingLeases: 0 };
+    const released = map.delete(clientId);
+    if (map.size === 0) this.leases.delete(sessionId);
+    return { released, remainingLeases: map.size };
+  }
+
+  releaseClientLeases(clientId: string, reason: string): string[] {
+    const revokedAll: string[] = [];
+    const sessionsWithoutLeases = new Set<string>();
+    for (const [sid, map] of [...this.leases.entries()]) {
+      if (map.delete(clientId)) {
+        if (map.size === 0) {
+          this.leases.delete(sid);
+          sessionsWithoutLeases.add(sid);
+        }
+      }
+    }
+    for (const sid of sessionsWithoutLeases) {
+      revokedAll.push(...this.revokePendingApprovals({ sessionId: sid }, reason));
+    }
+    // Also revoke approvals owned directly by clientId on sessions with no remaining active leases.
+    for (const [id, pending] of [...this.pendingApprovals.entries()]) {
+      if (pending.ownerClientId !== clientId) continue;
+      const activeLeases = this.leases.get(pending.sessionId);
+      if (activeLeases && activeLeases.size > 0) continue;
+      revokedAll.push(...this.revokePendingApprovals({ sessionId: pending.sessionId, ownerClientId: clientId }, reason));
+    }
+    return [...new Set(revokedAll)];
+  }
+
+  async cancelTurn(sessionId: string, turnId?: string, timeoutMs = 4000) {
     const live = this.sessions.get(sessionId);
     if (!live) {
       throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + sessionId);
@@ -518,8 +742,36 @@ export class HarnessManager {
     }
     this.revokePendingApprovals({ sessionId }, "Turn cancelled by user");
     await live.transport.cancelTurn(targetTurn);
+    let settled = false;
     if (live.activeTurnPromise) {
-      await Promise.race([live.activeTurnPromise, new Promise(r => setTimeout(r, 4000))]).catch(() => {});
+      settled = await Promise.race([
+        live.activeTurnPromise.then(() => true, () => true),
+        new Promise<boolean>(r => setTimeout(() => r(false), Math.max(50, timeoutMs))),
+      ]);
+    } else {
+      settled = true;
+    }
+    if (!settled) {
+      if (!this.project.turns.get(targetTurn)?.outcome) {
+        const emptyDigest = this.project.put(Buffer.from("", "utf8"));
+        this.project.commit({
+          requestId: `turn/${targetTurn}/complete`,
+          type: "TurnCompleted",
+          data: {
+            sessionId: live.sessionId,
+            turnId: targetTurn,
+            outcome: "stop_unconfirmed",
+            responseDigest: emptyDigest,
+            wireStreamId: live.sessionId,
+            error: "Transport did not confirm turn stop within timeout",
+          },
+        });
+      }
+      return {
+        sessionId,
+        turnId: targetTurn,
+        outcome: "stop_unconfirmed" as TurnOutcome,
+      };
     }
     return {
       sessionId,

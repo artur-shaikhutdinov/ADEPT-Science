@@ -1,11 +1,12 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts";
 import {
   spawnHarnessProcess,
   type HarnessTransportHandle,
+  type TransportStartOptions,
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
@@ -59,6 +60,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     cwd: string,
     model: string | null,
     permissionMode: PermissionMode,
+    options?: TransportStartOptions,
   ): Promise<{ remoteSessionId: string }> {
     const child = spawnHarnessProcess(this.executable, this.args, cwd, this.env);
     this.child = child;
@@ -103,14 +105,30 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     this.send({ method: "initialized" });
 
     const policy = mapCodexPolicy(permissionMode);
-    const s = await this.request("thread/start", {
-      cwd,
-      sandbox: policy.sandbox,
-      approvalPolicy: policy.approvalPolicy,
-      ephemeral: true,
-      ...(model ? { model } : {}),
-    });
-    this.threadId = String(s?.thread?.id || randomUUID());
+    let s: any = null;
+    if (options?.resumeThreadId) {
+      try {
+        s = await this.request("thread/resume", {
+          threadId: options.resumeThreadId,
+          cwd,
+          sandbox: policy.sandbox,
+          approvalPolicy: policy.approvalPolicy,
+          ...(model ? { model } : {}),
+        });
+      } catch {
+        s = null;
+      }
+    }
+    if (!s) {
+      s = await this.request("thread/start", {
+        cwd,
+        sandbox: policy.sandbox,
+        approvalPolicy: policy.approvalPolicy,
+        ephemeral: true,
+        ...(model ? { model } : {}),
+      });
+    }
+    this.threadId = String(s?.thread?.id || options?.resumeThreadId || randomUUID());
     return { remoteSessionId: this.threadId };
   }
 
@@ -122,6 +140,50 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       if (delta) {
         this.activeText += delta;
         turn.onEvent({ type: "text.delta", sessionId: turn.sessionId, turnId: turn.turnId, text: delta });
+      }
+      return;
+    }
+    if (method === "item/started" && turn) {
+      const item = pkt.params?.item ?? pkt.params ?? {};
+      const itemType = String(item.type || "tool");
+      if (itemType !== "agentMessage" && itemType !== "userMessage") {
+        turn.onEvent({
+          type: "tool.call",
+          sessionId: turn.sessionId,
+          turnId: turn.turnId,
+          toolCallId: String(item.id || randomUUID()),
+          name: String(item.command || item.tool || itemType),
+          input: item,
+        });
+      }
+      return;
+    }
+    if (method === "item/completed" && turn) {
+      const item = pkt.params?.item ?? pkt.params ?? {};
+      const itemType = String(item.type || "tool");
+      if (itemType !== "agentMessage" && itemType !== "userMessage") {
+        turn.onEvent({
+          type: "tool.result",
+          sessionId: turn.sessionId,
+          turnId: turn.turnId,
+          toolCallId: String(item.id || ""),
+          status: String(item.status || "completed"),
+          output: item.aggregatedOutput ?? item.output ?? item,
+        });
+      }
+      return;
+    }
+    if (method === "turn/diff/updated" && turn) {
+      const diff = String(pkt.params?.diff ?? pkt.params?.unifiedDiff ?? "");
+      const files = Array.isArray(pkt.params?.files) ? pkt.params.files.map(String) : undefined;
+      if (diff) {
+        turn.onEvent({
+          type: "diff.updated",
+          sessionId: turn.sessionId,
+          turnId: turn.turnId,
+          diff,
+          ...(files ? { files } : {}),
+        });
       }
       return;
     }
@@ -247,8 +309,20 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     } catch {}
     if (child.exitCode === null && child.signalCode === null) {
       const closed = once(child, "close");
+      if (process.platform === "win32" && child.pid) {
+        try {
+          spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+            stdio: "ignore",
+            timeout: 2000,
+            windowsHide: true,
+          });
+        } catch {}
+      }
       child.kill();
       await Promise.race([closed, new Promise(r => setTimeout(r, 1500))]).catch(() => {});
     }
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    child.unref();
   }
 }

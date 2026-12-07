@@ -32,3 +32,9 @@ test("apps/web has zero Node, Electron, storage, execution, harness, or server i
     }
   }
 });
+
+test("packages/contracts/src/browser.ts is 100% browser-safe with zero node: imports", () => {
+  const browserContracts = fs.readFileSync(path.resolve("packages/contracts/src/browser.ts"), "utf8");
+  assert.equal(/from\s+["']node:/.test(browserContracts), false);
+  assert.equal(/require\(\s*["']node:/.test(browserContracts), false);
+});
