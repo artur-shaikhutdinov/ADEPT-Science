@@ -38,6 +38,7 @@ import {
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { TerminalManager } from "./terminal.ts";
+import { StreamHub } from "./stream-hub.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
 import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
 
@@ -68,6 +69,19 @@ export type HostServerOptions = {
   daemonEntry?: string;
 };
 
+function resolveAppAsset(relPath: string): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "..", relPath),
+    path.resolve(here, "../../..", relPath),
+    path.resolve(process.cwd(), relPath),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
 export function resolveHostDir(explicit?: string): string {
   if (explicit) return path.resolve(explicit);
   if (process.env.ADEPT_HOST_DIR) return path.resolve(process.env.ADEPT_HOST_DIR);
@@ -92,6 +106,7 @@ type ProjectRuntime = {
   supervisor: ScriptSupervisor;
   harness: HarnessManager;
   terminals: TerminalManager;
+  streams: StreamHub;
   jobs: LogJobs;
   demoBusy: boolean;
   unsubCommit: () => void;
@@ -398,7 +413,9 @@ export class HostServer {
         } catch {}
       }
     });
+    const streams = new StreamHub(project.dir);
     const unsubHarnessWire = harness.onWire(rec => {
+      streams.append(`wire-${rec.sessionId}`, JSON.stringify(rec) + "\n");
       for (const fn of harnessWireSubs.values()) {
         try {
           fn(rec);
@@ -406,6 +423,7 @@ export class HostServer {
       }
     });
     const unsubTerminalData = terminals.onData(ev => {
+      streams.append(`term-${ev.terminalId}`, ev.data);
       for (const fn of terminalSubs.values()) {
         try {
           fn(ev);
@@ -420,6 +438,7 @@ export class HostServer {
       supervisor,
       harness,
       terminals,
+      streams,
       jobs,
       demoBusy: false,
       unsubCommit,
@@ -457,6 +476,7 @@ export class HostServer {
     rt.terminalSubs.clear();
     rt.terminals.closeAll();
     await rt.harness.closeAll();
+    await rt.streams.close();
     rt.project.close();
     this.projects.delete(rt.projectId);
     this.rootToId.delete(this.normalizeRootKey(rt.root));
@@ -606,11 +626,8 @@ export class HostServer {
         return { exported: dest };
       }
       case "project.notebook": {
-        const fixtureUrl = new URL("../../../fixtures/notebook.json", import.meta.url);
-        const altPath = path.resolve(process.cwd(), "fixtures", "notebook.json");
-        const raw = fs.existsSync(fixtureUrl)
-          ? fs.readFileSync(fixtureUrl, "utf8")
-          : fs.readFileSync(altPath, "utf8");
+        const assetPath = resolveAppAsset("fixtures/notebook.json");
+        const raw = fs.readFileSync(assetPath, "utf8");
         const trace = JSON.parse(raw);
         return trace.map((e: any) => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
       }
@@ -702,14 +719,42 @@ export class HostServer {
         return rt.jobs.cancel(String(p.jobId || ""));
       }
 
+      // --- Out-of-Journal StreamHub (T3 CommandOutputHub pattern) ---
+      case "stream.read": {
+        const rt = this.requireProject(projectId);
+        const sid = String(p.streamId || "");
+        if (!sid) throw new ServiceError("INVALID_REQUEST", "streamId is required");
+        return rt.streams.readTail(sid, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
+      }
+      case "stream.subscribe": {
+        const rt = this.requireProject(projectId);
+        const targetStream = String(p.streamId || "");
+        if (!targetStream) throw new ServiceError("INVALID_REQUEST", "streamId is required");
+        const subId = randomUUID();
+        const unsub = rt.streams.subscribe(targetStream, ev => {
+          conn.send({ kind: "evt", streamId: subId, topic: "stream.chunk", provisional: true, payload: ev });
+        });
+        conn.cleanups.set(subId, unsub);
+        const initial = rt.streams.readTail(targetStream, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
+        return { subscriptionId: subId, ...initial };
+      }
+
       // --- Journal & Review ---
       case "journal.subscribe": {
         const rt = this.requireProject(projectId);
         const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
-        const page = rt.project.subscribe(rt.projectId, after);
         const streamId = randomUUID();
-        let lastSent = page.events.at(-1)?.seq ?? after;
+
+        // Live-first subscription (T3 ws.ts pattern): buffer any live commits during multi-page catch-up
+        // so zero events are dropped past 256 or across the catch-up/live boundary.
+        let catchingUp = true;
+        const catchupQueue: EventRecord[] = [];
+        let lastSent = after;
         const listener = (ev: EventRecord) => {
+          if (catchingUp) {
+            catchupQueue.push(ev);
+            return;
+          }
           if (ev.seq <= lastSent) return;
           lastSent = ev.seq;
           conn.send({
@@ -722,11 +767,46 @@ export class HostServer {
         };
         rt.journalSubs.set(streamId, listener);
         conn.cleanups.set(streamId, () => rt.journalSubs.delete(streamId));
+
+        const firstPage = rt.project.subscribe(rt.projectId, after, 256);
+        lastSent = firstPage.events.at(-1)?.seq ?? after;
+        let cursor = firstPage.nextAfter;
+        const trailingPages: EventRecord[] = [];
+        let pageHasMore = firstPage.hasMore;
+        while (pageHasMore) {
+          const next = rt.project.subscribe(rt.projectId, cursor, 256);
+          for (const ev of next.events) {
+            if (ev.seq > lastSent) {
+              lastSent = ev.seq;
+              trailingPages.push(ev);
+            }
+          }
+          cursor = next.nextAfter;
+          pageHasMore = next.hasMore;
+        }
+        catchingUp = false;
+
+        if (trailingPages.length > 0 || catchupQueue.length > 0) {
+          setImmediate(() => {
+            if (!rt.journalSubs.has(streamId)) return;
+            for (const ev of trailingPages) {
+              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
+            }
+            for (const ev of catchupQueue) {
+              if (ev.seq <= lastSent) continue;
+              lastSent = ev.seq;
+              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
+            }
+          });
+        }
+
         return {
           streamId,
           projectId: rt.projectId,
-          events: page.events,
-          sequence: page.sequence,
+          events: firstPage.events,
+          sequence: firstPage.sequence,
+          hasMore: firstPage.hasMore,
+          nextAfter: firstPage.nextAfter,
           ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
         };
       }

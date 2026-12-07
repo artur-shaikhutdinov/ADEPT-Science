@@ -21,6 +21,7 @@ function findWinSandboxHelper(): string | null {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(here, "adept-win-sandbox.exe"),
+    path.resolve(here, "../dist/adept-win-sandbox.exe"),
     path.resolve(here, "../native/win-sandbox/target/release/adept-win-sandbox.exe"),
     path.resolve(process.cwd(), "dist/adept-win-sandbox.exe"),
     path.resolve(process.cwd(), "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe"),
@@ -31,6 +32,7 @@ function findWinSandboxHelper(): string | null {
 
   // Fallback: compile the tiny Win32 P/Invoke helper once using built-in Windows .NET csc.exe.
   const csSourceCandidates = [
+    path.resolve(here, "../packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs"),
     path.resolve(here, "../native/win-sandbox-cs/AdeptWinSandbox.cs"),
     path.resolve(process.cwd(), "packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs"),
   ];
@@ -277,6 +279,7 @@ export function buildWindowsSpawn(opts: {
     TMP: attemptTmp,
     ADEPT_INPUT_DIR: attemptIn,
     ADEPT_OUTPUT_DIR: attemptOut,
+    PYTHONPATH: attemptIn,
   };
 
   const helperArgs: string[] = [

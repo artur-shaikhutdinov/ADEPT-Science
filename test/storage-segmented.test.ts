@@ -111,3 +111,46 @@ test("storage transparently reads legacy P0/V-01 per-file events and flat CAS ob
     p2.close();
   }
 });
+
+test("incremental SQLite UPSERT touches O(1) rows and O(Delta) warm open falls back cleanly on corrupt snapshot", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-v05-delta-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 }));
+
+  const p1 = new Project(root);
+  try {
+    const h = p1.json({ val: 1 });
+    for (let i = 1; i <= 150; i++) {
+      p1.commit({
+        requestId: `inc-${i}`,
+        type: "GraphNodeUpserted",
+        data: { id: `claim:n-${i}`, kind: "claim", label: `Claim ${i}`, digest: h },
+      });
+    }
+    // Single commit must only upsert O(1) rows, not all 150+ nodes!
+    assert.ok(p1.lastSyncRowsWritten <= 3, `Expected O(1) rows written, got ${p1.lastSyncRowsWritten}`);
+  } finally {
+    p1.close();
+  }
+
+  // Warm open must use snapshot-delta with 0 replayed events.
+  const p2 = new Project(root);
+  try {
+    assert.equal(p2.lastOpenMode, "incremental");
+    assert.equal(p2.warmStartMethod, "snapshot-delta");
+    assert.equal(p2.replayedIntoIndex, 0);
+    assert.equal(p2.events.length, 150);
+  } finally {
+    p2.close();
+  }
+
+  // Corrupt snapshot-head.json -> must fall back cleanly to full replay with identical graph!
+  fs.writeFileSync(path.join(root, ".adept", "snapshot-head.json"), "{corrupt-json");
+  const p3 = new Project(root);
+  try {
+    assert.equal(p3.warmStartMethod, "full-replay");
+    assert.equal(p3.events.length, 150);
+    assert.equal(p3.graphSnapshot().nodes.filter(n => n.kind === "claim").length, 150);
+  } finally {
+    p3.close();
+  }
+});

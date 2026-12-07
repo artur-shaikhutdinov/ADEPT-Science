@@ -10,6 +10,8 @@ module.exports = {
     "fixtures/**",
     "science/**",
     "packages/science/python/**",
+    "packages/execution/native/win-sandbox-cs/**",
+    "!node_modules/**",
     "!**/__pycache__/**",
     "!.p0/**",
     "!comparison/**",
