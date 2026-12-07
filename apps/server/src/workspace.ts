@@ -44,7 +44,8 @@ function safeResolveInProject(root: string, relPath = ""): string {
 }
 
 export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntry[] {
-  const base = path.resolve(root);
+  const resolvedRoot = path.resolve(root);
+  const base = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
   const start = safeResolveInProject(base, relDir);
   if (!fs.existsSync(start)) return [];
   const stat = fs.statSync(start);
