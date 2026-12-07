@@ -9,6 +9,8 @@ if (process.argv.includes("--version")) {
 let nextReqId = 1000;
 let activeTimer: NodeJS.Timeout | null = null;
 let activePromptRpcId: number | string | null = null;
+let stubbornNoCancel = false;
+let receivedMcpServers: any[] = [];
 let pendingPerm = new Map<number, (result: any) => void>();
 
 function send(msg: Record<string, unknown>) {
@@ -54,6 +56,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "session/new") {
+    receivedMcpServers = Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers : [];
     send({ id: msg.id, result: { sessionId: "acp-sess-1" } });
     return;
   }
@@ -64,6 +67,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "session/cancel") {
+    if (stubbornNoCancel) return;
     if (activeTimer) {
       clearInterval(activeTimer);
       activeTimer = null;
@@ -80,6 +84,29 @@ createInterface({ input: process.stdin }).on("line", line => {
     const sessionId = String(msg.params?.sessionId || "acp-sess-1");
     const prompt = String(msg.params?.prompt?.[0]?.text || "");
     activePromptRpcId = msg.id;
+    stubbornNoCancel = prompt.includes("[STUBBORN_SLOW]");
+
+    if (prompt.includes("[CHECK_MCP]")) {
+      const names = receivedMcpServers.map((s: any) => s?.name || "").join(",");
+      sendChunk(sessionId, `MCP_COUNT=${receivedMcpServers.length}:${names}`);
+      activePromptRpcId = null;
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (prompt.includes("[PLAN_GATE:")) {
+      sendChunk(sessionId, "# Oscillator Verification Plan\n1. Verify symbolic period in SymPy\n2. Check SI units with Pint\n");
+      activePromptRpcId = null;
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (prompt.includes("[STUBBORN_SLOW]")) {
+      activeTimer = setInterval(() => {
+        sendChunk(sessionId, ".");
+      }, 200);
+      return;
+    }
 
     if (prompt.includes("[APPROVAL]")) {
       const reqId = ++nextReqId;

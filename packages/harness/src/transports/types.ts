@@ -1,11 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type {
   ApprovalDecision,
+  McpServerConfig,
   NormalizedTurnEvent,
   PermissionMode,
   TokenUsage,
   TurnOutcome,
 } from "../../../contracts/src/index.ts";
+
+export type TransportStartOptions = {
+  mcpServers?: McpServerConfig[];
+  mcpConfigPath?: string;
+  resumeThreadId?: string;
+};
 
 export type ApprovalPromptRequest = {
   approvalId: string;
@@ -33,7 +40,12 @@ export type TurnRunResult = {
 };
 
 export interface HarnessTransportHandle {
-  start(cwd: string, model: string | null, permissionMode: PermissionMode): Promise<{ remoteSessionId: string }>;
+  start(
+    cwd: string,
+    model: string | null,
+    permissionMode: PermissionMode,
+    options?: TransportStartOptions,
+  ): Promise<{ remoteSessionId: string }>;
   runTurn(opts: TurnRunOptions): Promise<TurnRunResult>;
   cancelTurn(turnId: string): Promise<void>;
   close(): Promise<void>;

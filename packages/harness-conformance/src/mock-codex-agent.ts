@@ -53,6 +53,11 @@ createInterface({ input: process.stdin }).on("line", line => {
     return;
   }
 
+  if (msg.method === "thread/resume") {
+    send({ id: msg.id, result: { thread: { id: String(msg.params?.threadId || "thread-resumed-1") }, resumed: true } });
+    return;
+  }
+
   if (msg.method === "turn/interrupt") {
     if (activeTimer) {
       clearInterval(activeTimer);
@@ -101,6 +106,27 @@ createInterface({ input: process.stdin }).on("line", line => {
           send({ method: "turn/completed", params: { turn: { id: turnId, status: "completed" } } });
         }
       }, 40);
+      return;
+    }
+
+    if (prompt.includes("[ITEMS_AND_DIFF]")) {
+      send({
+        method: "item/started",
+        params: { item: { id: "item-cmd-1", type: "commandExecution", command: "python verify.py" } },
+      });
+      send({
+        method: "item/completed",
+        params: { item: { id: "item-cmd-1", type: "commandExecution", status: "completed", aggregatedOutput: "OK\n" } },
+      });
+      send({
+        method: "turn/diff/updated",
+        params: { diff: "--- a/model.py\n+++ b/model.py\n@@ -1 +1 @@\n-k = 4\n+k = 9\n", files: ["model.py"] },
+      });
+      send({ method: "item/agentMessage/delta", params: { delta: "ITEMS_AND_DIFF_OK" } });
+      send({
+        method: "turn/completed",
+        params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 } } },
+      });
       return;
     }
 

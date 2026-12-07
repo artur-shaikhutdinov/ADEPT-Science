@@ -10,6 +10,7 @@ import type {
 import {
   spawnHarnessProcess,
   type HarnessTransportHandle,
+  type TransportStartOptions,
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
@@ -73,6 +74,7 @@ export class AcpTransport implements HarnessTransportHandle {
     cwd: string,
     model: string | null,
     _permissionMode: PermissionMode,
+    options?: TransportStartOptions,
   ): Promise<{ remoteSessionId: string }> {
     const child = spawnHarnessProcess(this.executable, this.args, cwd, this.env);
     this.child = child;
@@ -115,7 +117,13 @@ export class AcpTransport implements HarnessTransportHandle {
       clientInfo: { name: "adept-science", version: "0.0.1" },
     });
 
-    const session = await this.request("session/new", { cwd, mcpServers: [] });
+    const mcpServers = (options?.mcpServers ?? []).map(s => ({
+      name: s.name,
+      command: s.command,
+      args: s.args,
+      env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
+    }));
+    const session = await this.request("session/new", { cwd, mcpServers });
     this.remoteSessionId = String(session?.sessionId || randomUUID());
 
     if (model) {
