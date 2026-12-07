@@ -63,6 +63,7 @@ function controls(action, payload) {
     sourceText: byId("evidence-source")?.textContent ?? "",
     checksText: byId("evidence-checks")?.textContent ?? "",
     diffText: byId("git-diff-view")?.textContent ?? "",
+    hasTerminalInput: Boolean(byId("terminal-input")),
     terminalText: byId("terminal-output")?.textContent ?? "",
     streamText: byId("turn-stream")?.textContent ?? "",
     graphText: byId("graph-panel")?.textContent ?? "",
