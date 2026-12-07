@@ -1,6 +1,6 @@
 import { build } from "esbuild";
-import { mkdir, copyFile, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { mkdir, copyFile, cp, rm } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
@@ -15,7 +15,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
-    external: ["electron"],
+    external: ["electron", "node-pty"],
   }),
   build({
     entryPoints: ["apps/desktop/src/preload.ts"],
@@ -32,7 +32,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
-    external: ["electron"],
+    external: ["electron", "node-pty"],
   }),
   build({
     entryPoints: ["src/cli.ts"],
@@ -41,7 +41,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
-    external: ["electron"],
+    external: ["electron", "node-pty"],
   }),
   build({
     entryPoints: ["src/log-worker.ts"],
@@ -97,6 +97,21 @@ if (existsSync(winSandboxExe)) {
     });
     if (res.status !== 0) {
       console.warn("[build] csc.exe failed to compile adept-win-sandbox.exe:", res.stderr || res.stdout);
+    }
+  }
+}
+
+// Bundle resolved node-pty runtime into dist/node_modules/node-pty so dist/host-daemon.mjs
+// works identically in dev, clean-room os.tmpdir(), and packaged Electron without node_modules bloat.
+const nodePtyPkg = path.resolve("node_modules/node-pty");
+if (existsSync(nodePtyPkg)) {
+  const realNodePty = realpathSync(nodePtyPkg);
+  const destNodePty = path.resolve("dist/node_modules/node-pty");
+  await mkdir(destNodePty, { recursive: true });
+  for (const part of ["package.json", "lib", "build", "prebuilds"]) {
+    const srcPart = path.join(realNodePty, part);
+    if (existsSync(srcPart)) {
+      await cp(srcPart, path.join(destNodePty, part), { recursive: true, dereference: true });
     }
   }
 }

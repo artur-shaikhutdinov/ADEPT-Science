@@ -1,21 +1,26 @@
 import React from "react";
 import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-react";
 import { translate, type Locale } from "../i18n/index.ts";
+import { TerminalPane, type TerminalChunk } from "./TerminalPane.tsx";
 
 export type DrawerTab = "terminal" | "wire" | "logs";
 
 type Props = {
   locale: Locale;
+  theme: "dark" | "light";
   open: boolean;
   tab: DrawerTab;
   onToggleOpen: () => void;
   onSelectTab: (tab: DrawerTab) => void;
   terminalId: string | null;
+  terminalChunks: TerminalChunk[];
   terminalOutput: string;
   onOpenTerminal: () => void;
   onCloseTerminal: () => void;
   onSendTerminal: (cmd: string) => void;
+  onResizeTerminal: (cols: number, rows: number) => void;
   wireRecords: any[];
+  streamOutput: string;
   logState: { count: number; tail: string[]; job: any };
   showBenchControls?: boolean;
   onRunLoad: () => void;
@@ -97,7 +102,7 @@ export function BottomDrawer(props: Props) {
                       data-testid="terminal-input"
                       onKeyDown={e => {
                         if (e.key === "Enter" && cmd.trim()) {
-                          props.onSendTerminal(cmd + "\n");
+                          props.onSendTerminal(cmd + "\r");
                           setCmd("");
                         }
                       }}
@@ -105,9 +110,20 @@ export function BottomDrawer(props: Props) {
                   </>
                 )}
               </div>
-              <pre className="terminal-output" data-testid="terminal-output">
-                {props.terminalOutput || ""}
-              </pre>
+              {props.terminalId ? (
+                <TerminalPane
+                  terminalId={props.terminalId}
+                  theme={props.theme}
+                  chunks={props.terminalChunks}
+                  plainTextMirror={props.terminalOutput}
+                  onSendData={props.onSendTerminal}
+                  onResize={props.onResizeTerminal}
+                />
+              ) : (
+                <pre className="terminal-output" data-testid="terminal-output">
+                  {props.terminalOutput || ""}
+                </pre>
+              )}
             </>
           )}
 
@@ -117,7 +133,7 @@ export function BottomDrawer(props: Props) {
                 ? t("drawer.wireEmpty")
                 : props.wireRecords
                     .slice(-80)
-                    .map(r => `[#${r.seq} ${r.direction}] ${JSON.stringify(r.payload)}`)
+                    .map(r => `[#${r.seq} ${r.direction}] ${JSON.stringify(r.packet ?? r.payload ?? r)}`)
                     .join("\n")}
             </pre>
           )}
@@ -144,8 +160,10 @@ export function BottomDrawer(props: Props) {
                   </span>
                 </div>
               )}
-              <pre className="terminal-output">
-                {props.logState.tail.length > 0 ? props.logState.tail.join("\n") : t("drawer.logsEmpty")}
+              <pre className="terminal-output" data-testid="process-output">
+                {props.logState.tail.length > 0
+                  ? props.logState.tail.join("\n")
+                  : props.streamOutput || t("drawer.logsEmpty")}
               </pre>
             </>
           )}

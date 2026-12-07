@@ -19,6 +19,7 @@ import { translate, type Locale } from "./i18n/index.ts";
 import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./store/outbox.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
+import { stripAnsi, type TerminalChunk } from "./components/TerminalPane.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
@@ -103,6 +104,8 @@ export function App() {
   const [drawerTab, setDrawerTab] = React.useState<DrawerTab>("terminal");
   const [terminalId, setTerminalId] = React.useState<string | null>(null);
   const [terminalOutput, setTerminalOutput] = React.useState("");
+  const [terminalChunks, setTerminalChunks] = React.useState<TerminalChunk[]>([]);
+  const [streamOutput, setStreamOutput] = React.useState("");
   const [wireRecords, setWireRecords] = React.useState<any[]>([]);
   const [logState, setLogState] = React.useState<{ count: number; tail: string[]; job: any }>({
     count: 0,
@@ -343,7 +346,18 @@ export function App() {
           } else if (ev.topic === "harness.wire") {
             setWireRecords(prev => [...prev.slice(-150), payload]);
           } else if (ev.topic === "terminal.data") {
-            setTerminalOutput(prev => (prev + String(payload?.data ?? "")).slice(-128000));
+            const raw = String(payload?.data ?? "");
+            const gen = Number(payload?.ptyGeneration ?? 1);
+            const seq = Number(payload?.seq ?? 0);
+            if (raw) {
+              setTerminalChunks(prev => [...prev.slice(-800), { seq, data: raw, ptyGeneration: gen }]);
+              setTerminalOutput(prev => (prev + stripAnsi(raw)).slice(-128000));
+            }
+          } else if (ev.topic === "stream.chunk") {
+            const text = String(payload?.text ?? "");
+            if (text) {
+              setStreamOutput(prev => (prev + text).slice(-128000));
+            }
           }
         });
 
@@ -753,9 +767,24 @@ export function App() {
     const client = clientRef.current;
     if (!pid || !client) return;
     try {
-      const term = await client.request("terminal.open", {}, { projectId: pid });
+      const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
       setTerminalId(term.terminalId);
+      setTerminalChunks([]);
       setTerminalOutput("");
+      const sub = await client
+        .request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: pid })
+        .catch(() => null);
+      if (sub?.buffer) {
+        const gen = Number(sub.ptyGeneration ?? term.ptyGeneration ?? 1);
+        setTerminalChunks([{ seq: Number(sub.seq ?? 0), data: String(sub.buffer), ptyGeneration: gen, isReplay: true }]);
+        setTerminalOutput(stripAnsi(String(sub.buffer)).slice(-128000));
+      }
+      const streamSub = await client
+        .request("stream.subscribe", { streamId: `terminal:${term.terminalId}` }, { projectId: pid })
+        .catch(() => null);
+      if (streamSub?.text) {
+        setStreamOutput(stripAnsi(String(streamSub.text)).slice(-128000));
+      }
     } catch (err) {
       setAlert((err as Error).message);
     }
@@ -769,6 +798,7 @@ export function App() {
       await client.request("terminal.close", { terminalId }, { projectId: pid });
     } catch {}
     setTerminalId(null);
+    setTerminalChunks([]);
   };
 
   const handleSendTerminal = async (data: string) => {
@@ -781,6 +811,13 @@ export function App() {
       setAlert((err as Error).message);
     }
   };
+
+  const handleResizeTerminal = React.useCallback((cols: number, rows: number) => {
+    const pid = activeProjectRef.current;
+    const client = clientRef.current;
+    if (!pid || !client || !terminalId) return;
+    void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
+  }, [terminalId]);
 
   const handleVerifyStore = async () => {
     const pid = activeProjectRef.current;
@@ -1012,16 +1049,20 @@ export function App() {
 
       <BottomDrawer
         locale={locale}
+        theme={theme}
         open={drawerOpen}
         tab={drawerTab}
         onToggleOpen={() => setDrawerOpen(v => !v)}
         onSelectTab={setDrawerTab}
         terminalId={terminalId}
+        terminalChunks={terminalChunks}
         terminalOutput={terminalOutput}
         onOpenTerminal={() => void handleOpenTerminal()}
         onCloseTerminal={() => void handleCloseTerminal()}
         onSendTerminal={cmd => void handleSendTerminal(cmd)}
+        onResizeTerminal={handleResizeTerminal}
         wireRecords={wireRecords}
+        streamOutput={streamOutput}
         logState={logState}
         showBenchControls={Boolean(bootstrapRef.current?.probeMode)}
         onRunLoad={() => {

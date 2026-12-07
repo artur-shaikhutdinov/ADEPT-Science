@@ -79,22 +79,39 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   assert.match(diff.diff, /-k = 4/);
   assert.match(diff.diff, /\+k = 9/);
 
-  // 3. Interactive terminal.* push streaming
-  const term = await client.request("terminal.open", {}, { projectId: opened.projectId });
+  // 3. Interactive real PTY terminal.* push streaming, resize, UTF-8 Cyrillic, and replay-guard metadata
+  const term = await client.request("terminal.open", { cols: 90, rows: 24 }, { projectId: opened.projectId });
+  assert.equal(term.backend, "node-pty");
+  assert.equal(term.cols, 90);
+  assert.equal(term.rows, 24);
+  assert.ok(term.ptyGeneration >= 1);
+
+  const resized = await client.request(
+    "terminal.resize",
+    { terminalId: term.terminalId, cols: 120, rows: 36 },
+    { projectId: opened.projectId },
+  );
+  assert.equal(resized.resized, true);
+  assert.equal(resized.cols, 120);
+  assert.equal(resized.rows, 36);
+
   let output = "";
   const sub = await client.request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: opened.projectId });
+  assert.equal(sub.isReplay, true);
+  assert.equal(sub.ptyGeneration, term.ptyGeneration);
   client.onStream(sub.streamId, ev => {
     output += String((ev.payload as any)?.data ?? "");
   });
   await client.request(
     "terminal.input",
-    { terminalId: term.terminalId, data: "echo ADEPT_TERM_OK\n" },
+    { terminalId: term.terminalId, data: "echo ADEPT_TERM_OK Привет\n" },
     { projectId: opened.projectId },
   );
-  for (let i = 0; i < 200 && !output.includes("ADEPT_TERM_OK"); i++) {
+  for (let i = 0; i < 200 && (!output.includes("ADEPT_TERM_OK") || !output.includes("Привет")); i++) {
     await pause(50);
   }
   assert.match(output, /ADEPT_TERM_OK/);
+  assert.match(output, /Привет/);
   const closed = await client.request("terminal.close", { terminalId: term.terminalId }, { projectId: opened.projectId });
   assert.equal(closed.closed, true);
 });

@@ -943,6 +943,10 @@ export type TerminalSessionInfo = {
   cwd: string;
   shell: string;
   pid: number;
+  cols: number;
+  rows: number;
+  ptyGeneration: number;
+  backend: "node-pty";
   state: "running" | "exited";
   exitCode: number | null;
 };
@@ -953,6 +957,8 @@ export type TerminalDataEvent = {
   stream: "stdout" | "stderr" | "system";
   data: string;
   seq: number;
+  ptyGeneration: number;
+  isReplay?: boolean;
 };
 
 export type ClientOutboxEntry = {
