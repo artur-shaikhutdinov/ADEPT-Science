@@ -1952,3 +1952,55 @@ html[data-desktop="darwin"] .settings-topbar {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* --- PR-B2.1 Sticky Selected Result Bar & Responsive Inspector Tabs --- */
+.right-pane {
+  container-type: inline-size;
+  container-name: right-inspector;
+}
+
+.selected-result-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 0 10px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tabs {
+  overflow-x: hidden;
+  flex-wrap: nowrap;
+}
+
+.tabs button {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tabs button .tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container right-inspector (max-width: 480px) {
+  .tabs button {
+    padding: 6px 5px;
+    font-size: 11px;
+    gap: 3px;
+  }
+}
+
+@container right-inspector (max-width: 400px) {
+  .tabs button .tab-label {
+    display: none;
+  }
+  .tabs button {
+    padding: 6px 7px;
+  }
+}

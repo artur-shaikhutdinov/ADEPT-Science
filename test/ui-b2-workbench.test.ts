@@ -143,10 +143,50 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     );
     assert.equal(preview.attemptId, "R2");
     assert.equal(preview.bindingId, "oscillator.period");
+    assert.equal(preview.checksCount, 3, "Real oscillator EvidencePacket must deduplicate manifest+verification to 3 checks");
     assert.ok(typeof preview.digest === "string" && preview.digest.length >= 16);
     assert.equal(preview.sourceTruncated, false);
     assert.ok(Array.isArray(preview.includedSections) && preview.includedSections.length >= 3);
     assert.ok(Array.isArray(preview.excludedSections) && preview.excludedSections.length >= 2);
+
+    // P1-1: Verify real oscillator summary & graph have exactly 3 checks per attempt (no 6/6 double counting)
+    const sum = await client.request<any>("project.inspect", {}, { projectId: opened.projectId });
+    const r2Sum = sum.attempts.find((a: any) => a.id === "R2");
+    const errSum = sum.attempts.find((a: any) => a.id === "unit-error");
+    const dR2 = deriveScientificStatuses(r2Sum, [], "oscillator.period");
+    assert.equal(dR2.verification.passedCount, 3);
+    assert.equal(dR2.verification.totalCount, 3);
+    // Truly independent re-check with distinct checkId & criterion MUST be preserved (3 -> 4)
+    const dR2WithIndep = deriveScientificStatuses(
+      {
+        ...r2Sum,
+        verifications: [
+          ...(r2Sum.verifications ?? []),
+          {
+            checkId: "R2:independent-energy:99",
+            name: "Energy conservation",
+            engine: "ode",
+            criterion: "|dE/E| < 1e-6",
+            observed: 1e-8,
+            passed: true,
+          },
+        ],
+      },
+      [],
+      "oscillator.period",
+    );
+    assert.equal(dR2WithIndep.verification.totalCount, 4, "Independent verification check must be preserved");
+    const dErrReal = deriveScientificStatuses(errSum, [], "oscillator.period");
+    assert.equal(
+      new Set(dErrReal.verification.failedNames).size,
+      dErrReal.verification.failedNames.length,
+      "unit-error failedNames must contain zero duplicate check names",
+    );
+    const graphSnap = await client.request<any>("graph.snapshot", {}, { projectId: opened.projectId });
+    const r2CheckNodes = graphSnap.nodes.filter(
+      (n: any) => n.kind === "check" && (n.data?.targetAttempt === "R2" || n.data?.attemptId === "R2"),
+    );
+    assert.equal(r2CheckNodes.length, 3, "Canonical graph must have 3 clean check nodes for R2 (no manifest mirror duplicates)");
 
     // Stale expectedPacketDigest -> REVIEW_CONFLICT
     await assert.rejects(
@@ -294,6 +334,27 @@ test("PR-B2 P1: ScientificSelectionManager Back/Forward, skip deleted, viewport 
   const fwd = mgr.forward(sel => !(sel.projectId === "P1" && sel.objectId === "R2"));
   assert.equal(fwd?.projectId, "P2");
   assert.equal(fwd?.objectId, "R2");
+
+  // PR-B2.1 P1-3: Full 6-step restoration (R1 -> Graph -> depth=1 -> Fullscreen -> click R2 -> Back)
+  const mgr2 = new ScientificSelectionManager();
+  mgr2.select({ projectId: "P1", threadId: "T1", objectKind: "attempt", objectId: "R1", inspectorTab: "evidence" });
+  mgr2.select({
+    projectId: "P1",
+    threadId: "T1",
+    objectKind: "graph",
+    objectId: "R1",
+    inspectorTab: "graph",
+    graphDepth: 1,
+    graphFullscreen: true,
+    graphViewport: { x: 40, y: -20, zoom: 0.9 },
+  });
+  mgr2.select({ projectId: "P1", threadId: "T1", objectKind: "attempt", objectId: "R2", inspectorTab: "evidence" });
+  const restoredGraph = mgr2.back();
+  assert.equal(restoredGraph?.inspectorTab, "graph");
+  assert.equal(restoredGraph?.graphDepth, 1);
+  assert.equal(restoredGraph?.graphFullscreen, true);
+  assert.equal(restoredGraph?.objectId, "R1");
+  assert.deepEqual(restoredGraph?.graphViewport, { x: 40, y: -20, zoom: 0.9 });
 });
 
 test("PR-B2 P1: svgOverlay projects compatible trajectories onto shared axis without stretching shorter curve", () => {
@@ -311,6 +372,11 @@ test("PR-B2 P1: svgOverlay projects compatible trajectories onto shared axis wit
   if (ok.compatible) {
     assert.ok(ok.rightEndX < ok.leftEndX, "Shorter trajectory must terminate strictly before longer trajectory");
     assert.equal(ok.sharedMaxT, pA.maxT);
+    // PR-B2.1 P1-4: Final point in svgA/svgB is at sy=15 (maximum displacement x=+1), so endY must be ~23, NOT hardcoded 105!
+    assert.ok(Math.abs(ok.leftEndY - 23) < 1, `Expected leftEndY near 23, got ${ok.leftEndY}`);
+    assert.ok(Math.abs(ok.rightEndY - 23) < 1, `Expected rightEndY near 23, got ${ok.rightEndY}`);
+    assert.equal(ok.xTicks.length, 5);
+    assert.equal(ok.yTicks.length, 3);
   }
 
   const bad = buildOverlaySvgModel(pA, pCm);
@@ -423,7 +489,10 @@ test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and popul
       assert.equal(items[1].priority, "high");
       const reviewItem = items.find(i => i.kind === "review");
       assert.ok(reviewItem && reviewItem.priority === "normal");
-      assert.ok(items.every(i => typeof i.sourceEventSeq === "number" && Boolean(i.consequenceKey)));
+      assert.ok(
+        items.every(i => typeof i.sourceEventSeq === "number" && Boolean(i.consequenceKey) && Boolean(i.createdAt)),
+        "PR-B2.1 P1-2: All newly committed approvals, objections, and results must expose real ISO createdAt wait times",
+      );
       assert.equal(items.find(i => i.kind === "objection")?.targetAttemptId, "R2");
     } finally {
       proj.close();

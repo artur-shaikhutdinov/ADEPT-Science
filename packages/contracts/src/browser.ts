@@ -61,8 +61,79 @@ export type Command = {
 
 export type EventRecord = Command & { seq: number; fingerprint: string } & (
   | { schema: 1 }
-  | { schema: 2; projectId: string; eventId: string; actor: string; checksum: string }
+  | { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
 );
+
+export type ScientificCheckIdentity = {
+  checkId?: string;
+  name?: string;
+  engine?: string;
+  criterion?: string;
+  observed?: unknown;
+  expected?: unknown;
+  tolerance?: unknown;
+  unit?: string;
+  passed?: boolean;
+  blocking?: boolean;
+  details?: string;
+};
+
+/**
+ * Unified scientific check deduplication shared across Inspector, ComparisonPanel,
+ * EvidencePacket, and tests.
+ *
+ * Rules:
+ * 1. Richer `verifications` entries (carrying engine/expected/tolerance/checkId) are preferred.
+ * 2. Truly independent verifications (distinct `checkId` or distinct `(name, engine, criterion, observed)`)
+ *    are preserved.
+ * 3. `manifest.checks` entries without a specific engine (or `engine === "manifest"`) are treated as
+ *    summary mirrors and suppressed when a richer verification already covers the same normalized `name`
+ *    (and `passed` state), preventing double counting (e.g. 6/6 instead of 3/3).
+ */
+export function deduplicateScientificChecks<T extends ScientificCheckIdentity>(
+  manifestChecks?: readonly T[] | null,
+  verifications?: readonly T[] | null,
+): T[] {
+  const out: T[] = [];
+  const seenCheckIds = new Set<string>();
+  const seenVerifSignatures = new Set<string>();
+  const verifiedNames = new Set<string>();
+
+  for (const v of verifications ?? []) {
+    if (!v || !v.name) continue;
+    const normName = v.name.trim().toLowerCase();
+    const normEngine = (v.engine || "").trim().toLowerCase();
+    const checkId = typeof v.checkId === "string" && v.checkId.trim() ? v.checkId.trim() : "";
+    const sig = `${normName}::${normEngine}::${String(v.criterion ?? "").trim()}::${String(v.observed ?? "")}::${String(v.passed ?? "")}`;
+
+    if (checkId) {
+      if (seenCheckIds.has(checkId)) continue;
+      seenCheckIds.add(checkId);
+    } else {
+      if (seenVerifSignatures.has(sig)) continue;
+      seenVerifSignatures.add(sig);
+    }
+    verifiedNames.add(`${normName}::${String(v.passed ?? "")}`);
+    out.push(v);
+  }
+
+  const seenManifest = new Set<string>();
+  for (const m of manifestChecks ?? []) {
+    if (!m || !m.name) continue;
+    const normName = m.name.trim().toLowerCase();
+    const normEngine = (m.engine || "").trim().toLowerCase();
+    const isManifestMirror = !normEngine || normEngine === "manifest";
+    if (isManifestMirror && verifiedNames.has(`${normName}::${String(m.passed ?? "")}`)) {
+      continue;
+    }
+    const mSig = `${normName}::${normEngine || "manifest"}::${String(m.criterion ?? "").trim()}::${String(m.observed ?? "")}::${String(m.passed ?? "")}`;
+    if (seenManifest.has(mSig) || seenVerifSignatures.has(mSig)) continue;
+    seenManifest.add(mSig);
+    out.push(m);
+  }
+
+  return out;
+}
 
 export function provenance(trace: CellExecution[], id: string) {
   const end = trace.findIndex(e => e.executionId === id);

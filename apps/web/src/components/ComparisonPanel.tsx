@@ -1,9 +1,44 @@
 import React from "react";
 import { Columns2, Layers } from "lucide-react";
-import type { ComparisonReport, ReviewObjection } from "../../../../packages/contracts/src/browser.ts";
+import {
+  deduplicateScientificChecks,
+  type ComparisonReport,
+  type ReviewObjection,
+} from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
-import { deriveScientificStatuses, type AttemptSummaryLike } from "../lib/scientificStatus.ts";
+import {
+  deriveScientificStatuses,
+  type AttemptSummaryLike,
+  type CheckLike,
+} from "../lib/scientificStatus.ts";
 import { buildOverlaySvgModel, parseOscillatorSvg } from "../lib/svgOverlay.ts";
+
+function localizeParamLabel(locale: Locale, key: string): string {
+  const map: Record<string, Parameters<typeof translate>[1]> = {
+    period: "param.period",
+    massKg: "param.massKg",
+    stiffnessNm: "param.stiffnessNm",
+    initialPositionM: "param.initialPositionM",
+    initialVelocityMs: "param.initialVelocityMs",
+    velocityMs: "param.velocityMs",
+    damping: "param.damping",
+    seedUnitError: "param.seedUnitError",
+  };
+  const i18nKey = map[key];
+  return i18nKey ? translate(locale, i18nKey) : key;
+}
+
+function localizeFresh(locale: Locale, f: string): string {
+  if (f === "current") return translate(locale, "inspector.freshnessCurrent");
+  if (f === "stale") return translate(locale, "inspector.freshnessStale");
+  return translate(locale, "inspector.freshnessUnknown");
+}
+
+function localizeDec(locale: Locale, d: string): string {
+  if (d === "accepted") return translate(locale, "inspector.statusAccepted");
+  if (d === "rejected") return translate(locale, "inspector.statusRejected");
+  return translate(locale, "inspector.statusPending");
+}
 
 type Props = {
   locale: Locale;
@@ -47,10 +82,35 @@ export function ComparisonPanel(props: Props) {
 
   if (props.attempts.length < 2) return null;
 
-  const leftRaw = validAttempts.find(s => s.attempt.id === props.leftAttemptId)?.attempt;
-  const rightRaw = validAttempts.find(s => s.attempt.id === props.rightAttemptId)?.attempt;
+  const leftEntry = validAttempts.find(s => s.attempt.id === props.leftAttemptId);
+  const rightEntry = validAttempts.find(s => s.attempt.id === props.rightAttemptId);
+  const leftRaw = leftEntry?.attempt;
+  const rightRaw = rightEntry?.attempt;
+  const leftDerived = leftEntry?.derived ?? null;
+  const rightDerived = rightEntry?.derived ?? null;
   const bothDistinctValid =
     Boolean(leftRaw && rightRaw && props.leftAttemptId !== props.rightAttemptId);
+
+  const leftChecks: CheckLike[] = React.useMemo(
+    () =>
+      deduplicateScientificChecks<CheckLike>(
+        props.leftEvidence?.manifest?.checks ?? leftRaw?.checks ?? [],
+        props.leftEvidence?.verifications ?? leftRaw?.verifications ?? [],
+      ),
+    [props.leftEvidence, leftRaw],
+  );
+  const rightChecks: CheckLike[] = React.useMemo(
+    () =>
+      deduplicateScientificChecks<CheckLike>(
+        props.rightEvidence?.manifest?.checks ?? rightRaw?.checks ?? [],
+        props.rightEvidence?.verifications ?? rightRaw?.verifications ?? [],
+      ),
+    [props.rightEvidence, rightRaw],
+  );
+  const allCheckNames = React.useMemo(
+    () => [...new Set([...leftChecks.map(c => c.name), ...rightChecks.map(c => c.name)])],
+    [leftChecks, rightChecks],
+  );
 
   // Exact pre-rounding delta (B - A) & ratio (B / A) from raw manifest values
   const leftPeriod = leftRaw?.period;
@@ -173,7 +233,7 @@ export function ComparisonPanel(props: Props) {
             </thead>
             <tbody>
               <tr>
-                <td className="mono">period [s]</td>
+                <td>{localizeParamLabel(props.locale, "period")}</td>
                 <td className="mono">{leftPeriod !== undefined ? leftPeriod.toFixed(6) : "—"}</td>
                 <td className="mono">{rightPeriod !== undefined ? rightPeriod.toFixed(6) : "—"}</td>
                 <td className="mono">
@@ -188,7 +248,7 @@ export function ComparisonPanel(props: Props) {
                   typeof lv === "number" && typeof rv === "number" ? rv - lv : null;
                 return (
                   <tr key={k} className={changed ? "compare-row-diff" : ""}>
-                    <td className="mono">{k}</td>
+                    <td>{localizeParamLabel(props.locale, k)}</td>
                     <td className="mono">{lv !== undefined ? String(lv) : "—"}</td>
                     <td className="mono">{rv !== undefined ? String(rv) : "—"}</td>
                     <td className="mono">
@@ -204,6 +264,95 @@ export function ComparisonPanel(props: Props) {
             </tbody>
           </table>
 
+          {leftDerived && rightDerived && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div className="section-header" style={{ padding: 0 }}>{t("inspector.compareStatusesTitle")}</div>
+              <table className="compare-table" data-testid="compare-statuses-table">
+                <thead>
+                  <tr>
+                    <th>{t("inspector.compareParam")}</th>
+                    <th>{props.leftAttemptId} (A)</th>
+                    <th>{props.rightAttemptId} (B)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>{t("inspector.dimFreshness")}</td>
+                    <td>{localizeFresh(props.locale, leftDerived.freshness)}</td>
+                    <td>{localizeFresh(props.locale, rightDerived.freshness)}</td>
+                  </tr>
+                  <tr>
+                    <td>{t("inspector.dimChecks")}</td>
+                    <td className="mono">
+                      {leftDerived.verification.passedCount}/{leftDerived.verification.totalCount}
+                    </td>
+                    <td className="mono">
+                      {rightDerived.verification.passedCount}/{rightDerived.verification.totalCount}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>{t("inspector.dimDecision")}</td>
+                    <td>{localizeDec(props.locale, leftDerived.decision.status)}</td>
+                    <td>{localizeDec(props.locale, rightDerived.decision.status)}</td>
+                  </tr>
+                  <tr>
+                    <td>{t("inspector.dimPublication")}</td>
+                    <td>
+                      {leftDerived.publication.status === "published"
+                        ? t("inspector.published")
+                        : t("inspector.unbound")}
+                    </td>
+                    <td>
+                      {rightDerived.publication.status === "published"
+                        ? t("inspector.published")
+                        : t("inspector.unbound")}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {allCheckNames.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div className="section-header" style={{ padding: 0 }}>{t("inspector.compareChecksTitle")}</div>
+              <table className="compare-table" data-testid="compare-checks-table">
+                <thead>
+                  <tr>
+                    <th>{t("inspector.compareCheckName")}</th>
+                    <th>{t("inspector.compareTolerance")}</th>
+                    <th>{props.leftAttemptId} (A)</th>
+                    <th>{props.rightAttemptId} (B)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allCheckNames.map(name => {
+                    const lc = leftChecks.find(c => c.name === name);
+                    const rc = rightChecks.find(c => c.name === name);
+                    const tolText =
+                      lc?.tolerance !== undefined
+                        ? `±${lc.tolerance}${lc.unit ? ` ${lc.unit}` : ""}`
+                        : rc?.tolerance !== undefined
+                          ? `±${rc.tolerance}${rc.unit ? ` ${rc.unit}` : ""}`
+                          : lc?.criterion ?? rc?.criterion ?? "—";
+                    return (
+                      <tr key={name}>
+                        <td>{name}</td>
+                        <td className="mono">{tolText}</td>
+                        <td className="mono">
+                          {lc ? `${lc.passed ? "✓" : "✕"} ${String(lc.observed)}` : "—"}
+                        </td>
+                        <td className="mono">
+                          {rc ? `${rc.passed ? "✓" : "✕"} ${String(rc.observed)}` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {props.mode === "overlay" ? (
             "reason" in overlayModel ? (
               <div className="muted" style={{ fontSize: 11.5 }}>
@@ -211,9 +360,28 @@ export function ComparisonPanel(props: Props) {
               </div>
             ) : (
               <div className="compare-overlay-box" data-testid="compare-svg-overlay">
-                <svg viewBox="0 0 500 220" width="100%" role="img" aria-label={t("inspector.compareOverlay")}>
+                <svg viewBox="0 0 500 228" width="100%" role="img" aria-label={t("inspector.compareOverlay")}>
                   <rect x="44" y="18" width="440" height="174" fill="var(--bg-app)" stroke="var(--border)" />
                   <line x1="44" y1="105" x2="484" y2="105" stroke="var(--border-strong)" strokeDasharray="3 3" />
+                  {overlayModel.xTicks.map((tk, idx) => (
+                    <g key={`xt-${idx}`}>
+                      <line x1={tk.px} y1="192" x2={tk.px} y2="196" stroke="var(--text-muted)" />
+                      {idx > 0 && idx < overlayModel.xTicks.length - 1 && (
+                        <line x1={tk.px} y1="18" x2={tk.px} y2="192" stroke="var(--border)" strokeOpacity="0.45" />
+                      )}
+                      <text x={tk.px} y="206" fontSize="9.5" textAnchor="middle" fill="var(--text-muted)">
+                        {tk.label}
+                      </text>
+                    </g>
+                  ))}
+                  {overlayModel.yTicks.map((yk, idx) => (
+                    <g key={`yt-${idx}`}>
+                      <line x1="40" y1={yk.py} x2="44" y2={yk.py} stroke="var(--text-muted)" />
+                      <text x="37" y={yk.py + 3} fontSize="9.5" textAnchor="end" fill="var(--text-muted)">
+                        {yk.label}
+                      </text>
+                    </g>
+                  ))}
                   <polyline
                     points={overlayModel.leftPolyline}
                     fill="none"
@@ -227,11 +395,22 @@ export function ComparisonPanel(props: Props) {
                     strokeWidth="2"
                     strokeDasharray="6 4"
                   />
-                  <circle cx={overlayModel.leftEndX} cy="105" r="3" fill="#2563eb" />
-                  <circle cx={overlayModel.rightEndX} cy="105" r="3" fill="#ea580c" />
-                  <text x="44" y="210" fontSize="10" fill="var(--text-muted)">
-                    t = 0…{overlayModel.sharedMaxT.toPrecision(4)} {overlayModel.unitT} · x ∈ ±
-                    {overlayModel.sharedMaxAbsX.toPrecision(4)} {overlayModel.unitX}
+                  <circle
+                    cx={overlayModel.leftEndX}
+                    cy={overlayModel.leftEndY}
+                    r="3.5"
+                    fill="#2563eb"
+                    data-testid="compare-end-marker-left"
+                  />
+                  <circle
+                    cx={overlayModel.rightEndX}
+                    cy={overlayModel.rightEndY}
+                    r="3.5"
+                    fill="#ea580c"
+                    data-testid="compare-end-marker-right"
+                  />
+                  <text x="44" y="222" fontSize="9.5" fill="var(--text-muted)">
+                    t [{overlayModel.unitT}] · x [{overlayModel.unitX}]
                   </text>
                   <line x1="315" y1="10" x2="335" y2="10" stroke="#2563eb" strokeWidth="2" />
                   <text x="340" y="14" fontSize="10" fill="var(--text-primary)">

@@ -38,6 +38,7 @@ import {
   type ActiveTurnRecord,
 } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
+import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
 import { ReviewDispatchModal, type EvidencePacketPreview } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
@@ -68,10 +69,47 @@ function readSaved<T extends string>(key: string, fallback: T): T {
   }
 }
 
+type ThreadModelPref = {
+  harnessId: string;
+  modelPin: string;
+  reasoning: ReasoningEffort;
+  speed: SpeedMode;
+};
+
+const THREAD_MODEL_PREFS_KEY = "adept.threadModelPrefs.v1";
+
+function loadThreadModelPrefs(): Record<string, ThreadModelPref> {
+  try {
+    const raw = localStorage.getItem(THREAD_MODEL_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveThreadModelPref(key: string, pref: ThreadModelPref) {
+  try {
+    const all = loadThreadModelPrefs();
+    all[key] = pref;
+    all.__last__ = pref;
+    localStorage.setItem(THREAD_MODEL_PREFS_KEY, JSON.stringify(all));
+  } catch {}
+}
+
 function formatReceiptNotice(locale: Locale, r: Receipt): string {
+  const decNorm = (r.decision ?? "").toLowerCase();
+  const localizedDecision = (
+    decNorm === "accepted"
+      ? translate(locale, "inspector.statusAccepted")
+      : decNorm === "rejected"
+        ? translate(locale, "inspector.statusRejected")
+        : r.decision
+  ).toLowerCase();
   return translate(locale, "inspector.receiptLine", {
     candidate: r.candidate,
-    decision: r.decision.toLowerCase(),
+    decision: localizedDecision,
     actor: r.actor ?? "unknown",
     seq: r.seq,
   });
@@ -130,10 +168,16 @@ function AppInner() {
   const [probeMap, setProbeMap] = React.useState<Record<string, { cliStatus: string; authStatus: string }>>({});
   const [modelsByProfile, setModelsByProfile] = React.useState<Record<string, HarnessModelsResult>>({});
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
-  const [selectedHarness, setSelectedHarness] = React.useState("codex");
+  const [selectedHarness, setSelectedHarness] = React.useState(() => {
+    const last = loadThreadModelPrefs().__last__;
+    return last?.harnessId || "codex";
+  });
   const [reviewerHarness, setReviewerHarness] = React.useState("kimi");
   const [reviewerModelPin, setReviewerModelPin] = React.useState("");
-  const [modelPin, setModelPin] = React.useState("");
+  const [modelPin, setModelPin] = React.useState(() => {
+    const last = loadThreadModelPrefs().__last__;
+    return last?.modelPin || "";
+  });
   const [reviewModalOpen, setReviewModalOpen] = React.useState(false);
   const [reviewPreview, setReviewPreview] = React.useState<EvidencePacketPreview | null>(null);
   const [loadingReviewPreview, setLoadingReviewPreview] = React.useState(false);
@@ -145,14 +189,22 @@ function AppInner() {
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
   const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
   const [rightEvidence, setRightEvidence] = React.useState<any>(null);
+  const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
+  const [graphFullscreen, setGraphFullscreen] = React.useState(false);
+  const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const compareReqSeqRef = React.useRef(0);
-  const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() =>
-    readSaved("adept.reasoning", "medium"),
-  );
-  const [speed, setSpeed] = React.useState<SpeedMode>(() => readSaved("adept.speed", "standard"));
+  const restoringThreadPrefRef = React.useRef(false);
+  const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
+    const last = loadThreadModelPrefs().__last__;
+    return last?.reasoning || readSaved("adept.reasoning", "medium");
+  });
+  const [speed, setSpeed] = React.useState<SpeedMode>(() => {
+    const last = loadThreadModelPrefs().__last__;
+    return last?.speed || readSaved("adept.speed", "standard");
+  });
   const [mode, setMode] = React.useState<ComposerMode>("research");
   const [permissionMode, setPermissionMode] = React.useState<PermissionMode>("supervised");
   const [prompt, setPrompt] = React.useState("");
@@ -244,6 +296,36 @@ function AppInner() {
   } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
 
   useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
+
+  // Per-thread harness & model persistence across thread switches and restarts
+  React.useEffect(() => {
+    if (!activeProjectId || !activeThreadId) return;
+    const key = makeThreadKey(activeProjectId, activeThreadId);
+    const prefs = loadThreadModelPrefs();
+    const saved = prefs[key];
+    if (saved) {
+      restoringThreadPrefRef.current = true;
+      setSelectedHarness(saved.harnessId || "codex");
+      setModelPin(saved.modelPin || "");
+      if (saved.reasoning) setReasoning(saved.reasoning);
+      if (saved.speed) setSpeed(saved.speed);
+      queueMicrotask(() => {
+        restoringThreadPrefRef.current = false;
+      });
+    }
+  }, [activeProjectId, activeThreadId]);
+
+  React.useEffect(() => {
+    if (restoringThreadPrefRef.current) return;
+    const key =
+      activeProjectId && activeThreadId ? makeThreadKey(activeProjectId, activeThreadId) : "__last__";
+    saveThreadModelPref(key, {
+      harnessId: selectedHarness,
+      modelPin,
+      reasoning,
+      speed,
+    });
+  }, [activeProjectId, activeThreadId, selectedHarness, modelPin, reasoning, speed]);
 
   useLayer({
     id: "overlay-left-rail",
@@ -939,13 +1021,14 @@ function AppInner() {
     });
   }, [activeProjectId, compareLeftId, compareRightId]);
 
-  const handleOpenCrossReviewModal = async () => {
+  const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
     const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
     if (!originProjectId || !client) return;
     const attempts: any[] = summary?.attempts ?? [];
+    const candidateId = overrideAttemptId ?? selectedAttemptId;
     const targetAttempt =
-      (selectedAttemptId && attempts.some(a => a.id === selectedAttemptId) ? selectedAttemptId : null) ??
+      (candidateId && attempts.some(a => a.id === candidateId) ? candidateId : null) ??
       attempts[attempts.length - 1]?.id ??
       null;
     if (!targetAttempt) {
@@ -1332,22 +1415,33 @@ function AppInner() {
     } catch {}
   };
 
-  const handleLoadEvidence = async (attemptId: string, pushHistory = true) => {
+  const handleLoadEvidence = async (
+    attemptId: string,
+    opts: { pushHistory?: boolean; targetTab?: InspectorTab; preserveScroll?: boolean } = {},
+  ) => {
+    const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
     const pid = activeProjectRef.current;
     const client = clientRef.current;
     if (!pid || !client) return;
     setSelectedAttemptId(attemptId);
     setRightRailOpen(true);
-    setInspectorTab("evidence");
+    setInspectorTab(targetTab);
     if (pushHistory) {
       selectionRef.current.select({
         projectId: pid,
         threadId: useAppStore.getState().getSlice(pid).activeThreadId,
         objectKind: "attempt",
         objectId: attemptId,
-        inspectorTab: "evidence",
+        inspectorTab: targetTab,
         filter,
         scrollPosition: 0,
+        graphDepth,
+        graphFullscreen,
+        focusedNodeId: graphFocusedNodeId,
+        compare:
+          compareLeftId && compareRightId
+            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
+            : undefined,
       });
       selectionRef.current.saveToStorage();
       setNavVersion(v => v + 1);
@@ -1359,14 +1453,58 @@ function AppInner() {
         return; // Discard stale RPC response from previous project or earlier R1->R2->R1 click
       }
       setEvidence(ev);
-      requestAnimationFrame(() => {
-        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
-      });
+      if (!preserveScroll) {
+        requestAnimationFrame(() => {
+          if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+        });
+      }
     } catch (err) {
       if (selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
         setAlert((err as Error).message, pid);
       }
     }
+  };
+
+  const handleSelectInspectorTab = (nextTab: InspectorTab) => {
+    const pid = activeProjectRef.current;
+    setInspectorTab(nextTab);
+    if (pid) {
+      selectionRef.current.select({
+        projectId: pid,
+        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
+        objectKind: nextTab === "graph" ? "graph" : nextTab === "notebook" ? "notebook" : "attempt",
+        objectId: selectedAttemptId || "root",
+        inspectorTab: nextTab,
+        filter,
+        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
+        graphDepth,
+        graphFullscreen,
+        focusedNodeId: graphFocusedNodeId,
+        compare:
+          compareLeftId && compareRightId
+            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
+            : undefined,
+      });
+      selectionRef.current.saveToStorage();
+      setNavVersion(v => v + 1);
+    }
+  };
+
+  const handleSelectAttemptFromGraph = (attemptId: string) => {
+    const pid = activeProjectRef.current;
+    if (pid) {
+      // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
+      selectionRef.current.updateCurrent({
+        inspectorTab: "graph",
+        graphDepth,
+        graphFullscreen,
+        focusedNodeId: graphFocusedNodeId,
+        filter,
+        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
+      });
+    }
+    setGraphFullscreen(false);
+    void handleLoadEvidence(attemptId, { pushHistory: true, targetTab: "evidence" });
   };
 
   const applyRestoredSelection = async (sel: ScientificSelection | null) => {
@@ -1376,14 +1514,32 @@ function AppInner() {
       await subscribeToProject(sel.projectId);
     }
     if (sel.filter !== undefined) setFilter(sel.filter);
+    if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
+    setGraphFullscreen(Boolean(sel.graphFullscreen));
+    setGraphFocusedNodeId(sel.focusedNodeId ?? null);
+    if (sel.compare) {
+      setCompareLeftId(sel.compare.leftAttemptId);
+      setCompareRightId(sel.compare.rightAttemptId);
+      setCompareMode(sel.compare.mode);
+    }
     setRightRailOpen(true);
     setInspectorTab(sel.inspectorTab);
-    if (sel.objectKind === "attempt" && sel.objectId) {
-      await handleLoadEvidence(sel.objectId, false);
+    if (sel.objectId && sel.objectId !== "root") {
+      await handleLoadEvidence(sel.objectId, {
+        pushHistory: false,
+        targetTab: sel.inspectorTab,
+        preserveScroll: true,
+      });
     }
     if (sel.scrollPosition !== undefined) {
       requestAnimationFrame(() => {
         if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = sel.scrollPosition!;
+      });
+    }
+    if (sel.focusTestId) {
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-testid="${sel.focusTestId}"]`) as HTMLElement | null;
+        el?.focus();
       });
     }
   };
@@ -2140,7 +2296,7 @@ function AppInner() {
                   isFullscreen={isNarrow}
                   onCloseOverlay={() => setRightRailOpen(false)}
                   tab={inspectorTab}
-                  onSelectTab={setInspectorTab}
+                  onSelectTab={handleSelectInspectorTab}
                   canNavBack={navVersion >= 0 && selectionRef.current.canBack()}
                   canNavForward={navVersion >= 0 && selectionRef.current.canForward()}
                   onNavBack={handleNavBack}
@@ -2155,9 +2311,24 @@ function AppInner() {
                   compareMode={compareMode}
                   leftEvidence={leftEvidence}
                   rightEvidence={rightEvidence}
-                  onChangeCompareLeft={setCompareLeftId}
-                  onChangeCompareRight={setCompareRightId}
-                  onChangeCompareMode={setCompareMode}
+                  onChangeCompareLeft={id => {
+                    setCompareLeftId(id);
+                    selectionRef.current.updateCurrent({
+                      compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
+                    });
+                  }}
+                  onChangeCompareRight={id => {
+                    setCompareRightId(id);
+                    selectionRef.current.updateCurrent({
+                      compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
+                    });
+                  }}
+                  onChangeCompareMode={m => {
+                    setCompareMode(m);
+                    selectionRef.current.updateCurrent({
+                      compare: { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: m },
+                    });
+                  }}
                   graphViewport={
                     activeProjectId
                       ? selectionRef.current.getGraphViewport(activeProjectId, selectedAttemptId || "root")
@@ -2167,6 +2338,26 @@ function AppInner() {
                     if (activeProjectId) {
                       selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
                     }
+                  }}
+                  graphDepth={graphDepth}
+                  onChangeGraphDepth={d => {
+                    setGraphDepth(d);
+                    selectionRef.current.updateCurrent({ graphDepth: d });
+                  }}
+                  graphFullscreen={graphFullscreen}
+                  onChangeGraphFullscreen={fs => {
+                    setGraphFullscreen(fs);
+                    selectionRef.current.updateCurrent({ graphFullscreen: fs });
+                  }}
+                  graphFocusedNodeId={graphFocusedNodeId}
+                  onChangeGraphFocusedNodeId={id => {
+                    setGraphFocusedNodeId(id);
+                    selectionRef.current.updateCurrent({ focusedNodeId: id });
+                  }}
+                  onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
+                  onOpenReviewModal={attemptId => {
+                    setSelectedAttemptId(attemptId);
+                    void handleOpenCrossReviewModal(attemptId);
                   }}
                   reviewConflict={reviewConflict}
                   onDismissConflict={() => setReviewConflict(null)}

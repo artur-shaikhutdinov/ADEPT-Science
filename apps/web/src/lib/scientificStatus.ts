@@ -1,4 +1,8 @@
-import type { Receipt, ReviewObjection } from "../../../../packages/contracts/src/browser.ts";
+import {
+  deduplicateScientificChecks,
+  type Receipt,
+  type ReviewObjection,
+} from "../../../../packages/contracts/src/browser.ts";
 
 export type CheckLike = {
   name: string;
@@ -62,16 +66,7 @@ export function deduplicateChecks(
   manifestChecks?: CheckLike[] | null,
   extraVerifications?: CheckLike[] | null,
 ): CheckLike[] {
-  const seen = new Set<string>();
-  const out: CheckLike[] = [];
-  for (const c of [...(manifestChecks ?? []), ...(extraVerifications ?? [])]) {
-    if (!c || !c.name) continue;
-    const key = `${c.name.trim().toLowerCase()}::${(c.engine || "manifest").trim().toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(c);
-  }
-  return out;
+  return deduplicateScientificChecks(manifestChecks, extraVerifications);
 }
 
 /**

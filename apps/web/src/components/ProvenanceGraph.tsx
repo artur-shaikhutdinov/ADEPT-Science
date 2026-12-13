@@ -21,8 +21,28 @@ type Props = {
   selectedAttemptId?: string | null;
   savedViewport?: GraphViewportState;
   onViewportChange?: (vp: GraphViewportState) => void;
+  depth?: GraphDepth;
+  onChangeDepth?: (d: GraphDepth) => void;
+  fullscreen?: boolean;
+  onChangeFullscreen?: (fs: boolean) => void;
+  focusedNodeId?: string | null;
+  onChangeFocusedNodeId?: (id: string | null) => void;
   onSelectAttempt: (attemptId: string) => void;
 };
+
+function localizeNodeKind(locale: Locale, kind: string): string {
+  const map: Record<string, Parameters<typeof translate>[1]> = {
+    project: "graph.kindProject",
+    binding: "graph.kindBinding",
+    attempt: "graph.kindAttempt",
+    artifact: "graph.kindArtifact",
+    check: "graph.kindCheck",
+    review: "graph.kindReview",
+    objection: "graph.kindObjection",
+  };
+  const key = map[kind];
+  return key ? translate(locale, key) : kind;
+}
 
 const COLUMN_BY_KIND: Record<string, number> = {
   project: 0,
@@ -83,11 +103,29 @@ export function ProvenanceGraph(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(locale, k, v);
 
-  const [depth, setDepth] = React.useState<GraphDepth>(2);
-  const [fullscreen, setFullscreen] = React.useState(false);
+  const [localDepth, setLocalDepth] = React.useState<GraphDepth>(2);
+  const [localFullscreen, setLocalFullscreen] = React.useState(false);
   const [kindFilter, setKindFilter] = React.useState<string>("all");
-  const [focusedNodeId, setFocusedNodeId] = React.useState<string | null>(null);
+  const [localFocusedNodeId, setLocalFocusedNodeId] = React.useState<string | null>(null);
   const rfRef = React.useRef<ReactFlowInstance | null>(null);
+
+  const depth = props.depth ?? localDepth;
+  const setDepth = (next: GraphDepth | ((prev: GraphDepth) => GraphDepth)) => {
+    const val = typeof next === "function" ? next(depth) : next;
+    setLocalDepth(val);
+    props.onChangeDepth?.(val);
+  };
+  const fullscreen = props.fullscreen ?? localFullscreen;
+  const setFullscreen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const val = typeof next === "function" ? next(fullscreen) : next;
+    setLocalFullscreen(val);
+    props.onChangeFullscreen?.(val);
+  };
+  const focusedNodeId = props.focusedNodeId !== undefined ? props.focusedNodeId : localFocusedNodeId;
+  const setFocusedNodeId = (id: string | null) => {
+    setLocalFocusedNodeId(id);
+    props.onChangeFocusedNodeId?.(id);
+  };
 
   useLayer({
     id: "provenance-graph-fullscreen",
@@ -126,26 +164,104 @@ export function ProvenanceGraph(props: Props) {
     if (!graph) return { nodes: [], edges: [] };
     const keptIds = collectSubgraphIds(graph, anchorId, depth);
     const keptNodes = graph.nodes.filter(n => keptIds.has(n.id));
-    const colCounts = new Map<number, number>();
+
+    // Swimlane layout grouped by attempt so full graphs spread evenly across horizontal bands
+    // instead of piling checks into a single tall vertical column.
+    const attemptNodes = keptNodes.filter(n => n.kind === "attempt");
+    const attemptRowStart = new Map<string, number>();
+    const attemptBandHeight = new Map<string, number>();
+
+    const childrenByAttempt = new Map<string, { artifacts: typeof keptNodes; checks: typeof keptNodes; reviews: typeof keptNodes; objections: typeof keptNodes }>();
+    for (const a of attemptNodes) {
+      childrenByAttempt.set(a.id, { artifacts: [], checks: [], reviews: [], objections: [] });
+    }
+    const orphanByKind = new Map<string, typeof keptNodes>();
+
+    for (const n of keptNodes) {
+      if (n.kind === "project" || n.kind === "binding" || n.kind === "attempt") continue;
+      const attemptId = String((n.data as Record<string, unknown> | undefined)?.attemptId ?? (n.data as Record<string, unknown> | undefined)?.targetAttempt ?? (n.data as Record<string, unknown> | undefined)?.attempt ?? "");
+      const bucket = attemptId ? childrenByAttempt.get(`attempt:${attemptId}`) : undefined;
+      if (bucket) {
+        if (n.kind === "artifact") bucket.artifacts.push(n);
+        else if (n.kind === "check") bucket.checks.push(n);
+        else if (n.kind === "review") bucket.reviews.push(n);
+        else if (n.kind === "objection") bucket.objections.push(n);
+        else bucket.checks.push(n);
+      } else {
+        const arr = orphanByKind.get(n.kind) ?? [];
+        arr.push(n);
+        orphanByKind.set(n.kind, arr);
+      }
+    }
+
+    let cursorY = 20;
+    const ROW_H = 66;
+    for (const a of attemptNodes) {
+      const b = childrenByAttempt.get(a.id)!;
+      // Checks laid out in 2 compact columns per attempt band
+      const checkRows = Math.max(1, Math.ceil(b.checks.length / 2));
+      const revRows = Math.max(1, b.reviews.length, b.objections.length);
+      const bandRows = Math.max(1, b.artifacts.length, checkRows, revRows);
+      const bandPx = bandRows * ROW_H + 26;
+      attemptRowStart.set(a.id, cursorY);
+      attemptBandHeight.set(a.id, bandPx);
+      cursorY += bandPx;
+    }
+
+    const totalHeight = Math.max(cursorY, 160);
+    const posById = new Map<string, { x: number; y: number }>();
+
+    const projNodes = keptNodes.filter(n => n.kind === "project");
+    projNodes.forEach((n, idx) => {
+      posById.set(n.id, { x: 20, y: Math.max(20, totalHeight / 2 - 30) + idx * 72 });
+    });
+    const bindNodes = keptNodes.filter(n => n.kind === "binding");
+    bindNodes.forEach((n, idx) => {
+      posById.set(n.id, { x: 230, y: Math.max(20, totalHeight / 2 - 30) + idx * 72 });
+    });
+
+    for (const a of attemptNodes) {
+      const baseY = attemptRowStart.get(a.id) ?? 20;
+      const bandPx = attemptBandHeight.get(a.id) ?? ROW_H;
+      const b = childrenByAttempt.get(a.id)!;
+      posById.set(a.id, { x: 440, y: baseY + Math.max(0, (bandPx - 64) / 2) });
+      b.artifacts.forEach((n, i) => posById.set(n.id, { x: 645, y: baseY + i * ROW_H }));
+      b.checks.forEach((n, i) => {
+        const subCol = i % 2;
+        const subRow = Math.floor(i / 2);
+        posById.set(n.id, { x: 855 + subCol * 192, y: baseY + subRow * ROW_H });
+      });
+      b.reviews.forEach((n, i) => posById.set(n.id, { x: 1245, y: baseY + i * ROW_H }));
+      b.objections.forEach((n, i) => posById.set(n.id, { x: 1455, y: baseY + i * ROW_H }));
+    }
+
+    let orphanY = cursorY + 20;
+    for (const [kind, list] of orphanByKind.entries()) {
+      const col = COLUMN_BY_KIND[kind] ?? 3;
+      list.forEach((n, i) => {
+        posById.set(n.id, { x: 20 + col * 205, y: orphanY + i * ROW_H });
+      });
+      orphanY += list.length * ROW_H + 16;
+    }
+
     const rfNodes: Node[] = keptNodes.map(n => {
-      const col = COLUMN_BY_KIND[n.kind] ?? 3;
-      const row = colCounts.get(col) ?? 0;
-      colCounts.set(col, row + 1);
       const accent = COLOR_BY_KIND[n.kind] ?? "#64748b";
       const isSelected = n.id === anchorId || (selectedAttemptId && n.id === `attempt:${selectedAttemptId}`);
+      const pos = posById.get(n.id) ?? { x: 20, y: 20 };
       return {
         id: n.id,
-        position: { x: col * 186, y: row * 68 },
-        data: { label: `${n.label} (${n.kind})`, kind: n.kind, rawLabel: n.label },
+        position: pos,
+        data: { label: `${n.label} (${localizeNodeKind(locale, n.kind)})`, kind: n.kind, rawLabel: n.label },
         style: {
           background: isSelected ? "var(--accent-soft)" : "var(--bg-elevated)",
           color: "var(--text-primary)",
           border: isSelected ? `2px solid var(--accent-text)` : `1px solid ${accent}`,
           borderLeft: `4px solid ${accent}`,
-          borderRadius: 6,
-          fontSize: 11,
-          padding: "5px 8px",
-          width: 164,
+          borderRadius: 7,
+          fontSize: 12,
+          lineHeight: 1.3,
+          padding: "6px 9px",
+          width: 178,
         },
       };
     });
@@ -159,13 +275,13 @@ export function ProvenanceGraph(props: Props) {
         style: { stroke: "var(--border-strong)" },
       }));
     return { nodes: rfNodes, edges: rfEdges };
-  }, [graph, anchorId, depth, selectedAttemptId]);
+  }, [graph, anchorId, depth, selectedAttemptId, locale]);
 
   const handleFit = React.useCallback(() => {
     const inst = rfRef.current;
     if (!inst) return;
     requestAnimationFrame(() => {
-      void inst.fitView({ padding: 0.16, duration: 180 });
+      void inst.fitView({ padding: 0.18, maxZoom: 1.2, duration: 150 });
     });
   }, []);
 

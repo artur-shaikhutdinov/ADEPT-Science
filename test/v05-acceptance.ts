@@ -164,8 +164,11 @@ try {
 
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-checks");
-    const checkState = await win.state(s => s.streamText.includes("SymPy") && s.streamText.includes("Pint"), "SymPy + Pint cards rendered");
-    record("oscillator-and-checks", { cards: checkState.cards, userProjectIsolated: true });
+    const checkState = await win.state(
+      s => s.streamText.includes("SymPy") && s.streamText.includes("Pint") && !s.needsYouText.includes("No data"),
+      "SymPy + Pint cards rendered and Needs You displays real wait time (not No data)",
+    );
+    record("oscillator-and-checks", { cards: checkState.cards, userProjectIsolated: true, realWaitTime: true });
 
     // 5. Record a blocking adversarial review objection in the isolated sample project, verify R2 accept is blocked, resolve it via UI, then cross-review.
     const sampleDir = path.join(hostDir, "samples", "oscillator");
@@ -239,12 +242,30 @@ try {
       notebookBadge: nbState.hasNotebookBadge,
     });
 
-    // 6. Verify <= 2 selections from figure to producing script & checks, plus R9 empty filter & SVG overlay comparison.
+    // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).
     await win.run("click", "tab-evidence");
     let clicks = 0;
     await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
     clicks++;
-    await win.state(s => s.hasFigure && s.hasCompareOverlay, "figure and SVG overlay comparison rendered");
+    const evState = await win.state(
+      s =>
+        s.hasFigure &&
+        s.hasCompareOverlay &&
+        s.hasSelectedActions &&
+        s.hasCompareStatusesTable &&
+        s.hasCompareChecksTable &&
+        s.r2StatusText.includes("3/3") &&
+        !s.r2StatusText.includes("6/6"),
+      "figure, sticky actions, 3/3 deduplicated checks, and enriched ComparisonPanel rendered",
+    );
+    assert.ok(
+      Number.isFinite(evState.endMarkerLeftCy) && Math.abs(evState.endMarkerLeftCy - 105) > 5,
+      `Left SVG end marker must sit on actual curve endpoint (not hardcoded 105), got ${evState.endMarkerLeftCy}`,
+    );
+    assert.ok(
+      Number.isFinite(evState.endMarkerRightCy) && Math.abs(evState.endMarkerRightCy - 105) > 5,
+      `Right SVG end marker must sit on actual curve endpoint (not hardcoded 105), got ${evState.endMarkerRightCy}`,
+    );
     await win.run("click", "figure-to-source-btn"); // Click 2: jump directly to producing script & checks
     clicks++;
     const provState = await win.state(
@@ -254,12 +275,29 @@ try {
     assert.ok(clicks <= 2, "Expected <= 2 clicks from figure to source/checks");
     record("figure-to-source-within-2-clicks", { clicks, sourceOpen: provState.sourceOpen });
 
-    // Verify searching non-existent attempt R9 hides unrelated figure and shows filter-empty-state
-    await win.run("type", { id: "attempt-filter-input", value: "R9" });
+    // Measure real DOM input-to-paint latency and verify R9 empty filter + zoom 100/150/200%
+    const paintRes = await win.run("measureFilterPaintMs", "R9");
+    assert.ok(
+      typeof paintRes.paintMs === "number" && paintRes.paintMs >= 0 && paintRes.paintMs <= 100,
+      `Expected real DOM filter paint latency <= 100ms, got ${paintRes.paintMs}ms`,
+    );
     await win.state(s => s.hasFilterEmpty && !s.hasFigure, "R9 empty filter hides unrelated figure");
     await win.run("click", "filter-reset-btn");
     await win.state(s => !s.hasFilterEmpty && s.cards === 3, "Reset filter restores all 3 attempts");
-    record("pr-b2-empty-filter-and-overlay", { emptyFilterPassed: true, overlayRendered: true });
+
+    for (const z of [1.0, 1.5, 2.0]) {
+      const zState = await win.run("setZoom", z);
+      assert.ok(zState.tabsOverflowPx <= 2, `Inspector tabs overflowed by ${zState.tabsOverflowPx}px at zoom ${z * 100}%`);
+    }
+    await win.run("setZoom", 1.0);
+    await win.run("click", "pill-run-R2");
+    await win.state(s => s.canAccept, "R2 inspector open and ready to accept after zoom check");
+    record("pr-b2-empty-filter-and-overlay", {
+      emptyFilterPassed: true,
+      overlayRendered: true,
+      domPaintMs: Number(paintRes.paintMs.toFixed(2)),
+      zoomChecked: [100, 150, 200],
+    });
 
     // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree on sampleDir (and thread history persists).
     await win.run("accept");
