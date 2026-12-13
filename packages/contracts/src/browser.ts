@@ -1031,3 +1031,31 @@ export type HarnessModelsResult = {
   message?: string;
 };
 
+export type ThreadTriageBucket = "pinned" | "active" | "working" | "settled" | "archived";
+
+export type ThreadMessageItem = {
+  id: string;
+  kind: "user" | "assistant" | "cas" | "units" | "review" | "plan";
+  title: string;
+  body: string;
+  tex?: string;
+  passed?: boolean;
+  attemptRefs?: string[];
+  meta?: string;
+  status?: "thinking" | "streaming" | "done" | "cancelled" | "error";
+  startedAt?: number;
+  elapsedMs?: number;
+  plan?: ProposedPlan;
+};
+
+export type ResearchThread = {
+  threadId: string;
+  projectId: string;
+  title: string;
+  triage: ThreadTriageBucket;
+  items: ThreadMessageItem[];
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string | null;
+};
+

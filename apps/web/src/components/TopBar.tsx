@@ -1,5 +1,5 @@
 import React from "react";
-import { Atom, CheckCircle2, Command, Moon, Play, ShieldCheck, Sun, Wifi, WifiOff } from "lucide-react";
+import { Atom, Command, Moon, PanelLeft, PanelRight, Sun, Wifi, WifiOff } from "lucide-react";
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
@@ -9,12 +9,13 @@ type Props = {
   connection: ConnectionState;
   projectName: string;
   sequence: number | null;
-  busy: boolean;
+  leftRailOpen: boolean;
+  rightRailOpen: boolean;
+  onToggleLeftRail: () => void;
+  onToggleRightRail: () => void;
   onSetLocale: (loc: Locale) => void;
   onToggleTheme: () => void;
   onOpenPalette: () => void;
-  onRunOscillator: () => void;
-  onVerifyStore: () => void;
 };
 
 export function TopBar(props: Props) {
@@ -35,6 +36,14 @@ export function TopBar(props: Props) {
   return (
     <header className="topbar">
       <div className="topbar-left">
+        <button
+          className={`ghost icon-only ${props.leftRailOpen ? "active-toggle" : ""}`}
+          onClick={props.onToggleLeftRail}
+          title={t("topbar.toggleLeftRail")}
+          data-testid="toggle-left-rail"
+        >
+          <PanelLeft size={14} />
+        </button>
         <span className="brand">
           <Atom size={16} />
           <span>{t("app.title")}</span>
@@ -53,25 +62,6 @@ export function TopBar(props: Props) {
       </div>
 
       <div className="topbar-right">
-        <button
-          className="primary"
-          disabled={props.busy || props.connection !== "connected"}
-          onClick={props.onRunOscillator}
-          data-testid="topbar-run-oscillator"
-        >
-          <Play size={13} />
-          {props.busy ? t("topbar.working") : t("topbar.runOscillator")}
-        </button>
-
-        <button
-          disabled={props.busy || props.connection !== "connected"}
-          onClick={props.onVerifyStore}
-          data-testid="topbar-verify"
-        >
-          <ShieldCheck size={13} />
-          {t("topbar.verify")}
-        </button>
-
         <button onClick={props.onOpenPalette} data-testid="cmd-palette-open" title="Ctrl+K">
           <Command size={13} />
           {t("topbar.commandPalette")}
@@ -95,8 +85,17 @@ export function TopBar(props: Props) {
           </button>
         </div>
 
-        <button onClick={props.onToggleTheme} data-testid="theme-toggle" title="Theme">
+        <button onClick={props.onToggleTheme} data-testid="theme-toggle" title={t("palette.toggleTheme")}>
           {props.theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+        </button>
+
+        <button
+          className={`ghost icon-only ${props.rightRailOpen ? "active-toggle" : ""}`}
+          onClick={props.onToggleRightRail}
+          title={t("topbar.toggleRightRail")}
+          data-testid="toggle-right-rail"
+        >
+          <PanelRight size={14} />
         </button>
       </div>
     </header>

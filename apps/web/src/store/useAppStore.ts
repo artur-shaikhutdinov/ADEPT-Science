@@ -1,0 +1,231 @@
+import { create } from "zustand";
+import type { ProposedPlan, ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
+import type { DrawerTab } from "../components/BottomDrawer.tsx";
+import type { InspectorTab } from "../components/RightInspector.tsx";
+
+export type ProjectUiSlice = {
+  threads: ResearchThread[];
+  activeThreadId: string | null;
+  draftStash: string[];
+  promptHistory: string[];
+  plans: ProposedPlan[];
+  activeStreamIds: string[];
+  undoArchived: { threadId: string; title: string; prevTriage: ResearchThread["triage"] } | null;
+};
+
+function emptySlice(): ProjectUiSlice {
+  return {
+    threads: [],
+    activeThreadId: null,
+    draftStash: [],
+    promptHistory: [],
+    plans: [],
+    activeStreamIds: [],
+    undoArchived: null,
+  };
+}
+
+type AppUiState = {
+  leftRailOpen: boolean;
+  rightRailOpen: boolean;
+  drawerOpen: boolean;
+  drawerTab: DrawerTab;
+  inspectorTab: InspectorTab;
+  paletteOpen: boolean;
+  customAcpModalOpen: boolean;
+  threadSearchOpen: boolean;
+  threadSearchQuery: string;
+  byProject: Record<string, ProjectUiSlice>;
+
+  setLeftRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setRightRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setDrawerOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setDrawerTab: (tab: DrawerTab) => void;
+  setInspectorTab: (tab: InspectorTab) => void;
+  setPaletteOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setCustomAcpModalOpen: (v: boolean) => void;
+  setThreadSearchOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setThreadSearchQuery: (q: string) => void;
+
+  getSlice: (projectId: string | null) => ProjectUiSlice;
+  setProjectThreads: (projectId: string, threads: ResearchThread[], activeThreadId?: string | null) => void;
+  setActiveThreadId: (projectId: string, threadId: string | null) => void;
+  updateActiveThreadItems: (
+    projectId: string,
+    updater: (prev: ThreadMessageItem[]) => ThreadMessageItem[],
+  ) => ThreadMessageItem[];
+  setProjectStreamIds: (projectId: string, streamIds: string[]) => void;
+  stashDraft: (projectId: string, draft: string) => void;
+  popDraft: (projectId: string, index: number) => string;
+  pushPromptHistory: (projectId: string, prompt: string) => void;
+  upsertPlan: (projectId: string, plan: ProposedPlan) => void;
+  setUndoArchived: (
+    projectId: string,
+    info: ProjectUiSlice["undoArchived"],
+  ) => void;
+};
+
+export const useAppStore = create<AppUiState>((set, get) => ({
+  leftRailOpen: true,
+  rightRailOpen: true,
+  drawerOpen: false,
+  drawerTab: "terminal",
+  inspectorTab: "evidence",
+  paletteOpen: false,
+  customAcpModalOpen: false,
+  threadSearchOpen: false,
+  threadSearchQuery: "",
+  byProject: {},
+
+  setLeftRailOpen: v =>
+    set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
+  setRightRailOpen: v =>
+    set(s => ({ rightRailOpen: typeof v === "function" ? v(s.rightRailOpen) : v })),
+  setDrawerOpen: v =>
+    set(s => ({ drawerOpen: typeof v === "function" ? v(s.drawerOpen) : v })),
+  setDrawerTab: drawerTab => set({ drawerTab }),
+  setInspectorTab: inspectorTab => set({ inspectorTab }),
+  setPaletteOpen: v =>
+    set(s => ({ paletteOpen: typeof v === "function" ? v(s.paletteOpen) : v })),
+  setCustomAcpModalOpen: customAcpModalOpen => set({ customAcpModalOpen }),
+  setThreadSearchOpen: v =>
+    set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
+  setThreadSearchQuery: threadSearchQuery => set({ threadSearchQuery }),
+
+  getSlice: projectId => {
+    if (!projectId) return emptySlice();
+    return get().byProject[projectId] ?? emptySlice();
+  },
+
+  setProjectThreads: (projectId, threads, activeThreadId) =>
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      const nextActive =
+        activeThreadId !== undefined
+          ? activeThreadId
+          : prev.activeThreadId && threads.some(t => t.threadId === prev.activeThreadId)
+            ? prev.activeThreadId
+            : threads[0]?.threadId ?? null;
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, threads, activeThreadId: nextActive },
+        },
+      };
+    }),
+
+  setActiveThreadId: (projectId, threadId) =>
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, activeThreadId: threadId },
+        },
+      };
+    }),
+
+  updateActiveThreadItems: (projectId, updater) => {
+    let result: ThreadMessageItem[] = [];
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      const tid = prev.activeThreadId ?? prev.threads[0]?.threadId ?? null;
+      if (!tid) return s;
+      const nextThreads = prev.threads.map(th => {
+        if (th.threadId !== tid) return th;
+        result = updater(th.items);
+        return { ...th, items: result, updatedAt: new Date().toISOString() };
+      });
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, threads: nextThreads, activeThreadId: tid },
+        },
+      };
+    });
+    return result;
+  },
+
+  setProjectStreamIds: (projectId, activeStreamIds) =>
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, activeStreamIds },
+        },
+      };
+    }),
+
+  stashDraft: (projectId, draft) =>
+    set(s => {
+      const trimmed = draft.trim();
+      if (!trimmed) return s;
+      const prev = s.byProject[projectId] ?? emptySlice();
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, draftStash: [trimmed, ...prev.draftStash].slice(0, 8) },
+        },
+      };
+    }),
+
+  popDraft: (projectId, index) => {
+    const prev = get().byProject[projectId] ?? emptySlice();
+    const picked = prev.draftStash[index] ?? "";
+    set(s => {
+      const cur = s.byProject[projectId] ?? emptySlice();
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: {
+            ...cur,
+            draftStash: cur.draftStash.filter((_, i) => i !== index),
+          },
+        },
+      };
+    });
+    return picked;
+  },
+
+  pushPromptHistory: (projectId, prompt) =>
+    set(s => {
+      const trimmed = prompt.trim();
+      if (!trimmed) return s;
+      const prev = s.byProject[projectId] ?? emptySlice();
+      const filtered = prev.promptHistory.filter(x => x !== trimmed);
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, promptHistory: [trimmed, ...filtered].slice(0, 40) },
+        },
+      };
+    }),
+
+  upsertPlan: (projectId, plan) =>
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      const idx = prev.plans.findIndex(p => p.planId === plan.planId);
+      const plans =
+        idx >= 0
+          ? prev.plans.map(p => (p.planId === plan.planId ? plan : p))
+          : [plan, ...prev.plans];
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, plans },
+        },
+      };
+    }),
+
+  setUndoArchived: (projectId, undoArchived) =>
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, undoArchived },
+        },
+      };
+    }),
+}));

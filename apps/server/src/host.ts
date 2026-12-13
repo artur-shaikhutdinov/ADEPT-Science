@@ -39,6 +39,7 @@ import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/sc
 import { LogJobs } from "../../../src/jobs.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
+import { ThreadStore } from "./threads.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
 import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
 
@@ -107,6 +108,7 @@ type ProjectRuntime = {
   harness: HarnessManager;
   terminals: TerminalManager;
   streams: StreamHub;
+  threads: ThreadStore;
   jobs: LogJobs;
   demoBusy: boolean;
   unsubCommit: () => void;
@@ -376,6 +378,7 @@ export class HostServer {
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, { scienceMcpPath });
     const terminals = new TerminalManager(project.projectId, resolved);
+    const threads = new ThreadStore(project.projectId, project.dir);
     const jobs = new LogJobs(project.dir);
 
     const journalSubs = new Map<string, (e: EventRecord) => void>();
@@ -437,6 +440,7 @@ export class HostServer {
       harness,
       terminals,
       streams,
+      threads,
       jobs,
       demoBusy: false,
       unsubCommit,
@@ -808,14 +812,49 @@ export class HostServer {
           ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
         };
       }
-      case "journal.unsubscribe": {
-        const streamId = String(p.streamId || "");
+      case "journal.unsubscribe":
+      case "stream.unsubscribe":
+      case "harness.events.unsubscribe":
+      case "harness.wire.unsubscribe":
+      case "terminal.unsubscribe": {
+        const streamId = String(p.streamId || p.subscriptionId || "");
         const fn = conn.cleanups.get(streamId);
         if (fn) {
           fn();
           conn.cleanups.delete(streamId);
         }
         return { unsubscribed: Boolean(fn) };
+      }
+      case "thread.list": {
+        const rt = this.requireProject(projectId);
+        return { threads: rt.threads.list(Boolean(p.includeArchived)) };
+      }
+      case "thread.history": {
+        const rt = this.requireProject(projectId);
+        return rt.threads.history(String(p.threadId || ""));
+      }
+      case "thread.create": {
+        const rt = this.requireProject(projectId);
+        return rt.threads.create({
+          ...(typeof p.title === "string" ? { title: p.title } : {}),
+          ...(p.triage ? { triage: p.triage } : {}),
+        });
+      }
+      case "thread.update": {
+        const rt = this.requireProject(projectId);
+        return rt.threads.update(String(p.threadId || ""), {
+          ...(typeof p.title === "string" ? { title: p.title } : {}),
+          ...(p.triage ? { triage: p.triage } : {}),
+          ...(Array.isArray(p.items) ? { items: p.items } : {}),
+        });
+      }
+      case "thread.archive": {
+        const rt = this.requireProject(projectId);
+        return rt.threads.archive(String(p.threadId || ""));
+      }
+      case "thread.restore": {
+        const rt = this.requireProject(projectId);
+        return rt.threads.restore(String(p.threadId || ""), p.triage);
       }
       case "journal.receipt": {
         const rt = this.requireProject(projectId);

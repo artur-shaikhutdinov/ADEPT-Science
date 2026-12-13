@@ -20,3 +20,18 @@ test("apps/web EN and RU i18n catalogs have 100% key and placeholder parity", ()
     assert.deepEqual(placeholders(ru[k]), placeholders(en[k]), `Placeholder mismatch for ${k}`);
   }
 });
+
+test("apps/web components avoid stray hardcoded English labels in JSX buttons and headings", () => {
+  const dir = path.resolve("apps/web/src/components");
+  const files = fs.readdirSync(dir).filter(f => f.endsWith(".tsx"));
+  // Allowed technical/short literals: EN, RU, Ctrl+K, @run:R2, @binding:oscillator.period, ×, +, -
+  const forbidden = /<(?:button|h1|h2|h3)\b[^>]*>\s*([A-Z][a-z]{3,}(?:\s+[A-Za-z]+)*)\s*<\/(?:button|h1|h2|h3)>/g;
+  const violations: string[] = [];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8");
+    for (const m of src.matchAll(forbidden)) {
+      violations.push(`${f}: "${m[1]}"`);
+    }
+  }
+  assert.deepEqual(violations, [], `Hardcoded English JSX labels found: ${violations.join(", ")}`);
+});
