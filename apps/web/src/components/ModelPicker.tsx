@@ -61,6 +61,7 @@ type Props = {
   reasoning: ReasoningEffort;
   speed: SpeedMode;
   permissionMode: PermissionMode;
+  openRequestSeq?: number;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
   onChangeReasoning: (r: ReasoningEffort) => void;
@@ -92,12 +93,21 @@ export function ModelPicker(props: Props) {
     const triggerEl = rootRef.current;
     if (!triggerEl) return;
     const rect = triggerEl.getBoundingClientRect();
+    const minTop = 46; // Strictly below 40px TopBar drag region
     const width = Math.min(660, window.innerWidth - 24);
-    const height = Math.min(410, window.innerHeight - 24);
+    const availAbove = Math.max(220, rect.top - (minTop + 8));
+    const maxHeight = Math.min(410, window.innerHeight - (minTop + 12), availAbove);
     const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
-    const top = Math.max(12, rect.top - height - 8);
-    setPopoverStyle({ position: "fixed", left, top, width, zIndex: 900 });
+    const top = Math.max(minTop, rect.top - maxHeight - 8);
+    setPopoverStyle({ position: "fixed", left, top, width, maxHeight, zIndex: 900 });
   }, []);
+
+  React.useEffect(() => {
+    if (props.openRequestSeq && props.openRequestSeq > 0) {
+      setProviderTab(props.selectedHarness || "favorites");
+      setOpen(true);
+    }
+  }, [props.openRequestSeq]);
 
   React.useEffect(() => {
     if (props.selectedHarness && !props.modelsByProfile[props.selectedHarness]) {
@@ -201,11 +211,20 @@ export function ModelPicker(props: Props) {
   }, [allChoices, favorites, providerTab, q]);
 
   const activeHarness = props.harnesses.find(h => h.id === props.selectedHarness);
+  const activeProfileModels = props.modelsByProfile[props.selectedHarness];
   const activeChoice = allChoices.find(
     c => c.harnessId === props.selectedHarness && c.modelId === props.modelPin,
   );
   const activeHarnessName = activeHarness?.name ?? props.selectedHarness;
-  const activeModelLabel = props.modelPin ? activeChoice?.label ?? props.modelPin : t("picker.defaultModel");
+  const resolvedDefault = activeProfileModels?.resolvedDefaultModel;
+  const activeModelLabel = props.modelPin
+    ? activeChoice?.label ?? props.modelPin
+    : resolvedDefault
+      ? resolvedDefault
+      : t("picker.defaultModel");
+  const triggerTitle = !props.modelPin && resolvedDefault
+    ? t("picker.defaultResolved", { model: resolvedDefault })
+    : activeModelLabel;
 
   const efforts =
     activeChoice?.reasoningEfforts && activeChoice.reasoningEfforts.length > 0
@@ -221,6 +240,7 @@ export function ModelPicker(props: Props) {
       <button
         type="button"
         className="model-picker-trigger"
+        title={triggerTitle}
         onClick={() => {
           setOpen(v => {
             const next = !v;
@@ -314,11 +334,22 @@ export function ModelPicker(props: Props) {
                   {!isLoadingTab && currentTabInfo?.status === "not_installed" && (
                     <div className="picker-hint">{t("picker.notInstalled")}</div>
                   )}
+                  {!isLoadingTab && currentTabInfo?.defaultModelWarning && (
+                    <div className="picker-warning-banner" data-testid="model-picker-warning">
+                      {currentTabInfo.defaultModelWarning}
+                    </div>
+                  )}
 
                   {visibleChoices.map((c, idx) => {
                     const k = modelKey(c.harnessId, c.modelId);
                     const isActive = c.harnessId === props.selectedHarness && c.modelId === props.modelPin;
                     const isFav = favorites.includes(k);
+                    const profileInfo = props.modelsByProfile[c.harnessId];
+                    const effectiveId = c.modelId || profileInfo?.resolvedDefaultModel || "";
+                    const isVerified = Boolean(effectiveId && profileInfo?.verifiedModels?.includes(effectiveId));
+                    const unavailEntry = effectiveId
+                      ? profileInfo?.unavailableModels?.find(u => u.id === effectiveId)
+                      : undefined;
                     return (
                       <div
                         key={k}
@@ -327,12 +358,26 @@ export function ModelPicker(props: Props) {
                           props.onSelectModel(c.harnessId, c.modelId);
                           setOpen(false);
                         }}
-                        title={c.description || c.modelId || c.label}
+                        title={unavailEntry?.reason || c.description || c.modelId || c.label}
                         data-testid={`model-option-${c.harnessId}-${c.modelId || "default"}`}
                       >
                         <span className="picker-row-label">
                           {providerTab === "favorites" ? `${c.harnessName} · ${c.label}` : c.label}
                         </span>
+                        {isVerified && (
+                          <span className="pill ok" style={{ fontSize: 10, padding: "1px 5px" }}>
+                            {t("picker.verifiedBadge")}
+                          </span>
+                        )}
+                        {!isVerified && unavailEntry && (
+                          <span
+                            className="pill danger"
+                            style={{ fontSize: 10, padding: "1px 5px" }}
+                            title={unavailEntry.reason}
+                          >
+                            {t("picker.unavailableBadge")}
+                          </span>
+                        )}
                         {providerTab === "favorites" && idx < 9 && (
                           <span className="muted mono" style={{ fontSize: 10 }}>
                             Ctrl+{idx + 1}

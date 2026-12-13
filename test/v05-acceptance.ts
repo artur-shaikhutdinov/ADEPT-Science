@@ -125,18 +125,24 @@ try {
     await win.run("click", "terminal-close-btn");
     record("diff-and-terminal", { diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"), terminalOk: termState.terminalText.includes("V05_TERMINAL_OK") });
 
-    // 4. Run oscillator suite + SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
+    // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
     await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
-    await win.state(s => s.cards === 3 && s.canAccept, "oscillator R1/R2/unit-error committed");
+    await win.state(s => s.cards === 3 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
+    // Verify original user research project was NOT polluted by the oscillator sample.
+    const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
+    const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
+    assert.equal(userInspect.attempts.length, 0, "User project must remain clean after opening oscillator sample");
+
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-checks");
     const checkState = await win.state(s => s.streamText.includes("SymPy") && s.streamText.includes("Pint"), "SymPy + Pint cards rendered");
-    record("oscillator-and-checks", { cards: checkState.cards });
+    record("oscillator-and-checks", { cards: checkState.cards, userProjectIsolated: true });
 
-    // 5. Record a blocking adversarial review objection, verify R2 accept is blocked, resolve it via UI, then cross-review.
-    const opened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
+    // 5. Record a blocking adversarial review objection in the isolated sample project, verify R2 accept is blocked, resolve it via UI, then cross-review.
+    const sampleDir = path.join(hostDir, "samples", "oscillator");
+    const opened = await hostCall(hostDir, "host.projects.open", { root: sampleDir });
     const ev = await hostCall(hostDir, "graph.evidence.get", { attemptId: "R2" }, opened.projectId);
     await hostCall(
       hostDir,
@@ -195,23 +201,24 @@ try {
     assert.ok(clicks <= 2, "Expected <= 2 clicks from figure to source/checks");
     record("figure-to-source-within-2-clicks", { clicks, sourceOpen: provState.sourceOpen });
 
-    // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree.
+    // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree on sampleDir (and thread history persists).
     await win.run("accept");
     await win.state(s => s.card.includes("Published"), "R2 accepted in Desktop");
     await win.close();
 
-    const cliState = (await cli(hostDir, projectDir, "inspect")).value;
+    const cliState = (await cli(hostDir, sampleDir, "inspect")).value;
     assert.equal(cliState.accepted, "R2");
 
-    win = await desktop(profile, projectDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
+    win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
     const reconnected = await win.state(
-      s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published"),
-      "reconnected Desktop agrees with CLI",
+      s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
+      "reconnected Desktop agrees with CLI and restores persisted thread items",
     );
     record("desktop-cli-reconnect-agreement", {
       cliSequence: cliState.sequence,
       cliAccepted: cliState.accepted,
       desktopSequence: reconnected.sequence,
+      threadHistoryRestored: reconnected.streamText.includes("SymPy"),
     });
   } finally {
     await win.close();

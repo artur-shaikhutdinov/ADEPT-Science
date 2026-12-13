@@ -10,6 +10,22 @@ import type {
 } from "../../contracts/src/index.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
 import { spawnHarnessProcess } from "./transports/types.ts";
+import type { ModelHealthSnapshot } from "./model-health.ts";
+
+/**
+ * Reads configured default model from ~/.codex/config.toml (strictly read-only).
+ */
+export function readCodexConfiguredDefault(homeDir: string): string | null {
+  const cfgPath = path.join(homeDir, ".codex", "config.toml");
+  try {
+    if (!fs.existsSync(cfgPath)) return null;
+    const text = fs.readFileSync(cfgPath, "utf8");
+    const m = text.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+    return m?.[1]?.trim() || null;
+  } catch {
+    return null;
+  }
+}
 
 function defaultOnly(profile: HarnessProfile, status: HarnessModelsResult["status"], message?: string): HarnessModelsResult {
   return {
@@ -272,6 +288,7 @@ export async function discoverHarnessModels(
   profile: HarnessProfile,
   probeEnv: ProbeEnv = {},
   cwd: string = process.cwd(),
+  healthSnapshot?: ModelHealthSnapshot | null,
 ): Promise<HarnessModelsResult> {
   const probe = probeHarnessProfile(profile, { ...probeEnv, checkVersion: false });
   const execPath = probe.bridgePath ?? probe.cliPath;
@@ -282,28 +299,64 @@ export async function discoverHarnessModels(
   const env = probeEnv.env ?? process.env;
   const homeDir = probeEnv.homeDir ?? os.homedir();
 
+  const enrichWithHealth = (base: HarnessModelsResult): HarnessModelsResult => {
+    const configured = profile.id === "codex" ? readCodexConfiguredDefault(homeDir) : null;
+    const verifiedModels = healthSnapshot?.verifiedModels ?? [];
+    const unavailableModels = healthSnapshot?.unavailableModels ?? [];
+    const unavailMap = new Map(unavailableModels.map(u => [u.id, u]));
+
+    let resolvedDefaultModel: string | undefined;
+    let defaultModelWarning: string | undefined;
+
+    if (healthSnapshot?.lastVerifiedModel && !unavailMap.has(healthSnapshot.lastVerifiedModel)) {
+      resolvedDefaultModel = healthSnapshot.lastVerifiedModel;
+    } else if (configured && !unavailMap.has(configured)) {
+      resolvedDefaultModel = configured;
+    } else if (configured && unavailMap.has(configured)) {
+      const reason = unavailMap.get(configured)!.reason;
+      defaultModelWarning = `${configured}: ${reason}`;
+    }
+
+    const models = base.models.map(m => {
+      if (m.id === "" && resolvedDefaultModel) {
+        return { ...m, label: `${profile.name} Default (${resolvedDefaultModel})` };
+      }
+      return m;
+    });
+
+    return {
+      ...base,
+      models,
+      ...(resolvedDefaultModel ? { resolvedDefaultModel } : {}),
+      ...(configured ? { configuredDefaultModel: configured } : {}),
+      ...(verifiedModels.length > 0 ? { verifiedModels } : {}),
+      ...(unavailableModels.length > 0 ? { unavailableModels } : {}),
+      ...(defaultModelWarning ? { defaultModelWarning } : {}),
+    };
+  };
+
   if (profile.id === "codex") {
     const cached = readCodexModelsCache(homeDir);
     if (cached && cached.length > 1) {
-      return { profileId: profile.id, status: "cache", models: cached };
+      return enrichWithHealth({ profileId: profile.id, status: "cache", models: cached });
     }
     const live = await queryCodexAppServerModels(execPath, cwd, env);
     if (live && live.length > 1) {
-      return { profileId: profile.id, status: "live", models: live };
+      return enrichWithHealth({ profileId: profile.id, status: "live", models: live });
     }
-    return defaultOnly(profile, "default_only");
+    return enrichWithHealth(defaultOnly(profile, "default_only"));
   }
 
   if (profile.id === "opencode") {
     const oc = queryOpenCodeModels(execPath, env);
     if (oc && oc.length > 1) {
-      return { profileId: profile.id, status: "live", models: oc };
+      return enrichWithHealth({ profileId: profile.id, status: "live", models: oc });
     }
   }
 
   if (probe.effectiveTransport === "acp") {
-    return await queryAcpModels(profile, execPath, profile.arguments, cwd, env);
+    return enrichWithHealth(await queryAcpModels(profile, execPath, profile.arguments, cwd, env));
   }
 
-  return defaultOnly(profile, "default_only");
+  return enrichWithHealth(defaultOnly(profile, "default_only"));
 }

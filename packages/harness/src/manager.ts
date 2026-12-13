@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -17,6 +18,8 @@ import {
 import { enforcePermissionCeiling } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
+import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
+import { readCodexConfiguredDefault } from "./models.ts";
 import { probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
 import { scrubWireValue } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
@@ -47,6 +50,15 @@ type LiveSession = {
   remoteSessionId: string;
   profile: HarnessProfile;
   model: string | null;
+  effectiveModel: string | null;
+  manualModelPin: boolean;
+  accountKey: string;
+  cwd: string;
+  transportFactory: (overrideModel: string | null) => Promise<{
+    transport: HarnessTransportHandle;
+    remoteSessionId: string;
+    resolvedModel?: string;
+  }>;
   permissionMode: PermissionMode;
   ownerClientId: string | null;
   transport: HarnessTransportHandle;
@@ -117,6 +129,7 @@ export class HarnessManager {
   private readonly profiles: ProfileStore;
   private readonly probeEnv: ProbeEnv;
   private readonly scienceMcpPath: string | null;
+  private readonly modelHealth: ModelHealthStore;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
@@ -129,12 +142,13 @@ export class HarnessManager {
     project: Project,
     profiles: ProfileStore,
     probeEnv: ProbeEnv = {},
-    opts: { scienceMcpPath?: string | null } = {},
+    opts: { scienceMcpPath?: string | null; modelHealth?: ModelHealthStore } = {},
   ) {
     this.project = project;
     this.profiles = profiles;
     this.probeEnv = probeEnv;
     this.scienceMcpPath = opts.scienceMcpPath ?? null;
+    this.modelHealth = opts.modelHealth ?? new ModelHealthStore(null);
     this.wireDir = path.join(project.dir, "streams", "harness");
     fs.mkdirSync(this.wireDir, { recursive: true });
   }
@@ -235,35 +249,52 @@ export class HarnessManager {
       .map(k => env[k])
       .filter((v): v is string => typeof v === "string" && v.length >= 8);
 
-    let transport: HarnessTransportHandle;
-    if (probe.effectiveTransport === "codex-app-server") {
-      transport = new CodexAppServerTransport(resolvedBin, execArgs, env);
-    } else if (probe.effectiveTransport === "stream-json") {
-      transport = new StreamJsonTransport(resolvedBin, execArgs, env);
-    } else {
-      transport = new AcpTransport(resolvedBin, execArgs, env);
-    }
-
     const sessionId = input.sessionId || randomUUID();
     const requestId = input.requestId || `session/${sessionId}/start`;
     const cwd = path.resolve(input.cwd ?? this.project.root);
-    const model = input.model ?? null;
+    const homeDir = this.probeEnv.homeDir ?? os.homedir();
+    const accountKey = profile.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+    const manualModelPin = Boolean(input.model && input.model.trim());
+    const preferredVerified =
+      !manualModelPin ? this.modelHealth.getPreferredVerifiedModel(profile.id, accountKey) : null;
+    const requestedModel = manualModelPin ? input.model!.trim() : preferredVerified;
 
     const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
     const playbookPath = materializePlaybook(this.project.root);
 
-    let remoteSessionId = sessionId;
-    try {
-      const started = await transport.start(cwd, model, permissionMode, {
-        mcpServers: mcp.servers,
-        mcpConfigPath: mcp.configPath,
-        ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
-      });
-      remoteSessionId = started.remoteSessionId;
-    } catch (err) {
-      await transport.close().catch(() => {});
-      throw err;
-    }
+    const createAndStartTransport = async (overrideModel: string | null) => {
+      let tr: HarnessTransportHandle;
+      if (probe.effectiveTransport === "codex-app-server") {
+        tr = new CodexAppServerTransport(resolvedBin, execArgs, env);
+      } else if (probe.effectiveTransport === "stream-json") {
+        tr = new StreamJsonTransport(resolvedBin, execArgs, env);
+      } else {
+        tr = new AcpTransport(resolvedBin, execArgs, env);
+      }
+      try {
+        const started = await tr.start(cwd, overrideModel, permissionMode, {
+          mcpServers: mcp.servers,
+          mcpConfigPath: mcp.configPath,
+          ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
+        });
+        return {
+          transport: tr,
+          remoteSessionId: started.remoteSessionId,
+          resolvedModel: started.resolvedModel,
+        };
+      } catch (err) {
+        await tr.close().catch(() => {});
+        throw err;
+      }
+    };
+
+    const initial = await createAndStartTransport(requestedModel);
+    const transport = initial.transport;
+    const remoteSessionId = initial.remoteSessionId;
+    const configuredFallback =
+      profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
+    const effectiveModel = initial.resolvedModel || requestedModel || configuredFallback || null;
+    const model = manualModelPin ? input.model!.trim() : null;
 
     const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
@@ -273,6 +304,11 @@ export class HarnessManager {
       remoteSessionId,
       profile,
       model,
+      effectiveModel,
+      manualModelPin,
+      accountKey,
+      cwd,
+      transportFactory: createAndStartTransport,
       permissionMode,
       ownerClientId: input.ownerClientId ?? null,
       transport,
@@ -321,7 +357,7 @@ export class HarnessManager {
       sessionId,
       seq: event.seq,
       profileId: profile.id,
-      model,
+      model: effectiveModel ?? model,
       permissionMode,
       effectiveTransport: probe.effectiveTransport,
       capabilities: probe.capabilities,
@@ -368,6 +404,70 @@ export class HarnessManager {
     live.activeTurnId = turnId;
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
 
+    const requestApproval = async (req: { approvalId: string; toolName: string; summary: string }) => {
+      this.project.commit({
+        requestId: `approval/${req.approvalId}/request`,
+        type: "ApprovalRequested",
+        data: {
+          sessionId: live.sessionId,
+          turnId,
+          approvalId: req.approvalId,
+          toolName: req.toolName,
+          summary: req.summary,
+          permissionMode: live.permissionMode,
+        },
+      });
+      if (live.permissionMode === "full" || live.allowSessionApproved) {
+        this.emitEvent({
+          type: "approval.requested",
+          sessionId: live.sessionId,
+          turnId,
+          approvalId: req.approvalId,
+          toolName: req.toolName,
+          summary: req.summary,
+        });
+        const autoDecision: ApprovalDecision = "allow-session";
+        this.project.commit({
+          requestId: `approval/${req.approvalId}/resolve`,
+          type: "ApprovalResolved",
+          data: {
+            sessionId: live.sessionId,
+            turnId,
+            approvalId: req.approvalId,
+            decision: autoDecision,
+            reason: live.permissionMode === "full" ? "Session mode is full" : "Session-wide approval active",
+          },
+        });
+        this.emitEvent({
+          type: "approval.resolved",
+          sessionId: live.sessionId,
+          turnId,
+          approvalId: req.approvalId,
+          decision: autoDecision,
+        });
+        return autoDecision;
+      }
+
+      const decisionPromise = new Promise<ApprovalDecision>(resolve => {
+        this.pendingApprovals.set(req.approvalId, {
+          approvalId: req.approvalId,
+          sessionId: live.sessionId,
+          turnId,
+          ownerClientId: turnOwner,
+          resolve,
+        });
+      });
+      this.emitEvent({
+        type: "approval.requested",
+        sessionId: live.sessionId,
+        turnId,
+        approvalId: req.approvalId,
+        toolName: req.toolName,
+        summary: req.summary,
+      });
+      return await decisionPromise;
+    };
+
     const runPromise = live.transport
       .runTurn({
         sessionId: live.sessionId,
@@ -377,71 +477,58 @@ export class HarnessManager {
         permissionMode: live.permissionMode,
         onEvent: ev => this.emitEvent(ev),
         onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
-        requestApproval: async req => {
-          this.project.commit({
-            requestId: `approval/${req.approvalId}/request`,
-            type: "ApprovalRequested",
-            data: {
-              sessionId: live.sessionId,
-              turnId,
-              approvalId: req.approvalId,
-              toolName: req.toolName,
-              summary: req.summary,
-              permissionMode: live.permissionMode,
-            },
-          });
-          if (live.permissionMode === "full" || live.allowSessionApproved) {
-            this.emitEvent({
-              type: "approval.requested",
-              sessionId: live.sessionId,
-              turnId,
-              approvalId: req.approvalId,
-              toolName: req.toolName,
-              summary: req.summary,
-            });
-            const autoDecision: ApprovalDecision = "allow-session";
-            this.project.commit({
-              requestId: `approval/${req.approvalId}/resolve`,
-              type: "ApprovalResolved",
-              data: {
+        requestApproval,
+      })
+      .then(async initialResult => {
+        let result = initialResult;
+        let fallbackNotice: { from: string; to: string } | undefined;
+        let usedModel = live.effectiveModel || pinnedModel || null;
+
+        if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
+          this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
+        } else if (result.outcome === "failed" && isModelNotFoundError(result.errorCode, result.error)) {
+          const failedModel = usedModel || "default";
+          if (usedModel) {
+            this.modelHealth.recordUnavailable(
+              live.profile.id,
+              live.accountKey,
+              usedModel,
+              result.error || "modelNotFound",
+            );
+          }
+          // Single safe fallback ONLY on Default (not manual pin), before any partial output/tool calls,
+          // and ONLY if a previously verified working alternative exists.
+          const alt =
+            !live.manualModelPin && !input.pinnedModel && !result.hadPartialOutput
+              ? this.modelHealth.getPreferredVerifiedModel(live.profile.id, live.accountKey)
+              : null;
+          if (alt && alt !== usedModel) {
+            try {
+              await live.transport.close().catch(() => {});
+              const restarted = await live.transportFactory(alt);
+              live.transport = restarted.transport;
+              live.remoteSessionId = restarted.remoteSessionId;
+              live.effectiveModel = restarted.resolvedModel || alt;
+              usedModel = live.effectiveModel;
+              const retryRes = await live.transport.runTurn({
                 sessionId: live.sessionId,
                 turnId,
-                approvalId: req.approvalId,
-                decision: autoDecision,
-                reason: live.permissionMode === "full" ? "Session mode is full" : "Session-wide approval active",
-              },
-            });
-            this.emitEvent({
-              type: "approval.resolved",
-              sessionId: live.sessionId,
-              turnId,
-              approvalId: req.approvalId,
-              decision: autoDecision,
-            });
-            return autoDecision;
+                prompt: effectivePrompt,
+                model: usedModel,
+                permissionMode: live.permissionMode,
+                onEvent: ev => this.emitEvent(ev),
+                onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
+                requestApproval,
+              });
+              result = retryRes;
+              fallbackNotice = { from: failedModel, to: usedModel };
+              if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
+                this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
+              }
+            } catch {}
           }
+        }
 
-          const decisionPromise = new Promise<ApprovalDecision>(resolve => {
-            this.pendingApprovals.set(req.approvalId, {
-              approvalId: req.approvalId,
-              sessionId: live.sessionId,
-              turnId,
-              ownerClientId: turnOwner,
-              resolve,
-            });
-          });
-          this.emitEvent({
-            type: "approval.requested",
-            sessionId: live.sessionId,
-            turnId,
-            approvalId: req.approvalId,
-            toolName: req.toolName,
-            summary: req.summary,
-          });
-          return await decisionPromise;
-        },
-      })
-      .then(result => {
         const responseDigest = this.project.put(Buffer.from(result.text, "utf8"));
         if (!this.project.turns.get(turnId)?.outcome) {
           this.project.commit({
@@ -479,9 +566,12 @@ export class HarnessManager {
           text: result.text,
           responseDigest,
           wireStreamId: live.sessionId,
+          ...(usedModel ? { effectiveModel: usedModel, resolvedModel: usedModel } : {}),
+          ...(fallbackNotice ? { fallbackNotice } : {}),
           ...(proposedPlan ? { proposedPlan } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
         };
       })
       .catch(err => {

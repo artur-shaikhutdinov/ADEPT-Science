@@ -5,6 +5,7 @@ export const LAYER_PRIORITY = {
   SETTINGS: 20,
   OVERLAY_PANE: 25,
   SEARCH: 30,
+  OVERLAY_DRAWER: 35,
   MODAL: 40,
   POPOVER: 50,
 } as const;

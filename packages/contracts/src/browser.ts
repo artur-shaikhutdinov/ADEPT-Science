@@ -1024,11 +1024,22 @@ export type DiscoveredModel = {
   supportsFast?: boolean;
 };
 
+export type UnavailableModelEntry = {
+  id: string;
+  reason: string;
+  untilMs: number;
+};
+
 export type HarnessModelsResult = {
   profileId: string;
   status: "live" | "cache" | "auth_required" | "not_installed" | "default_only";
   models: DiscoveredModel[];
   message?: string;
+  resolvedDefaultModel?: string;
+  configuredDefaultModel?: string;
+  verifiedModels?: string[];
+  unavailableModels?: UnavailableModelEntry[];
+  defaultModelWarning?: string;
 };
 
 export type ThreadTriageBucket = "pinned" | "active" | "working" | "settled" | "archived";
@@ -1046,6 +1057,9 @@ export type ThreadMessageItem = {
   startedAt?: number;
   elapsedMs?: number;
   plan?: ProposedPlan;
+  errorMessage?: string;
+  errorCode?: string;
+  retryContext?: { prompt: string; mode: "plan" | "research" | "review" };
 };
 
 export type ResearchThread = {

@@ -31,6 +31,10 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
   private pending = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
+  private activeError = "";
+  private activeErrorCode = "";
+  private hadToolActivity = false;
+  private resolvedModel = "";
   private activeUsage: TokenUsage | undefined;
   private turnFinish: { resolve: (status: string) => void; reject: (err: Error) => void } | null = null;
   private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
@@ -129,7 +133,11 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       });
     }
     this.threadId = String(s?.thread?.id || options?.resumeThreadId || randomUUID());
-    return { remoteSessionId: this.threadId };
+    this.resolvedModel = String(s?.model || s?.thread?.model || model || "");
+    return {
+      remoteSessionId: this.threadId,
+      ...(this.resolvedModel ? { resolvedModel: this.resolvedModel } : {}),
+    };
   }
 
   private handleNotificationOrRequest(pkt: Wire) {
@@ -147,6 +155,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const item = pkt.params?.item ?? pkt.params ?? {};
       const itemType = String(item.type || "tool");
       if (itemType !== "agentMessage" && itemType !== "userMessage") {
+        this.hadToolActivity = true;
         turn.onEvent({
           type: "tool.call",
           sessionId: turn.sessionId,
@@ -162,6 +171,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const item = pkt.params?.item ?? pkt.params ?? {};
       const itemType = String(item.type || "tool");
       if (itemType !== "agentMessage" && itemType !== "userMessage") {
+        this.hadToolActivity = true;
         turn.onEvent({
           type: "tool.result",
           sessionId: turn.sessionId,
@@ -187,7 +197,22 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       }
       return;
     }
+    if (method === "error") {
+      const errObj = pkt.params?.error ?? pkt.params ?? {};
+      const msg = String(errObj?.message || pkt.params?.message || "").trim();
+      const code = String(errObj?.codexErrorInfo || errObj?.code || "").trim();
+      if (msg) this.activeError = msg;
+      if (code) this.activeErrorCode = code;
+      return;
+    }
     if (method === "turn/completed") {
+      const turnErr = pkt.params?.turn?.error;
+      if (turnErr) {
+        const msg = String(turnErr?.message || "").trim();
+        const code = String(turnErr?.codexErrorInfo || turnErr?.code || "").trim();
+        if (msg) this.activeError = msg;
+        if (code) this.activeErrorCode = code;
+      }
       const usage = pkt.params?.turn?.usage ?? pkt.params?.usage;
       if (usage && turn) {
         this.activeUsage = {
@@ -238,6 +263,9 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     this.activeTurn = opts;
     this.onWireSink = opts.onWire;
     this.activeText = "";
+    this.activeError = "";
+    this.activeErrorCode = "";
+    this.hadToolActivity = false;
     this.activeUsage = undefined;
     this.cancelledTurn = false;
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
@@ -256,17 +284,28 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const status = await done;
       const cancelled = this.cancelledTurn || ["interrupted", "cancelled", "canceled"].includes(status);
       const outcome = cancelled ? "cancelled" : status === "failed" ? "failed" : "completed";
+      const errMsg = outcome === "failed" ? this.activeError || "Codex turn failed" : undefined;
+      const errCode = outcome === "failed" && this.activeErrorCode ? this.activeErrorCode : undefined;
       opts.onEvent({
         type: "turn.completed",
         sessionId: opts.sessionId,
         turnId: opts.turnId,
         outcome,
         text: this.activeText,
+        ...(errMsg ? { error: errMsg } : {}),
       });
-      return { outcome, text: this.activeText, ...(this.activeUsage ? { usage: this.activeUsage } : {}) };
+      return {
+        outcome,
+        text: this.activeText,
+        ...(this.activeUsage ? { usage: this.activeUsage } : {}),
+        ...(errMsg ? { error: errMsg } : {}),
+        ...(errCode ? { errorCode: errCode } : {}),
+        hadPartialOutput: this.activeText.length > 0 || this.hadToolActivity,
+      };
     } catch (err) {
       const outcome = this.cancelledTurn ? "cancelled" : "failed";
-      const message = (err as Error).message;
+      const message = this.activeError || (err as Error).message;
+      const errCode = outcome === "failed" && this.activeErrorCode ? this.activeErrorCode : undefined;
       opts.onEvent({
         type: "turn.completed",
         sessionId: opts.sessionId,
@@ -280,6 +319,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         text: this.activeText,
         ...(this.activeUsage ? { usage: this.activeUsage } : {}),
         ...(outcome === "failed" ? { error: message } : {}),
+        ...(errCode ? { errorCode: errCode } : {}),
+        hadPartialOutput: this.activeText.length > 0 || this.hadToolActivity,
       };
     } finally {
       this.activeTurn = null;

@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  AlertTriangle,
   Atom,
   CheckCircle2,
   ClipboardList,
@@ -8,8 +9,10 @@ import {
   Loader2,
   MessageSquarePlus,
   Quote,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
   X,
   XCircle,
 } from "lucide-react";
@@ -56,6 +59,7 @@ type Props = {
   sendingTurn: boolean;
   busy: boolean;
   connected: boolean;
+  openModelPickerSeq?: number;
   items: WorkbenchItem[];
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
@@ -77,6 +81,8 @@ type Props = {
   onQueueTurn: () => void;
   onSteerTurn: () => void;
   onCancelTurn: () => void;
+  onRetryTurn: (retryContext: NonNullable<WorkbenchItem["retryContext"]>) => void;
+  onSwitchModel: () => void;
   onApprovePlan: (planId: string) => void;
   onRejectPlan: (planId: string) => void;
   onQuickOscillator: () => void;
@@ -395,10 +401,49 @@ export function CenterStage(props: Props) {
                   ) : item.kind === "user" ? (
                     <div style={{ whiteSpace: "pre-wrap" }}>{item.body}</div>
                   ) : (
-                    <div>
-                      <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
-                      {item.status === "streaming" && <span className="stream-cursor">▍</span>}
-                    </div>
+                    <>
+                      {item.body && (
+                        <div>
+                          <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
+                          {item.status === "streaming" && <span className="stream-cursor">▍</span>}
+                        </div>
+                      )}
+                      {!isWorking && (item.status === "error" || Boolean(item.errorMessage)) && (
+                        <div className="turn-error-box" data-testid="turn-error-box">
+                          <div className="row" style={{ gap: 6, alignItems: "flex-start" }}>
+                            <AlertTriangle size={14} style={{ color: "var(--danger)", flexShrink: 0, marginTop: 2 }} />
+                            <div className="turn-error-message">
+                              {item.errorMessage || t("center.turnErrorFallback")}
+                            </div>
+                          </div>
+                          {item.errorCode === "modelNotFound" && (
+                            <div className="turn-error-hint">{t("center.modelNotFoundHint")}</div>
+                          )}
+                          <div className="turn-error-actions">
+                            {item.retryContext && (
+                              <button
+                                type="button"
+                                className="primary"
+                                disabled={props.sendingTurn || !props.connected}
+                                onClick={() => props.onRetryTurn(item.retryContext!)}
+                                data-testid="turn-retry-btn"
+                              >
+                                <RotateCcw size={12} />
+                                <span>{t("center.retryTurn")}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={props.onSwitchModel}
+                              data-testid="turn-switch-model-btn"
+                            >
+                              <Sparkles size={12} />
+                              <span>{t("center.switchModel")}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                   {item.attemptRefs && item.attemptRefs.length > 0 && (
                     <div className="row">
@@ -479,6 +524,7 @@ export function CenterStage(props: Props) {
         sendingTurn={props.sendingTurn}
         busy={props.busy}
         connected={props.connected}
+        openModelPickerSeq={props.openModelPickerSeq}
         onLoadModels={props.onLoadModels}
         onSelectModel={props.onSelectModel}
         onSelectReviewerHarness={props.onSelectReviewerHarness}

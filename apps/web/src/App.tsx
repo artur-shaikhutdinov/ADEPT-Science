@@ -30,6 +30,7 @@ import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
+import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
@@ -55,8 +56,13 @@ function readSaved<T extends string>(key: string, fallback: T): T {
   }
 }
 
-function formatReceiptNotice(r: Receipt): string {
-  return `${r.candidate} ${r.decision.toLowerCase()} by ${r.actor ?? "unknown"} · event ${r.seq}`;
+function formatReceiptNotice(locale: Locale, r: Receipt): string {
+  return translate(locale, "inspector.receiptLine", {
+    candidate: r.candidate,
+    decision: r.decision.toLowerCase(),
+    actor: r.actor ?? "unknown",
+    seq: r.seq,
+  });
 }
 
 export function App() {
@@ -77,9 +83,26 @@ function AppInner() {
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
-  const [alert, setAlert] = React.useState("");
-  const [notice, setNotice] = React.useState("");
+  const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
+  const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
+
+  const setAlert = React.useCallback((text: string, pid?: string | null) => {
+    if (!text) {
+      setAlertBanner(null);
+    } else {
+      setAlertBanner({ projectId: pid === undefined ? activeProjectRef.current : pid, text });
+    }
+  }, []);
+
+  const setNotice = React.useCallback((text: string, pid?: string | null) => {
+    if (!text) {
+      setNoticeBanner(null);
+    } else {
+      setNoticeBanner({ projectId: pid === undefined ? activeProjectRef.current : pid, text });
+    }
+  }, []);
 
   const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null);
@@ -219,7 +242,7 @@ function AppInner() {
   const activeProjectRef = React.useRef<string | null>(null);
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
-  const pendingTurnCardIdRef = React.useRef<string | null>(null);
+  const pendingTurnOriginRef = React.useRef<{ projectId: string; threadId: string; cardId: string } | null>(null);
   const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   const terminalIdRef = React.useRef<string | null>(null);
@@ -278,7 +301,7 @@ function AppInner() {
         if (receipt) {
           await clearOutboxEntry(projectId, item.requestId);
           setAlert("");
-          setNotice(formatReceiptNotice(receipt));
+          setNotice(formatReceiptNotice(locale, receipt), projectId);
         } else {
           remaining.push(item);
         }
@@ -335,16 +358,63 @@ function AppInner() {
     } catch {}
   }, []);
 
-  const persistActiveThread = React.useCallback((items: WorkbenchItem[]) => {
-    const pid = activeProjectRef.current;
+  const refreshInbox = React.useCallback(async () => {
     const client = clientRef.current;
-    if (!pid || !client) return;
-    const slice = useAppStore.getState().getSlice(pid);
-    const tid = slice.activeThreadId;
-    if (!tid) return;
-    useAppStore.getState().updateActiveThreadItems(pid, () => items);
-    void client.request("thread.update", { threadId: tid, items }, { projectId: pid }).catch(() => {});
+    if (!client) return;
+    try {
+      const res = await client.request<{ items: InboxItem[] }>("host.inbox.list");
+      setInbox(res?.items ?? []);
+    } catch {}
   }, []);
+
+  const persistThreadItems = React.useCallback(
+    (
+      originProjectId: string,
+      originThreadId: string | null,
+      updater: (prev: WorkbenchItem[]) => WorkbenchItem[],
+    ): WorkbenchItem[] => {
+      const client = clientRef.current;
+      const slice = useAppStore.getState().getSlice(originProjectId);
+      const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
+      if (!tid) {
+        let next: WorkbenchItem[] = [];
+        if (activeProjectRef.current === originProjectId) {
+          setStreamItems(prev => {
+            next = updater(prev);
+            return next;
+          });
+        }
+        return next;
+      }
+      const next = useAppStore.getState().updateThreadItemsById(originProjectId, tid, updater);
+      const curSlice = useAppStore.getState().getSlice(originProjectId);
+      if (activeProjectRef.current === originProjectId && curSlice.activeThreadId === tid) {
+        setStreamItems(next);
+      }
+      if (client) {
+        void client
+          .request("thread.update", { threadId: tid, items: next }, { projectId: originProjectId })
+          .catch(err => {
+            setAlert(
+              t("center.threadSaveFailed", { message: (err as Error).message }),
+              originProjectId,
+            );
+          });
+      }
+      return next;
+    },
+    [setAlert, t],
+  );
+
+  const persistActiveThread = React.useCallback(
+    (items: WorkbenchItem[]) => {
+      const pid = activeProjectRef.current;
+      if (!pid) return;
+      const tid = useAppStore.getState().getSlice(pid).activeThreadId;
+      persistThreadItems(pid, tid, () => items);
+    },
+    [persistThreadItems],
+  );
 
   const subscribeToProject = React.useCallback(
     async (projectId: string) => {
@@ -364,6 +434,8 @@ function AppInner() {
       }
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
+      setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
+      setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setWireRecords([]);
       if (terminalSubIdRef.current && prevPid) {
         void client.request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: prevPid }).catch(() => {});
@@ -555,8 +627,9 @@ function AppInner() {
           } else if (ev.topic === "harness.event") {
             const p = payload;
             if (p?.type === "text.delta" && typeof p.text === "string") {
-              setStreamItems(prev => {
-                const pendingId = pendingTurnCardIdRef.current;
+              const origin = pendingTurnOriginRef.current;
+              const applyDelta = (prev: WorkbenchItem[]): WorkbenchItem[] => {
+                const pendingId = origin?.cardId;
                 const targetIdx = pendingId
                   ? prev.findIndex(x => x.id === pendingId)
                   : prev.findIndex(x => x.id === `turn-${p.turnId}`);
@@ -582,7 +655,21 @@ function AppInner() {
                     startedAt: Date.now(),
                   },
                 ];
-              });
+              };
+              if (origin) {
+                const next = useAppStore
+                  .getState()
+                  .updateThreadItemsById(origin.projectId, origin.threadId, applyDelta);
+                const curSlice = useAppStore.getState().getSlice(origin.projectId);
+                if (
+                  activeProjectRef.current === origin.projectId &&
+                  curSlice.activeThreadId === origin.threadId
+                ) {
+                  setStreamItems(next);
+                }
+              } else {
+                setStreamItems(applyDelta);
+              }
             }
           } else if (ev.topic === "harness.wire") {
             setWireRecords(prev => [...prev.slice(-150), payload]);
@@ -690,8 +777,8 @@ function AppInner() {
       );
       await clearOutboxEntry(entry.projectId, entry.requestId);
       setOutbox(await listOutboxEntries(entry.projectId));
-      setNotice(formatReceiptNotice(receipt));
-      await refreshProjectState(entry.projectId);
+      setNotice(formatReceiptNotice(locale, receipt), entry.projectId);
+      await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
     } catch (err) {
       const code = err instanceof ClientRpcError ? err.failure.code : "TRANSPORT_ERROR";
       if (TERMINAL_CONFLICT_CODES.has(code)) {
@@ -699,10 +786,11 @@ function AppInner() {
         setOutbox(await listOutboxEntries(entry.projectId));
         const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
         setAlert(
-          `${code} · ${(err as Error).message}${winning?.decision ? " · " + formatReceiptNotice(winning) : ""}`,
+          `${code} · ${(err as Error).message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
+          entry.projectId,
         );
       } else {
-        setAlert(t("notice.reviewStatusCheck", { message: (err as Error).message }));
+        setAlert(t("notice.reviewStatusCheck", { message: (err as Error).message }), entry.projectId);
       }
     } finally {
       sendingReviewRef.current = false;
@@ -726,36 +814,11 @@ function AppInner() {
     void submitReview(entry, false);
   };
 
-  const handleRunOscillator = async () => {
-    const pid = activeProjectRef.current;
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    setBusy(true);
-    setAlert("");
-    try {
-      await client.request("project.demo", {}, { projectId: pid });
-      await refreshProjectState(pid);
-      setStreamItems(prev => [
-        ...prev,
-        {
-          id: `osc-${Date.now()}`,
-          kind: "assistant",
-          title: "Harmonic Oscillator Suite (R1 k=4, R2 k=9, unit-error)",
-          body: "Completed R1 (T = π s, accepted/stale), R2 (T = 2π/3 s, pending), and seeded unit-error check.",
-          tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
-          attemptRefs: ["R1", "R2", "unit-error"],
-        },
-      ]);
-    } catch (err) {
-      setAlert((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleRunChecks = async () => {
     const client = clientRef.current;
-    if (!client) return;
+    const originProjectId = activeProjectRef.current;
+    if (!client || !originProjectId) return;
+    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
     setBusy(true);
     setAlert("");
     try {
@@ -763,43 +826,51 @@ function AppInner() {
         client.request("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
         client.request("science.units.check", { massKg: 1, stiffnessNm: 9, seedUnitError: false }),
       ]);
-      setStreamItems(prev => [
+      const now = Date.now();
+      persistThreadItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
-          id: `cas-${Date.now()}`,
+          id: `cas-${now}`,
           kind: "cas",
           title: t("center.casTitle"),
           passed: Boolean(cas.passed),
-          body: `${cas.criterion ?? "SymPy"} · T = ${Number(cas.period ?? 0).toFixed(6)} s`,
+          body: t("center.casObserved", {
+            criterion: String(cas.criterion ?? "SymPy"),
+            period: Number(cas.period ?? 0).toFixed(6),
+          }),
           tex: cas.formulaLatex || String.raw`m\ddot{x} + kx = 0 \implies T = 2\pi\sqrt{\frac{m}{k}}`,
         },
         {
-          id: `units-${Date.now()}`,
+          id: `units-${now}`,
           kind: "units",
           title: t("center.unitsTitle"),
           passed: Boolean(units.passed),
-          body: `${units.criterion ?? "Pint SI"} · observed: ${String(units.observed ?? "s")}`,
+          body: t("center.unitsObserved", {
+            criterion: String(units.criterion ?? "Pint SI"),
+            observed: String(units.observed ?? "s"),
+          }),
         },
       ]);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, originProjectId);
     } finally {
       setBusy(false);
     }
   };
 
   const handleCrossReview = async () => {
-    const pid = activeProjectRef.current;
+    const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client) return;
+    if (!originProjectId || !client) return;
+    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
     setBusy(true);
     setAlert("");
-    setNotice(t("center.reviewDispatching"));
+    setNotice(t("center.reviewDispatching"), originProjectId);
     try {
       const targetAttempt = (summary?.attempts ?? []).some((a: any) => a.id === "R2")
         ? "R2"
         : summary?.attempts?.[0]?.id;
-      if (!targetAttempt) throw new Error("Run oscillator first to generate an attempt to review");
+      if (!targetAttempt) throw new Error(t("center.runSampleFirstError"));
       const dispatched = await client.request(
         "review.dispatch",
         {
@@ -808,26 +879,31 @@ function AppInner() {
           reviewerProfileId: reviewerHarness,
           ...(modelPin ? { reviewerModel: modelPin } : {}),
         },
-        { projectId: pid },
+        { projectId: originProjectId },
       );
-      await refreshProjectState(pid);
-      setStreamItems(prev => [
+      await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
+      persistThreadItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
           id: dispatched.reviewId,
           kind: "review",
           title: `${t("center.quickCrossReview")} (${reviewerHarness})`,
           passed: dispatched.verdict === "approve",
-          meta: `${dispatched.verdict} · packet ${String(dispatched.evidencePacketDigest || "").slice(0, 10)}`,
+          meta: t("center.reviewMeta", {
+            verdict: String(dispatched.verdict ?? ""),
+            digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
+          }),
           body: dispatched.summary,
           attemptRefs: [targetAttempt],
         },
       ]);
       setNotice("");
-      setInspectorTab("graph");
+      if (activeProjectRef.current === originProjectId) {
+        setInspectorTab("graph");
+      }
     } catch (err) {
       setNotice("");
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, originProjectId);
     } finally {
       setBusy(false);
     }
@@ -854,27 +930,44 @@ function AppInner() {
       });
   }, []);
 
-  const handleSendTurn = async () => {
-    const pid = activeProjectRef.current;
+  const executeTurn = async (opts: {
+    userText: string;
+    effectiveMode: ComposerMode;
+    clearDraft: boolean;
+  }) => {
+    const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !prompt.trim()) return;
-    const userText = prompt.trim();
+    const userText = opts.userText.trim();
+    if (!originProjectId || !client || !userText) return;
+    const originSlice = useAppStore.getState().getSlice(originProjectId);
+    const originThreadId = originSlice.activeThreadId ?? originSlice.threads[0]?.threadId ?? null;
     const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
-    const activeTitle = modelPin ? `${profileDisplayName} · ${modelPin}` : profileDisplayName;
+    const resolvedDefault = modelsByProfile[selectedHarness]?.resolvedDefaultModel;
+    const initialModelLabel = modelPin || resolvedDefault || "";
+    const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
     const startedAt = Date.now();
     const pendingId = `pending-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
-    pendingTurnCardIdRef.current = pendingId;
+    if (originThreadId) {
+      pendingTurnOriginRef.current = { projectId: originProjectId, threadId: originThreadId, cardId: pendingId };
+    } else {
+      pendingTurnOriginRef.current = null;
+    }
     pendingTurnStartRef.current = startedAt;
 
-    setPrompt("");
+    if (opts.clearDraft) setPrompt("");
     setSendingTurn(true);
     setAlert("");
-    setStreamItems(prev => [
+    const retryContext: NonNullable<WorkbenchItem["retryContext"]> = {
+      prompt: userText,
+      mode: opts.effectiveMode,
+    };
+
+    const appendInitial = (prev: WorkbenchItem[]): WorkbenchItem[] => [
       ...prev,
       {
         id: `user-${startedAt}`,
         kind: "user",
-        title: `${mode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
+        title: `${opts.effectiveMode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
         body: userText,
       },
       {
@@ -884,8 +977,21 @@ function AppInner() {
         body: "",
         status: "thinking",
         startedAt,
+        retryContext,
       },
-    ]);
+    ];
+    if (originThreadId) {
+      const next = useAppStore.getState().updateThreadItemsById(originProjectId, originThreadId, appendInitial);
+      if (
+        activeProjectRef.current === originProjectId &&
+        useAppStore.getState().getSlice(originProjectId).activeThreadId === originThreadId
+      ) {
+        setStreamItems(next);
+      }
+    } else {
+      setStreamItems(appendInitial);
+    }
+
     try {
       let sid = activeSessionId;
       if (!sid) {
@@ -897,7 +1003,7 @@ function AppInner() {
             permissionMode,
             allowUnverifiedAuth: true,
           },
-          { projectId: pid },
+          { projectId: originProjectId },
         );
         sid = started.sessionId;
         setActiveSessionId(sid);
@@ -907,13 +1013,13 @@ function AppInner() {
         {
           sessionId: sid,
           prompt: userText,
-          mode,
+          mode: opts.effectiveMode,
           agentLang,
           manuscriptLang,
           ...(modelPin ? { pinnedModel: modelPin } : {}),
           awaitCompletion: true,
         },
-        { projectId: pid },
+        { projectId: originProjectId },
       );
       const elapsedMs = Date.now() - startedAt;
       const finalStatus: WorkbenchItem["status"] =
@@ -922,7 +1028,25 @@ function AppInner() {
           : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
             ? "error"
             : "done";
-      setStreamItems(prev => {
+      const resolvedTitle = turn?.resolvedModel
+        ? `${profileDisplayName} · ${turn.resolvedModel}`
+        : activeTitle;
+      const errorMessage: string | undefined =
+        typeof turn?.error === "string" && turn.error.trim().length > 0 ? turn.error : undefined;
+      const errorCode: string | undefined =
+        typeof turn?.errorCode === "string" && turn.errorCode.trim().length > 0 ? turn.errorCode : undefined;
+
+      if (turn?.fallbackNotice?.from && turn?.fallbackNotice?.to) {
+        setNotice(
+          t("center.autoFallbackNotice", {
+            from: String(turn.fallbackNotice.from),
+            to: String(turn.fallbackNotice.to),
+          }),
+          originProjectId,
+        );
+      }
+
+      persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         let next: WorkbenchItem[];
         if (idx >= 0) {
@@ -930,9 +1054,13 @@ function AppInner() {
           const existing = copy[idx];
           copy[idx] = {
             ...existing,
-            body: existing.body || turn?.text || (turn?.error ? `[${turn.error}]` : ""),
+            title: resolvedTitle,
+            body: existing.body || turn?.text || "",
             status: finalStatus,
             elapsedMs,
+            ...(errorMessage ? { errorMessage } : {}),
+            ...(errorCode ? { errorCode } : {}),
+            retryContext,
           };
           next = copy;
         } else {
@@ -941,10 +1069,13 @@ function AppInner() {
             {
               id: `turn-${turn?.turnId ?? startedAt}`,
               kind: "assistant",
-              title: activeTitle,
-              body: turn?.text || (turn?.error ? `[${turn.error}]` : ""),
+              title: resolvedTitle,
+              body: turn?.text || "",
               status: finalStatus,
               elapsedMs,
+              ...(errorMessage ? { errorMessage } : {}),
+              ...(errorCode ? { errorCode } : {}),
+              retryContext,
             },
           ];
         }
@@ -960,30 +1091,47 @@ function AppInner() {
             },
           ];
         }
-        persistActiveThread(next);
         return next;
       });
-      await refreshProjectState(pid);
+      if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
+        handleLoadModels(selectedHarness, false);
+      }
+      if (activeProjectRef.current === originProjectId) {
+        await refreshProjectState(originProjectId);
+      }
     } catch (err) {
       const msg = (err as Error).message;
       const elapsedMs = Date.now() - startedAt;
-      setAlert(msg);
-      setStreamItems(prev => {
+      setAlert(msg, originProjectId);
+      persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         if (idx < 0) return prev;
         const copy = [...prev];
         copy[idx] = {
           ...copy[idx],
-          body: copy[idx].body ? `${copy[idx].body}\n\n[Error: ${msg}]` : msg,
           status: "error",
           elapsedMs,
+          errorMessage: msg,
+          retryContext,
         };
         return copy;
       });
     } finally {
-      pendingTurnCardIdRef.current = null;
+      pendingTurnOriginRef.current = null;
       setSendingTurn(false);
     }
+  };
+
+  const handleSendTurn = async () => {
+    await executeTurn({ userText: prompt, effectiveMode: mode, clearDraft: true });
+  };
+
+  const handleRetryTurn = async (retryCtx: NonNullable<WorkbenchItem["retryContext"]>) => {
+    await executeTurn({
+      userText: retryCtx.prompt,
+      effectiveMode: retryCtx.mode as ComposerMode,
+      clearDraft: false,
+    });
   };
 
   const handleCancelTurn = async () => {
@@ -1133,9 +1281,9 @@ function AppInner() {
         { reviewId, objectionId, status, reason: `Decided as ${status} in UI` },
         { projectId: pid },
       );
-      await refreshProjectState(pid);
+      await Promise.all([refreshProjectState(pid), refreshInbox()]);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -1158,27 +1306,19 @@ function AppInner() {
     setBusy(true);
     setAlert("");
     try {
-      const activeProj = projects.find(p => p.projectId === activeProjectRef.current);
-      const baseRoot = activeProj?.root || bootstrapRef.current?.initialProject || "";
-      const norm = baseRoot.replace(/[\\/]+$/, "");
-      let sampleRoot = norm;
-      if (!/adept-oscillator-sample$/i.test(norm)) {
-        const sep = norm.includes("\\") ? "\\" : "/";
-        const idx = Math.max(norm.lastIndexOf("/"), norm.lastIndexOf("\\"));
-        const parent = idx > 0 ? norm.slice(0, idx) : norm;
-        sampleRoot = parent ? `${parent}${sep}adept-oscillator-sample` : "adept-oscillator-sample";
-      }
-      const opened = await client.request<{ projectId: string }>("host.projects.open", { root: sampleRoot });
-      await subscribeToProject(opened.projectId);
-      await client.request("project.demo", {}, { projectId: opened.projectId });
-      await refreshProjectState(opened.projectId);
-      setStreamItems(prev => [
+      const sample = await client.request<{ projectId: string; root: string }>("host.sample.open", {
+        sampleId: "oscillator",
+      });
+      await subscribeToProject(sample.projectId);
+      await Promise.all([refreshProjectState(sample.projectId), refreshInbox()]);
+      const sampleThreadId = useAppStore.getState().getSlice(sample.projectId).activeThreadId;
+      persistThreadItems(sample.projectId, sampleThreadId, prev => [
         ...prev,
         {
           id: `osc-${Date.now()}`,
           kind: "assistant",
-          title: "Harmonic Oscillator Sample (R1 k=4, R2 k=9, unit-error)",
-          body: "Completed R1 (T = π s) and R2 (T = 2π/3 s) in isolated sample project adept-oscillator-sample.",
+          title: t("center.oscillatorSampleTitle"),
+          body: t("center.oscillatorSampleBody"),
           tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
           attemptRefs: ["R1", "R2", "unit-error"],
         },
@@ -1211,7 +1351,7 @@ function AppInner() {
       hint: "Ctrl+J",
       run: () => setDrawerOpen(v => !v),
     },
-    { id: "run-osc", label: t("center.quickOscillator"), run: () => void handleRunOscillator() },
+    { id: "run-osc", label: t("composer.sampleOscillatorIsolated"), run: () => void handleOpenOscillatorSample() },
     { id: "run-checks", label: t("center.quickChecks"), run: () => void handleRunChecks() },
     { id: "tab-diff", label: t("inspector.tabDiff"), run: () => { setInspectorTab("diff"); void refreshWorkspace(); } },
     { id: "tab-graph", label: t("inspector.tabGraph"), run: () => setInspectorTab("graph") },
@@ -1225,7 +1365,7 @@ function AppInner() {
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
   const projectLabel = activeProject
-    ? activeProject.root.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || activeProject.root
+    ? formatProjectDisplayName(activeProject.root, projects)
     : "";
   const activeThreadObj = projectThreads.find(th => th.threadId === activeThreadId);
   const activeThreadTitle = activeThreadObj?.title ?? "";
@@ -1283,23 +1423,29 @@ function AppInner() {
             onToggleLeftRail={() => {
               setLeftRailOpen(v => {
                 const next = !v;
-                if (next && isNarrow) setRightRailOpen(false);
+                if (next && isNarrow) {
+                  setRightRailOpen(false);
+                  setDrawerOpen(false);
+                }
                 return next;
               });
             }}
             onToggleRightRail={() => {
               setRightRailOpen(v => {
                 const next = !v;
-                if (next && isNarrow) setLeftRailOpen(false);
+                if (next && isNarrow) {
+                  setLeftRailOpen(false);
+                  setDrawerOpen(false);
+                }
                 return next;
               });
             }}
             onOpenPalette={() => setPaletteOpen(true)}
           />
 
-          {alert && (
+          {alertBanner && (!alertBanner.projectId || alertBanner.projectId === activeProjectId) && (
             <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }}>
-              <span>{alert}</span>
+              <span>{alertBanner.text}</span>
               <button type="button" className="ghost" onClick={() => setAlert("")}>
                 ×
               </button>
@@ -1310,9 +1456,9 @@ function AppInner() {
               {t("status.reconnecting")} · {connectionError}
             </div>
           )}
-          {notice && (
+          {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
-              <span>{notice}</span>
+              <span>{noticeBanner.text}</span>
               <button type="button" className="ghost" onClick={() => setNotice("")}>
                 ×
               </button>
@@ -1337,6 +1483,7 @@ function AppInner() {
                   theme={theme}
                   width={panelSizes.left}
                   isOverlay={leftIsOverlay}
+                  isFullscreen={isNarrow}
                   projects={projects}
                   activeProjectId={activeProjectId}
                   threads={projectThreads}
@@ -1429,7 +1576,8 @@ function AppInner() {
                   onDecideApproval={(pid, approvalId, decision: ApprovalDecision) => {
                     void clientRef.current
                       ?.request("harness.approval.decide", { approvalId, decision }, { projectId: pid })
-                      .catch(err => setAlert((err as Error).message));
+                      .then(() => refreshInbox())
+                      .catch(err => setAlert((err as Error).message, pid));
                   }}
                   onInspectInboxItem={item => {
                     if (item.projectId !== activeProjectId) {
@@ -1496,6 +1644,7 @@ function AppInner() {
               sendingTurn={sendingTurn}
               busy={busy}
               connected={connection === "connected"}
+              openModelPickerSeq={openModelPickerSeq}
               items={streamItems}
               onSelectProject={pid => void subscribeToProject(pid)}
               onOpenProject={() => void handleOpenProject()}
@@ -1579,6 +1728,8 @@ function AppInner() {
                   .catch(err => setAlert((err as Error).message));
               }}
               onCancelTurn={() => void handleCancelTurn()}
+              onRetryTurn={ctx => void handleRetryTurn(ctx)}
+              onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
               onApprovePlan={planId => {
                 const pid = activeProjectRef.current;
                 const client = clientRef.current;
@@ -1609,7 +1760,7 @@ function AppInner() {
                   })
                   .catch(err => setAlert((err as Error).message));
               }}
-              onQuickOscillator={() => void handleRunOscillator()}
+              onQuickOscillator={() => void handleOpenOscillatorSample()}
               onQuickChecks={() => void handleRunChecks()}
               onQuickCrossReview={() => void handleCrossReview()}
               onVerifyStore={() => void handleVerifyStore()}
@@ -1648,6 +1799,7 @@ function AppInner() {
                   locale={locale}
                   width={panelSizes.right}
                   isOverlay={rightIsOverlay}
+                  isFullscreen={isNarrow}
                   onCloseOverlay={() => setRightRailOpen(false)}
                   tab={inspectorTab}
                   onSelectTab={setInspectorTab}
@@ -1697,7 +1849,16 @@ function AppInner() {
             isOverlay={isShortViewport}
             resizing={resizingPanel === "bottom"}
             tab={drawerTab}
-            onToggleOpen={() => setDrawerOpen(v => !v)}
+            onToggleOpen={() => {
+              setDrawerOpen(v => {
+                const next = !v;
+                if (next && isNarrow) {
+                  setLeftRailOpen(false);
+                  setRightRailOpen(false);
+                }
+                return next;
+              });
+            }}
             onSelectTab={setDrawerTab}
             onStartResize={e => startPanelDrag("bottom", e)}
             onNudgeHeight={delta => nudgePanel("bottom", delta)}

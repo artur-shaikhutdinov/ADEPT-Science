@@ -41,7 +41,7 @@ export function BottomDrawer(props: Props) {
   useLayer({
     id: "bottom-drawer",
     active: props.open,
-    priority: LAYER_PRIORITY.DRAWER,
+    priority: props.isOverlay ? LAYER_PRIORITY.OVERLAY_DRAWER : LAYER_PRIORITY.DRAWER,
     onEscape: () => {
       if (props.open) props.onToggleOpen();
     },

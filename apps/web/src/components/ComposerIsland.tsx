@@ -48,6 +48,7 @@ type Props = {
   sendingTurn: boolean;
   busy: boolean;
   connected: boolean;
+  openModelPickerSeq?: number;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
   onSelectReviewerHarness: (id: string) => void;
@@ -302,7 +303,7 @@ export function ComposerIsland(props: Props) {
                     data-testid="btn-run-oscillator"
                   >
                     <Play size={13} className="accent-icon" />
-                    <span>{t("center.quickOscillator")}</span>
+                    <span>{t("composer.sampleOscillatorIsolated")}</span>
                   </button>
                   <button
                     type="button"
@@ -388,6 +389,7 @@ export function ComposerIsland(props: Props) {
               reasoning={props.reasoning}
               speed={props.speed}
               permissionMode={props.permissionMode}
+              openRequestSeq={props.openModelPickerSeq}
               onLoadModels={props.onLoadModels}
               onSelectModel={props.onSelectModel}
               onChangeReasoning={props.onChangeReasoning}
