@@ -3,10 +3,13 @@ import { Dialog } from "@base-ui/react/dialog";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
+export type PaletteGroup = "commands" | "projects" | "threads" | "attempts" | "files";
+
 export type PaletteAction = {
   id: string;
   label: string;
   hint?: string;
+  group?: PaletteGroup;
   run: () => void;
 };
 
@@ -16,6 +19,16 @@ type Props = {
   actions: PaletteAction[];
   onClose: () => void;
 };
+
+const GROUP_ORDER: PaletteGroup[] = ["commands", "projects", "threads", "attempts", "files"];
+
+function groupTitleKey(g: PaletteGroup): Parameters<typeof translate>[1] {
+  if (g === "projects") return "palette.groupProjects";
+  if (g === "threads") return "palette.groupThreads";
+  if (g === "attempts") return "palette.groupAttempts";
+  if (g === "files") return "palette.groupFiles";
+  return "palette.groupCommands";
+}
 
 export function CommandPalette({ locale, open, actions, onClose }: Props) {
   const [query, setQuery] = React.useState("");
@@ -38,13 +51,29 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
   }, [open]);
 
   const q = query.trim().toLowerCase();
-  const filtered = q
-    ? actions.filter(a => a.label.toLowerCase().includes(q) || (a.hint || "").toLowerCase().includes(q))
-    : actions;
+  const filtered = React.useMemo(() => {
+    const matched = q
+      ? actions.filter(
+          a =>
+            a.label.toLowerCase().includes(q) ||
+            (a.hint || "").toLowerCase().includes(q) ||
+            (a.group || "").toLowerCase().includes(q),
+        )
+      : actions;
+    const ordered: PaletteAction[] = [];
+    for (const g of GROUP_ORDER) {
+      for (const a of matched) {
+        if ((a.group ?? "commands") === g) ordered.push(a);
+      }
+    }
+    return ordered;
+  }, [actions, q]);
 
   React.useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  let lastGroup: PaletteGroup | null = null;
 
   return (
     <Dialog.Root
@@ -82,24 +111,37 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
                 {translate(locale, "palette.empty")}
               </div>
             ) : (
-              filtered.map((a, idx) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className={`list-item ${idx === activeIndex ? "active" : ""}`}
-                  role="option"
-                  aria-selected={idx === activeIndex}
-                  data-testid={`palette-action-${a.id}`}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => {
-                    a.run();
-                    onClose();
-                  }}
-                >
-                  <span>{a.label}</span>
-                  {a.hint && <span className="kbd-hint">{a.hint}</span>}
-                </button>
-              ))
+              filtered.map((a, idx) => {
+                const grp = a.group ?? "commands";
+                const showHeader = grp !== lastGroup;
+                lastGroup = grp;
+                return (
+                  <React.Fragment key={a.id}>
+                    {showHeader && (
+                      <div className="triage-group-label" style={{ marginTop: idx === 0 ? 0 : 6 }}>
+                        {translate(locale, groupTitleKey(grp))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className={`list-item ${idx === activeIndex ? "active" : ""}`}
+                      role="option"
+                      aria-selected={idx === activeIndex}
+                      data-testid={`palette-action-${a.id}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        a.run();
+                        onClose();
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {a.label}
+                      </span>
+                      {a.hint && <span className="kbd-hint">{a.hint}</span>}
+                    </button>
+                  </React.Fragment>
+                );
+              })
             )}
           </div>
         </Dialog.Popup>

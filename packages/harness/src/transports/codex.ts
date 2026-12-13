@@ -2,11 +2,13 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
-import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts";
+import { ServiceError, type PermissionMode, type TokenUsage } from "../../../contracts/src/index.ts";
 import {
+  canonicalModelMatches,
   spawnHarnessProcess,
   type HarnessTransportHandle,
   type TransportStartOptions,
+  type TransportStartResult,
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
@@ -65,7 +67,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     model: string | null,
     permissionMode: PermissionMode,
     options?: TransportStartOptions,
-  ): Promise<{ remoteSessionId: string }> {
+  ): Promise<TransportStartResult> {
+    this.onWireSink = options?.onWire ?? null;
     const child = spawnHarnessProcess(this.executable, this.args, cwd, this.env);
     this.child = child;
     const abortAll = (err: Error) => {
@@ -133,10 +136,33 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       });
     }
     this.threadId = String(s?.thread?.id || options?.resumeThreadId || randomUUID());
-    this.resolvedModel = String(s?.model || s?.thread?.model || model || "");
+    const reported = String(s?.model || s?.thread?.model || "").trim() || null;
+    this.resolvedModel = reported || "";
+    let modelSelectionVerified = false;
+    let modelVerificationReason: string | undefined;
+
+    if (reported) {
+      if (model && !canonicalModelMatches(model, reported)) {
+        modelVerificationReason = `Codex confirmed model '${reported}' instead of requested '${model}'`;
+        if (options?.strictModelPin) {
+          throw new ServiceError("MODEL_SELECTION_MISMATCH", modelVerificationReason, {
+            requestedModel: model,
+            resolvedModel: reported,
+          });
+        }
+      } else {
+        modelSelectionVerified = true;
+      }
+    } else if (model) {
+      modelVerificationReason = "Codex thread/start did not echo active model ID";
+    }
+
     return {
       remoteSessionId: this.threadId,
-      ...(this.resolvedModel ? { resolvedModel: this.resolvedModel } : {}),
+      requestedModel: model,
+      resolvedModel: reported,
+      modelSelectionVerified,
+      ...(modelVerificationReason ? { modelVerificationReason } : {}),
     };
   }
 

@@ -1783,6 +1783,96 @@ html[data-desktop="darwin"] .settings-topbar {
   background: var(--bg-app);
 }
 
+.graph-fullscreen-modal {
+  position: fixed;
+  inset: 28px;
+  z-index: 960;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-floating);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  -webkit-app-region: no-drag;
+}
+
+.xyflow-canvas-fullscreen {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
+.status-grid-4 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.attempt-card-selected {
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.compare-table th,
+.compare-table td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.compare-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.compare-row-diff td {
+  background: var(--accent-soft);
+}
+
+.compare-overlay-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.new-events-pill {
+  position: sticky;
+  bottom: 8px;
+  align-self: center;
+  z-index: 20;
+  box-shadow: var(--shadow-floating);
+}
+
+.provenance-details {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.provenance-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
 .diff-lines {
   display: flex;
   flex-direction: column;

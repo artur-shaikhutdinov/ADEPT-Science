@@ -44,6 +44,8 @@ function controls(action, payload) {
     if (!el) throw Error("Select unavailable: " + payload.id);
     el.value = payload.value;
     el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (action === "key") {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: String(payload), bubbles: true }));
   }
 
   return {
@@ -68,6 +70,13 @@ function controls(action, payload) {
     streamText: byId("turn-stream")?.textContent ?? "",
     graphText: byId("graph-panel")?.textContent ?? "",
     bodyText: document.body.innerText.slice(0, 600),
+    hasReviewModal: Boolean(byId("review-dispatch-modal")),
+    hasFilterEmpty: Boolean(byId("filter-empty-state")),
+    hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
+    hasNotGitPill: Boolean(byId("git-not-repo-pill")),
+    hasNotebookBadge: Boolean(byId("notebook-sample-badge")),
+    hasGraphFullscreen: Boolean(byId("graph-fullscreen-modal")),
+    inspectorText: document.querySelector(".inspector")?.textContent ?? "",
   };
 }
 

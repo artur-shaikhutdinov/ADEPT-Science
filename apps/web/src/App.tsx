@@ -37,13 +37,19 @@ import {
   makeThreadKey,
   type ActiveTurnRecord,
 } from "./lib/sessionRegistry.ts";
-import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
+import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
+import { ReviewDispatchModal, type EvidencePacketPreview } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
+import {
+  ScientificSelectionManager,
+  type ScientificSelection,
+} from "./lib/scientificSelection.ts";
+import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
 
 const TERMINAL_CONFLICT_CODES = new Set([
   "REVIEW_CONFLICT",
@@ -126,7 +132,23 @@ function AppInner() {
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [selectedHarness, setSelectedHarness] = React.useState("codex");
   const [reviewerHarness, setReviewerHarness] = React.useState("kimi");
+  const [reviewerModelPin, setReviewerModelPin] = React.useState("");
   const [modelPin, setModelPin] = React.useState("");
+  const [reviewModalOpen, setReviewModalOpen] = React.useState(false);
+  const [reviewPreview, setReviewPreview] = React.useState<EvidencePacketPreview | null>(null);
+  const [loadingReviewPreview, setLoadingReviewPreview] = React.useState(false);
+  const [reviewConflict, setReviewConflict] = React.useState<ReviewConflictBanner | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = React.useState<string | null>(null);
+  const [selectedAttemptId, setSelectedAttemptId] = React.useState<string | null>(null);
+  const [compareLeftId, setCompareLeftId] = React.useState<string>("");
+  const [compareRightId, setCompareRightId] = React.useState<string>("");
+  const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
+  const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
+  const [rightEvidence, setRightEvidence] = React.useState<any>(null);
+  const [navVersion, setNavVersion] = React.useState(0);
+  const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
+  const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const compareReqSeqRef = React.useRef(0);
   const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() =>
     readSaved("adept.reasoning", "medium"),
   );
@@ -328,22 +350,22 @@ function AppInner() {
     setSummary(sum);
     setGraph(gSnap);
     setProjects(projList.projects ?? []);
+    setLastSyncedAt(new Date().toISOString());
     seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
 
-    const ids: string[] = (sum.attempts ?? []).map((a: any) => a.id);
-    if (ids.includes("R1") && ids.includes("R2")) {
-      try {
-        const cmp = await client.request<ComparisonReport>(
-          "graph.compare",
-          { leftId: "R1", rightId: "R2" },
-          { projectId },
-        );
-        setComparison(cmp);
-      } catch {
-        setComparison(null);
-      }
+    const objs = (gSnap?.nodes ?? [])
+      .filter(n => n.kind === "objection" && n.data)
+      .map(n => n.data as any);
+    const validIds: string[] = (sum.attempts ?? [])
+      .filter((a: any) => deriveScientificStatuses(a, objs, sum.bindingId ?? "oscillator.period").eligibleForQuantitativeComparison)
+      .map((a: any) => a.id);
+    if (validIds.length >= 2) {
+      setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
+      setCompareRightId(prev => (prev && validIds.includes(prev) && prev !== validIds[0] ? prev : validIds[validIds.length - 1]));
     } else {
       setComparison(null);
+      setLeftEvidence(null);
+      setRightEvidence(null);
     }
   }, []);
 
@@ -439,6 +461,14 @@ function AppInner() {
       }
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
+      selectionRef.current.invalidateProject(projectId);
+      setEvidence(null);
+      setSelectedAttemptId(null);
+      setReviewConflict(null);
+      setLeftEvidence(null);
+      setRightEvidence(null);
+      setCompareLeftId("");
+      setCompareRightId("");
       setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setWireRecords([]);
@@ -555,6 +585,18 @@ function AppInner() {
             .catch(() => {});
         }
         return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          handleNavBack();
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          handleNavForward();
+          return;
+        }
       }
       if (!mod && !e.altKey) {
         const tag = (document.activeElement as HTMLElement)?.tagName || "";
@@ -785,6 +827,14 @@ function AppInner() {
         await clearOutboxEntry(entry.projectId, entry.requestId);
         setOutbox(await listOutboxEntries(entry.projectId));
         const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
+        if (code === "REVIEW_CONFLICT") {
+          setReviewConflict({
+            candidate: entry.candidate,
+            attemptedDecision: entry.decision,
+            winningReceipt: winning && typeof winning === "object" ? winning : null,
+            message: (err as Error).message,
+          });
+        }
         setAlert(
           `${code} · ${(err as Error).message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
           entry.projectId,
@@ -866,26 +916,78 @@ function AppInner() {
     }
   };
 
-  const handleCrossReview = async () => {
+  React.useEffect(() => {
+    const pid = activeProjectId;
+    const client = clientRef.current;
+    if (!pid || !client || !compareLeftId || !compareRightId || compareLeftId === compareRightId) {
+      return;
+    }
+    const reqSeq = ++compareReqSeqRef.current;
+    void Promise.all([
+      client.request<ComparisonReport>(
+        "graph.compare",
+        { leftId: compareLeftId, rightId: compareRightId },
+        { projectId: pid },
+      ).catch(() => null),
+      client.request("graph.evidence.get", { attemptId: compareLeftId }, { projectId: pid }).catch(() => null),
+      client.request("graph.evidence.get", { attemptId: compareRightId }, { projectId: pid }).catch(() => null),
+    ]).then(([cmp, leftEv, rightEv]) => {
+      if (compareReqSeqRef.current !== reqSeq || activeProjectRef.current !== pid) return;
+      setComparison(cmp);
+      setLeftEvidence(leftEv);
+      setRightEvidence(rightEv);
+    });
+  }, [activeProjectId, compareLeftId, compareRightId]);
+
+  const handleOpenCrossReviewModal = async () => {
     const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
     if (!originProjectId || !client) return;
+    const attempts: any[] = summary?.attempts ?? [];
+    const targetAttempt =
+      (selectedAttemptId && attempts.some(a => a.id === selectedAttemptId) ? selectedAttemptId : null) ??
+      attempts[attempts.length - 1]?.id ??
+      null;
+    if (!targetAttempt) {
+      setAlert(t("center.runSampleFirstError"), originProjectId);
+      return;
+    }
+    setReviewModalOpen(true);
+    setLoadingReviewPreview(true);
+    setReviewPreview(null);
+    try {
+      const prev = await client.request<EvidencePacketPreview>(
+        "review.packet.preview",
+        { attempt: targetAttempt, bindingId: summary?.bindingId ?? "oscillator.period" },
+        { projectId: originProjectId },
+      );
+      setReviewPreview(prev);
+    } catch (err) {
+      setAlert((err as Error).message, originProjectId);
+      setReviewModalOpen(false);
+    } finally {
+      setLoadingReviewPreview(false);
+    }
+  };
+
+  const handleConfirmCrossReview = async () => {
+    const originProjectId = activeProjectRef.current;
+    const client = clientRef.current;
+    if (!originProjectId || !client || !reviewPreview) return;
     const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
+    setReviewModalOpen(false);
     setBusy(true);
     setAlert("");
     setNotice(t("center.reviewDispatching"), originProjectId);
     try {
-      const targetAttempt = (summary?.attempts ?? []).some((a: any) => a.id === "R2")
-        ? "R2"
-        : summary?.attempts?.[0]?.id;
-      if (!targetAttempt) throw new Error(t("center.runSampleFirstError"));
       const dispatched = await client.request(
         "review.dispatch",
         {
-          attempt: targetAttempt,
-          bindingId: summary?.bindingId ?? "oscillator.period",
+          attempt: reviewPreview.attemptId,
+          bindingId: reviewPreview.bindingId,
           reviewerProfileId: reviewerHarness,
-          ...(modelPin ? { reviewerModel: modelPin } : {}),
+          ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
+          expectedPacketDigest: reviewPreview.digest,
         },
         { projectId: originProjectId },
       );
@@ -907,7 +1009,7 @@ function AppInner() {
           metaKey: "center.reviewMeta",
           metaParams: reviewMetaParams,
           body: dispatched.summary,
-          attemptRefs: [targetAttempt],
+          attemptRefs: [reviewPreview.attemptId],
         },
       ]);
       setNotice("");
@@ -1075,9 +1177,32 @@ function AppInner() {
           : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
             ? "error"
             : "done";
-      const resolvedTitle = turn?.resolvedModel
-        ? `${profileDisplayName} · ${turn.resolvedModel}`
-        : activeTitle;
+      const resolveDisplayLabel = (profileId: string, modelId?: string | null): string => {
+        if (!modelId) return "";
+        const list = modelsByProfile[profileId]?.models ?? [];
+        const hit = list.find(m => m.id === modelId);
+        return hit?.label || modelId;
+      };
+      const resolvedModelId: string | null =
+        typeof turn?.resolvedModel === "string" && turn.resolvedModel.trim() ? turn.resolvedModel.trim() : null;
+      const requestedModelId: string | null =
+        typeof turn?.requestedModel === "string" && turn.requestedModel.trim()
+          ? turn.requestedModel.trim()
+          : modelPin || null;
+      const displayModel = resolveDisplayLabel(selectedHarness, resolvedModelId || requestedModelId);
+      const resolvedTitle = displayModel ? `${profileDisplayName} · ${displayModel}` : activeTitle;
+      const modelProvenance =
+        resolvedModelId || requestedModelId || turn?.modelSelectionVerified !== undefined
+          ? {
+              requestedModel: requestedModelId,
+              resolvedModel: resolvedModelId,
+              displayLabel: displayModel || undefined,
+              verified: Boolean(turn?.modelSelectionVerified),
+              ...(typeof turn?.modelVerificationReason === "string" && turn.modelVerificationReason
+                ? { warning: turn.modelVerificationReason }
+                : {}),
+            }
+          : undefined;
       const errorMessage: string | undefined =
         typeof turn?.error === "string" && turn.error.trim().length > 0 ? turn.error : undefined;
       const errorCode: string | undefined =
@@ -1105,6 +1230,7 @@ function AppInner() {
             body: existing.body || turn?.text || "",
             status: finalStatus,
             elapsedMs,
+            ...(modelProvenance ? { modelProvenance } : {}),
             ...(errorMessage ? { errorMessage } : {}),
             ...(errorCode ? { errorCode } : {}),
             retryContext,
@@ -1120,6 +1246,7 @@ function AppInner() {
               body: turn?.text || "",
               status: finalStatus,
               elapsedMs,
+              ...(modelProvenance ? { modelProvenance } : {}),
               ...(errorMessage ? { errorMessage } : {}),
               ...(errorCode ? { errorCode } : {}),
               retryContext,
@@ -1205,17 +1332,70 @@ function AppInner() {
     } catch {}
   };
 
-  const handleLoadEvidence = async (attemptId: string) => {
+  const handleLoadEvidence = async (attemptId: string, pushHistory = true) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
     if (!pid || !client) return;
+    setSelectedAttemptId(attemptId);
+    setRightRailOpen(true);
+    setInspectorTab("evidence");
+    if (pushHistory) {
+      selectionRef.current.select({
+        projectId: pid,
+        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
+        objectKind: "attempt",
+        objectId: attemptId,
+        inspectorTab: "evidence",
+        filter,
+        scrollPosition: 0,
+      });
+      selectionRef.current.saveToStorage();
+      setNavVersion(v => v + 1);
+    }
+    const token = selectionRef.current.beginRequest(pid, attemptId);
     try {
       const ev = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
+      if (!selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
+        return; // Discard stale RPC response from previous project or earlier R1->R2->R1 click
+      }
       setEvidence(ev);
-      setInspectorTab("evidence");
+      requestAnimationFrame(() => {
+        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+      });
     } catch (err) {
-      setAlert((err as Error).message);
+      if (selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
+        setAlert((err as Error).message, pid);
+      }
     }
+  };
+
+  const applyRestoredSelection = async (sel: ScientificSelection | null) => {
+    if (!sel) return;
+    setNavVersion(v => v + 1);
+    if (sel.projectId !== activeProjectRef.current) {
+      await subscribeToProject(sel.projectId);
+    }
+    if (sel.filter !== undefined) setFilter(sel.filter);
+    setRightRailOpen(true);
+    setInspectorTab(sel.inspectorTab);
+    if (sel.objectKind === "attempt" && sel.objectId) {
+      await handleLoadEvidence(sel.objectId, false);
+    }
+    if (sel.scrollPosition !== undefined) {
+      requestAnimationFrame(() => {
+        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = sel.scrollPosition!;
+      });
+    }
+  };
+
+  const handleNavBack = () => {
+    const target = selectionRef.current.back(sel => projects.some(p => p.projectId === sel.projectId));
+    void applyRestoredSelection(target);
+  };
+
+  const handleNavForward = () => {
+    const target = selectionRef.current.forward(sel => projects.some(p => p.projectId === sel.projectId));
+    void applyRestoredSelection(target);
   };
 
   const handleOpenProject = async () => {
@@ -1333,6 +1513,8 @@ function AppInner() {
     reviewId: string,
     objectionId: string,
     status: "addressed" | "waived" | "rejected",
+    reason: string,
+    resolvedByAttempt?: string,
   ) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
@@ -1340,7 +1522,13 @@ function AppInner() {
     try {
       await client.request(
         "review.objection.decide",
-        { reviewId, objectionId, status, reason: `Decided as ${status} in UI` },
+        {
+          reviewId,
+          objectionId,
+          status,
+          reason: reason.trim(),
+          ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
+        },
         { projectId: pid },
       );
       await Promise.all([refreshProjectState(pid), refreshInbox()]);
@@ -1413,34 +1601,77 @@ function AppInner() {
   const paletteActions: PaletteAction[] = [
     {
       id: "open-settings",
+      group: "commands",
       label: t("palette.openSettings"),
       hint: "Ctrl+,",
       run: () => setViewMode("settings"),
     },
-    { id: "lang-en", label: t("palette.switchEn"), hint: "EN", run: () => setLocale("en") },
-    { id: "lang-ru", label: t("palette.switchRu"), hint: "RU", run: () => setLocale("ru") },
+    { id: "lang-en", group: "commands", label: t("palette.switchEn"), hint: "EN", run: () => setLocale("en") },
+    { id: "lang-ru", group: "commands", label: t("palette.switchRu"), hint: "RU", run: () => setLocale("ru") },
     {
       id: "toggle-theme",
+      group: "commands",
       label: t("palette.toggleTheme"),
       hint: theme,
       run: () => setThemeState(th => (th === "dark" ? "light" : "dark")),
     },
     {
       id: "toggle-drawer",
+      group: "commands",
       label: t("palette.toggleDrawer"),
       hint: "Ctrl+J",
       run: () => setDrawerOpen(v => !v),
     },
-    { id: "run-osc", label: t("composer.sampleOscillatorIsolated"), run: () => void handleOpenOscillatorSample() },
-    { id: "run-checks", label: t("center.quickChecks"), run: () => void handleRunChecks() },
-    { id: "tab-diff", label: t("inspector.tabDiff"), run: () => { setInspectorTab("diff"); void refreshWorkspace(); } },
-    { id: "tab-graph", label: t("inspector.tabGraph"), run: () => setInspectorTab("graph") },
+    { id: "run-osc", group: "commands", label: t("composer.sampleOscillatorIsolated"), run: () => void handleOpenOscillatorSample() },
+    { id: "run-checks", group: "commands", label: t("center.quickChecks"), run: () => void handleRunChecks() },
+    { id: "tab-diff", group: "commands", label: t("inspector.tabDiff"), run: () => { setRightRailOpen(true); setInspectorTab("diff"); void refreshWorkspace(); } },
+    { id: "tab-graph", group: "commands", label: t("inspector.tabGraph"), run: () => { setRightRailOpen(true); setInspectorTab("graph"); } },
     ...projects.map(p => ({
       id: `proj-${p.projectId}`,
-      label: `${t("rail.projects")}: ${p.root}`,
+      group: "projects" as const,
+      label: formatProjectDisplayName(p.root, projects),
       hint: `seq ${p.sequence}`,
       run: () => void subscribeToProject(p.projectId),
     })),
+    ...projectThreads.map(th => ({
+      id: `thread-${th.threadId}`,
+      group: "threads" as const,
+      label: th.title,
+      hint: th.triage,
+      run: () => {
+        const pid = activeProjectRef.current;
+        if (!pid) return;
+        useAppStore.getState().setActiveThreadId(pid, th.threadId);
+        setStreamItems(th.items ?? []);
+      },
+    })),
+    ...((summary?.attempts ?? []) as any[]).map(a => ({
+      id: `attempt-${a.id}`,
+      group: "attempts" as const,
+      label: `${a.id}${a.period !== undefined ? ` · ${Number(a.period).toFixed(6)} s` : ""}`,
+      hint: a.published ? t("inspector.published") : a.freshness || "",
+      run: () => void handleLoadEvidence(a.id),
+    })),
+    ...workspaceFiles
+      .filter(f => f.kind === "file")
+      .slice(0, 30)
+      .map(f => ({
+        id: `file-${f.path}`,
+        group: "files" as const,
+        label: f.path,
+        hint: `${f.sizeBytes ?? 0} B`,
+        run: () => {
+          const pid = activeProjectRef.current;
+          setRightRailOpen(true);
+          setInspectorTab("diff");
+          if (pid) {
+            void clientRef.current
+              ?.request("workspace.files.read", { path: f.path }, { projectId: pid })
+              .then(setSelectedFile)
+              .catch(() => {});
+          }
+        },
+      })),
   ];
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
@@ -1570,6 +1801,11 @@ function AppInner() {
                   activeThreadId={activeThreadId}
                   undoArchived={undoArchived}
                   inbox={inbox}
+                  outbox={outbox}
+                  pendingPlans={(activeSlice?.plans ?? []).filter(pl => pl.status === "pending")}
+                  connected={connection === "connected"}
+                  lastSyncedAt={lastSyncedAt}
+                  onRetryOutbox={entry => void submitReview(entry, true)}
                   onSelectProject={pid => {
                     void subscribeToProject(pid);
                     if (leftIsOverlay) setLeftRailOpen(false);
@@ -1662,11 +1898,21 @@ function AppInner() {
                       .catch(err => setAlert((err as Error).message, pid));
                   }}
                   onInspectInboxItem={item => {
-                    if (item.projectId !== activeProjectId) {
-                      void subscribeToProject(item.projectId);
-                    }
-                    setInspectorTab(item.kind === "objection" ? "graph" : "evidence");
-                    setRightRailOpen(true);
+                    const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
+                    const go = async () => {
+                      if (item.projectId !== activeProjectRef.current) {
+                        await subscribeToProject(item.projectId);
+                      }
+                      setRightRailOpen(true);
+                      setInspectorTab(targetTab);
+                      if (item.targetAttemptId) {
+                        setSelectedAttemptId(item.targetAttemptId);
+                        if (targetTab === "evidence") {
+                          await handleLoadEvidence(item.targetAttemptId);
+                        }
+                      }
+                    };
+                    void go();
                     if (leftIsOverlay) setLeftRailOpen(false);
                   }}
                   onOpenSettings={() => setViewMode("settings")}
@@ -1718,7 +1964,13 @@ function AppInner() {
               prompt={prompt}
               draftStash={draftStash}
               promptHistory={promptHistory}
-              attempts={(summary?.attempts ?? []).map((a: any) => ({ id: a.id, status: a.status }))}
+              attempts={(summary?.attempts ?? []).map((a: any) => ({
+                id: a.id,
+                status: a.status,
+                published: a.published,
+                freshness: a.freshness,
+                review: a.review,
+              }))}
               bindingId={summary?.bindingId ?? "oscillator.period"}
               workspaceFiles={workspaceFiles}
               searchOpen={threadSearchOpen}
@@ -1848,7 +2100,7 @@ function AppInner() {
               }}
               onQuickOscillator={() => void handleOpenOscillatorSample()}
               onQuickChecks={() => void handleRunChecks()}
-              onQuickCrossReview={() => void handleCrossReview()}
+              onQuickCrossReview={() => void handleOpenCrossReviewModal()}
               onVerifyStore={() => void handleVerifyStore()}
               onOpenEvidence={id => {
                 setRightRailOpen(true);
@@ -1889,12 +2141,47 @@ function AppInner() {
                   onCloseOverlay={() => setRightRailOpen(false)}
                   tab={inspectorTab}
                   onSelectTab={setInspectorTab}
+                  canNavBack={navVersion >= 0 && selectionRef.current.canBack()}
+                  canNavForward={navVersion >= 0 && selectionRef.current.canForward()}
+                  onNavBack={handleNavBack}
+                  onNavForward={handleNavForward}
+                  scrollRef={inspectorScrollRef}
+                  onScrollInspector={scrollTop => {
+                    selectionRef.current.updateCurrent({ scrollPosition: scrollTop });
+                  }}
+                  selectedAttemptId={selectedAttemptId}
+                  compareLeftId={compareLeftId}
+                  compareRightId={compareRightId}
+                  compareMode={compareMode}
+                  leftEvidence={leftEvidence}
+                  rightEvidence={rightEvidence}
+                  onChangeCompareLeft={setCompareLeftId}
+                  onChangeCompareRight={setCompareRightId}
+                  onChangeCompareMode={setCompareMode}
+                  graphViewport={
+                    activeProjectId
+                      ? selectionRef.current.getGraphViewport(activeProjectId, selectedAttemptId || "root")
+                      : undefined
+                  }
+                  onGraphViewportChange={vp => {
+                    if (activeProjectId) {
+                      selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
+                    }
+                  }}
+                  reviewConflict={reviewConflict}
+                  onDismissConflict={() => setReviewConflict(null)}
+                  onRefreshState={() => {
+                    if (activeProjectRef.current) void refreshProjectState(activeProjectRef.current);
+                  }}
                   summary={summary}
                   graph={graph}
                   comparison={comparison}
                   evidence={evidence}
                   filter={filter}
-                  onChangeFilter={setFilter}
+                  onChangeFilter={v => {
+                    setFilter(v);
+                    selectionRef.current.updateCurrent({ filter: v });
+                  }}
                   reasons={reasons}
                   onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
                   busy={busy}
@@ -1903,7 +2190,9 @@ function AppInner() {
                   onDecideReview={handleDecideReview}
                   onRetryOutbox={entry => void submitReview(entry, true)}
                   onLoadEvidence={id => void handleLoadEvidence(id)}
-                  onDecideObjection={(revId, objId, status) => void handleDecideObjection(revId, objId, status)}
+                  onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
+                    void handleDecideObjection(revId, objId, status, reason, resolvedByAttempt)
+                  }
                   workspaceFiles={workspaceFiles}
                   selectedFile={selectedFile}
                   onReadFile={rel => {
@@ -1912,14 +2201,15 @@ function AppInner() {
                     void clientRef.current
                       ?.request("workspace.files.read", { path: rel }, { projectId: pid })
                       .then(setSelectedFile)
-                      .catch(err => setAlert((err as Error).message));
+                      .catch(err => setAlert((err as Error).message, pid));
                   }}
                   gitStatus={gitStatus}
                   diffResult={diffResult}
                   notebook={notebook}
                   onRefreshWorkspace={() => void refreshWorkspace()}
-                  onInsertDiffComment={(filePath, lineNum, lineText) => {
-                    const snippet = `<file path="${filePath}"/> L${lineNum}: \`${lineText.trim().slice(0, 80)}\`\n`;
+                  onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
+                    const tag = meta ? ` (${meta.revision}, ${meta.side} L${lineNum})` : ` L${lineNum}`;
+                    const snippet = `<file path="${filePath}"/>${tag}: \`${lineText.trim().slice(0, 80)}\`\n`;
                     setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
                   }}
                 />
@@ -1973,6 +2263,24 @@ function AppInner() {
           />
         </>
       )}
+
+      <ReviewDispatchModal
+        locale={locale}
+        open={reviewModalOpen}
+        projectName={projectLabel}
+        preview={reviewPreview}
+        loadingPreview={loadingReviewPreview}
+        harnesses={harnesses}
+        modelsByProfile={modelsByProfile}
+        reviewerHarness={reviewerHarness}
+        reviewerModelPin={reviewerModelPin}
+        busy={busy}
+        onChangeReviewerHarness={setReviewerHarness}
+        onChangeReviewerModelPin={setReviewerModelPin}
+        onLoadModels={id => handleLoadModels(id, false)}
+        onConfirm={() => void handleConfirmCrossReview()}
+        onClose={() => setReviewModalOpen(false)}
+      />
 
       <CommandPalette
         locale={locale}

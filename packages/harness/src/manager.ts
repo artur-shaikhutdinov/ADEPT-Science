@@ -50,20 +50,26 @@ type LiveSession = {
   remoteSessionId: string;
   profile: HarnessProfile;
   model: string | null;
+  requestedModel: string | null;
   effectiveModel: string | null;
+  modelSelectionVerified: boolean;
+  modelVerificationReason?: string;
   manualModelPin: boolean;
   accountKey: string;
   cwd: string;
-  transportFactory: (overrideModel: string | null) => Promise<{
+  transportFactory: (overrideModel: string | null, strictPin?: boolean) => Promise<{
     transport: HarnessTransportHandle;
     remoteSessionId: string;
-    resolvedModel?: string;
+    requestedModel?: string | null;
+    resolvedModel?: string | null;
+    modelSelectionVerified?: boolean;
+    modelVerificationReason?: string;
   }>;
   permissionMode: PermissionMode;
   ownerClientId: string | null;
   transport: HarnessTransportHandle;
   wirePath: string;
-  wireSeq: number;
+  wireSeqRef: { seq: number };
   secretValues: string[];
   activeTurnId: string | null;
   activeTurnPromise: Promise<unknown> | null;
@@ -171,21 +177,41 @@ export class HarnessManager {
     }
   }
 
-  private appendWire(live: LiveSession, turnId: string | null, direction: "in" | "out", rawPacket: unknown) {
+  private appendWireRaw(
+    sessionId: string,
+    wirePath: string,
+    wireSeqRef: { seq: number },
+    secretValues: string[],
+    turnId: string | null,
+    direction: "in" | "out",
+    rawPacket: unknown,
+  ) {
     const rec: WireRecord = {
-      seq: ++live.wireSeq,
+      seq: ++wireSeqRef.seq,
       ts: new Date().toISOString(),
-      sessionId: live.sessionId,
+      sessionId,
       turnId,
       direction,
-      packet: scrubWireValue(rawPacket, live.secretValues),
+      packet: scrubWireValue(rawPacket, secretValues),
     };
-    fs.appendFileSync(live.wirePath, JSON.stringify(rec) + "\n");
+    fs.appendFileSync(wirePath, JSON.stringify(rec) + "\n");
     for (const fn of this.wireListeners) {
       try {
         fn(rec);
       } catch {}
     }
+  }
+
+  private appendWire(live: LiveSession, turnId: string | null, direction: "in" | "out", rawPacket: unknown) {
+    this.appendWireRaw(
+      live.sessionId,
+      live.wirePath,
+      live.wireSeqRef,
+      live.secretValues,
+      turnId,
+      direction,
+      rawPacket,
+    );
   }
 
   hasActiveTurns(): boolean {
@@ -245,9 +271,25 @@ export class HarnessManager {
       const bundledZcode = path.join(env.LOCALAPPDATA, "Programs", "ZCode", "resources", "glm", "zcode.cjs");
       if (fs.existsSync(bundledZcode)) env.ZCODE_BIN = bundledZcode;
     }
-    const secretValues = profile.envRefs
-      .map(k => env[k])
-      .filter((v): v is string => typeof v === "string" && v.length >= 8);
+    const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
+    const playbookPath = materializePlaybook(this.project.root);
+
+    const mcpEnvSecrets: string[] = [];
+    for (const srv of mcp.servers) {
+      for (const [k, v] of Object.entries(srv.env ?? {})) {
+        if (typeof v === "string" && v.length >= 6 && /token|secret|key|pass|auth/i.test(k)) {
+          mcpEnvSecrets.push(v);
+        }
+      }
+    }
+    const secretValues = [
+      ...new Set([
+        ...profile.envRefs
+          .map(k => env[k])
+          .filter((v): v is string => typeof v === "string" && v.length >= 8),
+        ...mcpEnvSecrets,
+      ]),
+    ];
 
     const sessionId = input.sessionId || randomUUID();
     const requestId = input.requestId || `session/${sessionId}/start`;
@@ -259,10 +301,11 @@ export class HarnessManager {
       !manualModelPin ? this.modelHealth.getPreferredVerifiedModel(profile.id, accountKey) : null;
     const requestedModel = manualModelPin ? input.model!.trim() : preferredVerified;
 
-    const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
-    const playbookPath = materializePlaybook(this.project.root);
+    const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
+    if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
+    const wireSeqRef = { seq: 0 };
 
-    const createAndStartTransport = async (overrideModel: string | null) => {
+    const createAndStartTransport = async (overrideModel: string | null, strictPin = false) => {
       let tr: HarnessTransportHandle;
       if (probe.effectiveTransport === "codex-app-server") {
         tr = new CodexAppServerTransport(resolvedBin, execArgs, env);
@@ -276,11 +319,17 @@ export class HarnessManager {
           mcpServers: mcp.servers,
           mcpConfigPath: mcp.configPath,
           ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
+          strictModelPin: strictPin,
+          onWire: (dir, pkt) =>
+            this.appendWireRaw(sessionId, wirePath, wireSeqRef, secretValues, "session-init", dir, pkt),
         });
         return {
           transport: tr,
           remoteSessionId: started.remoteSessionId,
-          resolvedModel: started.resolvedModel,
+          requestedModel: started.requestedModel ?? overrideModel,
+          resolvedModel: started.resolvedModel ?? null,
+          modelSelectionVerified: Boolean(started.modelSelectionVerified),
+          modelVerificationReason: started.modelVerificationReason,
         };
       } catch (err) {
         await tr.close().catch(() => {});
@@ -288,23 +337,25 @@ export class HarnessManager {
       }
     };
 
-    const initial = await createAndStartTransport(requestedModel);
+    const initial = await createAndStartTransport(requestedModel, manualModelPin);
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
     const configuredFallback =
       profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
-    const effectiveModel = initial.resolvedModel || requestedModel || configuredFallback || null;
+    // Never treat requestedModel as proof of resolvedModel unless verified by transport.
+    const verifiedResolved = initial.resolvedModel || null;
+    const effectiveModel = verifiedResolved || configuredFallback || null;
     const model = manualModelPin ? input.model!.trim() : null;
-
-    const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
-    if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
 
     const live: LiveSession = {
       sessionId,
       remoteSessionId,
       profile,
       model,
+      requestedModel: manualModelPin ? model : requestedModel,
       effectiveModel,
+      modelSelectionVerified: initial.modelSelectionVerified,
+      modelVerificationReason: initial.modelVerificationReason,
       manualModelPin,
       accountKey,
       cwd,
@@ -313,7 +364,7 @@ export class HarnessManager {
       ownerClientId: input.ownerClientId ?? null,
       transport,
       wirePath,
-      wireSeq: 0,
+      wireSeqRef,
       secretValues,
       activeTurnId: null,
       activeTurnPromise: null,
@@ -358,6 +409,10 @@ export class HarnessManager {
       seq: event.seq,
       profileId: profile.id,
       model: effectiveModel ?? model,
+      requestedModel: live.requestedModel,
+      resolvedModel: verifiedResolved,
+      modelSelectionVerified: live.modelSelectionVerified,
+      ...(live.modelVerificationReason ? { modelVerificationReason: live.modelVerificationReason } : {}),
       permissionMode,
       effectiveTransport: probe.effectiveTransport,
       capabilities: probe.capabilities,
@@ -474,6 +529,7 @@ export class HarnessManager {
         turnId,
         prompt: effectivePrompt,
         model: live.model,
+        strictModelPin: live.manualModelPin,
         permissionMode: live.permissionMode,
         onEvent: ev => this.emitEvent(ev),
         onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
@@ -482,17 +538,22 @@ export class HarnessManager {
       .then(async initialResult => {
         let result = initialResult;
         let fallbackNotice: { from: string; to: string } | undefined;
-        let usedModel = live.effectiveModel || pinnedModel || null;
+        let usedModel = result.resolvedModel ?? live.effectiveModel ?? null;
+        let modelVerified =
+          result.modelSelectionVerified !== undefined
+            ? result.modelSelectionVerified
+            : live.modelSelectionVerified;
+        let verificationReason = result.modelVerificationReason ?? live.modelVerificationReason;
 
         if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
           this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
         } else if (result.outcome === "failed" && isModelNotFoundError(result.errorCode, result.error)) {
-          const failedModel = usedModel || "default";
-          if (usedModel) {
+          const failedModel = usedModel || live.requestedModel || "default";
+          if (usedModel || live.requestedModel) {
             this.modelHealth.recordUnavailable(
               live.profile.id,
               live.accountKey,
-              usedModel,
+              usedModel || live.requestedModel,
               result.error || "modelNotFound",
             );
           }
@@ -505,16 +566,21 @@ export class HarnessManager {
           if (alt && alt !== usedModel) {
             try {
               await live.transport.close().catch(() => {});
-              const restarted = await live.transportFactory(alt);
+              const restarted = await live.transportFactory(alt, false);
               live.transport = restarted.transport;
               live.remoteSessionId = restarted.remoteSessionId;
               live.effectiveModel = restarted.resolvedModel || alt;
+              live.modelSelectionVerified = Boolean(restarted.modelSelectionVerified);
+              live.modelVerificationReason = restarted.modelVerificationReason;
               usedModel = live.effectiveModel;
+              modelVerified = live.modelSelectionVerified;
+              verificationReason = live.modelVerificationReason;
               const retryRes = await live.transport.runTurn({
                 sessionId: live.sessionId,
                 turnId,
                 prompt: effectivePrompt,
                 model: usedModel,
+                strictModelPin: false,
                 permissionMode: live.permissionMode,
                 onEvent: ev => this.emitEvent(ev),
                 onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
@@ -566,7 +632,11 @@ export class HarnessManager {
           text: result.text,
           responseDigest,
           wireStreamId: live.sessionId,
-          ...(usedModel ? { effectiveModel: usedModel, resolvedModel: usedModel } : {}),
+          requestedModel: live.requestedModel,
+          resolvedModel: usedModel,
+          modelSelectionVerified: modelVerified,
+          ...(verificationReason ? { modelVerificationReason: verificationReason } : {}),
+          ...(usedModel ? { effectiveModel: usedModel } : {}),
           ...(fallbackNotice ? { fallbackNotice } : {}),
           ...(proposedPlan ? { proposedPlan } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
