@@ -121,7 +121,11 @@ async function drive() {
           const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
           setter.call(el, ${JSON.stringify(String(parsed.payload ?? "R2"))});
           el.dispatchEvent(new Event("input", { bubbles: true }));
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)));
+          // Use macrotask + forced layout read so headless macOS 1Hz rAF throttling does not skew DOM commit latency
+          setTimeout(() => {
+            document.body.getBoundingClientRect();
+            resolve(performance.now() - t0);
+          }, 0);
         })`);
         response = { paintMs: ms };
       } else if (parsed.action === "typeXterm") {
