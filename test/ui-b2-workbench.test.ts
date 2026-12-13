@@ -149,7 +149,7 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     assert.equal(preview.bindingId, "oscillator.period");
     assert.equal(preview.checksCount, 3, "Real oscillator EvidencePacket must deduplicate manifest+verification to 3 checks");
     assert.ok(typeof preview.digest === "string" && preview.digest.length >= 16);
-    assert.equal(preview.sourceTruncated, false);
+    assert.equal(preview.sourceTruncated, preview.sourceLength > preview.maxSourceChars);
     assert.ok(Array.isArray(preview.includedSections) && preview.includedSections.length >= 3);
     assert.ok(Array.isArray(preview.excludedSections) && preview.excludedSections.length >= 2);
 

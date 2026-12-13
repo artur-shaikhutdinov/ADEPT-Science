@@ -11,6 +11,8 @@ import numpy as np
 import pint
 import scipy
 from scipy.integrate import solve_ivp
+from scipy.optimize import curve_fit
+from scipy import stats as sp_stats
 import sympy as sp
 
 ureg = pint.UnitRegistry()
@@ -375,6 +377,499 @@ def action_numeric_compare(params):
     }
 
 
+def _build_correlation_matrix(names, params):
+    n = len(names)
+    idx = {name: i for i, name in enumerate(names)}
+    corr = np.eye(n, dtype=float)
+    if params.get("correlationMatrix") is not None:
+        raw = np.asarray(params["correlationMatrix"], dtype=float)
+        if raw.shape != (n, n):
+            raise ValueError(f"correlationMatrix must have shape ({n}, {n})")
+        corr = raw
+    for entry in params.get("correlations") or []:
+        left = str(entry["left"])
+        right = str(entry["right"])
+        r = float(entry["r"])
+        if left not in idx or right not in idx:
+            raise ValueError(f"Unknown variable in correlation: {left}, {right}")
+        if not (-1.0 <= r <= 1.0):
+            raise ValueError(f"Correlation r must be in [-1, 1], got {r}")
+        i, j = idx[left], idx[right]
+        corr[i, j] = r
+        corr[j, i] = r
+    if not np.allclose(corr, corr.T, atol=1e-9):
+        raise ValueError("Correlation matrix must be symmetric")
+    if not np.allclose(np.diag(corr), 1.0, atol=1e-9):
+        raise ValueError("Correlation matrix diagonal entries must equal 1")
+    if np.any(corr < -1.0 - 1e-9) or np.any(corr > 1.0 + 1e-9):
+        raise ValueError("Correlation matrix entries must lie in [-1, 1]")
+    eigvals = np.linalg.eigvalsh(corr)
+    if float(np.min(eigvals)) < -1e-9:
+        raise ValueError("Correlation matrix is not positive semi-definite")
+    return corr
+
+
+def _sample_marginal(u_uniform, nominal, std, dist, dof):
+    u = np.clip(u_uniform, 1e-12, 1.0 - 1e-12)
+    if dist == "uniform":
+        half_w = math.sqrt(3.0) * std
+        return nominal + (2.0 * u - 1.0) * half_w
+    if dist == "triangular":
+        half_w = math.sqrt(6.0) * std
+        tri = np.where(u < 0.5, np.sqrt(2.0 * u) - 1.0, 1.0 - np.sqrt(2.0 * (1.0 - u)))
+        return nominal + tri * half_w
+    if dist == "student_t":
+        nu = float(dof) if (dof is not None and float(dof) > 2.0) else 5.0
+        scale = std * math.sqrt((nu - 2.0) / nu)
+        return nominal + sp_stats.t.ppf(u, df=nu) * scale
+    return nominal + sp_stats.norm.ppf(u) * std
+
+
+def action_metrology_propagate_uncertainty(params):
+    formula_str = str(params["formula"])
+    raw_inputs = params.get("inputs") or []
+    if not isinstance(raw_inputs, list) or len(raw_inputs) == 0:
+        raise ValueError("inputs must be a non-empty list of input quantities")
+
+    coverage_prob = float(params.get("coverageProbability", 0.95))
+    if not (0.0 < coverage_prob < 1.0):
+        raise ValueError("coverageProbability must be strictly between 0 and 1")
+    mc_samples = int(params.get("monteCarloSamples", 20000))
+    mc_samples = max(500, min(200000, mc_samples))
+    seed = int(params.get("seed", 42))
+    output_unit = params.get("outputUnit")
+
+    names = []
+    sym_map = {}
+    nominals = []
+    uncertainties = []
+    units = []
+    types = []
+    dofs = []
+    dists = []
+
+    for item in raw_inputs:
+        name = str(item["name"])
+        val = float(item["value"])
+        unc = float(item["uncertainty"])
+        if unc < 0 or not math.isfinite(val) or not math.isfinite(unc):
+            raise ValueError(f"Invalid value/uncertainty for input '{name}'")
+        unit_str = item.get("unit")
+        if unit_str in ("degC", "celsius"):
+            # Convert offset Celsius to absolute Kelvin for physical formulas; uncertainty is delta_degC = K
+            val = float((val * ureg.degC).to("kelvin").magnitude)
+            unit_str = "kelvin"
+        elif unit_str == "delta_degC":
+            unit_str = "delta_degC"
+        names.append(name)
+        sym_map[name] = sp.Symbol(name, real=True)
+        nominals.append(val)
+        uncertainties.append(unc)
+        units.append(unit_str)
+        types.append(str(item.get("type", "B")).upper())
+        dof_val = item.get("dof")
+        dofs.append(None if dof_val is None else float(dof_val))
+        dists.append(str(item.get("distribution", "normal")).lower())
+
+    expr = safe_parse_sympy(formula_str, sym_map)
+    subs_dict = {sym_map[n]: v for n, v in zip(names, nominals)}
+    y_nom = float(expr.evalf(subs=subs_dict))
+    if not math.isfinite(y_nom):
+        raise ValueError("Formula evaluates to non-finite value at nominal inputs")
+
+    # Pint unit propagation when units are provided
+    resolved_unit = None
+    unit_scale = 1.0
+    if any(u is not None for u in units):
+        try:
+            q_subs = {}
+            for n, v, u in zip(names, nominals, units):
+                q_subs[n] = (v * ureg(u)) if u else v
+            fn_q = sp.lambdify([sym_map[n] for n in names], expr, modules={"sqrt": np.sqrt, "sin": np.sin, "cos": np.cos, "exp": np.exp, "log": np.log, "pi": math.pi})
+            q_out = fn_q(*[q_subs[n] for n in names])
+            if hasattr(q_out, "units"):
+                if output_unit:
+                    q_conv = q_out.to(str(output_unit))
+                    try:
+                        unit_scale = float((1.0 * q_out.units).to(str(output_unit)).magnitude)
+                    except Exception:
+                        unit_scale = float(q_conv.magnitude) / y_nom if abs(y_nom) > 1e-15 else 1.0
+                    y_nom = float(q_conv.magnitude)
+                    resolved_unit = str(q_conv.units)
+                else:
+                    resolved_unit = str(q_out.units)
+            elif output_unit:
+                resolved_unit = str(output_unit)
+        except pint.DimensionalityError as exc:
+            raise ValueError(f"Unit dimensionality error in metrology formula: {exc}") from None
+    elif output_unit:
+        resolved_unit = str(output_unit)
+
+    # GUM partial derivatives & correlated covariance propagation
+    sensitivities = []
+    for n in names:
+        d_expr = sp.diff(expr, sym_map[n])
+        c_val = float(d_expr.evalf(subs=subs_dict)) * unit_scale
+        sensitivities.append(c_val)
+    c_vec = np.asarray(sensitivities, dtype=float)
+    u_vec = np.asarray(uncertainties, dtype=float)
+    corr = _build_correlation_matrix(names, params)
+    cov = np.outer(u_vec, u_vec) * corr
+    variance_gum = float(c_vec @ cov @ c_vec)
+    u_c = math.sqrt(max(0.0, variance_gum))
+
+    # Welch-Satterthwaite effective degrees of freedom
+    ws_denom = 0.0
+    for c_i, u_i, nu_i in zip(sensitivities, uncertainties, dofs):
+        if nu_i is not None and nu_i > 0 and math.isfinite(nu_i):
+            ws_denom += ((c_i * u_i) ** 4) / nu_i
+    if ws_denom > 0.0 and u_c > 0.0:
+        nu_eff = (u_c ** 4) / ws_denom
+        k_factor = float(sp_stats.t.ppf(0.5 + coverage_prob / 2.0, df=nu_eff))
+    else:
+        nu_eff = None
+        k_factor = float(sp_stats.norm.ppf(0.5 + coverage_prob / 2.0))
+    u_expanded = k_factor * u_c
+
+    budget = []
+    for i, n in enumerate(names):
+        var_i = (sensitivities[i] * uncertainties[i]) ** 2
+        share = (100.0 * var_i / variance_gum) if variance_gum > 0 else 0.0
+        budget.append({
+            "name": n,
+            "value": nominals[i],
+            "uncertainty": uncertainties[i],
+            "unit": units[i],
+            "type": types[i],
+            "dof": dofs[i],
+            "distribution": dists[i],
+            "sensitivity": sensitivities[i],
+            "varianceContribution": var_i,
+            "sharePct": share,
+        })
+
+    # Correlated Monte Carlo (JCGM 101)
+    rng = np.random.default_rng(seed)
+    n_vars = len(names)
+    z = rng.standard_normal(size=(mc_samples, n_vars))
+    eigvals, eigvecs = np.linalg.eigh(corr)
+    eigvals = np.maximum(eigvals, 0.0)
+    transform = eigvecs @ np.diag(np.sqrt(eigvals))
+    z_corr = z @ transform.T
+    u_copula = sp_stats.norm.cdf(z_corr)
+    samples = []
+    for i in range(n_vars):
+        if uncertainties[i] == 0.0:
+            samples.append(np.full(mc_samples, nominals[i], dtype=float))
+        else:
+            samples.append(_sample_marginal(u_copula[:, i], nominals[i], uncertainties[i], dists[i], dofs[i]))
+
+    fn_np = sp.lambdify([sym_map[n] for n in names], expr, "numpy")
+    y_mc = np.asarray(fn_np(*samples), dtype=float) * unit_scale
+    finite_mask = np.isfinite(y_mc)
+    y_mc = y_mc[finite_mask]
+    if y_mc.size < 100:
+        raise ValueError("Monte Carlo evaluation produced too few finite samples")
+
+    mc_mean = float(np.mean(y_mc))
+    mc_std = float(np.std(y_mc, ddof=1))
+    mc_median = float(np.median(y_mc))
+    alpha = 1.0 - coverage_prob
+    low_q = float(np.quantile(y_mc, alpha / 2.0))
+    high_q = float(np.quantile(y_mc, 1.0 - alpha / 2.0))
+    upper_half = high_q - mc_mean
+    lower_half = mc_mean - low_q
+    width = high_q - low_q
+    asymmetric = bool(width > 1e-15 and abs(upper_half - lower_half) / width > 0.05)
+
+    # Split-half convergence diagnostic
+    mid = y_mc.size // 2
+    half_mean_diff = float(abs(np.mean(y_mc[:mid]) - np.mean(y_mc[mid:])))
+    half_std_diff = float(abs(np.std(y_mc[:mid], ddof=1) - np.std(y_mc[mid:], ddof=1)))
+    converged = bool(
+        half_mean_diff <= max(0.05 * mc_std, 1e-12)
+        and half_std_diff <= max(0.05 * mc_std, 1e-12)
+    )
+
+    # Near-zero guard (P1-04): avoid dividing by near-zero nominal mean
+    near_zero = bool(abs(y_nom) <= max(1e-12, u_c))
+    abs_diff_mean = float(abs(mc_mean - y_nom))
+    abs_diff_std = float(abs(mc_std - u_c))
+    rel_diff_pct = None if near_zero else float(100.0 * abs_diff_mean / abs(y_nom))
+    std_scale = max(u_c, mc_std, 1e-15)
+    gum_mc_consistent = bool(abs_diff_mean <= 0.25 * std_scale and abs_diff_std <= 0.25 * std_scale)
+
+    return {
+        "formula": formula_str,
+        "formulaLatex": sp.latex(expr),
+        "value": y_nom,
+        "unit": resolved_unit,
+        "uncertaintyGUM": u_c,
+        "expandedUncertaintyGUM": u_expanded,
+        "coverageFactor": k_factor,
+        "effectiveDof": nu_eff,
+        "coverageProbability": coverage_prob,
+        "uncertaintyMC": mc_std,
+        "mcMean": mc_mean,
+        "mcMedian": mc_median,
+        "intervalLow": low_q,
+        "intervalHigh": high_q,
+        "asymmetric": asymmetric,
+        "nearZero": near_zero,
+        "absDiffMean": abs_diff_mean,
+        "absDiffStd": abs_diff_std,
+        "relDiffPct": rel_diff_pct,
+        "gumMcConsistent": gum_mc_consistent,
+        "convergence": {
+            "samples": int(y_mc.size),
+            "seed": seed,
+            "halfMeanDiff": half_mean_diff,
+            "halfStdDiff": half_std_diff,
+            "converged": converged,
+        },
+        "budget": budget,
+    }
+
+
+def action_metrology_calibration_fit(params):
+    x = np.asarray(params["x"], dtype=float)
+    y = np.asarray(params["y"], dtype=float)
+    if x.ndim != 1 or y.ndim != 1 or x.size != y.size or x.size < 3:
+        raise ValueError("x and y must be 1-D arrays of equal length >= 3")
+    sigma_raw = params.get("sigmaY")
+    sigma_y = None if sigma_raw is None else np.asarray(sigma_raw, dtype=float)
+    if sigma_y is not None and (sigma_y.shape != y.shape or np.any(sigma_y <= 0)):
+        raise ValueError("sigmaY must match y shape with strictly positive entries")
+
+    model_name = str(params.get("model", "linear")).lower()
+    if model_name == "linear":
+        fn = lambda t, a, b: a * t + b
+        param_names = ["slope", "intercept"]
+        p0 = [1.0, 0.0]
+    elif model_name == "quadratic":
+        fn = lambda t, a, b, c: a * t ** 2 + b * t + c
+        param_names = ["a", "b", "c"]
+        p0 = [0.1, 1.0, 0.0]
+    elif model_name == "power":
+        fn = lambda t, a, b: a * np.power(np.maximum(t, 1e-12), b)
+        param_names = ["a", "b"]
+        p0 = [1.0, 1.0]
+    elif model_name == "exponential":
+        fn = lambda t, a, b: a * np.exp(b * t)
+        param_names = ["a", "b"]
+        p0 = [1.0, 0.1]
+    else:
+        raise ValueError(f"Unsupported calibration fit model: {model_name}")
+
+    popt, pcov = curve_fit(
+        fn,
+        x,
+        y,
+        p0=p0,
+        sigma=sigma_y,
+        absolute_sigma=(sigma_y is not None),
+        maxfev=10000,
+    )
+    y_fit = fn(x, *popt)
+    residuals = y - y_fit
+    dof = int(x.size - len(popt))
+    if sigma_y is not None:
+        chi2 = float(np.sum((residuals / sigma_y) ** 2))
+    else:
+        chi2 = float(np.sum(residuals ** 2))
+    reduced_chi2 = float(chi2 / dof) if dof > 0 else None
+    ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+    ss_res = float(np.sum(residuals ** 2))
+    r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 0 else 1.0
+    unc = np.sqrt(np.maximum(np.diag(pcov), 0.0))
+
+    # Build clean SVG fit plot
+    x_min, x_max = float(np.min(x)), float(np.max(x))
+    y_all = np.concatenate([y, y_fit])
+    y_min, y_max = float(np.min(y_all)), float(np.max(y_all))
+    x_span = max(x_max - x_min, 1e-12)
+    y_span = max(y_max - y_min, 1e-12)
+    px = lambda v: 36.0 + 444.0 * (v - x_min) / x_span
+    py = lambda v: 180.0 - 156.0 * (v - y_min) / y_span
+    order = np.argsort(x)
+    line_pts = " ".join(f"{px(float(x[i])):.2f},{py(float(y_fit[i])):.2f}" for i in order)
+    dots = "".join(
+        f'<circle cx="{px(float(xi)):.2f}" cy="{py(float(yi)):.2f}" r="3.2" fill="#3b82f6"/>'
+        for xi, yi in zip(x, y)
+    )
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 210">'
+        f'<title>Calibration fit ({model_name})</title>'
+        f'<polyline points="{line_pts}" fill="none" stroke="#10b981" stroke-width="2"/>'
+        f'{dots}'
+        f'<text x="36" y="202" font-size="11">model={model_name}, R2={r2:.5f}, chi2_red={reduced_chi2 if reduced_chi2 is not None else 0:.4g}</text>'
+        f'</svg>'
+    )
+
+    return {
+        "model": model_name,
+        "parameters": {name: float(val) for name, val in zip(param_names, popt)},
+        "uncertainties": {name: float(val) for name, val in zip(param_names, unc)},
+        "covarianceMatrix": [[float(v) for v in row] for row in pcov],
+        "chi2": chi2,
+        "dof": dof,
+        "reducedChi2": reduced_chi2,
+        "r2": r2,
+        "residuals": [float(v) for v in residuals],
+        "series": {
+            "x": [float(v) for v in x],
+            "y": [float(v) for v in y],
+            "sigmaY": None if sigma_y is None else [float(v) for v in sigma_y],
+            "yFit": [float(v) for v in y_fit],
+            "residuals": [float(v) for v in residuals],
+        },
+        "svg": svg,
+    }
+
+
+UNIT_DIM_SUFFIXES = {
+    "_m": "length",
+    "_mm": "length",
+    "_cm": "length",
+    "_km": "length",
+    "_s": "time",
+    "_ms": "time",
+    "_kg": "mass",
+    "_g": "mass",
+    "_n": "force",
+    "_v": "voltage",
+    "_a": "current",
+    "_ohm": "resistance",
+    "_w": "power",
+    "_j": "energy",
+    "_pa": "pressure",
+    "_k": "temperature_abs",
+    "_c": "temperature_offset",
+    "_degc": "temperature_offset",
+    "_hz": "frequency",
+}
+
+
+def _infer_var_dim(name: str):
+    low = name.lower()
+    for suffix, dim in sorted(UNIT_DIM_SUFFIXES.items(), key=lambda kv: -len(kv[0])):
+        if low.endswith(suffix) and len(low) > len(suffix):
+            return dim
+    return None
+
+
+def action_metrology_audit_units(params):
+    source = str(params.get("source") or "")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return {
+            "passed": False,
+            "errorCount": 1,
+            "warningCount": 0,
+            "findings": [
+                {
+                    "severity": "error",
+                    "code": "SYNTAX_ERROR",
+                    "line": exc.lineno or 1,
+                    "message": f"Python syntax error: {exc.msg}",
+                    "explanation": "Source code could not be parsed for unit auditing.",
+                }
+            ],
+        }
+
+    findings = []
+    has_pint = "pint" in source or "UnitRegistry" in source
+    dim_vars = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if _infer_var_dim(node.id):
+                dim_vars.add(node.id)
+
+        # Error 1: Adding or subtracting variables with incompatible inferred physical dimensions
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+            if isinstance(node.left, ast.Name) and isinstance(node.right, ast.Name):
+                dl = _infer_var_dim(node.left.id)
+                dr = _infer_var_dim(node.right.id)
+                if dl and dr and dl != dr:
+                    findings.append({
+                        "severity": "error",
+                        "code": "INCOMPATIBLE_UNIT_ADDITION",
+                        "line": getattr(node, "lineno", 1),
+                        "message": f"Incompatible dimensions added/subtracted: '{node.left.id}' ({dl}) and '{node.right.id}' ({dr})",
+                        "explanation": "Physical quantities with different dimensions cannot be added or subtracted directly.",
+                    })
+
+        # Error 2: Multiplying/dividing by offset Celsius temperature directly
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
+            for operand in (node.left, node.right):
+                if isinstance(operand, ast.Name) and _infer_var_dim(operand.id) == "temperature_offset":
+                    findings.append({
+                        "severity": "error",
+                        "code": "OFFSET_TEMPERATURE_ARITHMETIC",
+                        "line": getattr(node, "lineno", 1),
+                        "message": f"Direct multiplicative/divisive arithmetic on offset temperature '{operand.id}'",
+                        "explanation": "Offset temperatures (degC) must be converted to absolute Kelvin before multiplication or division.",
+                    })
+
+        # Error 3: Passing dimensioned variable to transcendental function (exp, log, sin, cos, tan)
+        if isinstance(node, ast.Call):
+            fn_name = None
+            if isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            if fn_name in ("exp", "log", "log10", "sin", "cos", "tan") and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Name):
+                    d0 = _infer_var_dim(arg0.id)
+                    if d0 is not None:
+                        findings.append({
+                            "severity": "error",
+                            "code": "DIMENSIONED_TRANSCENDENTAL_ARG",
+                            "line": getattr(node, "lineno", 1),
+                            "message": f"Dimensioned quantity '{arg0.id}' ({d0}) passed to '{fn_name}()'",
+                            "explanation": "Transcendental functions require dimensionless arguments; normalize by a reference scale first.",
+                        })
+
+        # Warning: Bare magic physical constant assigned without unit suffix or Pint
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tname = node.targets[0].id
+            if (
+                isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, float)
+                and not _infer_var_dim(tname)
+                and tname.lower() in ("g", "c", "r", "k", "m", "t", "p", "v", "l", "mass", "length", "temp", "pressure")
+                and not has_pint
+            ):
+                findings.append({
+                    "severity": "warning",
+                    "code": "BARE_PHYSICAL_CONSTANT",
+                    "line": getattr(node, "lineno", 1),
+                    "message": f"Physical variable '{tname}' assigned bare float {node.value.value} without unit suffix or Pint Quantity",
+                    "explanation": "Attach explicit SI units via Pint or a unit suffix (e.g. mass_kg) to enable dimensional checks.",
+                })
+
+    if len(dim_vars) >= 2 and not has_pint:
+        findings.append({
+            "severity": "warning",
+            "code": "MISSING_UNIT_REGISTRY",
+            "line": 1,
+            "message": f"Multiple unit-suffixed quantities ({', '.join(sorted(dim_vars)[:4])}) used without Pint UnitRegistry",
+            "explanation": "Using Pint quantities provides runtime dimensional enforcement in addition to static naming checks.",
+        })
+
+    errors = [f for f in findings if f["severity"] == "error"]
+    warnings = [f for f in findings if f["severity"] == "warning"]
+    return {
+        "passed": len(errors) == 0,
+        "errorCount": len(errors),
+        "warningCount": len(warnings),
+        "findings": findings,
+    }
+
+
 ACTIONS = {
     "environment": lambda _p: action_environment(),
     "cas.verify_oscillator": action_cas_verify_oscillator,
@@ -382,6 +877,9 @@ ACTIONS = {
     "units.check": action_units_check,
     "oscillator.solve": action_oscillator_solve,
     "verify.numeric_compare": action_numeric_compare,
+    "metrology.propagate_uncertainty": action_metrology_propagate_uncertainty,
+    "metrology.calibration_fit": action_metrology_calibration_fit,
+    "metrology.audit_units": action_metrology_audit_units,
 }
 
 

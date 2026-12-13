@@ -89,6 +89,63 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     },
   );
 
+  server.tool(
+    "adept_metrology_propagate",
+    "Propagate measurement uncertainties via JCGM 100 (GUM with correlations & Welch-Satterthwaite) and JCGM 101 (correlated Monte Carlo).",
+    {
+      formula: z.string().min(1),
+      inputs: z.array(
+        z.object({
+          name: z.string().min(1),
+          value: z.number(),
+          uncertainty: z.number().nonnegative(),
+          unit: z.string().optional(),
+          type: z.enum(["A", "B"]).optional(),
+          dof: z.number().positive().nullable().optional(),
+          distribution: z.enum(["normal", "uniform", "triangular", "student_t"]).optional(),
+        }),
+      ),
+      correlations: z
+        .array(z.object({ left: z.string(), right: z.string(), r: z.number().min(-1).max(1) }))
+        .optional(),
+      outputUnit: z.string().optional(),
+      coverageProbability: z.number().gt(0).lt(1).default(0.95),
+      monteCarloSamples: z.number().int().min(500).max(200000).default(20000),
+      seed: z.number().int().default(42),
+    },
+    async args => {
+      const result = await worker.propagateUncertainty(args);
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    "adept_metrology_fit",
+    "Weighted nonlinear/linear calibration fit with reduced chi-squared, covariance matrix, residuals, and SVG plot.",
+    {
+      x: z.array(z.number()).min(3),
+      y: z.array(z.number()).min(3),
+      sigmaY: z.array(z.number().positive()).optional(),
+      model: z.enum(["linear", "quadratic", "power", "exponential"]).default("linear"),
+    },
+    async args => {
+      const result = await worker.calibrationFit(args);
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
+  server.tool(
+    "adept_metrology_audit_units",
+    "Static AST dimensional audit of Python scientific source code, distinguishing hard errors from warnings.",
+    {
+      source: z.string(),
+    },
+    async args => {
+      const result = await worker.auditUnits(args);
+      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+    },
+  );
+
   return server;
 }
 

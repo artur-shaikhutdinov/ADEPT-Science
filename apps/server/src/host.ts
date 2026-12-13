@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -6,11 +7,13 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   bindingId as defaultBindingId,
   deduplicateScientificChecks,
   digest,
   failureOf,
+  normalizeResultManifest,
   PROTOCOL_VERSION,
   provenance,
   reviewDispatchCommandSchema,
@@ -19,12 +22,16 @@ import {
   type EventRecord,
   type InboxItem,
   type NormalizedTurnEvent,
+  type ReproducibilitySpec,
+  type ReproducibilityVerification,
   type RpcEvtFrame,
   type RpcFrame,
   type RpcReqFrame,
   type RpcResFrame,
   type TerminalDataEvent,
 } from "../../../packages/contracts/src/index.ts";
+
+const runExecFileAsync = promisify(execFile);
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
@@ -728,11 +735,23 @@ export class HostServer {
         rt.project.assertHealthy();
         const attemptId = String(p.resultId || p.attemptId || "");
         const ev = rt.project.evidence(attemptId);
+        const norm = normalizeResultManifest(ev.manifest);
         let svg: string | undefined;
-        try {
-          const text = rt.project.bytes(ev.manifest.artifact).toString("utf8");
-          if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) svg = text;
-        } catch {}
+        const candidateDigests = [
+          norm.primaryArtifactDigest,
+          ...norm.artifacts
+            .filter(a => a.kind === "figure" && typeof a.digest === "string")
+            .map(a => a.digest as string),
+        ];
+        for (const dHash of candidateDigests) {
+          try {
+            const text = rt.project.bytes(dHash).toString("utf8");
+            if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) {
+              svg = text;
+              break;
+            }
+          } catch {}
+        }
         return { ...ev, ...(svg ? { svg } : {}), lineage: rt.project.lineage(attemptId) };
       }
 
@@ -1215,11 +1234,23 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const attemptId = String(p.resultId || p.attemptId || "");
         const ev = rt.project.evidence(attemptId);
+        const norm = normalizeResultManifest(ev.manifest);
         let svg: string | undefined;
-        try {
-          const text = rt.project.bytes(ev.manifest.artifact).toString("utf8");
-          if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) svg = text;
-        } catch {}
+        const candidateDigests = [
+          norm.primaryArtifactDigest,
+          ...norm.artifacts
+            .filter(a => a.kind === "figure" && typeof a.digest === "string")
+            .map(a => a.digest as string),
+        ];
+        for (const dHash of candidateDigests) {
+          try {
+            const text = rt.project.bytes(dHash).toString("utf8");
+            if (text.trimStart().startsWith("<svg") || text.trimStart().startsWith("<?xml")) {
+              svg = text;
+              break;
+            }
+          } catch {}
+        }
         return {
           ...ev,
           ...(svg ? { svg } : {}),
@@ -1273,6 +1304,20 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const reqId = requestId || `verify/${p.check?.checkId || randomUUID()}`;
         return rt.project.recordVerification(reqId, p.check);
+      }
+      case "science.metrology.propagate":
+        return await this.science.propagateUncertainty(p as any);
+      case "science.metrology.fit":
+        return await this.science.calibrationFit(p as any);
+      case "science.metrology.auditUnits":
+        return await this.science.auditUnits({ source: String(p.source || "") });
+      case "project.rerunVerify": {
+        const rt = this.requireProject(projectId);
+        const attemptId = String(p.attemptId || "");
+        if (!attemptId) {
+          throw new ServiceError("INVALID_REQUEST", "attemptId is required for project.rerunVerify");
+        }
+        return await this.rerunVerifyAttempt(rt.project, attemptId, requestId);
       }
 
       // --- Execution ---
@@ -1519,8 +1564,199 @@ export class HostServer {
     }
   }
 
+  private async rerunVerifyAttempt(project: Project, attemptId: string, requestId?: string) {
+    let ev: ReturnType<Project["evidence"]>;
+    try {
+      ev = project.evidence(attemptId);
+    } catch {
+      throw new ServiceError("ATTEMPT_NOT_FOUND", `No committed result for attempt '${attemptId}'`);
+    }
+    const norm = normalizeResultManifest(ev.manifest);
+    const spec: ReproducibilitySpec = norm.reproducibility ?? {
+      criterion: "numerical",
+      conditions: ["deterministic_local"],
+      atol: 1e-9,
+      rtol: 1e-9,
+      seeds: {},
+      knownNondeterminism: [],
+      environmentDigest: norm.environmentDigest,
+    };
+
+    const runsToExecute =
+      spec.criterion === "statistical" && spec.statistical
+        ? Math.max(2, Math.min(50, spec.statistical.runs))
+        : 1;
+
+    const observedValues: number[] = [];
+    const observedDigests: string[] = [];
+
+    const executeOnce = async (runIndex: number): Promise<{ value: number | null; outDigest: string }> => {
+      const inp = ev.input as Record<string, any>;
+      if (
+        inp &&
+        typeof inp === "object" &&
+        (typeof inp.stiffnessNm === "number" || typeof inp.stiffness_n_per_m === "number")
+      ) {
+        const res = await this.science.solveOscillator({
+          massKg: typeof inp.massKg === "number" ? inp.massKg : typeof inp.mass_kg === "number" ? inp.mass_kg : 1,
+          stiffnessNm: typeof inp.stiffnessNm === "number" ? inp.stiffnessNm : inp.stiffness_n_per_m,
+          displacementM: typeof inp.displacementM === "number" ? inp.displacementM : 1,
+          velocityMs: typeof inp.velocityMs === "number" ? inp.velocityMs : 0,
+          toleranceM: typeof inp.toleranceM === "number" ? inp.toleranceM : 1e-6,
+          seedUnitError: Boolean(inp.seedUnitError),
+        });
+        return {
+          value: res.period,
+          outDigest: digest(Buffer.from(res.svg, "utf8")),
+        };
+      }
+
+      // Execute stored script source in isolated temp dir with input.json
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-rerun-"));
+      try {
+        const runtime = (ev.manifest.schema === 2 && ev.manifest.metadata?.runtime === "node") ? "node" : "python";
+        const ext = runtime === "node" ? ".mjs" : ".py";
+        const scriptFile = path.join(tmpDir, `entrypoint${ext}`);
+        const inputFile = path.join(tmpDir, "input.json");
+        fs.writeFileSync(scriptFile, String(ev.source || ""), "utf8");
+        fs.writeFileSync(inputFile, JSON.stringify(ev.input ?? {}), "utf8");
+        const cmd = runtime === "node" ? process.execPath : this.science.pythonBin;
+        const cmdArgs = runtime === "node" ? [scriptFile, inputFile] : ["-I", "-X", "utf8", scriptFile, inputFile];
+        const { stdout } = await runExecFileAsync(cmd, cmdArgs, {
+          cwd: tmpDir,
+          encoding: "utf8",
+          timeout: 30_000,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            ADEPT_INPUT_JSON: inputFile,
+            ADEPT_RERUN_INDEX: String(runIndex),
+            ADEPT_SEEDS_JSON: JSON.stringify(spec.seeds ?? {}),
+          },
+        });
+        const trimmed = stdout.trim();
+        let parsedVal: number | null = null;
+        let outDigest = digest(Buffer.from(stdout, "utf8"));
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (typeof parsed === "number" && Number.isFinite(parsed)) {
+            parsedVal = parsed;
+          } else if (parsed && typeof parsed === "object") {
+            if (typeof parsed.value === "number" && Number.isFinite(parsed.value)) {
+              parsedVal = parsed.value;
+            }
+            if (typeof parsed.digest === "string" && /^[a-f0-9]{64}$/.test(parsed.digest)) {
+              outDigest = parsed.digest;
+            }
+          }
+        } catch {
+          const num = Number(trimmed);
+          if (trimmed && Number.isFinite(num)) parsedVal = num;
+        }
+        return { value: parsedVal, outDigest };
+      } finally {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
+      }
+    };
+
+    for (let i = 0; i < runsToExecute; i++) {
+      const r = await executeOnce(i);
+      if (r.value !== null) observedValues.push(r.value);
+      observedDigests.push(r.outDigest);
+    }
+
+    const originalValue = norm.primaryValue;
+    const originalDigest = norm.primaryArtifactDigest;
+    const observedDigest = observedDigests[0];
+    let observedValue: number | null = observedValues.length > 0 ? observedValues[0] : null;
+    let maxAbsDiff: number | null = null;
+    let maxRelDiff: number | null = null;
+    let passed = false;
+    let details = "";
+
+    if (spec.criterion === "bitwise") {
+      const digestMatch = observedDigest === originalDigest;
+      const valueMatch =
+        originalValue === null || observedValue === null ? true : observedValue === originalValue;
+      passed = digestMatch && valueMatch;
+      if (originalValue !== null && observedValue !== null) {
+        maxAbsDiff = Math.abs(observedValue - originalValue);
+        maxRelDiff = originalValue !== 0 ? maxAbsDiff / Math.abs(originalValue) : null;
+      }
+      details = passed
+        ? `Bitwise reproduction matched digest ${observedDigest.slice(0, 12)}`
+        : `Bitwise mismatch: expected digest ${originalDigest.slice(0, 12)}, got ${observedDigest.slice(0, 12)}`;
+    } else if (spec.criterion === "numerical") {
+      const atol = spec.atol ?? 1e-9;
+      const rtol = spec.rtol ?? 1e-9;
+      if (originalValue === null || observedValue === null) {
+        passed = observedDigest === originalDigest;
+        details = passed
+          ? "Numerical rerun matched artifact digest (non-scalar result)"
+          : "Numerical rerun failed: missing scalar value and digest mismatch";
+      } else {
+        maxAbsDiff = Math.abs(observedValue - originalValue);
+        maxRelDiff = originalValue !== 0 ? maxAbsDiff / Math.abs(originalValue) : null;
+        const limit = atol + rtol * Math.abs(originalValue);
+        passed = maxAbsDiff <= limit;
+        details = passed
+          ? `Numerical reproduction passed (|Δ|=${maxAbsDiff.toExponential(3)} <= ${limit.toExponential(3)})`
+          : `Numerical reproduction failed (|Δ|=${maxAbsDiff.toExponential(3)} > ${limit.toExponential(3)}; expected ${originalValue}, got ${observedValue})`;
+      }
+    } else {
+      // statistical equivalence criterion
+      const stat = spec.statistical!;
+      if (originalValue === null || observedValues.length < 2) {
+        passed = false;
+        details = "Statistical reproduction failed: insufficient scalar samples";
+      } else {
+        const mean = observedValues.reduce((s, v) => s + v, 0) / observedValues.length;
+        observedValue = mean;
+        const variance =
+          observedValues.reduce((s, v) => s + (v - mean) ** 2, 0) / (observedValues.length - 1);
+        const se = Math.sqrt(Math.max(0, variance)) / Math.sqrt(observedValues.length);
+        // Conservative normal/t multiplier for equivalence bound
+        const z = stat.confidenceLevel >= 0.99 ? 2.576 : stat.confidenceLevel >= 0.95 ? 1.96 : 1.645;
+        const diff = Math.abs(mean - originalValue);
+        maxAbsDiff = diff;
+        maxRelDiff = originalValue !== 0 ? diff / Math.abs(originalValue) : null;
+        passed = diff + z * se <= stat.equivalenceMargin;
+        details = passed
+          ? `Statistical equivalence passed (${stat.method}, n=${observedValues.length}, |mean-orig|+z*SE=${(diff + z * se).toExponential(3)} <= ${stat.equivalenceMargin})`
+          : `Statistical equivalence failed (${stat.method}, n=${observedValues.length}, |mean-orig|+z*SE=${(diff + z * se).toExponential(3)} > ${stat.equivalenceMargin})`;
+      }
+    }
+
+    const verificationId = `repro-${attemptId}-${randomUUID().slice(0, 8)}`;
+    const record: ReproducibilityVerification = {
+      verificationId,
+      attemptId,
+      criterion: spec.criterion,
+      passed,
+      runsExecuted: runsToExecute,
+      observedValue,
+      originalValue,
+      maxAbsDiff,
+      maxRelDiff,
+      observedDigest,
+      originalDigest,
+      details,
+      verifiedAt: new Date().toISOString(),
+    };
+    project.recordReproducibilityVerification(requestId || `rerun-verify/${verificationId}`, record);
+
+    if (!passed) {
+      throw new ServiceError("REPRODUCIBILITY_FAILED", details, record);
+    }
+    return record;
+  }
+
   private buildFrozenEvidencePacket(project: Project, attemptId: string, bindingId: string) {
     const ev = project.evidence(attemptId);
+    const norm = normalizeResultManifest(ev.manifest, bindingId);
     const maxSourceChars = 16_000;
     const rawSource = String(ev.source || "");
     const sourceTruncated = rawSource.length > maxSourceChars;
@@ -1530,14 +1766,17 @@ export class HostServer {
       ev.verifications ?? [],
     );
     const packet = {
-      schema: 1,
+      schema: norm.schema,
       attemptId,
       bindingId,
-      artifactDigest: ev.manifest.artifact,
-      sourceDigest: ev.manifest.attempt.source,
+      artifactDigest: norm.primaryArtifactDigest,
+      sourceDigest: norm.sourceDigest,
       inputRevision: ev.manifest.attempt.inputRevision,
-      environmentDigest: ev.manifest.attempt.environment,
-      period: ev.manifest.period,
+      environmentDigest: norm.environmentDigest,
+      ...(norm.period !== undefined ? { period: norm.period } : {}),
+      primaryValue: norm.primaryValue,
+      primaryUnit: norm.primaryUnit,
+      primaryLabel: norm.primaryLabel,
       inputs: ev.input,
       environment: ev.environment,
       checks: dedupChecks,

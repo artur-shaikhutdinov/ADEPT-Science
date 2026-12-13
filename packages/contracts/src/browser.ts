@@ -45,13 +45,209 @@ export type Check = {
   passed: boolean;
 };
 
-export type ResultManifest = {
+export type ResultManifestV1 = {
   schema: 1;
   attempt: Attempt;
   artifact: string;
   period: number;
   checks: Check[];
 };
+
+export type ReproducibilityCriterion = "bitwise" | "numerical" | "statistical";
+
+export type ReproducibilityCondition =
+  | "deterministic_local"
+  | "seeded_stochastic"
+  | "hardware_dependent"
+  | "external_data_bound";
+
+export type ReproducibilityStatisticalSpec = {
+  method: string;
+  equivalenceMargin: number;
+  confidenceLevel: number;
+  runs: number;
+};
+
+export type ReproducibilitySpec = {
+  criterion: ReproducibilityCriterion;
+  conditions: ReproducibilityCondition[];
+  atol?: number;
+  rtol?: number;
+  statistical?: ReproducibilityStatisticalSpec;
+  seeds: Record<string, number>;
+  knownNondeterminism: string[];
+  environmentDigest: string;
+};
+
+export type TypedArtifactKind =
+  | "quantity"
+  | "table"
+  | "figure"
+  | "proof"
+  | "metrics"
+  | "dataset_ref"
+  | "custom";
+
+export type TypedArtifactRef = {
+  artifactSchemaVersion: number;
+  artifactId: string;
+  kind: TypedArtifactKind;
+  label: string;
+  role?: "primary" | "supporting" | "diagnostic" | "input" | "figure" | "table" | "proof";
+  bindingId?: string;
+  digest?: string;
+  mediaType?: string;
+  bytes?: number;
+  packaged?: boolean;
+  externalUri?: string;
+  value?: number | null;
+  missingReason?: string;
+  unit?: string;
+  uncertaintyGUM?: number | null;
+  uncertaintyMC?: number | null;
+  coverageFactor?: number | null;
+  effectiveDof?: number | null;
+  coverageProbability?: number | null;
+  intervalLow?: number | null;
+  intervalHigh?: number | null;
+  asymmetric?: boolean;
+  nearZero?: boolean;
+  relDiffPct?: number | null;
+  method?: string;
+  theorem?: string;
+  axioms?: string[];
+  usesSorry?: boolean;
+  usesNativeDecide?: boolean;
+  unapprovedAxioms?: string[];
+  toolchain?: string;
+  leanVersion?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type ResultManifestV2Check = {
+  checkId?: string;
+  artifactId?: string;
+  name: string;
+  engine?: string;
+  criterion: string;
+  observed: number | string | null;
+  expected?: number | string | null;
+  tolerance?: number;
+  unit?: string;
+  passed: boolean;
+  blocking?: boolean;
+  details?: Record<string, unknown>;
+};
+
+export type ResultManifestV2 = {
+  schema: 2;
+  attempt: Attempt;
+  bindingId: string;
+  domain?: "physics" | "engineering" | "mathematics" | "cs_ml" | "general";
+  sourceDigest: string;
+  environmentDigest: string;
+  inputDigests: Record<string, string>;
+  artifacts: TypedArtifactRef[];
+  primaryArtifactId?: string;
+  checks: ResultManifestV2Check[];
+  reproducibility: ReproducibilitySpec;
+  metadata?: Record<string, unknown>;
+};
+
+export type ResultManifest = ResultManifestV1 | ResultManifestV2;
+
+export type NormalizedResultManifest = {
+  schema: 1 | 2;
+  attempt: Attempt;
+  bindingId: string;
+  primaryArtifactDigest: string;
+  primaryValue: number | null;
+  primaryUnit: string | null;
+  primaryLabel: string;
+  artifacts: TypedArtifactRef[];
+  checks: ResultManifestV2Check[];
+  sourceDigest: string;
+  environmentDigest: string;
+  inputDigests: Record<string, string>;
+  reproducibility: ReproducibilitySpec | null;
+  period?: number;
+  raw: ResultManifest;
+};
+
+export function normalizeResultManifest(
+  manifest: ResultManifest,
+  defaultBinding = bindingId,
+): NormalizedResultManifest {
+  if (manifest.schema === 2) {
+    const primary =
+      (manifest.primaryArtifactId
+        ? manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)
+        : undefined) ??
+      manifest.artifacts.find(a => a.role === "primary") ??
+      manifest.artifacts[0];
+    const primaryDigest =
+      primary?.digest ??
+      manifest.artifacts.find(a => typeof a.digest === "string" && a.digest.length === 64)?.digest ??
+      manifest.sourceDigest;
+    const primaryValue = typeof primary?.value === "number" && Number.isFinite(primary.value) ? primary.value : null;
+    const primaryUnit = typeof primary?.unit === "string" ? primary.unit : null;
+    return {
+      schema: 2,
+      attempt: manifest.attempt,
+      bindingId: manifest.bindingId || defaultBinding,
+      primaryArtifactDigest: primaryDigest,
+      primaryValue,
+      primaryUnit,
+      primaryLabel: primary?.label ?? manifest.bindingId,
+      artifacts: manifest.artifacts,
+      checks: manifest.checks,
+      sourceDigest: manifest.sourceDigest,
+      environmentDigest: manifest.environmentDigest,
+      inputDigests: manifest.inputDigests,
+      reproducibility: manifest.reproducibility,
+      ...(manifest.bindingId === bindingId && primaryValue !== null ? { period: primaryValue } : {}),
+      raw: manifest,
+    };
+  }
+  return {
+    schema: 1,
+    attempt: manifest.attempt,
+    bindingId: defaultBinding,
+    primaryArtifactDigest: manifest.artifact,
+    primaryValue: manifest.period,
+    primaryUnit: "s",
+    primaryLabel: defaultBinding,
+    artifacts: [
+      {
+        artifactSchemaVersion: 1,
+        artifactId: `${manifest.attempt.attemptId}:primary`,
+        kind: "quantity",
+        label: defaultBinding,
+        role: "primary",
+        bindingId: defaultBinding,
+        digest: manifest.artifact,
+        mediaType: "image/svg+xml",
+        packaged: true,
+        value: manifest.period,
+        unit: "s",
+      },
+    ],
+    checks: manifest.checks.map(c => ({
+      artifactId: `${manifest.attempt.attemptId}:primary`,
+      name: c.name,
+      criterion: c.criterion,
+      observed: c.observed,
+      passed: c.passed,
+      blocking: true,
+    })),
+    sourceDigest: manifest.attempt.source,
+    environmentDigest: manifest.attempt.environment,
+    inputDigests: { target: manifest.attempt.inputRevision },
+    reproducibility: null,
+    period: manifest.period,
+    raw: manifest,
+  };
+}
 
 export type Command = {
   requestId: string;
@@ -197,7 +393,12 @@ export type FailureCode =
   | "MODEL_PIN_VIOLATION"
   | "MODEL_SELECTION_REJECTED"
   | "MODEL_SELECTION_MISMATCH"
-  | "CORRUPT_STORE";
+  | "CORRUPT_STORE"
+  | "EXTERNAL_DATA_MISSING"
+  | "LEAN_UNAVAILABLE"
+  | "KEYCHAIN_UNAVAILABLE"
+  | "WORKTREE_ERROR"
+  | "REPRODUCIBILITY_FAILED";
 
 export type Failure = {
   version: 1;
@@ -774,7 +975,10 @@ export type GraphNodeKind =
   | "review"
   | "objection"
   | "binding"
-  | "publication";
+  | "publication"
+  | "citation"
+  | "dead_end"
+  | "manuscript_fragment";
 
 export const GRAPH_NODE_KINDS: readonly GraphNodeKind[] = [
   "project",
@@ -793,6 +997,9 @@ export const GRAPH_NODE_KINDS: readonly GraphNodeKind[] = [
   "objection",
   "binding",
   "publication",
+  "citation",
+  "dead_end",
+  "manuscript_fragment",
 ];
 
 export type GraphEdgeKind =
@@ -805,7 +1012,13 @@ export type GraphEdgeKind =
   | "targets"
   | "supersedes"
   | "raisesObjection"
-  | "resolvedBy";
+  | "resolvedBy"
+  | "consumed"
+  | "produced"
+  | "dependsOn"
+  | "cites"
+  | "reviews"
+  | "binds_manuscript";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -818,7 +1031,22 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "supersedes",
   "raisesObjection",
   "resolvedBy",
+  "consumed",
+  "produced",
+  "dependsOn",
+  "cites",
+  "reviews",
+  "binds_manuscript",
 ];
+
+export type StaleExplanation = {
+  nodeId: string;
+  reason: string;
+  rootCauseNodeId: string;
+  rootCauseSeq: number;
+  edgePath: Array<{ from: string; to: string; kind: GraphEdgeKind }>;
+  markedAtSeq: number;
+};
 
 export type GraphNode = {
   id: string;
@@ -870,14 +1098,15 @@ export type GraphSnapshot = {
   edges: GraphEdge[];
 };
 
-export type VerificationEngine = "cas" | "ode" | "units" | "script" | "custom";
+export type VerificationEngine = "cas" | "ode" | "units" | "script" | "metrology" | "lean" | "ml" | "custom";
 
 export const verificationCheckSchema = z.object({
   checkId: z.string().trim().min(1).max(256),
   targetAttempt: z.string().trim().min(1).max(256),
+  artifactId: z.string().trim().min(1).max(256).optional(),
   bindingId: bindingIdSchema.default(bindingId),
   name: z.string().trim().min(1).max(256),
-  engine: z.enum(["cas", "ode", "units", "script", "custom"]),
+  engine: z.enum(["cas", "ode", "units", "script", "metrology", "lean", "ml", "custom"]),
   criterion: z.string().trim().min(1).max(1024),
   observed: z.union([z.number().finite(), z.string().max(1024)]),
   expected: z.union([z.number().finite(), z.string().max(1024)]).optional(),
@@ -991,6 +1220,10 @@ export type ComparisonAttemptSide = {
   eligibleForAcceptance: boolean;
   blockingReasons: string[];
   period?: number;
+  primaryValue?: number | null;
+  primaryUnit?: string | null;
+  primaryLabel?: string;
+  manifestSchema?: 1 | 2;
   artifactDigest?: string;
   inputRevision?: string;
   sourceDigest?: string;
@@ -1015,6 +1248,21 @@ export type ComparisonReport = {
   right: ComparisonAttemptSide;
   periodDelta: number | null;
   periodRatio: number | null;
+  primaryDelta?: number | null;
+  primaryRatio?: number | null;
+  primaryUnit?: string | null;
+  unitsCompatible?: boolean;
+  scalarDiffs?: Array<{
+    artifactId: string;
+    label: string;
+    leftValue: number | null;
+    rightValue: number | null;
+    leftUnit: string | null;
+    rightUnit: string | null;
+    delta: number | null;
+    ratio: number | null;
+    unitsCompatible: boolean;
+  }>;
   inputDiff: Array<{ key: string; left: unknown; right: unknown }>;
 };
 
@@ -1176,4 +1424,179 @@ export type ResearchThread = {
   updatedAt: string;
   archivedAt?: string | null;
 };
+
+// --- V-06.1 ResultManifest v2, ReproducibilitySpec, and Epistemic Graph schemas ---
+
+export const reproducibilityStatisticalSchema = z.object({
+  method: z.string().trim().min(1).max(128),
+  equivalenceMargin: z.number().finite().positive(),
+  confidenceLevel: z.number().finite().gt(0).lt(1),
+  runs: z.number().int().min(2).max(100_000),
+});
+
+export const reproducibilitySpecSchema = z
+  .object({
+    criterion: z.enum(["bitwise", "numerical", "statistical"]),
+    conditions: z
+      .array(
+        z.enum([
+          "deterministic_local",
+          "seeded_stochastic",
+          "hardware_dependent",
+          "external_data_bound",
+        ]),
+      )
+      .min(1),
+    atol: z.number().finite().nonnegative().optional(),
+    rtol: z.number().finite().nonnegative().optional(),
+    statistical: reproducibilityStatisticalSchema.optional(),
+    seeds: z.record(z.string(), z.number().int()).default({}),
+    knownNondeterminism: z.array(z.string().max(512)).default([]),
+    environmentDigest: sha256Schema,
+  })
+  .refine(
+    v => v.criterion !== "statistical" || v.statistical !== undefined,
+    { message: "statistical criterion requires a statistical equivalence specification" },
+  );
+
+export const typedArtifactRefSchema = z.object({
+  artifactSchemaVersion: z.number().int().min(1).default(1),
+  artifactId: z.string().trim().min(1).max(256),
+  kind: z.enum(["quantity", "table", "figure", "proof", "metrics", "dataset_ref", "custom"]),
+  label: z.string().trim().min(1).max(512),
+  role: z.enum(["primary", "supporting", "diagnostic", "input", "figure", "table", "proof"]).optional(),
+  bindingId: bindingIdSchema.optional(),
+  digest: sha256Schema.optional(),
+  mediaType: z.string().max(128).optional(),
+  bytes: z.number().int().nonnegative().optional(),
+  packaged: z.boolean().optional(),
+  externalUri: z.string().max(2048).optional(),
+  value: z.number().finite().nullable().optional(),
+  missingReason: z.string().max(512).optional(),
+  unit: z.string().max(128).optional(),
+  uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
+  uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
+  coverageFactor: z.number().finite().positive().nullable().optional(),
+  effectiveDof: z.number().finite().positive().nullable().optional(),
+  coverageProbability: z.number().finite().gt(0).lt(1).nullable().optional(),
+  intervalLow: z.number().finite().nullable().optional(),
+  intervalHigh: z.number().finite().nullable().optional(),
+  asymmetric: z.boolean().optional(),
+  nearZero: z.boolean().optional(),
+  relDiffPct: z.number().finite().nonnegative().nullable().optional(),
+  method: z.string().max(128).optional(),
+  theorem: z.string().max(512).optional(),
+  axioms: z.array(z.string().max(256)).optional(),
+  usesSorry: z.boolean().optional(),
+  usesNativeDecide: z.boolean().optional(),
+  unapprovedAxioms: z.array(z.string().max(256)).optional(),
+  toolchain: z.string().max(256).optional(),
+  leanVersion: z.string().max(128).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const resultManifestV2CheckSchema = z.object({
+  checkId: z.string().trim().min(1).max(256).optional(),
+  artifactId: z.string().trim().min(1).max(256).optional(),
+  name: z.string().trim().min(1).max(256),
+  engine: z.string().trim().max(64).optional(),
+  criterion: z.string().trim().min(1).max(1024),
+  observed: z.union([z.number().finite(), z.string().max(1024)]).nullable(),
+  expected: z.union([z.number().finite(), z.string().max(1024)]).nullable().optional(),
+  tolerance: z.number().finite().nonnegative().optional(),
+  unit: z.string().max(128).optional(),
+  passed: z.boolean(),
+  blocking: z.boolean().optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const resultManifestV2Schema = z.object({
+  schema: z.literal(2),
+  attempt: z.object({
+    attemptId: z.string().trim().min(1).max(256),
+    inputRevision: sha256Schema,
+    source: sha256Schema,
+    environment: sha256Schema,
+  }),
+  bindingId: bindingIdSchema,
+  domain: z.enum(["physics", "engineering", "mathematics", "cs_ml", "general"]).optional(),
+  sourceDigest: sha256Schema,
+  environmentDigest: sha256Schema,
+  inputDigests: z.record(z.string(), sha256Schema),
+  artifacts: z.array(typedArtifactRefSchema).min(1),
+  primaryArtifactId: z.string().trim().min(1).max(256).optional(),
+  checks: z.array(resultManifestV2CheckSchema),
+  reproducibility: reproducibilitySpecSchema,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const epistemicNodeRecordSchema = z.object({
+  nodeId: z.string().trim().min(1).max(256),
+  kind: z.enum([
+    "question",
+    "hypothesis",
+    "claim",
+    "evidence",
+    "dataset",
+    "experiment",
+    "derivation",
+    "citation",
+    "dead_end",
+    "manuscript_fragment",
+    "publication",
+  ]),
+  label: z.string().trim().min(1).max(512),
+  status: z.string().max(128).optional(),
+  freshness: z.enum(["current", "stale", "unknown"]).optional(),
+  digest: sha256Schema.optional(),
+  data: z.record(z.string(), z.unknown()).default({}),
+  edges: z
+    .array(
+      z.object({
+        kind: z.enum([
+          "derivedFrom",
+          "supports",
+          "contradicts",
+          "verifies",
+          "producedBy",
+          "binds",
+          "targets",
+          "supersedes",
+          "raisesObjection",
+          "resolvedBy",
+          "consumed",
+          "produced",
+          "dependsOn",
+          "cites",
+          "reviews",
+          "binds_manuscript",
+        ]),
+        targetId: z.string().trim().min(1).max(256),
+        direction: z.enum(["outgoing", "incoming"]).default("outgoing"),
+        data: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
+    .default([]),
+});
+
+export type EpistemicNodeRecord = z.infer<typeof epistemicNodeRecordSchema>;
+
+export const reproducibilityVerificationSchema = z.object({
+  verificationId: z.string().trim().min(1).max(256),
+  attemptId: z.string().trim().min(1).max(256),
+  criterion: z.enum(["bitwise", "numerical", "statistical"]),
+  passed: z.boolean(),
+  runsExecuted: z.number().int().min(1),
+  observedValue: z.number().finite().nullable().optional(),
+  originalValue: z.number().finite().nullable().optional(),
+  maxAbsDiff: z.number().finite().nonnegative().nullable().optional(),
+  maxRelDiff: z.number().finite().nonnegative().nullable().optional(),
+  observedDigest: sha256Schema.optional(),
+  originalDigest: sha256Schema.optional(),
+  details: z.string().max(2048),
+  verifiedAt: z.string().max(128),
+});
+
+export type ReproducibilityVerification = z.infer<typeof reproducibilityVerificationSchema>;
+
 
