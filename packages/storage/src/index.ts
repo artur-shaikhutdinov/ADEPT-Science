@@ -101,6 +101,7 @@ type SerializedProjectState = {
   verifications: Array<[string, any]>;
   adversarialReviews: Array<[string, any]>;
   objections: Array<[string, any]>;
+  resultMeta?: Array<[string, { ts?: string; seq: number }]>;
 };
 
 function serializeProjectState(s: ProjectState): SerializedProjectState {
@@ -125,6 +126,7 @@ function serializeProjectState(s: ProjectState): SerializedProjectState {
     verifications: [...s.verifications.entries()],
     adversarialReviews: [...s.adversarialReviews.entries()],
     objections: [...s.objections.entries()],
+    resultMeta: [...s.resultMeta.entries()],
   };
 }
 
@@ -150,6 +152,7 @@ function deserializeProjectState(raw: SerializedProjectState): ProjectState {
     verifications: new Map(raw.verifications),
     adversarialReviews: new Map(raw.adversarialReviews),
     objections: new Map(raw.objections),
+    resultMeta: new Map(raw.resultMeta ?? []),
   };
 }
 
@@ -858,6 +861,21 @@ export class Project {
         rows++;
       }
     }
+    // Remove superseded manifest-* mirror check rows from SQLite when VerificationRecorded replaces them
+    const staleManifestRows = this.index
+      .prepare("SELECT id FROM graph_nodes WHERE kind = 'check' AND id LIKE 'check:%:manifest-%'")
+      .all() as Array<{ id: string }>;
+    if (staleManifestRows.length > 0) {
+      const delNode = this.index.prepare("DELETE FROM graph_nodes WHERE id = ?");
+      const delEdge = this.index.prepare("DELETE FROM graph_edges WHERE from_node = ? OR to_node = ?");
+      for (const row of staleManifestRows) {
+        if (!this.state.nodes.has(row.id)) {
+          delNode.run(row.id);
+          delEdge.run(row.id, row.id);
+          rows++;
+        }
+      }
+    }
     const upsertBind = this.index.prepare(`
       INSERT INTO bindings(binding_id, label, target, accepted, data_json)
       VALUES (?, ?, ?, ?, ?)
@@ -916,6 +934,7 @@ export class Project {
       projectId: this.projectId,
       eventId: randomUUID(),
       actor: userInfo().username,
+      ts: new Date().toISOString(),
       seq: this.state.events.length + 1,
       requestId,
       type,

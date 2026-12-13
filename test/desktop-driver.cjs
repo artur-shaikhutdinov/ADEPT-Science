@@ -77,6 +77,18 @@ function controls(action, payload) {
     hasNotebookBadge: Boolean(byId("notebook-sample-badge")),
     hasGraphFullscreen: Boolean(byId("graph-fullscreen-modal")),
     inspectorText: document.querySelector(".inspector")?.textContent ?? "",
+    hasSelectedActions: Boolean(byId("selected-result-actions")),
+    r2StatusText: byId("status-grid-R2")?.textContent ?? "",
+    endMarkerLeftCy: Number(byId("compare-end-marker-left")?.getAttribute("cy") ?? NaN),
+    endMarkerRightCy: Number(byId("compare-end-marker-right")?.getAttribute("cy") ?? NaN),
+    hasCompareStatusesTable: Boolean(byId("compare-statuses-table")),
+    hasCompareChecksTable: Boolean(byId("compare-checks-table")),
+    needsYouText: document.querySelector(".left-rail")?.textContent ?? "",
+    activeTabGraph: byId("tab-graph")?.getAttribute("aria-current") === "true",
+    tabsOverflowPx: (() => {
+      const nav = document.querySelector(".right-pane .tabs");
+      return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;
+    })(),
   };
 }
 
@@ -97,6 +109,21 @@ async function drive() {
       const win = BrowserWindow.getAllWindows()[0];
       if (parsed.action === "close") {
         response = {};
+      } else if (parsed.action === "setZoom") {
+        win.webContents.setZoomFactor(Number(parsed.payload ?? 1));
+        await pause(120);
+        response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else if (parsed.action === "measureFilterPaintMs") {
+        const ms = await win.webContents.executeJavaScript(`new Promise(resolve => {
+          const el = document.querySelector('[data-testid="attempt-filter-input"]');
+          if (!el) return resolve(-1);
+          const t0 = performance.now();
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+          setter.call(el, ${JSON.stringify(String(parsed.payload ?? "R2"))});
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)));
+        })`);
+        response = { paintMs: ms };
       } else if (parsed.action === "typeXterm") {
         const text = String(parsed.payload?.value ?? "");
         await win.webContents.executeJavaScript(

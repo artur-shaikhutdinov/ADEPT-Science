@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
   bindingId as defaultBindingId,
+  deduplicateScientificChecks,
   digest,
   failureOf,
   PROTOCOL_VERSION,
@@ -1523,15 +1524,11 @@ export class HostServer {
     const maxSourceChars = 16_000;
     const rawSource = String(ev.source || "");
     const sourceTruncated = rawSource.length > maxSourceChars;
-    // Deduplicate checks by (name, engine) so manifest.checks and extra verifications are not double-counted.
-    const seen = new Set<string>();
-    const dedupChecks: any[] = [];
-    for (const c of [...(ev.manifest.checks ?? []), ...(ev.verifications ?? [])]) {
-      const key = `${String((c as any)?.name ?? "").toLowerCase()}::${String((c as any)?.engine ?? "manifest").toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      dedupChecks.push(c);
-    }
+    // Unified scientific check deduplication shared with Inspector & ComparisonPanel
+    const dedupChecks = deduplicateScientificChecks<any>(
+      ev.manifest.checks ?? [],
+      ev.verifications ?? [],
+    );
     const packet = {
       schema: 1,
       attemptId,

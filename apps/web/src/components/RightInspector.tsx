@@ -35,7 +35,7 @@ import {
   type DerivedScientificStatuses,
 } from "../lib/scientificStatus.ts";
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
-import { ProvenanceGraph } from "./ProvenanceGraph.tsx";
+import { ProvenanceGraph, type GraphDepth } from "./ProvenanceGraph.tsx";
 
 export type InspectorTab = "evidence" | "diff" | "graph" | "notebook";
 
@@ -71,6 +71,14 @@ type Props = {
   onChangeCompareMode: (mode: "overlay" | "side-by-side") => void;
   graphViewport?: GraphViewportState;
   onGraphViewportChange?: (vp: GraphViewportState) => void;
+  graphDepth?: GraphDepth;
+  onChangeGraphDepth?: (d: GraphDepth) => void;
+  graphFullscreen?: boolean;
+  onChangeGraphFullscreen?: (fs: boolean) => void;
+  graphFocusedNodeId?: string | null;
+  onChangeGraphFocusedNodeId?: (id: string | null) => void;
+  onSelectAttemptFromGraph?: (attemptId: string) => void;
+  onOpenReviewModal?: (attemptId: string) => void;
   reviewConflict: ReviewConflictBanner | null;
   onDismissConflict: () => void;
   onRefreshState: () => void;
@@ -316,10 +324,12 @@ export function RightInspector(props: Props) {
         <button
           aria-current={props.tab === "evidence"}
           onClick={() => props.onSelectTab("evidence")}
+          title={t("inspector.tabEvidence")}
+          aria-label={t("inspector.tabEvidence")}
           data-testid="tab-evidence"
         >
           <Eye size={13} />
-          {t("inspector.tabEvidence")}
+          <span className="tab-label">{t("inspector.tabEvidence")}</span>
         </button>
         <button
           aria-current={props.tab === "diff"}
@@ -327,26 +337,32 @@ export function RightInspector(props: Props) {
             props.onSelectTab("diff");
             props.onRefreshWorkspace();
           }}
+          title={t("inspector.tabDiff")}
+          aria-label={t("inspector.tabDiff")}
           data-testid="tab-diff"
         >
           <FileDiff size={13} />
-          {t("inspector.tabDiff")}
+          <span className="tab-label">{t("inspector.tabDiff")}</span>
         </button>
         <button
           aria-current={props.tab === "graph"}
           onClick={() => props.onSelectTab("graph")}
+          title={t("inspector.tabGraph")}
+          aria-label={t("inspector.tabGraph")}
           data-testid="tab-graph"
         >
           <Network size={13} />
-          {t("inspector.tabGraph")}
+          <span className="tab-label">{t("inspector.tabGraph")}</span>
         </button>
         <button
           aria-current={props.tab === "notebook"}
           onClick={() => props.onSelectTab("notebook")}
+          title={t("inspector.tabNotebook")}
+          aria-label={t("inspector.tabNotebook")}
           data-testid="tab-notebook"
         >
           <BookOpen size={13} />
-          {t("inspector.tabNotebook")}
+          <span className="tab-label">{t("inspector.tabNotebook")}</span>
         </button>
       </nav>
 
@@ -454,21 +470,95 @@ export function RightInspector(props: Props) {
               </section>
             ) : (
               <>
-                {/* SELECTED RESULT FIRST: immediately visible at top of inspector */}
+                {/* SELECTED RESULT FIRST: immediately visible at top of inspector with sticky action bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-                    <div className="row-between">
-                      <strong>
-                        {t("inspector.selectedResult")}: {props.evidence.manifest.attempt.attemptId}
-                      </strong>
-                      {props.evidence.lineage && (
-                        <span className="pill accent">
-                          {t("inspector.lineage", { hops: props.evidence.lineage.hops })}
-                        </span>
+                    <div className="selected-result-sticky" data-testid="selected-result-actions">
+                      <div className="row-between">
+                        <strong>
+                          {t("inspector.selectedResult")}: {props.evidence.manifest.attempt.attemptId}
+                          {selectedAttemptSummary?.period !== undefined
+                            ? ` · ${selectedAttemptSummary.period.toFixed(6)} s`
+                            : ""}
+                        </strong>
+                        {props.evidence.lineage && (
+                          <span className="pill accent">
+                            {t("inspector.lineage", { hops: props.evidence.lineage.hops })}
+                          </span>
+                        )}
+                      </div>
+
+                      {selectedDerived && <StatusBadges4 locale={props.locale} st={selectedDerived} />}
+
+                      {selectedDerived && evidenceAttemptId && (
+                        <>
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {selectedDerived.decision.status === "pending" && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ok"
+                                  disabled={props.busy || !selectedDerived.canAccept}
+                                  onClick={() => props.onDecideReview(evidenceAttemptId, "Accepted")}
+                                  data-testid={`selected-accept-${evidenceAttemptId}`}
+                                  style={{ fontSize: 11.5, padding: "4px 9px" }}
+                                >
+                                  <span>{t("inspector.acceptResult")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="danger"
+                                  disabled={props.busy}
+                                  onClick={() => props.onDecideReview(evidenceAttemptId, "Rejected")}
+                                  data-testid={`selected-reject-${evidenceAttemptId}`}
+                                  style={{ fontSize: 11.5, padding: "4px 9px" }}
+                                >
+                                  <span>{t("inspector.rejectResult")}</span>
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => {
+                                if (evidenceAttemptId !== props.compareLeftId && evidenceAttemptId !== props.compareRightId) {
+                                  props.onChangeCompareRight(evidenceAttemptId);
+                                }
+                                document
+                                  .querySelector('[data-testid="side-by-side-compare"]')
+                                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                              }}
+                              data-testid={`selected-compare-${evidenceAttemptId}`}
+                              style={{ fontSize: 11.5, padding: "4px 9px" }}
+                            >
+                              <span>{t("inspector.compareAction")}</span>
+                            </button>
+                            {props.onOpenReviewModal && (
+                              <button
+                                type="button"
+                                className="ghost"
+                                onClick={() => props.onOpenReviewModal?.(evidenceAttemptId)}
+                                data-testid={`selected-review-${evidenceAttemptId}`}
+                                style={{ fontSize: 11.5, padding: "4px 9px" }}
+                              >
+                                <span>{t("inspector.reviewAction")}</span>
+                              </button>
+                            )}
+                          </div>
+                          {selectedDerived.decision.status === "pending" &&
+                            selectedDerived.acceptBlockers.filter(b => b !== "already_decided").length > 0 && (
+                              <div className="muted" style={{ fontSize: 11 }} data-testid="selected-blocked-reasons">
+                                {t("inspector.acceptBlockedBy", {
+                                  reasons: selectedDerived.acceptBlockers
+                                    .filter(b => b !== "already_decided")
+                                    .map(b => localizeBlocker(props.locale, b))
+                                    .join(", "),
+                                })}
+                              </div>
+                            )}
+                        </>
                       )}
                     </div>
-
-                    {selectedDerived && <StatusBadges4 locale={props.locale} st={selectedDerived} />}
 
                     {props.evidence.svg && (
                       <img
@@ -869,9 +959,18 @@ export function RightInspector(props: Props) {
               selectedAttemptId={props.selectedAttemptId}
               savedViewport={props.graphViewport}
               onViewportChange={props.onGraphViewportChange}
+              depth={props.graphDepth}
+              onChangeDepth={props.onChangeGraphDepth}
+              fullscreen={props.graphFullscreen}
+              onChangeFullscreen={props.onChangeGraphFullscreen}
+              focusedNodeId={props.graphFocusedNodeId}
+              onChangeFocusedNodeId={props.onChangeGraphFocusedNodeId}
               onSelectAttempt={attemptId => {
-                props.onSelectTab("evidence");
-                props.onLoadEvidence(attemptId);
+                if (props.onSelectAttemptFromGraph) {
+                  props.onSelectAttemptFromGraph(attemptId);
+                } else {
+                  props.onLoadEvidence(attemptId);
+                }
               }}
             />
           </div>

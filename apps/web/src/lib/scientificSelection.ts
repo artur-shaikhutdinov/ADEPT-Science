@@ -25,6 +25,10 @@ export type ScientificSelection = {
   scrollPosition?: number;
   filter?: string;
   graphViewport?: GraphViewportState;
+  graphDepth?: 1 | 2 | 3 | "all";
+  graphFullscreen?: boolean;
+  focusedNodeId?: string | null;
+  focusTestId?: string | null;
   compare?: {
     leftAttemptId: string;
     rightAttemptId: string;
@@ -47,6 +51,9 @@ function sameSelection(a: ScientificSelection | null, b: ScientificSelection): b
     a.objectId === b.objectId &&
     a.inspectorTab === b.inspectorTab &&
     (a.revision ?? "") === (b.revision ?? "") &&
+    (a.graphDepth ?? 2) === (b.graphDepth ?? 2) &&
+    Boolean(a.graphFullscreen) === Boolean(b.graphFullscreen) &&
+    (a.focusedNodeId ?? "") === (b.focusedNodeId ?? "") &&
     (a.compare?.leftAttemptId ?? "") === (b.compare?.leftAttemptId ?? "") &&
     (a.compare?.rightAttemptId ?? "") === (b.compare?.rightAttemptId ?? "") &&
     (a.compare?.mode ?? "") === (b.compare?.mode ?? "")

@@ -134,6 +134,7 @@ export type ProjectState = {
   objections: Map<string, ReviewObjection>;
   nodes: Map<string, GraphNode>;
   edges: Map<string, GraphEdge>;
+  resultMeta: Map<string, { ts?: string; seq: number }>;
 };
 
 const VALID_NODE_KINDS: ReadonlySet<string> = new Set(GRAPH_NODE_KINDS);
@@ -205,6 +206,7 @@ export function createProjectState(projectId: string): ProjectState {
     objections: new Map(),
     nodes: new Map(),
     edges: new Map(),
+    resultMeta: new Map(),
   };
   upsertNode(state, 0, {
     id: `project:${projectId}`,
@@ -764,6 +766,9 @@ export function applyDomainEvent(
   } else if (e.type === "ResultCommitted" && resolvedManifest) {
     const attemptId = resolvedManifest.attempt.attemptId;
     state.results.set(attemptId, resolvedManifest);
+    const rawTs = (e as unknown as { ts?: unknown; at?: unknown }).ts ?? (e as unknown as { at?: unknown }).at;
+    const ts = typeof rawTs === "string" && rawTs ? rawTs : undefined;
+    state.resultMeta.set(attemptId, { ts, seq: e.seq });
     const job = state.jobs.get(attemptId);
     const bId = job?.bindingId ?? defaultBindingId;
     const binding = ensureBinding(state, bId);
@@ -813,6 +818,20 @@ export function applyDomainEvent(
     const list = state.verifications.get(check.targetAttempt) ?? [];
     list.push(check);
     state.verifications.set(check.targetAttempt, list);
+    // Supersede any redundant manifest-* mirror check node for the same attempt & check name
+    const normName = check.name.trim().toLowerCase();
+    const manifestPrefix = `check:${check.targetAttempt}:manifest-`;
+    for (const [nodeId, existingNode] of state.nodes.entries()) {
+      if (
+        nodeId.startsWith(manifestPrefix) &&
+        existingNode.kind === "check" &&
+        existingNode.label.trim().toLowerCase() === normName &&
+        (existingNode.data as Record<string, unknown> | undefined)?.engine === "manifest"
+      ) {
+        state.nodes.delete(nodeId);
+        state.edges.delete(`verifies:${nodeId}->attempt:${check.targetAttempt}`);
+      }
+    }
     const checkNodeId = `check:${check.checkId}`;
     upsertNode(state, e.seq, {
       id: checkNodeId,
@@ -1306,7 +1325,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
     const decided = binding ? Boolean(binding.decisions[id]) : state.decisions.has(id);
     if (!decided) {
       const elig = evaluateCandidateEligibility(state, id, bId);
-      const meta = resultEventMap.get(id);
+      const meta = state.resultMeta.get(id) ?? resultEventMap.get(id);
       items.push({
         id: `${state.projectId}::review:${id}`,
         kind: "review",

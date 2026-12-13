@@ -413,8 +413,9 @@ export function CenterStage(props: Props) {
                           : t("center.modelUnverified")}
                       </summary>
                       <div className="mono" style={{ paddingTop: 3 }}>
-                        requested: {item.modelProvenance.requestedModel || "default"} · resolved:{" "}
-                        {item.modelProvenance.resolvedModel || "—"}
+                        {t("center.provenanceRequested")}:{" "}
+                        {item.modelProvenance.requestedModel || t("picker.default")} ·{" "}
+                        {t("center.provenanceResolved")}: {item.modelProvenance.resolvedModel || "—"}
                         {item.modelProvenance.warning ? ` · ${item.modelProvenance.warning}` : ""}
                       </div>
                     </details>
@@ -511,13 +512,14 @@ export function CenterStage(props: Props) {
                       <div className="row">
                         {item.attemptRefs.map(ref => {
                           const liveAttempt = props.attempts.find(a => a.id === ref);
+                          const revNorm = (liveAttempt?.review ?? "").toLowerCase();
                           const liveTag = liveAttempt?.published
                             ? t("inspector.published")
-                            : liveAttempt?.review === "Accepted"
+                            : revNorm === "accepted"
                               ? t("inspector.statusAccepted")
-                              : liveAttempt?.review === "Rejected"
+                              : revNorm === "rejected"
                                 ? t("inspector.statusRejected")
-                                : liveAttempt?.review === "pending"
+                                : liveAttempt
                                   ? t("inspector.statusPending")
                                   : "";
                           return (

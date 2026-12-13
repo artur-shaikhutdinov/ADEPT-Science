@@ -17,9 +17,13 @@ export type OverlaySvgModel =
       leftPolyline: string;
       rightPolyline: string;
       leftEndX: number;
+      leftEndY: number;
       rightEndX: number;
+      rightEndY: number;
       leftMaxT: number;
       rightMaxT: number;
+      xTicks: Array<{ px: number; label: string }>;
+      yTicks: Array<{ py: number; label: string }>;
     }
   | {
       compatible: false;
@@ -93,14 +97,34 @@ export function buildOverlaySvgModel(
   const sharedMaxT = Math.max(left.maxT, right.maxT);
   const sharedMaxAbsX = Math.max(left.maxAbsX, right.maxAbsX, 1e-12);
 
+  const projectPoint = (p: { t: number; x: number }) => ({
+    px: 44 + (440 * p.t) / sharedMaxT,
+    py: 105 - (82 * p.x) / sharedMaxAbsX,
+  });
+
   const project = (pts: Array<{ t: number; x: number }>) =>
     pts
       .map(p => {
-        const px = 44 + (440 * p.t) / sharedMaxT;
-        const py = 105 - (82 * p.x) / sharedMaxAbsX;
+        const { px, py } = projectPoint(p);
         return `${px.toFixed(2)},${py.toFixed(2)}`;
       })
       .join(" ");
+
+  const leftLast = projectPoint(left.points[left.points.length - 1]);
+  const rightLast = projectPoint(right.points[right.points.length - 1]);
+
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map(frac => {
+    const tVal = sharedMaxT * frac;
+    return {
+      px: Number((44 + 440 * frac).toFixed(2)),
+      label: frac === 0 ? "0" : Number(tVal.toPrecision(3)).toString(),
+    };
+  });
+  const yTicks = [
+    { py: 23, label: `+${Number(sharedMaxAbsX.toPrecision(3))}` },
+    { py: 105, label: "0" },
+    { py: 187, label: `-${Number(sharedMaxAbsX.toPrecision(3))}` },
+  ];
 
   return {
     compatible: true,
@@ -110,9 +134,13 @@ export function buildOverlaySvgModel(
     unitT: left.unitT,
     leftPolyline: project(left.points),
     rightPolyline: project(right.points),
-    leftEndX: 44 + (440 * left.maxT) / sharedMaxT,
-    rightEndX: 44 + (440 * right.maxT) / sharedMaxT,
+    leftEndX: Number(leftLast.px.toFixed(2)),
+    leftEndY: Number(leftLast.py.toFixed(2)),
+    rightEndX: Number(rightLast.px.toFixed(2)),
+    rightEndY: Number(rightLast.py.toFixed(2)),
     leftMaxT: left.maxT,
     rightMaxT: right.maxT,
+    xTicks,
+    yTicks,
   };
 }
