@@ -114,8 +114,9 @@ try {
     await win.run("click", "drawer-tab-terminal");
     await win.run("click", "terminal-open-btn");
     await win.state(s => s.hasTerminalInput, "terminal opened");
-    await win.run("type", { id: "terminal-input", value: "echo V05_TERMINAL_OK", enter: true });
+    await win.run("typeXterm", { value: "echo V05_TERMINAL_OK", enter: true });
     const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
+    assert.equal(termState.terminalText.includes("eecchhoo"), false, "xterm must not double-echo typed characters");
     await win.run("click", "terminal-close-btn");
     record("diff-and-terminal", { diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"), terminalOk: termState.terminalText.includes("V05_TERMINAL_OK") });
 

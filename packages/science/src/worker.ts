@@ -157,6 +157,42 @@ export async function runOscillatorWorkflow(
   worker = new ScienceWorkerClient(),
 ) {
   const bId = input.bindingId ?? defaultBindingId;
+
+  // Idempotent return for already-committed attempts (including legacy V-05 demo journals whose
+  // `${attemptId}/target` had an older payload shape), backfilling any missing VerificationRecorded events.
+  if (project.results.has(input.attemptId)) {
+    const existing = project.evidence(input.attemptId);
+    const recordedCount = existing.verifications?.length ?? 0;
+    if (recordedCount < existing.manifest.checks.length) {
+      for (let i = 0; i < existing.manifest.checks.length; i++) {
+        const c = existing.manifest.checks[i];
+        const engine: VerificationCheck["engine"] = /cas/i.test(c.name)
+          ? "cas"
+          : /unit|pint/i.test(c.name)
+            ? "units"
+            : /ode|scipy|traj/i.test(c.name)
+              ? "ode"
+              : "custom";
+        const verification: VerificationCheck = {
+          checkId: `${input.attemptId}:${engine}:${i}`,
+          targetAttempt: input.attemptId,
+          bindingId: bId,
+          name: c.name,
+          engine,
+          criterion: c.criterion,
+          observed: c.observed,
+          passed: c.passed,
+          blocking: true,
+          sourceDigest: existing.manifest.attempt.source,
+          envDigest: existing.manifest.attempt.environment,
+        };
+        project.recordVerification(`${input.attemptId}/verify/${i}`, verification);
+      }
+      return project.evidence(input.attemptId);
+    }
+    return existing;
+  }
+
   const caseData = {
     massKg: input.massKg ?? 1,
     stiffnessNm: input.stiffnessNm,
@@ -201,38 +237,6 @@ export async function runOscillatorWorkflow(
     },
   });
 
-  if (project.results.has(input.attemptId)) {
-    const existing = project.evidence(input.attemptId);
-    const recordedCount = existing.verifications?.length ?? 0;
-    if (recordedCount < existing.manifest.checks.length) {
-      for (let i = 0; i < existing.manifest.checks.length; i++) {
-        const c = existing.manifest.checks[i];
-        const engine: VerificationCheck["engine"] = /cas/i.test(c.name)
-          ? "cas"
-          : /unit|pint/i.test(c.name)
-            ? "units"
-            : /ode|scipy|traj/i.test(c.name)
-              ? "ode"
-              : "custom";
-        const verification: VerificationCheck = {
-          checkId: `${input.attemptId}:${engine}:${i}`,
-          targetAttempt: input.attemptId,
-          bindingId: bId,
-          name: c.name,
-          engine,
-          criterion: c.criterion,
-          observed: c.observed,
-          passed: c.passed,
-          blocking: true,
-          sourceDigest: existing.manifest.attempt.source,
-          envDigest: existing.manifest.attempt.environment,
-        };
-        project.recordVerification(`${input.attemptId}/verify/${i}`, verification);
-      }
-      return project.evidence(input.attemptId);
-    }
-    return existing;
-  }
   if (!fresh) {
     throw new ServiceError(
       "ATTEMPT_UNCERTAIN",
