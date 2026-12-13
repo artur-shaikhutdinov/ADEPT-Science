@@ -7,6 +7,7 @@ import {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import {
+  alignChecksForComparison,
   deriveScientificStatuses,
   type AttemptSummaryLike,
   type CheckLike,
@@ -22,6 +23,8 @@ function localizeParamLabel(locale: Locale, key: string): string {
     initialVelocityMs: "param.initialVelocityMs",
     velocityMs: "param.velocityMs",
     damping: "param.damping",
+    displacementM: "param.displacementM",
+    toleranceM: "param.toleranceM",
     seedUnitError: "param.seedUnitError",
   };
   const i18nKey = map[key];
@@ -107,8 +110,8 @@ export function ComparisonPanel(props: Props) {
       ),
     [props.rightEvidence, rightRaw],
   );
-  const allCheckNames = React.useMemo(
-    () => [...new Set([...leftChecks.map(c => c.name), ...rightChecks.map(c => c.name)])],
+  const alignedCheckRows = React.useMemo(
+    () => alignChecksForComparison(leftChecks, rightChecks),
     [leftChecks, rightChecks],
   );
 
@@ -313,7 +316,7 @@ export function ComparisonPanel(props: Props) {
             </div>
           )}
 
-          {allCheckNames.length > 0 && (
+          {alignedCheckRows.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <div className="section-header" style={{ padding: 0 }}>{t("inspector.compareChecksTitle")}</div>
               <table className="compare-table" data-testid="compare-checks-table">
@@ -326,28 +329,30 @@ export function ComparisonPanel(props: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {allCheckNames.map(name => {
-                    const lc = leftChecks.find(c => c.name === name);
-                    const rc = rightChecks.find(c => c.name === name);
-                    const tolText =
-                      lc?.tolerance !== undefined
-                        ? `±${lc.tolerance}${lc.unit ? ` ${lc.unit}` : ""}`
-                        : rc?.tolerance !== undefined
-                          ? `±${rc.tolerance}${rc.unit ? ` ${rc.unit}` : ""}`
-                          : lc?.criterion ?? rc?.criterion ?? "—";
-                    return (
-                      <tr key={name}>
-                        <td>{name}</td>
-                        <td className="mono">{tolText}</td>
-                        <td className="mono">
-                          {lc ? `${lc.passed ? "✓" : "✕"} ${String(lc.observed)}` : "—"}
-                        </td>
-                        <td className="mono">
-                          {rc ? `${rc.passed ? "✓" : "✕"} ${String(rc.observed)}` : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {alignedCheckRows.map(row => (
+                    <tr key={row.key}>
+                      <td>
+                        {row.name}
+                        {row.engine ? <span className="muted"> ({row.engine})</span> : null}
+                      </td>
+                      <td className="mono">
+                        {row.tolerancesDiffer ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                            <span>A: {row.leftToleranceText}</span>
+                            <span>B: {row.rightToleranceText}</span>
+                          </div>
+                        ) : (
+                          row.left ? row.leftToleranceText : row.rightToleranceText
+                        )}
+                      </td>
+                      <td className="mono">
+                        {row.left ? `${row.left.passed ? "✓" : "✕"} ${String(row.left.observed)}` : "—"}
+                      </td>
+                      <td className="mono">
+                        {row.right ? `${row.right.passed ? "✓" : "✕"} ${String(row.right.observed)}` : "—"}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

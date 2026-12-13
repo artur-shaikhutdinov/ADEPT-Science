@@ -152,3 +152,78 @@ export function deriveScientificStatuses(
     eligibleForQuantitativeComparison,
   };
 }
+
+export type AlignedCheckRow = {
+  key: string;
+  name: string;
+  engine: string;
+  left?: CheckLike;
+  right?: CheckLike;
+  leftToleranceText: string;
+  rightToleranceText: string;
+  tolerancesDiffer: boolean;
+};
+
+function formatCheckTolerance(c?: CheckLike): string {
+  if (!c) return "—";
+  if (c.tolerance !== undefined) {
+    return `±${c.tolerance}${c.unit ? ` ${c.unit}` : ""}`;
+  }
+  return c.criterion ?? "—";
+}
+
+/**
+ * Aligns checks from two attempts by stable identity (name, engine, criterion) + occurrence index
+ * so independent checks sharing the same name are NEVER dropped, and distinct tolerances for A vs B
+ * are preserved explicitly.
+ */
+export function alignChecksForComparison(
+  leftChecks: readonly CheckLike[],
+  rightChecks: readonly CheckLike[],
+): AlignedCheckRow[] {
+  const indexSide = (list: readonly CheckLike[]) => {
+    const counts = new Map<string, number>();
+    const map = new Map<string, { check: CheckLike; baseKey: string }>();
+    const order: string[] = [];
+    for (const c of list) {
+      if (!c || !c.name) continue;
+      const baseKey = `${c.name.trim().toLowerCase()}::${(c.engine || "manifest").trim().toLowerCase()}::${(c.criterion || "").trim().toLowerCase()}`;
+      const occ = counts.get(baseKey) ?? 0;
+      counts.set(baseKey, occ + 1);
+      const key = `${baseKey}#${occ}`;
+      map.set(key, { check: c, baseKey });
+      order.push(key);
+    }
+    return { map, order };
+  };
+
+  const L = indexSide(leftChecks);
+  const R = indexSide(rightChecks);
+  const allKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const k of [...L.order, ...R.order]) {
+    if (!seen.has(k)) {
+      seen.add(k);
+      allKeys.push(k);
+    }
+  }
+
+  return allKeys.map(key => {
+    const left = L.map.get(key)?.check;
+    const right = R.map.get(key)?.check;
+    const ref = left ?? right!;
+    const leftToleranceText = formatCheckTolerance(left);
+    const rightToleranceText = formatCheckTolerance(right);
+    const tolerancesDiffer = Boolean(left && right && leftToleranceText !== rightToleranceText);
+    return {
+      key,
+      name: ref.name,
+      engine: ref.engine || "",
+      left,
+      right,
+      leftToleranceText,
+      rightToleranceText,
+      tolerancesDiffer,
+    };
+  });
+}
