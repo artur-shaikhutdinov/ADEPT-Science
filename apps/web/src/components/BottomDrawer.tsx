@@ -30,7 +30,6 @@ type Props = {
 export function BottomDrawer(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
-  const [cmd, setCmd] = React.useState("");
 
   return (
     <section className={`drawer ${props.open ? "" : "collapsed"}`} data-testid="bottom-drawer">
@@ -90,24 +89,9 @@ export function BottomDrawer(props: Props) {
                     {t("drawer.openTerminal")}
                   </button>
                 ) : (
-                  <>
-                    <button className="danger" onClick={props.onCloseTerminal} data-testid="terminal-close-btn">
-                      {t("drawer.closeTerminal")}
-                    </button>
-                    <input
-                      value={cmd}
-                      onChange={e => setCmd(e.target.value)}
-                      placeholder={t("drawer.terminalPlaceholder")}
-                      style={{ flex: 1 }}
-                      data-testid="terminal-input"
-                      onKeyDown={e => {
-                        if (e.key === "Enter" && cmd.trim()) {
-                          props.onSendTerminal(cmd + "\r");
-                          setCmd("");
-                        }
-                      }}
-                    />
-                  </>
+                  <button className="danger" onClick={props.onCloseTerminal} data-testid="terminal-close-btn">
+                    {t("drawer.closeTerminal")}
+                  </button>
                 )}
               </div>
               {props.terminalId ? (

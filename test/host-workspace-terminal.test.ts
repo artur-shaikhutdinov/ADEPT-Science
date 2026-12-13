@@ -96,10 +96,16 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   assert.equal(resized.rows, 36);
 
   let output = "";
+  const seenSeqs = new Set<number>();
   const sub = await client.request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: opened.projectId });
   assert.equal(sub.isReplay, true);
   assert.equal(sub.ptyGeneration, term.ptyGeneration);
   client.onStream(sub.streamId, ev => {
+    const seq = Number((ev.payload as any)?.seq ?? 0);
+    if (seq > 0) {
+      assert.equal(seenSeqs.has(seq), false, `Duplicate terminal seq ${seq} received`);
+      seenSeqs.add(seq);
+    }
     output += String((ev.payload as any)?.data ?? "");
   });
   await client.request(

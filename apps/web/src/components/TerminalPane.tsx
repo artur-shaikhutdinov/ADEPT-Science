@@ -66,6 +66,7 @@ export function TerminalPane(props: Props) {
   const fitRef = React.useRef<FitAddon | null>(null);
   const lastWrittenIdxRef = React.useRef(0);
   const lastGenRef = React.useRef(0);
+  const lastSeqRef = React.useRef(0);
   const replayingRef = React.useRef(false);
   const onSendRef = React.useRef(props.onSendData);
   const onResizeRef = React.useRef(props.onResize);
@@ -91,10 +92,12 @@ export function TerminalPane(props: Props) {
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     term.open(el);
+    term.focus();
     termRef.current = term;
     fitRef.current = fitAddon;
     lastWrittenIdxRef.current = 0;
     lastGenRef.current = 0;
+    lastSeqRef.current = 0;
 
     const doFit = () => {
       try {
@@ -150,8 +153,13 @@ export function TerminalPane(props: Props) {
       if (!chunk) continue;
       if (lastGenRef.current > 0 && chunk.ptyGeneration !== lastGenRef.current) {
         term.reset();
+        lastSeqRef.current = 0;
+      }
+      if (chunk.seq > 0 && chunk.ptyGeneration === lastGenRef.current && chunk.seq <= lastSeqRef.current) {
+        continue;
       }
       lastGenRef.current = chunk.ptyGeneration;
+      if (chunk.seq > 0) lastSeqRef.current = chunk.seq;
       if (chunk.isReplay) {
         replayingRef.current = true;
         term.write(chunk.data, () => {
@@ -165,7 +173,7 @@ export function TerminalPane(props: Props) {
   }, [props.chunks]);
 
   return (
-    <div className="xterm-shell">
+    <div className="xterm-shell" onClick={() => termRef.current?.focus()}>
       <div ref={hostRef} className="xterm-host" data-testid="xterm-canvas-host" />
       <pre className="sr-only-terminal-mirror" data-testid="terminal-output" aria-live="off">
         {props.plainTextMirror}

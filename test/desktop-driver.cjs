@@ -63,7 +63,7 @@ function controls(action, payload) {
     sourceText: byId("evidence-source")?.textContent ?? "",
     checksText: byId("evidence-checks")?.textContent ?? "",
     diffText: byId("git-diff-view")?.textContent ?? "",
-    hasTerminalInput: Boolean(byId("terminal-input")),
+    hasTerminalInput: Boolean(document.querySelector(".xterm-helper-textarea")),
     terminalText: byId("terminal-output")?.textContent ?? "",
     streamText: byId("turn-stream")?.textContent ?? "",
     graphText: byId("graph-panel")?.textContent ?? "",
@@ -86,12 +86,27 @@ async function drive() {
     let response;
     try {
       const win = BrowserWindow.getAllWindows()[0];
-      response =
-        parsed.action === "close"
-          ? {}
-          : await win.webContents.executeJavaScript(
-              `(${controls.toString()})(${JSON.stringify(parsed.action)}, ${JSON.stringify(parsed.payload ?? null)})`,
-            );
+      if (parsed.action === "close") {
+        response = {};
+      } else if (parsed.action === "typeXterm") {
+        const text = String(parsed.payload?.value ?? "");
+        await win.webContents.executeJavaScript(
+          `document.querySelector('.xterm-helper-textarea')?.focus()`,
+        );
+        for (const ch of text) {
+          win.webContents.sendInputEvent({ type: "char", keyCode: ch });
+        }
+        if (parsed.payload?.enter) {
+          win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
+          win.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
+          win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
+        }
+        response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else {
+        response = await win.webContents.executeJavaScript(
+          `(${controls.toString()})(${JSON.stringify(parsed.action)}, ${JSON.stringify(parsed.payload ?? null)})`,
+        );
+      }
     } catch (e) {
       response = { error: e.message };
     }

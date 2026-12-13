@@ -150,6 +150,10 @@ export function App() {
   const pendingTurnCardIdRef = React.useRef<string | null>(null);
   const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
+  const terminalIdRef = React.useRef<string | null>(null);
+  const terminalSubIdRef = React.useRef<string | null>(null);
+  const terminalStreamSubIdRef = React.useRef<string | null>(null);
+  const lastTermSeqRef = React.useRef<{ gen: number; seq: number }>({ gen: 0, seq: 0 });
   harnessesRef.current = harnesses;
 
   const t = React.useCallback(
@@ -289,6 +293,16 @@ export function App() {
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
       setWireRecords([]);
+      if (terminalSubIdRef.current && prevPid) {
+        void client.request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: prevPid }).catch(() => {});
+        terminalSubIdRef.current = null;
+      }
+      if (terminalStreamSubIdRef.current && prevPid) {
+        void client.request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: prevPid }).catch(() => {});
+        terminalStreamSubIdRef.current = null;
+      }
+      terminalIdRef.current = null;
+      lastTermSeqRef.current = { gen: 0, seq: 0 };
       setTerminalId(null);
       setTerminalChunks([]);
       setTerminalOutput("");
@@ -303,15 +317,14 @@ export function App() {
         setSummary(sub.snapshot);
         seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
       }
-      const [evSub, wireSub, termSub, threadsRes] = await Promise.all([
+      const [evSub, wireSub, threadsRes] = await Promise.all([
         client.request("harness.events.subscribe", {}, { projectId }).catch(() => null),
         client.request("harness.wire.subscribe", {}, { projectId }).catch(() => null),
-        client.request("terminal.subscribe", {}, { projectId }).catch(() => null),
         client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).catch(() => ({ threads: [] })),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
-      const streamIds = [sub?.streamId, evSub?.streamId, wireSub?.streamId, termSub?.streamId].filter(
+      const streamIds = [sub?.streamId, evSub?.streamId, wireSub?.streamId].filter(
         (x): x is string => typeof x === "string" && x.length > 0,
       );
       useAppStore.getState().setProjectStreamIds(projectId, streamIds);
@@ -481,9 +494,15 @@ export function App() {
           } else if (ev.topic === "harness.wire") {
             setWireRecords(prev => [...prev.slice(-150), payload]);
           } else if (ev.topic === "terminal.data") {
+            const tid = String(payload?.terminalId ?? "");
+            if (terminalIdRef.current && tid && tid !== terminalIdRef.current) return;
             const raw = String(payload?.data ?? "");
             const gen = Number(payload?.ptyGeneration ?? 1);
             const seq = Number(payload?.seq ?? 0);
+            if (gen === lastTermSeqRef.current.gen && seq <= lastTermSeqRef.current.seq && seq > 0) {
+              return;
+            }
+            lastTermSeqRef.current = { gen, seq };
             if (raw) {
               setTerminalChunks(prev => [...prev.slice(-800), { seq, data: raw, ptyGeneration: gen }]);
               setTerminalOutput(prev => (prev + stripAnsi(raw)).slice(-128000));
@@ -919,21 +938,35 @@ export function App() {
     const client = clientRef.current;
     if (!pid || !client) return;
     try {
+      if (terminalSubIdRef.current) {
+        await client.request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid }).catch(() => {});
+        terminalSubIdRef.current = null;
+      }
+      if (terminalStreamSubIdRef.current) {
+        await client.request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: pid }).catch(() => {});
+        terminalStreamSubIdRef.current = null;
+      }
       const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
+      terminalIdRef.current = term.terminalId;
+      lastTermSeqRef.current = { gen: Number(term.ptyGeneration ?? 1), seq: 0 };
       setTerminalId(term.terminalId);
       setTerminalChunks([]);
       setTerminalOutput("");
       const sub = await client
         .request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: pid })
         .catch(() => null);
+      if (sub?.streamId) terminalSubIdRef.current = sub.streamId;
       if (sub?.buffer) {
         const gen = Number(sub.ptyGeneration ?? term.ptyGeneration ?? 1);
-        setTerminalChunks([{ seq: Number(sub.seq ?? 0), data: String(sub.buffer), ptyGeneration: gen, isReplay: true }]);
+        const seq = Number(sub.seq ?? 0);
+        lastTermSeqRef.current = { gen, seq };
+        setTerminalChunks([{ seq, data: String(sub.buffer), ptyGeneration: gen, isReplay: true }]);
         setTerminalOutput(stripAnsi(String(sub.buffer)).slice(-128000));
       }
       const streamSub = await client
-        .request("stream.subscribe", { streamId: `terminal:${term.terminalId}` }, { projectId: pid })
+        .request("stream.subscribe", { streamId: `term-${term.terminalId}` }, { projectId: pid })
         .catch(() => null);
+      if (streamSub?.subscriptionId) terminalStreamSubIdRef.current = streamSub.subscriptionId;
       if (streamSub?.text) {
         setStreamOutput(stripAnsi(String(streamSub.text)).slice(-128000));
       }
@@ -946,9 +979,19 @@ export function App() {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
     if (!pid || !client || !terminalId) return;
+    if (terminalSubIdRef.current) {
+      await client.request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid }).catch(() => {});
+      terminalSubIdRef.current = null;
+    }
+    if (terminalStreamSubIdRef.current) {
+      await client.request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: pid }).catch(() => {});
+      terminalStreamSubIdRef.current = null;
+    }
     try {
       await client.request("terminal.close", { terminalId }, { projectId: pid });
     } catch {}
+    terminalIdRef.current = null;
+    lastTermSeqRef.current = { gen: 0, seq: 0 };
     setTerminalId(null);
     setTerminalChunks([]);
   };

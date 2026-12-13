@@ -122,3 +122,42 @@ test("packages/science MCP stdio server exposes verified tools via @modelcontext
     await client.close();
   }
 });
+
+test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Request identity conflict for R1/target", async t => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { Project } = await import("../packages/storage/src/index.ts");
+  const { runOscillatorWorkflow } = await import("../packages/science/src/index.ts");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-legacy-r1-"));
+  const p = new Project(root);
+  t.after(() => {
+    p.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+  });
+
+  // Seed a legacy V-05 R1 attempt whose R1/target payload was `{ k: 4 }` (different from V-04 caseData)
+  const legacyTarget = p.json({ k: 4 });
+  const legacySource = p.put(Buffer.from("# legacy solver\n"));
+  const legacyEnv = p.json({ python: "3.14" });
+  const legacyArtifact = p.put(Buffer.from("<svg/>"));
+  p.commit({ requestId: "R1/target", type: "TargetChanged", data: { target: legacyTarget } });
+  p.commit({
+    requestId: "R1/start",
+    type: "RunRequested",
+    data: { attempt: "R1", target: legacyTarget, source: legacySource, environment: legacyEnv },
+  });
+  p.finish("R1/finish", {
+    schema: 1,
+    attempt: { attemptId: "R1", inputRevision: legacyTarget, source: legacySource, environment: legacyEnv },
+    artifact: legacyArtifact,
+    period: Math.PI,
+    checks: [{ name: "CAS residual", criterion: "== 0", observed: 0, passed: true }],
+  });
+
+  // Calling runOscillatorWorkflow on R1 must NOT throw REQUEST_ID_REUSED!
+  const ev = await runOscillatorWorkflow(p, { attemptId: "R1", stiffnessNm: 4, updateTarget: true });
+  assert.equal(ev.manifest.attempt.attemptId, "R1");
+  assert.ok((ev.verifications?.length ?? 0) >= 1);
+});
