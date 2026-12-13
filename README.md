@@ -19,7 +19,7 @@ Every milestone is verified across **Windows (`windows-latest`), Linux (`ubuntu-
 | **V-04** | Complete | Canonical research graph, segmented NDJSON journal, sharded CAS, `packages/science` (SymPy CAS + SciPy ODE + Pint SI + MCP stdio server), adversarial review objections | [v04.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v04.yml) |
 | **V-05** | Complete | Shell-agnostic `apps/web` (React 19 + KaTeX + EN/RU i18n) + thin `apps/desktop` (Electron 45 over WS `v1`), workspace & terminal RPCs, legacy stack removal | [v05.yml](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/v05.yml) |
 | **V-05.1** | Complete (`PR #14`–`#18`) | Real blind cross-harness `review.dispatch` (fail-closed), AST-safe SymPy worker, clean-room packaging (`dist/adept-win-sandbox.exe`, `PYTHONPATH`), `O(Δ)` warm open + `StreamHub`, real `node-pty` (`ConPTY`/`openpty`) + `@xterm/xterm` (5,000-line scrollback, UTF-8, replay-guard), isomorphic `contracts/browser.ts`, auto-injected `adept-mcp` & `PLAYBOOK.md`, `plan_gate`, `queue`/`steer`/`stop_unconfirmed`, Codex v2 (`thread/resume`, `item/*`, `turn/diff/updated`), `ThreadLease`, durable threads, `zustand` + `@base-ui/react` + `@xyflow/react` provenance graph | 15/15 3-OS CI |
-| **V-05.2** | In Progress | Terminal & legacy-journal hotfixes (`PR-A`) followed by full T3 Code–grade visual design & UI/UX overhaul (`PR-B`) | — |
+| **V-05.2** | In Progress (`PR #19`, `#21`, `#22`) | ConPTY/xterm & legacy-journal hotfixes (`PR-A #19`); Obsidian Dark / Crisp Paper Light WCAG AA design system, resizable 3-pane shell, dedicated 5-tab `SettingsView`, research-first Welcome Screen, floating `ComposerIsland`, `LayerStack`, persistent drafts & physical `e.code` shortcuts (`PR-B1 #21`); host-level `host.sample.open` isolation, cross-project `Needs You` unique keys + project badges, Codex `modelNotFound` diagnostics & `ModelHealthStore` (without touching `config.toml`), origin-thread async persistence & `<1000px` full-screen overlays (`PR-B1.1 #22`). Next: `PR-B2` scientific workbench & inspector | 15/15 3-OS CI |
 | **V-06** | Planned | Generalized `ResultManifest v2`, 4 end-to-end scientific tasks (Physics, Engineering/GUM+MC, Pure Math Lean 4 + Lean notebook, CS/ML neural-net comparison), streaming `.adept.tar.gz`, `SkillRegistry`, OS Keychain, Git Worktrees | — |
 | **V-07** | Planned | `zh-CN` language pack, honest 10-harness qualification matrix (`conformancePassed` vs `liveVerified`), 3-OS Packaged Clean-Room Gate | — |
 
@@ -33,12 +33,12 @@ packages/
   domain/               # Pure deterministic reducers, research graph, stale propagation (0 Node I/O)
   storage/              # Segmented NDJSON journal, sharded SHA-256 CAS, O(Delta) SQLite index & writer lock
   execution/            # Frozen snapshots, OS sandbox drivers (bwrap / seatbelt / Win32 Job), supervisor
-  harness/              # 10 built-in harness profiles + custom acp:<slug>, ACP/Codex/stream-json transports, plan_gate, ThreadLease
+  harness/              # 10 built-in harness profiles + custom acp:<slug>, ACP/Codex/stream-json transports, ModelHealthStore, plan_gate, ThreadLease
   harness-conformance/  # Deterministic cross-platform protocol conformance suite & mock agents
   science/              # Python science worker (AST-safe SymPy CAS, SciPy ODE, Pint SI) + MCP stdio server
 apps/
-  server/               # Single user-level Host Control Plane daemon (IPC + loopback WS v1, node-pty, StreamHub, threads)
-  web/                  # Shell-agnostic React 19 UI (zustand, @base-ui/react, @xyflow/react, @xterm/xterm, KaTeX, EN/RU)
+  server/               # Single user-level Host Control Plane daemon (IPC + loopback WS v1, node-pty, StreamHub, threads, host.sample.open)
+  web/                  # Shell-agnostic React 19 UI (zustand, @base-ui/react, @xyflow/react, @xterm/xterm, KaTeX, SettingsView, LayerStack, EN/RU)
   desktop/              # Thin Electron 45 shell connecting strictly over WS v1 (frameless dark/light titlebar)
 ```
 
