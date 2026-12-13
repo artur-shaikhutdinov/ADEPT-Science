@@ -31,6 +31,12 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette.
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
+import {
+  ThreadSessionRegistry,
+  makeSessionKey,
+  makeThreadKey,
+  type ActiveTurnRecord,
+} from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
@@ -128,8 +134,7 @@ function AppInner() {
   const [mode, setMode] = React.useState<ComposerMode>("research");
   const [permissionMode, setPermissionMode] = React.useState<PermissionMode>("supervised");
   const [prompt, setPrompt] = React.useState("");
-  const [sendingTurn, setSendingTurn] = React.useState(false);
-  const [activeSessionId, setActiveSessionId] = React.useState<string | null>(null);
+  const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
   const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
@@ -242,7 +247,7 @@ function AppInner() {
   const activeProjectRef = React.useRef<string | null>(null);
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
-  const pendingTurnOriginRef = React.useRef<{ projectId: string; threadId: string; cardId: string } | null>(null);
+  const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
   const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   const terminalIdRef = React.useRef<string | null>(null);
@@ -627,12 +632,11 @@ function AppInner() {
           } else if (ev.topic === "harness.event") {
             const p = payload;
             if (p?.type === "text.delta" && typeof p.text === "string") {
-              const origin = pendingTurnOriginRef.current;
+              const sid = typeof p.sessionId === "string" ? p.sessionId : "";
+              const origin = sid ? sessionRegistryRef.current.findActiveTurnBySession(sid) : undefined;
+              if (!origin) return;
               const applyDelta = (prev: WorkbenchItem[]): WorkbenchItem[] => {
-                const pendingId = origin?.cardId;
-                const targetIdx = pendingId
-                  ? prev.findIndex(x => x.id === pendingId)
-                  : prev.findIndex(x => x.id === `turn-${p.turnId}`);
+                const targetIdx = prev.findIndex(x => x.id === origin.cardId);
                 if (targetIdx >= 0) {
                   const copy = [...prev];
                   copy[targetIdx] = {
@@ -647,28 +651,24 @@ function AppInner() {
                 return [
                   ...prev,
                   {
-                    id: `turn-${p.turnId}`,
+                    id: origin.cardId,
                     kind: "assistant",
                     title: profileName,
                     body: p.text,
                     status: "streaming",
-                    startedAt: Date.now(),
+                    startedAt: origin.startedAt,
                   },
                 ];
               };
-              if (origin) {
-                const next = useAppStore
-                  .getState()
-                  .updateThreadItemsById(origin.projectId, origin.threadId, applyDelta);
-                const curSlice = useAppStore.getState().getSlice(origin.projectId);
-                if (
-                  activeProjectRef.current === origin.projectId &&
-                  curSlice.activeThreadId === origin.threadId
-                ) {
-                  setStreamItems(next);
-                }
-              } else {
-                setStreamItems(applyDelta);
+              const next = useAppStore
+                .getState()
+                .updateThreadItemsById(origin.projectId, origin.threadId, applyDelta);
+              const curSlice = useAppStore.getState().getSlice(origin.projectId);
+              if (
+                activeProjectRef.current === origin.projectId &&
+                curSlice.activeThreadId === origin.threadId
+              ) {
+                setStreamItems(next);
               }
             }
           } else if (ev.topic === "harness.wire") {
@@ -827,28 +827,36 @@ function AppInner() {
         client.request("science.units.check", { massKg: 1, stiffnessNm: 9, seedUnitError: false }),
       ]);
       const now = Date.now();
+      const casParams = {
+        criterion: String(cas.criterion ?? "SymPy"),
+        period: Number(cas.period ?? 0).toFixed(6),
+      };
+      const unitsParams = {
+        criterion: String(units.criterion ?? "Pint SI"),
+        observed: String(units.observed ?? "s"),
+      };
       persistThreadItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
           id: `cas-${now}`,
           kind: "cas",
           title: t("center.casTitle"),
+          titleKey: "center.casTitle",
           passed: Boolean(cas.passed),
-          body: t("center.casObserved", {
-            criterion: String(cas.criterion ?? "SymPy"),
-            period: Number(cas.period ?? 0).toFixed(6),
-          }),
+          body: t("center.casObserved", casParams),
+          bodyKey: "center.casObserved",
+          bodyParams: casParams,
           tex: cas.formulaLatex || String.raw`m\ddot{x} + kx = 0 \implies T = 2\pi\sqrt{\frac{m}{k}}`,
         },
         {
           id: `units-${now}`,
           kind: "units",
           title: t("center.unitsTitle"),
+          titleKey: "center.unitsTitle",
           passed: Boolean(units.passed),
-          body: t("center.unitsObserved", {
-            criterion: String(units.criterion ?? "Pint SI"),
-            observed: String(units.observed ?? "s"),
-          }),
+          body: t("center.unitsObserved", unitsParams),
+          bodyKey: "center.unitsObserved",
+          bodyParams: unitsParams,
         },
       ]);
     } catch (err) {
@@ -882,17 +890,22 @@ function AppInner() {
         { projectId: originProjectId },
       );
       await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
+      const reviewMetaParams = {
+        verdict: String(dispatched.verdict ?? ""),
+        digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
+      };
       persistThreadItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
           id: dispatched.reviewId,
           kind: "review",
-          title: `${t("center.quickCrossReview")} (${reviewerHarness})`,
+          title: t("center.crossReviewTitle", { reviewer: reviewerHarness }),
+          titleKey: "center.crossReviewTitle",
+          titleParams: { reviewer: reviewerHarness },
           passed: dispatched.verdict === "approve",
-          meta: t("center.reviewMeta", {
-            verdict: String(dispatched.verdict ?? ""),
-            digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
-          }),
+          meta: t("center.reviewMeta", reviewMetaParams),
+          metaKey: "center.reviewMeta",
+          metaParams: reviewMetaParams,
           body: dispatched.summary,
           attemptRefs: [targetAttempt],
         },
@@ -939,23 +952,40 @@ function AppInner() {
     const client = clientRef.current;
     const userText = opts.userText.trim();
     if (!originProjectId || !client || !userText) return;
-    const originSlice = useAppStore.getState().getSlice(originProjectId);
-    const originThreadId = originSlice.activeThreadId ?? originSlice.threads[0]?.threadId ?? null;
+    let originSlice = useAppStore.getState().getSlice(originProjectId);
+    let originThreadId = originSlice.activeThreadId ?? originSlice.threads[0]?.threadId ?? null;
+    if (!originThreadId) {
+      try {
+        const created = await client.request<ResearchThread>(
+          "thread.create",
+          { title: t("threads.new") },
+          { projectId: originProjectId },
+        );
+        const cur = useAppStore.getState().getSlice(originProjectId).threads;
+        useAppStore.getState().setProjectThreads(originProjectId, [created, ...cur], created.threadId);
+        originThreadId = created.threadId;
+      } catch (err) {
+        setAlert((err as Error).message, originProjectId);
+        return;
+      }
+    }
+
     const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
     const resolvedDefault = modelsByProfile[selectedHarness]?.resolvedDefaultModel;
     const initialModelLabel = modelPin || resolvedDefault || "";
     const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
     const startedAt = Date.now();
     const pendingId = `pending-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
-    if (originThreadId) {
-      pendingTurnOriginRef.current = { projectId: originProjectId, threadId: originThreadId, cardId: pendingId };
-    } else {
-      pendingTurnOriginRef.current = null;
-    }
+    const sessionKey = makeSessionKey(
+      originProjectId,
+      originThreadId,
+      selectedHarness,
+      modelPin,
+      permissionMode,
+    );
     pendingTurnStartRef.current = startedAt;
 
     if (opts.clearDraft) setPrompt("");
-    setSendingTurn(true);
     setAlert("");
     const retryContext: NonNullable<WorkbenchItem["retryContext"]> = {
       prompt: userText,
@@ -980,20 +1010,28 @@ function AppInner() {
         retryContext,
       },
     ];
-    if (originThreadId) {
-      const next = useAppStore.getState().updateThreadItemsById(originProjectId, originThreadId, appendInitial);
-      if (
-        activeProjectRef.current === originProjectId &&
-        useAppStore.getState().getSlice(originProjectId).activeThreadId === originThreadId
-      ) {
-        setStreamItems(next);
-      }
-    } else {
-      setStreamItems(appendInitial);
+    const nextInit = useAppStore
+      .getState()
+      .updateThreadItemsById(originProjectId, originThreadId, appendInitial);
+    if (
+      activeProjectRef.current === originProjectId &&
+      useAppStore.getState().getSlice(originProjectId).activeThreadId === originThreadId
+    ) {
+      setStreamItems(nextInit);
     }
 
+    // Mark thread active immediately (even while session.start is in flight)
+    sessionRegistryRef.current.setActiveTurn({
+      projectId: originProjectId,
+      threadId: originThreadId,
+      cardId: pendingId,
+      sessionId: sessionRegistryRef.current.getSession(sessionKey) ?? "",
+      startedAt,
+    });
+    setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+
     try {
-      let sid = activeSessionId;
+      let sid = sessionRegistryRef.current.getSession(sessionKey);
       if (!sid) {
         const started = await client.request(
           "harness.session.start",
@@ -1005,9 +1043,18 @@ function AppInner() {
           },
           { projectId: originProjectId },
         );
-        sid = started.sessionId;
-        setActiveSessionId(sid);
+        sid = String(started.sessionId);
+        sessionRegistryRef.current.setSession(sessionKey, sid);
       }
+      sessionRegistryRef.current.setActiveTurn({
+        projectId: originProjectId,
+        threadId: originThreadId,
+        cardId: pendingId,
+        sessionId: sid,
+        startedAt,
+      });
+      setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+
       const turn = await client.request(
         "harness.turn.send",
         {
@@ -1100,6 +1147,9 @@ function AppInner() {
         await refreshProjectState(originProjectId);
       }
     } catch (err) {
+      if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
+        sessionRegistryRef.current.deleteSession(sessionKey);
+      }
       const msg = (err as Error).message;
       const elapsedMs = Date.now() - startedAt;
       setAlert(msg, originProjectId);
@@ -1117,9 +1167,20 @@ function AppInner() {
         return copy;
       });
     } finally {
-      pendingTurnOriginRef.current = null;
-      setSendingTurn(false);
+      sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
+      setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
     }
+  };
+
+  const resolveActiveThreadSessionId = (): string | null => {
+    const pid = activeProjectRef.current;
+    if (!pid) return null;
+    const tid = useAppStore.getState().getSlice(pid).activeThreadId;
+    if (!tid) return null;
+    const activeTurn = sessionRegistryRef.current.getActiveTurn(pid, tid);
+    if (activeTurn?.sessionId) return activeTurn.sessionId;
+    const key = makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode);
+    return sessionRegistryRef.current.getSession(key) ?? null;
   };
 
   const handleSendTurn = async () => {
@@ -1137,9 +1198,10 @@ function AppInner() {
   const handleCancelTurn = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !activeSessionId) return;
+    const sid = resolveActiveThreadSessionId();
+    if (!pid || !client || !sid) return;
     try {
-      await client.request("harness.turn.cancel", { sessionId: activeSessionId }, { projectId: pid });
+      await client.request("harness.turn.cancel", { sessionId: sid }, { projectId: pid });
     } catch {}
   };
 
@@ -1306,23 +1368,41 @@ function AppInner() {
     setBusy(true);
     setAlert("");
     try {
-      const sample = await client.request<{ projectId: string; root: string }>("host.sample.open", {
+      const sample = await client.request<{
+        projectId: string;
+        root: string;
+        alreadyInitialized?: boolean;
+      }>("host.sample.open", {
         sampleId: "oscillator",
       });
       await subscribeToProject(sample.projectId);
       await Promise.all([refreshProjectState(sample.projectId), refreshInbox()]);
-      const sampleThreadId = useAppStore.getState().getSlice(sample.projectId).activeThreadId;
-      persistThreadItems(sample.projectId, sampleThreadId, prev => [
-        ...prev,
-        {
-          id: `osc-${Date.now()}`,
-          kind: "assistant",
-          title: t("center.oscillatorSampleTitle"),
-          body: t("center.oscillatorSampleBody"),
-          tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
-          attemptRefs: ["R1", "R2", "unit-error"],
-        },
-      ]);
+      const sampleSlice = useAppStore.getState().getSlice(sample.projectId);
+      const sampleThreadId = sampleSlice.activeThreadId;
+      const sampleThread = sampleSlice.threads.find(th => th.threadId === sampleThreadId);
+      const alreadyHasCard = Boolean(
+        sampleThread?.items.some(
+          it =>
+            it.id === "oscillator-sample-card" ||
+            it.titleKey === "center.oscillatorSampleTitle" ||
+            it.id.startsWith("osc-"),
+        ),
+      );
+      if (!alreadyHasCard) {
+        persistThreadItems(sample.projectId, sampleThreadId, prev => [
+          ...prev,
+          {
+            id: "oscillator-sample-card",
+            kind: "assistant",
+            title: t("center.oscillatorSampleTitle"),
+            titleKey: "center.oscillatorSampleTitle",
+            body: t("center.oscillatorSampleBody"),
+            bodyKey: "center.oscillatorSampleBody",
+            tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
+            attemptRefs: ["R1", "R2", "unit-error"],
+          },
+        ]);
+      }
     } catch (err) {
       setAlert((err as Error).message);
     } finally {
@@ -1527,6 +1607,8 @@ function AppInner() {
                     void client
                       .request("thread.archive", { threadId: tid }, { projectId: pid })
                       .then(() => {
+                        sessionRegistryRef.current.deleteByThread(pid, tid);
+                        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
                         const next = useAppStore
                           .getState()
                           .getSlice(pid)
@@ -1641,7 +1723,11 @@ function AppInner() {
               workspaceFiles={workspaceFiles}
               searchOpen={threadSearchOpen}
               searchQuery={threadSearchQuery}
-              sendingTurn={sendingTurn}
+              sendingTurn={Boolean(
+                activeProjectId &&
+                  activeThreadId &&
+                  activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
+              )}
               busy={busy}
               connected={connection === "connected"}
               openModelPickerSeq={openModelPickerSeq}
@@ -1654,7 +1740,6 @@ function AppInner() {
               onSelectModel={(harnessId, pin) => {
                 setSelectedHarness(harnessId);
                 setModelPin(pin);
-                setActiveSessionId(null);
               }}
               onSelectReviewerHarness={setReviewerHarness}
               onChangeReasoning={r => {
@@ -1672,7 +1757,6 @@ function AppInner() {
               onChangeMode={setMode}
               onChangePermissionMode={p => {
                 setPermissionMode(p);
-                setActiveSessionId(null);
               }}
               onChangePrompt={setPrompt}
               onStashDraft={() => {
@@ -1700,32 +1784,34 @@ function AppInner() {
               onQueueTurn={() => {
                 const pid = activeProjectRef.current;
                 const client = clientRef.current;
-                if (!pid || !client || !activeSessionId || !prompt.trim()) return;
+                const sid = resolveActiveThreadSessionId();
+                if (!pid || !client || !sid || !prompt.trim()) return;
                 const text = prompt.trim();
                 useAppStore.getState().pushPromptHistory(pid, text);
                 setPrompt("");
                 void client
                   .request(
                     "harness.turn.queue",
-                    { sessionId: activeSessionId, prompt: text, mode },
+                    { sessionId: sid, prompt: text, mode },
                     { projectId: pid },
                   )
-                  .catch(err => setAlert((err as Error).message));
+                  .catch(err => setAlert((err as Error).message, pid));
               }}
               onSteerTurn={() => {
                 const pid = activeProjectRef.current;
                 const client = clientRef.current;
-                if (!pid || !client || !activeSessionId || !prompt.trim()) return;
+                const sid = resolveActiveThreadSessionId();
+                if (!pid || !client || !sid || !prompt.trim()) return;
                 const text = prompt.trim();
                 useAppStore.getState().pushPromptHistory(pid, text);
                 setPrompt("");
                 void client
                   .request(
                     "harness.turn.steer",
-                    { sessionId: activeSessionId, prompt: text, mode },
+                    { sessionId: sid, prompt: text, mode },
                     { projectId: pid },
                   )
-                  .catch(err => setAlert((err as Error).message));
+                  .catch(err => setAlert((err as Error).message, pid));
               }}
               onCancelTurn={() => void handleCancelTurn()}
               onRetryTurn={ctx => void handleRetryTurn(ctx)}

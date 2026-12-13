@@ -170,11 +170,25 @@ export function CenterStage(props: Props) {
     });
   };
 
+  const resolveTitle = (it: WorkbenchItem) =>
+    it.titleKey ? t(it.titleKey as Parameters<typeof translate>[1], it.titleParams) : it.title;
+  const resolveBody = (it: WorkbenchItem) =>
+    it.bodyKey ? t(it.bodyKey as Parameters<typeof translate>[1], it.bodyParams) : it.body;
+  const resolveMeta = (it: WorkbenchItem) =>
+    it.metaKey ? t(it.metaKey as Parameters<typeof translate>[1], it.metaParams) : it.meta;
+
   const searchQ = props.searchQuery.trim().toLowerCase();
   const visibleItems = searchQ
-    ? props.items.filter(
-        it => it.title.toLowerCase().includes(searchQ) || it.body.toLowerCase().includes(searchQ),
-      )
+    ? props.items.filter(it => {
+        const dt = resolveTitle(it).toLowerCase();
+        const db = resolveBody(it).toLowerCase();
+        return (
+          dt.includes(searchQ) ||
+          db.includes(searchQ) ||
+          it.title.toLowerCase().includes(searchQ) ||
+          it.body.toLowerCase().includes(searchQ)
+        );
+      })
     : props.items;
 
   return (
@@ -294,6 +308,9 @@ export function CenterStage(props: Props) {
             </div>
           ) : (
             visibleItems.map(item => {
+              const displayTitle = resolveTitle(item);
+              const displayBody = resolveBody(item);
+              const displayMeta = resolveMeta(item);
               const isWorking = item.status === "thinking" || item.status === "streaming";
               const elapsedSec =
                 isWorking && item.startedAt
@@ -317,7 +334,7 @@ export function CenterStage(props: Props) {
                     <strong className="row">
                       {isWorking && <Loader2 size={13} className="spin accent-icon" />}
                       {item.kind === "plan" && <ClipboardList size={13} className="accent-icon" />}
-                      <span>{item.title}</span>
+                      <span>{displayTitle}</span>
                     </strong>
                     <div className="row">
                       {item.kind === "plan" && item.plan && (
@@ -360,7 +377,7 @@ export function CenterStage(props: Props) {
                           <span>{item.passed ? t("center.passed") : t("center.failed")}</span>
                         </span>
                       )}
-                      {item.meta && <span className="muted mono">{item.meta}</span>}
+                      {displayMeta && <span className="muted mono">{displayMeta}</span>}
                     </div>
                   </div>
                   {item.tex && <MathBlock display tex={item.tex} />}
@@ -394,17 +411,17 @@ export function CenterStage(props: Props) {
                         </div>
                       )}
                     </div>
-                  ) : item.status === "thinking" && !item.body ? (
+                  ) : item.status === "thinking" && !displayBody ? (
                     <div className="muted" style={{ fontStyle: "italic" }}>
                       {t("center.waitingForResponse")}
                     </div>
                   ) : item.kind === "user" ? (
-                    <div style={{ whiteSpace: "pre-wrap" }}>{item.body}</div>
+                    <div style={{ whiteSpace: "pre-wrap" }}>{displayBody}</div>
                   ) : (
                     <>
-                      {item.body && (
+                      {displayBody && (
                         <div>
-                          <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
+                          <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
                           {item.status === "streaming" && <span className="stream-cursor">▍</span>}
                         </div>
                       )}

@@ -556,7 +556,11 @@ export class HostServer {
           );
         }
         rt.project.assertHealthy();
-        if (!rt.demoBusy) {
+        const beforeSum = rt.project.summary();
+        const alreadyInitialized = ["R1", "R2", "unit-error"].every(id =>
+          beforeSum.attempts.some(a => a.id === id),
+        );
+        if ((!alreadyInitialized || Boolean(p.rerun)) && !rt.demoBusy) {
           rt.demoBusy = true;
           try {
             await runOscillatorWorkflow(
@@ -598,6 +602,7 @@ export class HostServer {
           sequence: rt.project.events.length,
           summary: rt.project.summary(),
           sampleMarker: true,
+          alreadyInitialized,
         };
       }
       case "host.projects.open": {
@@ -650,14 +655,23 @@ export class HostServer {
       case "project.demo": {
         const rt = this.requireProject(projectId);
         rt.project.assertHealthy();
-        if (p.requireSampleMarker) {
-          const markerPath = path.join(rt.project.dir, "sample-project.json");
-          if (!fs.existsSync(markerPath)) {
-            throw new ServiceError(
-              "INVALID_REQUEST",
-              "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
-            );
+        const markerPath = path.join(rt.project.dir, "sample-project.json");
+        let validSampleMarker = false;
+        if (fs.existsSync(markerPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+            validSampleMarker =
+              parsed?.kind === "oscillator" &&
+              (parsed?.managedByHost === true || parsed?.testFixture === true);
+          } catch {
+            validSampleMarker = false;
           }
+        }
+        if (!validSampleMarker) {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
+          );
         }
         if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
         rt.demoBusy = true;

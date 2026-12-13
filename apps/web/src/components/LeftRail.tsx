@@ -68,7 +68,13 @@ export function LeftRail(props: Props) {
 
   const formatInboxSummary = (item: InboxItem): string => {
     if (item.summaryKey) {
-      return t(item.summaryKey as Parameters<typeof translate>[1], item.summaryParams);
+      const params = item.summaryParams ? { ...item.summaryParams } : undefined;
+      if (params && typeof params.freshness === "string") {
+        const f = params.freshness.toLowerCase();
+        if (f === "current") params.freshness = t("inspector.freshnessCurrent");
+        else if (f === "stale") params.freshness = t("inspector.freshnessStale");
+      }
+      return t(item.summaryKey as Parameters<typeof translate>[1], params);
     }
     return item.summary || item.id;
   };

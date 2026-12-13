@@ -126,10 +126,9 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
       root: userProjectDir,
     });
 
-    // Guarded project.demo must reject a user project lacking .adept/sample-project.json
+    // Unconditional Host guard: project.demo without options MUST reject a user project lacking .adept/sample-project.json
     await assert.rejects(
-      () =>
-        client.request("project.demo", { requireSampleMarker: true }, { projectId: userProj.projectId }),
+      () => client.request("project.demo", {}, { projectId: userProj.projectId }),
       /non-sample research project/i,
     );
 
@@ -183,8 +182,11 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
   const hostDir = path.join(tmp, "host");
   const projADir = path.join(tmp, "labA", "research");
   const projBDir = path.join(tmp, "labB", "research");
-  fs.mkdirSync(projADir, { recursive: true });
-  fs.mkdirSync(projBDir, { recursive: true });
+  fs.mkdirSync(path.join(projADir, ".adept"), { recursive: true });
+  fs.mkdirSync(path.join(projBDir, ".adept"), { recursive: true });
+  const testMarker = JSON.stringify({ schema: 1, kind: "oscillator", testFixture: true }, null, 2);
+  fs.writeFileSync(path.join(projADir, ".adept", "sample-project.json"), testMarker, "utf8");
+  fs.writeFileSync(path.join(projBDir, ".adept", "sample-project.json"), testMarker, "utf8");
 
   // Verify basename disambiguation helper
   const summaryList = [
