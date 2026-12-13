@@ -417,7 +417,7 @@ test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and popul
         ],
       });
 
-      const items = listPendingInboxItems(proj.state, opened.root);
+      const items = listPendingInboxItems((proj as any).state, opened.root);
       assert.ok(items.length >= 3, `Expected at least 3 inbox items, got ${items.length}`);
       assert.equal(items[0].priority, "critical");
       assert.equal(items[1].priority, "high");
