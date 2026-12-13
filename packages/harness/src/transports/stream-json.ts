@@ -4,8 +4,11 @@ import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts";
 import {
+  canonicalModelMatches,
   spawnHarnessProcess,
   type HarnessTransportHandle,
+  type TransportStartOptions,
+  type TransportStartResult,
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
@@ -26,11 +29,18 @@ export class StreamJsonTransport implements HarnessTransportHandle {
 
   async start(
     cwd: string,
-    _model: string | null,
+    model: string | null,
     _permissionMode: PermissionMode,
-  ): Promise<{ remoteSessionId: string }> {
+    _options?: TransportStartOptions,
+  ): Promise<TransportStartResult> {
     this.cwd = cwd;
-    return { remoteSessionId: "stream-" + randomUUID() };
+    return {
+      remoteSessionId: "stream-" + randomUUID(),
+      requestedModel: model,
+      resolvedModel: null,
+      modelSelectionVerified: false,
+      ...(model ? { modelVerificationReason: "Stream-JSON confirms model only during turn output" } : {}),
+    };
   }
 
   async runTurn(opts: TurnRunOptions): Promise<TurnRunResult> {
@@ -44,6 +54,8 @@ export class StreamJsonTransport implements HarnessTransportHandle {
     let text = "";
     let usage: TokenUsage | undefined;
     let stderrText = "";
+    let reportedModel: string | null = null;
+    let mismatchError: string | undefined;
     child.stderr?.on("data", (d: Buffer) => {
       stderrText += d.toString("utf8");
     });
@@ -56,6 +68,21 @@ export class StreamJsonTransport implements HarnessTransportHandle {
         return;
       }
       opts.onWire("in", pkt);
+      const pktModel =
+        (typeof pkt?.model === "string" && pkt.model.trim()) ||
+        (typeof pkt?.message?.model === "string" && pkt.message.model.trim()) ||
+        null;
+      if (pktModel && !reportedModel) {
+        reportedModel = pktModel;
+        if (opts.strictModelPin && opts.model && !canonicalModelMatches(opts.model, reportedModel)) {
+          mismatchError = `Stream-JSON reported model '${reportedModel}' instead of requested '${opts.model}'`;
+          try {
+            child.kill();
+          } catch {}
+          return;
+        }
+      }
+      if (mismatchError) return;
       // Support both Claude Code stream-json and Cursor stream-json shapes.
       const delta =
         pkt?.delta?.text ??
@@ -81,8 +108,26 @@ export class StreamJsonTransport implements HarnessTransportHandle {
 
     const [code] = (await once(child, "close")) as [number | null];
     this.activeChild = null;
-    const outcome = this.cancelled ? "cancelled" : code === 0 ? "completed" : "failed";
-    const error = outcome === "failed" ? stderrText.trim() || `Exited with status ${code}` : undefined;
+    const outcome = mismatchError
+      ? "failed"
+      : this.cancelled
+        ? "cancelled"
+        : code === 0
+          ? "completed"
+          : "failed";
+    const error = mismatchError
+      ? mismatchError
+      : outcome === "failed"
+        ? stderrText.trim() || `Exited with status ${code}`
+        : undefined;
+    const modelSelectionVerified = Boolean(
+      !mismatchError && reportedModel && (!opts.model || canonicalModelMatches(opts.model, reportedModel)),
+    );
+    const modelVerificationReason = mismatchError
+      ? mismatchError
+      : !reportedModel && opts.model
+        ? "Stream-JSON output did not include active model metadata"
+        : undefined;
     opts.onEvent({
       type: "turn.completed",
       sessionId: opts.sessionId,
@@ -91,7 +136,16 @@ export class StreamJsonTransport implements HarnessTransportHandle {
       text,
       ...(error ? { error } : {}),
     });
-    return { outcome, text, ...(usage ? { usage } : {}), ...(error ? { error } : {}) };
+    return {
+      outcome,
+      text,
+      ...(usage ? { usage } : {}),
+      ...(error ? { error } : {}),
+      ...(mismatchError ? { errorCode: "MODEL_SELECTION_MISMATCH" } : {}),
+      resolvedModel: reportedModel,
+      modelSelectionVerified,
+      ...(modelVerificationReason ? { modelVerificationReason } : {}),
+    };
   }
 
   async cancelTurn(_turnId: string): Promise<void> {

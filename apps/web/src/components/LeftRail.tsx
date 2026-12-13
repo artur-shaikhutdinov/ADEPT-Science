@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import type {
   ApprovalDecision,
+  ClientOutboxEntry,
   InboxItem,
+  ProposedPlan,
   ResearchThread,
   ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
@@ -44,6 +46,11 @@ type Props = {
   activeThreadId: string | null;
   undoArchived: { threadId: string; title: string; prevTriage: ThreadTriageBucket } | null;
   inbox: InboxItem[];
+  outbox: ClientOutboxEntry[];
+  pendingPlans: ProposedPlan[];
+  connected: boolean;
+  lastSyncedAt: string | null;
+  onRetryOutbox: (entry: ClientOutboxEntry) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
   onSelectThread: (threadId: string) => void;
@@ -65,6 +72,25 @@ export function LeftRail(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
   const [pendingApprovals, setPendingApprovals] = React.useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const inboxSectionRef = React.useRef<HTMLElement>(null);
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const formatWaitTime = (iso?: string): string => {
+    if (!iso) return t("inbox.waitNoData");
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return t("inbox.waitNoData");
+    const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60_000));
+    if (diffMin < 1) return t("inbox.waitJustNow");
+    if (diffMin < 60) return t("inbox.waitMinutes", { m: diffMin });
+    return t("inbox.waitHours", { h: Math.floor(diffMin / 60) });
+  };
+
+  const totalNeedsYouCount = props.inbox.length + props.outbox.length + props.pendingPlans.length;
 
   const formatInboxSummary = (item: InboxItem): string => {
     if (item.summaryKey) {
@@ -225,62 +251,137 @@ export function LeftRail(props: Props) {
           })}
         </section>
 
-        <section data-testid="needs-you-inbox">
+        <section data-testid="needs-you-inbox" ref={inboxSectionRef}>
           <div className="section-header">
             <span className="row">
               <Inbox size={12} />
               <span>{t("rail.needsYou")}</span>
             </span>
-            <span className={`pill ${props.inbox.length ? "warn" : "ok"}`}>{props.inbox.length}</span>
+            <span className={`pill ${totalNeedsYouCount ? "warn" : "ok"}`} data-testid="needs-you-count">
+              {totalNeedsYouCount}
+            </span>
           </div>
-          {props.inbox.length === 0 ? (
+          {!props.connected && (
+            <div className="banner warn" style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }} data-testid="inbox-offline-banner">
+              <span>
+                {t("inbox.offlineLastSync", {
+                  time: props.lastSyncedAt ? new Date(props.lastSyncedAt).toLocaleTimeString() : t("inbox.waitNoData"),
+                })}
+              </span>
+            </div>
+          )}
+          {props.outbox.map(entry => (
+            <div key={`outbox-${entry.requestId}`} className="inbox-card" data-testid="inbox-item-outbox">
+              <div className="row-between">
+                <span className="pill warn">{t("inbox.outboxPendingBadge")}</span>
+                <span className="pill mono">{entry.candidate}</span>
+              </div>
+              <div style={{ fontSize: 11.5 }}>
+                {t("inspector.noReceipt", {
+                  decision: entry.decision.toLowerCase(),
+                  candidate: entry.candidate,
+                  requestId: entry.requestId.slice(0, 8),
+                })}
+              </div>
+              <button
+                type="button"
+                disabled={!props.connected}
+                onClick={() => props.onRetryOutbox(entry)}
+              >
+                <RotateCcw size={11} />
+                <span>{t("inspector.retryOriginal")}</span>
+              </button>
+            </div>
+          ))}
+          {props.pendingPlans.map(pl => (
+            <div key={`plan-${pl.planId}`} className="inbox-card" data-testid="inbox-item-plan">
+              <div className="row-between">
+                <span className="pill accent">{t("inbox.planPendingBadge")}</span>
+              </div>
+              <div style={{ fontSize: 12 }}>{pl.title}</div>
+            </div>
+          ))}
+          {totalNeedsYouCount === 0 ? (
             <p className="muted" style={{ margin: "4px 4px", fontSize: 12 }}>
               {t("rail.inboxEmpty")}
             </p>
           ) : (
-            props.inbox.map(item => {
+            props.inbox.map((item, idx) => {
               const rawApprovalId =
                 item.kind === "approval"
                   ? String(item.payload?.approvalId || item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, ""))
                   : "";
               const approvalKey = rawApprovalId ? `${item.projectId}::${rawApprovalId}` : "";
               const busyApproval = approvalKey ? Boolean(pendingApprovals[approvalKey]) : false;
+              const focusNextCard = () => {
+                setTimeout(() => {
+                  const cards = inboxSectionRef.current?.querySelectorAll<HTMLElement>("[data-inbox-card]");
+                  const nextEl = cards?.[Math.min(idx, Math.max(0, (cards?.length ?? 1) - 1))];
+                  nextEl?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+                }, 40);
+              };
               const triggerApproval = (decision: ApprovalDecision) => {
                 if (!rawApprovalId || !approvalKey || busyApproval) return;
                 setPendingApprovals(prev => ({ ...prev, [approvalKey]: true }));
                 props.onDecideApproval(item.projectId, rawApprovalId, decision);
+                focusNextCard();
               };
               const projObj = props.projects.find(p => p.projectId === item.projectId);
               const projBadge = projObj
                 ? formatProjectDisplayName(projObj.root, props.projects)
                 : item.projectId.slice(0, 8);
-              const kindLabel =
-                item.kind === "approval"
-                  ? t("inbox.approvalScope")
-                  : item.kind === "objection"
-                    ? t("inbox.kindObjection")
-                    : t("inbox.kindReview");
+              const priority = item.priority ?? (item.kind === "approval" ? "critical" : item.kind === "objection" ? "high" : "normal");
+              const priorityLabel =
+                priority === "critical"
+                  ? t("inbox.priorityCritical")
+                  : priority === "high"
+                    ? t("inbox.priorityHigh")
+                    : t("inbox.priorityNormal");
+              const consequenceText = item.consequenceKey
+                ? t(item.consequenceKey as Parameters<typeof translate>[1], item.consequenceParams)
+                : "";
               return (
                 <div
                   key={item.id}
+                  data-inbox-card="true"
                   className={item.kind === "approval" ? "inbox-card security-surface" : "inbox-card"}
                   data-testid={`inbox-item-${item.kind}`}
                 >
                   <div className="row-between">
-                    <span className={`pill ${item.kind === "approval" ? "danger" : "warn"}`}>
+                    <span className={`pill ${priority === "critical" ? "danger" : priority === "high" ? "warn" : "accent"}`}>
                       {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
-                      <span>{kindLabel}</span>
+                      <span>{priorityLabel}</span>
                     </span>
-                    <span className="pill mono" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
-                      {projBadge}
-                    </span>
+                    <div className="row" style={{ gap: 4 }}>
+                      <span className="muted mono" style={{ fontSize: 10.5 }} data-testid="inbox-wait-time">
+                        {formatWaitTime(item.createdAt)}
+                      </span>
+                      <span className="pill mono" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
+                        {projBadge}
+                      </span>
+                    </div>
                   </div>
+                  {(item.targetAttemptId || typeof item.payload?.bindingId === "string") && (
+                    <div className="row" style={{ gap: 4 }}>
+                      {typeof item.payload?.bindingId === "string" && (
+                        <span className="pill mono" style={{ fontSize: 10 }}>{String(item.payload.bindingId)}</span>
+                      )}
+                      {item.targetAttemptId && (
+                        <span className="pill accent mono" style={{ fontSize: 10 }}>{item.targetAttemptId}</span>
+                      )}
+                    </div>
+                  )}
                   {item.kind === "approval" && typeof item.payload?.permissionMode === "string" && (
                     <div className="row">
                       <span className="pill mono">{String(item.payload.permissionMode)}</span>
                     </div>
                   )}
                   <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
+                  {consequenceText && (
+                    <div className="muted" style={{ fontSize: 11 }} data-testid="inbox-consequence">
+                      {consequenceText}
+                    </div>
+                  )}
                   {item.kind === "approval" ? (
                     <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
                       <button

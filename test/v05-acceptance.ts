@@ -196,15 +196,23 @@ try {
     );
     await win.state(s => !s.canAccept, "R2 blocked by open blocking objection");
     await win.run("click", "tab-graph");
+    await win.run("type", { id: "objection-reason-obj-tol-1", value: "Verified 1e-4 tolerance bound against SymPy" });
     await win.run("click", "objection-address-obj-tol-1");
     await win.run("click", "tab-evidence");
     await win.state(s => s.canAccept, "R2 unblocked after objection addressed");
 
+    // 5b. Verify PR-B2 ReviewDispatchModal confirmation flow + independent reviewer model provenance
     await win.run("click", "btn-scientific-actions");
-    await win.run("select", { id: "reviewer-harness-select", value: "acp:mock-reviewer" });
     await win.run("click", "btn-cross-review");
+    await win.state(s => s.hasReviewModal, "ReviewDispatchModal opened with frozen EvidencePacket preview");
+    await win.run("select", { id: "review-modal-harness-select", value: "acp:mock-reviewer" });
+    await win.run("click", "btn-confirm-cross-review");
+    await win.run("click", "tab-graph");
     const reviewState = await win.state(
-      s => s.graphText.includes("acp:mock-reviewer") && !s.wireTabText.includes("(0)"),
+      s =>
+        !s.hasReviewModal &&
+        s.graphText.includes("Independent blind audit") &&
+        !s.wireTabText.includes("(0)"),
       "real blind cross-harness review dispatched with non-zero Raw Wire",
     );
     record("cross-harness-review-and-objection", {
@@ -213,12 +221,30 @@ try {
       wireTab: reviewState.wireTabText,
     });
 
-    // 6. Verify <= 2 selections from figure to producing script & checks.
+    // 5c. Verify PR-B2 ProvenanceGraph fullscreen modal + Esc, non-Git Diff pill, and Notebook sample badge
+    await win.run("click", "graph-fullscreen-btn");
+    await win.state(s => s.hasGraphFullscreen, "ProvenanceGraph fullscreen modal opened");
+    await win.run("key", "Escape");
+    await win.state(s => !s.hasGraphFullscreen, "ProvenanceGraph fullscreen modal closed on Escape");
+
+    await win.run("click", "tab-diff");
+    const nonGitDiff = await win.state(
+      s => s.hasNotGitPill && !s.inspectorText.includes("Working tree is clean"),
+      "non-Git sample dir shows Not a Git repository without Working tree is clean",
+    );
+    await win.run("click", "tab-notebook");
+    const nbState = await win.state(s => s.hasNotebookBadge, "Notebook Trace displays sample fixture badge");
+    record("pr-b2-graph-diff-notebook", {
+      nonGitSeparated: nonGitDiff.hasNotGitPill,
+      notebookBadge: nbState.hasNotebookBadge,
+    });
+
+    // 6. Verify <= 2 selections from figure to producing script & checks, plus R9 empty filter & SVG overlay comparison.
     await win.run("click", "tab-evidence");
     let clicks = 0;
     await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
     clicks++;
-    await win.state(s => s.hasFigure, "figure rendered");
+    await win.state(s => s.hasFigure && s.hasCompareOverlay, "figure and SVG overlay comparison rendered");
     await win.run("click", "figure-to-source-btn"); // Click 2: jump directly to producing script & checks
     clicks++;
     const provState = await win.state(
@@ -227,6 +253,13 @@ try {
     );
     assert.ok(clicks <= 2, "Expected <= 2 clicks from figure to source/checks");
     record("figure-to-source-within-2-clicks", { clicks, sourceOpen: provState.sourceOpen });
+
+    // Verify searching non-existent attempt R9 hides unrelated figure and shows filter-empty-state
+    await win.run("type", { id: "attempt-filter-input", value: "R9" });
+    await win.state(s => s.hasFilterEmpty && !s.hasFigure, "R9 empty filter hides unrelated figure");
+    await win.run("click", "filter-reset-btn");
+    await win.state(s => !s.hasFilterEmpty && s.cards === 3, "Reset filter restores all 3 attempts");
+    record("pr-b2-empty-filter-and-overlay", { emptyFilterPassed: true, overlayRendered: true });
 
     // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree on sampleDir (and thread history persists).
     await win.run("accept");

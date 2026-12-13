@@ -65,7 +65,31 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "session/set_config_option") {
-    send({ id: msg.id, result: { ok: true } });
+    const val = String(msg.params?.value || "");
+    if (val === "reject-me") {
+      send({ id: msg.id, error: { code: -32001, message: "Model 'reject-me' is not supported by agent" } });
+      return;
+    }
+    if (val === "mismatch-me") {
+      send({
+        id: msg.id,
+        result: {
+          configOptions: [{ id: "model", category: "model", currentValue: "other-model-v1" }],
+        },
+      });
+      return;
+    }
+    if (val === "unconfirmed-me") {
+      send({ id: msg.id, result: { ok: true } });
+      return;
+    }
+    send({
+      id: msg.id,
+      result: {
+        ok: true,
+        configOptions: [{ id: "model", category: "model", currentValue: val || "mock-default" }],
+      },
+    });
     return;
   }
 

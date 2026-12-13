@@ -2,18 +2,39 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
-import type {
-  ApprovalDecision,
-  PermissionMode,
-  TokenUsage,
+import {
+  ServiceError,
+  type ApprovalDecision,
+  type PermissionMode,
+  type TokenUsage,
 } from "../../../contracts/src/index.ts";
 import {
+  canonicalModelMatches,
   spawnHarnessProcess,
   type HarnessTransportHandle,
   type TransportStartOptions,
+  type TransportStartResult,
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
+
+function extractAcpModelId(payload: any): string | null {
+  if (!payload || typeof payload !== "object") return null;
+  if (typeof payload.models?.currentModelId === "string" && payload.models.currentModelId.trim()) {
+    return payload.models.currentModelId.trim();
+  }
+  if (typeof payload.model === "string" && payload.model.trim()) {
+    return payload.model.trim();
+  }
+  if (Array.isArray(payload.configOptions)) {
+    const opt = payload.configOptions.find(
+      (o: any) => o?.category === "model" || o?.id === "model",
+    );
+    const val = opt?.currentValue ?? opt?.value;
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
 
 type Wire = { jsonrpc?: string; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 
@@ -75,7 +96,8 @@ export class AcpTransport implements HarnessTransportHandle {
     model: string | null,
     _permissionMode: PermissionMode,
     options?: TransportStartOptions,
-  ): Promise<{ remoteSessionId: string }> {
+  ): Promise<TransportStartResult> {
+    this.onWireSink = options?.onWire ?? null;
     const child = spawnHarnessProcess(this.executable, this.args, cwd, this.env);
     this.child = child;
     const abortAll = (err: Error) => {
@@ -125,19 +147,71 @@ export class AcpTransport implements HarnessTransportHandle {
     }));
     const session = await this.request("session/new", { cwd, mcpServers });
     this.remoteSessionId = String(session?.sessionId || randomUUID());
+    const initialReported = extractAcpModelId(session);
+    let resolvedModel: string | null = initialReported;
+    let modelSelectionVerified = Boolean(!model && initialReported);
+    let modelVerificationReason: string | undefined;
 
     if (model) {
+      let setRes: any;
       try {
-        await this.request("session/set_config_option", {
+        setRes = await this.request("session/set_config_option", {
           sessionId: this.remoteSessionId,
           configId: "model",
           value: model,
         });
-      } catch {
-        // Some ACP agents pin models via CLI config; non-fatal if option is not exposed.
+      } catch (err) {
+        if (options?.strictModelPin) {
+          throw new ServiceError(
+            "MODEL_SELECTION_REJECTED",
+            `Harness rejected manual model '${model}': ${(err as Error).message}`,
+            { requestedModel: model, error: (err as Error).message },
+          );
+        }
+        modelSelectionVerified = false;
+        modelVerificationReason = `session/set_config_option failed: ${(err as Error).message}`;
+        return {
+          remoteSessionId: this.remoteSessionId,
+          requestedModel: model,
+          resolvedModel,
+          modelSelectionVerified,
+          modelVerificationReason,
+        };
+      }
+
+      const confirmed = extractAcpModelId(setRes);
+      if (confirmed) {
+        resolvedModel = confirmed;
+        if (canonicalModelMatches(model, confirmed)) {
+          modelSelectionVerified = true;
+        } else {
+          modelSelectionVerified = false;
+          modelVerificationReason = `Harness confirmed model '${confirmed}' instead of requested '${model}'`;
+          if (options?.strictModelPin) {
+            throw new ServiceError("MODEL_SELECTION_MISMATCH", modelVerificationReason, {
+              requestedModel: model,
+              resolvedModel: confirmed,
+            });
+          }
+        }
+      } else {
+        // Never treat requestedModel as proof of resolvedModel when agent does not echo confirmation
+        resolvedModel = initialReported && canonicalModelMatches(model, initialReported) ? initialReported : null;
+        modelSelectionVerified = Boolean(resolvedModel);
+        if (!modelSelectionVerified) {
+          modelVerificationReason =
+            "ACP agent accepted session/set_config_option without confirming active model ID";
+        }
       }
     }
-    return { remoteSessionId: this.remoteSessionId };
+
+    return {
+      remoteSessionId: this.remoteSessionId,
+      requestedModel: model,
+      resolvedModel,
+      modelSelectionVerified,
+      ...(modelVerificationReason ? { modelVerificationReason } : {}),
+    };
   }
 
   private handleNotificationOrRequest(pkt: Wire) {

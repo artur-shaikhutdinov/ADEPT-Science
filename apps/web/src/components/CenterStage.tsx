@@ -51,7 +51,7 @@ type Props = {
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
-  attempts: Array<{ id: string; status?: string }>;
+  attempts: Array<{ id: string; status?: string; published?: boolean; freshness?: string; review?: string | null }>;
   bindingId: string;
   workspaceFiles: WorkspaceFileEntry[];
   searchOpen: boolean;
@@ -106,7 +106,9 @@ export function CenterStage(props: Props) {
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const [now, setNow] = React.useState(() => Date.now());
   const [selectionPopup, setSelectionPopup] = React.useState<{ text: string; top: number; left: number } | null>(null);
+  const [unreadCount, setUnreadCount] = React.useState(0);
   const stickToBottomRef = React.useRef(true);
+  const prevItemCountRef = React.useRef(props.items.length);
 
   const hasActiveTurn = props.items.some(i => i.status === "thinking" || i.status === "streaming");
 
@@ -138,8 +140,13 @@ export function CenterStage(props: Props) {
 
   React.useEffect(() => {
     const el = streamRef.current;
+    const added = props.items.length - prevItemCountRef.current;
+    prevItemCountRef.current = props.items.length;
     if (el && stickToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      if (unreadCount > 0) setUnreadCount(0);
+    } else if (added > 0) {
+      setUnreadCount(c => c + added);
     }
   }, [props.items]);
 
@@ -148,6 +155,9 @@ export function CenterStage(props: Props) {
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickToBottomRef.current = distFromBottom < 80;
+    if (stickToBottomRef.current && unreadCount > 0) {
+      setUnreadCount(0);
+    }
   };
 
   const handleStreamMouseUp = () => {
@@ -377,9 +387,38 @@ export function CenterStage(props: Props) {
                           <span>{item.passed ? t("center.passed") : t("center.failed")}</span>
                         </span>
                       )}
+                      {item.modelProvenance && (
+                        <span
+                          className={`pill ${item.modelProvenance.verified ? "ok" : "warn"}`}
+                          title={
+                            item.modelProvenance.warning ||
+                            (item.modelProvenance.verified
+                              ? t("center.modelVerified")
+                              : t("center.modelUnverified"))
+                          }
+                          data-testid="model-provenance-badge"
+                        >
+                          {item.modelProvenance.verified ? "✓" : "⚠"}
+                        </span>
+                      )}
                       {displayMeta && <span className="muted mono">{displayMeta}</span>}
                     </div>
                   </div>
+                  {item.modelProvenance && (
+                    <details className="provenance-details" data-testid="model-provenance-details">
+                      <summary>
+                        {t("center.modelProvenanceDetails")}:{" "}
+                        {item.modelProvenance.verified
+                          ? t("center.modelVerified")
+                          : t("center.modelUnverified")}
+                      </summary>
+                      <div className="mono" style={{ paddingTop: 3 }}>
+                        requested: {item.modelProvenance.requestedModel || "default"} · resolved:{" "}
+                        {item.modelProvenance.resolvedModel || "—"}
+                        {item.modelProvenance.warning ? ` · ${item.modelProvenance.warning}` : ""}
+                      </div>
+                    </details>
+                  )}
                   {item.tex && <MathBlock display tex={item.tex} />}
                   {item.kind === "plan" && item.plan ? (
                     <div className="proposed-plan-body">
@@ -463,23 +502,59 @@ export function CenterStage(props: Props) {
                     </>
                   )}
                   {item.attemptRefs && item.attemptRefs.length > 0 && (
-                    <div className="row">
-                      {item.attemptRefs.map(ref => (
-                        <button
-                          key={ref}
-                          type="button"
-                          className="pill accent"
-                          onClick={() => props.onOpenEvidence(ref)}
-                          data-testid={`pill-run-${ref}`}
-                        >
-                          {`<run:${ref}/>`}
-                        </button>
-                      ))}
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      {item.id === "oscillator-sample-card" && (
+                        <div className="muted" style={{ fontSize: 11 }}>
+                          {t("center.historicalNote")}
+                        </div>
+                      )}
+                      <div className="row">
+                        {item.attemptRefs.map(ref => {
+                          const liveAttempt = props.attempts.find(a => a.id === ref);
+                          const liveTag = liveAttempt?.published
+                            ? t("inspector.published")
+                            : liveAttempt?.review === "Accepted"
+                              ? t("inspector.statusAccepted")
+                              : liveAttempt?.review === "Rejected"
+                                ? t("inspector.statusRejected")
+                                : liveAttempt?.review === "pending"
+                                  ? t("inspector.statusPending")
+                                  : "";
+                          return (
+                            <button
+                              key={ref}
+                              type="button"
+                              className={`pill ${liveAttempt?.published ? "ok" : "accent"}`}
+                              onClick={() => props.onOpenEvidence(ref)}
+                              data-testid={`pill-run-${ref}`}
+                            >
+                              <span>{`<run:${ref}/>`}</span>
+                              {liveTag && <span className="muted">· {liveTag}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </article>
               );
             })
+          )}
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              className="primary new-events-pill"
+              data-testid="new-events-indicator"
+              onClick={() => {
+                stickToBottomRef.current = true;
+                setUnreadCount(0);
+                if (streamRef.current) {
+                  streamRef.current.scrollTop = streamRef.current.scrollHeight;
+                }
+              }}
+            >
+              <span>{t("center.newEvents", { count: unreadCount })}</span>
+            </button>
           )}
         </div>
       </div>

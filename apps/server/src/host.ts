@@ -971,6 +971,28 @@ export class HostServer {
           origin: "manual_import",
         });
       }
+      case "review.packet.preview": {
+        const rt = this.requireProject(projectId);
+        const attempt = String(p.attempt || "");
+        const bId =
+          typeof p.bindingId === "string" && p.bindingId.trim() ? p.bindingId.trim() : defaultBindingId;
+        if (!attempt) throw new ServiceError("INVALID_REQUEST", "attempt is required");
+        const built = this.buildFrozenEvidencePacket(rt.project, attempt, bId);
+        return {
+          attemptId: attempt,
+          bindingId: bId,
+          digest: built.digest,
+          artifactDigest: built.packet.artifactDigest,
+          sourceDigest: built.packet.sourceDigest,
+          inputRevision: built.packet.inputRevision,
+          sourceLength: built.sourceLength,
+          sourceTruncated: built.sourceTruncated,
+          maxSourceChars: built.maxSourceChars,
+          checksCount: built.packet.checks.length,
+          includedSections: built.includedSections,
+          excludedSections: built.excludedSections,
+        };
+      }
       case "review.dispatch": {
         const rt = this.requireProject(projectId);
         const parsedCmd = reviewDispatchCommandSchema.safeParse(p);
@@ -996,24 +1018,16 @@ export class HostServer {
           );
         }
 
-        const ev = rt.project.evidence(cmd.attempt);
-        // Frozen blind EvidencePacket: strictly NO author chat history and NO sibling reviews/objections.
-        const evidencePacket = {
-          schema: 1,
-          attemptId: cmd.attempt,
-          bindingId: cmd.bindingId,
-          artifactDigest: ev.manifest.artifact,
-          sourceDigest: ev.manifest.attempt.source,
-          inputRevision: ev.manifest.attempt.inputRevision,
-          environmentDigest: ev.manifest.attempt.environment,
-          period: ev.manifest.period,
-          inputs: ev.input,
-          environment: ev.environment,
-          checks: [...(ev.manifest.checks ?? []), ...(ev.verifications ?? [])],
-          sourceCode: String(ev.source || "").slice(0, 16_000),
-          conventions: { unitSystem: "SI" },
-        };
-        const evidencePacketDigest = rt.project.json(evidencePacket);
+        const built = this.buildFrozenEvidencePacket(rt.project, cmd.attempt, cmd.bindingId);
+        if (cmd.expectedPacketDigest && cmd.expectedPacketDigest !== built.digest) {
+          throw new ServiceError(
+            "REVIEW_CONFLICT",
+            "EvidencePacket changed since preview; please re-confirm before dispatching",
+            { expectedPacketDigest: cmd.expectedPacketDigest, currentPacketDigest: built.digest },
+          );
+        }
+        const evidencePacket = built.packet;
+        const evidencePacketDigest = built.digest;
 
         const sess = await rt.harness.startSession({
           profileId: prof.id,
@@ -1128,13 +1142,16 @@ export class HostServer {
           bindingId: cmd.bindingId,
           origin: "harness_dispatch",
           reviewerProfileId: prof.id,
-          reviewerModel: cmd.reviewerModel ?? sess.model ?? null,
+          reviewerModel: sess.resolvedModel ?? cmd.reviewerModel ?? sess.model ?? null,
+          requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
+          resolvedModel: sess.resolvedModel ?? null,
+          modelSelectionVerified: sess.modelSelectionVerified ?? false,
           reviewerSessionId: sess.sessionId,
           reviewerTurnId,
           evidencePacketDigest,
           verdict,
           summary,
-          evidenceDigests: [evidencePacketDigest, ev.manifest.artifact, ev.manifest.attempt.source],
+          evidenceDigests: [evidencePacketDigest, built.packet.artifactDigest, built.packet.sourceDigest],
           objections,
         });
 
@@ -1144,9 +1161,13 @@ export class HostServer {
           bindingId: cmd.bindingId,
           origin: "harness_dispatch",
           reviewerProfileId: prof.id,
+          requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
+          resolvedModel: sess.resolvedModel ?? null,
+          modelSelectionVerified: sess.modelSelectionVerified ?? false,
           reviewerSessionId: sess.sessionId,
           reviewerTurnId,
           evidencePacketDigest,
+          sourceTruncated: built.sourceTruncated,
           verdict,
           summary,
           objections,
@@ -1495,6 +1516,47 @@ export class HostServer {
       default:
         throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
     }
+  }
+
+  private buildFrozenEvidencePacket(project: Project, attemptId: string, bindingId: string) {
+    const ev = project.evidence(attemptId);
+    const maxSourceChars = 16_000;
+    const rawSource = String(ev.source || "");
+    const sourceTruncated = rawSource.length > maxSourceChars;
+    // Deduplicate checks by (name, engine) so manifest.checks and extra verifications are not double-counted.
+    const seen = new Set<string>();
+    const dedupChecks: any[] = [];
+    for (const c of [...(ev.manifest.checks ?? []), ...(ev.verifications ?? [])]) {
+      const key = `${String((c as any)?.name ?? "").toLowerCase()}::${String((c as any)?.engine ?? "manifest").toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dedupChecks.push(c);
+    }
+    const packet = {
+      schema: 1,
+      attemptId,
+      bindingId,
+      artifactDigest: ev.manifest.artifact,
+      sourceDigest: ev.manifest.attempt.source,
+      inputRevision: ev.manifest.attempt.inputRevision,
+      environmentDigest: ev.manifest.attempt.environment,
+      period: ev.manifest.period,
+      inputs: ev.input,
+      environment: ev.environment,
+      checks: dedupChecks,
+      sourceCode: rawSource.slice(0, maxSourceChars),
+      conventions: { unitSystem: "SI" },
+    };
+    const digest = project.json(packet);
+    return {
+      packet,
+      digest,
+      sourceLength: rawSource.length,
+      sourceTruncated,
+      maxSourceChars,
+      includedSections: ["inputs", "source", "environment", "results", "checks"],
+      excludedSections: ["authorChatHistory", "siblingReviews", "siblingObjections"],
+    };
   }
 
   async close() {

@@ -1,5 +1,19 @@
 import React from "react";
-import { ArrowLeft, CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  Eye,
+  FileCode2,
+  FileDiff,
+  GitBranch,
+  MessageSquarePlus,
+  Network,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import type {
   AdversarialReview,
   ClientOutboxEntry,
@@ -13,9 +27,24 @@ import type {
   WorkspaceGitStatus,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { deriveGitSurfaceState, parseUnifiedDiff } from "../lib/diffParser.ts";
+import type { GraphViewportState } from "../lib/scientificSelection.ts";
+import {
+  deriveScientificStatuses,
+  type AttemptSummaryLike,
+  type DerivedScientificStatuses,
+} from "../lib/scientificStatus.ts";
+import { ComparisonPanel } from "./ComparisonPanel.tsx";
 import { ProvenanceGraph } from "./ProvenanceGraph.tsx";
 
 export type InspectorTab = "evidence" | "diff" | "graph" | "notebook";
+
+export type ReviewConflictBanner = {
+  candidate: string;
+  attemptedDecision: Decision;
+  winningReceipt?: Receipt | null;
+  message: string;
+};
 
 type Props = {
   locale: Locale;
@@ -25,6 +54,26 @@ type Props = {
   onCloseOverlay?: () => void;
   tab: InspectorTab;
   onSelectTab: (tab: InspectorTab) => void;
+  canNavBack: boolean;
+  canNavForward: boolean;
+  onNavBack: () => void;
+  onNavForward: () => void;
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
+  onScrollInspector?: (scrollTop: number) => void;
+  selectedAttemptId: string | null;
+  compareLeftId: string;
+  compareRightId: string;
+  compareMode: "overlay" | "side-by-side";
+  leftEvidence: any;
+  rightEvidence: any;
+  onChangeCompareLeft: (id: string) => void;
+  onChangeCompareRight: (id: string) => void;
+  onChangeCompareMode: (mode: "overlay" | "side-by-side") => void;
+  graphViewport?: GraphViewportState;
+  onGraphViewportChange?: (vp: GraphViewportState) => void;
+  reviewConflict: ReviewConflictBanner | null;
+  onDismissConflict: () => void;
+  onRefreshState: () => void;
   summary: any;
   graph: GraphSnapshot | null;
   comparison: ComparisonReport | null;
@@ -39,7 +88,13 @@ type Props = {
   onDecideReview: (candidate: string, decision: Decision) => void;
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
   onLoadEvidence: (attemptId: string) => void;
-  onDecideObjection: (reviewId: string, objectionId: string, status: "addressed" | "waived" | "rejected") => void;
+  onDecideObjection: (
+    reviewId: string,
+    objectionId: string,
+    status: "addressed" | "waived" | "rejected",
+    reason: string,
+    resolvedByAttempt?: string,
+  ) => void;
   workspaceFiles: WorkspaceFileEntry[];
   selectedFile: { path: string; content: string; digest: string } | null;
   onReadFile: (relPath: string) => void;
@@ -47,7 +102,12 @@ type Props = {
   diffResult: WorkspaceDiffResult | null;
   notebook: any[];
   onRefreshWorkspace: () => void;
-  onInsertDiffComment: (filePath: string, lineNum: number, lineText: string) => void;
+  onInsertDiffComment: (
+    filePath: string,
+    lineNum: number,
+    lineText: string,
+    meta?: { side: string; revision: string },
+  ) => void;
 };
 
 function localizeReviewStatus(locale: Locale, value?: string | null): string {
@@ -64,14 +124,18 @@ function localizeFreshness(locale: Locale, value?: string | null): string {
   const v = (value ?? "").toLowerCase();
   if (v === "current") return translate(locale, "inspector.freshnessCurrent");
   if (v === "stale") return translate(locale, "inspector.freshnessStale");
-  return value || "";
+  return translate(locale, "inspector.freshnessUnknown");
 }
 
-function localizeBlockingReason(locale: Locale, reason: string): string {
+function localizeBlocker(locale: Locale, reason: string): string {
   const r = reason.toLowerCase();
   if (r === "stale") return translate(locale, "inspector.reasonStale");
   if (r === "open_blocking_objections") return translate(locale, "inspector.reasonOpenBlockingObjections");
   if (r === "failed_checks" || r === "checks_failed") return translate(locale, "inspector.reasonFailedChecks");
+  if (r === "incomplete_execution") return translate(locale, "inspector.reasonIncompleteExec");
+  if (r === "unknown_freshness") return translate(locale, "inspector.reasonUnknownFreshness");
+  if (r === "checks_incomplete") return translate(locale, "inspector.reasonChecksIncomplete");
+  if (r === "already_decided") return translate(locale, "inspector.reasonAlreadyDecided");
   return reason;
 }
 
@@ -94,26 +158,110 @@ function formatReceipt(locale: Locale, r: Receipt): string {
   });
 }
 
+function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificStatuses }) {
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
+    translate(locale, k, v);
+
+  const verText =
+    st.verification.status === "passed"
+      ? t("inspector.checksRatio", {
+          passed: st.verification.passedCount,
+          total: st.verification.totalCount,
+        })
+      : st.verification.status === "failed"
+        ? t("inspector.checksFailedNames", { names: st.verification.failedNames.join(", ") })
+        : st.verification.status === "incomplete"
+          ? t("inspector.incomplete")
+          : t("inspector.checksNoData");
+
+  return (
+    <div className="status-grid-4" data-testid={`status-grid-${st.attemptId}`}>
+      <span
+        className={`pill ${st.freshness === "current" ? "ok" : st.freshness === "stale" ? "warn" : ""}`}
+        title={t("inspector.dimFreshness")}
+      >
+        {t("inspector.dimFreshness")}: {localizeFreshness(locale, st.freshness)}
+      </span>
+      <span
+        className={`pill ${
+          st.verification.status === "passed"
+            ? "ok"
+            : st.verification.status === "failed"
+              ? "danger"
+              : "warn"
+        }`}
+        title={t("inspector.dimChecks")}
+      >
+        {verText}
+      </span>
+      <span
+        className={`pill ${
+          st.decision.status === "accepted"
+            ? "ok"
+            : st.decision.status === "rejected"
+              ? "danger"
+              : "accent"
+        }`}
+        title={t("inspector.dimDecision")}
+      >
+        {t("inspector.dimDecision")}: {localizeReviewStatus(locale, st.decision.status)}
+      </span>
+      <span
+        className={`pill ${st.publication.status === "published" ? "ok" : ""}`}
+        title={t("inspector.dimPublication")}
+      >
+        {st.publication.status === "published"
+          ? t("inspector.publishedBinding", { bindingId: st.publication.bindingId ?? "" })
+          : t("inspector.unbound")}
+      </span>
+    </div>
+  );
+}
+
 export function RightInspector(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
 
   const [sourceExpanded, setSourceExpanded] = React.useState(false);
+  const [objReasons, setObjReasons] = React.useState<Record<string, string>>({});
+  const [objAttempts, setObjAttempts] = React.useState<Record<string, string>>({});
 
   React.useEffect(() => {
     setSourceExpanded(false);
   }, [props.evidence?.manifest?.attempt?.attemptId]);
 
-  const attempts: any[] = props.summary?.attempts ?? [];
-  const matches = attempts.filter(a => a.id.toLowerCase().includes(props.filter.toLowerCase()));
+  const bindingId: string = props.summary?.bindingId ?? "oscillator.period";
+  const attempts: AttemptSummaryLike[] = props.summary?.attempts ?? [];
+  const trimmedFilter = props.filter.trim().toLowerCase();
+  const matches = trimmedFilter
+    ? attempts.filter(a => a.id.toLowerCase().includes(trimmedFilter))
+    : attempts;
   const reviews: AdversarialReview[] = (props.graph?.nodes ?? [])
     .filter(n => n.kind === "review" && n.data)
     .map(n => n.data as unknown as AdversarialReview);
   const objections: ReviewObjection[] = (props.graph?.nodes ?? [])
     .filter(n => n.kind === "objection" && n.data)
     .map(n => n.data as unknown as ReviewObjection);
-  const bindingState = (props.graph?.bindings ?? []).find(
-    b => b.bindingId === (props.summary?.bindingId ?? "oscillator.period"),
+  const bindingState = (props.graph?.bindings ?? []).find(b => b.bindingId === bindingId);
+
+  const evidenceAttemptId: string | null = props.evidence?.manifest?.attempt?.attemptId ?? null;
+  const evidenceMatchesFilter =
+    Boolean(evidenceAttemptId) &&
+    (!trimmedFilter || matches.some(m => m.id === evidenceAttemptId));
+  const selectedAttemptSummary = evidenceAttemptId
+    ? attempts.find(a => a.id === evidenceAttemptId) ?? null
+    : null;
+  const selectedDerived = selectedAttemptSummary
+    ? deriveScientificStatuses(selectedAttemptSummary, objections, bindingId)
+    : null;
+
+  const gitSurface = React.useMemo(
+    () => deriveGitSurfaceState(props.gitStatus, props.diffResult),
+    [props.gitStatus, props.diffResult],
+  );
+  const parsedDiff = React.useMemo(
+    () => parseUnifiedDiff(props.diffResult?.diff ?? ""),
+    [props.diffResult?.diff],
   );
 
   return (
@@ -141,6 +289,30 @@ export function RightInspector(props: Props) {
             )}
           </button>
         )}
+        <div className="row-nowrap" style={{ gap: 2, marginRight: 2 }}>
+          <button
+            type="button"
+            className="ghost icon-only"
+            disabled={!props.canNavBack}
+            onClick={props.onNavBack}
+            title={t("inspector.navBack")}
+            aria-label={t("inspector.navBack")}
+            data-testid="inspector-nav-back"
+          >
+            <ArrowLeft size={12} />
+          </button>
+          <button
+            type="button"
+            className="ghost icon-only"
+            disabled={!props.canNavForward}
+            onClick={props.onNavForward}
+            title={t("inspector.navForward")}
+            aria-label={t("inspector.navForward")}
+            data-testid="inspector-nav-forward"
+          >
+            <ArrowRight size={12} />
+          </button>
+        </div>
         <button
           aria-current={props.tab === "evidence"}
           onClick={() => props.onSelectTab("evidence")}
@@ -178,7 +350,48 @@ export function RightInspector(props: Props) {
         </button>
       </nav>
 
-      <div className="pane-scroll">
+      <div
+        className="pane-scroll"
+        ref={props.scrollRef}
+        onScroll={e => props.onScrollInspector?.((e.currentTarget as HTMLDivElement).scrollTop)}
+      >
+        {props.reviewConflict && (
+          <section className="banner alert" style={{ flexDirection: "column", alignItems: "stretch" }} data-testid="review-conflict-banner">
+            <div className="row-between">
+              <strong className="row">
+                <AlertTriangle size={13} />
+                <span>{t("inspector.conflictTitle")}</span>
+              </strong>
+              <button type="button" className="ghost icon-only" onClick={props.onDismissConflict}>
+                <X size={12} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              {t("inspector.conflictBody", {
+                attempted: localizeReviewStatus(props.locale, props.reviewConflict.attemptedDecision),
+                candidate: props.reviewConflict.candidate,
+              })}
+            </div>
+            {props.reviewConflict.winningReceipt && (
+              <div className="mono" style={{ fontSize: 11.5 }}>
+                {formatReceipt(props.locale, props.reviewConflict.winningReceipt)}
+              </div>
+            )}
+            <div className="row">
+              <button
+                type="button"
+                onClick={() => {
+                  props.onRefreshState();
+                  props.onDismissConflict();
+                }}
+              >
+                <RotateCcw size={12} />
+                <span>{t("inspector.conflictRefresh")}</span>
+              </button>
+            </div>
+          </section>
+        )}
+
         {props.outbox.length > 0 && (
           <section aria-label="Pending review" className="banner warn" data-testid="outbox-pending">
             <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
@@ -187,7 +400,7 @@ export function RightInspector(props: Props) {
                 <div key={entry.requestId} className="row-between">
                   <span>
                     {t("inspector.noReceipt", {
-                      decision: entry.decision.toLowerCase(),
+                      decision: localizeReviewStatus(props.locale, entry.decision).toLowerCase(),
                       candidate: entry.candidate,
                       requestId: entry.requestId,
                     })}
@@ -214,6 +427,7 @@ export function RightInspector(props: Props) {
               value={props.filter}
               placeholder={t("inspector.filterPlaceholder")}
               aria-label={t("inspector.filterPlaceholder")}
+              data-testid="attempt-filter-input"
               onChange={e => {
                 props.onChangeFilter(e.target.value);
                 requestAnimationFrame(() => {
@@ -222,238 +436,270 @@ export function RightInspector(props: Props) {
               }}
             />
 
-            {props.comparison && (
-              <section className="attempt-card" data-testid="side-by-side-compare">
-                <div className="row-between">
-                  <strong>{t("inspector.compareTitle")}</strong>
-                  {props.comparison.periodDelta !== null && (
-                    <span className="pill accent mono">
-                      {t("inspector.deltaPeriod")}: {props.comparison.periodDelta.toFixed(6)} s
-                    </span>
-                  )}
+            {/* Zero-match filter state: NEVER leave an unrelated result figure on screen */}
+            {trimmedFilter && matches.length === 0 ? (
+              <section className="attempt-card" data-testid="filter-empty-state">
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {t("inspector.filterEmpty", { query: props.filter.trim() })}
                 </div>
-                <div className="compare-grid">
-                  {[props.comparison.left, props.comparison.right].map(side => (
-                    <div key={side.attemptId} className="compare-box">
-                      <div className="row-between">
-                        <strong>{side.attemptId}</strong>
-                        <span className={`pill ${side.freshness === "current" ? "ok" : "warn"}`}>
-                          {side.published
-                            ? t("inspector.published")
-                            : side.review
-                              ? localizeReviewStatus(props.locale, side.review)
-                              : localizeFreshness(props.locale, side.freshness)}
+                <div className="row">
+                  <button
+                    type="button"
+                    onClick={() => props.onChangeFilter("")}
+                    data-testid="filter-reset-btn"
+                  >
+                    <span>{t("inspector.resetFilter")}</span>
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {/* SELECTED RESULT FIRST: immediately visible at top of inspector */}
+                {props.evidence && evidenceMatchesFilter && (
+                  <section className="evidence-panel" data-testid="evidence-panel">
+                    <div className="row-between">
+                      <strong>
+                        {t("inspector.selectedResult")}: {props.evidence.manifest.attempt.attemptId}
+                      </strong>
+                      {props.evidence.lineage && (
+                        <span className="pill accent">
+                          {t("inspector.lineage", { hops: props.evidence.lineage.hops })}
                         </span>
-                      </div>
-                      <div className="mono" style={{ marginTop: 4 }}>
-                        {side.period !== undefined ? `${side.period.toFixed(6)} s` : "—"}
-                      </div>
-                      {side.blockingReasons.length > 0 && (
-                        <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                          {t("inspector.blockedBy", {
-                            reasons: side.blockingReasons
-                              .map(rs => localizeBlockingReason(props.locale, rs))
-                              .join(", "),
+                      )}
+                    </div>
+
+                    {selectedDerived && <StatusBadges4 locale={props.locale} st={selectedDerived} />}
+
+                    {props.evidence.svg && (
+                      <img
+                        alt="Oscillator displacement over two periods"
+                        data-testid="evidence-figure"
+                        src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(props.evidence.svg)}
+                      />
+                    )}
+
+                    <button
+                      className="primary"
+                      onClick={() => setSourceExpanded(true)}
+                      data-testid="figure-to-source-btn"
+                    >
+                      <FileCode2 size={13} />
+                      {t("inspector.figureToSource")}
+                    </button>
+
+                    <div data-testid="evidence-checks">
+                      <div className="section-header">{t("inspector.checks")}</div>
+                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map((c: any) => (
+                        <div key={`${c.name}-${c.engine ?? "m"}`} className="row-between" style={{ padding: "3px 0" }}>
+                          <span>
+                            <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
+                          </span>
+                          <span className={`pill ${c.passed ? "ok" : "danger"}`}>
+                            {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <details open={sourceExpanded} data-testid="evidence-source">
+                      <summary>{t("inspector.source")}</summary>
+                      <pre>{props.evidence.source}</pre>
+                    </details>
+                    <details open={sourceExpanded}>
+                      <summary>{t("inspector.inputs")}</summary>
+                      <pre>{JSON.stringify(props.evidence.input, null, 2)}</pre>
+                    </details>
+                    <details>
+                      <summary>{t("inspector.execution")}</summary>
+                      <pre>{JSON.stringify(props.evidence.manifest.attempt, null, 2)}</pre>
+                    </details>
+                    <details>
+                      <summary>{t("inspector.environment")}</summary>
+                      <pre>{JSON.stringify(props.evidence.environment, null, 2)}</pre>
+                    </details>
+                  </section>
+                )}
+
+                <div className="section-header">{t("inspector.allAttempts", { count: matches.length })}</div>
+
+                {matches.map(r => {
+                  const derived = deriveScientificStatuses(r, objections, bindingId);
+                  const isSelected = props.selectedAttemptId === r.id || evidenceAttemptId === r.id;
+                  const nonDecidedBlockers = derived.acceptBlockers.filter(b => b !== "already_decided");
+                  return (
+                    <article
+                      key={r.id}
+                      className={`attempt-card ${isSelected ? "attempt-card-selected" : ""}`}
+                      data-testid={`attempt-card-${r.id}`}
+                    >
+                      <h2>
+                        <span className="row">
+                          <span>{r.id}</span>
+                          {derived.execution !== "complete" && (
+                            <span className="pill warn">
+                              {t("inspector.dimExecution")}: {localizeReviewStatus(props.locale, derived.execution)}
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          disabled={!r.artifact}
+                          onClick={() => props.onLoadEvidence(r.id)}
+                          data-testid={`evidence-btn-${r.id}`}
+                          style={{ fontSize: 11.5, padding: "3px 8px" }}
+                        >
+                          <Eye size={12} />
+                          {t("inspector.figureEvidence")}
+                        </button>
+                      </h2>
+                      <p className="attempt-period">{r.period !== undefined ? `${r.period.toFixed(6)} s` : "—"}</p>
+                      <StatusBadges4 locale={props.locale} st={derived} />
+
+                      {derived.decision.status === "pending" && nonDecidedBlockers.length > 0 && (
+                        <div className="muted" style={{ fontSize: 11 }} data-testid={`blocked-reasons-${r.id}`}>
+                          {t("inspector.acceptBlockedBy", {
+                            reasons: nonDecidedBlockers.map(b => localizeBlocker(props.locale, b)).join(", "),
                           })}
                         </div>
                       )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
 
-            {matches.map(r => {
-              const allPassed = Boolean(r.checks?.length) && r.checks.every((c: any) => c.passed);
-              const openBlockingObj = objections.some(
-                o => o.targetAttempt === r.id && o.severity === "blocking" && o.status === "open",
-              );
-              const canAccept = r.review === "pending" && r.freshness === "current" && allPassed && !openBlockingObj;
-              return (
-                <article key={r.id} className="attempt-card" data-testid={`attempt-card-${r.id}`}>
-                  <h2>
-                    <span>{r.id}</span>
-                    <span
-                      className={`pill ${
-                        r.published ? "ok" : r.freshness === "stale" ? "warn" : allPassed ? "accent" : "danger"
-                      }`}
-                    >
-                      {r.published
-                        ? t("inspector.published")
-                        : localizeReviewStatus(props.locale, r.review || r.execution)}{" "}
-                      · {localizeFreshness(props.locale, r.freshness)}
-                    </span>
-                  </h2>
-                  <p className="attempt-period">{r.period !== undefined ? `${r.period.toFixed(6)} s` : "—"}</p>
-                  <div className="row-between">
-                    <span className={`pill ${allPassed ? "ok" : "danger"}`}>
-                      {allPassed
-                        ? t("inspector.checksPassed")
-                        : r.checks
-                          ? t("inspector.checksFailed")
-                          : t("inspector.incomplete")}
-                    </span>
-                    <button
-                      disabled={!r.artifact}
-                      onClick={() => props.onLoadEvidence(r.id)}
-                      data-testid={`evidence-btn-${r.id}`}
-                    >
-                      <Eye size={12} />
-                      {t("inspector.figureEvidence")}
-                    </button>
-                  </div>
-                  {openBlockingObj && (
-                    <div className="pill danger" data-testid={`blocked-objection-${r.id}`}>
-                      {t("inspector.blockedBy", {
-                        reasons: localizeBlockingReason(props.locale, "open_blocking_objections"),
-                      })}
-                    </div>
-                  )}
-                  {r.receipt && (
-                    <div className="muted mono" style={{ fontSize: 11 }}>
-                      {formatReceipt(props.locale, r.receipt)}
-                      {r.receipt.reason ? ` · ${r.receipt.reason}` : ""}
-                    </div>
-                  )}
-                  {r.review === "pending" && (
-                    <div className="row">
-                      {canAccept && (
-                        <button
-                          className="primary"
-                          disabled={props.busy || !props.connected || props.outbox.length > 0}
-                          onClick={() => props.onDecideReview(r.id, "Accepted")}
-                          data-testid={`review-accept-${r.id}`}
-                        >
-                          <CheckCircle2 size={12} />
-                          {t("inspector.acceptResult")}
-                        </button>
+                      {r.receipt && (
+                        <div className="muted mono" style={{ fontSize: 11 }}>
+                          {formatReceipt(props.locale, r.receipt)}
+                          {r.receipt.reason ? ` · ${r.receipt.reason}` : ""}
+                        </div>
                       )}
-                      <input
-                        aria-label={`Reason for rejecting ${r.id}`}
-                        placeholder={t("inspector.reasonPlaceholder")}
-                        maxLength={2048}
-                        value={props.reasons[r.id] ?? ""}
-                        onChange={e => props.onChangeReason(r.id, e.target.value)}
-                        style={{ flex: 1, minWidth: 110 }}
-                      />
-                      <button
-                        className="danger"
-                        disabled={props.busy || !props.connected || props.outbox.length > 0}
-                        onClick={() => props.onDecideReview(r.id, "Rejected")}
-                        data-testid={`review-reject-${r.id}`}
-                      >
-                        {t("inspector.rejectResult")}
-                      </button>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
 
-            {props.evidence && (
-              <section className="evidence-panel" data-testid="evidence-panel">
-                <div className="row-between">
-                  <strong>{props.evidence.manifest.attempt.attemptId} · {t("inspector.figureEvidence")}</strong>
-                  {props.evidence.lineage && (
-                    <span className="pill accent">
-                      {t("inspector.lineage", { hops: props.evidence.lineage.hops })}
-                    </span>
-                  )}
-                </div>
+                      {derived.decision.status === "pending" && (
+                        <div className="row">
+                          {derived.canAccept && (
+                            <button
+                              className="primary"
+                              disabled={props.busy || !props.connected || props.outbox.length > 0}
+                              onClick={() => props.onDecideReview(r.id, "Accepted")}
+                              data-testid={`review-accept-${r.id}`}
+                            >
+                              <CheckCircle2 size={12} />
+                              {t("inspector.acceptResult")}
+                            </button>
+                          )}
+                          <input
+                            aria-label={`Reason for rejecting ${r.id}`}
+                            placeholder={t("inspector.reasonPlaceholder")}
+                            maxLength={2048}
+                            value={props.reasons[r.id] ?? ""}
+                            onChange={e => props.onChangeReason(r.id, e.target.value)}
+                            style={{ flex: 1, minWidth: 110 }}
+                          />
+                          <button
+                            className="danger"
+                            disabled={props.busy || !props.connected || props.outbox.length > 0}
+                            onClick={() => props.onDecideReview(r.id, "Rejected")}
+                            data-testid={`review-reject-${r.id}`}
+                          >
+                            {t("inspector.rejectResult")}
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
 
-                {props.evidence.svg && (
-                  <img
-                    alt="Oscillator displacement over two periods"
-                    data-testid="evidence-figure"
-                    src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(props.evidence.svg)}
+                {!trimmedFilter && attempts.length >= 2 && (
+                  <ComparisonPanel
+                    locale={props.locale}
+                    bindingId={bindingId}
+                    attempts={attempts}
+                    objections={objections}
+                    leftAttemptId={props.compareLeftId}
+                    rightAttemptId={props.compareRightId}
+                    mode={props.compareMode}
+                    comparison={props.comparison}
+                    leftEvidence={props.leftEvidence}
+                    rightEvidence={props.rightEvidence}
+                    onChangeLeft={props.onChangeCompareLeft}
+                    onChangeRight={props.onChangeCompareRight}
+                    onChangeMode={props.onChangeCompareMode}
                   />
                 )}
-
-                <button
-                  className="primary"
-                  onClick={() => setSourceExpanded(true)}
-                  data-testid="figure-to-source-btn"
-                >
-                  <FileCode2 size={13} />
-                  {t("inspector.figureToSource")}
-                </button>
-
-                <div data-testid="evidence-checks">
-                  <div className="section-header">{t("inspector.checks")}</div>
-                  {props.evidence.manifest.checks.map((c: any) => (
-                    <div key={c.name} className="row-between" style={{ padding: "3px 0" }}>
-                      <span>
-                        <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
-                      </span>
-                      <span className={`pill ${c.passed ? "ok" : "danger"}`}>
-                        {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                <details open={sourceExpanded} data-testid="evidence-source">
-                  <summary>{t("inspector.source")}</summary>
-                  <pre>{props.evidence.source}</pre>
-                </details>
-                <details open={sourceExpanded}>
-                  <summary>{t("inspector.inputs")}</summary>
-                  <pre>{JSON.stringify(props.evidence.input, null, 2)}</pre>
-                </details>
-                <details>
-                  <summary>{t("inspector.execution")}</summary>
-                  <pre>{JSON.stringify(props.evidence.manifest.attempt, null, 2)}</pre>
-                </details>
-                <details>
-                  <summary>{t("inspector.environment")}</summary>
-                  <pre>{JSON.stringify(props.evidence.environment, null, 2)}</pre>
-                </details>
-              </section>
+              </>
             )}
           </>
         )}
 
         {props.tab === "diff" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="diff-panel">
-            <div className="row-between">
-              <span className="pill accent">
-                <GitBranch size={12} />
-                {props.gitStatus?.isGitRepo
-                  ? `${t("inspector.gitBranch")}: ${props.gitStatus.branch ?? "HEAD"}`
-                  : t("inspector.noGitRepo")}
-              </span>
+            <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
+              <div className="row" style={{ gap: 5 }}>
+                {gitSurface.repoState === "git" ? (
+                  <>
+                    <span className="pill accent" data-testid="git-head-pill">
+                      <GitBranch size={12} />
+                      {gitSurface.headState === "detached"
+                        ? t("inspector.gitDetached")
+                        : `${t("inspector.gitBranch")}: ${gitSurface.branchName}`}
+                    </span>
+                    <span
+                      className={`pill ${gitSurface.worktreeState === "dirty" ? "warn" : "ok"}`}
+                      data-testid="git-worktree-pill"
+                    >
+                      {gitSurface.worktreeState === "dirty"
+                        ? t("inspector.gitDirty", { count: gitSurface.changedFilesCount || 1 })
+                        : t("inspector.gitClean")}
+                    </span>
+                  </>
+                ) : (
+                  <span className="pill warn" data-testid="git-not-repo-pill">
+                    <GitBranch size={12} />
+                    {t("inspector.noGitRepo")}
+                  </span>
+                )}
+              </div>
               <button onClick={props.onRefreshWorkspace}>{t("rail.probeAll")}</button>
             </div>
-            <div className="code-view diff-lines" data-testid="git-diff-view">
-              {props.diffResult?.diff?.trim() ? (
-                props.diffResult.diff.split("\n").map((line, idx) => {
-                  const isAdded = line.startsWith("+") && !line.startsWith("+++");
-                  const isRemoved = line.startsWith("-") && !line.startsWith("---");
-                  const isMeta = line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("+++") || line.startsWith("---");
-                  return (
-                    <div
-                      key={idx}
-                      className={`diff-line ${isAdded ? "diff-add" : isRemoved ? "diff-del" : isMeta ? "diff-meta" : ""}`}
-                    >
-                      <span className="diff-line-text">{line || " "}</span>
-                      {(isAdded || isRemoved) && (
-                        <button
-                          className="ghost diff-comment-btn"
-                          type="button"
-                          onClick={() => props.onInsertDiffComment(props.selectedFile?.path || "diff", idx + 1, line)}
-                          title={t("diff.addComment")}
-                        >
-                          <MessageSquarePlus size={10} />
-                          {t("diff.addComment")}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })
-              ) : (
-                t("inspector.noDiff")
-              )}
-            </div>
+
+            {gitSurface.repoState !== "git" ? (
+              <div className="compare-box muted" style={{ fontSize: 12 }} data-testid="git-not-repo-hint">
+                {t("inspector.gitNotRepoHint")}
+              </div>
+            ) : (
+              <div className="code-view diff-lines" data-testid="git-diff-view">
+                {parsedDiff.length > 0 ? (
+                  parsedDiff.map((dl, idx) => {
+                    const isAdded = dl.side === "new";
+                    const isRemoved = dl.side === "old";
+                    const isMeta = dl.side === "meta";
+                    const lineNum = isAdded ? dl.newLine ?? idx + 1 : dl.oldLine ?? idx + 1;
+                    return (
+                      <div
+                        key={idx}
+                        className={`diff-line ${isAdded ? "diff-add" : isRemoved ? "diff-del" : isMeta ? "diff-meta" : ""}`}
+                      >
+                        <span className="diff-line-text">{dl.text || " "}</span>
+                        {(isAdded || isRemoved) && (
+                          <button
+                            className="ghost diff-comment-btn"
+                            type="button"
+                            onClick={() =>
+                              props.onInsertDiffComment(dl.filePath, lineNum, dl.text, {
+                                side: dl.side,
+                                revision: dl.revision,
+                              })
+                            }
+                            title={t("diff.addComment")}
+                          >
+                            <MessageSquarePlus size={10} />
+                            {t("diff.addComment")}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  t("inspector.noDiff")
+                )}
+              </div>
+            )}
+
             <div className="section-header">{t("inspector.filesTitle")}</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               {props.workspaceFiles
@@ -518,41 +764,100 @@ export function RightInspector(props: Props) {
                         {localizeVerdict(props.locale, rev.verdict)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 12 }}>{rev.summary}</div>
-                    {revObjs.map(obj => (
-                      <div key={obj.objectionId} className="compare-box" data-testid={`objection-${obj.objectionId}`}>
-                        <div className="row-between">
-                          <span className={`pill ${obj.severity === "blocking" ? "danger" : "warn"}`}>
-                            {obj.severity} · {obj.category}
-                          </span>
-                          <span className="mono">{obj.status}</span>
-                        </div>
-                        <p style={{ margin: "4px 0" }}>{obj.summary}</p>
-                        {obj.status === "open" && (
-                          <div className="row">
-                            <button
-                              className="ok"
-                              onClick={() => props.onDecideObjection(rev.reviewId, obj.objectionId, "addressed")}
-                              data-testid={`objection-address-${obj.objectionId}`}
-                            >
-                              {t("inspector.objAddressed")}
-                            </button>
-                            <button
-                              onClick={() => props.onDecideObjection(rev.reviewId, obj.objectionId, "waived")}
-                              data-testid={`objection-waive-${obj.objectionId}`}
-                            >
-                              {t("inspector.objWaived")}
-                            </button>
-                            <button
-                              className="danger"
-                              onClick={() => props.onDecideObjection(rev.reviewId, obj.objectionId, "rejected")}
-                            >
-                              {t("inspector.objRejected")}
-                            </button>
-                          </div>
-                        )}
+                    {(rev.resolvedModel || rev.requestedModel) && (
+                      <div className="muted mono" style={{ fontSize: 11 }}>
+                        {rev.resolvedModel || rev.requestedModel} ·{" "}
+                        {rev.modelSelectionVerified ? "✓" : "⚠"}
                       </div>
-                    ))}
+                    )}
+                    <div style={{ fontSize: 12 }}>{rev.summary}</div>
+                    {revObjs.map(obj => {
+                      const reasonVal = (objReasons[obj.objectionId] ?? "").trim();
+                      const attemptVal = (objAttempts[obj.objectionId] ?? "").trim();
+                      return (
+                        <div key={obj.objectionId} className="compare-box" data-testid={`objection-${obj.objectionId}`}>
+                          <div className="row-between">
+                            <span className={`pill ${obj.severity === "blocking" ? "danger" : "warn"}`}>
+                              {obj.severity} · {obj.category}
+                            </span>
+                            <span className="mono">{obj.status}</span>
+                          </div>
+                          <p style={{ margin: "4px 0" }}>{obj.summary}</p>
+                          {obj.dispositionReason && (
+                            <div className="muted" style={{ fontSize: 11 }}>
+                              {obj.dispositionReason}
+                              {obj.resolvedByAttempt ? ` (${obj.resolvedByAttempt})` : ""}
+                            </div>
+                          )}
+                          {obj.status === "open" && (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                              <input
+                                value={objReasons[obj.objectionId] ?? ""}
+                                onChange={e =>
+                                  setObjReasons(prev => ({ ...prev, [obj.objectionId]: e.target.value }))
+                                }
+                                placeholder={t("inspector.objectionReasonPlaceholder")}
+                                data-testid={`objection-reason-${obj.objectionId}`}
+                              />
+                              <input
+                                value={objAttempts[obj.objectionId] ?? ""}
+                                onChange={e =>
+                                  setObjAttempts(prev => ({ ...prev, [obj.objectionId]: e.target.value }))
+                                }
+                                placeholder={t("inspector.objectionResolvedAttemptPlaceholder")}
+                                data-testid={`objection-attempt-${obj.objectionId}`}
+                              />
+                              <div className="row">
+                                <button
+                                  className="ok"
+                                  disabled={!reasonVal}
+                                  onClick={() =>
+                                    props.onDecideObjection(
+                                      rev.reviewId,
+                                      obj.objectionId,
+                                      "addressed",
+                                      reasonVal,
+                                      attemptVal || undefined,
+                                    )
+                                  }
+                                  data-testid={`objection-address-${obj.objectionId}`}
+                                >
+                                  {t("inspector.objAddressed")}
+                                </button>
+                                <button
+                                  disabled={!reasonVal}
+                                  onClick={() =>
+                                    props.onDecideObjection(
+                                      rev.reviewId,
+                                      obj.objectionId,
+                                      "waived",
+                                      reasonVal,
+                                    )
+                                  }
+                                  data-testid={`objection-waive-${obj.objectionId}`}
+                                >
+                                  {t("inspector.objWaived")}
+                                </button>
+                                <button
+                                  className="danger"
+                                  disabled={!reasonVal}
+                                  onClick={() =>
+                                    props.onDecideObjection(
+                                      rev.reviewId,
+                                      obj.objectionId,
+                                      "rejected",
+                                      reasonVal,
+                                    )
+                                  }
+                                >
+                                  {t("inspector.objRejected")}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })
@@ -561,42 +866,56 @@ export function RightInspector(props: Props) {
             <ProvenanceGraph
               locale={props.locale}
               graph={props.graph}
+              selectedAttemptId={props.selectedAttemptId}
+              savedViewport={props.graphViewport}
+              onViewportChange={props.onGraphViewportChange}
               onSelectAttempt={attemptId => {
                 props.onSelectTab("evidence");
                 props.onLoadEvidence(attemptId);
               }}
             />
-
-            <div className="section-header">{t("inspector.graphNodes", { count: props.graph?.nodes.length ?? 0 })}</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {(props.graph?.nodes ?? []).slice(0, 40).map(n => (
-                <div key={n.id} className="row-between mono" style={{ fontSize: 11, padding: "2px 4px" }}>
-                  <span>{n.label}</span>
-                  <span className="pill">{n.kind}</span>
-                </div>
-              ))}
-            </div>
           </div>
         )}
 
         {props.tab === "notebook" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }} data-testid="notebook-panel">
-            <strong>{t("inspector.notebookTitle")}</strong>
-            <p className="muted" style={{ margin: 0 }}>
+            <div className="row-between">
+              <strong>{t("inspector.notebookTitle")}</strong>
+              <span className="pill warn" data-testid="notebook-sample-badge">
+                {t("inspector.notebookSampleBadge")}
+              </span>
+            </div>
+            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
               {t("inspector.notebookDesc")}
             </p>
-            {props.notebook.map((n: any) => (
-              <div key={n.id} className="compare-box">
-                <strong className="mono">{n.id}</strong>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  {n.status === "unknown"
-                    ? t("inspector.unknownProvenance")
-                    : `${n.execution.revision} · predecessors: ${
-                        n.predecessors.map((p: any) => `${p.executionId} (${p.revision})`).join(", ") || "none"
-                      }`}
-                </div>
-              </div>
-            ))}
+            <table className="compare-table" data-testid="notebook-trace-table">
+              <thead>
+                <tr>
+                  <th>{t("inspector.notebookColEditor")}</th>
+                  <th>{t("inspector.notebookColExecuted")}</th>
+                  <th>{t("inspector.notebookColDeps")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {props.notebook.map((n: any) => (
+                  <tr key={n.id}>
+                    <td className="mono">{n.id}</td>
+                    <td className="mono">
+                      {n.status === "unknown"
+                        ? t("inspector.unknownProvenance")
+                        : String(n.execution?.revision ?? "—")}
+                    </td>
+                    <td className="mono">
+                      {n.status === "unknown"
+                        ? "—"
+                        : (n.predecessors ?? [])
+                            .map((p: any) => `${p.executionId} (${p.revision})`)
+                            .join(", ") || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

@@ -12,6 +12,8 @@ export type TransportStartOptions = {
   mcpServers?: McpServerConfig[];
   mcpConfigPath?: string;
   resumeThreadId?: string;
+  onWire?: (direction: "in" | "out", packet: unknown) => void;
+  strictModelPin?: boolean;
 };
 
 export type ApprovalPromptRequest = {
@@ -26,6 +28,7 @@ export type TurnRunOptions = {
   turnId: string;
   prompt: string;
   model: string | null;
+  strictModelPin?: boolean;
   permissionMode: PermissionMode;
   onEvent: (event: NormalizedTurnEvent) => void;
   onWire: (direction: "in" | "out", packet: unknown) => void;
@@ -39,6 +42,17 @@ export type TurnRunResult = {
   error?: string;
   errorCode?: string;
   hadPartialOutput?: boolean;
+  resolvedModel?: string | null;
+  modelSelectionVerified?: boolean;
+  modelVerificationReason?: string;
+};
+
+export type TransportStartResult = {
+  remoteSessionId: string;
+  requestedModel?: string | null;
+  resolvedModel?: string | null;
+  modelSelectionVerified?: boolean;
+  modelVerificationReason?: string;
 };
 
 export interface HarnessTransportHandle {
@@ -47,10 +61,28 @@ export interface HarnessTransportHandle {
     model: string | null,
     permissionMode: PermissionMode,
     options?: TransportStartOptions,
-  ): Promise<{ remoteSessionId: string; resolvedModel?: string }>;
+  ): Promise<TransportStartResult>;
   runTurn(opts: TurnRunOptions): Promise<TurnRunResult>;
   cancelTurn(turnId: string): Promise<void>;
   close(): Promise<void>;
+}
+
+/**
+ * Compares requested vs harness-reported model IDs using canonical normalization.
+ * Allows exact match or exact trailing-slug match when one side includes a provider prefix
+ * (e.g. "kimi-code/k2.8-preview" vs "k2.8-preview"), but never treats distinct slugs
+ * (e.g. "kimi-code/kimi-for-coding" vs "k2.8-preview") as a match.
+ */
+export function canonicalModelMatches(requested: string, reported: string): boolean {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/^models\//, "");
+  const req = norm(requested);
+  const rep = norm(reported);
+  if (!req || !rep) return false;
+  if (req === rep) return true;
+  const reqSlug = req.includes("/") ? req.slice(req.lastIndexOf("/") + 1) : req;
+  const repSlug = rep.includes("/") ? rep.slice(rep.lastIndexOf("/") + 1) : rep;
+  if (reqSlug === repSlug) return true;
+  return false;
 }
 
 export function spawnHarnessProcess(

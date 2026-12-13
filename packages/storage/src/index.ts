@@ -1017,6 +1017,9 @@ export class Project {
       origin?: "harness_dispatch" | "manual_import";
       reviewerProfileId: string;
       reviewerModel?: string | null;
+      requestedModel?: string | null;
+      resolvedModel?: string | null;
+      modelSelectionVerified?: boolean;
       reviewerSessionId?: string | null;
       reviewerTurnId?: string | null;
       evidencePacketDigest?: string;
@@ -1042,6 +1045,9 @@ export class Project {
         origin: payload.origin ?? "manual_import",
         reviewerProfileId: payload.reviewerProfileId,
         ...(payload.reviewerModel !== undefined ? { reviewerModel: payload.reviewerModel } : {}),
+        ...(payload.requestedModel !== undefined ? { requestedModel: payload.requestedModel } : {}),
+        ...(payload.resolvedModel !== undefined ? { resolvedModel: payload.resolvedModel } : {}),
+        ...(payload.modelSelectionVerified !== undefined ? { modelSelectionVerified: payload.modelSelectionVerified } : {}),
         ...(payload.reviewerSessionId !== undefined ? { reviewerSessionId: payload.reviewerSessionId } : {}),
         ...(payload.reviewerTurnId !== undefined ? { reviewerTurnId: payload.reviewerTurnId } : {}),
         ...(payload.evidencePacketDigest ? { evidencePacketDigest: payload.evidencePacketDigest } : {}),

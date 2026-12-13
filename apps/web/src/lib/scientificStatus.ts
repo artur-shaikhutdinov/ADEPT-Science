@@ -1,0 +1,159 @@
+import type { Receipt, ReviewObjection } from "../../../../packages/contracts/src/browser.ts";
+
+export type CheckLike = {
+  name: string;
+  engine?: string;
+  criterion?: string;
+  observed?: number | string;
+  expected?: number | string;
+  tolerance?: number;
+  unit?: string;
+  passed: boolean;
+  blocking?: boolean;
+};
+
+export type AttemptSummaryLike = {
+  id: string;
+  execution?: string;
+  freshness?: string;
+  review?: string | null;
+  receipt?: Receipt | null;
+  published?: boolean;
+  period?: number;
+  artifact?: string;
+  checks?: CheckLike[];
+  verifications?: CheckLike[];
+};
+
+export type VerificationSummary = {
+  status: "passed" | "failed" | "incomplete" | "no_data";
+  passedCount: number;
+  totalCount: number;
+  failedNames: string[];
+  checks: CheckLike[];
+};
+
+export type DerivedScientificStatuses = {
+  attemptId: string;
+  execution: "complete" | "incomplete" | "failed";
+  freshness: "current" | "stale" | "unknown";
+  verification: VerificationSummary;
+  decision: {
+    status: "pending" | "accepted" | "rejected";
+    actor?: string | null;
+    seq?: number;
+    reason?: string;
+  };
+  publication: {
+    status: "published" | "unbound";
+    bindingId?: string;
+  };
+  openBlockingObjections: ReviewObjection[];
+  canAccept: boolean;
+  acceptBlockers: string[];
+  eligibleForQuantitativeComparison: boolean;
+};
+
+/**
+ * Deduplicates checks across manifest.checks and extra verifications by (name, engine)
+ * so identical checks are never double-counted.
+ */
+export function deduplicateChecks(
+  manifestChecks?: CheckLike[] | null,
+  extraVerifications?: CheckLike[] | null,
+): CheckLike[] {
+  const seen = new Set<string>();
+  const out: CheckLike[] = [];
+  for (const c of [...(manifestChecks ?? []), ...(extraVerifications ?? [])]) {
+    if (!c || !c.name) continue;
+    const key = `${c.name.trim().toLowerCase()}::${(c.engine || "manifest").trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * Computes the 4 independent scientific statuses (Freshness, Verification, Human Decision,
+ * Publication) separately from execution completion status, plus explicit acceptance blockers.
+ */
+export function deriveScientificStatuses(
+  attempt: AttemptSummaryLike,
+  objections: ReviewObjection[],
+  bindingId = "oscillator.period",
+): DerivedScientificStatuses {
+  const execRaw = (attempt.execution ?? "").toLowerCase();
+  const execution: "complete" | "incomplete" | "failed" =
+    execRaw === "complete"
+      ? "complete"
+      : execRaw === "failed" || execRaw === "error" || execRaw === "killed"
+        ? "failed"
+        : "incomplete";
+
+  const freshRaw = (attempt.freshness ?? "").toLowerCase();
+  const freshness: "current" | "stale" | "unknown" =
+    freshRaw === "current" ? "current" : freshRaw === "stale" ? "stale" : "unknown";
+
+  const checks = deduplicateChecks(attempt.checks, attempt.verifications);
+  const passedCount = checks.filter(c => c.passed).length;
+  const failedNames = checks.filter(c => !c.passed).map(c => c.name);
+  let verStatus: VerificationSummary["status"];
+  if (execution !== "complete") {
+    verStatus = "incomplete";
+  } else if (checks.length === 0) {
+    verStatus = "no_data";
+  } else if (failedNames.length > 0) {
+    verStatus = "failed";
+  } else {
+    verStatus = "passed";
+  }
+
+  const revRaw = (attempt.review ?? "").toLowerCase();
+  const decStatus: "pending" | "accepted" | "rejected" =
+    revRaw === "accepted" ? "accepted" : revRaw === "rejected" ? "rejected" : "pending";
+
+  const openBlockingObjections = objections.filter(
+    o => o.targetAttempt === attempt.id && o.severity === "blocking" && o.status === "open",
+  );
+
+  const acceptBlockers: string[] = [];
+  if (execution !== "complete") acceptBlockers.push("incomplete_execution");
+  if (freshness === "stale") acceptBlockers.push("stale");
+  else if (freshness === "unknown") acceptBlockers.push("unknown_freshness");
+  if (verStatus === "failed") acceptBlockers.push("failed_checks");
+  else if (verStatus === "incomplete" || verStatus === "no_data") acceptBlockers.push("checks_incomplete");
+  if (openBlockingObjections.length > 0) acceptBlockers.push("open_blocking_objections");
+  if (decStatus !== "pending") acceptBlockers.push("already_decided");
+
+  const canAccept = acceptBlockers.length === 0;
+  const eligibleForQuantitativeComparison =
+    execution === "complete" && verStatus === "passed" && attempt.period !== undefined;
+
+  return {
+    attemptId: attempt.id,
+    execution,
+    freshness,
+    verification: {
+      status: verStatus,
+      passedCount,
+      totalCount: checks.length,
+      failedNames,
+      checks,
+    },
+    decision: {
+      status: decStatus,
+      actor: attempt.receipt?.actor ?? null,
+      seq: attempt.receipt?.seq,
+      reason: attempt.receipt?.reason,
+    },
+    publication: {
+      status: attempt.published ? "published" : "unbound",
+      ...(attempt.published ? { bindingId } : {}),
+    },
+    openBlockingObjections,
+    canAccept,
+    acceptBlockers,
+    eligibleForQuantitativeComparison,
+  };
+}

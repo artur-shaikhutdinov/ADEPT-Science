@@ -124,6 +124,8 @@ export type FailureCode =
   | "APPROVAL_REQUIRED"
   | "APPROVAL_REVOKED"
   | "MODEL_PIN_VIOLATION"
+  | "MODEL_SELECTION_REJECTED"
+  | "MODEL_SELECTION_MISMATCH"
   | "CORRUPT_STORE";
 
 export type Failure = {
@@ -578,6 +580,15 @@ export type InboxItem = {
   summary: string;
   summaryKey?: string;
   summaryParams?: Record<string, string | number>;
+  priority?: "critical" | "high" | "normal";
+  createdAt?: string;
+  consequenceKey?: string;
+  consequenceParams?: Record<string, string | number>;
+  targetTab?: "evidence" | "graph";
+  targetAttemptId?: string;
+  targetThreadId?: string;
+  targetObjectId?: string;
+  sourceEventSeq?: number;
   payload: Record<string, unknown>;
 };
 
@@ -845,6 +856,9 @@ export const adversarialReviewSchema = z.object({
   origin: z.enum(["harness_dispatch", "manual_import"]).default("manual_import"),
   reviewerProfileId: z.string().trim().min(1).max(128),
   reviewerModel: z.string().trim().max(256).nullable().optional(),
+  requestedModel: z.string().trim().max(256).nullable().optional(),
+  resolvedModel: z.string().trim().max(256).nullable().optional(),
+  modelSelectionVerified: z.boolean().optional(),
   reviewerSessionId: z.string().trim().max(256).nullable().optional(),
   reviewerTurnId: z.string().trim().max(256).nullable().optional(),
   evidencePacketDigest: sha256Schema.optional(),
@@ -860,6 +874,7 @@ export const reviewDispatchCommandSchema = z.object({
   bindingId: bindingIdSchema.default(bindingId),
   reviewerProfileId: z.string().trim().min(1).max(128),
   reviewerModel: z.string().trim().max(256).nullable().optional(),
+  expectedPacketDigest: sha256Schema.optional(),
   testDirective: z.string().max(128).optional(),
 });
 
@@ -872,6 +887,9 @@ export type AdversarialReview = {
   origin: ReviewOrigin;
   reviewerProfileId: string;
   reviewerModel?: string | null;
+  requestedModel?: string | null;
+  resolvedModel?: string | null;
+  modelSelectionVerified?: boolean;
   reviewerSessionId?: string | null;
   reviewerTurnId?: string | null;
   evidencePacketDigest?: string;
@@ -1044,6 +1062,14 @@ export type HarnessModelsResult = {
 
 export type ThreadTriageBucket = "pinned" | "active" | "working" | "settled" | "archived";
 
+export type ModelProvenance = {
+  requestedModel?: string | null;
+  resolvedModel?: string | null;
+  displayLabel?: string;
+  verified: boolean;
+  warning?: string;
+};
+
 export type ThreadMessageItem = {
   id: string;
   kind: "user" | "assistant" | "cas" | "units" | "review" | "plan";
@@ -1066,6 +1092,7 @@ export type ThreadMessageItem = {
   errorMessage?: string;
   errorCode?: string;
   retryContext?: { prompt: string; mode: "plan" | "research" | "review" };
+  modelProvenance?: ModelProvenance;
 };
 
 export type ResearchThread = {
