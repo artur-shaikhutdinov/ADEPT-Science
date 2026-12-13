@@ -1,11 +1,12 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Loader2, RefreshCw, Search, Shield, Sparkles, Star, Terminal, Zap } from "lucide-react";
 import type {
   DiscoveredModel,
   HarnessModelsResult,
   HarnessProfile,
   PermissionMode,
-} from "../../../../packages/contracts/src/index.ts";
+} from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
 export type ReasoningEffort = string;
@@ -75,7 +76,20 @@ export function ModelPicker(props: Props) {
   const [query, setQuery] = React.useState("");
   const [favorites, setFavorites] = React.useState<string[]>(loadFavorites);
   const rootRef = React.useRef<HTMLDivElement>(null);
+  const popoverRef = React.useRef<HTMLDivElement>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
+  const [popoverStyle, setPopoverStyle] = React.useState<React.CSSProperties>({});
+
+  const updatePopoverPos = React.useCallback(() => {
+    const triggerEl = rootRef.current;
+    if (!triggerEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    const width = Math.min(680, window.innerWidth - 24);
+    const height = Math.min(390, window.innerHeight - 24);
+    const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+    const top = Math.max(12, rect.top - height - 8);
+    setPopoverStyle({ position: "fixed", left, top, width, zIndex: 900 });
+  }, []);
 
   // Fetch live models for the active harness on mount / switch, and whenever a provider tab is opened.
   React.useEffect(() => {
@@ -123,20 +137,30 @@ export function ModelPicker(props: Props) {
 
   React.useEffect(() => {
     if (!open) return;
+    updatePopoverPos();
     setTimeout(() => searchRef.current?.focus(), 0);
     const onDocClick = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
+        setOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
     document.addEventListener("mousedown", onDocClick);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", updatePopoverPos);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", updatePopoverPos);
     };
-  }, [open]);
+  }, [open, updatePopoverPos]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -209,8 +233,14 @@ export function ModelPicker(props: Props) {
         <ChevronDown size={12} />
       </button>
 
-      {open && (
-        <div className="model-picker-popover" data-testid="model-picker-popover">
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="model-picker-popover model-picker-portal"
+            style={popoverStyle}
+            data-testid="model-picker-popover"
+          >
           <div className="model-picker-body">
             {/* Left readable provider list with full harness names */}
             <div className="picker-rail">
@@ -395,8 +425,9 @@ export function ModelPicker(props: Props) {
               </select>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

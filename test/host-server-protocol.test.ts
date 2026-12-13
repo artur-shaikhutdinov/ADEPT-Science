@@ -451,3 +451,63 @@ test("HostServer revokes pending harness approvals when owning WebSocket client 
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 });
+
+test("HostServer durable thread.* survives reopen and journal.unsubscribe stops duplicate events", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-threads-unsub-"));
+  const hostDir = path.join(base, "host");
+  const projectDir = path.join(base, "proj");
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const server1 = new HostServer(hostDir);
+  await server1.listen();
+  const { client: c1 } = await HostClient.connect({ hostDir, transport: "ws", clientKind: "web" });
+  const opened1 = await c1.request("host.projects.open", { root: projectDir });
+  const pid = opened1.projectId;
+
+  // 1. Create, update, archive, restore durable thread
+  const created = await c1.request("thread.create", { title: "Oscillator Audit", triage: "pinned" }, { projectId: pid });
+  assert.equal(created.triage, "pinned");
+  await c1.request(
+    "thread.update",
+    {
+      threadId: created.threadId,
+      items: [{ id: "m1", kind: "user", title: "User", body: "Check R2 period" }],
+    },
+    { projectId: pid },
+  );
+  await c1.request("thread.archive", { threadId: created.threadId }, { projectId: pid });
+  let list = await c1.request("thread.list", {}, { projectId: pid });
+  assert.equal(list.threads.some((x: any) => x.threadId === created.threadId), false);
+  await c1.request("thread.restore", { threadId: created.threadId, triage: "pinned" }, { projectId: pid });
+
+  // 2. Verify journal.unsubscribe stops further events on that streamId (0 duplicates)
+  let received = 0;
+  const sub = await c1.request("journal.subscribe", { afterSequence: 0 }, { projectId: pid });
+  c1.onStream(sub.streamId, () => {
+    received++;
+  });
+  const unsub = await c1.request("journal.unsubscribe", { streamId: sub.streamId }, { projectId: pid });
+  assert.equal(unsub.unsubscribed, true);
+  await c1.request("science.oscillator.run", { attemptId: "R1", stiffnessNm: 4 }, { projectId: pid });
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(received, 0, "Unsubscribed stream must receive 0 events");
+
+  c1.close();
+  await server1.close();
+
+  // 3. Reopen server and confirm durable thread history survived restart
+  const server2 = new HostServer(hostDir);
+  await server2.listen();
+  t.after(async () => {
+    await server2.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+  });
+  const { client: c2 } = await HostClient.connect({ hostDir, transport: "ws", clientKind: "web" });
+  t.after(() => c2.close());
+  const opened2 = await c2.request("host.projects.open", { root: projectDir });
+  const hist = await c2.request("thread.history", { threadId: created.threadId }, { projectId: opened2.projectId });
+  assert.equal(hist.title, "Oscillator Audit");
+  assert.equal(hist.triage, "pinned");
+  assert.equal(hist.items.length, 1);
+  assert.equal(hist.items[0].body, "Check R2 period");
+});

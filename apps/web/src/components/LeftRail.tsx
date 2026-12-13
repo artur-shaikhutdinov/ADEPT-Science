@@ -1,6 +1,27 @@
 import React from "react";
-import { AlertTriangle, Check, FolderOpen, Inbox, RefreshCw, ShieldAlert, TerminalSquare, X } from "lucide-react";
-import type { ApprovalDecision, HarnessProfile, InboxItem } from "../../../../packages/contracts/src/index.ts";
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  CheckCircle2,
+  FolderOpen,
+  Inbox,
+  MessageSquarePlus,
+  Pin,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  TerminalSquare,
+  X,
+} from "lucide-react";
+import type {
+  ApprovalDecision,
+  HarnessProfile,
+  InboxItem,
+  ResearchThread,
+  ThreadTriageBucket,
+} from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
 export type ProjectSummaryItem = {
@@ -16,11 +37,20 @@ type Props = {
   manuscriptLang: Locale;
   projects: ProjectSummaryItem[];
   activeProjectId: string | null;
+  threads: ResearchThread[];
+  activeThreadId: string | null;
+  undoArchived: { threadId: string; title: string; prevTriage: ThreadTriageBucket } | null;
   inbox: InboxItem[];
   harnesses: HarnessProfile[];
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
+  onSelectThread: (threadId: string) => void;
+  onCreateThread: () => void;
+  onSetThreadTriage: (threadId: string, triage: ThreadTriageBucket) => void;
+  onArchiveThread: (threadId: string) => void;
+  onUndoArchive: () => void;
+  onOpenCustomAcpModal: () => void;
   onDecideApproval: (projectId: string, approvalId: string, decision: ApprovalDecision) => void;
   onInspectInboxItem: (item: InboxItem) => void;
   onProbeHarnesses: () => void;
@@ -69,6 +99,74 @@ export function LeftRail(props: Props) {
               <span className="pill mono">{p.sequence}</span>
             </button>
           ))}
+        </section>
+
+        <section data-testid="thread-triage-sidebar">
+          <div className="section-header">
+            <span>{t("threads.title")}</span>
+            <button className="ghost" onClick={props.onCreateThread} data-testid="btn-new-thread" title="Ctrl+N">
+              <MessageSquarePlus size={12} />
+              {t("threads.new")}
+            </button>
+          </div>
+          {props.undoArchived && (
+            <div className="banner info" style={{ padding: "4px 6px", fontSize: 11, marginBottom: 4 }} data-testid="undo-archive-banner">
+              <span>{t("threads.archivedNotice", { title: props.undoArchived.title })}</span>
+              <button className="ghost" onClick={props.onUndoArchive} data-testid="btn-undo-archive">
+                <RotateCcw size={11} />
+                {t("threads.undo")}
+              </button>
+            </div>
+          )}
+          {(["pinned", "active", "working", "settled"] as const).map(bucket => {
+            const list = props.threads.filter(th => th.triage === bucket);
+            if (list.length === 0) return null;
+            return (
+              <div key={bucket} className="triage-group" data-testid={`triage-bucket-${bucket}`}>
+                <div className="triage-group-label">{t(`threads.bucket.${bucket}` as any)}</div>
+                {list.map(th => (
+                  <div
+                    key={th.threadId}
+                    className={`list-item thread-row ${th.threadId === props.activeThreadId ? "active" : ""}`}
+                    data-testid={`thread-item-${th.threadId}`}
+                  >
+                    <button
+                      className="ghost thread-select-btn"
+                      onClick={() => props.onSelectThread(th.threadId)}
+                    >
+                      <span className="thread-title">{th.title}</span>
+                      <span className="muted mono" style={{ fontSize: 10 }}>
+                        {th.items.length}
+                      </span>
+                    </button>
+                    <div className="thread-actions">
+                      <button
+                        className="ghost icon-only"
+                        title={t("threads.pin")}
+                        onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "pinned" ? "active" : "pinned")}
+                      >
+                        <Pin size={11} />
+                      </button>
+                      <button
+                        className="ghost icon-only"
+                        title={t("threads.settle")}
+                        onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "settled" ? "active" : "settled")}
+                      >
+                        <CheckCircle2 size={11} />
+                      </button>
+                      <button
+                        className="ghost icon-only"
+                        title={t("threads.archive")}
+                        onClick={() => props.onArchiveThread(th.threadId)}
+                      >
+                        <Archive size={11} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </section>
 
         <section data-testid="needs-you-inbox">
@@ -155,10 +253,16 @@ export function LeftRail(props: Props) {
               <TerminalSquare size={12} />
               {t("rail.harnesses")} ({props.harnesses.length})
             </span>
-            <button className="ghost" onClick={props.onProbeHarnesses} data-testid="btn-probe-harnesses">
-              <RefreshCw size={12} />
-              {t("rail.probeAll")}
-            </button>
+            <div className="row" style={{ gap: 4 }}>
+              <button className="ghost" onClick={props.onOpenCustomAcpModal} data-testid="btn-add-custom-acp">
+                <Plus size={12} />
+                {t("acpModal.trigger")}
+              </button>
+              <button className="ghost" onClick={props.onProbeHarnesses} data-testid="btn-probe-harnesses">
+                <RefreshCw size={12} />
+                {t("rail.probeAll")}
+              </button>
+            </div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {props.harnesses.map(h => {

@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, FileCode2, FileDiff, GitBranch, Network, RotateCcw, BookOpen, Eye } from "lucide-react";
+import { CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye } from "lucide-react";
 import type {
   AdversarialReview,
   ClientOutboxEntry,
@@ -11,8 +11,9 @@ import type {
   WorkspaceDiffResult,
   WorkspaceFileEntry,
   WorkspaceGitStatus,
-} from "../../../../packages/contracts/src/index.ts";
+} from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { ProvenanceGraph } from "./ProvenanceGraph.tsx";
 
 export type InspectorTab = "evidence" | "diff" | "graph" | "notebook";
 
@@ -42,10 +43,16 @@ type Props = {
   diffResult: WorkspaceDiffResult | null;
   notebook: any[];
   onRefreshWorkspace: () => void;
+  onInsertDiffComment: (filePath: string, lineNum: number, lineText: string) => void;
 };
 
-function formatReceipt(r: Receipt): string {
-  return `${r.candidate} ${r.decision.toLowerCase()} by ${r.actor ?? "unknown"} · event ${r.seq}`;
+function formatReceipt(locale: Locale, r: Receipt): string {
+  return translate(locale, "inspector.receiptLine", {
+    candidate: r.candidate,
+    decision: r.decision.toLowerCase(),
+    actor: r.actor ?? "unknown",
+    seq: r.seq,
+  });
 }
 
 export function RightInspector(props: Props) {
@@ -230,7 +237,7 @@ export function RightInspector(props: Props) {
                   )}
                   {r.receipt && (
                     <div className="muted mono" style={{ fontSize: 11 }}>
-                      {formatReceipt(r.receipt)}
+                      {formatReceipt(props.locale, r.receipt)}
                       {r.receipt.reason ? ` · ${r.receipt.reason}` : ""}
                     </div>
                   )}
@@ -341,11 +348,38 @@ export function RightInspector(props: Props) {
                   ? `${t("inspector.gitBranch")}: ${props.gitStatus.branch ?? "HEAD"}`
                   : t("inspector.noGitRepo")}
               </span>
-              <button onClick={props.onRefreshWorkspace}>Refresh</button>
+              <button onClick={props.onRefreshWorkspace}>{t("rail.probeAll")}</button>
             </div>
-            <pre className="code-view" data-testid="git-diff-view">
-              {props.diffResult?.diff?.trim() || t("inspector.noDiff")}
-            </pre>
+            <div className="code-view diff-lines" data-testid="git-diff-view">
+              {props.diffResult?.diff?.trim() ? (
+                props.diffResult.diff.split("\n").map((line, idx) => {
+                  const isAdded = line.startsWith("+") && !line.startsWith("+++");
+                  const isRemoved = line.startsWith("-") && !line.startsWith("---");
+                  const isMeta = line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("+++") || line.startsWith("---");
+                  return (
+                    <div
+                      key={idx}
+                      className={`diff-line ${isAdded ? "diff-add" : isRemoved ? "diff-del" : isMeta ? "diff-meta" : ""}`}
+                    >
+                      <span className="diff-line-text">{line || " "}</span>
+                      {(isAdded || isRemoved) && (
+                        <button
+                          className="ghost diff-comment-btn"
+                          type="button"
+                          onClick={() => props.onInsertDiffComment(props.selectedFile?.path || "diff", idx + 1, line)}
+                          title={t("diff.addComment")}
+                        >
+                          <MessageSquarePlus size={10} />
+                          {t("diff.addComment")}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              ) : (
+                t("inspector.noDiff")
+              )}
+            </div>
             <div className="section-header">{t("inspector.filesTitle")}</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               {props.workspaceFiles
@@ -447,6 +481,15 @@ export function RightInspector(props: Props) {
                 );
               })
             )}
+
+            <ProvenanceGraph
+              locale={props.locale}
+              graph={props.graph}
+              onSelectAttempt={attemptId => {
+                props.onSelectTab("evidence");
+                props.onLoadEvidence(attemptId);
+              }}
+            />
 
             <div className="section-header">{t("inspector.graphNodes", { count: props.graph?.nodes.length ?? 0 })}</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>

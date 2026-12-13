@@ -9,20 +9,25 @@ import type {
   HarnessProfile,
   InboxItem,
   PermissionMode,
+  ProposedPlan,
   Receipt,
+  ResearchThread,
+  ThreadTriageBucket,
   WorkspaceDiffResult,
   WorkspaceFileEntry,
   WorkspaceGitStatus,
-} from "../../../packages/contracts/src/index.ts";
+} from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./store/outbox.ts";
+import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { stripAnsi, type TerminalChunk } from "./components/TerminalPane.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
+import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { TopBar } from "./components/TopBar.tsx";
@@ -90,7 +95,26 @@ export function App() {
   const [activeSessionId, setActiveSessionId] = React.useState<string | null>(null);
   const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
 
-  const [inspectorTab, setInspectorTab] = React.useState<InspectorTab>("evidence");
+  const leftRailOpen = useAppStore(s => s.leftRailOpen);
+  const rightRailOpen = useAppStore(s => s.rightRailOpen);
+  const setLeftRailOpen = useAppStore(s => s.setLeftRailOpen);
+  const setRightRailOpen = useAppStore(s => s.setRightRailOpen);
+  const drawerOpen = useAppStore(s => s.drawerOpen);
+  const setDrawerOpen = useAppStore(s => s.setDrawerOpen);
+  const drawerTab = useAppStore(s => s.drawerTab);
+  const setDrawerTab = useAppStore(s => s.setDrawerTab);
+  const inspectorTab = useAppStore(s => s.inspectorTab);
+  const setInspectorTab = useAppStore(s => s.setInspectorTab);
+  const paletteOpen = useAppStore(s => s.paletteOpen);
+  const setPaletteOpen = useAppStore(s => s.setPaletteOpen);
+  const customAcpModalOpen = useAppStore(s => s.customAcpModalOpen);
+  const setCustomAcpModalOpen = useAppStore(s => s.setCustomAcpModalOpen);
+  const threadSearchOpen = useAppStore(s => s.threadSearchOpen);
+  const setThreadSearchOpen = useAppStore(s => s.setThreadSearchOpen);
+  const threadSearchQuery = useAppStore(s => s.threadSearchQuery);
+  const setThreadSearchQuery = useAppStore(s => s.setThreadSearchQuery);
+  const byProject = useAppStore(s => s.byProject);
+
   const [filter, setFilter] = React.useState("");
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
   const [workspaceFiles, setWorkspaceFiles] = React.useState<WorkspaceFileEntry[]>([]);
@@ -100,8 +124,6 @@ export function App() {
   const [gitStatus, setGitStatus] = React.useState<WorkspaceGitStatus | null>(null);
   const [diffResult, setDiffResult] = React.useState<WorkspaceDiffResult | null>(null);
 
-  const [drawerOpen, setDrawerOpen] = React.useState(false);
-  const [drawerTab, setDrawerTab] = React.useState<DrawerTab>("terminal");
   const [terminalId, setTerminalId] = React.useState<string | null>(null);
   const [terminalOutput, setTerminalOutput] = React.useState("");
   const [terminalChunks, setTerminalChunks] = React.useState<TerminalChunk[]>([]);
@@ -112,7 +134,13 @@ export function App() {
     tail: [],
     job: null,
   });
-  const [paletteOpen, setPaletteOpen] = React.useState(false);
+  const undoTimerRef = React.useRef<number | null>(null);
+  const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
+  const projectThreads = activeSlice?.threads ?? [];
+  const activeThreadId = activeSlice?.activeThreadId ?? null;
+  const draftStash = activeSlice?.draftStash ?? [];
+  const promptHistory = activeSlice?.promptHistory ?? [];
+  const undoArchived = activeSlice?.undoArchived ?? null;
 
   const clientRef = React.useRef<WsTransportClient | null>(null);
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
@@ -231,12 +259,40 @@ export function App() {
     } catch {}
   }, []);
 
+  const persistActiveThread = React.useCallback((items: WorkbenchItem[]) => {
+    const pid = activeProjectRef.current;
+    const client = clientRef.current;
+    if (!pid || !client) return;
+    const slice = useAppStore.getState().getSlice(pid);
+    const tid = slice.activeThreadId;
+    if (!tid) return;
+    useAppStore.getState().updateActiveThreadItems(pid, () => items);
+    void client.request("thread.update", { threadId: tid, items }, { projectId: pid }).catch(() => {});
+  }, []);
+
   const subscribeToProject = React.useCallback(
     async (projectId: string) => {
       const client = clientRef.current;
       if (!client) return;
+      const prevPid = activeProjectRef.current;
+      if (prevPid) {
+        const prevSubs = useAppStore.getState().getSlice(prevPid).activeStreamIds;
+        if (prevSubs.length > 0) {
+          await Promise.all(
+            prevSubs.map(sid =>
+              client.request("journal.unsubscribe", { streamId: sid }, { projectId: prevPid }).catch(() => {}),
+            ),
+          );
+          useAppStore.getState().setProjectStreamIds(prevPid, []);
+        }
+      }
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
+      setWireRecords([]);
+      setTerminalId(null);
+      setTerminalChunks([]);
+      setTerminalOutput("");
+
       const after = seqByProjectRef.current.get(projectId) ?? 0;
       const sub = await client.request(
         "journal.subscribe",
@@ -247,31 +303,110 @@ export function App() {
         setSummary(sub.snapshot);
         seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
       }
-      await Promise.all([
-        client.request("harness.events.subscribe", {}, { projectId }).catch(() => {}),
-        client.request("harness.wire.subscribe", {}, { projectId }).catch(() => {}),
-        client.request("terminal.subscribe", {}, { projectId }).catch(() => {}),
+      const [evSub, wireSub, termSub, threadsRes] = await Promise.all([
+        client.request("harness.events.subscribe", {}, { projectId }).catch(() => null),
+        client.request("harness.wire.subscribe", {}, { projectId }).catch(() => null),
+        client.request("terminal.subscribe", {}, { projectId }).catch(() => null),
+        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).catch(() => ({ threads: [] })),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
+      const streamIds = [sub?.streamId, evSub?.streamId, wireSub?.streamId, termSub?.streamId].filter(
+        (x): x is string => typeof x === "string" && x.length > 0,
+      );
+      useAppStore.getState().setProjectStreamIds(projectId, streamIds);
+      const loadedThreads = threadsRes?.threads ?? [];
+      useAppStore.getState().setProjectThreads(projectId, loadedThreads);
+      const curSlice = useAppStore.getState().getSlice(projectId);
+      const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
+      setStreamItems(curThread?.items ?? []);
     },
     [reconcileOutbox, refreshProjectState],
   );
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+J)
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+J, Ctrl+B, Ctrl+\, Ctrl+N, Ctrl+Z, Ctrl+F, J/K + 1..3 triage)
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === "k") {
         e.preventDefault();
         setPaletteOpen(v => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+      } else if (mod && key === "j") {
         e.preventDefault();
         setDrawerOpen(v => !v);
+      } else if (mod && key === "b") {
+        e.preventDefault();
+        setLeftRailOpen(v => !v);
+      } else if (mod && e.key === "\\") {
+        e.preventDefault();
+        setRightRailOpen(v => !v);
+      } else if (mod && key === "f") {
+        e.preventDefault();
+        setThreadSearchOpen(v => !v);
+      } else if (mod && key === "n") {
+        e.preventDefault();
+        const pid = activeProjectRef.current;
+        const client = clientRef.current;
+        if (pid && client) {
+          void client
+            .request<ResearchThread>("thread.create", { title: t("threads.new") }, { projectId: pid })
+            .then(created => {
+              const cur = useAppStore.getState().getSlice(pid).threads;
+              useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
+              setStreamItems([]);
+            })
+            .catch(() => {});
+        }
+      } else if (mod && key === "z") {
+        const pid = activeProjectRef.current;
+        const client = clientRef.current;
+        const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
+        if (pid && client && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
+          e.preventDefault();
+          void client
+            .request<ResearchThread>("thread.restore", { threadId: undo.threadId, triage: undo.prevTriage }, { projectId: pid })
+            .then(restored => {
+              const cur = useAppStore.getState().getSlice(pid).threads;
+              useAppStore.getState().setProjectThreads(pid, [restored, ...cur.filter(x => x.threadId !== restored.threadId)], restored.threadId);
+              useAppStore.getState().setUndoArchived(pid, null);
+              setStreamItems(restored.items ?? []);
+            })
+            .catch(() => {});
+        }
+      } else if (!mod && !e.altKey) {
+        const tag = (document.activeElement as HTMLElement)?.tagName || "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        const pid = activeProjectRef.current;
+        if (!pid) return;
+        const slice = useAppStore.getState().getSlice(pid);
+        if (slice.threads.length === 0) return;
+        const idx = Math.max(0, slice.threads.findIndex(th => th.threadId === slice.activeThreadId));
+        if (key === "j" || key === "k") {
+          const nextIdx = key === "j" ? (idx + 1) % slice.threads.length : (idx - 1 + slice.threads.length) % slice.threads.length;
+          const nextTh = slice.threads[nextIdx];
+          if (nextTh) {
+            useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
+            setStreamItems(nextTh.items ?? []);
+          }
+        } else if (key === "1" || key === "2" || key === "3") {
+          const curTh = slice.threads[idx];
+          const targetBucket: ThreadTriageBucket = key === "1" ? "pinned" : key === "2" ? "active" : "settled";
+          if (curTh && clientRef.current) {
+            void clientRef.current
+              .request<ResearchThread>("thread.update", { threadId: curTh.threadId, triage: targetBucket }, { projectId: pid })
+              .then(updated => {
+                const list = useAppStore.getState().getSlice(pid).threads.map(x => (x.threadId === updated.threadId ? updated : x));
+                useAppStore.getState().setProjectThreads(pid, list, updated.threadId);
+              })
+              .catch(() => {});
+          }
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -660,6 +795,7 @@ export function App() {
         {
           sessionId: sid,
           prompt: userText,
+          mode: mode === "build" ? "research" : mode,
           agentLang,
           manuscriptLang,
           ...(modelPin ? { pinnedModel: modelPin } : {}),
@@ -676,6 +812,7 @@ export function App() {
             : "done";
       setStreamItems(prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
+        let next: WorkbenchItem[];
         if (idx >= 0) {
           const copy = [...prev];
           const existing = copy[idx];
@@ -685,19 +822,34 @@ export function App() {
             status: finalStatus,
             elapsedMs,
           };
-          return copy;
+          next = copy;
+        } else {
+          next = [
+            ...prev,
+            {
+              id: `turn-${turn?.turnId ?? startedAt}`,
+              kind: "assistant",
+              title: activeTitle,
+              body: turn?.text || (turn?.error ? `[${turn.error}]` : ""),
+              status: finalStatus,
+              elapsedMs,
+            },
+          ];
         }
-        return [
-          ...prev,
-          {
-            id: `turn-${turn?.turnId ?? startedAt}`,
-            kind: "assistant",
-            title: activeTitle,
-            body: turn?.text || (turn?.error ? `[${turn.error}]` : ""),
-            status: finalStatus,
-            elapsedMs,
-          },
-        ];
+        if (turn?.proposedPlan) {
+          next = [
+            ...next,
+            {
+              id: `plan-${turn.proposedPlan.planId}`,
+              kind: "plan",
+              title: turn.proposedPlan.title,
+              body: turn.proposedPlan.summary,
+              plan: turn.proposedPlan,
+            },
+          ];
+        }
+        persistActiveThread(next);
+        return next;
       });
       await refreshProjectState(pid);
     } catch (err) {
@@ -891,12 +1043,13 @@ export function App() {
         connection={connection}
         projectName={projectLabel}
         sequence={summary?.sequence ?? null}
-        busy={busy}
+        leftRailOpen={leftRailOpen}
+        rightRailOpen={rightRailOpen}
+        onToggleLeftRail={() => setLeftRailOpen(v => !v)}
+        onToggleRightRail={() => setRightRailOpen(v => !v)}
         onSetLocale={setLocale}
         onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
         onOpenPalette={() => setPaletteOpen(true)}
-        onRunOscillator={() => void handleRunOscillator()}
-        onVerifyStore={() => void handleVerifyStore()}
       />
 
       {alert && (
@@ -921,44 +1074,141 @@ export function App() {
         </div>
       )}
 
-      <div className="workspace-grid">
-        <LeftRail
-          locale={locale}
-          agentLang={agentLang}
-          manuscriptLang={manuscriptLang}
-          projects={projects}
-          activeProjectId={activeProjectId}
-          inbox={inbox}
-          harnesses={harnesses}
-          probeMap={probeMap}
-          onSelectProject={pid => void subscribeToProject(pid)}
-          onOpenProject={() => void handleOpenProject()}
-          onDecideApproval={(pid, approvalId, decision: ApprovalDecision) => {
-            void clientRef.current
-              ?.request("harness.approval.decide", { approvalId, decision }, { projectId: pid })
-              .catch(err => setAlert((err as Error).message));
-          }}
-          onInspectInboxItem={item => {
-            if (item.projectId !== activeProjectId) {
-              void subscribeToProject(item.projectId);
-            }
-            setInspectorTab(item.kind === "objection" ? "graph" : "evidence");
-          }}
-          onProbeHarnesses={() => {
-            void clientRef.current
-              ?.request<{ results: any[] }>("harness.profile.probe", { checkVersion: false })
-              .then(res => {
-                const map: Record<string, { cliStatus: string; authStatus: string }> = {};
-                for (const r of res.results ?? []) {
-                  map[r.profileId] = { cliStatus: r.cliStatus, authStatus: r.authStatus };
-                }
-                setProbeMap(map);
-              })
-              .catch(() => {});
-          }}
-          onSetAgentLang={setAgentLang}
-          onSetManuscriptLang={setManuscriptLang}
-        />
+      <div
+        className={`workspace-grid ${!leftRailOpen ? "hide-left" : ""} ${!rightRailOpen ? "hide-right" : ""}`}
+      >
+        {leftRailOpen && (
+          <LeftRail
+            locale={locale}
+            agentLang={agentLang}
+            manuscriptLang={manuscriptLang}
+            projects={projects}
+            activeProjectId={activeProjectId}
+            threads={projectThreads}
+            activeThreadId={activeThreadId}
+            undoArchived={undoArchived}
+            inbox={inbox}
+            harnesses={harnesses}
+            probeMap={probeMap}
+            onSelectProject={pid => void subscribeToProject(pid)}
+            onOpenProject={() => void handleOpenProject()}
+            onSelectThread={tid => {
+              const pid = activeProjectRef.current;
+              if (!pid) return;
+              useAppStore.getState().setActiveThreadId(pid, tid);
+              const found = projectThreads.find(x => x.threadId === tid);
+              setStreamItems(found?.items ?? []);
+            }}
+            onCreateThread={() => {
+              const pid = activeProjectRef.current;
+              const client = clientRef.current;
+              if (!pid || !client) return;
+              void client
+                .request<ResearchThread>("thread.create", { title: t("threads.new") }, { projectId: pid })
+                .then(created => {
+                  const cur = useAppStore.getState().getSlice(pid).threads;
+                  useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
+                  setStreamItems([]);
+                })
+                .catch(err => setAlert((err as Error).message));
+            }}
+            onSetThreadTriage={(tid, triage) => {
+              const pid = activeProjectRef.current;
+              const client = clientRef.current;
+              if (!pid || !client) return;
+              void client
+                .request<ResearchThread>("thread.update", { threadId: tid, triage }, { projectId: pid })
+                .then(updated => {
+                  const list = useAppStore
+                    .getState()
+                    .getSlice(pid)
+                    .threads.map(x => (x.threadId === updated.threadId ? updated : x));
+                  useAppStore.getState().setProjectThreads(pid, list);
+                })
+                .catch(err => setAlert((err as Error).message));
+            }}
+            onArchiveThread={tid => {
+              const pid = activeProjectRef.current;
+              const client = clientRef.current;
+              if (!pid || !client) return;
+              const prevTh = projectThreads.find(x => x.threadId === tid);
+              void client
+                .request("thread.archive", { threadId: tid }, { projectId: pid })
+                .then(() => {
+                  const next = useAppStore
+                    .getState()
+                    .getSlice(pid)
+                    .threads.filter(x => x.threadId !== tid);
+                  useAppStore.getState().setProjectThreads(pid, next);
+                  if (prevTh) {
+                    useAppStore.getState().setUndoArchived(pid, {
+                      threadId: tid,
+                      title: prevTh.title,
+                      prevTriage: prevTh.triage,
+                    });
+                    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+                    undoTimerRef.current = window.setTimeout(() => {
+                      useAppStore.getState().setUndoArchived(pid, null);
+                    }, 5000);
+                  }
+                  if (activeThreadId === tid) {
+                    setStreamItems(next[0]?.items ?? []);
+                  }
+                })
+                .catch(err => setAlert((err as Error).message));
+            }}
+            onUndoArchive={() => {
+              const pid = activeProjectRef.current;
+              const client = clientRef.current;
+              if (!pid || !client || !undoArchived) return;
+              void client
+                .request<ResearchThread>(
+                  "thread.restore",
+                  { threadId: undoArchived.threadId, triage: undoArchived.prevTriage },
+                  { projectId: pid },
+                )
+                .then(restored => {
+                  const cur = useAppStore.getState().getSlice(pid).threads;
+                  useAppStore
+                    .getState()
+                    .setProjectThreads(
+                      pid,
+                      [restored, ...cur.filter(x => x.threadId !== restored.threadId)],
+                      restored.threadId,
+                    );
+                  useAppStore.getState().setUndoArchived(pid, null);
+                  setStreamItems(restored.items ?? []);
+                })
+                .catch(() => {});
+            }}
+            onOpenCustomAcpModal={() => setCustomAcpModalOpen(true)}
+            onDecideApproval={(pid, approvalId, decision: ApprovalDecision) => {
+              void clientRef.current
+                ?.request("harness.approval.decide", { approvalId, decision }, { projectId: pid })
+                .catch(err => setAlert((err as Error).message));
+            }}
+            onInspectInboxItem={item => {
+              if (item.projectId !== activeProjectId) {
+                void subscribeToProject(item.projectId);
+              }
+              setInspectorTab(item.kind === "objection" ? "graph" : "evidence");
+            }}
+            onProbeHarnesses={() => {
+              void clientRef.current
+                ?.request<{ results: any[] }>("harness.profile.probe", { checkVersion: false })
+                .then(res => {
+                  const map: Record<string, { cliStatus: string; authStatus: string }> = {};
+                  for (const r of res.results ?? []) {
+                    map[r.profileId] = { cliStatus: r.cliStatus, authStatus: r.authStatus };
+                  }
+                  setProbeMap(map);
+                })
+                .catch(() => {});
+            }}
+            onSetAgentLang={setAgentLang}
+            onSetManuscriptLang={setManuscriptLang}
+          />
+        )}
 
         <CenterStage
           locale={locale}
@@ -974,6 +1224,11 @@ export function App() {
           mode={mode}
           permissionMode={permissionMode}
           prompt={prompt}
+          draftStash={draftStash}
+          promptHistory={promptHistory}
+          workspaceFiles={workspaceFiles}
+          searchOpen={threadSearchOpen}
+          searchQuery={threadSearchQuery}
           sendingTurn={sendingTurn}
           busy={busy}
           connected={connection === "connected"}
@@ -1003,48 +1258,136 @@ export function App() {
             setActiveSessionId(null);
           }}
           onChangePrompt={setPrompt}
-          onSendTurn={() => void handleSendTurn()}
+          onStashDraft={() => {
+            const pid = activeProjectRef.current;
+            if (!pid || !prompt.trim()) return;
+            useAppStore.getState().stashDraft(pid, prompt);
+            setPrompt("");
+          }}
+          onRestoreDraft={idx => {
+            const pid = activeProjectRef.current;
+            if (!pid) return;
+            const d = useAppStore.getState().popDraft(pid, idx);
+            if (d) setPrompt(d);
+          }}
+          onChangeSearchQuery={setThreadSearchQuery}
+          onCloseSearch={() => {
+            setThreadSearchOpen(false);
+            setThreadSearchQuery("");
+          }}
+          onSendTurn={() => {
+            const pid = activeProjectRef.current;
+            if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
+            void handleSendTurn();
+          }}
+          onQueueTurn={() => {
+            const pid = activeProjectRef.current;
+            const client = clientRef.current;
+            if (!pid || !client || !activeSessionId || !prompt.trim()) return;
+            const text = prompt.trim();
+            useAppStore.getState().pushPromptHistory(pid, text);
+            setPrompt("");
+            void client
+              .request(
+                "harness.turn.queue",
+                { sessionId: activeSessionId, prompt: text, mode: mode === "build" ? "research" : mode },
+                { projectId: pid },
+              )
+              .catch(err => setAlert((err as Error).message));
+          }}
+          onSteerTurn={() => {
+            const pid = activeProjectRef.current;
+            const client = clientRef.current;
+            if (!pid || !client || !activeSessionId || !prompt.trim()) return;
+            const text = prompt.trim();
+            useAppStore.getState().pushPromptHistory(pid, text);
+            setPrompt("");
+            void client
+              .request(
+                "harness.turn.steer",
+                { sessionId: activeSessionId, prompt: text, mode: mode === "build" ? "research" : mode },
+                { projectId: pid },
+              )
+              .catch(err => setAlert((err as Error).message));
+          }}
           onCancelTurn={() => void handleCancelTurn()}
+          onApprovePlan={planId => {
+            const pid = activeProjectRef.current;
+            const client = clientRef.current;
+            if (!pid || !client) return;
+            void client
+              .request<ProposedPlan>("harness.plan.approve", { planId }, { projectId: pid })
+              .then(updated => {
+                setStreamItems(prev => {
+                  const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: updated } : it));
+                  persistActiveThread(next);
+                  return next;
+                });
+              })
+              .catch(err => setAlert((err as Error).message));
+          }}
+          onRejectPlan={planId => {
+            const pid = activeProjectRef.current;
+            const client = clientRef.current;
+            if (!pid || !client) return;
+            void client
+              .request<ProposedPlan>("harness.plan.reject", { planId }, { projectId: pid })
+              .then(updated => {
+                setStreamItems(prev => {
+                  const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: updated } : it));
+                  persistActiveThread(next);
+                  return next;
+                });
+              })
+              .catch(err => setAlert((err as Error).message));
+          }}
           onQuickOscillator={() => void handleRunOscillator()}
           onQuickChecks={() => void handleRunChecks()}
           onQuickCrossReview={() => void handleCrossReview()}
+          onVerifyStore={() => void handleVerifyStore()}
           onOpenEvidence={id => void handleLoadEvidence(id)}
         />
 
-        <RightInspector
-          locale={locale}
-          tab={inspectorTab}
-          onSelectTab={setInspectorTab}
-          summary={summary}
-          graph={graph}
-          comparison={comparison}
-          evidence={evidence}
-          filter={filter}
-          onChangeFilter={setFilter}
-          reasons={reasons}
-          onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
-          busy={busy}
-          connected={connection === "connected"}
-          outbox={outbox}
-          onDecideReview={handleDecideReview}
-          onRetryOutbox={entry => void submitReview(entry, true)}
-          onLoadEvidence={id => void handleLoadEvidence(id)}
-          onDecideObjection={(revId, objId, status) => void handleDecideObjection(revId, objId, status)}
-          workspaceFiles={workspaceFiles}
-          selectedFile={selectedFile}
-          onReadFile={rel => {
-            const pid = activeProjectRef.current;
-            if (!pid) return;
-            void clientRef.current
-              ?.request("workspace.files.read", { path: rel }, { projectId: pid })
-              .then(setSelectedFile)
-              .catch(err => setAlert((err as Error).message));
-          }}
-          gitStatus={gitStatus}
-          diffResult={diffResult}
-          notebook={notebook}
-          onRefreshWorkspace={() => void refreshWorkspace()}
-        />
+        {rightRailOpen && (
+          <RightInspector
+            locale={locale}
+            tab={inspectorTab}
+            onSelectTab={setInspectorTab}
+            summary={summary}
+            graph={graph}
+            comparison={comparison}
+            evidence={evidence}
+            filter={filter}
+            onChangeFilter={setFilter}
+            reasons={reasons}
+            onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
+            busy={busy}
+            connected={connection === "connected"}
+            outbox={outbox}
+            onDecideReview={handleDecideReview}
+            onRetryOutbox={entry => void submitReview(entry, true)}
+            onLoadEvidence={id => void handleLoadEvidence(id)}
+            onDecideObjection={(revId, objId, status) => void handleDecideObjection(revId, objId, status)}
+            workspaceFiles={workspaceFiles}
+            selectedFile={selectedFile}
+            onReadFile={rel => {
+              const pid = activeProjectRef.current;
+              if (!pid) return;
+              void clientRef.current
+                ?.request("workspace.files.read", { path: rel }, { projectId: pid })
+                .then(setSelectedFile)
+                .catch(err => setAlert((err as Error).message));
+            }}
+            gitStatus={gitStatus}
+            diffResult={diffResult}
+            notebook={notebook}
+            onRefreshWorkspace={() => void refreshWorkspace()}
+            onInsertDiffComment={(filePath, lineNum, lineText) => {
+              const snippet = `<file path="${filePath}"/> L${lineNum}: \`${lineText.trim().slice(0, 80)}\`\n`;
+              setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
+            }}
+          />
+        )}
       </div>
 
       <BottomDrawer
@@ -1082,6 +1425,27 @@ export function App() {
         open={paletteOpen}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <CustomAcpModal
+        locale={locale}
+        open={customAcpModalOpen}
+        onClose={() => setCustomAcpModalOpen(false)}
+        onSubmit={async profile => {
+          const client = clientRef.current;
+          if (!client) return;
+          await client.request("harness.profile.register", {
+            profile: {
+              ...profile,
+              transport: "acp",
+              builtin: false,
+              envRefs: [],
+              tier: "experimental",
+            },
+          });
+          const catalog = await client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list");
+          setHarnesses(catalog.profiles ?? []);
+        }}
       />
     </div>
   );

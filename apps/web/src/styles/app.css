@@ -971,3 +971,243 @@ html[data-desktop="darwin"] .topbar {
     grid-template-columns: 200px minmax(280px, 1fr) minmax(320px, 380px);
   }
 }
+
+/* --- V-05.1 PR-E: Collapsible rails, responsive 820x520, Triage, Welcome Card, Composer & xyflow --- */
+.workspace-grid.hide-left {
+  grid-template-columns: 1fr minmax(320px, 38%);
+}
+.workspace-grid.hide-right {
+  grid-template-columns: 248px 1fr;
+}
+.workspace-grid.hide-left.hide-right {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 960px) {
+  .workspace-grid {
+    grid-template-columns: 200px 1fr minmax(260px, 36%);
+  }
+}
+
+@media (max-width: 840px) {
+  .workspace-grid {
+    grid-template-columns: 185px 1fr 260px;
+  }
+  .topbar {
+    padding: 0 6px;
+  }
+}
+
+.icon-only {
+  padding: 4px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.active-toggle {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.triage-group {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.triage-group-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 2px 4px;
+}
+.thread-row {
+  padding: 2px 4px;
+  gap: 4px;
+}
+.thread-select-btn {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  padding: 3px 4px;
+  text-align: left;
+}
+.thread-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.thread-actions {
+  display: flex;
+  gap: 2px;
+  opacity: 0.65;
+}
+.thread-row:hover .thread-actions {
+  opacity: 1;
+}
+
+.welcome-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.welcome-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.welcome-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  text-align: left;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.welcome-action:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.welcome-action span {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.thread-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.thread-search-bar input {
+  flex: 1;
+  font-size: 12px;
+}
+
+.selection-toolbar {
+  position: fixed;
+  z-index: 800;
+  display: flex;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.draft-stash-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+
+.composer-autocomplete {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 150px;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 4px;
+}
+
+.proposed-plan-steps {
+  margin: 4px 0 8px 18px;
+  padding: 0;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.xyflow-graph-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.xyflow-canvas {
+  width: 100%;
+  height: 250px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.diff-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 220px;
+  overflow: auto;
+}
+.diff-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.diff-line-text {
+  white-space: pre;
+  overflow-x: auto;
+}
+.diff-add {
+  background: rgba(34, 197, 94, 0.14);
+}
+.diff-del {
+  background: rgba(239, 68, 68, 0.14);
+}
+.diff-meta {
+  color: var(--accent);
+}
+.diff-comment-btn {
+  opacity: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+.diff-line:hover .diff-comment-btn {
+  opacity: 1;
+}
+
+.acp-modal {
+  padding: 16px;
+}
+.acp-modal-title {
+  margin: 0 0 12px 0;
+  font-size: 15px;
+}
+.acp-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acp-modal-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.model-picker-portal {
+  bottom: auto !important;
+  right: auto !important;
+}
