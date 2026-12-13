@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient } from "../apps/server/src/index.ts";
 import { listPendingInboxItems } from "../packages/domain/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { deriveScientificStatuses, type AttemptSummaryLike } from "../apps/web/src/lib/scientificStatus.ts";
+import {
+  alignChecksForComparison,
+  deriveScientificStatuses,
+  type AttemptSummaryLike,
+} from "../apps/web/src/lib/scientificStatus.ts";
 import { ScientificSelectionManager } from "../apps/web/src/lib/scientificSelection.ts";
 import { buildOverlaySvgModel, parseOscillatorSvg } from "../apps/web/src/lib/svgOverlay.ts";
 import { deriveGitSurfaceState, parseUnifiedDiff } from "../apps/web/src/lib/diffParser.ts";
@@ -550,4 +554,27 @@ test("PR-B2 Perf Benchmark (30 iterations): 1,000 attempts & 10,000 events -> fi
   const lookupP95 = p95(lookupTimes);
   assert.ok(filterP95 <= 100, `Expected filter/status p95 <= 100ms, got ${filterP95.toFixed(2)}ms`);
   assert.ok(lookupP95 <= 200, `Expected cached lookup p95 <= 200ms, got ${lookupP95.toFixed(2)}ms`);
+});
+
+test("PR-B2.2 P1-2: alignChecksForComparison preserves 4 independent checks (including same-name checks) & separates differing A/B tolerances", () => {
+  const leftChecks = [
+    { name: "CAS residual", engine: "cas", criterion: "|res| < 1e-12", observed: 0, tolerance: 1e-12, passed: true },
+    { name: "CAS residual", engine: "sympy-alt", criterion: "|res2| < 1e-9", observed: 1e-11, tolerance: 1e-9, passed: true },
+    { name: "Pint SI units", engine: "units", criterion: "s == s", observed: "s", passed: true },
+    { name: "SciPy trajectory", engine: "ode", criterion: "max|dx| < tol", observed: 1e-5, tolerance: 1e-4, unit: "m", passed: true },
+  ];
+  const rightChecks = [
+    { name: "CAS residual", engine: "cas", criterion: "|res| < 1e-12", observed: 0, tolerance: 1e-12, passed: true },
+    { name: "CAS residual", engine: "sympy-alt", criterion: "|res2| < 1e-9", observed: 2e-11, tolerance: 1e-9, passed: true },
+    { name: "Pint SI units", engine: "units", criterion: "s == s", observed: "s", passed: true },
+    { name: "SciPy trajectory", engine: "ode", criterion: "max|dx| < tol", observed: 2e-7, tolerance: 1e-6, unit: "m", passed: true },
+  ];
+
+  const rows = alignChecksForComparison(leftChecks, rightChecks);
+  assert.equal(rows.length, 4, "All 4 checks (including 2 sharing the name 'CAS residual') must be preserved");
+  const scipyRow = rows.find(r => r.name === "SciPy trajectory");
+  assert.ok(scipyRow);
+  assert.equal(scipyRow.tolerancesDiffer, true, "Differing A/B tolerances (1e-4 vs 1e-6) must be flagged");
+  assert.ok(scipyRow.leftToleranceText.includes("0.0001") || scipyRow.leftToleranceText.includes("1e-4"));
+  assert.ok(scipyRow.rightToleranceText.includes("0.000001") || scipyRow.rightToleranceText.includes("1e-6"));
 });

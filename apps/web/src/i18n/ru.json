@@ -386,5 +386,20 @@
   "graph.kindArtifact": "артефакт",
   "graph.kindCheck": "проверка",
   "graph.kindReview": "рецензия",
-  "graph.kindObjection": "возражение"
+  "graph.kindObjection": "возражение",
+  "param.displacementM": "Смещение, м",
+  "param.toleranceM": "Допуск, м",
+  "settings.cliInstalled": "Установлен",
+  "settings.cliMissing": "Не найден",
+  "settings.authConfigDetected": "Конфиг найден",
+  "settings.authNeedsLogin": "Нужен вход",
+  "settings.authUnknown": "Неизвестно",
+  "settings.reviewerUnavailableWarn": "Выбранный харнес-рецензент «{name}» сейчас недоступен ({reason}). Отправка слепой рецензии не сработает, пока не готовы CLI и авторизация.",
+  "settings.modelsCount": "Моделей: {count}",
+  "settings.refreshModels": "Модели",
+  "acpModal.editTitle": "Редактировать профиль ACP",
+  "acpModal.save": "Сохранить",
+  "acpModal.invalidIdError": "Идентификатор профиля должен иметь формат acp:<slug> (строчные латинские буквы, цифры, дефис, 2–48 символов).",
+  "acpModal.edit": "Изменить",
+  "acpModal.remove": "Удалить"
 }

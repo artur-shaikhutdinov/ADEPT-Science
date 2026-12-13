@@ -29,6 +29,7 @@ type Props = {
   preview: EvidencePacketPreview | null;
   loadingPreview: boolean;
   harnesses: HarnessProfile[];
+  probeMap?: Record<string, { cliStatus: string; authStatus: string }>;
   modelsByProfile: Record<string, HarnessModelsResult>;
   reviewerHarness: string;
   reviewerModelPin: string;
@@ -132,6 +133,28 @@ export function ReviewDispatchModal(props: Props) {
                   ))}
               </select>
             </label>
+            {(() => {
+              const revProf = props.harnesses.find(h => h.id === props.reviewerHarness);
+              const revProbe = props.probeMap?.[props.reviewerHarness];
+              if (!revProbe || (revProbe.cliStatus !== "missing" && revProbe.authStatus !== "needs-login")) {
+                return null;
+              }
+              const reason =
+                revProbe.cliStatus === "missing"
+                  ? t("settings.cliMissing")
+                  : t("settings.authNeedsLogin");
+              return (
+                <div className="banner warn" style={{ padding: "6px 8px", fontSize: 11.5 }} data-testid="reviewer-unavailable-warn">
+                  <AlertTriangle size={13} />
+                  <span>
+                    {t("settings.reviewerUnavailableWarn", {
+                      name: revProf?.name ?? props.reviewerHarness,
+                      reason,
+                    })}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
           {props.preview && (

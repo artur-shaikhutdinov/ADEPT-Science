@@ -85,6 +85,8 @@ function controls(action, payload) {
     hasCompareChecksTable: Boolean(byId("compare-checks-table")),
     needsYouText: document.querySelector(".left-rail")?.textContent ?? "",
     activeTabGraph: byId("tab-graph")?.getAttribute("aria-current") === "true",
+    reviewerSelectValue: byId("settings-reviewer-harness-select")?.value ?? "",
+    hasAcpModalError: Boolean(byId("acp-modal-error")),
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
       return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;

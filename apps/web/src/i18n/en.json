@@ -386,5 +386,20 @@
   "graph.kindArtifact": "artifact",
   "graph.kindCheck": "check",
   "graph.kindReview": "review",
-  "graph.kindObjection": "objection"
+  "graph.kindObjection": "objection",
+  "param.displacementM": "Displacement, m",
+  "param.toleranceM": "Tolerance, m",
+  "settings.cliInstalled": "Installed",
+  "settings.cliMissing": "Missing",
+  "settings.authConfigDetected": "Config detected",
+  "settings.authNeedsLogin": "Login required",
+  "settings.authUnknown": "Unknown",
+  "settings.reviewerUnavailableWarn": "Selected reviewer harness '{name}' is currently unavailable ({reason}). Cross-review dispatch will fail until CLI/auth is ready.",
+  "settings.modelsCount": "{count} models",
+  "settings.refreshModels": "Models",
+  "acpModal.editTitle": "Edit Custom ACP Harness",
+  "acpModal.save": "Save changes",
+  "acpModal.invalidIdError": "Profile ID must match acp:<slug> (lowercase letters, digits, hyphens, 2–48 chars).",
+  "acpModal.edit": "Edit",
+  "acpModal.remove": "Remove"
 }

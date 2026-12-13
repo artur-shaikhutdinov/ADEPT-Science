@@ -85,8 +85,17 @@ try {
     await win.run("click", "palette-action-lang-en");
     await win.state(s => s.connection === "Connected", "EN restored via Command Palette");
 
-    // 1b. Open dedicated SettingsView and return cleanly to workspace.
+    // 1b. Open dedicated SettingsView, verify Custom ACP inline validation error on INVALID ID, persist reviewer policy & return cleanly.
     await win.run("click", "btn-open-settings");
+    await win.run("click", "btn-add-custom-acp");
+    await win.run("type", { id: "acp-modal-id", value: "INVALID" });
+    await win.run("type", { id: "acp-modal-name", value: "Bad ACP" });
+    await win.run("type", { id: "acp-modal-exec", value: "missing-cli" });
+    await win.run("click", "acp-modal-submit");
+    await win.state(s => s.hasAcpModalError, "CustomAcpModal displayed visible inline validation error for INVALID ID");
+    await win.run("key", "Escape");
+    await win.run("click", "settings-tab-science");
+    await win.run("select", { id: "settings-reviewer-harness-select", value: "acp:mock-reviewer" });
     await win.run("click", "settings-back-btn");
     await win.state(s => s.connection === "Connected", "SettingsView returned cleanly to workspace");
 
@@ -312,11 +321,20 @@ try {
       s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
       "reconnected Desktop agrees with CLI and restores persisted thread items",
     );
+    // PR-B2.2 P1-1: Verify reviewer harness policy persisted across full Electron restart
+    await win.run("click", "btn-open-settings");
+    await win.run("click", "settings-tab-science");
+    const persistedPolicy = await win.state(
+      s => s.reviewerSelectValue === "acp:mock-reviewer",
+      "persisted reviewerHarness restored after Desktop restart",
+    );
+    await win.run("click", "settings-back-btn");
     record("desktop-cli-reconnect-agreement", {
       cliSequence: cliState.sequence,
       cliAccepted: cliState.accepted,
       desktopSequence: reconnected.sequence,
       threadHistoryRestored: reconnected.streamText.includes("SymPy"),
+      reviewerPolicyPersisted: persistedPolicy.reviewerSelectValue === "acp:mock-reviewer",
     });
   } finally {
     await win.close();

@@ -1,20 +1,27 @@
 import React from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Cpu,
   Globe,
   Keyboard,
   Moon,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
+  Trash2,
   Wifi,
   WifiOff,
 } from "lucide-react";
-import type { HarnessProfile, PermissionMode } from "../../../../packages/contracts/src/browser.ts";
+import type {
+  HarnessModelsResult,
+  HarnessProfile,
+  PermissionMode,
+} from "../../../../packages/contracts/src/browser.ts";
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
@@ -29,6 +36,8 @@ type Props = {
   connection: ConnectionState;
   harnesses: HarnessProfile[];
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
+  modelsByProfile?: Record<string, HarnessModelsResult>;
+  loadingProfileId?: string | null;
   reviewerHarness: string;
   permissionMode: PermissionMode;
   activeTab: SettingsTab;
@@ -39,10 +48,28 @@ type Props = {
   onSetManuscriptLang: (loc: Locale) => void;
   onToggleTheme: () => void;
   onProbeHarnesses: () => void;
+  onLoadModels?: (profileId: string) => void;
   onOpenCustomAcpModal: () => void;
+  onEditCustomAcp?: (profile: HarnessProfile) => void;
+  onRemoveCustomAcp?: (profileId: string) => void;
   onSelectReviewerHarness: (id: string) => void;
   onResetPanelSizes: () => void;
 };
+
+function localizeCliStatus(locale: Locale, status?: string): string {
+  if (!status) return translate(locale, "settings.notProbed");
+  if (status === "found" || status === "installed") return translate(locale, "settings.cliInstalled");
+  if (status === "missing") return translate(locale, "settings.cliMissing");
+  return status;
+}
+
+function localizeAuthStatus(locale: Locale, status?: string): string {
+  if (!status) return "—";
+  if (status === "ready" || status === "authenticated") return translate(locale, "settings.authConfigDetected");
+  if (status === "needs-login") return translate(locale, "settings.authNeedsLogin");
+  if (status === "unknown") return translate(locale, "settings.authUnknown");
+  return status;
+}
 
 export function SettingsView(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
@@ -149,18 +176,20 @@ export function SettingsView(props: Props) {
                     const pr = props.probeMap[h.id];
                     const cliOk = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
                     const authOk = pr?.authStatus === "ready" || pr?.authStatus === "authenticated";
+                    const modelEntry = props.modelsByProfile?.[h.id];
+                    const modelCount = (modelEntry?.models ?? []).filter(m => Boolean(m.id)).length;
                     return (
-                      <div key={h.id} className="settings-row" data-testid={`settings-harness-${h.id}`}>
+                      <div key={h.id} className="settings-row" style={{ flexWrap: "wrap", gap: 8 }} data-testid={`settings-harness-${h.id}`}>
                         <div className="settings-row-meta">
                           <span className="settings-row-title">{h.name}</span>
                           <span className="settings-row-desc mono">{h.id}</span>
                         </div>
-                        <div className="row" style={{ gap: 6 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                           <span className={`pill ${pr ? (cliOk ? "ok" : "warn") : ""}`}>
-                            {t("settings.statusCli")}: {pr ? pr.cliStatus : t("settings.notProbed")}
+                            {t("settings.statusCli")}: {localizeCliStatus(props.locale, pr?.cliStatus)}
                           </span>
-                          <span className={`pill ${pr ? (authOk ? "ok" : "") : ""}`}>
-                            {t("settings.statusAuth")}: {pr ? pr.authStatus : "—"}
+                          <span className={`pill ${pr ? (authOk ? "ok" : pr.authStatus === "needs-login" ? "warn" : "") : ""}`}>
+                            {t("settings.statusAuth")}: {localizeAuthStatus(props.locale, pr?.authStatus)}
                           </span>
                           <span className="pill">
                             {t("settings.statusConformance")}: {t("settings.notVerified")}
@@ -168,6 +197,47 @@ export function SettingsView(props: Props) {
                           <span className="pill">
                             {t("settings.statusLive")}: {t("settings.notVerified")}
                           </span>
+                          {props.onLoadModels && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={props.loadingProfileId === h.id}
+                              onClick={() => props.onLoadModels?.(h.id)}
+                              data-testid={`btn-models-refresh-${h.id}`}
+                              style={{ fontSize: 11, padding: "2px 7px" }}
+                            >
+                              <RefreshCw size={11} className={props.loadingProfileId === h.id ? "spin" : ""} />
+                              <span>
+                                {modelEntry
+                                  ? t("settings.modelsCount", { count: modelCount })
+                                  : t("settings.refreshModels")}
+                              </span>
+                            </button>
+                          )}
+                          {!h.builtin && props.onEditCustomAcp && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => props.onEditCustomAcp?.(h)}
+                              data-testid={`btn-edit-acp-${h.id}`}
+                              style={{ fontSize: 11, padding: "2px 7px" }}
+                            >
+                              <Pencil size={11} />
+                              <span>{t("acpModal.edit")}</span>
+                            </button>
+                          )}
+                          {!h.builtin && props.onRemoveCustomAcp && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => props.onRemoveCustomAcp?.(h.id)}
+                              data-testid={`btn-remove-acp-${h.id}`}
+                              style={{ fontSize: 11, padding: "2px 7px", color: "var(--danger)" }}
+                            >
+                              <Trash2 size={11} />
+                              <span>{t("acpModal.remove")}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -274,6 +344,7 @@ export function SettingsView(props: Props) {
                       aria-label={t("center.reviewerHarness")}
                       value={props.reviewerHarness}
                       onChange={e => props.onSelectReviewerHarness(e.target.value)}
+                      data-testid="settings-reviewer-harness-select"
                     >
                       {props.harnesses.map(h => (
                         <option key={h.id} value={h.id}>
@@ -282,6 +353,29 @@ export function SettingsView(props: Props) {
                       ))}
                     </select>
                   </div>
+                  {(() => {
+                    const revProf = props.harnesses.find(h => h.id === props.reviewerHarness);
+                    const revProbe = props.probeMap[props.reviewerHarness];
+                    const revUnavailable =
+                      !revProf || revProbe?.cliStatus === "missing" || revProbe?.authStatus === "needs-login";
+                    if (!revUnavailable) return null;
+                    const reason = !revProf
+                      ? localizeCliStatus(props.locale, "missing")
+                      : revProbe?.cliStatus === "missing"
+                        ? localizeCliStatus(props.locale, "missing")
+                        : localizeAuthStatus(props.locale, "needs-login");
+                    return (
+                      <div className="banner warn" style={{ margin: "0 12px 10px", fontSize: 12 }} data-testid="reviewer-unavailable-warn">
+                        <AlertTriangle size={13} />
+                        <span>
+                          {t("settings.reviewerUnavailableWarn", {
+                            name: revProf?.name ?? props.reviewerHarness,
+                            reason,
+                          })}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <div className="settings-row">
                     <div className="settings-row-meta">
                       <span className="settings-row-title">{t("settings.permissionPolicyTitle")}</span>

@@ -172,8 +172,13 @@ function AppInner() {
     const last = loadThreadModelPrefs().__last__;
     return last?.harnessId || "codex";
   });
-  const [reviewerHarness, setReviewerHarness] = React.useState("kimi");
-  const [reviewerModelPin, setReviewerModelPin] = React.useState("");
+  const [reviewerHarness, setReviewerHarness] = React.useState<string>(() =>
+    readSaved<string>("adept.reviewerHarness", "kimi"),
+  );
+  const [reviewerModelPin, setReviewerModelPin] = React.useState<string>(() =>
+    readSaved<string>("adept.reviewerModelPin", ""),
+  );
+  const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
   const [modelPin, setModelPin] = React.useState(() => {
     const last = loadThreadModelPrefs().__last__;
     return last?.modelPin || "";
@@ -294,6 +299,13 @@ function AppInner() {
     resetPanel,
     resetAllPanels,
   } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem("adept.reviewerHarness", reviewerHarness);
+      localStorage.setItem("adept.reviewerModelPin", reviewerModelPin);
+    } catch {}
+  }, [reviewerHarness, reviewerModelPin]);
 
   useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
 
@@ -1862,6 +1874,8 @@ function AppInner() {
           connection={connection}
           harnesses={harnesses}
           probeMap={probeMap}
+          modelsByProfile={modelsByProfile}
+          loadingProfileId={loadingProfileId}
           reviewerHarness={reviewerHarness}
           permissionMode={permissionMode}
           activeTab={settingsTab}
@@ -1872,7 +1886,26 @@ function AppInner() {
           onSetManuscriptLang={setManuscriptLang}
           onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
           onProbeHarnesses={handleProbeHarnesses}
-          onOpenCustomAcpModal={() => setCustomAcpModalOpen(true)}
+          onLoadModels={id => handleLoadModels(id, true)}
+          onOpenCustomAcpModal={() => {
+            setEditingAcpProfile(null);
+            setCustomAcpModalOpen(true);
+          }}
+          onEditCustomAcp={prof => {
+            setEditingAcpProfile(prof);
+            setCustomAcpModalOpen(true);
+          }}
+          onRemoveCustomAcp={profileId => {
+            const client = clientRef.current;
+            if (!client) return;
+            void client
+              .request("harness.profile.remove", { profileId })
+              .then(() => client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"))
+              .then(catalog => {
+                setHarnesses(catalog.profiles ?? []);
+              })
+              .catch(err => setAlert((err as Error).message));
+          }}
           onSelectReviewerHarness={setReviewerHarness}
           onResetPanelSizes={resetAllPanels}
         />
@@ -2462,6 +2495,7 @@ function AppInner() {
         preview={reviewPreview}
         loadingPreview={loadingReviewPreview}
         harnesses={harnesses}
+        probeMap={probeMap}
         modelsByProfile={modelsByProfile}
         reviewerHarness={reviewerHarness}
         reviewerModelPin={reviewerModelPin}
@@ -2483,7 +2517,11 @@ function AppInner() {
       <CustomAcpModal
         locale={locale}
         open={customAcpModalOpen}
-        onClose={() => setCustomAcpModalOpen(false)}
+        editingProfile={editingAcpProfile}
+        onClose={() => {
+          setCustomAcpModalOpen(false);
+          setEditingAcpProfile(null);
+        }}
         onSubmit={async profile => {
           const client = clientRef.current;
           if (!client) return;
@@ -2498,6 +2536,7 @@ function AppInner() {
           });
           const catalog = await client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list");
           setHarnesses(catalog.profiles ?? []);
+          setEditingAcpProfile(null);
         }}
       />
     </div>
