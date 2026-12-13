@@ -1980,21 +1980,27 @@ html[data-desktop="darwin"] .settings-topbar {
 .tabs button {
   min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
 }
 
-@container right-inspector (max-width: 460px) {
+.tabs button .tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container right-inspector (max-width: 480px) {
   .tabs button {
-    padding: 6px 6px;
+    padding: 6px 5px;
     font-size: 11px;
-    gap: 4px;
+    gap: 3px;
   }
 }
 
-@container right-inspector (max-width: 390px) {
+@container right-inspector (max-width: 400px) {
   .tabs button .tab-label {
     display: none;
   }
   .tabs button {
-    padding: 6px 8px;
+    padding: 6px 7px;
   }
 }
