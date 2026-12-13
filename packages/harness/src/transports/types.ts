@@ -37,6 +37,8 @@ export type TurnRunResult = {
   text: string;
   usage?: TokenUsage;
   error?: string;
+  errorCode?: string;
+  hadPartialOutput?: boolean;
 };
 
 export interface HarnessTransportHandle {
@@ -45,7 +47,7 @@ export interface HarnessTransportHandle {
     model: string | null,
     permissionMode: PermissionMode,
     options?: TransportStartOptions,
-  ): Promise<{ remoteSessionId: string }>;
+  ): Promise<{ remoteSessionId: string; resolvedModel?: string }>;
   runTurn(opts: TurnRunOptions): Promise<TurnRunResult>;
   cancelTurn(turnId: string): Promise<void>;
   close(): Promise<void>;

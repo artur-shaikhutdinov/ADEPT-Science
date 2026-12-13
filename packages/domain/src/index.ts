@@ -1206,7 +1206,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
   for (const a of state.approvals.values()) {
     if (!a.decision) {
       items.push({
-        id: `approval:${a.approvalId}`,
+        id: `${state.projectId}::approval:${a.approvalId}`,
         kind: "approval",
         projectId: state.projectId,
         projectRoot,
@@ -1227,7 +1227,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
   for (const obj of state.objections.values()) {
     if (obj.status === "open" && obj.severity === "blocking") {
       items.push({
-        id: `objection:${obj.objectionId}`,
+        id: `${state.projectId}::objection:${obj.objectionId}`,
         kind: "objection",
         projectId: state.projectId,
         projectRoot,
@@ -1253,7 +1253,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
     if (!decided) {
       const elig = evaluateCandidateEligibility(state, id, bId);
       items.push({
-        id: `review:${id}`,
+        id: `${state.projectId}::review:${id}`,
         kind: "review",
         projectId: state.projectId,
         projectRoot,

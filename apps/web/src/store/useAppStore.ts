@@ -14,6 +14,39 @@ export type ProjectUiSlice = {
   undoArchived: { threadId: string; title: string; prevTriage: ResearchThread["triage"] } | null;
 };
 
+const ACTIVE_THREAD_STORAGE_KEY = "adept.activeThreadByProject.v1";
+
+function loadActiveThreadMap(): Record<string, string> {
+  try {
+    if (typeof window === "undefined") return {};
+    const raw = window.localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveActiveThreadId(projectId: string, threadId: string | null): void {
+  try {
+    if (typeof window === "undefined") return;
+    const map = loadActiveThreadMap();
+    if (threadId) {
+      map[projectId] = threadId;
+    } else {
+      delete map[projectId];
+    }
+    window.localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function pickDefaultThreadId(threads: ResearchThread[]): string | null {
+  if (threads.length === 0) return null;
+  const nonSettled = threads.find(th => th.triage !== "settled");
+  return (nonSettled ?? threads[0]).threadId;
+}
+
 function emptySlice(): ProjectUiSlice {
   return {
     threads: [],
@@ -57,6 +90,11 @@ type AppUiState = {
   setActiveThreadId: (projectId: string, threadId: string | null) => void;
   updateActiveThreadItems: (
     projectId: string,
+    updater: (prev: ThreadMessageItem[]) => ThreadMessageItem[],
+  ) => ThreadMessageItem[];
+  updateThreadItemsById: (
+    projectId: string,
+    threadId: string,
     updater: (prev: ThreadMessageItem[]) => ThreadMessageItem[],
   ) => ThreadMessageItem[];
   setProjectStreamIds: (projectId: string, streamIds: string[]) => void;
@@ -109,12 +147,19 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   setProjectThreads: (projectId, threads, activeThreadId) =>
     set(s => {
       const prev = s.byProject[projectId] ?? emptySlice();
-      const nextActive =
-        activeThreadId !== undefined
-          ? activeThreadId
-          : prev.activeThreadId && threads.some(t => t.threadId === prev.activeThreadId)
-            ? prev.activeThreadId
-            : threads[0]?.threadId ?? null;
+      const savedMap = loadActiveThreadMap();
+      const savedTid = savedMap[projectId];
+      let nextActive: string | null;
+      if (activeThreadId !== undefined) {
+        nextActive = activeThreadId;
+      } else if (prev.activeThreadId && threads.some(t => t.threadId === prev.activeThreadId)) {
+        nextActive = prev.activeThreadId;
+      } else if (savedTid && threads.some(t => t.threadId === savedTid)) {
+        nextActive = savedTid;
+      } else {
+        nextActive = pickDefaultThreadId(threads);
+      }
+      saveActiveThreadId(projectId, nextActive);
       return {
         byProject: {
           ...s.byProject,
@@ -126,6 +171,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   setActiveThreadId: (projectId, threadId) =>
     set(s => {
       const prev = s.byProject[projectId] ?? emptySlice();
+      saveActiveThreadId(projectId, threadId);
       return {
         byProject: {
           ...s.byProject,
@@ -149,6 +195,30 @@ export const useAppStore = create<AppUiState>((set, get) => ({
         byProject: {
           ...s.byProject,
           [projectId]: { ...prev, threads: nextThreads, activeThreadId: tid },
+        },
+      };
+    });
+    return result;
+  },
+
+  updateThreadItemsById: (projectId, threadId, updater) => {
+    let result: ThreadMessageItem[] = [];
+    set(s => {
+      const prev = s.byProject[projectId] ?? emptySlice();
+      const found = prev.threads.some(th => th.threadId === threadId);
+      if (!found) {
+        result = updater([]);
+        return s;
+      }
+      const nextThreads = prev.threads.map(th => {
+        if (th.threadId !== threadId) return th;
+        result = updater(th.items);
+        return { ...th, items: result, updatedAt: new Date().toISOString() };
+      });
+      return {
+        byProject: {
+          ...s.byProject,
+          [projectId]: { ...prev, threads: nextThreads },
         },
       };
     });

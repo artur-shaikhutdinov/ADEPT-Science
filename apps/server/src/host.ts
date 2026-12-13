@@ -30,8 +30,10 @@ import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
+  ModelHealthStore,
   probeHarnessProfile,
   ProfileStore,
+  resolveCodexAccountKey,
   type ProbeEnv,
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
@@ -141,6 +143,7 @@ export class HostServer {
 
   private readonly lock: DatabaseSync;
   private readonly profiles: ProfileStore;
+  private readonly modelHealth: ModelHealthStore;
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
@@ -172,6 +175,7 @@ export class HostServer {
     this.ipcEndpoint = hostIpcAddress(this.hostDir);
     this.daemonEntry = path.resolve(options.daemonEntry ?? fileURLToPath(import.meta.url));
     this.profiles = new ProfileStore(this.hostDir);
+    this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -376,7 +380,10 @@ export class HostServer {
     const supervisor = new ScriptSupervisor(project, resolved);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
-    const harness = new HarnessManager(project, this.profiles, this.probeEnv, { scienceMcpPath });
+    const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
+      scienceMcpPath,
+      modelHealth: this.modelHealth,
+    });
     const terminals = new TerminalManager(project.projectId, resolved);
     const threads = new ThreadStore(project.projectId, project.dir);
     const jobs = new LogJobs(project.dir);
@@ -534,6 +541,65 @@ export class HostServer {
         };
       case "host.projects.list":
         return { projects: this.listProjectsSummary() };
+      case "host.sample.open": {
+        const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
+        if (kind !== "oscillator") {
+          throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
+        }
+        const sampleRoot = path.join(this.hostDir, "samples", "oscillator");
+        const rt = this.openProject(sampleRoot);
+        const markerPath = path.join(rt.project.dir, "sample-project.json");
+        if (!fs.existsSync(markerPath)) {
+          fs.writeFileSync(
+            markerPath,
+            JSON.stringify({ schema: 1, kind: "oscillator", managedByHost: true }, null, 2),
+          );
+        }
+        rt.project.assertHealthy();
+        if (!rt.demoBusy) {
+          rt.demoBusy = true;
+          try {
+            await runOscillatorWorkflow(
+              rt.project,
+              { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
+              this.science,
+            );
+            const sumAfterR1 = rt.project.summary();
+            const r1Attempt = sumAfterR1.attempts.find(a => a.id === "R1");
+            const r1Decided = Boolean(r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined);
+            if (!sumAfterR1.accepted && !r1Decided) {
+              rt.project.reviewBinding({
+                projectId: rt.projectId,
+                requestId: "demo/accept-R1",
+                bindingId: defaultBindingId,
+                candidate: "R1",
+                decision: "Accepted",
+                expectedAccepted: null,
+                expectedTarget: sumAfterR1.target,
+              });
+            }
+            await runOscillatorWorkflow(
+              rt.project,
+              { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
+              this.science,
+            );
+            await runOscillatorWorkflow(
+              rt.project,
+              { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
+              this.science,
+            );
+          } finally {
+            rt.demoBusy = false;
+          }
+        }
+        return {
+          projectId: rt.projectId,
+          root: rt.root,
+          sequence: rt.project.events.length,
+          summary: rt.project.summary(),
+          sampleMarker: true,
+        };
+      }
       case "host.projects.open": {
         if (typeof p.root !== "string" || !p.root.trim()) {
           throw new ServiceError("INVALID_REQUEST", "root path is required");
@@ -584,6 +650,15 @@ export class HostServer {
       case "project.demo": {
         const rt = this.requireProject(projectId);
         rt.project.assertHealthy();
+        if (p.requireSampleMarker) {
+          const markerPath = path.join(rt.project.dir, "sample-project.json");
+          if (!fs.existsSync(markerPath)) {
+            throw new ServiceError(
+              "INVALID_REQUEST",
+              "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
+            );
+          }
+        }
         if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
         rt.demoBusy = true;
         try {
@@ -1215,15 +1290,40 @@ export class HostServer {
         const refresh = Boolean(p.refresh);
         const TTL_MS = 5 * 60 * 1000;
         const now = Date.now();
+        const homeDir = this.probeEnv.homeDir ?? os.homedir();
         if (p.profileId) {
           const pid = String(p.profileId);
           const prof = this.profiles.get(pid);
           if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+          const healthSnap = this.modelHealth.getSnapshot(prof.id, accountKey, now);
           const cached = this.modelCache.get(pid);
           if (!refresh && cached && now - cached.fetchedAt < TTL_MS) {
-            return cached.result;
+            const base = cached.result;
+            const unavailSet = new Set(healthSnap.unavailableModels.map(u => u.id));
+            const resolvedDefault =
+              healthSnap.lastVerifiedModel && !unavailSet.has(healthSnap.lastVerifiedModel)
+                ? healthSnap.lastVerifiedModel
+                : base.configuredDefaultModel && !unavailSet.has(base.configuredDefaultModel)
+                  ? base.configuredDefaultModel
+                  : undefined;
+            const unavailCfg = base.configuredDefaultModel
+              ? healthSnap.unavailableModels.find(u => u.id === base.configuredDefaultModel)
+              : undefined;
+            return {
+              ...base,
+              models: (base.models ?? []).map((m: any) =>
+                m.id === ""
+                  ? { ...m, label: resolvedDefault ? `${prof.name} Default (${resolvedDefault})` : `${prof.name} Default` }
+                  : m,
+              ),
+              ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
+              verifiedModels: healthSnap.verifiedModels,
+              unavailableModels: healthSnap.unavailableModels,
+              ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
+            };
           }
-          const res = await discoverHarnessModels(prof, this.probeEnv);
+          const res = await discoverHarnessModels(prof, this.probeEnv, process.cwd(), healthSnap);
           this.modelCache.set(pid, { fetchedAt: now, result: res });
           return res;
         }

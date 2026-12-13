@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye, X } from "lucide-react";
+import { ArrowLeft, CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye, X } from "lucide-react";
 import type {
   AdversarialReview,
   ClientOutboxEntry,
@@ -21,6 +21,7 @@ type Props = {
   locale: Locale;
   width: number;
   isOverlay: boolean;
+  isFullscreen?: boolean;
   onCloseOverlay?: () => void;
   tab: InspectorTab;
   onSelectTab: (tab: InspectorTab) => void;
@@ -82,19 +83,27 @@ export function RightInspector(props: Props) {
 
   return (
     <aside
-      className={`pane right-pane ${props.isOverlay ? "pane-overlay-right" : ""}`}
-      style={props.isOverlay ? undefined : { width: props.width }}
+      className={`pane right-pane ${props.isFullscreen ? "pane-fullscreen-right" : props.isOverlay ? "pane-overlay-right" : ""}`}
+      style={props.isOverlay || props.isFullscreen ? undefined : { width: props.width }}
       data-testid="right-inspector"
     >
       <nav className="tabs">
-        {props.isOverlay && props.onCloseOverlay && (
+        {(props.isOverlay || props.isFullscreen) && props.onCloseOverlay && (
           <button
             type="button"
-            className="ghost icon-only"
+            className={props.isFullscreen ? "ghost" : "ghost icon-only"}
             onClick={props.onCloseOverlay}
-            aria-label={t("acpModal.cancel")}
+            aria-label={t("overlay.back")}
+            data-testid="overlay-back-btn"
           >
-            <X size={13} />
+            {props.isFullscreen ? (
+              <>
+                <ArrowLeft size={13} />
+                <span>{t("overlay.back")}</span>
+              </>
+            ) : (
+              <X size={13} />
+            )}
           </button>
         )}
         <button

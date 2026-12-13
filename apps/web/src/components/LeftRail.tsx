@@ -2,6 +2,7 @@ import React from "react";
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   Check,
   CheckCircle2,
   FolderOpen,
@@ -22,6 +23,7 @@ import type {
   ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 
 export type ProjectSummaryItem = {
   projectId: string;
@@ -35,6 +37,7 @@ type Props = {
   theme: "dark" | "light";
   width: number;
   isOverlay: boolean;
+  isFullscreen?: boolean;
   projects: ProjectSummaryItem[];
   activeProjectId: string | null;
   threads: ResearchThread[];
@@ -56,10 +59,7 @@ type Props = {
   onCloseOverlay?: () => void;
 };
 
-function baseName(p: string): string {
-  const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts.at(-1) || p;
-}
+
 
 export function LeftRail(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
@@ -75,14 +75,28 @@ export function LeftRail(props: Props) {
 
   return (
     <aside
-      className={`pane left-pane ${props.isOverlay ? "pane-overlay-left" : ""}`}
-      style={props.isOverlay ? undefined : { width: props.width }}
+      className={`pane left-pane ${props.isFullscreen ? "pane-fullscreen-left" : props.isOverlay ? "pane-overlay-left" : ""}`}
+      style={props.isOverlay || props.isFullscreen ? undefined : { width: props.width }}
       data-testid="left-rail"
     >
       <div className="pane-scroll">
         <section>
           <div className="section-header">
-            <span>{t("rail.projects")}</span>
+            <div className="row" style={{ gap: 6 }}>
+              {props.isFullscreen && props.onCloseOverlay && (
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ padding: "2px 6px", fontSize: 11.5 }}
+                  onClick={props.onCloseOverlay}
+                  data-testid="overlay-back-btn"
+                >
+                  <ArrowLeft size={12} />
+                  <span>{t("overlay.back")}</span>
+                </button>
+              )}
+              <span>{t("rail.projects")}</span>
+            </div>
             <div className="row" style={{ gap: 2 }}>
               <button
                 type="button"
@@ -94,12 +108,13 @@ export function LeftRail(props: Props) {
               >
                 <FolderOpen size={13} />
               </button>
-              {props.isOverlay && props.onCloseOverlay && (
+              {props.isOverlay && !props.isFullscreen && props.onCloseOverlay && (
                 <button
                   type="button"
                   className="ghost icon-only"
                   onClick={props.onCloseOverlay}
-                  aria-label={t("acpModal.cancel")}
+                  aria-label={t("overlay.back")}
+                  data-testid="overlay-back-btn"
                 >
                   <X size={13} />
                 </button>
@@ -112,10 +127,11 @@ export function LeftRail(props: Props) {
               type="button"
               className={`list-item ${p.projectId === props.activeProjectId ? "active" : ""}`}
               onClick={() => props.onSelectProject(p.projectId)}
+              title={p.root}
               data-testid={`project-item-${p.projectId}`}
             >
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {baseName(p.root)}
+                {formatProjectDisplayName(p.root, props.projects)}
               </span>
               <span className="pill mono">{p.sequence}</span>
             </button>
@@ -219,14 +235,25 @@ export function LeftRail(props: Props) {
             props.inbox.map(item => {
               const rawApprovalId =
                 item.kind === "approval"
-                  ? String(item.payload?.approvalId || item.id.replace(/^approval:/, ""))
+                  ? String(item.payload?.approvalId || item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, ""))
                   : "";
-              const busyApproval = rawApprovalId ? Boolean(pendingApprovals[rawApprovalId]) : false;
+              const approvalKey = rawApprovalId ? `${item.projectId}::${rawApprovalId}` : "";
+              const busyApproval = approvalKey ? Boolean(pendingApprovals[approvalKey]) : false;
               const triggerApproval = (decision: ApprovalDecision) => {
-                if (!rawApprovalId || busyApproval) return;
-                setPendingApprovals(prev => ({ ...prev, [rawApprovalId]: true }));
+                if (!rawApprovalId || !approvalKey || busyApproval) return;
+                setPendingApprovals(prev => ({ ...prev, [approvalKey]: true }));
                 props.onDecideApproval(item.projectId, rawApprovalId, decision);
               };
+              const projObj = props.projects.find(p => p.projectId === item.projectId);
+              const projBadge = projObj
+                ? formatProjectDisplayName(projObj.root, props.projects)
+                : item.projectId.slice(0, 8);
+              const kindLabel =
+                item.kind === "approval"
+                  ? t("inbox.approvalScope")
+                  : item.kind === "objection"
+                    ? t("inbox.kindObjection")
+                    : t("inbox.kindReview");
               return (
                 <div
                   key={item.id}
@@ -236,12 +263,17 @@ export function LeftRail(props: Props) {
                   <div className="row-between">
                     <span className={`pill ${item.kind === "approval" ? "danger" : "warn"}`}>
                       {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
-                      <span>{item.kind === "approval" ? t("inbox.approvalScope") : item.kind}</span>
+                      <span>{kindLabel}</span>
                     </span>
-                    {item.kind === "approval" && typeof item.payload?.permissionMode === "string" && (
-                      <span className="pill mono">{String(item.payload.permissionMode)}</span>
-                    )}
+                    <span className="pill mono" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
+                      {projBadge}
+                    </span>
                   </div>
+                  {item.kind === "approval" && typeof item.payload?.permissionMode === "string" && (
+                    <div className="row">
+                      <span className="pill mono">{String(item.payload.permissionMode)}</span>
+                    </div>
+                  )}
                   <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
                   {item.kind === "approval" ? (
                     <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
