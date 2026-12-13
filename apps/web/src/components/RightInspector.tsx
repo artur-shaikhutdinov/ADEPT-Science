@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye } from "lucide-react";
+import { CheckCircle2, FileCode2, FileDiff, GitBranch, MessageSquarePlus, Network, RotateCcw, BookOpen, Eye, X } from "lucide-react";
 import type {
   AdversarialReview,
   ClientOutboxEntry,
@@ -19,6 +19,9 @@ export type InspectorTab = "evidence" | "diff" | "graph" | "notebook";
 
 type Props = {
   locale: Locale;
+  width: number;
+  isOverlay: boolean;
+  onCloseOverlay?: () => void;
   tab: InspectorTab;
   onSelectTab: (tab: InspectorTab) => void;
   summary: any;
@@ -78,8 +81,22 @@ export function RightInspector(props: Props) {
   );
 
   return (
-    <aside className="pane">
+    <aside
+      className={`pane right-pane ${props.isOverlay ? "pane-overlay-right" : ""}`}
+      style={props.isOverlay ? undefined : { width: props.width }}
+      data-testid="right-inspector"
+    >
       <nav className="tabs">
+        {props.isOverlay && props.onCloseOverlay && (
+          <button
+            type="button"
+            className="ghost icon-only"
+            onClick={props.onCloseOverlay}
+            aria-label={t("acpModal.cancel")}
+          >
+            <X size={13} />
+          </button>
+        )}
         <button
           aria-current={props.tab === "evidence"}
           onClick={() => props.onSelectTab("evidence")}

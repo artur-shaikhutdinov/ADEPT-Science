@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ProposedPlan, ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
 import type { DrawerTab } from "../components/BottomDrawer.tsx";
 import type { InspectorTab } from "../components/RightInspector.tsx";
+import type { SettingsTab } from "../components/SettingsView.tsx";
 
 export type ProjectUiSlice = {
   threads: ResearchThread[];
@@ -28,6 +29,8 @@ function emptySlice(): ProjectUiSlice {
 type AppUiState = {
   leftRailOpen: boolean;
   rightRailOpen: boolean;
+  viewMode: "workspace" | "settings";
+  settingsTab: SettingsTab;
   drawerOpen: boolean;
   drawerTab: DrawerTab;
   inspectorTab: InspectorTab;
@@ -39,6 +42,8 @@ type AppUiState = {
 
   setLeftRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setRightRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setViewMode: (mode: "workspace" | "settings") => void;
+  setSettingsTab: (tab: SettingsTab) => void;
   setDrawerOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setDrawerTab: (tab: DrawerTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
@@ -68,6 +73,8 @@ type AppUiState = {
 export const useAppStore = create<AppUiState>((set, get) => ({
   leftRailOpen: true,
   rightRailOpen: true,
+  viewMode: "workspace",
+  settingsTab: "harnesses",
   drawerOpen: false,
   drawerTab: "terminal",
   inspectorTab: "evidence",
@@ -81,6 +88,8 @@ export const useAppStore = create<AppUiState>((set, get) => ({
     set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
   setRightRailOpen: v =>
     set(s => ({ rightRailOpen: typeof v === "function" ? v(s.rightRailOpen) : v })),
+  setViewMode: viewMode => set({ viewMode }),
+  setSettingsTab: settingsTab => set({ settingsTab }),
   setDrawerOpen: v =>
     set(s => ({ drawerOpen: typeof v === "function" ? v(s.drawerOpen) : v })),
   setDrawerTab: drawerTab => set({ drawerTab }),

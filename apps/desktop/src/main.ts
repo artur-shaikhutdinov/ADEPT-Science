@@ -69,9 +69,9 @@ ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "ligh
   try {
     nativeTheme.themeSource = theme === "light" ? "light" : "dark";
     win.setTitleBarOverlay?.({
-      color: theme === "light" ? "#ffffff" : "#12151c",
-      symbolColor: theme === "light" ? "#141824" : "#edf1f8",
-      height: 44,
+      color: theme === "light" ? "#f4f4f6" : "#101013",
+      symbolColor: theme === "light" ? "#111114" : "#f4f4f6",
+      height: 40,
     });
   } catch {}
 });
@@ -107,11 +107,11 @@ app
       height: 860,
       minWidth: 820,
       minHeight: 520,
-      backgroundColor: "#0c0e13",
+      backgroundColor: "#0a0a0c",
       autoHideMenuBar: true,
       titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
       ...(process.platform !== "darwin"
-        ? { titleBarOverlay: { color: "#12151c", symbolColor: "#edf1f8", height: 44 } }
+        ? { titleBarOverlay: { color: "#101013", symbolColor: "#f4f4f6", height: 40 } }
         : {}),
       webPreferences: {
         preload,

@@ -1,6 +1,7 @@
 import React from "react";
 import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-react";
 import { translate, type Locale } from "../i18n/index.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { TerminalPane, type TerminalChunk } from "./TerminalPane.tsx";
 
 export type DrawerTab = "terminal" | "wire" | "logs";
@@ -9,9 +10,15 @@ type Props = {
   locale: Locale;
   theme: "dark" | "light";
   open: boolean;
+  height: number;
+  isOverlay: boolean;
+  resizing: boolean;
   tab: DrawerTab;
   onToggleOpen: () => void;
   onSelectTab: (tab: DrawerTab) => void;
+  onStartResize: (e: React.MouseEvent) => void;
+  onNudgeHeight: (delta: number) => void;
+  onResetHeight: () => void;
   terminalId: string | null;
   terminalChunks: TerminalChunk[];
   terminalOutput: string;
@@ -31,15 +38,54 @@ export function BottomDrawer(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
 
+  useLayer({
+    id: "bottom-drawer",
+    active: props.open,
+    priority: LAYER_PRIORITY.DRAWER,
+    onEscape: () => {
+      if (props.open) props.onToggleOpen();
+    },
+    restoreFocus: false,
+  });
+
   return (
-    <section className={`drawer ${props.open ? "" : "collapsed"}`} data-testid="bottom-drawer">
+    <section
+      className={`drawer ${props.open ? "" : "collapsed"} ${props.open && props.isOverlay ? "drawer-overlay" : ""}`}
+      style={props.open ? { height: props.height } : undefined}
+      data-testid="bottom-drawer"
+    >
+      {props.open && (
+        <div
+          className={`resize-handle-h ${props.resizing ? "active" : ""}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("resize.bottomDrawer")}
+          aria-valuenow={props.height}
+          tabIndex={0}
+          title={t("resize.bottomDrawer")}
+          data-testid="resize-bottom-drawer"
+          onMouseDown={props.onStartResize}
+          onDoubleClick={props.onResetHeight}
+          onKeyDown={e => {
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              props.onNudgeHeight(24);
+            } else if (e.key === "ArrowDown") {
+              e.preventDefault();
+              props.onNudgeHeight(-24);
+            }
+          }}
+        />
+      )}
+
       <div className="drawer-header">
         <div className="row">
-          <button className="ghost" onClick={props.onToggleOpen} data-testid="drawer-toggle">
+          <button type="button" className="ghost" onClick={props.onToggleOpen} data-testid="drawer-toggle">
             {props.open ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-            {t("drawer.toggle")}
+            <span>{t("drawer.toggle")}</span>
           </button>
           <button
+            type="button"
             className="ghost"
             aria-current={props.tab === "terminal"}
             onClick={() => {
@@ -49,9 +95,10 @@ export function BottomDrawer(props: Props) {
             data-testid="drawer-tab-terminal"
           >
             <Terminal size={12} />
-            {t("drawer.terminal")}
+            <span>{t("drawer.terminal")}</span>
           </button>
           <button
+            type="button"
             className="ghost"
             aria-current={props.tab === "wire"}
             onClick={() => {
@@ -61,9 +108,12 @@ export function BottomDrawer(props: Props) {
             data-testid="drawer-tab-wire"
           >
             <Radio size={12} />
-            {t("drawer.wire")} ({props.wireRecords.length})
+            <span>
+              {t("drawer.wire")} ({props.wireRecords.length})
+            </span>
           </button>
           <button
+            type="button"
             className="ghost"
             aria-current={props.tab === "logs"}
             onClick={() => {
@@ -73,7 +123,7 @@ export function BottomDrawer(props: Props) {
             data-testid="drawer-tab-logs"
           >
             <ScrollText size={12} />
-            {t("drawer.logs")}
+            <span>{t("drawer.logs")}</span>
           </button>
         </div>
         <span id="cursor" hidden data-count={props.logState.count} />
@@ -85,12 +135,12 @@ export function BottomDrawer(props: Props) {
             <>
               <div className="row">
                 {!props.terminalId ? (
-                  <button className="primary" onClick={props.onOpenTerminal} data-testid="terminal-open-btn">
-                    {t("drawer.openTerminal")}
+                  <button type="button" className="primary" onClick={props.onOpenTerminal} data-testid="terminal-open-btn">
+                    <span>{t("drawer.openTerminal")}</span>
                   </button>
                 ) : (
-                  <button className="danger" onClick={props.onCloseTerminal} data-testid="terminal-close-btn">
-                    {t("drawer.closeTerminal")}
+                  <button type="button" className="danger" onClick={props.onCloseTerminal} data-testid="terminal-close-btn">
+                    <span>{t("drawer.closeTerminal")}</span>
                   </button>
                 )}
               </div>
@@ -126,15 +176,16 @@ export function BottomDrawer(props: Props) {
             <>
               {props.showBenchControls && (
                 <div className="row">
-                  <button disabled={props.logState.job?.state === "running"} onClick={props.onRunLoad}>
-                    {t("drawer.runLoad")}
+                  <button type="button" disabled={props.logState.job?.state === "running"} onClick={props.onRunLoad}>
+                    <span>{t("drawer.runLoad")}</span>
                   </button>
                   <button
+                    type="button"
                     className="danger"
                     disabled={props.logState.job?.state !== "running"}
                     onClick={props.onCancelLoad}
                   >
-                    {t("drawer.cancelTree")}
+                    <span>{t("drawer.cancelTree")}</span>
                   </button>
                   <span className="muted mono">
                     {t("drawer.linesStatus", {

@@ -85,6 +85,11 @@ try {
     await win.run("click", "palette-action-lang-en");
     await win.state(s => s.connection === "Connected", "EN restored via Command Palette");
 
+    // 1b. Open dedicated SettingsView and return cleanly to workspace.
+    await win.run("click", "btn-open-settings");
+    await win.run("click", "settings-back-btn");
+    await win.state(s => s.connection === "Connected", "SettingsView returned cleanly to workspace");
+
     // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify REAL agent KaTeX rendering (no synthetic wantsFormula).
     await win.run("click", "model-picker-trigger");
     await win.run("click", "provider-tab-acp:mock-author");
@@ -120,10 +125,12 @@ try {
     await win.run("click", "terminal-close-btn");
     record("diff-and-terminal", { diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"), terminalOk: termState.terminalText.includes("V05_TERMINAL_OK") });
 
-    // 4. Run oscillator suite + SymPy CAS & Pint SI checks.
+    // 4. Run oscillator suite + SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
     await win.run("click", "tab-evidence");
+    await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
     await win.state(s => s.cards === 3 && s.canAccept, "oscillator R1/R2/unit-error committed");
+    await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-checks");
     const checkState = await win.state(s => s.streamText.includes("SymPy") && s.streamText.includes("Pint"), "SymPy + Pint cards rendered");
     record("oscillator-and-checks", { cards: checkState.cards });
@@ -160,6 +167,7 @@ try {
     await win.run("click", "tab-evidence");
     await win.state(s => s.canAccept, "R2 unblocked after objection addressed");
 
+    await win.run("click", "btn-scientific-actions");
     await win.run("select", { id: "reviewer-harness-select", value: "acp:mock-reviewer" });
     await win.run("click", "btn-cross-review");
     const reviewState = await win.state(

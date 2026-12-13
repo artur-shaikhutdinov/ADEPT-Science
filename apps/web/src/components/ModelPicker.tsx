@@ -8,6 +8,7 @@ import type {
   PermissionMode,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
 export type ReasoningEffort = string;
 export type SpeedMode = "standard" | "fast";
@@ -80,18 +81,24 @@ export function ModelPicker(props: Props) {
   const searchRef = React.useRef<HTMLInputElement>(null);
   const [popoverStyle, setPopoverStyle] = React.useState<React.CSSProperties>({});
 
+  useLayer({
+    id: "model-picker-popover",
+    active: open,
+    priority: LAYER_PRIORITY.POPOVER,
+    onEscape: () => setOpen(false),
+  });
+
   const updatePopoverPos = React.useCallback(() => {
     const triggerEl = rootRef.current;
     if (!triggerEl) return;
     const rect = triggerEl.getBoundingClientRect();
-    const width = Math.min(680, window.innerWidth - 24);
-    const height = Math.min(390, window.innerHeight - 24);
+    const width = Math.min(660, window.innerWidth - 24);
+    const height = Math.min(410, window.innerHeight - 24);
     const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
     const top = Math.max(12, rect.top - height - 8);
     setPopoverStyle({ position: "fixed", left, top, width, zIndex: 900 });
   }, []);
 
-  // Fetch live models for the active harness on mount / switch, and whenever a provider tab is opened.
   React.useEffect(() => {
     if (props.selectedHarness && !props.modelsByProfile[props.selectedHarness]) {
       props.onLoadModels(props.selectedHarness, false);
@@ -149,28 +156,25 @@ export function ModelPicker(props: Props) {
         setOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onDocClick);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("resize", updatePopoverPos);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
-      window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", updatePopoverPos);
     };
   }, [open, updatePopoverPos]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9") {
-        const idx = Number(e.key) - 1;
-        const favChoices = allChoices.filter(c => favorites.includes(modelKey(c.harnessId, c.modelId)));
-        const target = favChoices[idx];
-        if (target) {
-          e.preventDefault();
-          props.onSelectModel(target.harnessId, target.modelId);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code.startsWith("Digit")) {
+        const digit = Number(e.code.replace("Digit", ""));
+        if (digit >= 1 && digit <= 9) {
+          const favChoices = allChoices.filter(c => favorites.includes(modelKey(c.harnessId, c.modelId)));
+          const target = favChoices[digit - 1];
+          if (target) {
+            e.preventDefault();
+            props.onSelectModel(target.harnessId, target.modelId);
+          }
         }
       }
     };
@@ -206,7 +210,7 @@ export function ModelPicker(props: Props) {
   const efforts =
     activeChoice?.reasoningEfforts && activeChoice.reasoningEfforts.length > 0
       ? activeChoice.reasoningEfforts
-      : ["low", "medium", "high", "xhigh"];
+      : ["low", "medium", "high"];
 
   const currentTabInfo = providerTab !== "favorites" ? props.modelsByProfile[providerTab] : undefined;
   const isLoadingTab = providerTab !== "favorites" && props.loadingProfileId === providerTab;
@@ -229,7 +233,6 @@ export function ModelPicker(props: Props) {
         <Sparkles size={12} className="accent-icon" />
         <strong>{activeHarnessName}</strong>
         <span className="muted">· {activeModelLabel}</span>
-        <span className="muted">· {effortLabel(props.locale, props.reasoning)}</span>
         <ChevronDown size={12} />
       </button>
 
@@ -237,195 +240,188 @@ export function ModelPicker(props: Props) {
         createPortal(
           <div
             ref={popoverRef}
-            className="model-picker-popover model-picker-portal"
+            className="model-picker-popover"
             style={popoverStyle}
             data-testid="model-picker-popover"
           >
-          <div className="model-picker-body">
-            {/* Left readable provider list with full harness names */}
-            <div className="picker-rail">
-              <button
-                type="button"
-                className={`picker-rail-btn ${providerTab === "favorites" ? "active" : ""}`}
-                onClick={() => setProviderTab("favorites")}
-                data-testid="provider-tab-favorites"
-              >
-                <Star size={13} />
-                <span className="picker-rail-name">{t("picker.favorites")}</span>
-              </button>
-              {props.harnesses.map(h => {
-                const pr = props.probeMap[h.id];
-                const isReady = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
-                return (
-                  <button
-                    key={h.id}
-                    type="button"
-                    className={`picker-rail-btn ${providerTab === h.id ? "active" : ""}`}
-                    onClick={() => setProviderTab(h.id)}
-                    title={`${h.name} (${h.id})`}
-                    data-testid={`provider-tab-${h.id}`}
-                  >
-                    <Terminal size={12} className="muted" />
-                    <span className="picker-rail-name">{h.name}</span>
-                    {isReady && <span className="rail-dot" />}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Center search + real discovered models */}
-            <div className="picker-models">
-              <div className="picker-search">
-                <Search size={13} className="muted" />
-                <input
-                  ref={searchRef}
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                  placeholder={t("picker.searchPlaceholder")}
-                  data-testid="model-search-input"
-                />
-                {providerTab !== "favorites" && (
-                  <button
-                    type="button"
-                    className="ghost"
-                    style={{ padding: "2px 4px" }}
-                    disabled={isLoadingTab}
-                    onClick={() => props.onLoadModels(providerTab, true)}
-                    title={t("picker.refreshModels")}
-                    data-testid="model-refresh-btn"
-                  >
-                    <RefreshCw size={12} className={isLoadingTab ? "spin" : ""} />
-                  </button>
-                )}
-              </div>
-
-              <div className="picker-list">
-                {isLoadingTab && (
-                  <div className="picker-hint row">
-                    <Loader2 size={13} className="spin" />
-                    <span>{t("picker.loadingModels")}</span>
-                  </div>
-                )}
-
-                {!isLoadingTab && currentTabInfo?.status === "auth_required" && (
-                  <div className="picker-hint">{t("picker.authRequired")}</div>
-                )}
-                {!isLoadingTab && currentTabInfo?.status === "not_installed" && (
-                  <div className="picker-hint">{t("picker.notInstalled")}</div>
-                )}
-
-                {visibleChoices.map((c, idx) => {
-                  const k = modelKey(c.harnessId, c.modelId);
-                  const isActive = c.harnessId === props.selectedHarness && c.modelId === props.modelPin;
-                  const isFav = favorites.includes(k);
+            <div className="model-picker-body">
+              <div className="picker-rail" data-testid="model-picker-rail">
+                <button
+                  type="button"
+                  className={`picker-rail-btn ${providerTab === "favorites" ? "active" : ""}`}
+                  onClick={() => setProviderTab("favorites")}
+                  data-testid="provider-tab-favorites"
+                >
+                  <Star size={13} />
+                  <span className="picker-rail-name">{t("picker.favorites")}</span>
+                </button>
+                {props.harnesses.map(h => {
+                  const pr = props.probeMap[h.id];
+                  const isReady = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
                   return (
-                    <div
-                      key={k}
-                      className={`picker-row ${isActive ? "active" : ""}`}
-                      onClick={() => {
-                        props.onSelectModel(c.harnessId, c.modelId);
-                        setOpen(false);
-                      }}
-                      title={c.description || c.modelId || c.label}
-                      data-testid={`model-option-${c.harnessId}-${c.modelId || "default"}`}
+                    <button
+                      key={h.id}
+                      type="button"
+                      className={`picker-rail-btn ${providerTab === h.id ? "active" : ""}`}
+                      onClick={() => setProviderTab(h.id)}
+                      title={`${h.name} (${h.id})`}
+                      data-testid={`provider-tab-${h.id}`}
                     >
-                      <span className="picker-row-label">
-                        {providerTab === "favorites" ? `${c.harnessName} · ${c.label}` : c.label}
-                      </span>
-                      {providerTab === "favorites" && idx < 9 && (
-                        <span className="muted mono" style={{ fontSize: 10 }}>
-                          Ctrl+{idx + 1}
-                        </span>
-                      )}
-                      {isActive && <Check size={12} className="ok-icon" />}
-                      <button
-                        type="button"
-                        className={`ghost fav-btn ${isFav ? "fav" : ""}`}
-                        onClick={e => {
-                          e.stopPropagation();
-                          toggleFavorite(k);
-                        }}
-                        title={t("picker.favorites")}
-                      >
-                        <Star size={11} />
-                      </button>
-                    </div>
+                      <Terminal size={12} className="muted" />
+                      <span className="picker-rail-name">{h.name}</span>
+                      {isReady && <span className="rail-dot" />}
+                    </button>
                   );
                 })}
+              </div>
 
-                {q && (
-                  <div
-                    className="picker-row"
-                    onClick={() => {
-                      props.onSelectModel(targetHarnessForCustom, query.trim());
-                      setQuery("");
-                      setOpen(false);
-                    }}
-                    data-testid="model-option-custom"
+              <div className="picker-models">
+                <div className="picker-search">
+                  <Search size={13} className="muted" />
+                  <input
+                    ref={searchRef}
+                    value={query}
+                    onChange={e => setQuery(e.target.value)}
+                    placeholder={t("picker.searchPlaceholder")}
+                    data-testid="model-search-input"
+                  />
+                  {providerTab !== "favorites" && (
+                    <button
+                      type="button"
+                      className="ghost icon-only"
+                      disabled={isLoadingTab}
+                      onClick={() => props.onLoadModels(providerTab, true)}
+                      title={t("picker.refreshModels")}
+                      aria-label={t("picker.refreshModels")}
+                      data-testid="model-refresh-btn"
+                    >
+                      <RefreshCw size={12} className={isLoadingTab ? "spin" : ""} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="picker-list">
+                  {isLoadingTab && (
+                    <div className="picker-hint row">
+                      <Loader2 size={13} className="spin" />
+                      <span>{t("picker.loadingModels")}</span>
+                    </div>
+                  )}
+
+                  {!isLoadingTab && currentTabInfo?.status === "auth_required" && (
+                    <div className="picker-hint">{t("picker.authRequired")}</div>
+                  )}
+                  {!isLoadingTab && currentTabInfo?.status === "not_installed" && (
+                    <div className="picker-hint">{t("picker.notInstalled")}</div>
+                  )}
+
+                  {visibleChoices.map((c, idx) => {
+                    const k = modelKey(c.harnessId, c.modelId);
+                    const isActive = c.harnessId === props.selectedHarness && c.modelId === props.modelPin;
+                    const isFav = favorites.includes(k);
+                    return (
+                      <div
+                        key={k}
+                        className={`picker-row ${isActive ? "active" : ""}`}
+                        onClick={() => {
+                          props.onSelectModel(c.harnessId, c.modelId);
+                          setOpen(false);
+                        }}
+                        title={c.description || c.modelId || c.label}
+                        data-testid={`model-option-${c.harnessId}-${c.modelId || "default"}`}
+                      >
+                        <span className="picker-row-label">
+                          {providerTab === "favorites" ? `${c.harnessName} · ${c.label}` : c.label}
+                        </span>
+                        {providerTab === "favorites" && idx < 9 && (
+                          <span className="muted mono" style={{ fontSize: 10 }}>
+                            Ctrl+{idx + 1}
+                          </span>
+                        )}
+                        {isActive && <Check size={12} className="ok-icon" />}
+                        <button
+                          type="button"
+                          className={`ghost fav-btn ${isFav ? "fav" : ""}`}
+                          onClick={e => {
+                            e.stopPropagation();
+                            toggleFavorite(k);
+                          }}
+                          title={t("picker.favorites")}
+                          aria-label={t("picker.favorites")}
+                        >
+                          <Star size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {q && (
+                    <div
+                      className="picker-row"
+                      onClick={() => {
+                        props.onSelectModel(targetHarnessForCustom, query.trim());
+                        setQuery("");
+                        setOpen(false);
+                      }}
+                      data-testid="model-option-custom"
+                    >
+                      <span className="picker-row-label">
+                        {t("picker.useCustom", { model: query.trim() })}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Honest disabled reasoning column until V-06 adapter forwarding */}
+              <div className="picker-reasoning">
+                <div className="picker-col-header">
+                  <span>{t("picker.reasoning")}</span>
+                </div>
+                {efforts.map(eff => (
+                  <button
+                    key={eff}
+                    type="button"
+                    className="picker-reason-btn"
+                    disabled
+                    title={t("picker.v06OptionsNote")}
+                    data-testid={`reasoning-${eff}`}
                   >
-                    <span className="picker-row-label">
-                      {t("picker.useCustom", { model: query.trim() })}
-                    </span>
-                  </div>
-                )}
+                    <span>{effortLabel(props.locale, eff)}</span>
+                  </button>
+                ))}
+                <div className="picker-hint">{t("picker.v06OptionsNote")}</div>
               </div>
             </div>
 
-            {/* Right reasoning column (dynamic per selected model) */}
-            <div className="picker-reasoning">
-              <div className="picker-col-header">
-                <span>{t("picker.reasoning")}</span>
-              </div>
-              {efforts.map(eff => (
-                <button
-                  key={eff}
-                  type="button"
-                  className={`picker-reason-btn ${props.reasoning === eff ? "active" : ""}`}
-                  onClick={() => props.onChangeReasoning(eff)}
-                  data-testid={`reasoning-${eff}`}
-                >
-                  <span>{effortLabel(props.locale, eff)}</span>
-                  {props.reasoning === eff && <Check size={12} />}
+            <div className="model-picker-footer" data-testid="model-picker-footer">
+              <div className="lang-group" title={t("picker.v06OptionsNote")}>
+                <button type="button" className="active" disabled>
+                  <span>{t("picker.speedStandard")}</span>
                 </button>
-              ))}
-            </div>
-          </div>
+                <button type="button" disabled>
+                  <Zap size={11} />
+                  <span>{t("picker.speedFast")}</span>
+                </button>
+              </div>
 
-          <div className="model-picker-footer">
-            <div className="lang-group">
-              <button
-                type="button"
-                className={props.speed === "standard" ? "active" : ""}
-                onClick={() => props.onChangeSpeed("standard")}
-              >
-                {t("picker.speedStandard")}
-              </button>
-              <button
-                type="button"
-                className={props.speed === "fast" ? "active" : ""}
-                onClick={() => props.onChangeSpeed("fast")}
-              >
-                <Zap size={11} />
-                {t("picker.speedFast")}
-              </button>
+              <div className="row">
+                <Shield size={12} className="muted" />
+                <select
+                  aria-label={t("settings.permissionPolicyTitle")}
+                  value={props.permissionMode}
+                  onChange={e => props.onChangePermissionMode(e.target.value as PermissionMode)}
+                  data-testid="composer-permission"
+                  style={{ padding: "3px 6px", fontSize: 12 }}
+                >
+                  <option value="supervised">{t("center.permSupervised")}</option>
+                  <option value="auto-edit">{t("center.permAutoEdit")}</option>
+                  <option value="auto">{t("center.permAuto")}</option>
+                  <option value="full">{t("center.permFull")}</option>
+                </select>
+              </div>
             </div>
-
-            <div className="row">
-              <Shield size={12} className="muted" />
-              <select
-                value={props.permissionMode}
-                onChange={e => props.onChangePermissionMode(e.target.value as PermissionMode)}
-                data-testid="composer-permission"
-                style={{ padding: "3px 6px", fontSize: 12 }}
-              >
-                <option value="supervised">{t("center.permSupervised")}</option>
-                <option value="auto-edit">{t("center.permAutoEdit")}</option>
-                <option value="auto">{t("center.permAuto")}</option>
-                <option value="full">{t("center.permFull")}</option>
-              </select>
-            </div>
-          </div>
-        </div>,
+          </div>,
           document.body,
         )}
     </div>

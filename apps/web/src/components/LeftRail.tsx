@@ -7,17 +7,16 @@ import {
   FolderOpen,
   Inbox,
   MessageSquarePlus,
+  Moon,
   Pin,
-  Plus,
-  RefreshCw,
   RotateCcw,
+  Settings,
   ShieldAlert,
-  TerminalSquare,
+  Sun,
   X,
 } from "lucide-react";
 import type {
   ApprovalDecision,
-  HarnessProfile,
   InboxItem,
   ResearchThread,
   ThreadTriageBucket,
@@ -33,16 +32,15 @@ export type ProjectSummaryItem = {
 
 type Props = {
   locale: Locale;
-  agentLang: Locale;
-  manuscriptLang: Locale;
+  theme: "dark" | "light";
+  width: number;
+  isOverlay: boolean;
   projects: ProjectSummaryItem[];
   activeProjectId: string | null;
   threads: ResearchThread[];
   activeThreadId: string | null;
   undoArchived: { threadId: string; title: string; prevTriage: ThreadTriageBucket } | null;
   inbox: InboxItem[];
-  harnesses: HarnessProfile[];
-  probeMap: Record<string, { cliStatus: string; authStatus: string }>;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
   onSelectThread: (threadId: string) => void;
@@ -50,12 +48,12 @@ type Props = {
   onSetThreadTriage: (threadId: string, triage: ThreadTriageBucket) => void;
   onArchiveThread: (threadId: string) => void;
   onUndoArchive: () => void;
-  onOpenCustomAcpModal: () => void;
   onDecideApproval: (projectId: string, approvalId: string, decision: ApprovalDecision) => void;
   onInspectInboxItem: (item: InboxItem) => void;
-  onProbeHarnesses: () => void;
-  onSetAgentLang: (loc: Locale) => void;
-  onSetManuscriptLang: (loc: Locale) => void;
+  onOpenSettings: () => void;
+  onSetLocale: (loc: Locale) => void;
+  onToggleTheme: () => void;
+  onCloseOverlay?: () => void;
 };
 
 function baseName(p: string): string {
@@ -76,19 +74,42 @@ export function LeftRail(props: Props) {
   };
 
   return (
-    <aside className="pane">
+    <aside
+      className={`pane left-pane ${props.isOverlay ? "pane-overlay-left" : ""}`}
+      style={props.isOverlay ? undefined : { width: props.width }}
+      data-testid="left-rail"
+    >
       <div className="pane-scroll">
         <section>
           <div className="section-header">
             <span>{t("rail.projects")}</span>
-            <button className="ghost" onClick={props.onOpenProject} data-testid="btn-open-project">
-              <FolderOpen size={13} />
-              {t("rail.openProject")}
-            </button>
+            <div className="row" style={{ gap: 2 }}>
+              <button
+                type="button"
+                className="ghost icon-only"
+                onClick={props.onOpenProject}
+                title={t("rail.openProject")}
+                aria-label={t("rail.openProject")}
+                data-testid="btn-open-project"
+              >
+                <FolderOpen size={13} />
+              </button>
+              {props.isOverlay && props.onCloseOverlay && (
+                <button
+                  type="button"
+                  className="ghost icon-only"
+                  onClick={props.onCloseOverlay}
+                  aria-label={t("acpModal.cancel")}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
           </div>
           {props.projects.map(p => (
             <button
               key={p.projectId}
+              type="button"
               className={`list-item ${p.projectId === props.activeProjectId ? "active" : ""}`}
               onClick={() => props.onSelectProject(p.projectId)}
               data-testid={`project-item-${p.projectId}`}
@@ -104,17 +125,23 @@ export function LeftRail(props: Props) {
         <section data-testid="thread-triage-sidebar">
           <div className="section-header">
             <span>{t("threads.title")}</span>
-            <button className="ghost" onClick={props.onCreateThread} data-testid="btn-new-thread" title="Ctrl+N">
-              <MessageSquarePlus size={12} />
-              {t("threads.new")}
+            <button
+              type="button"
+              className="ghost icon-only"
+              onClick={props.onCreateThread}
+              data-testid="btn-new-thread"
+              title={`${t("threads.new")} (Ctrl+N)`}
+              aria-label={t("threads.new")}
+            >
+              <MessageSquarePlus size={13} />
             </button>
           </div>
           {props.undoArchived && (
-            <div className="banner info" style={{ padding: "4px 6px", fontSize: 11, marginBottom: 4 }} data-testid="undo-archive-banner">
+            <div className="banner info" style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }} data-testid="undo-archive-banner">
               <span>{t("threads.archivedNotice", { title: props.undoArchived.title })}</span>
-              <button className="ghost" onClick={props.onUndoArchive} data-testid="btn-undo-archive">
+              <button type="button" className="ghost" onClick={props.onUndoArchive} data-testid="btn-undo-archive">
                 <RotateCcw size={11} />
-                {t("threads.undo")}
+                <span>{t("threads.undo")}</span>
               </button>
             </div>
           )}
@@ -123,7 +150,7 @@ export function LeftRail(props: Props) {
             if (list.length === 0) return null;
             return (
               <div key={bucket} className="triage-group" data-testid={`triage-bucket-${bucket}`}>
-                <div className="triage-group-label">{t(`threads.bucket.${bucket}` as any)}</div>
+                <div className="triage-group-label">{t(`threads.bucket.${bucket}` as Parameters<typeof translate>[1])}</div>
                 {list.map(th => (
                   <div
                     key={th.threadId}
@@ -131,32 +158,39 @@ export function LeftRail(props: Props) {
                     data-testid={`thread-item-${th.threadId}`}
                   >
                     <button
+                      type="button"
                       className="ghost thread-select-btn"
                       onClick={() => props.onSelectThread(th.threadId)}
                     >
                       <span className="thread-title">{th.title}</span>
-                      <span className="muted mono" style={{ fontSize: 10 }}>
+                      <span className="muted mono" style={{ fontSize: 10.5 }}>
                         {th.items.length}
                       </span>
                     </button>
                     <div className="thread-actions">
                       <button
+                        type="button"
                         className="ghost icon-only"
                         title={t("threads.pin")}
+                        aria-label={t("threads.pin")}
                         onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "pinned" ? "active" : "pinned")}
                       >
                         <Pin size={11} />
                       </button>
                       <button
+                        type="button"
                         className="ghost icon-only"
                         title={t("threads.settle")}
+                        aria-label={t("threads.settle")}
                         onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "settled" ? "active" : "settled")}
                       >
                         <CheckCircle2 size={11} />
                       </button>
                       <button
+                        type="button"
                         className="ghost icon-only"
                         title={t("threads.archive")}
+                        aria-label={t("threads.archive")}
                         onClick={() => props.onArchiveThread(th.threadId)}
                       >
                         <Archive size={11} />
@@ -173,12 +207,12 @@ export function LeftRail(props: Props) {
           <div className="section-header">
             <span className="row">
               <Inbox size={12} />
-              {t("rail.needsYou")}
+              <span>{t("rail.needsYou")}</span>
             </span>
             <span className={`pill ${props.inbox.length ? "warn" : "ok"}`}>{props.inbox.length}</span>
           </div>
           {props.inbox.length === 0 ? (
-            <p className="muted" style={{ margin: "4px 0" }}>
+            <p className="muted" style={{ margin: "4px 4px", fontSize: 12 }}>
               {t("rail.inboxEmpty")}
             </p>
           ) : (
@@ -202,7 +236,7 @@ export function LeftRail(props: Props) {
                   <div className="row-between">
                     <span className={`pill ${item.kind === "approval" ? "danger" : "warn"}`}>
                       {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
-                      {item.kind === "approval" ? t("inbox.approvalScope") : item.kind}
+                      <span>{item.kind === "approval" ? t("inbox.approvalScope") : item.kind}</span>
                     </span>
                     {item.kind === "approval" && typeof item.payload?.permissionMode === "string" && (
                       <span className="pill mono">{String(item.payload.permissionMode)}</span>
@@ -212,115 +246,91 @@ export function LeftRail(props: Props) {
                   {item.kind === "approval" ? (
                     <div className="row" style={{ flexWrap: "wrap", gap: 4 }}>
                       <button
+                        type="button"
                         className="ok"
                         disabled={busyApproval}
                         data-testid={`approval-allow-once-${rawApprovalId}`}
                         onClick={() => triggerApproval("allow-once")}
                       >
                         <Check size={12} />
-                        {t("rail.allowOnce")}
+                        <span>{t("rail.allowOnce")}</span>
                       </button>
                       <button
+                        type="button"
                         className="ghost"
                         disabled={busyApproval}
                         data-testid={`approval-allow-session-${rawApprovalId}`}
                         onClick={() => triggerApproval("allow-session")}
                       >
-                        {t("rail.allowSession")}
+                        <span>{t("rail.allowSession")}</span>
                       </button>
                       <button
+                        type="button"
                         className="danger"
                         disabled={busyApproval}
                         data-testid={`approval-deny-${rawApprovalId}`}
                         onClick={() => triggerApproval("deny")}
                       >
                         <X size={12} />
-                        {t("rail.deny")}
+                        <span>{t("rail.deny")}</span>
                       </button>
                     </div>
                   ) : (
-                    <button onClick={() => props.onInspectInboxItem(item)}>{t("rail.inspect")}</button>
+                    <button type="button" onClick={() => props.onInspectInboxItem(item)}>
+                      <span>{t("rail.inspect")}</span>
+                    </button>
                   )}
                 </div>
               );
             })
           )}
         </section>
+      </div>
 
-        <section>
-          <div className="section-header">
-            <span className="row">
-              <TerminalSquare size={12} />
-              {t("rail.harnesses")} ({props.harnesses.length})
-            </span>
-            <div className="row" style={{ gap: 4 }}>
-              <button className="ghost" onClick={props.onOpenCustomAcpModal} data-testid="btn-add-custom-acp">
-                <Plus size={12} />
-                {t("acpModal.trigger")}
-              </button>
-              <button className="ghost" onClick={props.onProbeHarnesses} data-testid="btn-probe-harnesses">
-                <RefreshCw size={12} />
-                {t("rail.probeAll")}
-              </button>
-            </div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            {props.harnesses.map(h => {
-              const pr = props.probeMap[h.id];
-              const ok = pr?.cliStatus === "found" || pr?.cliStatus === "installed";
-              return (
-                <div key={h.id} className="row-between" style={{ fontSize: 12, padding: "2px 4px" }}>
-                  <span>{h.name}</span>
-                  <span className={`pill ${pr ? (ok ? "ok" : "warn") : ""}`}>
-                    {pr ? pr.cliStatus : h.tier}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+      {/* T3-style compact bottom utility strip */}
+      <div className="sidebar-footer" data-testid="sidebar-footer">
+        <button
+          type="button"
+          className="ghost"
+          style={{ padding: "4px 7px", fontSize: 12 }}
+          onClick={props.onOpenSettings}
+          title={`${t("settings.openSettings")} (Ctrl+,)`}
+          data-testid="btn-open-settings"
+        >
+          <Settings size={14} />
+          <span>{t("settings.openSettings")}</span>
+        </button>
 
-        <section>
-          <div className="section-header">
-            <span>{t("rail.languages")}</span>
+        <div className="row-nowrap" style={{ gap: 5 }}>
+          <div className="lang-group" data-testid="lang-toggle">
+            <button
+              type="button"
+              className={props.locale === "en" ? "active" : ""}
+              onClick={() => props.onSetLocale("en")}
+              data-testid="lang-en"
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={props.locale === "ru" ? "active" : ""}
+              onClick={() => props.onSetLocale("ru")}
+              data-testid="lang-ru"
+            >
+              RU
+            </button>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
-            <div className="row-between">
-              <span className="muted">{t("rail.langAgent")}</span>
-              <div className="lang-group">
-                <button
-                  className={props.agentLang === "en" ? "active" : ""}
-                  onClick={() => props.onSetAgentLang("en")}
-                >
-                  EN
-                </button>
-                <button
-                  className={props.agentLang === "ru" ? "active" : ""}
-                  onClick={() => props.onSetAgentLang("ru")}
-                >
-                  RU
-                </button>
-              </div>
-            </div>
-            <div className="row-between">
-              <span className="muted">{t("rail.langManuscript")}</span>
-              <div className="lang-group">
-                <button
-                  className={props.manuscriptLang === "en" ? "active" : ""}
-                  onClick={() => props.onSetManuscriptLang("en")}
-                >
-                  EN
-                </button>
-                <button
-                  className={props.manuscriptLang === "ru" ? "active" : ""}
-                  onClick={() => props.onSetManuscriptLang("ru")}
-                >
-                  RU
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
+          <button
+            type="button"
+            className="ghost icon-only"
+            onClick={props.onToggleTheme}
+            data-testid="theme-toggle"
+            title={t("palette.toggleTheme")}
+            aria-label={t("palette.toggleTheme")}
+          >
+            {props.theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+        </div>
       </div>
     </aside>
   );

@@ -1,6 +1,7 @@
 import React from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { translate, type Locale } from "../i18n/index.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
 export type PaletteAction = {
   id: string;
@@ -20,18 +21,19 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const prevFocusRef = React.useRef<HTMLElement | null>(null);
+
+  useLayer({
+    id: "command-palette-modal",
+    active: open,
+    priority: LAYER_PRIORITY.MODAL,
+    onEscape: onClose,
+  });
 
   React.useEffect(() => {
     if (open) {
-      prevFocusRef.current = document.activeElement as HTMLElement | null;
       setQuery("");
       setActiveIndex(0);
       setTimeout(() => inputRef.current?.focus(), 0);
-    } else if (prevFocusRef.current) {
-      const target = prevFocusRef.current;
-      prevFocusRef.current = null;
-      setTimeout(() => target?.focus?.(), 0);
     }
   }, [open]);
 
@@ -45,7 +47,12 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
   }, [query]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose(); }}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={v => {
+        if (!v) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="palette-backdrop" />
         <Dialog.Popup className="palette-modal" data-testid="command-palette">
@@ -66,21 +73,19 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
                 e.preventDefault();
                 filtered[activeIndex].run();
                 onClose();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
               }
             }}
           />
           <div className="palette-list" role="listbox">
             {filtered.length === 0 ? (
-              <div className="muted" style={{ padding: 10 }}>
+              <div className="muted" style={{ padding: 12 }}>
                 {translate(locale, "palette.empty")}
               </div>
             ) : (
               filtered.map((a, idx) => (
                 <button
                   key={a.id}
+                  type="button"
                   className={`list-item ${idx === activeIndex ? "active" : ""}`}
                   role="option"
                   aria-selected={idx === activeIndex}
@@ -92,7 +97,7 @@ export function CommandPalette({ locale, open, actions, onClose }: Props) {
                   }}
                 >
                   <span>{a.label}</span>
-                  {a.hint && <span className="muted mono">{a.hint}</span>}
+                  {a.hint && <span className="kbd-hint">{a.hint}</span>}
                 </button>
               ))
             )}
