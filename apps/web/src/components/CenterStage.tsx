@@ -1,20 +1,15 @@
 import React from "react";
 import {
-  Beaker,
-  Bookmark,
+  Atom,
   CheckCircle2,
   ClipboardList,
-  FastForward,
   FlaskConical,
-  ListPlus,
+  FolderOpen,
   Loader2,
-  Play,
+  MessageSquarePlus,
   Quote,
-  Scale,
   Search,
-  Send,
   ShieldCheck,
-  Square,
   X,
   XCircle,
 } from "lucide-react";
@@ -26,14 +21,19 @@ import type {
   WorkspaceFileEntry,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
+import type { ProjectSummaryItem } from "./LeftRail.tsx";
 import { MathBlock } from "./MathBlock.tsx";
-import { ModelPicker, type ReasoningEffort, type SpeedMode } from "./ModelPicker.tsx";
+import type { ReasoningEffort, SpeedMode } from "./ModelPicker.tsx";
 import { RichMessageBody } from "./RichMessageBody.tsx";
 
 export type WorkbenchItem = ThreadMessageItem;
 
 type Props = {
   locale: Locale;
+  projects: ProjectSummaryItem[];
+  activeProjectId: string | null;
   harnesses: HarnessProfile[];
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
   modelsByProfile: Record<string, HarnessModelsResult>;
@@ -43,11 +43,13 @@ type Props = {
   modelPin: string;
   reasoning: ReasoningEffort;
   speed: SpeedMode;
-  mode: "plan" | "research" | "build" | "review";
+  mode: ComposerMode;
   permissionMode: PermissionMode;
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
+  attempts: Array<{ id: string; status?: string }>;
+  bindingId: string;
   workspaceFiles: WorkspaceFileEntry[];
   searchOpen: boolean;
   searchQuery: string;
@@ -55,12 +57,16 @@ type Props = {
   busy: boolean;
   connected: boolean;
   items: WorkbenchItem[];
+  onSelectProject: (projectId: string) => void;
+  onOpenProject: () => void;
+  onCreateThread: () => void;
+  onOpenSampleProject: () => void;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
   onSelectReviewerHarness: (id: string) => void;
   onChangeReasoning: (r: ReasoningEffort) => void;
   onChangeSpeed: (s: SpeedMode) => void;
-  onChangeMode: (m: "plan" | "research" | "build" | "review") => void;
+  onChangeMode: (m: ComposerMode) => void;
   onChangePermissionMode: (p: PermissionMode) => void;
   onChangePrompt: (v: string) => void;
   onStashDraft: () => void;
@@ -80,7 +86,10 @@ type Props = {
   onOpenEvidence: (attemptId: string) => void;
 };
 
-type Suggestion = { label: string; insert: string; kind: "@" | "/" | "$" };
+function baseName(p: string): string {
+  const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts.at(-1) || p;
+}
 
 export function CenterStage(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
@@ -90,11 +99,24 @@ export function CenterStage(props: Props) {
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const [now, setNow] = React.useState(() => Date.now());
-  const [historyIdx, setHistoryIdx] = React.useState(-1);
   const [selectionPopup, setSelectionPopup] = React.useState<{ text: string; top: number; left: number } | null>(null);
   const stickToBottomRef = React.useRef(true);
 
   const hasActiveTurn = props.items.some(i => i.status === "thinking" || i.status === "streaming");
+
+  // 2-step Escape ladder for ThreadFindBar via LayerStack: clear query first, then close bar.
+  useLayer({
+    id: "thread-search-bar",
+    active: props.searchOpen,
+    priority: LAYER_PRIORITY.SEARCH,
+    onEscape: () => {
+      if (props.searchQuery.trim().length > 0) {
+        props.onChangeSearchQuery("");
+      } else {
+        props.onCloseSearch();
+      }
+    },
+  });
 
   React.useEffect(() => {
     if (!hasActiveTurn) return;
@@ -108,7 +130,6 @@ export function CenterStage(props: Props) {
     }
   }, [props.searchOpen]);
 
-  // Smart scroll-position lock: only auto-scroll if user is already near bottom.
   React.useEffect(() => {
     const el = streamRef.current;
     if (el && stickToBottomRef.current) {
@@ -143,62 +164,6 @@ export function CenterStage(props: Props) {
     });
   };
 
-  // Live @ / $ autocomplete suggestions based on trailing token
-  const activeTokenMatch = props.prompt.match(/(?:^|\s)([@/$][^\s]*)$/);
-  const suggestions = React.useMemo<Suggestion[]>(() => {
-    if (!activeTokenMatch) return [];
-    const token = activeTokenMatch[1];
-    const prefix = token[0] as "@" | "/" | "$";
-    const query = token.slice(1).toLowerCase();
-    let pool: Suggestion[] = [];
-    if (prefix === "@") {
-      pool = [
-        { label: "@run:R1", insert: "@run:R1", kind: "@" },
-        { label: "@run:R2", insert: "@run:R2", kind: "@" },
-        { label: "@binding:oscillator.period", insert: "@binding:oscillator.period", kind: "@" },
-        ...props.workspaceFiles
-          .filter(f => f.kind === "file")
-          .slice(0, 20)
-          .map(f => ({ label: `@file:${f.path}`, insert: `<file path="${f.path}"/>`, kind: "@" as const })),
-      ];
-    } else if (prefix === "/") {
-      pool = [
-        { label: "/plan", insert: "/plan ", kind: "/" },
-        { label: "/review", insert: "/review ", kind: "/" },
-        { label: "/oscillator", insert: "/oscillator", kind: "/" },
-        { label: "/verify", insert: "/verify", kind: "/" },
-      ];
-    } else if (prefix === "$") {
-      pool = [
-        { label: "$sympy-verify", insert: "$sympy-verify ", kind: "$" },
-        { label: "$pint-units", insert: "$pint-units ", kind: "$" },
-        { label: "$blind-review", insert: "$blind-review ", kind: "$" },
-      ];
-    }
-    return pool.filter(s => s.label.toLowerCase().includes(query)).slice(0, 6);
-  }, [activeTokenMatch?.[1], props.workspaceFiles]);
-
-  const applySuggestion = (s: Suggestion) => {
-    if (s.insert === "/oscillator") {
-      props.onChangePrompt("");
-      props.onQuickOscillator();
-      return;
-    }
-    if (s.insert === "/verify") {
-      props.onChangePrompt("");
-      props.onQuickChecks();
-      return;
-    }
-    if (s.insert === "/plan ") {
-      props.onChangeMode("plan");
-    } else if (s.insert === "/review ") {
-      props.onChangeMode("review");
-    }
-    const next = props.prompt.replace(/([@/$][^\s]*)$/, s.insert);
-    props.onChangePrompt(next);
-    textareaRef.current?.focus();
-  };
-
   const searchQ = props.searchQuery.trim().toLowerCase();
   const visibleItems = searchQ
     ? props.items.filter(
@@ -208,45 +173,6 @@ export function CenterStage(props: Props) {
 
   return (
     <main className="pane center-pane">
-      <div className="quick-bar">
-        <button
-          disabled={props.busy || !props.connected}
-          onClick={props.onQuickOscillator}
-          data-testid="btn-run-oscillator"
-        >
-          <Play size={13} />
-          {t("center.quickOscillator")}
-        </button>
-        <button
-          disabled={props.busy || !props.connected}
-          onClick={props.onQuickChecks}
-          data-testid="btn-run-checks"
-        >
-          <FlaskConical size={13} />
-          {t("center.quickChecks")}
-        </button>
-        <button
-          disabled={props.busy || !props.connected}
-          onClick={props.onQuickCrossReview}
-          data-testid="btn-cross-review"
-        >
-          <Scale size={13} />
-          {t("center.quickCrossReview")}
-        </button>
-        <select
-          aria-label={t("center.reviewerHarness")}
-          value={props.reviewerHarness}
-          onChange={e => props.onSelectReviewerHarness(e.target.value)}
-          data-testid="reviewer-harness-select"
-        >
-          {props.harnesses.map(h => (
-            <option key={h.id} value={h.id}>
-              {t("center.reviewerHarness")}: {h.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
       {props.searchOpen && (
         <div className="thread-search-bar" data-testid="thread-search-bar">
           <Search size={13} className="muted" />
@@ -256,202 +182,244 @@ export function CenterStage(props: Props) {
             onChange={e => props.onChangeSearchQuery(e.target.value)}
             placeholder={t("composer.searchPlaceholder")}
             data-testid="thread-search-input"
-            onKeyDown={e => {
-              if (e.key === "Escape") props.onCloseSearch();
-            }}
           />
-          <button className="ghost icon-only" onClick={props.onCloseSearch}>
+          <button
+            type="button"
+            className="ghost icon-only"
+            onClick={props.onCloseSearch}
+            aria-label={t("acpModal.cancel")}
+          >
             <X size={13} />
           </button>
         </div>
       )}
 
       <div
-        className="pane-scroll"
+        className="stream-scroll"
         data-testid="turn-stream"
         ref={streamRef}
         onScroll={handleStreamScroll}
         onMouseUp={handleStreamMouseUp}
       >
-        {visibleItems.length === 0 ? (
-          <div className="welcome-card" data-testid="welcome-card">
-            <div className="row" style={{ marginBottom: 4 }}>
-              <Beaker size={16} className="accent-icon" />
-              <strong>{t("welcome.title")}</strong>
-            </div>
-            <p className="muted" style={{ margin: "0 0 10px 0", fontSize: 12 }}>
-              {t("welcome.subtitle")}
-            </p>
-            <MathBlock display tex={String.raw`T = 2\pi\sqrt{\frac{m}{k}}, \quad \omega = \sqrt{\frac{k}{m}}`} />
-            <div className="welcome-grid">
-              <button
-                className="welcome-action"
-                disabled={props.busy || !props.connected}
-                onClick={props.onQuickOscillator}
-              >
-                <Play size={14} className="accent-icon" />
-                <strong>{t("welcome.oscillatorTitle")}</strong>
-                <span className="muted">{t("welcome.oscillatorDesc")}</span>
-              </button>
-              <button
-                className="welcome-action"
-                disabled={props.busy || !props.connected}
-                onClick={props.onQuickChecks}
-              >
-                <FlaskConical size={14} className="accent-icon" />
-                <strong>{t("welcome.checksTitle")}</strong>
-                <span className="muted">{t("welcome.checksDesc")}</span>
-              </button>
-              <button
-                className="welcome-action"
-                disabled={props.busy || !props.connected}
-                onClick={props.onQuickCrossReview}
-              >
-                <Scale size={14} className="accent-icon" />
-                <strong>{t("welcome.reviewTitle")}</strong>
-                <span className="muted">{t("welcome.reviewDesc")}</span>
-              </button>
-              <button
-                className="welcome-action"
-                disabled={props.busy || !props.connected}
-                onClick={props.onVerifyStore}
-              >
-                <ShieldCheck size={14} className="accent-icon" />
-                <strong>{t("welcome.verifyStoreTitle")}</strong>
-                <span className="muted">{t("welcome.verifyStoreDesc")}</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          visibleItems.map(item => {
-            const isWorking = item.status === "thinking" || item.status === "streaming";
-            const elapsedSec =
-              isWorking && item.startedAt
-                ? Math.max(0.5, (now - item.startedAt) / 1000).toFixed(1)
-                : item.elapsedMs !== undefined
-                  ? (item.elapsedMs / 1000).toFixed(1)
-                  : null;
-            return (
-              <article
-                key={item.id}
-                className={`turn-card ${item.kind} ${item.passed === false || item.status === "error" ? "check-fail" : ""} ${isWorking ? "working" : ""}`}
-                data-testid={
-                  item.kind === "plan"
-                    ? "proposed-plan-card"
-                    : item.status === "thinking"
-                      ? "turn-thinking-card"
-                      : `stream-card-${item.kind}`
-                }
-              >
-                <div className="row-between">
-                  <strong className="row">
-                    {isWorking && <Loader2 size={13} className="spin accent-icon" />}
-                    {item.kind === "plan" && <ClipboardList size={13} className="accent-icon" />}
-                    <span>{item.title}</span>
-                  </strong>
-                  <div className="row">
-                    {item.kind === "plan" && item.plan && (
-                      <span
-                        className={`pill ${
-                          item.plan.status === "approved"
-                            ? "ok"
-                            : item.plan.status === "rejected"
-                              ? "danger"
-                              : "accent"
-                        }`}
-                      >
-                        {item.plan.status === "approved"
-                          ? t("plan.approved")
-                          : item.plan.status === "rejected"
-                            ? t("plan.rejected")
-                            : t("plan.badge")}
-                      </span>
-                    )}
-                    {isWorking && (
-                      <span className="pill accent mono">
-                        {item.status === "thinking" ? t("center.thinking") : t("center.streaming")}
-                        {elapsedSec ? ` · ${elapsedSec}s` : ""}
-                      </span>
-                    )}
-                    {!isWorking && item.status === "cancelled" && (
-                      <span className="pill warn">{t("center.cancelled")}</span>
-                    )}
-                    {!isWorking && item.status === "error" && (
-                      <span className="pill danger">{t("center.failed")}</span>
-                    )}
-                    {!isWorking && item.status === "done" && elapsedSec && (
-                      <span className="muted mono" style={{ fontSize: 11 }}>
-                        {t("center.workedFor", { sec: elapsedSec })}
-                      </span>
-                    )}
-                    {item.passed !== undefined && (
-                      <span className={`pill ${item.passed ? "ok" : "danger"}`}>
-                        {item.passed ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
-                        {item.passed ? t("center.passed") : t("center.failed")}
-                      </span>
-                    )}
-                    {item.meta && <span className="muted mono">{item.meta}</span>}
-                  </div>
-                </div>
-                {item.tex && <MathBlock display tex={item.tex} />}
-                {item.kind === "plan" && item.plan ? (
-                  <div className="proposed-plan-body">
-                    <ol className="proposed-plan-steps">
-                      {item.plan.steps.map(st => (
-                        <li key={st.id}>{st.description}</li>
-                      ))}
-                    </ol>
-                    {item.plan.status === "pending" && (
-                      <div className="row">
-                        <button
-                          className="ok"
-                          onClick={() => props.onApprovePlan(item.plan!.planId)}
-                          data-testid={`plan-approve-${item.plan.planId}`}
-                        >
-                          <CheckCircle2 size={12} />
-                          {t("plan.approve")}
-                        </button>
-                        <button
-                          className="danger"
-                          onClick={() => props.onRejectPlan(item.plan!.planId)}
-                          data-testid={`plan-reject-${item.plan.planId}`}
-                        >
-                          <XCircle size={12} />
-                          {t("plan.reject")}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ) : item.status === "thinking" && !item.body ? (
-                  <div className="muted" style={{ fontStyle: "italic" }}>
-                    {t("center.waitingForResponse")}
-                  </div>
-                ) : item.kind === "user" ? (
-                  <div style={{ whiteSpace: "pre-wrap" }}>{item.body}</div>
-                ) : (
-                  <div>
-                    <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
-                    {item.status === "streaming" && <span className="stream-cursor">▍</span>}
-                  </div>
-                )}
-                {item.attemptRefs && item.attemptRefs.length > 0 && (
-                  <div className="row">
-                    {item.attemptRefs.map(ref => (
+        <div className="stream-inner">
+          {visibleItems.length === 0 ? (
+            <div className="welcome-hero" data-testid="welcome-card">
+              <div className="welcome-hero-head">
+                <span className="welcome-hero-mark">
+                  <Atom size={20} />
+                </span>
+                <h1>{t("welcome.question")}</h1>
+                <p className="welcome-hero-sub">{t("welcome.subtitle")}</p>
+              </div>
+
+              <div className="welcome-cta-row">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    props.onCreateThread();
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  <MessageSquarePlus size={14} />
+                  <span>{t("welcome.newResearch")}</span>
+                </button>
+                <button type="button" onClick={props.onOpenProject}>
+                  <FolderOpen size={14} />
+                  <span>{t("rail.openProject")}</span>
+                </button>
+              </div>
+
+              {props.projects.length > 0 && (
+                <div className="welcome-section">
+                  <div className="welcome-section-title">{t("welcome.recentProjects")}</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {props.projects.slice(0, 5).map(p => (
                       <button
-                        key={ref}
-                        className="pill accent"
-                        onClick={() => props.onOpenEvidence(ref)}
-                        data-testid={`pill-run-${ref}`}
+                        key={p.projectId}
+                        type="button"
+                        className={`list-item ${p.projectId === props.activeProjectId ? "active" : ""}`}
+                        onClick={() => props.onSelectProject(p.projectId)}
                       >
-                        {`<run:${ref}/>`}
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {baseName(p.root)}
+                        </span>
+                        <span className="pill mono">{t("topbar.eventCount", { seq: p.sequence })}</span>
                       </button>
                     ))}
                   </div>
-                )}
-              </article>
-            );
-          })
-        )}
+                </div>
+              )}
+
+              <div className="welcome-section">
+                <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
+                <div className="welcome-sample-card">
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1 }}>
+                    <div className="row" style={{ gap: 6 }}>
+                      <FlaskConical size={14} className="accent-icon" />
+                      <strong>{t("welcome.sampleOscillatorTitle")}</strong>
+                      <span className="pill warn">{t("welcome.sampleBadge")}</span>
+                    </div>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      {t("welcome.sampleOscillatorDesc")}
+                    </span>
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      disabled={props.busy || !props.connected}
+                      onClick={props.onOpenSampleProject}
+                      data-testid="btn-open-sample-project"
+                    >
+                      <span>{t("welcome.openSampleBtn")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={props.busy || !props.connected}
+                      onClick={props.onVerifyStore}
+                    >
+                      <ShieldCheck size={13} />
+                      <span>{t("topbar.verify")}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            visibleItems.map(item => {
+              const isWorking = item.status === "thinking" || item.status === "streaming";
+              const elapsedSec =
+                isWorking && item.startedAt
+                  ? Math.max(0.5, (now - item.startedAt) / 1000).toFixed(1)
+                  : item.elapsedMs !== undefined
+                    ? (item.elapsedMs / 1000).toFixed(1)
+                    : null;
+              return (
+                <article
+                  key={item.id}
+                  className={`turn-card ${item.kind} ${item.passed === false || item.status === "error" ? "check-fail" : ""} ${isWorking ? "working" : ""}`}
+                  data-testid={
+                    item.kind === "plan"
+                      ? "proposed-plan-card"
+                      : item.status === "thinking"
+                        ? "turn-thinking-card"
+                        : `stream-card-${item.kind}`
+                  }
+                >
+                  <div className="turn-header">
+                    <strong className="row">
+                      {isWorking && <Loader2 size={13} className="spin accent-icon" />}
+                      {item.kind === "plan" && <ClipboardList size={13} className="accent-icon" />}
+                      <span>{item.title}</span>
+                    </strong>
+                    <div className="row">
+                      {item.kind === "plan" && item.plan && (
+                        <span
+                          className={`pill ${
+                            item.plan.status === "approved"
+                              ? "ok"
+                              : item.plan.status === "rejected"
+                                ? "danger"
+                                : "accent"
+                          }`}
+                        >
+                          {item.plan.status === "approved"
+                            ? t("plan.approved")
+                            : item.plan.status === "rejected"
+                              ? t("plan.rejected")
+                              : t("plan.badge")}
+                        </span>
+                      )}
+                      {isWorking && (
+                        <span className="pill accent mono">
+                          {item.status === "thinking" ? t("center.thinking") : t("center.streaming")}
+                          {elapsedSec ? ` · ${elapsedSec}s` : ""}
+                        </span>
+                      )}
+                      {!isWorking && item.status === "cancelled" && (
+                        <span className="pill warn">{t("center.cancelled")}</span>
+                      )}
+                      {!isWorking && item.status === "error" && (
+                        <span className="pill danger">{t("center.failed")}</span>
+                      )}
+                      {!isWorking && item.status === "done" && elapsedSec && (
+                        <span className="muted mono" style={{ fontSize: 11.5 }}>
+                          {t("center.workedFor", { sec: elapsedSec })}
+                        </span>
+                      )}
+                      {item.passed !== undefined && (
+                        <span className={`pill ${item.passed ? "ok" : "danger"}`}>
+                          {item.passed ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+                          <span>{item.passed ? t("center.passed") : t("center.failed")}</span>
+                        </span>
+                      )}
+                      {item.meta && <span className="muted mono">{item.meta}</span>}
+                    </div>
+                  </div>
+                  {item.tex && <MathBlock display tex={item.tex} />}
+                  {item.kind === "plan" && item.plan ? (
+                    <div className="proposed-plan-body">
+                      <ol className="proposed-plan-steps">
+                        {item.plan.steps.map(st => (
+                          <li key={st.id}>{st.description}</li>
+                        ))}
+                      </ol>
+                      {item.plan.status === "pending" && (
+                        <div className="row">
+                          <button
+                            type="button"
+                            className="ok"
+                            onClick={() => props.onApprovePlan(item.plan!.planId)}
+                            data-testid={`plan-approve-${item.plan.planId}`}
+                          >
+                            <CheckCircle2 size={12} />
+                            <span>{t("plan.approve")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() => props.onRejectPlan(item.plan!.planId)}
+                            data-testid={`plan-reject-${item.plan.planId}`}
+                          >
+                            <XCircle size={12} />
+                            <span>{t("plan.reject")}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : item.status === "thinking" && !item.body ? (
+                    <div className="muted" style={{ fontStyle: "italic" }}>
+                      {t("center.waitingForResponse")}
+                    </div>
+                  ) : item.kind === "user" ? (
+                    <div style={{ whiteSpace: "pre-wrap" }}>{item.body}</div>
+                  ) : (
+                    <div>
+                      <RichMessageBody text={item.body} onOpenEvidence={props.onOpenEvidence} />
+                      {item.status === "streaming" && <span className="stream-cursor">▍</span>}
+                    </div>
+                  )}
+                  {item.attemptRefs && item.attemptRefs.length > 0 && (
+                    <div className="row">
+                      {item.attemptRefs.map(ref => (
+                        <button
+                          key={ref}
+                          type="button"
+                          className="pill accent"
+                          onClick={() => props.onOpenEvidence(ref)}
+                          data-testid={`pill-run-${ref}`}
+                        >
+                          {`<run:${ref}/>`}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              );
+            })
+          )}
+        </div>
       </div>
 
       {selectionPopup && (
@@ -461,6 +429,7 @@ export function CenterStage(props: Props) {
           data-testid="selection-mini-toolbar"
         >
           <button
+            type="button"
             className="ghost"
             onClick={() => {
               props.onChangePrompt(`${props.prompt ? props.prompt + "\n" : ""}> ${selectionPopup.text}\n`);
@@ -469,9 +438,10 @@ export function CenterStage(props: Props) {
             }}
           >
             <Quote size={11} />
-            {t("composer.selectionQuote")}
+            <span>{t("composer.selectionQuote")}</span>
           </button>
           <button
+            type="button"
             className="ghost"
             onClick={() => {
               props.onChangePrompt(
@@ -481,165 +451,53 @@ export function CenterStage(props: Props) {
               textareaRef.current?.focus();
             }}
           >
-            {t("composer.selectionAsk")}
+            <span>{t("composer.selectionAsk")}</span>
           </button>
         </div>
       )}
 
-      <div className="composer">
-        {props.draftStash.length > 0 && (
-          <div className="draft-stash-row" data-testid="draft-stash-bar">
-            <span className="muted" style={{ fontSize: 11 }}>
-              {t("composer.stashedCount", { count: props.draftStash.length })}
-            </span>
-            {props.draftStash.map((d, idx) => (
-              <button
-                key={idx}
-                className="pill"
-                type="button"
-                onClick={() => props.onRestoreDraft(idx)}
-                title={d}
-              >
-                <Bookmark size={10} />
-                {d.slice(0, 28)}
-                {d.length > 28 ? "…" : ""}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {suggestions.length > 0 && (
-          <div className="composer-autocomplete" data-testid="composer-autocomplete">
-            {suggestions.map(s => (
-              <button key={s.label} type="button" className="list-item mono" onClick={() => applySuggestion(s)}>
-                <span>{s.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        <textarea
-          ref={textareaRef}
-          value={props.prompt}
-          onChange={e => {
-            setHistoryIdx(-1);
-            props.onChangePrompt(e.target.value);
-          }}
-          placeholder={t("center.promptPlaceholder")}
-          data-testid="composer-input"
-          onKeyDown={e => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              if (props.sendingTurn) props.onQueueTurn();
-              else props.onSendTurn();
-            } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-              e.preventDefault();
-              props.onStashDraft();
-            } else if (
-              e.key === "ArrowUp" &&
-              props.promptHistory.length > 0 &&
-              (props.prompt === "" || textareaRef.current?.selectionStart === 0)
-            ) {
-              const nextIdx = Math.min(historyIdx + 1, props.promptHistory.length - 1);
-              setHistoryIdx(nextIdx);
-              props.onChangePrompt(props.promptHistory[nextIdx]);
-              e.preventDefault();
-            }
-          }}
-        />
-
-        <div className="row-between">
-          <div className="row">
-            <select
-              value={props.mode}
-              onChange={e => props.onChangeMode(e.target.value as Props["mode"])}
-              data-testid="composer-mode"
-            >
-              <option value="plan">{t("center.modePlan")}</option>
-              <option value="research">{t("center.modeResearch")}</option>
-              <option value="build">{t("center.modeBuild")}</option>
-              <option value="review">{t("center.modeReview")}</option>
-            </select>
-            <button
-              className="ghost"
-              type="button"
-              onClick={() => props.onChangePrompt((props.prompt ? props.prompt + " " : "") + "@run:R2")}
-            >
-              @run:R2
-            </button>
-            <button
-              className="ghost"
-              type="button"
-              onClick={() =>
-                props.onChangePrompt((props.prompt ? props.prompt + " " : "") + "@binding:oscillator.period")
-              }
-            >
-              @binding:oscillator.period
-            </button>
-            {props.prompt.trim() && (
-              <button className="ghost" type="button" onClick={props.onStashDraft} title={t("composer.stashDraft")}>
-                <Bookmark size={11} />
-                {t("composer.stashDraft")}
-              </button>
-            )}
-          </div>
-          <div className="row">
-            <ModelPicker
-              locale={props.locale}
-              harnesses={props.harnesses}
-              probeMap={props.probeMap}
-              modelsByProfile={props.modelsByProfile}
-              loadingProfileId={props.loadingProfileId}
-              selectedHarness={props.selectedHarness}
-              modelPin={props.modelPin}
-              reasoning={props.reasoning}
-              speed={props.speed}
-              permissionMode={props.permissionMode}
-              onLoadModels={props.onLoadModels}
-              onSelectModel={props.onSelectModel}
-              onChangeReasoning={props.onChangeReasoning}
-              onChangeSpeed={props.onChangeSpeed}
-              onChangePermissionMode={props.onChangePermissionMode}
-            />
-            {props.sendingTurn ? (
-              <>
-                <button
-                  className="ghost"
-                  disabled={!props.prompt.trim()}
-                  onClick={props.onQueueTurn}
-                  data-testid="composer-queue"
-                >
-                  <ListPlus size={12} />
-                  {t("composer.queue")}
-                </button>
-                <button
-                  className="primary"
-                  disabled={!props.prompt.trim()}
-                  onClick={props.onSteerTurn}
-                  data-testid="composer-steer"
-                >
-                  <FastForward size={12} />
-                  {t("composer.steer")}
-                </button>
-                <button className="danger" onClick={props.onCancelTurn} data-testid="composer-cancel">
-                  <Square size={12} />
-                  {t("center.cancel")}
-                </button>
-              </>
-            ) : (
-              <button
-                className="primary"
-                disabled={!props.connected || !props.prompt.trim()}
-                onClick={props.onSendTurn}
-                data-testid="composer-send"
-              >
-                <Send size={13} />
-                {t("center.send")}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <ComposerIsland
+        locale={props.locale}
+        textareaRef={textareaRef}
+        harnesses={props.harnesses}
+        probeMap={props.probeMap}
+        modelsByProfile={props.modelsByProfile}
+        loadingProfileId={props.loadingProfileId}
+        selectedHarness={props.selectedHarness}
+        reviewerHarness={props.reviewerHarness}
+        modelPin={props.modelPin}
+        reasoning={props.reasoning}
+        speed={props.speed}
+        mode={props.mode}
+        permissionMode={props.permissionMode}
+        prompt={props.prompt}
+        draftStash={props.draftStash}
+        promptHistory={props.promptHistory}
+        attempts={props.attempts}
+        bindingId={props.bindingId}
+        workspaceFiles={props.workspaceFiles}
+        sendingTurn={props.sendingTurn}
+        busy={props.busy}
+        connected={props.connected}
+        onLoadModels={props.onLoadModels}
+        onSelectModel={props.onSelectModel}
+        onSelectReviewerHarness={props.onSelectReviewerHarness}
+        onChangeReasoning={props.onChangeReasoning}
+        onChangeSpeed={props.onChangeSpeed}
+        onChangeMode={props.onChangeMode}
+        onChangePermissionMode={props.onChangePermissionMode}
+        onChangePrompt={props.onChangePrompt}
+        onStashDraft={props.onStashDraft}
+        onRestoreDraft={props.onRestoreDraft}
+        onSendTurn={props.onSendTurn}
+        onQueueTurn={props.onQueueTurn}
+        onSteerTurn={props.onSteerTurn}
+        onCancelTurn={props.onCancelTurn}
+        onQuickOscillator={props.onQuickOscillator}
+        onQuickChecks={props.onQuickChecks}
+        onQuickCrossReview={props.onQuickCrossReview}
+        onVerifyStore={props.onVerifyStore}
+      />
     </main>
   );
 }

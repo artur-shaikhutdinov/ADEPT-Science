@@ -50,7 +50,7 @@ export function ProvenanceGraph({ locale, graph, onSelectAttempt }: Props) {
         data: { label: `${n.label} (${n.kind})`, kind: n.kind, rawLabel: n.label },
         style: {
           background: "var(--bg-elevated)",
-          color: "var(--text)",
+          color: "var(--text-primary)",
           border: `1px solid ${accent}`,
           borderLeft: `4px solid ${accent}`,
           borderRadius: 6,

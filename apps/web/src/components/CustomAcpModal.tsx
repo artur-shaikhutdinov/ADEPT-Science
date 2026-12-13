@@ -1,6 +1,7 @@
 import React from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { translate, type Locale } from "../i18n/index.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
 type Props = {
   locale: Locale;
@@ -22,6 +23,13 @@ export function CustomAcpModal({ locale, open, onClose, onSubmit }: Props) {
   const [args, setArgs] = React.useState("--acp");
   const [submitting, setSubmitting] = React.useState(false);
 
+  useLayer({
+    id: "custom-acp-modal",
+    active: open,
+    priority: LAYER_PRIORITY.MODAL,
+    onEscape: onClose,
+  });
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id.trim() || !name.trim() || !executable.trim()) return;
@@ -40,7 +48,12 @@ export function CustomAcpModal({ locale, open, onClose, onSubmit }: Props) {
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose(); }}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={v => {
+        if (!v) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="palette-backdrop" />
         <Dialog.Popup className="palette-modal acp-modal" data-testid="custom-acp-modal">
@@ -82,11 +95,11 @@ export function CustomAcpModal({ locale, open, onClose, onSubmit }: Props) {
               />
             </label>
             <div className="row" style={{ justifyContent: "flex-end", marginTop: 8 }}>
-              <button type="button" onClick={onClose}>
-                {t("acpModal.cancel")}
+              <button type="button" className="ghost" onClick={onClose}>
+                <span>{t("acpModal.cancel")}</span>
               </button>
               <button type="submit" className="primary" disabled={submitting} data-testid="acp-modal-submit">
-                {t("acpModal.register")}
+                <span>{t("acpModal.register")}</span>
               </button>
             </div>
           </form>
