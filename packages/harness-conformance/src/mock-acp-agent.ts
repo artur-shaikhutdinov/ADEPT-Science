@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
 
 // Deterministic mock ACP v1 agent for conformance tests across all platforms.
 if (process.argv.includes("--version")) {
@@ -11,6 +12,8 @@ let activeTimer: NodeJS.Timeout | null = null;
 let activePromptRpcId: number | string | null = null;
 let stubbornNoCancel = false;
 let receivedMcpServers: any[] = [];
+let rememberedTag: string | null = null;
+const processSessionId = `acp-sess-${randomUUID().slice(0, 8)}`;
 let pendingPerm = new Map<number, (result: any) => void>();
 
 function send(msg: Record<string, unknown>) {
@@ -57,7 +60,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 
   if (msg.method === "session/new") {
     receivedMcpServers = Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers : [];
-    send({ id: msg.id, result: { sessionId: "acp-sess-1" } });
+    send({ id: msg.id, result: { sessionId: processSessionId } });
     return;
   }
 
@@ -89,6 +92,22 @@ createInterface({ input: process.stdin }).on("line", line => {
     if (prompt.includes("[CHECK_MCP]")) {
       const names = receivedMcpServers.map((s: any) => s?.name || "").join(",");
       sendChunk(sessionId, `MCP_COUNT=${receivedMcpServers.length}:${names}`);
+      activePromptRpcId = null;
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    const memSetMatch = prompt.match(/\[MEM_SET:([A-Za-z0-9_-]+)\]/);
+    if (memSetMatch) {
+      rememberedTag = memSetMatch[1];
+      sendChunk(sessionId, "OK");
+      activePromptRpcId = null;
+      send({ id: msg.id, result: { stopReason: "end_turn" } });
+      return;
+    }
+
+    if (prompt.includes("[MEM_GET]")) {
+      sendChunk(sessionId, rememberedTag ?? "NONE");
       activePromptRpcId = null;
       send({ id: msg.id, result: { stopReason: "end_turn" } });
       return;

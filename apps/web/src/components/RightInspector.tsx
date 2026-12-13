@@ -50,10 +50,45 @@ type Props = {
   onInsertDiffComment: (filePath: string, lineNum: number, lineText: string) => void;
 };
 
+function localizeReviewStatus(locale: Locale, value?: string | null): string {
+  const v = (value ?? "").toLowerCase();
+  if (v === "accepted") return translate(locale, "inspector.statusAccepted");
+  if (v === "rejected") return translate(locale, "inspector.statusRejected");
+  if (v === "pending") return translate(locale, "inspector.statusPending");
+  if (v === "complete") return translate(locale, "inspector.statusComplete");
+  if (v === "incomplete") return translate(locale, "inspector.statusIncomplete");
+  return value || "";
+}
+
+function localizeFreshness(locale: Locale, value?: string | null): string {
+  const v = (value ?? "").toLowerCase();
+  if (v === "current") return translate(locale, "inspector.freshnessCurrent");
+  if (v === "stale") return translate(locale, "inspector.freshnessStale");
+  return value || "";
+}
+
+function localizeBlockingReason(locale: Locale, reason: string): string {
+  const r = reason.toLowerCase();
+  if (r === "stale") return translate(locale, "inspector.reasonStale");
+  if (r === "open_blocking_objections") return translate(locale, "inspector.reasonOpenBlockingObjections");
+  if (r === "failed_checks" || r === "checks_failed") return translate(locale, "inspector.reasonFailedChecks");
+  return reason;
+}
+
+function localizeVerdict(locale: Locale, verdict: string): string {
+  const v = verdict.toLowerCase();
+  if (v === "approve") return translate(locale, "inspector.verdictApprove");
+  if (v === "request-changes") return translate(locale, "inspector.verdictRequestChanges");
+  if (v === "reject") return translate(locale, "inspector.verdictReject");
+  if (v === "inconclusive") return translate(locale, "inspector.verdictInconclusive");
+  if (v === "invalid") return translate(locale, "inspector.verdictInvalid");
+  return verdict;
+}
+
 function formatReceipt(locale: Locale, r: Receipt): string {
   return translate(locale, "inspector.receiptLine", {
     candidate: r.candidate,
-    decision: r.decision.toLowerCase(),
+    decision: localizeReviewStatus(locale, r.decision).toLowerCase(),
     actor: r.actor ?? "unknown",
     seq: r.seq,
   });
@@ -203,7 +238,11 @@ export function RightInspector(props: Props) {
                       <div className="row-between">
                         <strong>{side.attemptId}</strong>
                         <span className={`pill ${side.freshness === "current" ? "ok" : "warn"}`}>
-                          {side.published ? t("inspector.published") : side.review ?? side.freshness}
+                          {side.published
+                            ? t("inspector.published")
+                            : side.review
+                              ? localizeReviewStatus(props.locale, side.review)
+                              : localizeFreshness(props.locale, side.freshness)}
                         </span>
                       </div>
                       <div className="mono" style={{ marginTop: 4 }}>
@@ -211,7 +250,11 @@ export function RightInspector(props: Props) {
                       </div>
                       {side.blockingReasons.length > 0 && (
                         <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                          {t("inspector.blockedBy", { reasons: side.blockingReasons.join(", ") })}
+                          {t("inspector.blockedBy", {
+                            reasons: side.blockingReasons
+                              .map(rs => localizeBlockingReason(props.locale, rs))
+                              .join(", "),
+                          })}
                         </div>
                       )}
                     </div>
@@ -235,7 +278,10 @@ export function RightInspector(props: Props) {
                         r.published ? "ok" : r.freshness === "stale" ? "warn" : allPassed ? "accent" : "danger"
                       }`}
                     >
-                      {r.published ? t("inspector.published") : r.review || r.execution} · {r.freshness}
+                      {r.published
+                        ? t("inspector.published")
+                        : localizeReviewStatus(props.locale, r.review || r.execution)}{" "}
+                      · {localizeFreshness(props.locale, r.freshness)}
                     </span>
                   </h2>
                   <p className="attempt-period">{r.period !== undefined ? `${r.period.toFixed(6)} s` : "—"}</p>
@@ -258,7 +304,9 @@ export function RightInspector(props: Props) {
                   </div>
                   {openBlockingObj && (
                     <div className="pill danger" data-testid={`blocked-objection-${r.id}`}>
-                      {t("inspector.blockedBy", { reasons: "open_blocking_objections" })}
+                      {t("inspector.blockedBy", {
+                        reasons: localizeBlockingReason(props.locale, "open_blocking_objections"),
+                      })}
                     </div>
                   )}
                   {r.receipt && (
@@ -466,7 +514,9 @@ export function RightInspector(props: Props) {
                       <strong>
                         {rev.reviewerProfileId} → {rev.attempt}
                       </strong>
-                      <span className={`pill ${rev.verdict === "approve" ? "ok" : "warn"}`}>{rev.verdict}</span>
+                      <span className={`pill ${rev.verdict === "approve" ? "ok" : "warn"}`}>
+                        {localizeVerdict(props.locale, rev.verdict)}
+                      </span>
                     </div>
                     <div style={{ fontSize: 12 }}>{rev.summary}</div>
                     {revObjs.map(obj => (

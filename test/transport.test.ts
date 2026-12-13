@@ -23,7 +23,12 @@ for (const point of ["intent", "object", "event", "index", "ack"]) {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT обрыв "));
     const hostDir = path.join(base, "host");
     const root = path.join(base, "project");
-    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(path.join(root, ".adept"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, ".adept", "sample-project.json"),
+      JSON.stringify({ schema: 1, kind: "oscillator", testFixture: true }, null, 2),
+      "utf8",
+    );
     const runner = fileURLToPath(new URL("./serve-crash.ts", import.meta.url));
     const child = spawn(process.execPath, [runner, hostDir, root, point], {
       stdio: "ignore",

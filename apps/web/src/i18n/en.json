@@ -255,5 +255,21 @@
   "inbox.kindObjection": "Objection",
   "picker.verifiedBadge": "Verified",
   "picker.unavailableBadge": "Unavailable",
-  "picker.defaultResolved": "Default ({model})"
+  "picker.defaultResolved": "Default ({model})",
+  "center.crossReviewTitle": "Cross-harness review ({reviewer})",
+  "inspector.statusAccepted": "Accepted",
+  "inspector.statusRejected": "Rejected",
+  "inspector.statusPending": "Pending",
+  "inspector.statusComplete": "Complete",
+  "inspector.statusIncomplete": "Incomplete",
+  "inspector.freshnessCurrent": "current",
+  "inspector.freshnessStale": "stale",
+  "inspector.reasonStale": "stale",
+  "inspector.reasonOpenBlockingObjections": "open blocking objections",
+  "inspector.reasonFailedChecks": "failed checks",
+  "inspector.verdictApprove": "approve",
+  "inspector.verdictRequestChanges": "request-changes",
+  "inspector.verdictReject": "reject",
+  "inspector.verdictInconclusive": "inconclusive",
+  "inspector.verdictInvalid": "invalid"
 }

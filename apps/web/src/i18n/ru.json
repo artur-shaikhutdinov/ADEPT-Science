@@ -255,5 +255,21 @@
   "inbox.kindObjection": "Возражение",
   "picker.verifiedBadge": "Проверена",
   "picker.unavailableBadge": "Недоступна",
-  "picker.defaultResolved": "По умолчанию ({model})"
+  "picker.defaultResolved": "По умолчанию ({model})",
+  "center.crossReviewTitle": "Кросс-харнесс рецензия ({reviewer})",
+  "inspector.statusAccepted": "Принято",
+  "inspector.statusRejected": "Отклонено",
+  "inspector.statusPending": "Ожидает",
+  "inspector.statusComplete": "Завершено",
+  "inspector.statusIncomplete": "Не завершено",
+  "inspector.freshnessCurrent": "актуально",
+  "inspector.freshnessStale": "устарело",
+  "inspector.reasonStale": "устарело",
+  "inspector.reasonOpenBlockingObjections": "открытые блокирующие возражения",
+  "inspector.reasonFailedChecks": "непройденные проверки",
+  "inspector.verdictApprove": "одобрено",
+  "inspector.verdictRequestChanges": "требует правок",
+  "inspector.verdictReject": "отклонено",
+  "inspector.verdictInconclusive": "неопределённо",
+  "inspector.verdictInvalid": "невалидно"
 }

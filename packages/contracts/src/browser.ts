@@ -1049,6 +1049,12 @@ export type ThreadMessageItem = {
   kind: "user" | "assistant" | "cas" | "units" | "review" | "plan";
   title: string;
   body: string;
+  titleKey?: string;
+  titleParams?: Record<string, string | number>;
+  bodyKey?: string;
+  bodyParams?: Record<string, string | number>;
+  metaKey?: string;
+  metaParams?: Record<string, string | number>;
   tex?: string;
   passed?: boolean;
   attemptRefs?: string[];

@@ -102,6 +102,21 @@ try {
     );
     record("derivation-and-katex", { hasKatex: turnState.hasKatex });
 
+    // 2a. Verify thread-scoped agent session isolation: Thread 1 sets LIMA-7385-Q -> Thread 2 gets NONE (zero leak!).
+    await win.run("type", { id: "composer-input", value: "[MEM_SET:LIMA-7385-Q]" });
+    await win.run("click", "composer-send");
+    await win.state(s => s.streamText.includes("LIMA-7385-Q") && s.streamText.includes("OK"), "Thread 1 stored tag");
+
+    await win.run("click", "btn-new-thread");
+    await win.state(s => !s.streamText.includes("LIMA-7385-Q"), "Switched to empty Thread 2");
+    await win.run("type", { id: "composer-input", value: "[MEM_GET]" });
+    await win.run("click", "composer-send");
+    const t2State = await win.state(
+      s => s.streamText.includes("NONE") && !s.streamText.includes("LIMA-7385-Q"),
+      "Thread 2 received NONE with zero context leakage from Thread 1",
+    );
+    record("thread-session-isolation", { thread2GotNone: t2State.streamText.includes("NONE") });
+
     // 2b. Verify Needs You approval card buttons actually work end-to-end (Allow once -> APPROVED:allow_once).
     await win.run("type", { id: "composer-input", value: "[APPROVAL] Verify Needs You Allow once button" });
     await win.run("click", "composer-send");
@@ -134,6 +149,18 @@ try {
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
     assert.equal(userInspect.attempts.length, 0, "User project must remain clean after opening oscillator sample");
+
+    // Verify re-opening the oscillator sample does NOT duplicate the sample summary card
+    await win.run("click", "btn-scientific-actions");
+    await win.run("click", "btn-run-oscillator");
+    const reopenState = await win.state(
+      s => {
+        const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
+        return s.cards === 3 && matches.length === 1;
+      },
+      "re-opening oscillator sample does not duplicate summary card",
+    );
+    record("sample-reopen-no-duplicate", { cards: reopenState.cards });
 
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-checks");
