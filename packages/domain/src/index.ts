@@ -1370,6 +1370,7 @@ export function applyDomainEvent(
       if (typeof d.decidedAt === "string") existing.decidedAt = d.decidedAt;
       if (typeof d.decidedBy === "string") existing.decidedBy = d.decidedBy;
       if (typeof d.reason === "string") existing.reason = d.reason;
+      if (typeof d.executionPromptDigest === "string") existing.executionPromptDigest = d.executionPromptDigest;
       if (decision === "approved" && d.approvalScope && typeof d.approvalScope === "object") {
         existing.approvalScope = d.approvalScope as PlanApprovalScope;
         if (!existing.decidedBy && existing.approvalScope.approvedBy) {

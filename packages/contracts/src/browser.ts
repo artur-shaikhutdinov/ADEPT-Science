@@ -868,6 +868,7 @@ export type ProposedPlan = {
   decidedBy?: string;
   reason?: string;
   approvalScope?: PlanApprovalScope;
+  executionPromptDigest?: string;
 };
 
 export type QueuedTurnItem = {
