@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -7,19 +6,23 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import {
   bindingId as defaultBindingId,
+  canonical,
   deduplicateScientificChecks,
   digest,
   failureOf,
+  MAX_STATISTICAL_RERUN_RUNS,
   normalizeResultManifest,
   PROTOCOL_VERSION,
   provenance,
   reviewDispatchCommandSchema,
   reviewObjectionInputSchema,
   ServiceError,
+  SUPPORTED_EXECUTION_ENGINES,
+  SUPPORTED_STATISTICAL_METHODS,
   type EventRecord,
+  type ExecutionEngineId,
   type InboxItem,
   type NormalizedTurnEvent,
   type ReproducibilitySpec,
@@ -30,11 +33,9 @@ import {
   type RpcResFrame,
   type TerminalDataEvent,
 } from "../../../packages/contracts/src/index.ts";
-
-const runExecFileAsync = promisify(execFile);
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import { runSandboxedScriptOnce, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -1582,90 +1583,174 @@ export class HostServer {
       environmentDigest: norm.environmentDigest,
     };
 
-    const runsToExecute =
-      spec.criterion === "statistical" && spec.statistical
-        ? Math.max(2, Math.min(50, spec.statistical.runs))
-        : 1;
+    // P1-1: Explicit execution engine resolution (zero parameter-name heuristics)
+    let engineId: ExecutionEngineId;
+    if (ev.manifest.schema === 2) {
+      const explicitEngine = ev.manifest.execution?.engineId;
+      if (explicitEngine) {
+        if (!(SUPPORTED_EXECUTION_ENGINES as readonly string[]).includes(explicitEngine)) {
+          throw new ServiceError("INVALID_REQUEST", `Unsupported execution engineId: '${explicitEngine}'`);
+        }
+        engineId = explicitEngine;
+      } else if (ev.manifest.metadata?.runtime === "node") {
+        engineId = "adept.script.node";
+      } else if (ev.manifest.metadata?.runtime === "python") {
+        engineId = "adept.script.python";
+      } else {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "ResultManifest v2 requires explicit execution.engineId for rerun-verify",
+        );
+      }
+    } else {
+      if (norm.bindingId !== defaultBindingId) {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          `Legacy V1 manifest on binding '${norm.bindingId}' cannot be rerun without explicit V2 execution contract`,
+        );
+      }
+      engineId = "adept.science.oscillator";
+    }
+
+    // P0-2: Validate statistical spec strictly before executing (no silent clamping, no unknown methods)
+    let runsRequested = 1;
+    if (spec.criterion === "statistical") {
+      if (!spec.statistical) {
+        throw new ServiceError("INVALID_REQUEST", "Statistical reproducibility requires statistical specification");
+      }
+      if (!(SUPPORTED_STATISTICAL_METHODS as readonly string[]).includes(spec.statistical.method)) {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          `Unsupported statistical equivalence method: '${spec.statistical.method}' (supported: ${SUPPORTED_STATISTICAL_METHODS.join(", ")})`,
+        );
+      }
+      if (
+        !Number.isInteger(spec.statistical.runs) ||
+        spec.statistical.runs < 2 ||
+        spec.statistical.runs > MAX_STATISTICAL_RERUN_RUNS
+      ) {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          `Statistical runs must be an integer between 2 and ${MAX_STATISTICAL_RERUN_RUNS} (requested: ${spec.statistical.runs})`,
+        );
+      }
+      runsRequested = spec.statistical.runs;
+    }
+
+    // P1-3: Verify actual live environment digest against expected environmentDigest
+    const expectedEnvironmentDigest = spec.environmentDigest || norm.environmentDigest;
+    const currentEnv =
+      engineId === "adept.script.node"
+        ? { runtime: "node", version: process.version }
+        : await this.science.environment();
+    const observedEnvironmentDigest = digest(canonical(currentEnv));
+    const environmentMatched = observedEnvironmentDigest === expectedEnvironmentDigest;
 
     const observedValues: number[] = [];
     const observedDigests: string[] = [];
+    let runsExecuted = 0;
+    let runsValid = 0;
+    let runsFailed = 0;
+    let sandboxDriver: string | undefined;
+    const stagingRoot = path.join(project.dir, "runtime", "rerun");
+    const entrypointName =
+      ev.manifest.schema === 2 && ev.manifest.execution?.entrypoint
+        ? path.basename(ev.manifest.execution.entrypoint)
+        : undefined;
+    const scalarRequired =
+      spec.criterion === "statistical" ||
+      (spec.criterion === "numerical" && norm.primaryValue !== null);
 
-    const executeOnce = async (runIndex: number): Promise<{ value: number | null; outDigest: string }> => {
-      const inp = ev.input as Record<string, any>;
-      if (
-        inp &&
-        typeof inp === "object" &&
-        (typeof inp.stiffnessNm === "number" || typeof inp.stiffness_n_per_m === "number")
-      ) {
+    const executeOnce = async (
+      runIndex: number,
+    ): Promise<{ valid: boolean; value: number | null; outDigest: string; error?: string }> => {
+      if (engineId === "adept.science.oscillator") {
+        const inp = (ev.input ?? {}) as Record<string, any>;
         const res = await this.science.solveOscillator({
           massKg: typeof inp.massKg === "number" ? inp.massKg : typeof inp.mass_kg === "number" ? inp.mass_kg : 1,
-          stiffnessNm: typeof inp.stiffnessNm === "number" ? inp.stiffnessNm : inp.stiffness_n_per_m,
+          stiffnessNm:
+            typeof inp.stiffnessNm === "number"
+              ? inp.stiffnessNm
+              : typeof inp.stiffness_n_per_m === "number"
+                ? inp.stiffness_n_per_m
+                : 4,
           displacementM: typeof inp.displacementM === "number" ? inp.displacementM : 1,
           velocityMs: typeof inp.velocityMs === "number" ? inp.velocityMs : 0,
           toleranceM: typeof inp.toleranceM === "number" ? inp.toleranceM : 1e-6,
           seedUnitError: Boolean(inp.seedUnitError),
         });
+        sandboxDriver = "science-worker-isolated";
         return {
-          value: res.period,
+          valid: Number.isFinite(res.period),
+          value: Number.isFinite(res.period) ? res.period : null,
           outDigest: digest(Buffer.from(res.svg, "utf8")),
         };
       }
 
-      // Execute stored script source in isolated temp dir with input.json
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-rerun-"));
-      try {
-        const runtime = (ev.manifest.schema === 2 && ev.manifest.metadata?.runtime === "node") ? "node" : "python";
-        const ext = runtime === "node" ? ".mjs" : ".py";
-        const scriptFile = path.join(tmpDir, `entrypoint${ext}`);
-        const inputFile = path.join(tmpDir, "input.json");
-        fs.writeFileSync(scriptFile, String(ev.source || ""), "utf8");
-        fs.writeFileSync(inputFile, JSON.stringify(ev.input ?? {}), "utf8");
-        const cmd = runtime === "node" ? process.execPath : this.science.pythonBin;
-        const cmdArgs = runtime === "node" ? [scriptFile, inputFile] : ["-I", "-X", "utf8", scriptFile, inputFile];
-        const { stdout } = await runExecFileAsync(cmd, cmdArgs, {
-          cwd: tmpDir,
-          encoding: "utf8",
-          timeout: 30_000,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          env: {
-            ...process.env,
-            ADEPT_INPUT_JSON: inputFile,
-            ADEPT_RERUN_INDEX: String(runIndex),
-            ADEPT_SEEDS_JSON: JSON.stringify(spec.seeds ?? {}),
-          },
-        });
-        const trimmed = stdout.trim();
-        let parsedVal: number | null = null;
-        let outDigest = digest(Buffer.from(stdout, "utf8"));
-        try {
-          const parsed = JSON.parse(trimmed);
-          if (typeof parsed === "number" && Number.isFinite(parsed)) {
-            parsedVal = parsed;
-          } else if (parsed && typeof parsed === "object") {
-            if (typeof parsed.value === "number" && Number.isFinite(parsed.value)) {
-              parsedVal = parsed.value;
-            }
-            if (typeof parsed.digest === "string" && /^[a-f0-9]{64}$/.test(parsed.digest)) {
-              outDigest = parsed.digest;
-            }
-          }
-        } catch {
-          const num = Number(trimmed);
-          if (trimmed && Number.isFinite(num)) parsedVal = num;
-        }
-        return { value: parsedVal, outDigest };
-      } finally {
-        try {
-          fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch {}
+      // P0-3: Execute script strictly through V-02 OS sandbox driver with scrubbed env
+      const runtime = engineId === "adept.script.node" ? "node" : "python";
+      const runRes = await runSandboxedScriptOnce({
+        runtime,
+        source: String(ev.source || ""),
+        inputJson: ev.input ?? {},
+        stagingRoot,
+        entrypointName,
+        extraEnv: {
+          ADEPT_RERUN_INDEX: String(runIndex),
+          ADEPT_SEEDS_JSON: JSON.stringify(spec.seeds ?? {}),
+        },
+      });
+      sandboxDriver = runRes.sandbox.driver;
+
+      // P1-3: Independently compute SHA-256 over actual raw stdout bytes (NEVER trust script-reported digest)
+      const outDigest = digest(runRes.stdout);
+      if (runRes.exitCode !== 0 || runRes.timedOut || runRes.outputLimitExceeded) {
+        return {
+          valid: false,
+          value: null,
+          outDigest,
+          error: runRes.timedOut
+            ? "Timed out in OS sandbox"
+            : runRes.outputLimitExceeded
+              ? "Exceeded output limit in OS sandbox"
+              : `Exited with code ${runRes.exitCode}`,
+        };
       }
+
+      const trimmed = runRes.stdout.toString("utf8").trim();
+      let parsedVal: number | null = null;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed === "number" && Number.isFinite(parsed)) {
+          parsedVal = parsed;
+        } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (typeof parsed.value === "number" && Number.isFinite(parsed.value)) {
+            parsedVal = parsed.value;
+          }
+        }
+      } catch {
+        const num = Number(trimmed);
+        if (trimmed && Number.isFinite(num)) parsedVal = num;
+      }
+
+      const valid = scalarRequired ? parsedVal !== null : true;
+      return { valid, value: parsedVal, outDigest };
     };
 
-    for (let i = 0; i < runsToExecute; i++) {
-      const r = await executeOnce(i);
-      if (r.value !== null) observedValues.push(r.value);
-      observedDigests.push(r.outDigest);
+    for (let i = 0; i < runsRequested; i++) {
+      runsExecuted++;
+      try {
+        const r = await executeOnce(i);
+        observedDigests.push(r.outDigest);
+        if (r.valid) {
+          runsValid++;
+          if (r.value !== null) observedValues.push(r.value);
+        } else {
+          runsFailed++;
+        }
+      } catch {
+        runsFailed++;
+      }
     }
 
     const originalValue = norm.primaryValue;
@@ -1674,26 +1759,40 @@ export class HostServer {
     let observedValue: number | null = observedValues.length > 0 ? observedValues[0] : null;
     let maxAbsDiff: number | null = null;
     let maxRelDiff: number | null = null;
+    let pValue: number | null | undefined;
+    let ciLow: number | null | undefined;
+    let ciHigh: number | null | undefined;
     let passed = false;
     let details = "";
 
     if (spec.criterion === "bitwise") {
-      const digestMatch = observedDigest === originalDigest;
-      const valueMatch =
-        originalValue === null || observedValue === null ? true : observedValue === originalValue;
-      passed = digestMatch && valueMatch;
-      if (originalValue !== null && observedValue !== null) {
-        maxAbsDiff = Math.abs(observedValue - originalValue);
-        maxRelDiff = originalValue !== 0 ? maxAbsDiff / Math.abs(originalValue) : null;
+      if (!environmentMatched) {
+        passed = false;
+        details = `Bitwise reproduction failed: environmentDigest mismatch (expected ${expectedEnvironmentDigest.slice(0, 12)}, observed ${observedEnvironmentDigest.slice(0, 12)})`;
+      } else if (runsFailed > 0 || !observedDigest) {
+        passed = false;
+        details = `Bitwise reproduction failed: sandboxed rerun failed (${runsFailed}/${runsRequested} failed)`;
+      } else {
+        const digestMatch = observedDigest === originalDigest;
+        const valueMatch =
+          originalValue === null || observedValue === null ? true : observedValue === originalValue;
+        passed = digestMatch && valueMatch;
+        if (originalValue !== null && observedValue !== null) {
+          maxAbsDiff = Math.abs(observedValue - originalValue);
+          maxRelDiff = originalValue !== 0 ? maxAbsDiff / Math.abs(originalValue) : null;
+        }
+        details = passed
+          ? `Bitwise reproduction matched digest ${observedDigest.slice(0, 12)} in sandbox (${sandboxDriver})`
+          : `Bitwise mismatch: expected digest ${originalDigest.slice(0, 12)}, got ${observedDigest.slice(0, 12)}`;
       }
-      details = passed
-        ? `Bitwise reproduction matched digest ${observedDigest.slice(0, 12)}`
-        : `Bitwise mismatch: expected digest ${originalDigest.slice(0, 12)}, got ${observedDigest.slice(0, 12)}`;
     } else if (spec.criterion === "numerical") {
       const atol = spec.atol ?? 1e-9;
       const rtol = spec.rtol ?? 1e-9;
-      if (originalValue === null || observedValue === null) {
-        passed = observedDigest === originalDigest;
+      if (runsFailed > 0) {
+        passed = false;
+        details = `Numerical reproduction failed: rerun produced invalid or failed output (${runsFailed}/${runsRequested} failed)`;
+      } else if (originalValue === null || observedValue === null) {
+        passed = Boolean(observedDigest && observedDigest === originalDigest);
         details = passed
           ? "Numerical rerun matched artifact digest (non-scalar result)"
           : "Numerical rerun failed: missing scalar value and digest mismatch";
@@ -1703,30 +1802,38 @@ export class HostServer {
         const limit = atol + rtol * Math.abs(originalValue);
         passed = maxAbsDiff <= limit;
         details = passed
-          ? `Numerical reproduction passed (|Δ|=${maxAbsDiff.toExponential(3)} <= ${limit.toExponential(3)})`
+          ? `Numerical reproduction passed (|Δ|=${maxAbsDiff.toExponential(3)} <= ${limit.toExponential(3)}, sandbox=${sandboxDriver})`
           : `Numerical reproduction failed (|Δ|=${maxAbsDiff.toExponential(3)} > ${limit.toExponential(3)}; expected ${originalValue}, got ${observedValue})`;
       }
     } else {
-      // statistical equivalence criterion
+      // P0-2: Authentic statistical equivalence via Student-t TOST or CI equivalence; fail closed on incomplete samples
       const stat = spec.statistical!;
-      if (originalValue === null || observedValues.length < 2) {
+      const allowPartial = Boolean(stat.allowPartialSamples);
+      if (originalValue === null) {
         passed = false;
-        details = "Statistical reproduction failed: insufficient scalar samples";
+        details = "Statistical reproduction failed: original attempt has no numeric reference value";
+      } else if ((!allowPartial && (runsFailed > 0 || runsValid < runsRequested)) || observedValues.length < 2) {
+        passed = false;
+        details = `Statistical reproduction failed: incomplete sample (${runsValid}/${runsRequested} valid, ${runsFailed} failed)`;
       } else {
-        const mean = observedValues.reduce((s, v) => s + v, 0) / observedValues.length;
-        observedValue = mean;
-        const variance =
-          observedValues.reduce((s, v) => s + (v - mean) ** 2, 0) / (observedValues.length - 1);
-        const se = Math.sqrt(Math.max(0, variance)) / Math.sqrt(observedValues.length);
-        // Conservative normal/t multiplier for equivalence bound
-        const z = stat.confidenceLevel >= 0.99 ? 2.576 : stat.confidenceLevel >= 0.95 ? 1.96 : 1.645;
-        const diff = Math.abs(mean - originalValue);
-        maxAbsDiff = diff;
-        maxRelDiff = originalValue !== 0 ? diff / Math.abs(originalValue) : null;
-        passed = diff + z * se <= stat.equivalenceMargin;
+        const eq = await this.science.verifyStatisticalEquivalence({
+          method: stat.method,
+          samples: observedValues,
+          referenceValue: originalValue,
+          equivalenceMargin: stat.equivalenceMargin,
+          confidenceLevel: stat.confidenceLevel,
+        });
+        observedValue = eq.mean;
+        maxAbsDiff = Math.abs(eq.mean - originalValue);
+        maxRelDiff = originalValue !== 0 ? maxAbsDiff / Math.abs(originalValue) : null;
+        pValue = eq.pValue;
+        ciLow = eq.ciLow;
+        ciHigh = eq.ciHigh;
+        passed = eq.passed;
+        const pInfo = eq.pValue !== null ? `, p=${eq.pValue.toExponential(3)}` : "";
         details = passed
-          ? `Statistical equivalence passed (${stat.method}, n=${observedValues.length}, |mean-orig|+z*SE=${(diff + z * se).toExponential(3)} <= ${stat.equivalenceMargin})`
-          : `Statistical equivalence failed (${stat.method}, n=${observedValues.length}, |mean-orig|+z*SE=${(diff + z * se).toExponential(3)} > ${stat.equivalenceMargin})`;
+          ? `Statistical equivalence passed (${eq.method}, n=${eq.n}/${runsRequested}, CI=[${eq.ciLow.toFixed(6)}, ${eq.ciHigh.toFixed(6)}]${pInfo})`
+          : `Statistical equivalence failed (${eq.method}, n=${eq.n}/${runsRequested}, CI=[${eq.ciLow.toFixed(6)}, ${eq.ciHigh.toFixed(6)}]${pInfo}, margin=±${stat.equivalenceMargin})`;
       }
     }
 
@@ -1736,12 +1843,23 @@ export class HostServer {
       attemptId,
       criterion: spec.criterion,
       passed,
-      runsExecuted: runsToExecute,
+      runsRequested,
+      runsExecuted,
+      runsValid,
+      runsFailed,
+      ...(spec.criterion === "statistical" && spec.statistical ? { method: spec.statistical.method } : {}),
+      ...(pValue !== undefined ? { pValue } : {}),
+      ...(ciLow !== undefined ? { ciLow } : {}),
+      ...(ciHigh !== undefined ? { ciHigh } : {}),
+      environmentMatched,
+      expectedEnvironmentDigest,
+      observedEnvironmentDigest,
+      ...(sandboxDriver ? { sandboxDriver } : {}),
       observedValue,
       originalValue,
       maxAbsDiff,
       maxRelDiff,
-      observedDigest,
+      ...(observedDigest ? { observedDigest } : {}),
       originalDigest,
       details,
       verifiedAt: new Date().toISOString(),
