@@ -1350,7 +1350,16 @@ export function applyDomainEvent(
       status: "pending",
       approvalScope: undefined,
       decidedAt: undefined,
+      decidedBy: undefined,
       steps: Array.isArray(raw.steps) ? raw.steps.map(s => ({ ...s })) : [],
+      ...(Array.isArray(raw.revisions)
+        ? {
+            revisions: raw.revisions.map(r => ({
+              ...r,
+              steps: Array.isArray(r.steps) ? r.steps.map(s => ({ ...s })) : [],
+            })),
+          }
+        : {}),
     };
     state.plans.set(plan.planId, plan);
   } else if (e.type === "PlanDecided") {
@@ -1359,9 +1368,13 @@ export function applyDomainEvent(
       const decision = d.decision as ProposedPlan["status"];
       existing.status = decision;
       if (typeof d.decidedAt === "string") existing.decidedAt = d.decidedAt;
+      if (typeof d.decidedBy === "string") existing.decidedBy = d.decidedBy;
       if (typeof d.reason === "string") existing.reason = d.reason;
       if (decision === "approved" && d.approvalScope && typeof d.approvalScope === "object") {
         existing.approvalScope = d.approvalScope as PlanApprovalScope;
+        if (!existing.decidedBy && existing.approvalScope.approvedBy) {
+          existing.decidedBy = existing.approvalScope.approvedBy;
+        }
       } else if (decision === "rejected" || decision === "aborted") {
         existing.approvalScope = undefined;
       }

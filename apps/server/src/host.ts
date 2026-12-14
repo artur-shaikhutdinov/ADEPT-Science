@@ -532,7 +532,9 @@ export class HostServer {
         ev.type === "BindingTargetChanged" ||
         ev.type === "VerificationRecorded" ||
         ev.type === "AdversarialReviewRecorded" ||
-        ev.type === "ObjectionDecided"
+        ev.type === "ObjectionDecided" ||
+        ev.type === "PlanProposed" ||
+        ev.type === "PlanDecided"
       ) {
         this.broadcastInbox();
       }
@@ -1846,6 +1848,7 @@ export class HostServer {
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
           prompt: finalPrompt,
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
@@ -1859,13 +1862,15 @@ export class HostServer {
       }
       case "harness.turn.queue": {
         const rt = this.requireProject(projectId);
+        const rawPrompt = String(p.prompt || "");
         return await rt.harness.queueTurn({
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: String(p.prompt || ""),
+          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
+          prompt: rawPrompt,
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
           ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
@@ -1878,13 +1883,15 @@ export class HostServer {
       }
       case "harness.turn.steer": {
         const rt = this.requireProject(projectId);
+        const rawPrompt = String(p.prompt || "");
         return await rt.harness.steerTurn({
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: String(p.prompt || ""),
+          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
+          prompt: rawPrompt,
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
           ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),

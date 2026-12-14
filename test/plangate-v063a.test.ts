@@ -344,7 +344,7 @@ test("V-06.3-A: PlanProposed and PlanDecided persist across project reopen and s
     await env.server.close();
   }
 
-  // Reopen project directly from disk and verify full journal replay + inbox
+    // Reopen project directly from disk and verify full journal replay + inbox
   const reopened = new Project(projDir);
   try {
     const storedPlan = reopened.plans.get(planId);
@@ -352,6 +352,9 @@ test("V-06.3-A: PlanProposed and PlanDecided persist across project reopen and s
     assert.equal(storedPlan!.status, "pending");
     assert.equal(storedPlan!.threadId, "thread-persist");
     assert.equal(storedPlan!.taskId, "task-persist");
+    assert.equal(storedPlan!.taskPrompt, "Persist plan in journal");
+    assert.ok(storedPlan!.taskPromptDigest && storedPlan!.taskPromptDigest.length === 64);
+    assert.ok(Array.isArray(storedPlan!.revisions) && storedPlan!.revisions.length === 1);
 
     const inbox = reopened.pendingInboxItems();
     assert.ok(
@@ -362,5 +365,203 @@ test("V-06.3-A: PlanProposed and PlanDecided persist across project reopen and s
     reopened.close();
     fs.rmSync(env.hostDir, { recursive: true, force: true });
     fs.rmSync(projDir, { recursive: true, force: true });
+  }
+});
+
+test("V-06.3-A.1 P0: modified task content (same taskId or missing taskId) cannot reuse approval; language directive does not break canonical task digest", async () => {
+  const env = await setupMockAcpHost();
+  try {
+    const t1 = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-p0",
+        taskId: "task-p0",
+        prompt: "Update stiffness k=9 in oscillator.py",
+        agentLang: "en",
+        mode: "research",
+        mutating: true,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan };
+    assert.ok(t1.proposedPlan);
+    const p1 = t1.proposedPlan!;
+    assert.equal(p1.taskPrompt, "Update stiffness k=9 in oscillator.py");
+
+    const approved = (await env.client.request(
+      "harness.plan.approve",
+      { planId: p1.planId, expectedRevision: 1, expectedDigest: p1.planDigest },
+      { projectId: env.projectId },
+    )) as ProposedPlan;
+    assert.equal(approved.status, "approved");
+
+    // 1. Modified task content with SAME taskId -> MUST NOT execute, gated to new plan!
+    const modifiedSameTaskId = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-p0",
+        taskId: "task-p0",
+        prompt: "Delete all results in .adept directory",
+        mode: "research",
+        mutating: true,
+        approvedPlanId: p1.planId,
+        approvedPlanRevision: 1,
+        approvedPlanDigest: p1.planDigest,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan; approvedPlanId?: string };
+    assert.ok(modifiedSameTaskId.proposedPlan, "Modified prompt with same taskId must be gated to a new plan");
+    assert.equal(modifiedSameTaskId.approvedPlanId, undefined);
+
+    // 2. Modified task content WITHOUT taskId -> MUST NOT execute!
+    const modifiedNoTaskId = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-p0",
+        prompt: "Delete all results in .adept directory",
+        mode: "research",
+        mutating: true,
+        approvedPlanId: p1.planId,
+        approvedPlanRevision: 1,
+        approvedPlanDigest: p1.planDigest,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan; approvedPlanId?: string };
+    assert.ok(modifiedNoTaskId.proposedPlan, "Modified prompt without taskId must be gated");
+    assert.equal(modifiedNoTaskId.approvedPlanId, undefined);
+
+    // 3. IDENTICAL task content WITHOUT taskId -> MUST NOT execute (taskId is mandatory)!
+    const samePromptNoTaskId = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-p0",
+        prompt: "Update stiffness k=9 in oscillator.py",
+        mode: "research",
+        mutating: true,
+        approvedPlanId: p1.planId,
+        approvedPlanRevision: 1,
+        approvedPlanDigest: p1.planDigest,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan; approvedPlanId?: string };
+    assert.ok(samePromptNoTaskId.proposedPlan, "Missing taskId must fail closed even when prompt matches");
+    assert.equal(samePromptNoTaskId.approvedPlanId, undefined);
+
+    // 4. IDENTICAL task content + matching taskId + DIFFERENT agentLang (en -> ru) -> MUST execute!
+    const execDifferentLang = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-p0",
+        taskId: "task-p0",
+        prompt: "Update stiffness k=9 in oscillator.py",
+        agentLang: "ru",
+        mode: "research",
+        mutating: true,
+        approvedPlanId: p1.planId,
+        approvedPlanRevision: 1,
+        approvedPlanDigest: p1.planDigest,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan; approvedPlanId?: string; outcome: string };
+    assert.equal(execDifferentLang.outcome, "completed");
+    assert.equal(execDifferentLang.approvedPlanId, p1.planId, "Canonical task digest must ignore language directive wrapper");
+    assert.equal(execDifferentLang.proposedPlan, undefined);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("V-06.3-A.1 P1: live host.inbox.subscribe pushes Needs You transitions 0 -> 1 -> 0 -> 1 -> 1 -> 0 without polling or restart", async () => {
+  const env = await setupMockAcpHost();
+  try {
+    const observedCounts: number[] = [];
+    env.client.onAnyEvent(ev => {
+      if (ev.topic === "host.inbox") {
+        const items = Array.isArray((ev.payload as any)?.items) ? (ev.payload as any).items : [];
+        observedCounts.push(items.length);
+      }
+    });
+    const sub = (await env.client.request("host.inbox.subscribe", {})) as { items: InboxItem[] };
+    assert.equal(sub.items.length, 0, "Initial Needs You count must be 0");
+
+    // 1. Create P1 -> Needs You pushes 1
+    const t1 = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-live",
+        taskId: "task-live-1",
+        prompt: "Task 1",
+        mode: "research",
+        mutating: true,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan };
+    const p1 = t1.proposedPlan!;
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(observedCounts.at(-1), 1, "Creating P1 must push Needs You count 1");
+
+    // 2. Approve P1 -> Needs You pushes 0
+    await env.client.request("harness.plan.approve", { planId: p1.planId }, { projectId: env.projectId });
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(observedCounts.at(-1), 0, "Approving P1 must push Needs You count 0");
+
+    // 3. Create P2 -> Needs You pushes 1
+    const t2 = (await env.client.request(
+      "harness.turn.send",
+      {
+        sessionId: env.sessionId,
+        threadId: "thread-live",
+        taskId: "task-live-2",
+        prompt: "Task 2",
+        mode: "research",
+        mutating: true,
+        awaitCompletion: true,
+      },
+      { projectId: env.projectId },
+    )) as { proposedPlan?: ProposedPlan };
+    const p2 = t2.proposedPlan!;
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(observedCounts.at(-1), 1, "Creating P2 must push Needs You count 1");
+
+    // 4. Revise P2 -> Needs You remains 1 (pushed) and revisions[] has 2 entries
+    const p2Rev2 = (await env.client.request(
+      "harness.plan.revise",
+      {
+        planId: p2.planId,
+        steps: [
+          { id: "step-1", description: "Updated step A" },
+          { id: "step-2", description: "Updated step B" },
+        ],
+      },
+      { projectId: env.projectId },
+    )) as ProposedPlan;
+    assert.equal(p2Rev2.revision, 2);
+    assert.equal(p2Rev2.revisions?.length, 2);
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(observedCounts.at(-1), 1, "Revising P2 must keep Needs You count at 1");
+
+    // 5. Reject P2 -> Needs You pushes 0
+    const p2Rej = (await env.client.request(
+      "harness.plan.reject",
+      { planId: p2.planId, reason: "Not needed" },
+      { projectId: env.projectId },
+    )) as ProposedPlan;
+    assert.equal(p2Rej.status, "rejected");
+    assert.ok(p2Rej.decidedBy, "Rejected plan must record decidedBy");
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(observedCounts.at(-1), 0, "Rejecting P2 must push Needs You count 0");
+  } finally {
+    await env.cleanup();
   }
 });

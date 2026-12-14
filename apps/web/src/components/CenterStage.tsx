@@ -89,6 +89,7 @@ type Props = {
   onSwitchModel: () => void;
   onApprovePlan: (planId: string) => void;
   onRejectPlan: (planId: string) => void;
+  onRevisePlan: (planId: string, steps: Array<{ id: string; description: string }>, summary?: string) => void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -111,6 +112,8 @@ export function CenterStage(props: Props) {
   const [now, setNow] = React.useState(() => Date.now());
   const [selectionPopup, setSelectionPopup] = React.useState<{ text: string; top: number; left: number } | null>(null);
   const [unreadCount, setUnreadCount] = React.useState(0);
+  const [editingPlanId, setEditingPlanId] = React.useState<string | null>(null);
+  const [editingPlanText, setEditingPlanText] = React.useState("");
   const stickToBottomRef = React.useRef(true);
   const prevItemCountRef = React.useRef(props.items.length);
 
@@ -427,7 +430,16 @@ export function CenterStage(props: Props) {
                   {item.tex && <MathBlock display tex={item.tex} />}
                   {item.kind === "plan" && item.plan ? (
                     <div className="proposed-plan-body" data-testid={`plan-card-${item.plan.planId}`}>
-                      <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+                      {item.plan.taskPrompt && (
+                        <div
+                          className="muted"
+                          style={{ fontSize: 11.5, marginBottom: 6 }}
+                          data-testid={`plan-task-${item.plan.planId}`}
+                        >
+                          <strong>{t("plan.originalTask")}:</strong> {item.plan.taskPrompt}
+                        </div>
+                      )}
+                      <div className="row" style={{ gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
                         <span className="pill mono" style={{ fontSize: 10.5 }} data-testid={`plan-rev-${item.plan.planId}`}>
                           {t("plan.revision", { rev: item.plan.revision ?? 1 })}
                         </span>
@@ -456,14 +468,140 @@ export function CenterStage(props: Props) {
                                     ? t("plan.statusAborted")
                                     : t("plan.statusPending")}
                         </span>
+                        {(item.plan.approvalScope?.approvedBy || item.plan.decidedBy) && item.plan.decidedAt && (
+                          <span className="muted mono" style={{ fontSize: 10.5 }} data-testid={`plan-decided-meta-${item.plan.planId}`}>
+                            {t("plan.decidedMeta", {
+                              actor: item.plan.approvalScope?.approvedBy || item.plan.decidedBy || "",
+                              time: new Date(item.plan.decidedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                            })}
+                          </span>
+                        )}
                       </div>
-                      <ol className="proposed-plan-steps">
-                        {item.plan.steps.map(st => (
-                          <li key={st.id}>{st.description}</li>
-                        ))}
-                      </ol>
-                      {item.plan.status === "pending" && (
-                        <div className="row">
+
+                      {editingPlanId === item.plan.planId ? (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
+                          <textarea
+                            rows={4}
+                            value={editingPlanText}
+                            onChange={e => setEditingPlanText(e.target.value)}
+                            placeholder={t("plan.revisePlaceholder")}
+                            data-testid={`plan-revise-input-${item.plan.planId}`}
+                            style={{ width: "100%", fontSize: 12, fontFamily: "inherit" }}
+                          />
+                          <div className="row" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() => {
+                                const lines = editingPlanText
+                                  .split(/\r?\n/)
+                                  .map(l => l.trim())
+                                  .filter(Boolean);
+                                if (lines.length === 0) return;
+                                props.onRevisePlan(
+                                  item.plan!.planId,
+                                  lines.map((description, idx) => ({ id: `step-${idx + 1}`, description })),
+                                );
+                                setEditingPlanId(null);
+                                setEditingPlanText("");
+                              }}
+                              data-testid={`plan-revise-save-${item.plan.planId}`}
+                            >
+                              <span>{t("plan.saveRevision")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => {
+                                setEditingPlanId(null);
+                                setEditingPlanText("");
+                              }}
+                              data-testid={`plan-revise-cancel-${item.plan.planId}`}
+                            >
+                              <span>{t("plan.cancelRevision")}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <ol className="proposed-plan-steps">
+                          {item.plan.steps.map(st => (
+                            <li key={st.id}>{st.description}</li>
+                          ))}
+                        </ol>
+                      )}
+
+                      {item.plan.revisions && item.plan.revisions.length > 1 && (() => {
+                        const prevRev = item.plan!.revisions![item.plan!.revisions!.length - 2];
+                        const currSteps = item.plan!.steps.map(s => s.description);
+                        const prevSteps = prevRev.steps.map(s => s.description);
+                        const prevSet = new Set(prevSteps);
+                        const currSet = new Set(currSteps);
+                        return (
+                          <details
+                            style={{ marginBottom: 8, fontSize: 11.5 }}
+                            data-testid={`plan-revision-diff-${item.plan!.planId}`}
+                          >
+                            <summary className="muted" style={{ cursor: "pointer" }}>
+                              {t("plan.compareRevision", { rev: prevRev.revision })}
+                            </summary>
+                            <div
+                              className="mono"
+                              style={{
+                                marginTop: 4,
+                                padding: "6px 8px",
+                                borderRadius: 6,
+                                background: "var(--bg-elevated)",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 2,
+                                fontSize: 11,
+                              }}
+                            >
+                              <div className="muted" style={{ marginBottom: 2 }}>
+                                {t("plan.previousRevision", { rev: prevRev.revision })}
+                              </div>
+                              {prevSteps
+                                .filter(s => !currSet.has(s))
+                                .map((s, i) => (
+                                  <div key={`rm-${i}`} style={{ color: "var(--danger)" }}>
+                                    - {s}
+                                  </div>
+                                ))}
+                              {currSteps
+                                .filter(s => !prevSet.has(s))
+                                .map((s, i) => (
+                                  <div key={`add-${i}`} style={{ color: "var(--ok, #3fb950)" }}>
+                                    + {s}
+                                  </div>
+                                ))}
+                              {currSteps
+                                .filter(s => prevSet.has(s))
+                                .map((s, i) => (
+                                  <div key={`eq-${i}`} className="muted">
+                                    = {s}
+                                  </div>
+                                ))}
+                            </div>
+                          </details>
+                        );
+                      })()}
+
+                      {displayBody && (
+                        <details
+                          style={{ marginBottom: 8, fontSize: 11.5 }}
+                          data-testid={`plan-raw-response-${item.plan.planId}`}
+                        >
+                          <summary className="muted" style={{ cursor: "pointer" }}>
+                            {t("plan.rawAgentResponse")}
+                          </summary>
+                          <div style={{ marginTop: 6 }}>
+                            <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
+                          </div>
+                        </details>
+                      )}
+
+                      {item.plan.status === "pending" && editingPlanId !== item.plan.planId && (
+                        <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                           <button
                             type="button"
                             className="ok"
@@ -472,6 +610,17 @@ export function CenterStage(props: Props) {
                           >
                             <CheckCircle2 size={12} />
                             <span>{t("plan.approveAndExecute")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => {
+                              setEditingPlanId(item.plan!.planId);
+                              setEditingPlanText(item.plan!.steps.map(s => s.description).join("\n"));
+                            }}
+                            data-testid={`plan-revise-${item.plan.planId}`}
+                          >
+                            <span>{t("plan.suggestChanges")}</span>
                           </button>
                           <button
                             type="button"

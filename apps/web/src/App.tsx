@@ -1395,14 +1395,35 @@ function AppInner() {
 
       persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
-        let next: WorkbenchItem[];
+        const rawBody = (idx >= 0 ? prev[idx].body : "") || turn?.text || "";
+        // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
+        // one unified plan card (keeping raw agent text inside a collapsed <details>).
+        if (turn?.proposedPlan) {
+          const planCard: WorkbenchItem = {
+            id: `plan-${turn.proposedPlan.planId}`,
+            kind: "plan",
+            title: turn.proposedPlan.title,
+            body: rawBody,
+            status: finalStatus,
+            elapsedMs,
+            ...(modelProvenance ? { modelProvenance } : {}),
+            plan: turn.proposedPlan,
+            retryContext,
+          };
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = planCard;
+            return copy;
+          }
+          return [...prev, planCard];
+        }
         if (idx >= 0) {
           const copy = [...prev];
           const existing = copy[idx];
           copy[idx] = {
             ...existing,
             title: resolvedTitle,
-            body: existing.body || turn?.text || "",
+            body: rawBody,
             status: finalStatus,
             elapsedMs,
             ...(modelProvenance ? { modelProvenance } : {}),
@@ -1410,38 +1431,23 @@ function AppInner() {
             ...(errorCode ? { errorCode } : {}),
             retryContext,
           };
-          next = copy;
-        } else {
-          next = [
-            ...prev,
-            {
-              id: `turn-${turn?.turnId ?? startedAt}`,
-              kind: "assistant",
-              title: resolvedTitle,
-              body: turn?.text || "",
-              status: finalStatus,
-              elapsedMs,
-              ...(modelProvenance ? { modelProvenance } : {}),
-              ...(errorMessage ? { errorMessage } : {}),
-              ...(errorCode ? { errorCode } : {}),
-              retryContext,
-            },
-          ];
+          return copy;
         }
-        if (turn?.proposedPlan) {
-          next = [
-            ...next,
-            {
-              id: `plan-${turn.proposedPlan.planId}`,
-              kind: "plan",
-              title: turn.proposedPlan.title,
-              body: turn.proposedPlan.summary,
-              plan: turn.proposedPlan,
-              retryContext,
-            },
-          ];
-        }
-        return next;
+        return [
+          ...prev,
+          {
+            id: `turn-${turn?.turnId ?? startedAt}`,
+            kind: "assistant",
+            title: resolvedTitle,
+            body: turn?.text || "",
+            status: finalStatus,
+            elapsedMs,
+            ...(modelProvenance ? { modelProvenance } : {}),
+            ...(errorMessage ? { errorMessage } : {}),
+            ...(errorCode ? { errorCode } : {}),
+            retryContext,
+          },
+        ];
       });
       if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
         handleLoadModels(selectedHarness, false);
@@ -1449,6 +1455,7 @@ function AppInner() {
       if (activeProjectRef.current === originProjectId) {
         await refreshProjectState(originProjectId);
       }
+      void refreshInbox();
     } catch (err) {
       if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
         sessionRegistryRef.current.deleteSession(sessionKey);
@@ -2562,7 +2569,7 @@ function AppInner() {
                       return next;
                     });
                     await executeTurn({
-                      userText: originalPrompt,
+                      userText: approved.taskPrompt || originalPrompt,
                       effectiveMode: "research",
                       clearDraft: false,
                       mutating: true,
@@ -2611,8 +2618,31 @@ function AppInner() {
                       persistActiveThread(next);
                       return next;
                     });
+                    void refreshInbox();
                   })
                   .catch(err => setAlert((err as Error).message));
+              }}
+              onRevisePlan={(planId, steps, summary) => {
+                const pid = activeProjectRef.current;
+                const client = clientRef.current;
+                if (!pid || !client) return;
+                void client
+                  .request<ProposedPlan>(
+                    "harness.plan.revise",
+                    { planId, steps, ...(summary ? { summary } : {}) },
+                    { projectId: pid },
+                  )
+                  .then(updated => {
+                    setStreamItems(prev => {
+                      const next = prev.map(it =>
+                        it.plan?.planId === planId ? { ...it, title: updated.title, plan: updated } : it,
+                      );
+                      persistActiveThread(next);
+                      return next;
+                    });
+                    void refreshInbox();
+                  })
+                  .catch(err => setAlert((err as Error).message, pid));
               }}
               onQuickOscillator={() => void handleOpenOscillatorSample()}
               onQuickChecks={() => void handleRunChecks()}
