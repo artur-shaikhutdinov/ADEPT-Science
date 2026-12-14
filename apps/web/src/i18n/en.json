@@ -481,5 +481,14 @@
   "plan.statusRejected": "Rejected",
   "plan.statusAborted": "Aborted",
   "inbox.planSummary": "Plan awaiting approval (rev {rev}): {title}",
-  "inbox.consequencePlan": "Mutating execution is blocked until this plan is approved."
+  "inbox.consequencePlan": "Mutating execution is blocked until this plan is approved.",
+  "plan.originalTask": "Task",
+  "plan.rawAgentResponse": "Raw agent response",
+  "plan.suggestChanges": "Suggest changes",
+  "plan.saveRevision": "Save revision",
+  "plan.cancelRevision": "Cancel",
+  "plan.revisePlaceholder": "One step per line…",
+  "plan.compareRevision": "Compare with rev {rev}",
+  "plan.previousRevision": "Previous revision (rev {rev})",
+  "plan.decidedMeta": "{actor} · {time}"
 }

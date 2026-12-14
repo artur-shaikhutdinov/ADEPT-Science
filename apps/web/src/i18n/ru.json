@@ -481,5 +481,14 @@
   "plan.statusRejected": "Отклонён",
   "plan.statusAborted": "Прерван",
   "inbox.planSummary": "План ожидает одобрения (рев. {rev}): {title}",
-  "inbox.consequencePlan": "Изменяющее выполнение заблокировано до одобрения этого плана."
+  "inbox.consequencePlan": "Изменяющее выполнение заблокировано до одобрения этого плана.",
+  "plan.originalTask": "Задача",
+  "plan.rawAgentResponse": "Исходный ответ агента",
+  "plan.suggestChanges": "Предложить изменения",
+  "plan.saveRevision": "Сохранить ревизию",
+  "plan.cancelRevision": "Отмена",
+  "plan.revisePlaceholder": "Один шаг на строку…",
+  "plan.compareRevision": "Сравнить с рев. {rev}",
+  "plan.previousRevision": "Предыдущая ревизия (рев. {rev})",
+  "plan.decidedMeta": "{actor} · {time}"
 }

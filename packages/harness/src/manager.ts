@@ -17,6 +17,7 @@ import {
   type PermissionMode,
   type PlanApprovalScope,
   type ProposedPlan,
+  type ProposedPlanRevision,
   type ProposedPlanStep,
   type QueuedTurnItem,
   type ThreadLease,
@@ -240,6 +241,7 @@ export type SendTurnInput = {
   requestId?: string;
   threadId?: string;
   taskId?: string;
+  taskPrompt?: string;
   prompt: string;
   mode?: "research" | "plan" | "review";
   mutating?: boolean;
@@ -257,6 +259,14 @@ function isMutatingToolName(toolName: string): boolean {
   );
 }
 
+export function canonicalTaskPrompt(raw: string): string {
+  return raw.replace(/\r\n/g, "\n").trim();
+}
+
+export function computeTaskPromptDigest(raw: string): string {
+  return digest(canonical({ taskPrompt: canonicalTaskPrompt(raw) }));
+}
+
 export function computePlanDigest(plan: { title: string; summary: string; steps: ProposedPlanStep[] }): string {
   return digest(canonical({ title: plan.title, summary: plan.summary, steps: plan.steps }));
 }
@@ -265,27 +275,37 @@ function buildProposedPlan(
   projectId: string,
   sessionId: string,
   turnId: string,
-  prompt: string,
+  rawTaskPrompt: string,
   responseText: string,
   opts: { threadId?: string; taskId?: string; planId?: string; revision?: number } = {},
 ): ProposedPlan {
+  const canonicalTask = canonicalTaskPrompt(rawTaskPrompt);
   const lines = responseText
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean);
   const stepLines = lines.filter(l => /^(\d+[.)]|[-*])\s+/.test(l));
-  const steps = (stepLines.length > 0 ? stepLines : [responseText.slice(0, 240) || prompt.slice(0, 240)]).map(
+  const steps = (stepLines.length > 0 ? stepLines : [responseText.slice(0, 240) || canonicalTask.slice(0, 240)]).map(
     (s, idx) => ({
       id: `step-${idx + 1}`,
       description: s.replace(/^(\d+[.)]|[-*])\s+/, "").trim(),
     }),
   );
   const titleLine = lines.find(l => l.startsWith("#"))?.replace(/^#+\s*/, "");
-  const title = titleLine || `Proposed plan: ${prompt.slice(0, 64)}`;
+  const title = titleLine || `Proposed plan: ${canonicalTask.slice(0, 64)}`;
   const summary = lines.slice(0, 3).join(" ").slice(0, 320);
   const planDigest = computePlanDigest({ title, summary, steps });
-  const taskPromptDigest = digest(prompt.trim());
+  const taskPromptDigest = computeTaskPromptDigest(canonicalTask);
   const revision = opts.revision ?? 1;
+  const createdAt = new Date().toISOString();
+  const initialRevision: ProposedPlanRevision = {
+    revision,
+    title,
+    summary,
+    steps: steps.map(s => ({ ...s })),
+    planDigest,
+    createdAt,
+  };
   return {
     planId: opts.planId || `plan-${randomUUID().slice(0, 12)}`,
     projectId,
@@ -293,14 +313,16 @@ function buildProposedPlan(
     sessionId,
     turnId,
     taskId: opts.taskId || `task-${turnId.slice(0, 12)}`,
+    taskPrompt: canonicalTask,
     revision,
     planDigest,
     taskPromptDigest,
     title,
     summary,
     steps,
+    revisions: [initialRevision],
     status: "pending",
-    createdAt: new Date().toISOString(),
+    createdAt,
   };
 }
 
@@ -385,8 +407,18 @@ export class HarnessManager {
     if ((scope.threadId || input.threadId) && scope.threadId !== input.threadId) {
       return { ok: false, reason: "Plan approval belongs to a different thread" };
     }
-    if (input.taskId && scope.taskId !== input.taskId) {
+    if (!input.taskId || !input.taskId.trim()) {
+      return { ok: false, reason: "Missing required taskId for approved plan execution" };
+    }
+    if (scope.taskId !== input.taskId) {
       return { ok: false, reason: "Plan approval belongs to a different taskId" };
+    }
+    const incomingTaskDigest = computeTaskPromptDigest(input.taskPrompt ?? input.prompt);
+    if (!scope.taskPromptDigest || !plan.taskPromptDigest) {
+      return { ok: false, reason: "Plan approval is missing canonical taskPromptDigest" };
+    }
+    if (scope.taskPromptDigest !== incomingTaskDigest || plan.taskPromptDigest !== incomingTaskDigest) {
+      return { ok: false, reason: "Task prompt content changed after plan approval" };
     }
     const currentRev = plan.revision ?? 1;
     if (scope.revision !== currentRev) {
@@ -1037,7 +1069,7 @@ export class HarnessManager {
             this.project.projectId,
             live.sessionId,
             turnId,
-            input.prompt,
+            input.taskPrompt ?? input.prompt,
             result.text,
             {
               threadId: input.threadId,
@@ -1327,6 +1359,7 @@ export class HarnessManager {
         planId,
         decision: "approved",
         decidedAt: now,
+        decidedBy: scope.approvedBy,
         ...(options.reason ? { reason: options.reason } : {}),
         approvalScope: scope,
       },
@@ -1336,12 +1369,13 @@ export class HarnessManager {
     return { ...updated };
   }
 
-  rejectPlan(planId: string, reason?: string): ProposedPlan {
+  rejectPlan(planId: string, reason?: string, decidedBy?: string): ProposedPlan {
     this.project.assertHealthy();
     const plan = this.project.plans.get(planId);
     if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
     const now = new Date().toISOString();
     const currentRev = plan.revision ?? 1;
+    const actor = decidedBy || os.userInfo().username || "user";
     this.project.commit({
       requestId: `plan/${planId}/rev-${currentRev}/reject-${randomUUID().slice(0, 8)}`,
       type: "PlanDecided",
@@ -1349,6 +1383,7 @@ export class HarnessManager {
         planId,
         decision: "rejected",
         decidedAt: now,
+        decidedBy: actor,
         ...(reason ? { reason } : {}),
       },
     });
@@ -1369,6 +1404,7 @@ export class HarnessManager {
     if (!Array.isArray(steps) || steps.length === 0) {
       throw new ServiceError("INVALID_REQUEST", "Revised plan must contain at least one step");
     }
+    const now = new Date().toISOString();
     const nextRev = (existing.revision ?? 1) + 1;
     const nextTitle = typeof title === "string" && title.trim() ? title.trim() : existing.title;
     const nextSummary = typeof summary === "string" && summary.trim() ? summary.trim() : existing.summary;
@@ -1377,15 +1413,39 @@ export class HarnessManager {
       description: String(s.description || "").trim(),
       ...(s.targetFiles ? { targetFiles: s.targetFiles } : {}),
     }));
+    const nextDigest = computePlanDigest({ title: nextTitle, summary: nextSummary, steps: nextSteps });
+    const prevHistory: ProposedPlanRevision[] =
+      existing.revisions && existing.revisions.length > 0
+        ? existing.revisions.map(r => ({ ...r, steps: r.steps.map(s => ({ ...s })) }))
+        : [
+            {
+              revision: existing.revision ?? 1,
+              title: existing.title,
+              summary: existing.summary,
+              steps: existing.steps.map(s => ({ ...s })),
+              planDigest: existing.planDigest ?? computePlanDigest(existing),
+              createdAt: existing.createdAt,
+            },
+          ];
+    prevHistory.push({
+      revision: nextRev,
+      title: nextTitle,
+      summary: nextSummary,
+      steps: nextSteps.map(s => ({ ...s })),
+      planDigest: nextDigest,
+      createdAt: now,
+    });
     const revised: ProposedPlan = {
       ...existing,
       revision: nextRev,
       title: nextTitle,
       summary: nextSummary,
       steps: nextSteps,
-      planDigest: computePlanDigest({ title: nextTitle, summary: nextSummary, steps: nextSteps }),
+      revisions: prevHistory,
+      planDigest: nextDigest,
       status: "pending",
       decidedAt: undefined,
+      decidedBy: undefined,
       approvalScope: undefined,
       reason: undefined,
     };

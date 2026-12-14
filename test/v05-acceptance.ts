@@ -341,22 +341,64 @@ try {
     );
     await win.run("click", "settings-back-btn");
 
-    // V-06.3-A P0-4: Verify GUI Plan Gate toggle -> ProposedPlan card -> Approve & Execute
+    // V-06.3-A / A.1: Verify live Needs You transitions (0 -> 1 -> 0 -> 1 -> 1 -> 0),
+    // unified plan card with collapsed raw response, and GUI revision editor + diff
     await win.run("click", "model-picker-trigger");
     await win.run("clickSelector", '[data-testid="provider-tab-acp:mock-author"]');
     await win.run("clickSelector", '[data-testid="model-option-acp:mock-author-default"]');
+    const baselineInbox = await win.state(s => s.needsYouCount >= 0, "Needs You badge visible");
+    const baseCount = baselineInbox.needsYouCount;
+
     await win.run("click", "composer-plan-gate-toggle");
     await win.run("type", { id: "composer-input", value: "Update parameters in oscillator.py" });
     await win.run("click", "composer-send");
     const planProposedState = await win.state(
-      s => Array.isArray(s.planApproveTestIds) && s.planApproveTestIds.length > 0,
-      "GUI Plan Gate proposed a plan card with Approve & Execute button",
+      s =>
+        Array.isArray(s.planApproveTestIds) &&
+        s.planApproveTestIds.length > 0 &&
+        s.needsYouCount === baseCount + 1 &&
+        s.planRawDetailsCount >= 1,
+      "GUI Plan Gate proposed unified P1 card and live-incremented Needs You without restart",
     );
     const approveBtnId = planProposedState.planApproveTestIds[0];
     await win.run("click", approveBtnId);
     const planCompletedState = await win.state(
-      s => Array.isArray(s.planStatuses) && s.planStatuses.some((st: string) => /completed|выполнен/i.test(st)),
-      "GUI Plan Gate executed approved plan and transitioned to Completed",
+      s =>
+        Array.isArray(s.planStatuses) &&
+        s.planStatuses.some((st: string) => /completed|выполнен/i.test(st)) &&
+        s.needsYouCount === baseCount &&
+        s.hasSendButton,
+      "GUI Plan Gate executed P1 to Completed and live-decremented Needs You back to baseline",
+    );
+
+    // Create P2 -> Needs You +1 -> Revise in GUI -> rev 2 + diff + Needs You stays +1 -> Reject -> baseline
+    await win.run("type", { id: "composer-input", value: "Edit report.md to add second result" });
+    await win.run("click", "composer-send");
+    const p2Proposed = await win.state(
+      s =>
+        Array.isArray(s.planReviseTestIds) &&
+        s.planReviseTestIds.length > 0 &&
+        s.needsYouCount === baseCount + 1 &&
+        s.hasSendButton,
+      "GUI Plan Gate proposed P2 and live-incremented Needs You",
+    );
+    const p2Id = p2Proposed.planReviseTestIds[0].replace(/^plan-revise-/, "");
+    await win.run("click", `plan-revise-${p2Id}`);
+    await win.run("type", { id: `plan-revise-input-${p2Id}`, value: "Check SymPy formula\nAppend Table 2 to report.md" });
+    await win.run("click", `plan-revise-save-${p2Id}`);
+    await win.state(
+      s =>
+        s.planRevs.some((r: string) => r.includes("2")) &&
+        s.planDiffCount >= 1 &&
+        s.needsYouCount === baseCount + 1,
+      "GUI revision editor bumped P2 to rev 2 with diff and kept Needs You count",
+    );
+    await win.run("click", `plan-reject-${p2Id}`);
+    await win.state(
+      s =>
+        s.planStatuses.some((st: string) => /rejected|отклон/i.test(st)) &&
+        s.needsYouCount === baseCount,
+      "Rejecting P2 updated status to Rejected and live-decremented Needs You back to baseline",
     );
 
     record("desktop-cli-reconnect-agreement", {
@@ -368,6 +410,8 @@ try {
       settingsTabsVerified: 7,
       conformanceBreakdown: confState.mockAuthorDiagText,
       guiPlanGateCompleted: planCompletedState.planStatuses,
+      liveNeedsYouTransitions: true,
+      guiPlanRevisionDiff: true,
     });
   } finally {
     await win.close();
