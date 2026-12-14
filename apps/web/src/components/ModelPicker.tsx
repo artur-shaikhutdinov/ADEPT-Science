@@ -1,11 +1,12 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Loader2, RefreshCw, Search, Shield, Sparkles, Star, Terminal, Zap } from "lucide-react";
-import type {
-  DiscoveredModel,
-  HarnessModelsResult,
-  HarnessProfile,
-  PermissionMode,
+import {
+  PERMISSION_RANK,
+  type DiscoveredModel,
+  type HarnessModelsResult,
+  type HarnessProfile,
+  type PermissionMode,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
@@ -61,6 +62,7 @@ type Props = {
   reasoning: ReasoningEffort;
   speed: SpeedMode;
   permissionMode: PermissionMode;
+  maxPermissionCeiling?: PermissionMode;
   openRequestSeq?: number;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
@@ -459,10 +461,22 @@ export function ModelPicker(props: Props) {
                   data-testid="composer-permission"
                   style={{ padding: "3px 6px", fontSize: 12 }}
                 >
-                  <option value="supervised">{t("center.permSupervised")}</option>
-                  <option value="auto-edit">{t("center.permAutoEdit")}</option>
-                  <option value="auto">{t("center.permAuto")}</option>
-                  <option value="full">{t("center.permFull")}</option>
+                  {(
+                    [
+                      ["supervised", t("center.permSupervised")],
+                      ["auto-edit", t("center.permAutoEdit")],
+                      ["auto", t("center.permAuto")],
+                      ["full", t("center.permFull")],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const ceiling = props.maxPermissionCeiling ?? "supervised";
+                    const blocked = PERMISSION_RANK[val] > PERMISSION_RANK[ceiling];
+                    return (
+                      <option key={val} value={val} disabled={blocked}>
+                        {label}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>

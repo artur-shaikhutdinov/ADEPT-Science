@@ -401,12 +401,91 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("jobs.cancel", { jobId }, { projectId: opened.projectId });
       }
 
+      // --- Secrets, Host Config & Harness Conformance (V-06.2) ---
+      case "secret": {
+        const [sub, envRef] = args;
+        if (sub === "status") {
+          return await client.request("keychain.status", {});
+        }
+        if (sub === "set") {
+          if (!envRef) throw new ServiceError("INVALID_REQUEST", "adept secret set ENV_REF");
+          const value = await readSecretFromStdin(envRef);
+          if (!value) throw new ServiceError("INVALID_REQUEST", "Secret value must be non-empty");
+          return await client.request("keychain.setLocal", { envRef, value });
+        }
+        if (sub === "delete") {
+          if (!envRef) throw new ServiceError("INVALID_REQUEST", "adept secret delete ENV_REF");
+          return await client.request("keychain.deleteLocal", { envRef });
+        }
+        throw new ServiceError("INVALID_REQUEST", "adept secret <status|set|delete> [ENV_REF]");
+      }
+      case "config": {
+        const [sub, patchJson] = args;
+        if (sub === "get") {
+          return await client.request("host.config.get", {});
+        }
+        if (sub === "set") {
+          if (!patchJson) throw new ServiceError("INVALID_REQUEST", "adept config set PATCH_JSON");
+          let patch: Record<string, unknown>;
+          try {
+            patch = JSON.parse(patchJson);
+          } catch {
+            throw new ServiceError("INVALID_REQUEST", "Expected a JSON object for config patch");
+          }
+          return await client.request("host.config.update", { patch });
+        }
+        throw new ServiceError("INVALID_REQUEST", "adept config <get|set> [PATCH_JSON]");
+      }
+      case "harness-conformance": {
+        const [profileId] = args;
+        if (!profileId) throw new ServiceError("INVALID_REQUEST", "adept harness-conformance PROFILE_ID");
+        return await client.request("harness.conformance.run", { profileId });
+      }
+
       default:
         throw new ServiceError("INVALID_REQUEST", "Unknown command: " + cmd);
     }
   } finally {
     client.close();
   }
+}
+
+async function readSecretFromStdin(envRef: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).toString("utf8").replace(/[\r\n]+$/, "");
+  }
+  return await new Promise<string>((resolve, reject) => {
+    process.stderr.write(`Enter secret value for ${envRef} (input hidden): `);
+    let value = "";
+    const stdin = process.stdin;
+    stdin.setRawMode?.(true);
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    const onData = (ch: string) => {
+      if (ch === "\r" || ch === "\n") {
+        stdin.setRawMode?.(false);
+        stdin.pause();
+        stdin.off("data", onData);
+        process.stderr.write("\n");
+        resolve(value);
+      } else if (ch === "\u0003") {
+        stdin.setRawMode?.(false);
+        stdin.pause();
+        stdin.off("data", onData);
+        process.stderr.write("\n");
+        reject(new ServiceError("INVALID_REQUEST", "Secret input cancelled"));
+      } else if (ch === "\u007f" || ch === "\b") {
+        value = value.slice(0, -1);
+      } else {
+        value += ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
 }
 
 try {

@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, type IpcMainInvokeEvent } from "electron";
 import * as fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { ensureHost, readHostConnectionInfo } from "../../server/src/index.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 
 if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
@@ -12,8 +12,42 @@ const initialProject = path.resolve(
   process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"),
 );
 const page = fileURLToPath(new URL("./web/index.html", import.meta.url));
+const pageUrl = pathToFileURL(page).href;
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const probe = process.env.ADEPT_PROBE_FILE;
+
+let resolvedHostDir: string | null = process.env.ADEPT_HOST_DIR ? path.resolve(process.env.ADEPT_HOST_DIR) : null;
+
+function assertTrustedSender(event: IpcMainInvokeEvent, label: string) {
+  if (!win || event.sender !== win.webContents) {
+    throw new Error(`Unauthorized ${label} caller`);
+  }
+  if (!event.senderFrame || event.senderFrame !== win.webContents.mainFrame) {
+    throw new Error(`Unauthorized ${label} frame`);
+  }
+  const frameUrl = event.senderFrame.url || "";
+  const normalizedFrame = frameUrl.split("#")[0].split("?")[0];
+  if (normalizedFrame !== pageUrl) {
+    throw new Error(`Unauthorized ${label} document URL`);
+  }
+}
+
+async function withLocalHostIpc<T>(fn: (client: HostClient) => Promise<T>): Promise<T> {
+  const hostDir = resolvedHostDir ?? (await ensureHost(process.env.ADEPT_HOST_DIR));
+  resolvedHostDir = hostDir;
+  const info = readHostConnectionInfo(hostDir);
+  const { client } = await HostClient.connect({
+    hostDir,
+    transport: "ipc",
+    ipcEndpointOverride: info.ipcEndpoint,
+    tokenOverride: info.token,
+  });
+  try {
+    return await fn(client);
+  } finally {
+    client.close();
+  }
+}
 
 function stage(name: string) {
   if (probe) fs.appendFileSync(probe + ".stage", name + "\n");
@@ -41,6 +75,7 @@ async function resolveHostBootstrap() {
     };
   }
   const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR);
+  resolvedHostDir = hostDir;
   const info = readHostConnectionInfo(hostDir);
   return {
     wsUrl: info.wsUrl,
@@ -53,22 +88,22 @@ async function resolveHostBootstrap() {
 }
 
 ipcMain.handle("desktop:bootstrap", async event => {
-  if (!win || event.sender !== win.webContents) throw Error("Unauthorized bootstrap caller");
+  assertTrustedSender(event, "bootstrap");
   bootstrapPromise ??= resolveHostBootstrap();
   return await bootstrapPromise;
 });
 
 ipcMain.handle("desktop:pick-project", async event => {
-  if (!win || event.sender !== win.webContents) throw Error("Unauthorized picker caller");
-  const res = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
+  assertTrustedSender(event, "picker");
+  const res = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
 });
 
 ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "light") => {
-  if (!win || event.sender !== win.webContents) throw Error("Unauthorized theme caller");
+  assertTrustedSender(event, "theme");
   try {
     nativeTheme.themeSource = theme === "light" ? "light" : "dark";
-    win.setTitleBarOverlay?.({
+    win!.setTitleBarOverlay?.({
       color: theme === "light" ? "#f4f4f6" : "#101013",
       symbolColor: theme === "light" ? "#111114" : "#f4f4f6",
       height: 40,
@@ -76,8 +111,42 @@ ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "ligh
   } catch {}
 });
 
+ipcMain.handle("desktop:secret-set", async (event, envRef: unknown, value: unknown) => {
+  assertTrustedSender(event, "secret-set");
+  if (typeof envRef !== "string" || typeof value !== "string") {
+    throw new Error("Invalid secret-set arguments");
+  }
+  return await withLocalHostIpc(client =>
+    client.request("keychain.setLocal", { envRef, value }),
+  );
+});
+
+ipcMain.handle("desktop:secret-delete", async (event, envRef: unknown) => {
+  assertTrustedSender(event, "secret-delete");
+  if (typeof envRef !== "string") {
+    throw new Error("Invalid secret-delete arguments");
+  }
+  return await withLocalHostIpc(client =>
+    client.request("keychain.deleteLocal", { envRef }),
+  );
+});
+
+ipcMain.handle("desktop:update-security-policy", async (event, patch: unknown, expectedRevision?: unknown) => {
+  assertTrustedSender(event, "update-security-policy");
+  if (!patch || typeof patch !== "object") {
+    throw new Error("Invalid security policy patch");
+  }
+  return await withLocalHostIpc(client =>
+    client.request("host.config.update", {
+      patch,
+      ...(typeof expectedRevision === "number" ? { expectedRevision } : {}),
+    }),
+  );
+});
+
 ipcMain.handle("desktop:trial-end", async (event, data) => {
-  if (!probe || !win || event.sender !== win.webContents) throw Error("No active trial");
+  if (!probe) throw Error("No active trial");
+  assertTrustedSender(event, "trial-end");
   stage("Trial completed");
   const metrics = app.getAppMetrics().map(({ type, memory }) => ({ type, kib: memory.workingSetSize }));
   fs.writeFileSync(probe, JSON.stringify({ ...(data as object), metrics }));

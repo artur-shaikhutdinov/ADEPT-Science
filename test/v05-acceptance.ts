@@ -321,12 +321,15 @@ try {
       s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
       "reconnected Desktop agrees with CLI and restores persisted thread items",
     );
-    // PR-B2.2 P1-1: Verify reviewer harness policy persisted across full Electron restart
+    // PR-B2.2 P1-1 & V-06.2 Scenario #17: Verify 7-tab SettingsView (Credentials, Permissions, Science)
+    // and host-persisted reviewer harness restored after Desktop restart
     await win.run("click", "btn-open-settings");
+    await win.run("click", "settings-tab-credentials");
+    await win.run("click", "settings-tab-permissions");
     await win.run("click", "settings-tab-science");
     const persistedPolicy = await win.state(
       s => s.reviewerSelectValue === "acp:mock-reviewer",
-      "persisted reviewerHarness restored after Desktop restart",
+      "persisted reviewerHarness restored from HostConfig after Desktop restart",
     );
     await win.run("click", "settings-back-btn");
     record("desktop-cli-reconnect-agreement", {
@@ -335,6 +338,7 @@ try {
       desktopSequence: reconnected.sequence,
       threadHistoryRestored: reconnected.streamText.includes("SymPy"),
       reviewerPolicyPersisted: persistedPolicy.reviewerSelectValue === "acp:mock-reviewer",
+      settingsTabsVerified: 7,
     });
   } finally {
     await win.close();

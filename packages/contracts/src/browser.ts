@@ -419,7 +419,8 @@ export type FailureCode =
   | "LEAN_UNAVAILABLE"
   | "KEYCHAIN_UNAVAILABLE"
   | "WORKTREE_ERROR"
-  | "REPRODUCIBILITY_FAILED";
+  | "REPRODUCIBILITY_FAILED"
+  | "CONFIG_CONFLICT";
 
 export type Failure = {
   version: 1;
@@ -794,6 +795,8 @@ export type HarnessProbeResult = {
   bridgeVersion: string | null;
   authStatus: "ready" | "needs-login" | "unknown";
   authHint: string;
+  activeSource?: AuthSourceKind;
+  executableDigest?: string | null;
   effectiveTransport: HarnessTransportKind | null;
   capabilities: HarnessCapabilities;
   degradedControls: HarnessDegradedControl[];
@@ -1689,5 +1692,125 @@ export const reproducibilityVerificationSchema = z.object({
 });
 
 export type ReproducibilityVerification = z.infer<typeof reproducibilityVerificationSchema>;
+
+// --- V-06.2 OS Keychain, HostConfig, Permission Policies & Diagnostics ---
+
+export type KeychainBackendKind =
+  | "windows-credman"
+  | "macos-keychain"
+  | "linux-secret-service"
+  | "memory-test"
+  | "none";
+
+export type AuthSourceKind = "keychain" | "env" | "vendor-cli" | "none";
+
+export type KeychainRefStatus = {
+  envRef: string;
+  inKeychain: boolean;
+  inEnv: boolean;
+  activeSource: AuthSourceKind;
+  assignedProfiles: string[];
+};
+
+export type KeychainStatus = {
+  available: boolean;
+  backend: KeychainBackendKind;
+  reason?: string;
+  refs: KeychainRefStatus[];
+};
+
+export type HarnessDiagnosticRecord = {
+  profileId: string;
+  cliVersion: string | null;
+  executablePath: string | null;
+  executableDigest: string | null;
+  transport: string | null;
+  accountKey: string;
+  conformancePassed?: boolean;
+  conformanceChecks?: Array<{ check: string; passed: boolean; detail: string }>;
+  conformanceAt?: string;
+  liveVerified?: boolean;
+  liveModel?: string | null;
+  liveError?: string | null;
+  liveAt?: string;
+  stale?: boolean;
+  staleReason?: string;
+};
+
+export const profileCredentialGrantSchema = z.object({
+  envRefs: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)).default([]),
+  executableDigest: sha256Schema.nullable().default(null),
+  grantedAt: z.string().max(128),
+});
+
+export type ProfileCredentialGrant = z.infer<typeof profileCredentialGrantSchema>;
+
+export const profileModelDefaultSchema = z.object({
+  defaultModel: z.string().max(256).nullable().optional(),
+  defaultReasoning: z.enum(["low", "medium", "high", "extra_high", "max"]).optional(),
+  enabled: z.boolean().optional(),
+});
+
+export type ProfileModelDefault = z.infer<typeof profileModelDefaultSchema>;
+
+export const hostConfigMetadataSchema = z.object({
+  schemaVersion: z.number().int().min(1).default(1),
+  revision: z.number().int().min(0).default(0),
+  updatedAt: z.string().max(128),
+  migratedFromLocalStorageAt: z.string().max(128).nullable().optional(),
+});
+
+export type HostConfigMetadata = z.infer<typeof hostConfigMetadataSchema>;
+
+export const hostConfigSchema = z.object({
+  meta: hostConfigMetadataSchema,
+  reviewerHarness: z.string().trim().min(1).max(128).default("kimi"),
+  reviewerModelPin: z.string().trim().max(256).nullable().default(null),
+  // Decision B: "full" is strictly forbidden as defaultPermissionMode
+  defaultPermissionMode: z.enum(["supervised", "auto-edit", "auto"]).default("supervised"),
+  // Decision B: initial ceiling defaults strictly to "supervised"
+  maxPermissionCeiling: z.enum(["supervised", "auto-edit", "auto", "full"]).default("supervised"),
+  requirePlanGateForMutating: z.boolean().default(true),
+  // Decision B: automatic fallback to verified model is off by default
+  allowFallbackToVerifiedModel: z.boolean().default(false),
+  preferredHarness: z.string().trim().min(1).max(128).default("codex"),
+  profileModelDefaults: z.record(z.string(), profileModelDefaultSchema).default({}),
+  profileCredentialGrants: z.record(z.string(), profileCredentialGrantSchema).default({}),
+  languages: z
+    .object({
+      ui: z.enum(["en", "ru"]).default("en"),
+      agent: z.enum(["en", "ru"]).default("en"),
+      manuscript: z.enum(["en", "ru"]).default("en"),
+    })
+    .default({ ui: "en", agent: "en", manuscript: "en" }),
+});
+
+export type HostConfig = z.infer<typeof hostConfigSchema>;
+
+export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
+  return {
+    meta: {
+      schemaVersion: 1,
+      revision: 0,
+      updatedAt: now,
+      migratedFromLocalStorageAt: null,
+    },
+    reviewerHarness: "kimi",
+    reviewerModelPin: null,
+    defaultPermissionMode: "supervised",
+    maxPermissionCeiling: "supervised",
+    requirePlanGateForMutating: true,
+    allowFallbackToVerifiedModel: false,
+    preferredHarness: "codex",
+    profileModelDefaults: {},
+    profileCredentialGrants: {},
+    languages: {
+      ui: "en",
+      agent: "en",
+      manuscript: "en",
+    },
+  };
+}
+
 
 

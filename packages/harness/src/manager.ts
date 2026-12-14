@@ -4,10 +4,12 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_PERMISSION_MODE,
+  PERMISSION_RANK,
   ServiceError,
   validatePermissionMode,
   type ApprovalDecision,
   type HarnessProfile,
+  type HostConfig,
   type NormalizedTurnEvent,
   type PermissionMode,
   type ProposedPlan,
@@ -18,10 +20,11 @@ import {
 import { enforcePermissionCeiling } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
+import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { readCodexConfiguredDefault } from "./models.ts";
-import { probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
-import { scrubWireValue } from "./scrub.ts";
+import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
+import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
@@ -92,7 +95,139 @@ export type StartSessionInput = {
   allowUnverifiedAuth?: boolean;
   resumeThreadId?: string;
   scienceMcpPath?: string | null;
+  isBlindReview?: boolean;
 };
+
+const BASELINE_ENV_KEYS = new Set([
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "COMMONPROGRAMFILES",
+  "COMMONPROGRAMFILES(X86)",
+  "USER",
+  "USERNAME",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "COLORTERM",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "NODE_ENV",
+  "NODE_OPTIONS",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "SSH_AUTH_SOCK",
+  "CONDA_PREFIX",
+  "VIRTUAL_ENV",
+  "PYTHONUTF8",
+  "PYTHONIOENCODING",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "OS",
+]);
+
+function isBaselineEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (BASELINE_ENV_KEYS.has(upper)) return true;
+  // Allow non-secret test harness control variables used by deterministic mock harnesses
+  if (/^MOCK_HARNESS_/i.test(key)) return true;
+  return false;
+}
+
+export function buildHarnessEnv(
+  profile: HarnessProfile,
+  resolvedBin: string,
+  sourceEnv: NodeJS.ProcessEnv,
+  keychain?: KeychainBackend | null,
+  policy?: HostConfig | null,
+): { env: NodeJS.ProcessEnv; secretValues: string[] } {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v === undefined) continue;
+    if (isBaselineEnvKey(k)) {
+      env[k] = v;
+    }
+  }
+
+  const secretValues: string[] = [];
+  const executableDigest = computeExecutableDigest(resolvedBin);
+  const grant = policy?.profileCredentialGrants?.[profile.id];
+
+  for (const ref of profile.envRefs) {
+    let keychainVal: string | null = null;
+    if (keychain) {
+      try {
+        keychainVal = keychain.get(ref);
+      } catch {
+        keychainVal = null;
+      }
+    }
+    const envVal = typeof sourceEnv[ref] === "string" && sourceEnv[ref]!.trim().length > 0 ? sourceEnv[ref]! : null;
+    const resolvedVal = keychainVal ?? envVal;
+    if (!resolvedVal) continue;
+
+    // P0-1: Custom ACP profiles require explicit credential grant bound to executableDigest
+    if (!profile.builtin && policy) {
+      if (!grant || !grant.envRefs.includes(ref)) {
+        throw new ServiceError(
+          "APPROVAL_REQUIRED",
+          `Custom ACP profile '${profile.id}' requires explicit credential grant for ${ref}`,
+          { profileId: profile.id, envRef: ref, executableDigest },
+        );
+      }
+      if (grant.executableDigest && executableDigest && grant.executableDigest !== executableDigest) {
+        throw new ServiceError(
+          "APPROVAL_REQUIRED",
+          `Custom ACP profile '${profile.id}' executable changed; re-approval required for ${ref}`,
+          {
+            profileId: profile.id,
+            envRef: ref,
+            expectedDigest: grant.executableDigest,
+            actualDigest: executableDigest,
+          },
+        );
+      }
+    }
+
+    env[ref] = resolvedVal;
+    if (resolvedVal.length >= 4) {
+      secretValues.push(resolvedVal);
+    }
+  }
+
+  if (profile.id === "zcode" && !env.ZCODE_BIN && process.platform === "win32" && env.LOCALAPPDATA) {
+    const bundledZcode = path.join(env.LOCALAPPDATA, "Programs", "ZCode", "resources", "glm", "zcode.cjs");
+    if (fs.existsSync(bundledZcode)) env.ZCODE_BIN = bundledZcode;
+  }
+
+  return { env, secretValues };
+}
 
 export type SendTurnInput = {
   sessionId: string;
@@ -136,6 +271,8 @@ export class HarnessManager {
   private readonly probeEnv: ProbeEnv;
   private readonly scienceMcpPath: string | null;
   private readonly modelHealth: ModelHealthStore;
+  private readonly keychain: KeychainBackend | null;
+  private readonly getPolicy: (() => HostConfig) | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
@@ -148,15 +285,44 @@ export class HarnessManager {
     project: Project,
     profiles: ProfileStore,
     probeEnv: ProbeEnv = {},
-    opts: { scienceMcpPath?: string | null; modelHealth?: ModelHealthStore } = {},
+    opts: {
+      scienceMcpPath?: string | null;
+      modelHealth?: ModelHealthStore;
+      keychain?: KeychainBackend | null;
+      getPolicy?: () => HostConfig;
+    } = {},
   ) {
     this.project = project;
     this.profiles = profiles;
     this.probeEnv = probeEnv;
     this.scienceMcpPath = opts.scienceMcpPath ?? null;
     this.modelHealth = opts.modelHealth ?? new ModelHealthStore(null);
+    this.keychain = opts.keychain ?? null;
+    this.getPolicy = opts.getPolicy ?? null;
     this.wireDir = path.join(project.dir, "streams", "harness");
     fs.mkdirSync(this.wireDir, { recursive: true });
+  }
+
+  onPolicyCeilingChanged(newCeiling: PermissionMode): { downgradedSessions: string[]; revokedApprovals: string[] } {
+    const downgradedSessions: string[] = [];
+    const revokedApprovals: string[] = [];
+    for (const live of this.sessions.values()) {
+      const needsDowngrade = PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[newCeiling];
+      if (needsDowngrade) {
+        live.permissionMode = newCeiling;
+        live.allowSessionApproved = false;
+        downgradedSessions.push(live.sessionId);
+        revokedApprovals.push(
+          ...this.revokePendingApprovals(
+            { sessionId: live.sessionId },
+            `Permission ceiling lowered to ${newCeiling}`,
+          ),
+        );
+      } else if (newCeiling === "supervised" && live.allowSessionApproved) {
+        live.allowSessionApproved = false;
+      }
+    }
+    return { downgradedSessions, revokedApprovals };
   }
 
   onEvent(fn: (ev: NormalizedTurnEvent) => void): () => void {
@@ -235,7 +401,17 @@ export class HarnessManager {
     if (!profile) {
       throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
     }
-    const permissionMode = validatePermissionMode(input.permissionMode ?? DEFAULT_PERMISSION_MODE);
+    const policy = this.getPolicy ? this.getPolicy() : null;
+    if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
+      throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
+    }
+    const rawPermissionMode = input.isBlindReview
+      ? "supervised"
+      : input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE;
+    const permissionMode = validatePermissionMode(rawPermissionMode);
+    if (policy) {
+      enforcePermissionCeiling(policy.maxPermissionCeiling, permissionMode);
+    }
     const parentSessionId = input.parentSessionId ?? null;
     if (parentSessionId) {
       const parent = this.project.sessions.get(parentSessionId);
@@ -245,7 +421,12 @@ export class HarnessManager {
       enforcePermissionCeiling(parent.permissionMode, permissionMode);
     }
 
-    const probe = probeHarnessProfile(profile, { ...this.probeEnv, checkVersion: true });
+    const keychainRefs = this.keychain ? new Set(this.keychain.listRefs()) : undefined;
+    const probe = probeHarnessProfile(profile, {
+      ...this.probeEnv,
+      ...(keychainRefs ? { keychainRefs } : {}),
+      checkVersion: true,
+    });
     if (!probe.effectiveTransport) {
       const reason =
         probe.bridgeStatus === "missing" && probe.cliStatus === "found"
@@ -266,27 +447,28 @@ export class HarnessManager {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Executable '${execName}' could not be resolved`, probe);
     }
 
-    const env = { ...(this.probeEnv.env ?? process.env) };
-    if (profile.id === "zcode" && !env.ZCODE_BIN && process.platform === "win32" && env.LOCALAPPDATA) {
-      const bundledZcode = path.join(env.LOCALAPPDATA, "Programs", "ZCode", "resources", "glm", "zcode.cjs");
-      if (fs.existsSync(bundledZcode)) env.ZCODE_BIN = bundledZcode;
-    }
+    const sourceEnv = this.probeEnv.env ?? process.env;
+    const { env, secretValues: profileSecrets } = buildHarnessEnv(
+      profile,
+      resolvedBin,
+      sourceEnv,
+      this.keychain,
+      policy,
+    );
     const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
     const playbookPath = materializePlaybook(this.project.root);
 
     const mcpEnvSecrets: string[] = [];
     for (const srv of mcp.servers) {
       for (const [k, v] of Object.entries(srv.env ?? {})) {
-        if (typeof v === "string" && v.length >= 6 && /token|secret|key|pass|auth/i.test(k)) {
+        if (typeof v === "string" && v.length >= 4 && /token|secret|key|pass|auth/i.test(k)) {
           mcpEnvSecrets.push(v);
         }
       }
     }
     const secretValues = [
       ...new Set([
-        ...profile.envRefs
-          .map(k => env[k])
-          .filter((v): v is string => typeof v === "string" && v.length >= 8),
+        ...profileSecrets,
         ...mcpEnvSecrets,
       ]),
     ];
@@ -297,9 +479,15 @@ export class HarnessManager {
     const homeDir = this.probeEnv.homeDir ?? os.homedir();
     const accountKey = profile.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
     const manualModelPin = Boolean(input.model && input.model.trim());
+    const profileDefaultModel = policy?.profileModelDefaults?.[profile.id]?.defaultModel ?? null;
+    const allowFallback = policy ? Boolean(policy.allowFallbackToVerifiedModel) : true;
     const preferredVerified =
-      !manualModelPin ? this.modelHealth.getPreferredVerifiedModel(profile.id, accountKey) : null;
-    const requestedModel = manualModelPin ? input.model!.trim() : preferredVerified;
+      !manualModelPin && !profileDefaultModel && allowFallback
+        ? this.modelHealth.getPreferredVerifiedModel(profile.id, accountKey)
+        : null;
+    const requestedModel = manualModelPin
+      ? input.model!.trim()
+      : profileDefaultModel || preferredVerified;
 
     const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
@@ -431,6 +619,10 @@ export class HarnessManager {
     if (live.activeTurnId) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Session already has an active turn: " + live.activeTurnId);
     }
+    const policy = this.getPolicy ? this.getPolicy() : null;
+    if (policy) {
+      enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
+    }
     if (typeof input.prompt !== "string" || !input.prompt.trim()) {
       throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
     }
@@ -523,6 +715,37 @@ export class HarnessManager {
       return await decisionPromise;
     };
 
+    const textScrubber = new StreamingSecretScrubber(live.secretValues);
+    const emitScrubbedEvent = (ev: NormalizedTurnEvent) => {
+      if (ev.type === "text.delta") {
+        const safeText = textScrubber.push(ev.text);
+        if (safeText.length > 0) {
+          this.emitEvent({ ...ev, text: safeText });
+        }
+        return;
+      }
+      if (ev.type === "tool.result") {
+        this.emitEvent({ ...ev, output: scrubWireValue(ev.output, live.secretValues) });
+        return;
+      }
+      if (ev.type === "turn.completed") {
+        const tail = textScrubber.flush();
+        if (tail.length > 0) {
+          this.emitEvent({
+            type: "text.delta",
+            sessionId: live.sessionId,
+            turnId,
+            text: tail,
+          });
+        }
+        this.emitEvent(
+          ev.error ? { ...ev, error: scrubString(ev.error, live.secretValues) } : ev,
+        );
+        return;
+      }
+      this.emitEvent(ev);
+    };
+
     const runPromise = live.transport
       .runTurn({
         sessionId: live.sessionId,
@@ -531,12 +754,25 @@ export class HarnessManager {
         model: live.model,
         strictModelPin: live.manualModelPin,
         permissionMode: live.permissionMode,
-        onEvent: ev => this.emitEvent(ev),
+        onEvent: emitScrubbedEvent,
         onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
         requestApproval,
       })
       .then(async initialResult => {
-        let result = initialResult;
+        const tailAfterRun = textScrubber.flush();
+        if (tailAfterRun.length > 0) {
+          this.emitEvent({
+            type: "text.delta",
+            sessionId: live.sessionId,
+            turnId,
+            text: tailAfterRun,
+          });
+        }
+        let result = {
+          ...initialResult,
+          text: scrubString(initialResult.text, live.secretValues),
+          ...(initialResult.error ? { error: scrubString(initialResult.error, live.secretValues) } : {}),
+        };
         let fallbackNotice: { from: string; to: string } | undefined;
         let usedModel = result.resolvedModel ?? live.effectiveModel ?? null;
         let modelVerified =
@@ -557,10 +793,12 @@ export class HarnessManager {
               result.error || "modelNotFound",
             );
           }
-          // Single safe fallback ONLY on Default (not manual pin), before any partial output/tool calls,
-          // and ONLY if a previously verified working alternative exists.
+          // Single safe fallback ONLY when policy allows fallback, on Default (not manual pin),
+          // before any partial output/tool calls, and ONLY if a previously verified alternative exists.
+          const currentPolicy = this.getPolicy ? this.getPolicy() : null;
+          const allowFallback = currentPolicy ? Boolean(currentPolicy.allowFallbackToVerifiedModel) : true;
           const alt =
-            !live.manualModelPin && !input.pinnedModel && !result.hadPartialOutput
+            allowFallback && !live.manualModelPin && !input.pinnedModel && !result.hadPartialOutput
               ? this.modelHealth.getPreferredVerifiedModel(live.profile.id, live.accountKey)
               : null;
           if (alt && alt !== usedModel) {
@@ -582,11 +820,24 @@ export class HarnessManager {
                 model: usedModel,
                 strictModelPin: false,
                 permissionMode: live.permissionMode,
-                onEvent: ev => this.emitEvent(ev),
+                onEvent: emitScrubbedEvent,
                 onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
                 requestApproval,
               });
-              result = retryRes;
+              const retryTail = textScrubber.flush();
+              if (retryTail.length > 0) {
+                this.emitEvent({
+                  type: "text.delta",
+                  sessionId: live.sessionId,
+                  turnId,
+                  text: retryTail,
+                });
+              }
+              result = {
+                ...retryRes,
+                text: scrubString(retryRes.text, live.secretValues),
+                ...(retryRes.error ? { error: scrubString(retryRes.error, live.secretValues) } : {}),
+              };
               fallbackNotice = { from: failedModel, to: usedModel };
               if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
                 this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
@@ -648,6 +899,16 @@ export class HarnessManager {
         live.activeTurnId = null;
         live.activeTurnPromise = null;
         this.drainQueue(live);
+        if (err instanceof ServiceError) {
+          throw new ServiceError(
+            err.failure.code,
+            scrubString(err.message, live.secretValues),
+            err.failure.details,
+          );
+        }
+        if (err instanceof Error) {
+          err.message = scrubString(err.message, live.secretValues);
+        }
         throw err;
       });
 
@@ -750,6 +1011,11 @@ export class HarnessManager {
 
   private drainQueue(live: LiveSession) {
     if (live.steering || live.activeTurnId || live.turnQueue.length === 0) return;
+    const policy = this.getPolicy ? this.getPolicy() : null;
+    if (policy && PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[policy.maxPermissionCeiling]) {
+      live.permissionMode = policy.maxPermissionCeiling;
+      live.allowSessionApproved = false;
+    }
     const next = live.turnQueue.shift()!;
     void this.sendTurn({ ...next.input, awaitCompletion: false }).catch(() => {});
   }

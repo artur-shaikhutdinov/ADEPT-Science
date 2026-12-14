@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import type {
+  AuthSourceKind,
   HarnessCapabilities,
   HarnessDegradedControl,
   HarnessProbeResult,
@@ -15,7 +17,19 @@ export type ProbeEnv = {
   homeDir?: string;
   extraPaths?: string[];
   checkVersion?: boolean;
+  keychainRefs?: ReadonlySet<string>;
 };
+
+export function computeExecutableDigest(binPath: string | null): string | null {
+  if (!binPath) return null;
+  try {
+    const stat = fs.statSync(binPath);
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
+    return createHash("sha256").update(fs.readFileSync(binPath)).digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 function isExecutableFile(candidate: string): boolean {
   try {
@@ -138,10 +152,28 @@ function detectAuth(
   profile: HarnessProfile,
   home: string,
   env: NodeJS.ProcessEnv,
-): { status: "ready" | "needs-login" | "unknown"; hint: string } {
+  keychainRefs?: ReadonlySet<string>,
+): { status: "ready" | "needs-login" | "unknown"; hint: string; activeSource: AuthSourceKind } {
+  // P1-01 Priority 1: OS Keychain
+  if (keychainRefs && keychainRefs.size > 0) {
+    for (const key of profile.envRefs) {
+      if (keychainRefs.has(key)) {
+        return {
+          status: "ready",
+          hint: `Credential stored in OS Keychain (${key})`,
+          activeSource: "keychain",
+        };
+      }
+    }
+  }
+  // P1-01 Priority 2: Explicitly allowed environment variable
   for (const key of profile.envRefs) {
     if (typeof env[key] === "string" && env[key]!.trim().length > 0) {
-      return { status: "ready", hint: `Environment variable ${key} is set` };
+      return {
+        status: "ready",
+        hint: `Environment variable ${key} is set`,
+        activeSource: "env",
+      };
     }
   }
   const authFilesById: Record<string, string[]> = {
@@ -192,16 +224,21 @@ function detectAuth(
   };
   for (const file of authFilesById[profile.id] ?? []) {
     if (fs.existsSync(file)) {
-      return { status: "ready", hint: "Local CLI credentials/config detected" };
+      return { status: "ready", hint: "Local CLI credentials/config detected", activeSource: "vendor-cli" };
     }
   }
   if (profile.envRefs.length > 0) {
     return {
       status: "needs-login",
       hint: `Sign in via ${profile.name} CLI or configure ${profile.envRefs.join(" / ")}`,
+      activeSource: "none",
     };
   }
-  return { status: "unknown", hint: "Custom ACP profile; authentication verified on first session" };
+  return {
+    status: "unknown",
+    hint: "Custom ACP profile; authentication verified on first session",
+    activeSource: "none",
+  };
 }
 
 export function capabilitiesForTransport(
@@ -358,7 +395,12 @@ export function probeHarnessProfile(
     }
   }
 
-  const auth = detectAuth(profile, home, env);
+  const auth = detectAuth(profile, home, env, opts.keychainRefs);
+  const resolvedExecutableForDigest =
+    (effectiveTransport === profile.fallbackTransport ? fallbackPath : primaryPath) ?? cliPath;
+  const executableDigest = resolvedExecutableForDigest
+    ? computeExecutableDigest(resolvedExecutableForDigest)
+    : null;
   const { capabilities, degraded } = capabilitiesForTransport(effectiveTransport);
   const degradedControls = [...degraded];
   if (bridgeStatus === "missing" && cliStatus === "found") {
@@ -387,6 +429,8 @@ export function probeHarnessProfile(
     bridgeVersion,
     authStatus: auth.status,
     authHint: auth.hint,
+    activeSource: auth.activeSource,
+    executableDigest,
     effectiveTransport,
     capabilities,
     degradedControls,

@@ -47,6 +47,18 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
         tier: "tier-1",
       },
     });
+    // V-06.2 P0-1: Custom ACP profiles require an explicit trusted-IPC credential grant
+    await client.request("host.config.update", {
+      patch: {
+        profileCredentialGrants: {
+          "acp:mock-prov": {
+            envRefs: ["ADEPT_TEST_SECRET_KEY"],
+            executableDigest: null,
+            grantedAt: new Date().toISOString(),
+          },
+        },
+      },
+    });
     const opened = await client.request<{ projectId: string }>("host.projects.open", { root: projDir });
 
     // 1. reject-me -> MODEL_SELECTION_REJECTED

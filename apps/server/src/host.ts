@@ -22,10 +22,15 @@ import {
   ServiceError,
   SUPPORTED_EXECUTION_ENGINES,
   SUPPORTED_STATISTICAL_METHODS,
+  type AuthSourceKind,
   type EventRecord,
   type ExecutionEngineId,
+  type HostConfig,
   type InboxItem,
+  type KeychainRefStatus,
+  type KeychainStatus,
   type NormalizedTurnEvent,
+  type PermissionMode,
   type ReproducibilitySpec,
   type ReproducibilityVerification,
   type RpcEvtFrame,
@@ -33,6 +38,7 @@ import {
   type RpcReqFrame,
   type RpcResFrame,
   type TerminalDataEvent,
+  PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
@@ -41,14 +47,23 @@ import {
   discoverHarnessModels,
   HarnessManager,
   ModelHealthStore,
+  OsKeychainStore,
   probeHarnessProfile,
   ProfileStore,
   resolveCodexAccountKey,
+  validateEnvRef,
+  type KeychainBackend,
   type ProbeEnv,
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
+import {
+  MOCK_ACP_SCRIPT,
+  MOCK_CODEX_SCRIPT,
+  runHarnessConformance,
+} from "../../../packages/harness-conformance/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
+import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
@@ -80,6 +95,7 @@ export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
   staticWebDir?: string;
   daemonEntry?: string;
+  keychain?: KeychainBackend;
 };
 
 function resolveAppAsset(relPath: string): string {
@@ -135,6 +151,7 @@ type ProjectRuntime = {
 
 type ClientConn = {
   clientId: string;
+  transport: "ipc" | "ws";
   authenticated: boolean;
   send: (frame: RpcFrame) => void;
   close: () => void;
@@ -154,6 +171,9 @@ export class HostServer {
   private readonly lock: DatabaseSync;
   private readonly profiles: ProfileStore;
   private readonly modelHealth: ModelHealthStore;
+  private readonly config: HostConfigStore;
+  private readonly diagnostics: HarnessDiagnosticsStore;
+  private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
@@ -161,6 +181,7 @@ export class HostServer {
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
+  private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
   private wsServer: http.Server | null = null;
@@ -186,6 +207,9 @@ export class HostServer {
     this.daemonEntry = path.resolve(options.daemonEntry ?? fileURLToPath(import.meta.url));
     this.profiles = new ProfileStore(this.hostDir);
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
+    this.config = new HostConfigStore(this.hostDir);
+    this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
+    this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -239,6 +263,7 @@ export class HostServer {
     sock.setEncoding("utf8");
     const conn: ClientConn = {
       clientId: randomUUID(),
+      transport: "ipc",
       authenticated: false,
       send: frame => {
         if (!sock.destroyed) sock.write(JSON.stringify(frame) + "\n");
@@ -268,6 +293,7 @@ export class HostServer {
   private attachWsClient(peer: WsPeer) {
     const conn: ClientConn = {
       clientId: randomUUID(),
+      transport: "ws",
       authenticated: false,
       send: frame => peer.sendText(JSON.stringify(frame)),
       close: () => peer.close(1000),
@@ -369,6 +395,69 @@ export class HostServer {
     }
   }
 
+  private broadcastConfig(cfg: HostConfig) {
+    if (this.configSubs.size === 0) return;
+    for (const fn of this.configSubs.values()) {
+      try {
+        fn(cfg);
+      } catch {}
+    }
+  }
+
+  private getKeychainRefsSafe(): Set<string> {
+    try {
+      return new Set(this.keychain.listRefs());
+    } catch {
+      return new Set();
+    }
+  }
+
+  private invalidateProfilesForEnvRef(envRef: string) {
+    for (const prof of this.profiles.list()) {
+      if (prof.envRefs.includes(envRef)) {
+        this.modelCache.delete(prof.id);
+        this.modelHealth.invalidateProfile(prof.id);
+        this.diagnostics.invalidateProfile(prof.id, `Credential ${envRef} changed`);
+      }
+    }
+  }
+
+  private buildKeychainStatus(): KeychainStatus {
+    const probe = this.keychain.probe();
+    const storedRefs = new Set<string>();
+    if (probe.available) {
+      try {
+        for (const r of this.keychain.listRefs()) storedRefs.add(r);
+      } catch {}
+    }
+    const env = this.probeEnv.env ?? process.env;
+    const refToProfiles = new Map<string, string[]>();
+    for (const prof of this.profiles.list()) {
+      for (const ref of prof.envRefs) {
+        const list = refToProfiles.get(ref) ?? [];
+        list.push(prof.id);
+        refToProfiles.set(ref, list);
+      }
+    }
+    for (const ref of storedRefs) {
+      if (!refToProfiles.has(ref)) refToProfiles.set(ref, []);
+    }
+    const refs: KeychainRefStatus[] = [...refToProfiles.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([envRef, assignedProfiles]) => {
+        const inKeychain = storedRefs.has(envRef);
+        const inEnv = typeof env[envRef] === "string" && env[envRef]!.trim().length > 0;
+        const activeSource: AuthSourceKind = inKeychain ? "keychain" : inEnv ? "env" : "none";
+        return { envRef, inKeychain, inEnv, activeSource, assignedProfiles };
+      });
+    return {
+      available: probe.available,
+      backend: probe.backend,
+      ...(probe.reason ? { reason: probe.reason } : {}),
+      refs,
+    };
+  }
+
   openProject(root: string): ProjectRuntime {
     const resolved = path.resolve(root);
     const key = this.normalizeRootKey(resolved);
@@ -393,6 +482,8 @@ export class HostServer {
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
       scienceMcpPath,
       modelHealth: this.modelHealth,
+      keychain: this.keychain,
+      getPolicy: () => this.config.get(),
     });
     const terminals = new TerminalManager(project.projectId, resolved);
     const threads = new ThreadStore(project.projectId, project.dir);
@@ -549,6 +640,108 @@ export class HostServer {
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
+      case "host.config.get":
+        return this.config.get();
+      case "host.config.update": {
+        const patch = (p.patch ?? p) as Record<string, unknown>;
+        const expectedRevision =
+          typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
+        const result = this.config.update(patch as any, {
+          expectedRevision,
+          trustedLocal: conn.transport === "ipc",
+        });
+        if (result.ceilingLowered) {
+          let anyRevoked = false;
+          for (const rt of this.projects.values()) {
+            const res = rt.harness.onPolicyCeilingChanged(result.config.maxPermissionCeiling);
+            if (res.revokedApprovals.length > 0) anyRevoked = true;
+          }
+          if (anyRevoked) this.broadcastInbox();
+        }
+        this.broadcastConfig(result.config);
+        return result.config;
+      }
+      case "host.config.migrateLocalStorage": {
+        const languages: Partial<HostConfig["languages"]> = {
+          ...(p.uiLang === "en" || p.uiLang === "ru" ? { ui: p.uiLang } : {}),
+          ...(p.agentLang === "en" || p.agentLang === "ru" ? { agent: p.agentLang } : {}),
+          ...(p.manuscriptLang === "en" || p.manuscriptLang === "ru"
+            ? { manuscript: p.manuscriptLang }
+            : {}),
+          ...(p.languages && typeof p.languages === "object" ? p.languages : {}),
+        };
+        const res = this.config.migrateFromLocalStorage({
+          ...(typeof p.reviewerHarness === "string" ? { reviewerHarness: p.reviewerHarness } : {}),
+          ...(typeof p.reviewerModelPin === "string" || p.reviewerModelPin === null
+            ? { reviewerModelPin: p.reviewerModelPin }
+            : {}),
+          ...(Object.keys(languages).length > 0 ? { languages } : {}),
+        });
+        if (res.migrated) {
+          this.broadcastConfig(res.config);
+        }
+        return res;
+      }
+      case "host.config.subscribe": {
+        const streamId = randomUUID();
+        let seq = 0;
+        const listener = (cfg: HostConfig) => {
+          conn.send({
+            kind: "evt",
+            streamId,
+            topic: "host.config.changed",
+            seq: ++seq,
+            payload: cfg,
+          });
+        };
+        this.configSubs.set(streamId, listener);
+        conn.cleanups.set(streamId, () => this.configSubs.delete(streamId));
+        return { streamId, config: this.config.get() };
+      }
+      case "host.config.unsubscribe": {
+        const streamId = String(p.streamId || "");
+        const fn = conn.cleanups.get(streamId);
+        if (fn) {
+          fn();
+          conn.cleanups.delete(streamId);
+        }
+        return { unsubscribed: Boolean(fn) };
+      }
+      case "keychain.status":
+        return this.buildKeychainStatus();
+      case "keychain.setLocal": {
+        if (conn.transport !== "ipc") {
+          throw new ServiceError(
+            "UNAUTHORIZED",
+            "Secret values cannot be written over WebSocket; use the desktop app or 'adept secret set <ENV_REF>'",
+          );
+        }
+        const envRef = validateEnvRef(String(p.envRef || ""));
+        const value = typeof p.value === "string" ? p.value : "";
+        if (!value.trim()) {
+          throw new ServiceError("INVALID_REQUEST", "Secret value must be non-empty");
+        }
+        this.keychain.set(envRef, value);
+        this.invalidateProfilesForEnvRef(envRef);
+        return { saved: true, envRef, status: this.buildKeychainStatus() };
+      }
+      case "keychain.deleteLocal": {
+        if (conn.transport !== "ipc") {
+          throw new ServiceError(
+            "UNAUTHORIZED",
+            "Secrets cannot be deleted over WebSocket; use the desktop app or 'adept secret delete <ENV_REF>'",
+          );
+        }
+        const envRef = validateEnvRef(String(p.envRef || ""));
+        const deleted = this.keychain.delete(envRef);
+        this.invalidateProfilesForEnvRef(envRef);
+        const env = this.probeEnv.env ?? process.env;
+        const inEnv = typeof env[envRef] === "string" && env[envRef]!.trim().length > 0;
+        const fallbackWarning = inEnv
+          ? `Environment variable ${envRef} is still set in your shell and will be used as fallback.`
+          : null;
+        return { deleted, envRef, fallbackWarning, status: this.buildKeychainStatus() };
+      }
       case "host.projects.list":
         return { projects: this.listProjectsSummary() };
       case "host.sample.open": {
@@ -1017,7 +1210,18 @@ export class HostServer {
       }
       case "review.dispatch": {
         const rt = this.requireProject(projectId);
-        const parsedCmd = reviewDispatchCommandSchema.safeParse(p);
+        const cfg = this.config.get();
+        const mergedInput = {
+          ...p,
+          reviewerProfileId:
+            typeof p.reviewerProfileId === "string" && p.reviewerProfileId.trim()
+              ? p.reviewerProfileId
+              : cfg.reviewerHarness,
+          ...(p.reviewerModel === undefined && cfg.reviewerModelPin
+            ? { reviewerModel: cfg.reviewerModelPin }
+            : {}),
+        };
+        const parsedCmd = reviewDispatchCommandSchema.safeParse(mergedInput);
         if (!parsedCmd.success) {
           throw new ServiceError("INVALID_REQUEST", "Invalid review.dispatch fields", parsedCmd.error.issues);
         }
@@ -1026,7 +1230,11 @@ export class HostServer {
         if (!prof) {
           throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown reviewer profile: " + cmd.reviewerProfileId);
         }
-        const probe = probeHarnessProfile(prof, { ...this.probeEnv, checkVersion: false });
+        const probe = probeHarnessProfile(prof, {
+          ...this.probeEnv,
+          keychainRefs: this.getKeychainRefsSafe(),
+          checkVersion: false,
+        });
         if (probe.cliStatus === "missing") {
           throw new ServiceError(
             "HARNESS_UNAVAILABLE",
@@ -1055,6 +1263,7 @@ export class HostServer {
           profileId: prof.id,
           model: cmd.reviewerModel ?? null,
           permissionMode: "supervised",
+          isBlindReview: true,
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
         });
@@ -1358,16 +1567,131 @@ export class HostServer {
         return { removed: this.profiles.remove(String(p.profileId || "")) };
       case "harness.profile.probe": {
         const checkVersion = p.checkVersion !== false;
+        const keychainRefs = this.getKeychainRefsSafe();
         if (p.profileId) {
           const prof = this.profiles.get(String(p.profileId));
           if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
-          return probeHarnessProfile(prof, { ...this.probeEnv, checkVersion });
+          return probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion });
         }
         return {
           results: this.profiles
             .list()
-            .map(prof => probeHarnessProfile(prof, { ...this.probeEnv, checkVersion })),
+            .map(prof => probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion })),
         };
+      }
+      case "harness.diagnostics.list": {
+        const keychainRefs = this.getKeychainRefsSafe();
+        const homeDir = this.probeEnv.homeDir ?? os.homedir();
+        const byProfile: Record<string, unknown> = {};
+        for (const prof of this.profiles.list()) {
+          const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: false });
+          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+          byProfile[prof.id] = this.diagnostics.evaluate(prof.id, {
+            cliVersion: probe.cliVersion,
+            executableDigest: probe.executableDigest ?? null,
+            accountKey,
+          });
+        }
+        return { diagnostics: byProfile };
+      }
+      case "harness.conformance.run": {
+        const pid = String(p.profileId || "");
+        const prof = this.profiles.get(pid);
+        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+        const keychainRefs = this.getKeychainRefsSafe();
+        const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: true });
+        const homeDir = this.probeEnv.homeDir ?? os.homedir();
+        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+
+        // Deterministic protocol conformance suite against the profile's transport adapter
+        // (distinct from liveVerified).
+        const useProfileExec = Boolean(p.useProfileExecutable) && !prof.builtin;
+        const conformanceProfile = useProfileExec
+          ? prof
+          : {
+              ...prof,
+              executable: process.execPath,
+              nativeBinary: undefined,
+              fallbackExecutable: undefined,
+              fallbackArguments: undefined,
+              fallbackTransport: undefined,
+              transport: (prof.transport === "codex-app-server" ? "codex-app-server" : "acp") as
+                | "acp"
+                | "codex-app-server",
+              arguments: [
+                prof.transport === "codex-app-server" ? MOCK_CODEX_SCRIPT : MOCK_ACP_SCRIPT,
+              ],
+              envRefs: ["TEST_HARNESS_SECRET"],
+            };
+        const report = await runHarnessConformance(conformanceProfile);
+        const record = this.diagnostics.recordConformance({
+          profileId: prof.id,
+          cliVersion: probe.cliVersion,
+          executablePath: probe.cliPath,
+          executableDigest: probe.executableDigest ?? null,
+          transport: probe.effectiveTransport,
+          accountKey,
+          passed: report.passed,
+          checks: report.checks,
+        });
+        return { report, diagnostic: record };
+      }
+      case "harness.live.probe": {
+        const pid = String(p.profileId || "");
+        const prof = this.profiles.get(pid);
+        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+        const rt = this.requireProject(projectId);
+        const keychainRefs = this.getKeychainRefsSafe();
+        const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: true });
+        const homeDir = this.probeEnv.homeDir ?? os.homedir();
+        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+        const modelPin = typeof p.model === "string" && p.model.trim() ? p.model.trim() : null;
+        const sess = await rt.harness.startSession({
+          profileId: prof.id,
+          model: modelPin,
+          permissionMode: "supervised",
+          ownerClientId: conn.clientId,
+          allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
+        });
+        const turn: any = await Promise.race([
+          rt.harness.sendTurn({
+            sessionId: sess.sessionId,
+            prompt: "ADEPT live probe: reply with OK only.",
+            ...(modelPin ? { pinnedModel: modelPin } : {}),
+            ownerClientId: conn.clientId,
+            awaitCompletion: true,
+          }),
+          new Promise<never>((_, rej) =>
+            setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000),
+          ),
+        ]);
+        const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
+        const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
+        const record = this.diagnostics.recordLive({
+          profileId: prof.id,
+          cliVersion: probe.cliVersion,
+          executablePath: probe.cliPath,
+          executableDigest: probe.executableDigest ?? null,
+          transport: probe.effectiveTransport,
+          accountKey,
+          verified,
+          model: resolvedModel,
+          error: turn.error ?? null,
+        });
+        return {
+          verified,
+          outcome: turn.outcome,
+          resolvedModel,
+          modelSelectionVerified: Boolean(turn.modelSelectionVerified),
+          diagnostic: record,
+        };
+      }
+      case "harness.models.resetHealth": {
+        const pid = String(p.profileId || "");
+        if (!pid) throw new ServiceError("INVALID_REQUEST", "profileId is required");
+        this.modelHealth.invalidateProfile(pid);
+        this.modelCache.delete(pid);
+        return { reset: true, profileId: pid };
       }
       case "harness.models.list": {
         const refresh = Boolean(p.refresh);

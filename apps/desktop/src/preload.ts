@@ -4,5 +4,9 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),
   setTitleBarTheme: (theme: "dark" | "light") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme),
+  setSecret: (envRef: string, value: string) => ipcRenderer.invoke("desktop:secret-set", envRef, value),
+  deleteSecret: (envRef: string) => ipcRenderer.invoke("desktop:secret-delete", envRef),
+  updateSecurityPolicy: (patch: unknown, expectedRevision?: number) =>
+    ipcRenderer.invoke("desktop:update-security-policy", patch, expectedRevision),
   finishTrial: (report: unknown) => ipcRenderer.invoke("desktop:trial-end", report),
 });

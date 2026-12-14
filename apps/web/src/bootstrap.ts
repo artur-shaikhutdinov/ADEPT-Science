@@ -13,6 +13,9 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
+      setSecret?: (envRef: string, value: string) => Promise<any>;
+      deleteSecret?: (envRef: string) => Promise<any>;
+      updateSecurityPolicy?: (patch: unknown, expectedRevision?: number) => Promise<any>;
       finishTrial?: (report: unknown) => Promise<void>;
     };
     frameComplete?: boolean;

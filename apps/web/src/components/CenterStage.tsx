@@ -48,6 +48,7 @@ type Props = {
   speed: SpeedMode;
   mode: ComposerMode;
   permissionMode: PermissionMode;
+  maxPermissionCeiling?: PermissionMode;
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
@@ -609,6 +610,7 @@ export function CenterStage(props: Props) {
         speed={props.speed}
         mode={props.mode}
         permissionMode={props.permissionMode}
+        maxPermissionCeiling={props.maxPermissionCeiling}
         prompt={props.prompt}
         draftStash={props.draftStash}
         promptHistory={props.promptHistory}
