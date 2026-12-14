@@ -11,6 +11,7 @@ module.exports = {
     "science/**",
     "packages/science/python/**",
     "packages/execution/native/win-sandbox-cs/**",
+    "packages/harness/native/win-keychain-cs/**",
     "!node_modules/**",
     "!**/__pycache__/**",
     "!.p0/**",

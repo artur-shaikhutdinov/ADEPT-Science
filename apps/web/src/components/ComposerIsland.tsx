@@ -39,6 +39,7 @@ type Props = {
   speed: SpeedMode;
   mode: ComposerMode;
   permissionMode: PermissionMode;
+  maxPermissionCeiling?: PermissionMode;
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
@@ -389,6 +390,7 @@ export function ComposerIsland(props: Props) {
               reasoning={props.reasoning}
               speed={props.speed}
               permissionMode={props.permissionMode}
+              maxPermissionCeiling={props.maxPermissionCeiling}
               openRequestSeq={props.openModelPickerSeq}
               onLoadModels={props.onLoadModels}
               onSelectModel={props.onSelectModel}

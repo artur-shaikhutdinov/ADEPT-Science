@@ -8,12 +8,21 @@ export {
 } from "./model-health.ts";
 export {
   capabilitiesForTransport,
+  computeExecutableDigest,
   probeHarnessProfile,
   resolveExecutable,
   type ProbeEnv,
 } from "./probe.ts";
-export { scrubString, scrubWireValue } from "./scrub.ts";
 export {
+  InMemoryKeychainBackend,
+  OsKeychainStore,
+  validateEnvRef,
+  type KeychainBackend,
+  type KeychainProbeInfo,
+} from "./keychain.ts";
+export { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
+export {
+  buildHarnessEnv,
   HarnessManager,
   type SendTurnInput,
   type StartSessionInput,

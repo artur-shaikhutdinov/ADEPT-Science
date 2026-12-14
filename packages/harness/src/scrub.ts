@@ -14,11 +14,79 @@ export function scrubString(input: string, extraSecrets: readonly string[] = [])
     out = out.replace(re, "[REDACTED]");
   }
   for (const sec of extraSecrets) {
-    if (sec && sec.length >= 8 && out.includes(sec)) {
+    if (sec && sec.length >= 4 && out.includes(sec)) {
       out = out.split(sec).join("[REDACTED]");
     }
   }
   return out;
+}
+
+/**
+ * Cross-chunk streaming secret scrubber (P0-3).
+ * Buffers up to `maxSecretLen - 1` trailing characters that could form a partial prefix of
+ * any registered secret or token pattern across consecutive `text.delta` chunks, ensuring
+ * secrets split across chunk boundaries are never emitted unredacted.
+ */
+export class StreamingSecretScrubber {
+  private readonly secrets: string[];
+  private readonly maxTail: number;
+  private tail = "";
+
+  constructor(extraSecrets: readonly string[] = []) {
+    this.secrets = [...new Set(extraSecrets.filter(s => typeof s === "string" && s.length >= 4))];
+    const maxSec = this.secrets.reduce((m, s) => Math.max(m, s.length), 0);
+    // Keep at least 24 chars tail for built-in Bearer/sk-/ghp_ token prefixes if needed
+    this.maxTail = Math.max(maxSec > 0 ? maxSec - 1 : 0, 24);
+  }
+
+  private holdsPotentialPrefix(str: string): number {
+    let keep = 0;
+    const len = str.length;
+    for (const sec of this.secrets) {
+      const limit = Math.min(len, sec.length - 1);
+      for (let k = limit; k > keep; k--) {
+        if (str.endsWith(sec.slice(0, k))) {
+          keep = k;
+          break;
+        }
+      }
+    }
+    // Also check built-in token prefixes ("Bearer ", "sk-", "ghp_", "xox")
+    for (const prefix of ["Bearer ", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-"]) {
+      const idx = str.lastIndexOf(prefix);
+      if (idx >= 0 && len - idx <= this.maxTail) {
+        keep = Math.max(keep, len - idx);
+      } else {
+        const limit = Math.min(len, prefix.length - 1);
+        for (let k = limit; k > keep; k--) {
+          if (str.endsWith(prefix.slice(0, k))) {
+            keep = k;
+            break;
+          }
+        }
+      }
+    }
+    return Math.min(keep, len);
+  }
+
+  push(chunk: string): string {
+    if (!chunk) return "";
+    const combined = scrubString(this.tail + chunk, this.secrets);
+    const keep = this.holdsPotentialPrefix(combined);
+    if (keep > 0) {
+      this.tail = combined.slice(combined.length - keep);
+      return combined.slice(0, combined.length - keep);
+    }
+    this.tail = "";
+    return combined;
+  }
+
+  flush(): string {
+    if (!this.tail) return "";
+    const out = scrubString(this.tail, this.secrets);
+    this.tail = "";
+    return out;
+  }
 }
 
 export function scrubWireValue(value: unknown, extraSecrets: readonly string[] = []): unknown {

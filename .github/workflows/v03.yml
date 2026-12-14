@@ -31,11 +31,11 @@ jobs:
       - name: Build Windows sandbox helper
         if: runner.os == 'Windows'
         run: pnpm build:win-sandbox
-      - name: Install and enable Linux bubblewrap sandbox
+      - name: Install and enable Linux bubblewrap sandbox & Secret Service
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap libsecret-tools gnome-keyring dbus-x11
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: pnpm build
       - run: pnpm test

@@ -101,6 +101,28 @@ if (existsSync(winSandboxExe)) {
   }
 }
 
+if (process.platform === "win32") {
+  const keychainCs = path.resolve("packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs");
+  const csc = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "Microsoft.NET",
+    "Framework64",
+    "v4.0.30319",
+    "csc.exe",
+  );
+  if (existsSync(keychainCs) && existsSync(csc)) {
+    const outKeychainExe = path.resolve("dist/adept-win-keychain.exe");
+    const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${outKeychainExe}`, keychainCs], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    if (res.status !== 0) {
+      console.warn("[build] csc.exe failed to compile adept-win-keychain.exe:", res.stderr || res.stdout);
+    }
+  }
+}
+
 // Bundle resolved node-pty runtime into dist/node_modules/node-pty so dist/host-daemon.mjs
 // works identically in dev, clean-room os.tmpdir(), and packaged Electron without node_modules bloat.
 const nodePtyPkg = path.resolve("node_modules/node-pty");

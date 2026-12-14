@@ -148,6 +148,30 @@ export class ModelHealthStore {
         : verifiedModels[0] ?? null;
     return { lastVerifiedModel, verifiedModels, unavailableModels };
   }
+
+  clearUnavailable(profileId: string, accountKey?: string): void {
+    let changed = false;
+    for (const [k, b] of Object.entries(this.buckets)) {
+      if (accountKey ? k === this.bucketKey(profileId, accountKey) : k.startsWith(`${profileId}::`)) {
+        if (Object.keys(b.unavailable).length > 0) {
+          b.unavailable = {};
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.save();
+  }
+
+  invalidateProfile(profileId: string): void {
+    let changed = false;
+    for (const k of Object.keys(this.buckets)) {
+      if (k.startsWith(`${profileId}::`)) {
+        delete this.buckets[k];
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
 }
 
 export function isModelNotFoundError(errorCode?: string | null, errorMessage?: string | null): boolean {
