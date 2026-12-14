@@ -176,6 +176,7 @@ export class ScienceWorkerClient {
       formulaLatex: string;
       value: number;
       unit: string | null;
+      temperatureSemantics?: "absolute" | "interval" | null;
       uncertaintyGUM: number;
       expandedUncertaintyGUM: number;
       coverageFactor: number;

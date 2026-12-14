@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
+  assertManifestV2ProvenanceInvariants,
   bindingId as defaultBindingId,
   canonical,
   deduplicateScientificChecks,
@@ -1573,6 +1574,24 @@ export class HostServer {
       throw new ServiceError("ATTEMPT_NOT_FOUND", `No committed result for attempt '${attemptId}'`);
     }
     const norm = normalizeResultManifest(ev.manifest);
+    if (ev.manifest.schema === 2) {
+      try {
+        assertManifestV2ProvenanceInvariants(ev.manifest);
+      } catch (err) {
+        throw new ServiceError(
+          "REPRODUCIBILITY_FAILED",
+          err instanceof Error ? err.message : "ResultManifest v2 provenance mismatch",
+          err instanceof ServiceError ? err.failure.details : undefined,
+        );
+      }
+      const actualSourceDigest = digest(Buffer.from(String(ev.source || ""), "utf8"));
+      if (actualSourceDigest !== ev.manifest.sourceDigest) {
+        throw new ServiceError(
+          "REPRODUCIBILITY_FAILED",
+          `Source digest mismatch during rerun-verify: expected ${ev.manifest.sourceDigest.slice(0, 12)}, got ${actualSourceDigest.slice(0, 12)}`,
+        );
+      }
+    }
     const spec: ReproducibilitySpec = norm.reproducibility ?? {
       criterion: "numerical",
       conditions: ["deterministic_local"],

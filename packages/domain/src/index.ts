@@ -455,6 +455,19 @@ export function validateDomainEvent(
         if (!parsed.success) {
           throw new ServiceError("INVALID_REQUEST", "Invalid ResultManifest v2", parsed.error.issues);
         }
+        const v2 = parsed.data;
+        if (
+          v2.sourceDigest !== job.source ||
+          (v2.execution && v2.execution.sourceDigest !== job.source) ||
+          v2.environmentDigest !== job.environment ||
+          v2.reproducibility.environmentDigest !== job.environment ||
+          (v2.execution && v2.execution.environmentDigest !== job.environment)
+        ) {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "ResultManifest v2 provenance disagrees with RunRequested event",
+          );
+        }
       }
       break;
     }
