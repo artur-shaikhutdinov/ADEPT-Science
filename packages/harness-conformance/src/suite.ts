@@ -2,12 +2,45 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HarnessProfile, NormalizedTurnEvent } from "../../contracts/src/index.ts";
+import { ServiceError, type HarnessProfile, type NormalizedTurnEvent } from "../../contracts/src/index.ts";
 import { Project } from "../../storage/src/index.ts";
 import { HarnessManager, ProfileStore } from "../../harness/src/index.ts";
 
-export const MOCK_ACP_SCRIPT = fileURLToPath(new URL("./mock-acp-agent.ts", import.meta.url));
-export const MOCK_CODEX_SCRIPT = fileURLToPath(new URL("./mock-codex-agent.ts", import.meta.url));
+export function resolveMockAgentScript(kind: "acp" | "codex"): string {
+  const mjsName = kind === "codex" ? "mock-codex-agent.mjs" : "mock-acp-agent.mjs";
+  const tsName = kind === "codex" ? "mock-codex-agent.ts" : "mock-acp-agent.ts";
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, mjsName),
+    path.resolve(here, "../dist", mjsName),
+    path.resolve(here, "../../..", "dist", mjsName),
+    path.resolve(process.cwd(), "dist", mjsName),
+    path.resolve(here, tsName),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  throw new ServiceError(
+    "HARNESS_UNAVAILABLE",
+    `Conformance mock agent script '${mjsName}' not found (checked ${candidates[0]})`,
+  );
+}
+
+export const MOCK_ACP_SCRIPT = (() => {
+  try {
+    return resolveMockAgentScript("acp");
+  } catch {
+    return fileURLToPath(new URL("./mock-acp-agent.ts", import.meta.url));
+  }
+})();
+
+export const MOCK_CODEX_SCRIPT = (() => {
+  try {
+    return resolveMockAgentScript("codex");
+  } catch {
+    return fileURLToPath(new URL("./mock-codex-agent.ts", import.meta.url));
+  }
+})();
 
 export type ConformanceCheckResult = {
   check: string;

@@ -60,6 +60,22 @@ await Promise.all([
     target: "node24",
   }),
   build({
+    entryPoints: ["packages/harness-conformance/src/mock-acp-agent.ts"],
+    bundle: true,
+    outfile: "dist/mock-acp-agent.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+  }),
+  build({
+    entryPoints: ["packages/harness-conformance/src/mock-codex-agent.ts"],
+    bundle: true,
+    outfile: "dist/mock-codex-agent.mjs",
+    platform: "node",
+    format: "esm",
+    target: "node24",
+  }),
+  build({
     entryPoints: ["apps/web/src/main.tsx"],
     bundle: true,
     outfile: "dist/web/app.js",

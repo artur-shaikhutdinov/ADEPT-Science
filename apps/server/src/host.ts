@@ -57,8 +57,7 @@ import {
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import {
-  MOCK_ACP_SCRIPT,
-  MOCK_CODEX_SCRIPT,
+  resolveMockAgentScript,
   runHarnessConformance,
 } from "../../../packages/harness-conformance/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
@@ -484,6 +483,29 @@ export class HostServer {
       modelHealth: this.modelHealth,
       keychain: this.keychain,
       getPolicy: () => this.config.get(),
+      onModelsDiscovered: (pid, discovered) => {
+        if (discovered.models.length > 1) {
+          this.modelCache.set(pid, { fetchedAt: Date.now(), result: discovered });
+        }
+      },
+      onLiveTurnCompleted: info => {
+        const prof = this.profiles.get(info.profileId);
+        if (!prof) return;
+        const probe = probeHarnessProfile(prof, {
+          ...this.probeEnv,
+          keychainRefs: this.getKeychainRefsSafe(),
+          checkVersion: false,
+        });
+        this.diagnostics.recordLiveTurn({
+          profileId: prof.id,
+          cliVersion: probe.cliVersion,
+          executablePath: probe.cliPath,
+          executableDigest: probe.executableDigest ?? null,
+          transport: probe.effectiveTransport,
+          accountKey: info.accountKey,
+          model: info.model,
+        });
+      },
     });
     const terminals = new TerminalManager(project.projectId, resolved);
     const threads = new ThreadStore(project.projectId, project.dir);
@@ -1606,6 +1628,7 @@ export class HostServer {
         // Deterministic protocol conformance suite against the profile's transport adapter
         // (distinct from liveVerified).
         const useProfileExec = Boolean(p.useProfileExecutable) && !prof.builtin;
+        const mockKind: "acp" | "codex" = prof.transport === "codex-app-server" ? "codex" : "acp";
         const conformanceProfile = useProfileExec
           ? prof
           : {
@@ -1618,12 +1641,26 @@ export class HostServer {
               transport: (prof.transport === "codex-app-server" ? "codex-app-server" : "acp") as
                 | "acp"
                 | "codex-app-server",
-              arguments: [
-                prof.transport === "codex-app-server" ? MOCK_CODEX_SCRIPT : MOCK_ACP_SCRIPT,
-              ],
+              arguments: [resolveMockAgentScript(mockKind)],
               envRefs: ["TEST_HARNESS_SECRET"],
             };
-        const report = await runHarnessConformance(conformanceProfile);
+        const timeoutMs =
+          typeof p.timeoutMs === "number" && p.timeoutMs >= 1000 ? Math.min(p.timeoutMs, 60_000) : 30_000;
+        const report = await Promise.race([
+          runHarnessConformance(conformanceProfile),
+          new Promise<never>((_, rej) =>
+            setTimeout(
+              () =>
+                rej(
+                  new ServiceError(
+                    "HARNESS_UNAVAILABLE",
+                    `Conformance suite timed out after ${Math.round(timeoutMs / 1000)}s`,
+                  ),
+                ),
+              timeoutMs,
+            ),
+          ),
+        ]);
         const record = this.diagnostics.recordConformance({
           profileId: prof.id,
           cliVersion: probe.cliVersion,
@@ -1695,7 +1732,8 @@ export class HostServer {
       }
       case "harness.models.list": {
         const refresh = Boolean(p.refresh);
-        const TTL_MS = 5 * 60 * 1000;
+        const SUCCESS_TTL_MS = 5 * 60 * 1000;
+        const FAILURE_TTL_MS = 15 * 1000;
         const now = Date.now();
         const homeDir = this.probeEnv.homeDir ?? os.homedir();
         if (p.profileId) {
@@ -1705,8 +1743,12 @@ export class HostServer {
           const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
           const healthSnap = this.modelHealth.getSnapshot(prof.id, accountKey, now);
           const cached = this.modelCache.get(pid);
-          if (!refresh && cached && now - cached.fetchedAt < TTL_MS) {
-            const base = cached.result;
+          const cachedIsSuccess =
+            cached &&
+            (cached.result?.status === "live" || cached.result?.status === "cache") &&
+            (cached.result?.models?.length ?? 0) > 1;
+          const activeTtl = cachedIsSuccess ? SUCCESS_TTL_MS : FAILURE_TTL_MS;
+          const enrichCached = (base: any) => {
             const unavailSet = new Set(healthSnap.unavailableModels.map(u => u.id));
             const resolvedDefault =
               healthSnap.lastVerifiedModel && !unavailSet.has(healthSnap.lastVerifiedModel)
@@ -1717,11 +1759,14 @@ export class HostServer {
             const unavailCfg = base.configuredDefaultModel
               ? healthSnap.unavailableModels.find(u => u.id === base.configuredDefaultModel)
               : undefined;
+            const matchedLabel = resolvedDefault
+              ? (base.models ?? []).find((m: any) => m.id === resolvedDefault)?.label || resolvedDefault
+              : undefined;
             return {
               ...base,
               models: (base.models ?? []).map((m: any) =>
                 m.id === ""
-                  ? { ...m, label: resolvedDefault ? `${prof.name} Default (${resolvedDefault})` : `${prof.name} Default` }
+                  ? { ...m, label: matchedLabel ? `${prof.name} Default (${matchedLabel})` : `${prof.name} Default` }
                   : m,
               ),
               ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
@@ -1729,8 +1774,27 @@ export class HostServer {
               unavailableModels: healthSnap.unavailableModels,
               ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
             };
+          };
+          if (!refresh && cached && now - cached.fetchedAt < activeTtl) {
+            return enrichCached(cached.result);
           }
-          const res = await discoverHarnessModels(prof, this.probeEnv, process.cwd(), healthSnap);
+          const res = await discoverHarnessModels(prof, this.probeEnv, process.cwd(), healthSnap, {
+            keychain: this.keychain,
+            policy: this.config.get(),
+            ...(typeof p.timeoutMs === "number" ? { timeoutMs: p.timeoutMs } : {}),
+          });
+          // Preserve last known good catalog when a refresh times out or degrades to default_only
+          if (
+            cachedIsSuccess &&
+            (res.status === "timeout" || res.status === "default_only") &&
+            res.models.length <= 1
+          ) {
+            return enrichCached({
+              ...cached!.result,
+              status: res.status,
+              ...(res.message ? { message: res.message } : {}),
+            });
+          }
           this.modelCache.set(pid, { fetchedAt: now, result: res });
           return res;
         }
@@ -1782,6 +1846,7 @@ export class HostServer {
           requestId,
           prompt: finalPrompt,
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
+          ...(p.mutating === true ? { mutating: true } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,

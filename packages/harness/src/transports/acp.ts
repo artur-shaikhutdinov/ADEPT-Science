@@ -176,6 +176,7 @@ export class AcpTransport implements HarnessTransportHandle {
           resolvedModel,
           modelSelectionVerified,
           modelVerificationReason,
+          discoveredModels: session,
         };
       }
 
@@ -211,6 +212,7 @@ export class AcpTransport implements HarnessTransportHandle {
       resolvedModel,
       modelSelectionVerified,
       ...(modelVerificationReason ? { modelVerificationReason } : {}),
+      discoveredModels: session,
     };
   }
 

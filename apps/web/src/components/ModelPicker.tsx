@@ -21,6 +21,8 @@ type ModelChoice = {
   label: string;
   description?: string;
   reasoningEfforts?: string[];
+  thinkingVariants?: string[];
+  contextWindow?: number;
   supportsFast?: boolean;
 };
 
@@ -137,6 +139,8 @@ export function ModelPicker(props: Props) {
           label: m.label,
           description: m.description,
           reasoningEfforts: m.reasoningEfforts,
+          thinkingVariants: m.thinkingVariants,
+          contextWindow: m.contextWindow,
           supportsFast: m.supportsFast,
         });
       }
@@ -336,6 +340,22 @@ export function ModelPicker(props: Props) {
                   {!isLoadingTab && currentTabInfo?.status === "not_installed" && (
                     <div className="picker-hint">{t("picker.notInstalled")}</div>
                   )}
+                  {!isLoadingTab && currentTabInfo?.status === "timeout" && (
+                    <div className="picker-warning-banner row-between" style={{ gap: 6 }} data-testid="model-picker-timeout">
+                      <span>{currentTabInfo.message || t("picker.discoveryTimeout")}</span>
+                      {providerTab !== "favorites" && (
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{ fontSize: 11, padding: "1px 6px" }}
+                          onClick={() => props.onLoadModels(providerTab, true)}
+                          data-testid="model-picker-retry-btn"
+                        >
+                          {t("picker.retryDiscovery")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {!isLoadingTab && currentTabInfo?.defaultModelWarning && (
                     <div className="picker-warning-banner" data-testid="model-picker-warning">
                       {currentTabInfo.defaultModelWarning}
@@ -366,6 +386,11 @@ export function ModelPicker(props: Props) {
                         <span className="picker-row-label">
                           {providerTab === "favorites" ? `${c.harnessName} · ${c.label}` : c.label}
                         </span>
+                        {c.contextWindow && c.contextWindow >= 1000 && (
+                          <span className="pill mono" style={{ fontSize: 10, padding: "1px 5px" }}>
+                            {t("picker.contextBadge", { k: Math.round(c.contextWindow / 1000) })}
+                          </span>
+                        )}
                         {isVerified && (
                           <span className="pill ok" style={{ fontSize: 10, padding: "1px 5px" }}>
                             {t("picker.verifiedBadge")}
@@ -420,7 +445,7 @@ export function ModelPicker(props: Props) {
                 </div>
               </div>
 
-              {/* Honest disabled reasoning column until V-06 adapter forwarding */}
+              {/* Model capabilities & reasoning column */}
               <div className="picker-reasoning">
                 <div className="picker-col-header">
                   <span>{t("picker.reasoning")}</span>
@@ -437,6 +462,23 @@ export function ModelPicker(props: Props) {
                     <span>{effortLabel(props.locale, eff)}</span>
                   </button>
                 ))}
+                {activeChoice?.thinkingVariants && activeChoice.thinkingVariants.length > 0 && (
+                  <div className="picker-hint" style={{ marginTop: 6 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 3 }}>{t("picker.thinkingLabel")}</div>
+                    <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                      {activeChoice.thinkingVariants.map(tv => (
+                        <span key={tv} className="pill mono" style={{ fontSize: 10 }}>
+                          {tv}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {activeChoice?.contextWindow && activeChoice.contextWindow >= 1000 && (
+                  <div className="picker-hint mono">
+                    {t("picker.contextBadge", { k: Math.round(activeChoice.contextWindow / 1000) })}
+                  </div>
+                )}
                 <div className="picker-hint">{t("picker.v06OptionsNote")}</div>
               </div>
             </div>

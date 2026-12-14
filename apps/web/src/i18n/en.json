@@ -458,5 +458,12 @@
   "settings.planGateDesc": "Prompt agents to propose a plan before editing files or running destructive commands.",
   "settings.fallbackVerifiedLabel": "Allow fallback to last verified model",
   "settings.fallbackVerifiedDesc": "On unpinned Default only, retry once with a previously verified model if the default returns modelNotFound.",
-  "settings.hostConfigRevision": "Host config rev #{rev}"
+  "settings.hostConfigRevision": "Host config rev #{rev}",
+  "picker.discoveryTimeout": "Model discovery timed out",
+  "picker.retryDiscovery": "Retry",
+  "picker.contextBadge": "{k}K ctx",
+  "picker.thinkingLabel": "Thinking modes",
+  "settings.refreshKeychain": "Refresh Keychain status",
+  "settings.lastLiveTurn": "Last live turn",
+  "settings.reviewerModelCustom": "Custom model ID…"
 }

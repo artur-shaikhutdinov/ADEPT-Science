@@ -8,6 +8,7 @@ import {
   ServiceError,
   validatePermissionMode,
   type ApprovalDecision,
+  type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
   type NormalizedTurnEvent,
@@ -22,7 +23,7 @@ import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
 import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
-import { readCodexConfiguredDefault } from "./models.ts";
+import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
 import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
 import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
@@ -235,10 +236,17 @@ export type SendTurnInput = {
   requestId?: string;
   prompt: string;
   mode?: "research" | "plan" | "review";
+  mutating?: boolean;
   pinnedModel?: string | null;
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
 };
+
+function isMutatingToolName(toolName: string): boolean {
+  return /(write|edit|patch|create|delete|remove|exec|shell|bash|terminal|run|apply_patch|\brm\b|\bmv\b|file_change|command)/i.test(
+    toolName,
+  );
+}
 
 function buildProposedPlan(sessionId: string, turnId: string, prompt: string, responseText: string): ProposedPlan {
   const lines = responseText
@@ -273,6 +281,10 @@ export class HarnessManager {
   private readonly modelHealth: ModelHealthStore;
   private readonly keychain: KeychainBackend | null;
   private readonly getPolicy: (() => HostConfig) | null;
+  private readonly onModelsDiscovered: ((profileId: string, models: HarnessModelsResult) => void) | null;
+  private readonly onLiveTurnCompleted:
+    | ((info: { profileId: string; model: string | null; accountKey: string }) => void)
+    | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
@@ -290,6 +302,8 @@ export class HarnessManager {
       modelHealth?: ModelHealthStore;
       keychain?: KeychainBackend | null;
       getPolicy?: () => HostConfig;
+      onModelsDiscovered?: (profileId: string, models: HarnessModelsResult) => void;
+      onLiveTurnCompleted?: (info: { profileId: string; model: string | null; accountKey: string }) => void;
     } = {},
   ) {
     this.project = project;
@@ -299,8 +313,17 @@ export class HarnessManager {
     this.modelHealth = opts.modelHealth ?? new ModelHealthStore(null);
     this.keychain = opts.keychain ?? null;
     this.getPolicy = opts.getPolicy ?? null;
+    this.onModelsDiscovered = opts.onModelsDiscovered ?? null;
+    this.onLiveTurnCompleted = opts.onLiveTurnCompleted ?? null;
     this.wireDir = path.join(project.dir, "streams", "harness");
     fs.mkdirSync(this.wireDir, { recursive: true });
+  }
+
+  hasApprovedPlan(sessionId: string): boolean {
+    for (const p of this.plans.values()) {
+      if (p.sessionId === sessionId && p.status === "approved") return true;
+    }
+    return false;
   }
 
   onPolicyCeilingChanged(newCeiling: PermissionMode): { downgradedSessions: string[]; revokedApprovals: string[] } {
@@ -511,6 +534,14 @@ export class HarnessManager {
           onWire: (dir, pkt) =>
             this.appendWireRaw(sessionId, wirePath, wireSeqRef, secretValues, "session-init", dir, pkt),
         });
+        if (started.discoveredModels && probe.effectiveTransport === "acp" && this.onModelsDiscovered) {
+          try {
+            const parsedModels = parseAcpSessionModels(profile, started.discoveredModels);
+            if (parsedModels.models.length > 1) {
+              this.onModelsDiscovered(profile.id, parsedModels);
+            }
+          } catch {}
+        }
         return {
           transport: tr,
           remoteSessionId: started.remoteSessionId,
@@ -630,8 +661,14 @@ export class HarnessManager {
     const turnId = input.turnId || randomUUID();
     const requestId = input.requestId || `turn/${turnId}/start`;
     const pinnedModel = input.pinnedModel ?? live.model;
+    const planGateRequired =
+      Boolean(policy?.requirePlanGateForMutating) && !this.hasApprovedPlan(live.sessionId);
+    const effectiveMode =
+      input.mode === "plan" || (planGateRequired && input.mutating === true && input.mode !== "review")
+        ? "plan"
+        : input.mode;
     const effectivePrompt =
-      input.mode === "plan"
+      effectiveMode === "plan"
         ? `[PLAN_GATE: Propose a structured step-by-step plan ONLY. Do NOT mutate files or run destructive commands until approved.]\n\n${input.prompt}`
         : input.prompt;
     const promptDigest = this.project.put(Buffer.from(effectivePrompt, "utf8"));
@@ -652,6 +689,12 @@ export class HarnessManager {
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
 
     const requestApproval = async (req: { approvalId: string; toolName: string; summary: string }) => {
+      const currentPolicy = this.getPolicy ? this.getPolicy() : null;
+      const blockedByPlanGate =
+        Boolean(currentPolicy?.requirePlanGateForMutating) &&
+        isMutatingToolName(req.toolName) &&
+        !this.hasApprovedPlan(live.sessionId);
+      const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
         type: "ApprovalRequested",
@@ -660,18 +703,18 @@ export class HarnessManager {
           turnId,
           approvalId: req.approvalId,
           toolName: req.toolName,
-          summary: req.summary,
+          summary: effectiveSummary,
           permissionMode: live.permissionMode,
         },
       });
-      if (live.permissionMode === "full" || live.allowSessionApproved) {
+      if (!blockedByPlanGate && (live.permissionMode === "full" || live.allowSessionApproved)) {
         this.emitEvent({
           type: "approval.requested",
           sessionId: live.sessionId,
           turnId,
           approvalId: req.approvalId,
           toolName: req.toolName,
-          summary: req.summary,
+          summary: effectiveSummary,
         });
         const autoDecision: ApprovalDecision = "allow-session";
         this.project.commit({
@@ -710,7 +753,7 @@ export class HarnessManager {
         turnId,
         approvalId: req.approvalId,
         toolName: req.toolName,
-        summary: req.summary,
+        summary: effectiveSummary,
       });
       return await decisionPromise;
     };
@@ -865,7 +908,16 @@ export class HarnessManager {
         live.activeTurnId = null;
         live.activeTurnPromise = null;
         let proposedPlan: ProposedPlan | undefined;
-        if (input.mode === "plan" && result.outcome === "completed") {
+        if (result.outcome === "completed" && result.text.trim().length > 0 && this.onLiveTurnCompleted) {
+          try {
+            this.onLiveTurnCompleted({
+              profileId: live.profile.id,
+              model: usedModel,
+              accountKey: live.accountKey,
+            });
+          } catch {}
+        }
+        if (effectiveMode === "plan" && result.outcome === "completed") {
           proposedPlan = buildProposedPlan(live.sessionId, turnId, input.prompt, result.text);
           this.plans.set(proposedPlan.planId, proposedPlan);
           this.emitEvent({

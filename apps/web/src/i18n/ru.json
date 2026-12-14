@@ -458,5 +458,12 @@
   "settings.planGateDesc": "Предлагать агентам сначала составить план перед изменением файлов и опасными командами.",
   "settings.fallbackVerifiedLabel": "Разрешить переход на проверенную модель",
   "settings.fallbackVerifiedDesc": "Только для Default без фиксации модели: однократный повтор на ранее проверенной модели при modelNotFound.",
-  "settings.hostConfigRevision": "Конфиг хоста рев. #{rev}"
+  "settings.hostConfigRevision": "Конфиг хоста рев. #{rev}",
+  "picker.discoveryTimeout": "Превышено время получения каталога моделей",
+  "picker.retryDiscovery": "Повторить",
+  "picker.contextBadge": "{k}K конт.",
+  "picker.thinkingLabel": "Режимы размышления",
+  "settings.refreshKeychain": "Обновить состояние хранилища",
+  "settings.lastLiveTurn": "Последний живой ответ",
+  "settings.reviewerModelCustom": "Указать ID модели вручную…"
 }

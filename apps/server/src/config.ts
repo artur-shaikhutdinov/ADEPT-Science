@@ -331,6 +331,32 @@ export class HarnessDiagnosticsStore {
     return { ...rec };
   }
 
+  recordLiveTurn(entry: {
+    profileId: string;
+    cliVersion: string | null;
+    executablePath: string | null;
+    executableDigest: string | null;
+    transport: string | null;
+    accountKey: string;
+    model: string | null;
+  }): HarnessDiagnosticRecord {
+    const prev = this.records[entry.profileId];
+    const rec: HarnessDiagnosticRecord = {
+      ...(prev ?? {}),
+      profileId: entry.profileId,
+      cliVersion: entry.cliVersion ?? prev?.cliVersion ?? null,
+      executablePath: entry.executablePath ?? prev?.executablePath ?? null,
+      executableDigest: entry.executableDigest ?? prev?.executableDigest ?? null,
+      transport: entry.transport ?? prev?.transport ?? null,
+      accountKey: entry.accountKey,
+      lastLiveTurnAt: new Date().toISOString(),
+      lastLiveTurnModel: entry.model,
+    };
+    this.records[entry.profileId] = rec;
+    this.save();
+    return { ...rec };
+  }
+
   invalidateProfile(profileId: string, reason: string) {
     const rec = this.records[profileId];
     if (!rec) return;

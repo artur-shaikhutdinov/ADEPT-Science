@@ -179,6 +179,7 @@ function AppInner() {
   const [keychainStatus, setKeychainStatus] = React.useState<KeychainStatus | null>(null);
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [runningDiagnosticId, setRunningDiagnosticId] = React.useState<string | null>(null);
+  const [conformanceErrorByProfile, setConformanceErrorByProfile] = React.useState<Record<string, string>>({});
   const [selectedHarness, setSelectedHarness] = React.useState(() => {
     const last = loadThreadModelPrefs().__last__;
     return last?.harnessId || "codex";
@@ -1181,7 +1182,24 @@ function AppInner() {
           setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
         }
       })
-      .catch(() => {})
+      .catch(err => {
+        const msg = (err as Error)?.message || "Model discovery failed";
+        setModelsByProfile(prev => {
+          const existing = prev[profileId];
+          const profName = harnessesRef.current.find(h => h.id === profileId)?.name ?? profileId;
+          return {
+            ...prev,
+            [profileId]: {
+              ...(existing ?? {
+                profileId,
+                models: [{ id: "", label: `${profName} Default`, isDefault: true }],
+              }),
+              status: "timeout",
+              message: msg,
+            },
+          };
+        });
+      })
       .finally(() => {
         setLoadingProfileId(curr => (curr === profileId ? null : curr));
       });
@@ -1848,6 +1866,11 @@ function AppInner() {
       const client = clientRef.current;
       if (!client) return;
       setRunningDiagnosticId(profileId);
+      setConformanceErrorByProfile(prev => {
+        const next = { ...prev };
+        delete next[profileId];
+        return next;
+      });
       void client
         .request<{ diagnostic: HarnessDiagnosticRecord }>("harness.conformance.run", { profileId })
         .then(res => {
@@ -1855,11 +1878,21 @@ function AppInner() {
             setDiagnosticsByProfile(prev => ({ ...prev, [profileId]: res.diagnostic }));
           }
         })
-        .catch(err => setAlert((err as Error).message))
+        .catch(err => {
+          const msg = (err as Error).message;
+          setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
+          setAlert(msg);
+        })
         .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
     },
     [setAlert],
   );
+
+  React.useEffect(() => {
+    if (viewMode === "settings" && connection === "connected") {
+      handleRefreshDiagnostics();
+    }
+  }, [viewMode, connection, handleRefreshDiagnostics]);
 
   const handleRunLiveProbe = React.useCallback(
     (profileId: string) => {
@@ -2059,6 +2092,7 @@ function AppInner() {
           isDesktop={bootstrapRef.current?.clientKind === "desktop"}
           loadingProfileId={loadingProfileId}
           runningDiagnosticId={runningDiagnosticId}
+          conformanceErrorByProfile={conformanceErrorByProfile}
           reviewerHarness={reviewerHarness}
           reviewerModelPin={reviewerModelPin}
           permissionMode={permissionMode}

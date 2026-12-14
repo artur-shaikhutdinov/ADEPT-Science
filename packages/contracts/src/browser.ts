@@ -1383,6 +1383,8 @@ export type DiscoveredModel = {
   reasoningEfforts?: string[];
   defaultReasoning?: string;
   supportsFast?: boolean;
+  contextWindow?: number;
+  thinkingVariants?: string[];
 };
 
 export type UnavailableModelEntry = {
@@ -1393,7 +1395,7 @@ export type UnavailableModelEntry = {
 
 export type HarnessModelsResult = {
   profileId: string;
-  status: "live" | "cache" | "auth_required" | "not_installed" | "default_only";
+  status: "live" | "cache" | "auth_required" | "not_installed" | "default_only" | "timeout";
   models: DiscoveredModel[];
   message?: string;
   resolvedDefaultModel?: string;
@@ -1733,6 +1735,8 @@ export type HarnessDiagnosticRecord = {
   liveModel?: string | null;
   liveError?: string | null;
   liveAt?: string;
+  lastLiveTurnAt?: string;
+  lastLiveTurnModel?: string | null;
   stale?: boolean;
   staleReason?: string;
 };
