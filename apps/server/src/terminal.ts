@@ -251,7 +251,11 @@ export class TerminalManager {
       } catch {}
       if (process.platform === "win32" && pid > 0) {
         try {
-          spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 3000 });
+          spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+            timeout: 3000,
+          });
         } catch {}
       }
       entry.info.state = "exited";

@@ -75,9 +75,13 @@ export function prepareSandboxSpawn(opts: {
   attemptOut: string;
   attemptTmp: string;
   grant: SandboxGrant;
+  extraEnv?: Record<string, string>;
 }): SandboxSpawnSpec & { runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string } } {
   const rt = resolveRuntime(opts.runtime);
-  const env = buildScrubbedEnv(opts.grant);
+  const env: Record<string, string> = {
+    ...buildScrubbedEnv(opts.grant),
+    ...(opts.extraEnv ?? {}),
+  };
 
   let spec: SandboxSpawnSpec | null = null;
   if (process.platform === "linux") {

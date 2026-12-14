@@ -425,6 +425,21 @@ def _sample_marginal(u_uniform, nominal, std, dist, dof):
     return nominal + sp_stats.norm.ppf(u) * std
 
 
+def _is_offset_unit(unit_str: str) -> bool:
+    try:
+        q0 = ureg.Quantity(0.0, unit_str)
+        return abs(float(q0.to_base_units().magnitude)) > 1e-12
+    except Exception:
+        return False
+
+
+def _delta_unit_name(unit_obj) -> str:
+    s = str(unit_obj)
+    if s.startswith("delta_"):
+        return s
+    return "delta_" + s
+
+
 def action_metrology_propagate_uncertainty(params):
     formula_str = str(params["formula"])
     raw_inputs = params.get("inputs") or []
@@ -441,9 +456,12 @@ def action_metrology_propagate_uncertainty(params):
 
     names = []
     sym_map = {}
-    nominals = []
-    uncertainties = []
-    units = []
+    orig_nominals = []
+    orig_uncertainties = []
+    orig_units = []
+    nominals_si = []
+    uncertainties_si = []
+    units_si = []
     types = []
     dofs = []
     dists = []
@@ -454,50 +472,87 @@ def action_metrology_propagate_uncertainty(params):
         unc = float(item["uncertainty"])
         if unc < 0 or not math.isfinite(val) or not math.isfinite(unc):
             raise ValueError(f"Invalid value/uncertainty for input '{name}'")
-        unit_str = item.get("unit")
-        if unit_str in ("degC", "celsius"):
-            # Convert offset Celsius to absolute Kelvin for physical formulas; uncertainty is delta_degC = K
-            val = float((val * ureg.degC).to("kelvin").magnitude)
-            unit_str = "kelvin"
-        elif unit_str == "delta_degC":
-            unit_str = "delta_degC"
+        raw_unit = item.get("unit")
+        unit_str = str(raw_unit).strip() if raw_unit is not None and str(raw_unit).strip() else None
+
+        if unit_str is not None:
+            q_val = ureg.Quantity(val, unit_str)
+            q_si = q_val.to_base_units()
+            val_si = float(q_si.magnitude)
+            unit_si = q_si.units
+            if _is_offset_unit(unit_str):
+                delta_u = _delta_unit_name(q_val.units)
+                unc_si = float(ureg.Quantity(unc, delta_u).to_base_units().magnitude)
+            else:
+                unc_si = float(ureg.Quantity(unc, unit_str).to_base_units().magnitude)
+        else:
+            val_si = val
+            unc_si = unc
+            unit_si = None
+
         names.append(name)
         sym_map[name] = sp.Symbol(name, real=True)
-        nominals.append(val)
-        uncertainties.append(unc)
-        units.append(unit_str)
+        orig_nominals.append(val)
+        orig_uncertainties.append(unc)
+        orig_units.append(unit_str)
+        nominals_si.append(val_si)
+        uncertainties_si.append(unc_si)
+        units_si.append(unit_si)
         types.append(str(item.get("type", "B")).upper())
         dof_val = item.get("dof")
         dofs.append(None if dof_val is None else float(dof_val))
         dists.append(str(item.get("distribution", "normal")).lower())
 
     expr = safe_parse_sympy(formula_str, sym_map)
-    subs_dict = {sym_map[n]: v for n, v in zip(names, nominals)}
-    y_nom = float(expr.evalf(subs=subs_dict))
-    if not math.isfinite(y_nom):
+    subs_si = {sym_map[n]: v for n, v in zip(names, nominals_si)}
+    y_nom_si = float(expr.evalf(subs=subs_si))
+    if not math.isfinite(y_nom_si):
         raise ValueError("Formula evaluates to non-finite value at nominal inputs")
 
-    # Pint unit propagation when units are provided
+    # Pint dimensional verification & unified affine output conversion (y_out = y_si * out_scale + out_offset)
     resolved_unit = None
-    unit_scale = 1.0
-    if any(u is not None for u in units):
+    out_scale = 1.0
+    out_offset = 0.0
+    y_nom = y_nom_si
+    if any(u is not None for u in units_si):
         try:
-            q_subs = {}
-            for n, v, u in zip(names, nominals, units):
-                q_subs[n] = (v * ureg(u)) if u else v
-            fn_q = sp.lambdify([sym_map[n] for n in names], expr, modules={"sqrt": np.sqrt, "sin": np.sin, "cos": np.cos, "exp": np.exp, "log": np.log, "pi": math.pi})
-            q_out = fn_q(*[q_subs[n] for n in names])
-            if hasattr(q_out, "units"):
+            q_si_inputs = [
+                ureg.Quantity(v_si, u_si) if u_si is not None else v_si
+                for v_si, u_si in zip(nominals_si, units_si)
+            ]
+            fn_q = sp.lambdify(
+                [sym_map[n] for n in names],
+                expr,
+                modules={
+                    "sqrt": np.sqrt,
+                    "sin": np.sin,
+                    "cos": np.cos,
+                    "tan": np.tan,
+                    "exp": np.exp,
+                    "log": np.log,
+                    "pi": math.pi,
+                },
+            )
+            q_out_si = fn_q(*q_si_inputs)
+            if hasattr(q_out_si, "units"):
+                q_out_base = q_out_si.to_base_units()
+                y_nom_si = float(q_out_base.magnitude)
                 if output_unit:
-                    q_conv = q_out.to(str(output_unit))
-                    try:
-                        unit_scale = float((1.0 * q_out.units).to(str(output_unit)).magnitude)
-                    except Exception:
-                        unit_scale = float(q_conv.magnitude) / y_nom if abs(y_nom) > 1e-15 else 1.0
-                    y_nom = float(q_conv.magnitude)
-                    resolved_unit = str(q_conv.units)
+                    q_target = q_out_base.to(str(output_unit))
+                    y_nom = float(q_target.magnitude)
+                    resolved_unit = str(q_target.units)
+                    if _is_offset_unit(str(output_unit)):
+                        delta_out = _delta_unit_name(q_target.units)
+                        out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(delta_out).magnitude)
+                        out_offset = y_nom - y_nom_si * out_scale
+                    else:
+                        out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(str(output_unit)).magnitude)
+                        out_offset = 0.0
                 else:
-                    resolved_unit = str(q_out.units)
+                    y_nom = y_nom_si
+                    resolved_unit = str(q_out_base.units)
+                    out_scale = 1.0
+                    out_offset = 0.0
             elif output_unit:
                 resolved_unit = str(output_unit)
         except pint.DimensionalityError as exc:
@@ -505,22 +560,22 @@ def action_metrology_propagate_uncertainty(params):
     elif output_unit:
         resolved_unit = str(output_unit)
 
-    # GUM partial derivatives & correlated covariance propagation
+    # GUM partial derivatives & correlated covariance propagation in coherent base-SI coordinates
     sensitivities = []
     for n in names:
         d_expr = sp.diff(expr, sym_map[n])
-        c_val = float(d_expr.evalf(subs=subs_dict)) * unit_scale
+        c_val = float(d_expr.evalf(subs=subs_si)) * out_scale
         sensitivities.append(c_val)
     c_vec = np.asarray(sensitivities, dtype=float)
-    u_vec = np.asarray(uncertainties, dtype=float)
+    u_vec_si = np.asarray(uncertainties_si, dtype=float)
     corr = _build_correlation_matrix(names, params)
-    cov = np.outer(u_vec, u_vec) * corr
-    variance_gum = float(c_vec @ cov @ c_vec)
+    cov_si = np.outer(u_vec_si, u_vec_si) * corr
+    variance_gum = float(c_vec @ cov_si @ c_vec)
     u_c = math.sqrt(max(0.0, variance_gum))
 
     # Welch-Satterthwaite effective degrees of freedom
     ws_denom = 0.0
-    for c_i, u_i, nu_i in zip(sensitivities, uncertainties, dofs):
+    for c_i, u_i, nu_i in zip(sensitivities, uncertainties_si, dofs):
         if nu_i is not None and nu_i > 0 and math.isfinite(nu_i):
             ws_denom += ((c_i * u_i) ** 4) / nu_i
     if ws_denom > 0.0 and u_c > 0.0:
@@ -533,13 +588,16 @@ def action_metrology_propagate_uncertainty(params):
 
     budget = []
     for i, n in enumerate(names):
-        var_i = (sensitivities[i] * uncertainties[i]) ** 2
+        var_i = (sensitivities[i] * uncertainties_si[i]) ** 2
         share = (100.0 * var_i / variance_gum) if variance_gum > 0 else 0.0
         budget.append({
             "name": n,
-            "value": nominals[i],
-            "uncertainty": uncertainties[i],
-            "unit": units[i],
+            "value": orig_nominals[i],
+            "uncertainty": orig_uncertainties[i],
+            "unit": orig_units[i],
+            "normalizedValue": nominals_si[i],
+            "normalizedUncertainty": uncertainties_si[i],
+            "normalizedUnit": str(units_si[i]) if units_si[i] is not None else None,
             "type": types[i],
             "dof": dofs[i],
             "distribution": dists[i],
@@ -548,7 +606,7 @@ def action_metrology_propagate_uncertainty(params):
             "sharePct": share,
         })
 
-    # Correlated Monte Carlo (JCGM 101)
+    # Correlated Monte Carlo (JCGM 101) in the EXACT SAME base-SI coordinates
     rng = np.random.default_rng(seed)
     n_vars = len(names)
     z = rng.standard_normal(size=(mc_samples, n_vars))
@@ -557,15 +615,18 @@ def action_metrology_propagate_uncertainty(params):
     transform = eigvecs @ np.diag(np.sqrt(eigvals))
     z_corr = z @ transform.T
     u_copula = sp_stats.norm.cdf(z_corr)
-    samples = []
+    samples_si = []
     for i in range(n_vars):
-        if uncertainties[i] == 0.0:
-            samples.append(np.full(mc_samples, nominals[i], dtype=float))
+        if uncertainties_si[i] == 0.0:
+            samples_si.append(np.full(mc_samples, nominals_si[i], dtype=float))
         else:
-            samples.append(_sample_marginal(u_copula[:, i], nominals[i], uncertainties[i], dists[i], dofs[i]))
+            samples_si.append(
+                _sample_marginal(u_copula[:, i], nominals_si[i], uncertainties_si[i], dists[i], dofs[i])
+            )
 
     fn_np = sp.lambdify([sym_map[n] for n in names], expr, "numpy")
-    y_mc = np.asarray(fn_np(*samples), dtype=float) * unit_scale
+    y_mc_si = np.asarray(fn_np(*samples_si), dtype=float)
+    y_mc = y_mc_si * out_scale + out_offset
     finite_mask = np.isfinite(y_mc)
     y_mc = y_mc[finite_mask]
     if y_mc.size < 100:
@@ -870,6 +931,93 @@ def action_metrology_audit_units(params):
     }
 
 
+def action_verify_statistical_equivalence(params):
+    method = str(params.get("method") or "")
+    if method not in ("tost_mean", "ci_equivalence"):
+        raise ValueError(f"Unsupported statistical equivalence method: '{method}'")
+    raw_samples = params.get("samples")
+    if not isinstance(raw_samples, list) or len(raw_samples) < 2:
+        raise ValueError("Statistical equivalence requires at least 2 numeric samples")
+    arr = np.asarray(raw_samples, dtype=float)
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("All statistical samples must be finite numbers")
+    ref = float(params["referenceValue"])
+    margin = float(params["equivalenceMargin"])
+    conf = float(params["confidenceLevel"])
+    if not math.isfinite(ref) or not math.isfinite(margin) or margin <= 0.0:
+        raise ValueError("referenceValue must be finite and equivalenceMargin must be > 0")
+    if not (0.0 < conf < 1.0):
+        raise ValueError("confidenceLevel must be strictly between 0 and 1")
+
+    n = int(arr.size)
+    df = n - 1
+    mean = float(np.mean(arr))
+    std = float(np.std(arr, ddof=1))
+    se = std / math.sqrt(n)
+    alpha = 1.0 - conf
+    diff = mean - ref
+
+    if method == "tost_mean":
+        # Schuirmann Two One-Sided Tests (TOST) at significance alpha = 1 - confidenceLevel
+        if se == 0.0:
+            passed = bool(abs(diff) < margin)
+            p_value = 0.0 if passed else 1.0
+            ci_low = mean
+            ci_high = mean
+        else:
+            t1 = (diff + margin) / se
+            t2 = (diff - margin) / se
+            p1 = float(1.0 - sp_stats.t.cdf(t1, df=df))
+            p2 = float(sp_stats.t.cdf(t2, df=df))
+            p_value = max(p1, p2)
+            passed = bool(p_value < alpha)
+            # Standard (1 - 2*alpha) two-sided CI corresponds directly to TOST at level alpha
+            t_crit = float(sp_stats.t.ppf(1.0 - alpha, df=df))
+            ci_low = mean - t_crit * se
+            ci_high = mean + t_crit * se
+        return {
+            "method": method,
+            "passed": passed,
+            "n": n,
+            "df": df,
+            "mean": mean,
+            "std": std,
+            "se": se,
+            "referenceValue": ref,
+            "equivalenceMargin": margin,
+            "confidenceLevel": conf,
+            "pValue": p_value,
+            "ciLow": ci_low,
+            "ciHigh": ci_high,
+        }
+
+    # ci_equivalence: two-sided (1 - alpha) Student-t CI strictly inside [ref - margin, ref + margin]
+    if se == 0.0:
+        ci_low = mean
+        ci_high = mean
+        passed = bool(abs(diff) < margin)
+    else:
+        t_crit = float(sp_stats.t.ppf(1.0 - alpha / 2.0, df=df))
+        ci_low = mean - t_crit * se
+        ci_high = mean + t_crit * se
+        passed = bool(ci_low >= ref - margin and ci_high <= ref + margin)
+    return {
+        "method": method,
+        "passed": passed,
+        "n": n,
+        "df": df,
+        "mean": mean,
+        "std": std,
+        "se": se,
+        "referenceValue": ref,
+        "equivalenceMargin": margin,
+        "confidenceLevel": conf,
+        "pValue": None,
+        "ciLow": ci_low,
+        "ciHigh": ci_high,
+    }
+
+
 ACTIONS = {
     "environment": lambda _p: action_environment(),
     "cas.verify_oscillator": action_cas_verify_oscillator,
@@ -877,6 +1025,7 @@ ACTIONS = {
     "units.check": action_units_check,
     "oscillator.solve": action_oscillator_solve,
     "verify.numeric_compare": action_numeric_compare,
+    "verify.statistical_equivalence": action_verify_statistical_equivalence,
     "metrology.propagate_uncertainty": action_metrology_propagate_uncertainty,
     "metrology.calibration_fit": action_metrology_calibration_fit,
     "metrology.audit_units": action_metrology_audit_units,

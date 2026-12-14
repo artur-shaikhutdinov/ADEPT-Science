@@ -735,14 +735,28 @@ export class Project {
     return data;
   }
 
-  private assertObjectPresent(hash: string, verifyBytes: boolean) {
-    if (verifyBytes) {
-      this.bytes(hash);
-      return;
-    }
+  private assertObjectPresent(hash: string, verifyBytes: boolean, label?: string) {
     const file = this.resolveObjectFile(hash);
     if (!fs.existsSync(file)) {
-      throw Error("Missing local object " + hash);
+      throw new ServiceError(
+        "CORRUPT_STORE",
+        label ? `Missing local CAS object for ${label}: ${hash}` : `Missing local CAS object ${hash}`,
+        { digest: hash, ...(label ? { label } : {}) },
+      );
+    }
+    if (verifyBytes) {
+      try {
+        this.bytes(hash);
+      } catch (err) {
+        if (err instanceof ServiceError) throw err;
+        throw new ServiceError(
+          "CORRUPT_STORE",
+          label
+            ? `Corrupt local object for ${label}: ${hash}`
+            : `Corrupt local object ${hash}`,
+          { digest: hash, ...(label ? { label } : {}) },
+        );
+      }
     }
   }
 
@@ -768,18 +782,26 @@ export class Project {
     let resolvedManifest: ResultManifest | undefined;
     if (e.type === "ResultCommitted") {
       const manifestHash = String(d.manifest);
+      this.assertObjectPresent(manifestHash, verifyBytes, "manifest");
       const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.resolveObjectFile(manifestHash));
       resolvedManifest = JSON.parse(raw.toString()) as ResultManifest;
       if (resolvedManifest.schema === 2) {
-        this.assertObjectPresent(resolvedManifest.sourceDigest, verifyBytes);
-        this.assertObjectPresent(resolvedManifest.environmentDigest, verifyBytes);
+        this.assertObjectPresent(resolvedManifest.sourceDigest, verifyBytes, "sourceDigest");
+        this.assertObjectPresent(resolvedManifest.environmentDigest, verifyBytes, "environmentDigest");
+        const externalDigests = new Set<string>();
         for (const art of resolvedManifest.artifacts ?? []) {
-          if (art.packaged !== false && typeof art.digest === "string") {
-            this.assertObjectPresent(art.digest, verifyBytes);
+          if (art.packaged === false && typeof art.digest === "string") {
+            externalDigests.add(art.digest);
+          } else if (art.packaged !== false && typeof art.digest === "string") {
+            this.assertObjectPresent(art.digest, verifyBytes, `artifact:${art.artifactId}`);
           }
         }
+        for (const [key, hash] of Object.entries(resolvedManifest.inputDigests ?? {})) {
+          if (externalDigests.has(hash)) continue;
+          this.assertObjectPresent(hash, verifyBytes, `inputDigests.${key}`);
+        }
       } else {
-        this.assertObjectPresent(resolvedManifest.artifact, verifyBytes);
+        this.assertObjectPresent(resolvedManifest.artifact, verifyBytes, "artifact");
       }
     } else {
       for (const h of collectEventHashes(e)) {
@@ -1289,11 +1311,16 @@ export class Project {
       if (m.schema === 2) {
         reachable.add(m.sourceDigest);
         reachable.add(m.environmentDigest);
-        for (const h of Object.values(m.inputDigests)) reachable.add(h);
+        const externalDigests = new Set<string>();
         for (const art of m.artifacts) {
-          if (art.packaged !== false && typeof art.digest === "string") {
+          if (art.packaged === false && typeof art.digest === "string") {
+            externalDigests.add(art.digest);
+          } else if (art.packaged !== false && typeof art.digest === "string") {
             reachable.add(art.digest);
           }
+        }
+        for (const h of Object.values(m.inputDigests)) {
+          if (!externalDigests.has(h)) reachable.add(h);
         }
       } else {
         reachable.add(m.artifact);
@@ -1307,6 +1334,7 @@ export class Project {
     const hashes = this.reachableHashes();
     let totalBytes = 0;
     for (const h of hashes) {
+      this.assertObjectPresent(h, true);
       totalBytes += this.bytes(h).length;
     }
     return {

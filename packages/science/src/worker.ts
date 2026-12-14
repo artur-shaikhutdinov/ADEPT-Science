@@ -259,6 +259,30 @@ export class ScienceWorkerClient {
       }>;
     }>("metrology.audit_units", params);
   }
+
+  verifyStatisticalEquivalence(params: {
+    method: "tost_mean" | "ci_equivalence";
+    samples: number[];
+    referenceValue: number;
+    equivalenceMargin: number;
+    confidenceLevel: number;
+  }) {
+    return this.call<{
+      method: "tost_mean" | "ci_equivalence";
+      passed: boolean;
+      n: number;
+      df: number;
+      mean: number;
+      std: number;
+      se: number;
+      referenceValue: number;
+      equivalenceMargin: number;
+      confidenceLevel: number;
+      pValue: number | null;
+      ciLow: number;
+      ciHigh: number;
+    }>("verify.statistical_equivalence", params as Record<string, unknown>);
+  }
 }
 
 export type OscillatorWorkflowInput = {

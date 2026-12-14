@@ -7,4 +7,9 @@ export {
   type SandboxSpawnSpec,
 } from "./sandbox.ts";
 export { resetWinSandboxCache } from "./sandbox-win.ts";
+export {
+  runSandboxedScriptOnce,
+  type SandboxedScriptRunOptions,
+  type SandboxedScriptRunResult,
+} from "./sandbox-runner.ts";
 export { isProcessAlive, ScriptSupervisor } from "./supervisor.ts";

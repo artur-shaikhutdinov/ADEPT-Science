@@ -1,0 +1,171 @@
+import * as fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  normalizeSandboxGrant,
+  type SandboxGrant,
+  type SandboxReport,
+  type ScriptRuntime,
+} from "../../contracts/src/index.ts";
+import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+import { cleanupDirectory } from "./snapshot.ts";
+
+export type SandboxedScriptRunOptions = {
+  runtime: ScriptRuntime;
+  source: string;
+  inputJson: unknown;
+  stagingRoot: string;
+  entrypointName?: string;
+  grant?: Partial<SandboxGrant>;
+  extraEnv?: Record<string, string>;
+};
+
+export type SandboxedScriptRunResult = {
+  stdout: Buffer;
+  stderr: Buffer;
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  outputLimitExceeded: boolean;
+  sandbox: SandboxReport;
+  runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string };
+};
+
+export async function runSandboxedScriptOnce(
+  opts: SandboxedScriptRunOptions,
+): Promise<SandboxedScriptRunResult> {
+  const grant = normalizeSandboxGrant({
+    network: "deny",
+    timeoutMs: 30_000,
+    maxMemoryMiB: 1024,
+    maxProcesses: 32,
+    maxOutputBytes: 4 * 1024 * 1024,
+    allowEnv: [],
+    requireOsSandbox: true,
+    ...(opts.grant ?? {}),
+  });
+
+  const runDir = path.join(opts.stagingRoot, `run-${randomUUID().slice(0, 12)}`);
+  const attemptIn = path.join(runDir, "in");
+  const attemptOut = path.join(runDir, "out");
+  const attemptTmp = path.join(runDir, "tmp");
+  fs.mkdirSync(attemptIn, { recursive: true });
+  fs.mkdirSync(attemptOut, { recursive: true });
+  fs.mkdirSync(attemptTmp, { recursive: true });
+
+  const ext = opts.runtime === "node" ? ".mjs" : ".py";
+  const entrypointLogical = opts.entrypointName || `entrypoint${ext}`;
+  const inputFileName = "input.json";
+  fs.writeFileSync(path.join(attemptIn, entrypointLogical), opts.source, "utf8");
+  fs.writeFileSync(path.join(attemptIn, inputFileName), JSON.stringify(opts.inputJson ?? {}), "utf8");
+
+  // Resolve container-appropriate input.json path (Linux bwrap mounts attemptIn at /work/in)
+  const probe = probeSandbox();
+  const containerInputPath =
+    process.platform === "linux" && probe.driver === "bwrap"
+      ? `/work/in/${inputFileName}`
+      : path.join(attemptIn, inputFileName);
+
+  const spec = prepareSandboxSpawn({
+    runtime: opts.runtime,
+    entrypointLogical,
+    scriptArgs: [containerInputPath],
+    attemptDir: runDir,
+    attemptIn,
+    attemptOut,
+    attemptTmp,
+    grant,
+    extraEnv: {
+      ...(opts.extraEnv ?? {}),
+      ADEPT_INPUT_JSON: containerInputPath,
+    },
+  });
+
+  try {
+    return await new Promise<SandboxedScriptRunResult>((resolve, reject) => {
+      const child = spawn(spec.command, spec.args, {
+        cwd: spec.cwd,
+        env: spec.env,
+        detached: spec.detached,
+        windowsHide: true,
+        stdio: [spec.controlViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
+      });
+
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let totalBytes = 0;
+      let timedOut = false;
+      let outputLimitExceeded = false;
+      let settled = false;
+
+      const killTree = () => {
+        try {
+          if (spec.controlViaStdin && child.stdin && !child.stdin.destroyed) {
+            child.stdin.write("KILL\n");
+            child.stdin.end();
+          }
+        } catch {}
+        if (child.pid && child.pid > 0) {
+          try {
+            if (process.platform === "win32") {
+              spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                windowsHide: true,
+                stdio: "ignore",
+                timeout: 3000,
+              });
+            } else if (spec.detached) {
+              process.kill(-child.pid, "SIGKILL");
+            } else {
+              process.kill(child.pid, "SIGKILL");
+            }
+          } catch {}
+        }
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree();
+      }, grant.timeoutMs);
+
+      const onChunk = (target: Buffer[], chunk: Buffer) => {
+        if (outputLimitExceeded) return;
+        totalBytes += chunk.length;
+        if (totalBytes > grant.maxOutputBytes) {
+          outputLimitExceeded = true;
+          killTree();
+          return;
+        }
+        target.push(chunk);
+      };
+
+      child.stdout?.on("data", (c: Buffer) => onChunk(stdoutChunks, c));
+      child.stderr?.on("data", (c: Buffer) => onChunk(stderrChunks, c));
+
+      child.on("error", err => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+
+      child.on("close", (code, sig) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          stdout: Buffer.concat(stdoutChunks),
+          stderr: Buffer.concat(stderrChunks),
+          exitCode: code,
+          signal: sig,
+          timedOut,
+          outputLimitExceeded,
+          sandbox: spec.report,
+          runtimeInfo: spec.runtimeInfo,
+        });
+      });
+    });
+  } finally {
+    cleanupDirectory(runDir);
+  }
+}

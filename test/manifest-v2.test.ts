@@ -349,7 +349,7 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
       const p = new Project(projDir);
       try {
         const inputHash = p.json({ a: 3, b: 4 });
-        const envHash = p.json({ runtime: "node" });
+        const envHash = p.json({ runtime: "node", version: process.version });
         const goodSrc = Buffer.from(
           "import fs from 'node:fs';\nconst inp = JSON.parse(fs.readFileSync(process.env.ADEPT_INPUT_JSON, 'utf8'));\nconsole.log(JSON.stringify({ value: inp.a * inp.b }));\n",
           "utf8",
@@ -384,7 +384,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
             knownNondeterminism: [],
             environmentDigest: envHash,
           },
-          metadata: { runtime: "node" },
+          execution: {
+            engineId: "adept.script.node",
+            engineVersion: process.version,
+            entrypoint: "entrypoint.mjs",
+            sourceDigest: goodSrcHash,
+            environmentDigest: envHash,
+          },
         });
 
         // Bitwise attempt: exact stdout digest match
@@ -415,12 +421,18 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
             knownNondeterminism: [],
             environmentDigest: envHash,
           },
-          metadata: { runtime: "node" },
+          execution: {
+            engineId: "adept.script.node",
+            engineVersion: process.version,
+            entrypoint: "entrypoint.mjs",
+            sourceDigest: goodSrcHash,
+            environmentDigest: envHash,
+          },
         });
 
-        // Statistical equivalence attempt: runs 4 times with tiny deterministic offset <= margin
+        // Statistical equivalence attempt: runs 4 times with tiny deterministic offset <= margin (true Student-t TOST)
         const statSrc = Buffer.from(
-          "const idx = Number(process.env.ADEPT_RERUN_INDEX || '0');\nconsole.log(JSON.stringify({ value: 10.0 + (idx % 2 === 0 ? 0.01 : -0.01) }));\n",
+          "const idx = Number(process.env.ADEPT_RERUN_INDEX || '0');\nconsole.log(JSON.stringify({ value: 10.0 + (idx % 2 === 0 ? 0.005 : -0.005) }));\n",
           "utf8",
         );
         const statSrcHash = p.put(statSrc);
@@ -450,7 +462,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
             knownNondeterminism: ["stochastic_sampling"],
             environmentDigest: envHash,
           },
-          metadata: { runtime: "node" },
+          execution: {
+            engineId: "adept.script.node",
+            engineVersion: process.version,
+            entrypoint: "entrypoint.mjs",
+            sourceDigest: statSrcHash,
+            environmentDigest: envHash,
+          },
         });
 
         // Attempt claiming value 999 while script outputs 12 -> must fail with REPRODUCIBILITY_FAILED
@@ -480,7 +498,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
             knownNondeterminism: [],
             environmentDigest: envHash,
           },
-          metadata: { runtime: "node" },
+          execution: {
+            engineId: "adept.script.node",
+            engineVersion: process.version,
+            entrypoint: "entrypoint.mjs",
+            sourceDigest: goodSrcHash,
+            environmentDigest: envHash,
+          },
         });
       } finally {
         p.close();
@@ -643,4 +667,315 @@ test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guar
   assert.equal(auditWarnOnly.passed, true);
   assert.equal(auditWarnOnly.errorCount, 0);
   assert.equal(auditWarnOnly.warningCount, 1);
+});
+
+test("V-06.1.1 P0-1: Metrology engine mixed-unit SI normalization (m/cm, kg/g, Pa/kPa, ms/s, degC/K)", async () => {
+  const worker = new ScienceWorkerClient();
+
+  // 1. z = x + y with x = 1 ± 0.01 m, y = 100 ± 1 cm (BOTH without outputUnit and with outputUnit="m" / "cm")
+  const mCmBase = await worker.propagateUncertainty({
+    formula: "x + y",
+    inputs: [
+      { name: "x", value: 1.0, uncertainty: 0.01, unit: "m" },
+      { name: "y", value: 100.0, uncertainty: 1.0, unit: "cm" },
+    ],
+    monteCarloSamples: 30000,
+    seed: 101,
+  });
+  const expectedUnc = Math.sqrt(0.01 ** 2 + 0.01 ** 2);
+  assert.ok(Math.abs(mCmBase.value - 2.0) < 1e-9, `Expected 2.0 m, got ${mCmBase.value}`);
+  assert.equal(mCmBase.unit, "meter");
+  assert.ok(Math.abs(mCmBase.uncertaintyGUM - expectedUnc) < 1e-6, `Expected GUM ${expectedUnc}, got ${mCmBase.uncertaintyGUM}`);
+  assert.ok(Math.abs(mCmBase.mcMean - 2.0) < 0.005, `Expected MC mean ~2.0, got ${mCmBase.mcMean}`);
+  assert.ok(Math.abs(mCmBase.uncertaintyMC - expectedUnc) < 0.002, `Expected MC std ~${expectedUnc}, got ${mCmBase.uncertaintyMC}`);
+  assert.equal(mCmBase.gumMcConsistent, true);
+
+  const mCmOutCm = await worker.propagateUncertainty({
+    formula: "x + y",
+    inputs: [
+      { name: "x", value: 1.0, uncertainty: 0.01, unit: "m" },
+      { name: "y", value: 100.0, uncertainty: 1.0, unit: "cm" },
+    ],
+    outputUnit: "cm",
+    monteCarloSamples: 30000,
+    seed: 101,
+  });
+  assert.ok(Math.abs(mCmOutCm.value - 200.0) < 1e-9);
+  assert.ok(Math.abs(mCmOutCm.uncertaintyGUM - expectedUnc * 100) < 1e-4);
+  assert.ok(Math.abs(mCmOutCm.mcMean - 200.0) < 0.5);
+  assert.ok(Math.abs(mCmOutCm.uncertaintyMC - expectedUnc * 100) < 0.2);
+
+  // 2. kg + g
+  const kgG = await worker.propagateUncertainty({
+    formula: "m1 + m2",
+    inputs: [
+      { name: "m1", value: 1.5, uncertainty: 0.02, unit: "kg" },
+      { name: "m2", value: 500.0, uncertainty: 10.0, unit: "g" },
+    ],
+    outputUnit: "kg",
+    monteCarloSamples: 20000,
+    seed: 102,
+  });
+  assert.ok(Math.abs(kgG.value - 2.0) < 1e-9);
+  assert.ok(Math.abs(kgG.uncertaintyGUM - Math.sqrt(0.02 ** 2 + 0.01 ** 2)) < 1e-6);
+  assert.equal(kgG.gumMcConsistent, true);
+
+  // 3. Pa + kPa
+  const paKpa = await worker.propagateUncertainty({
+    formula: "p1 + p2",
+    inputs: [
+      { name: "p1", value: 500.0, uncertainty: 5.0, unit: "Pa" },
+      { name: "p2", value: 1.5, uncertainty: 0.01, unit: "kPa" },
+    ],
+    outputUnit: "kPa",
+    monteCarloSamples: 20000,
+    seed: 103,
+  });
+  assert.ok(Math.abs(paKpa.value - 2.0) < 1e-9);
+  assert.ok(Math.abs(paKpa.uncertaintyGUM - Math.sqrt(0.005 ** 2 + 0.01 ** 2)) < 1e-6);
+  assert.equal(paKpa.gumMcConsistent, true);
+
+  // 4. ms + s
+  const msS = await worker.propagateUncertainty({
+    formula: "t1 + t2",
+    inputs: [
+      { name: "t1", value: 250.0, uncertainty: 5.0, unit: "ms" },
+      { name: "t2", value: 0.75, uncertainty: 0.01, unit: "s" },
+    ],
+    outputUnit: "s",
+    monteCarloSamples: 20000,
+    seed: 104,
+  });
+  assert.ok(Math.abs(msS.value - 1.0) < 1e-9);
+  assert.ok(Math.abs(msS.uncertaintyGUM - Math.sqrt(0.005 ** 2 + 0.01 ** 2)) < 1e-6);
+  assert.equal(msS.gumMcConsistent, true);
+
+  // 5. degC and K: T2 (300 ± 0.2 K) - T1 (20 ± 0.1 degC = 293.15 K) = 6.85 ± sqrt(0.04 + 0.01) K
+  const tempDiff = await worker.propagateUncertainty({
+    formula: "t2 - t1",
+    inputs: [
+      { name: "t1", value: 20.0, uncertainty: 0.1, unit: "degC" },
+      { name: "t2", value: 300.0, uncertainty: 0.2, unit: "K" },
+    ],
+    outputUnit: "K",
+    monteCarloSamples: 20000,
+    seed: 105,
+  });
+  assert.ok(Math.abs(tempDiff.value - 6.85) < 1e-9);
+  assert.ok(Math.abs(tempDiff.uncertaintyGUM - Math.sqrt(0.1 ** 2 + 0.2 ** 2)) < 1e-6);
+  assert.equal(tempDiff.gumMcConsistent, true);
+});
+
+test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed rerun, explicit engine, inputDigests CAS & forged digest/env checks", async () => {
+  const hostDir = makeTempDir("adept-v0611-host-");
+  const projDir = makeTempDir("adept-v0611-proj-");
+  process.env.ADEPT_TEST_RERUN_SECRET = "top-secret-never-leak-42";
+  const host = new HostServer(hostDir);
+  await host.listen();
+  try {
+    // P0-2 schema check: unknown statistical method & runs > 200 must fail Zod validation
+    const badMethodParse = resultManifestV2Schema.safeParse({
+      schema: 2,
+      attempt: { attemptId: "X", inputRevision: "a".repeat(64), source: "b".repeat(64), environment: "c".repeat(64) },
+      bindingId: "demo.x",
+      sourceDigest: "b".repeat(64),
+      environmentDigest: "c".repeat(64),
+      inputDigests: { target: "a".repeat(64) },
+      artifacts: [{ artifactSchemaVersion: 1, artifactId: "v", kind: "quantity", label: "v", value: 1 }],
+      checks: [],
+      reproducibility: {
+        criterion: "statistical",
+        conditions: ["seeded_stochastic"],
+        statistical: { method: "not-a-real-method", equivalenceMargin: 0.1, confidenceLevel: 0.95, runs: 4 },
+        seeds: {},
+        knownNondeterminism: [],
+        environmentDigest: "c".repeat(64),
+      },
+    });
+    assert.equal(badMethodParse.success, false, "Unknown statistical method must be rejected by schema");
+
+    const p = new Project(projDir);
+    try {
+      const envHash = p.json({ runtime: "node", version: process.version });
+      const wrongEnvHash = p.json({ runtime: "node", version: "v18.0.0-mismatched" });
+      const stiffnessInputHash = p.json({ stiffnessNm: 9, massKg: 1 });
+      const dummyArtHash = p.put(Buffer.from('{"value":90}\n', "utf8"));
+
+      // P1-2: Missing inputDigests entry must be rejected BEFORE commit with structured CORRUPT_STORE
+      const missingDigest = "f".repeat(64);
+      const srcDummyHash = p.put(Buffer.from("console.log(JSON.stringify({ value: 1 }));\n", "utf8"));
+      p.commit({ requestId: "t/p12", type: "BindingTargetChanged", data: { bindingId: "demo.p12", target: stiffnessInputHash } });
+      p.commit({
+        requestId: "p12/start",
+        type: "RunRequested",
+        data: { attempt: "MISS_INP", bindingId: "demo.p12", target: stiffnessInputHash, source: srcDummyHash, environment: envHash },
+      });
+      assert.throws(
+        () =>
+          p.finishV2("p12/finish", {
+            schema: 2,
+            attempt: { attemptId: "MISS_INP", inputRevision: stiffnessInputHash, source: srcDummyHash, environment: envHash },
+            bindingId: "demo.p12",
+            sourceDigest: srcDummyHash,
+            environmentDigest: envHash,
+            inputDigests: { target: stiffnessInputHash, missingExtra: missingDigest },
+            primaryArtifactId: "val",
+            artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "v", digest: dummyArtHash, packaged: true, value: 1 }],
+            checks: [],
+            reproducibility: { criterion: "numerical", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
+          }),
+        (err: any) => err?.failure?.code === "CORRUPT_STORE",
+      );
+
+      // P1-1 + P0-3: Input contains stiffnessNm=9, explicit engineId="adept.script.node" -> MUST run script in OS sandbox (not solveOscillator!), AND secret env var MUST NOT leak!
+      const engSrc = Buffer.from(
+        "import fs from 'node:fs';\nconst inp = JSON.parse(fs.readFileSync(process.env.ADEPT_INPUT_JSON, 'utf8'));\nconst leaked = Boolean(process.env.ADEPT_TEST_RERUN_SECRET);\nconsole.log(JSON.stringify({ value: leaked ? -1 : inp.stiffnessNm * 10 }));\n",
+        "utf8",
+      );
+      const engSrcHash = p.put(engSrc);
+      p.commit({
+        requestId: "eng/start",
+        type: "RunRequested",
+        data: { attempt: "ENG_STIFF", bindingId: "demo.p12", target: stiffnessInputHash, source: engSrcHash, environment: envHash },
+      });
+      p.finishV2("eng/finish", {
+        schema: 2,
+        attempt: { attemptId: "ENG_STIFF", inputRevision: stiffnessInputHash, source: engSrcHash, environment: envHash },
+        bindingId: "demo.p12",
+        sourceDigest: engSrcHash,
+        environmentDigest: envHash,
+        inputDigests: { target: stiffnessInputHash },
+        primaryArtifactId: "val",
+        artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "beam", digest: dummyArtHash, packaged: true, value: 90 }],
+        checks: [{ name: "beam", criterion: "90", observed: 90, passed: true }],
+        reproducibility: { criterion: "numerical", conditions: ["deterministic_local"], atol: 1e-6, rtol: 1e-6, seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
+        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: engSrcHash, environmentDigest: envHash },
+      });
+
+      // P0-2: Partial / null statistical runs (4 requested, 2 valid + 2 null) MUST FAIL CLOSED
+      const partialSrc = Buffer.from(
+        "const idx = Number(process.env.ADEPT_RERUN_INDEX || '0');\nconsole.log(JSON.stringify({ value: idx < 2 ? 10.0 : null }));\n",
+        "utf8",
+      );
+      const partialSrcHash = p.put(partialSrc);
+      p.commit({
+        requestId: "part/start",
+        type: "RunRequested",
+        data: { attempt: "STAT_PARTIAL", bindingId: "demo.p12", target: stiffnessInputHash, source: partialSrcHash, environment: envHash },
+      });
+      p.finishV2("part/finish", {
+        schema: 2,
+        attempt: { attemptId: "STAT_PARTIAL", inputRevision: stiffnessInputHash, source: partialSrcHash, environment: envHash },
+        bindingId: "demo.p12",
+        sourceDigest: partialSrcHash,
+        environmentDigest: envHash,
+        inputDigests: { target: stiffnessInputHash },
+        primaryArtifactId: "val",
+        artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "s", digest: dummyArtHash, packaged: true, value: 10.0 }],
+        checks: [],
+        reproducibility: {
+          criterion: "statistical",
+          conditions: ["seeded_stochastic"],
+          statistical: { method: "tost_mean", equivalenceMargin: 0.1, confidenceLevel: 0.95, runs: 4 },
+          seeds: {},
+          knownNondeterminism: [],
+          environmentDigest: envHash,
+        },
+        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: partialSrcHash, environmentDigest: envHash },
+      });
+
+      // P1-3a: Forged digest in stdout JSON MUST NOT fool bitwise verification
+      const forgedSrc = Buffer.from(
+        `console.log(JSON.stringify({ value: 90, digest: "${dummyArtHash}", extra: "different-bytes" }));\n`,
+        "utf8",
+      );
+      const forgedSrcHash = p.put(forgedSrc);
+      p.commit({
+        requestId: "forg/start",
+        type: "RunRequested",
+        data: { attempt: "FORGED_DIGEST", bindingId: "demo.p12", target: stiffnessInputHash, source: forgedSrcHash, environment: envHash },
+      });
+      p.finishV2("forg/finish", {
+        schema: 2,
+        attempt: { attemptId: "FORGED_DIGEST", inputRevision: stiffnessInputHash, source: forgedSrcHash, environment: envHash },
+        bindingId: "demo.p12",
+        sourceDigest: forgedSrcHash,
+        environmentDigest: envHash,
+        inputDigests: { target: stiffnessInputHash },
+        primaryArtifactId: "val",
+        artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "f", digest: dummyArtHash, packaged: true, value: 90 }],
+        checks: [],
+        reproducibility: { criterion: "bitwise", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
+        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: forgedSrcHash, environmentDigest: envHash },
+      });
+
+      // P1-3b: Mismatched environmentDigest MUST fail bitwise verification with environmentMatched=false
+      const exactSrc = Buffer.from('console.log(JSON.stringify({ value: 90 }));\n', "utf8");
+      const exactSrcHash = p.put(exactSrc);
+      const exactArtHash = p.put(Buffer.from('{"value":90}\n', "utf8"));
+      p.commit({
+        requestId: "envm/start",
+        type: "RunRequested",
+        data: { attempt: "ENV_MISMATCH", bindingId: "demo.p12", target: stiffnessInputHash, source: exactSrcHash, environment: wrongEnvHash },
+      });
+      p.finishV2("envm/finish", {
+        schema: 2,
+        attempt: { attemptId: "ENV_MISMATCH", inputRevision: stiffnessInputHash, source: exactSrcHash, environment: wrongEnvHash },
+        bindingId: "demo.p12",
+        sourceDigest: exactSrcHash,
+        environmentDigest: wrongEnvHash,
+        inputDigests: { target: stiffnessInputHash },
+        primaryArtifactId: "val",
+        artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "e", digest: exactArtHash, packaged: true, value: 90 }],
+        checks: [],
+        reproducibility: { criterion: "bitwise", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: wrongEnvHash },
+        execution: { engineId: "adept.script.node", engineVersion: "v18.0.0", entrypoint: "entrypoint.mjs", sourceDigest: exactSrcHash, environmentDigest: wrongEnvHash },
+      });
+    } finally {
+      p.close();
+    }
+
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+    try {
+      const opened = await client.request("host.projects.open", { root: projDir });
+
+      // P1-1 + P0-3 check: returns 90 (not oscillator period, not -1 leaked secret!) & ran inside OS sandbox
+      const engRec = await client.request("project.rerunVerify", { attemptId: "ENG_STIFF" }, { projectId: opened.projectId });
+      assert.equal(engRec.passed, true);
+      assert.equal(engRec.observedValue, 90);
+      assert.equal(engRec.environmentMatched, true);
+      assert.ok(engRec.sandboxDriver && engRec.sandboxDriver !== "none", `Expected OS sandbox driver, got ${engRec.sandboxDriver}`);
+
+      // P0-2 check: 2 valid + 2 null MUST FAIL with REPRODUCIBILITY_FAILED and accurate counts
+      await assert.rejects(
+        () => client.request("project.rerunVerify", { attemptId: "STAT_PARTIAL" }, { projectId: opened.projectId }),
+        (err: any) =>
+          err?.failure?.code === "REPRODUCIBILITY_FAILED" &&
+          err?.failure?.details?.runsRequested === 4 &&
+          err?.failure?.details?.runsValid === 2 &&
+          err?.failure?.details?.runsFailed === 2,
+      );
+
+      // P1-3a check: forged digest in stdout JSON MUST FAIL bitwise
+      await assert.rejects(
+        () => client.request("project.rerunVerify", { attemptId: "FORGED_DIGEST" }, { projectId: opened.projectId }),
+        (err: any) => err?.failure?.code === "REPRODUCIBILITY_FAILED",
+      );
+
+      // P1-3b check: mismatched environmentDigest MUST FAIL bitwise with environmentMatched=false
+      await assert.rejects(
+        () => client.request("project.rerunVerify", { attemptId: "ENV_MISMATCH" }, { projectId: opened.projectId }),
+        (err: any) =>
+          err?.failure?.code === "REPRODUCIBILITY_FAILED" &&
+          err?.failure?.details?.environmentMatched === false,
+      );
+    } finally {
+      client.close();
+    }
+  } finally {
+    delete process.env.ADEPT_TEST_RERUN_SECRET;
+    await host.close();
+    fs.rmSync(hostDir, { recursive: true, force: true });
+    fs.rmSync(projDir, { recursive: true, force: true });
+  }
 });
