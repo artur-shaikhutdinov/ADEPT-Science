@@ -418,18 +418,26 @@ export function SettingsView(props: Props) {
                             <span className={`pill ${pr ? (authOk ? "ok" : pr.authStatus === "needs-login" ? "warn" : "") : ""}`}>
                               {t("settings.statusAuth")}: {localizeAuthStatus(props.locale, pr?.authStatus, pr?.activeSource)}
                             </span>
-                            <span
-                              className={`pill ${diag?.conformancePassed === true ? (diag.stale ? "warn" : "ok") : diag?.conformancePassed === false ? "err" : ""}`}
-                              data-testid={`diag-conformance-${h.id}`}
-                            >
-                              {t("settings.statusConformance")}:{" "}
-                              {diag?.conformancePassed === true
-                                ? t("settings.conformancePassed")
-                                : diag?.conformancePassed === false
-                                  ? t("settings.conformanceFailed")
-                                  : t("settings.notVerified")}
-                              {diag?.conformanceAt ? ` (${formatShortTime(diag.conformanceAt)})` : ""}
-                            </span>
+                            {(() => {
+                              const checks = diag?.conformanceChecks ?? [];
+                              const total = checks.length;
+                              const passedCount = checks.filter(c => c.passed).length;
+                              const ratioPrefix = total > 0 ? `${passedCount}/${total} ` : "";
+                              return (
+                                <span
+                                  className={`pill ${diag?.conformancePassed === true ? (diag.stale ? "warn" : "ok") : diag?.conformancePassed === false ? "err" : ""}`}
+                                  data-testid={`diag-conformance-${h.id}`}
+                                >
+                                  {t("settings.statusConformance")}:{" "}
+                                  {diag?.conformancePassed === true
+                                    ? `${ratioPrefix}${t("settings.conformancePassed")}`
+                                    : diag?.conformancePassed === false
+                                      ? `${ratioPrefix}${t("settings.conformanceFailed")}`
+                                      : t("settings.notVerified")}
+                                  {diag?.conformanceAt ? ` (${formatShortTime(diag.conformanceAt)})` : ""}
+                                </span>
+                              );
+                            })()}
                             <span
                               className={`pill ${diag?.liveVerified === true ? (diag.stale ? "warn" : "ok") : diag?.liveVerified === false ? "err" : ""}`}
                               data-testid={`diag-live-${h.id}`}
@@ -603,6 +611,60 @@ export function SettingsView(props: Props) {
                                 <AlertTriangle size={12} />
                                 <span>{props.conformanceErrorByProfile[h.id]}</span>
                               </div>
+                            )}
+                            {diag?.conformanceChecks && diag.conformanceChecks.length > 0 && (
+                              <details
+                                className="conformance-details"
+                                style={{
+                                  border: "1px solid var(--border)",
+                                  borderRadius: 6,
+                                  padding: "6px 8px",
+                                  background: "var(--bg-surface)",
+                                  fontSize: 11.5,
+                                }}
+                                data-testid={`conformance-details-${h.id}`}
+                              >
+                                <summary style={{ cursor: "pointer", fontWeight: 500, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                  <span>
+                                    {t("settings.conformanceDetails", {
+                                      passed: diag.conformanceChecks.filter(c => c.passed).length,
+                                      total: diag.conformanceChecks.length,
+                                    })}
+                                  </span>
+                                  {diag.conformanceAt && (
+                                    <span className="muted mono" style={{ fontSize: 10.5 }}>
+                                      {t("settings.conformanceCheckedAt", { time: formatShortTime(diag.conformanceAt) })}
+                                    </span>
+                                  )}
+                                </summary>
+                                <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4 }}>
+                                  {diag.conformanceChecks.map((ck, idx) => (
+                                    <div
+                                      key={`${ck.check}-${idx}`}
+                                      className="row-between"
+                                      style={{ gap: 8, padding: "2px 0", borderTop: idx > 0 ? "1px solid var(--border-subtle, var(--border))" : undefined }}
+                                      data-testid={`conformance-check-${h.id}-${idx}`}
+                                    >
+                                      <span className="mono" style={{ fontSize: 11 }}>{ck.check}</span>
+                                      <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                                        {ck.detail && (
+                                          <span className="muted" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 }} title={ck.detail}>
+                                            {ck.detail}
+                                          </span>
+                                        )}
+                                        <span className={`pill ${ck.passed ? "ok" : "err"}`} style={{ fontSize: 10 }}>
+                                          {ck.passed ? t("settings.conformanceCheckPass") : t("settings.conformanceCheckFail")}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                  {diag.liveError && (
+                                    <div className="muted mono" style={{ fontSize: 10.5, color: "var(--danger)", marginTop: 4 }}>
+                                      {diag.liveError}
+                                    </div>
+                                  )}
+                                </div>
+                              </details>
                             )}
                             {modelEntry?.status === "timeout" && (
                               <div className="banner warn row-between" style={{ fontSize: 11 }}>

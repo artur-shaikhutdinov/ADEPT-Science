@@ -825,17 +825,37 @@ export type ProposedPlanStep = {
   targetFiles?: string[];
 };
 
+export type PlanApprovalScope = {
+  projectId: string;
+  threadId?: string;
+  sessionId: string;
+  taskId: string;
+  planId: string;
+  revision: number;
+  planDigest: string;
+  taskPromptDigest: string;
+  approvedAt: string;
+  approvedBy: string;
+};
+
 export type ProposedPlan = {
   planId: string;
+  projectId?: string;
+  threadId?: string;
   sessionId: string;
   turnId: string;
+  taskId?: string;
+  revision?: number;
+  planDigest?: string;
+  taskPromptDigest?: string;
   title: string;
   summary: string;
   steps: ProposedPlanStep[];
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "executing" | "completed" | "aborted";
   createdAt: string;
   decidedAt?: string;
   reason?: string;
+  approvalScope?: PlanApprovalScope;
 };
 
 export type QueuedTurnItem = {
@@ -870,7 +890,7 @@ export type NormalizedTurnEvent =
 
 export type InboxItem = {
   id: string;
-  kind: "approval" | "review" | "objection";
+  kind: "approval" | "review" | "objection" | "plan";
   projectId: string;
   projectRoot: string;
   summary: string;

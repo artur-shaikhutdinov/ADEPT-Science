@@ -176,6 +176,7 @@ function AppInner() {
   >({});
   const [hostConfig, setHostConfig] = React.useState<HostConfig | null>(null);
   const hostConfigRef = React.useRef<HostConfig | null>(null);
+  const [agreePlanFirst, setAgreePlanFirst] = React.useState(false);
   const [keychainStatus, setKeychainStatus] = React.useState<KeychainStatus | null>(null);
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [runningDiagnosticId, setRunningDiagnosticId] = React.useState<string | null>(null);
@@ -1209,6 +1210,11 @@ function AppInner() {
     userText: string;
     effectiveMode: ComposerMode;
     clearDraft: boolean;
+    mutating?: boolean;
+    taskId?: string;
+    approvedPlanId?: string;
+    approvedPlanRevision?: number;
+    approvedPlanDigest?: string;
   }) => {
     const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
@@ -1317,12 +1323,21 @@ function AppInner() {
       });
       setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
 
+      const taskId = opts.taskId || `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+      const isMutatingTurn =
+        opts.mutating ?? (opts.effectiveMode === "research" && agreePlanFirst);
       const turn = await client.request(
         "harness.turn.send",
         {
           sessionId: sid,
+          threadId: originThreadId,
+          taskId,
           prompt: userText,
           mode: opts.effectiveMode,
+          ...(isMutatingTurn ? { mutating: true } : {}),
+          ...(opts.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
+          ...(opts.approvedPlanRevision !== undefined ? { approvedPlanRevision: opts.approvedPlanRevision } : {}),
+          ...(opts.approvedPlanDigest ? { approvedPlanDigest: opts.approvedPlanDigest } : {}),
           agentLang,
           manuscriptLang,
           ...(modelPin ? { pinnedModel: modelPin } : {}),
@@ -1422,6 +1437,7 @@ function AppInner() {
               title: turn.proposedPlan.title,
               body: turn.proposedPlan.summary,
               plan: turn.proposedPlan,
+              retryContext,
             },
           ];
         }
@@ -2336,6 +2352,17 @@ function AppInner() {
                       if (item.projectId !== activeProjectRef.current) {
                         await subscribeToProject(item.projectId);
                       }
+                      if (item.kind === "plan") {
+                        if (item.targetThreadId) {
+                          const slice = useAppStore.getState().getSlice(item.projectId);
+                          const targetThread = slice.threads.find(th => th.threadId === item.targetThreadId);
+                          if (targetThread) {
+                            useAppStore.getState().setActiveThreadId(item.projectId, targetThread.threadId);
+                            setStreamItems(targetThread.items ?? []);
+                          }
+                        }
+                        return;
+                      }
                       setRightRailOpen(true);
                       setInspectorTab(targetTab);
                       if (item.targetAttemptId) {
@@ -2395,6 +2422,9 @@ function AppInner() {
               mode={mode}
               permissionMode={permissionMode}
               maxPermissionCeiling={hostConfig?.maxPermissionCeiling ?? "supervised"}
+              planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
+              agreePlanFirst={agreePlanFirst}
+              onToggleAgreePlanFirst={setAgreePlanFirst}
               prompt={prompt}
               draftStash={draftStash}
               promptHistory={promptHistory}
@@ -2506,16 +2536,68 @@ function AppInner() {
                 const pid = activeProjectRef.current;
                 const client = clientRef.current;
                 if (!pid || !client) return;
-                void client
-                  .request<ProposedPlan>("harness.plan.approve", { planId }, { projectId: pid })
-                  .then(updated => {
+                const planCard = streamItems.find(it => it.plan?.planId === planId);
+                const planObj = planCard?.plan;
+                const originalPrompt =
+                  planCard?.retryContext?.prompt ||
+                  (planObj ? `Execute approved plan: ${planObj.title}` : "");
+                void (async () => {
+                  try {
+                    const approved = await client.request<ProposedPlan>(
+                      "harness.plan.approve",
+                      {
+                        planId,
+                        ...(planObj?.revision !== undefined ? { expectedRevision: planObj.revision } : {}),
+                        ...(planObj?.planDigest ? { expectedDigest: planObj.planDigest } : {}),
+                      },
+                      { projectId: pid },
+                    );
                     setStreamItems(prev => {
-                      const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: updated } : it));
+                      const next = prev.map(it =>
+                        it.plan?.planId === planId
+                          ? { ...it, plan: { ...approved, status: "executing" as const } }
+                          : it,
+                      );
                       persistActiveThread(next);
                       return next;
                     });
-                  })
-                  .catch(err => setAlert((err as Error).message));
+                    await executeTurn({
+                      userText: originalPrompt,
+                      effectiveMode: "research",
+                      clearDraft: false,
+                      mutating: true,
+                      taskId: approved.taskId,
+                      approvedPlanId: approved.planId,
+                      approvedPlanRevision: approved.revision,
+                      approvedPlanDigest: approved.planDigest,
+                    });
+                    const latestPlans = await client
+                      .request<{ plans: ProposedPlan[] }>("harness.plan.list", {}, { projectId: pid })
+                      .catch(() => null);
+                    const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? {
+                      ...approved,
+                      status: "completed" as const,
+                    };
+                    setStreamItems(prev => {
+                      const next = prev.map(it =>
+                        it.plan?.planId === planId ? { ...it, plan: finalPlan } : it,
+                      );
+                      persistActiveThread(next);
+                      return next;
+                    });
+                  } catch (err) {
+                    setAlert((err as Error).message, pid);
+                    setStreamItems(prev => {
+                      const next = prev.map(it =>
+                        it.plan?.planId === planId && it.plan
+                          ? { ...it, plan: { ...it.plan, status: "aborted" as const } }
+                          : it,
+                      );
+                      persistActiveThread(next);
+                      return next;
+                    });
+                  }
+                })();
               }}
               onRejectPlan={planId => {
                 const pid = activeProjectRef.current;

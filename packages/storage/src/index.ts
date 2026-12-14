@@ -109,6 +109,7 @@ type SerializedProjectState = {
   resultMeta?: Array<[string, { ts?: string; seq: number }]>;
   staleReasons?: Array<[string, StaleExplanation]>;
   reproducibilityVerifications?: Array<[string, ReproducibilityVerification[]]>;
+  plans?: Array<[string, any]>;
 };
 
 function serializeProjectState(s: ProjectState): SerializedProjectState {
@@ -136,6 +137,7 @@ function serializeProjectState(s: ProjectState): SerializedProjectState {
     resultMeta: [...s.resultMeta.entries()],
     staleReasons: [...s.staleReasons.entries()],
     reproducibilityVerifications: [...s.reproducibilityVerifications.entries()],
+    plans: [...s.plans.entries()],
   };
 }
 
@@ -164,6 +166,7 @@ function deserializeProjectState(raw: SerializedProjectState): ProjectState {
     resultMeta: new Map(raw.resultMeta ?? []),
     staleReasons: new Map(raw.staleReasons ?? []),
     reproducibilityVerifications: new Map(raw.reproducibilityVerifications ?? []),
+    plans: new Map(raw.plans ?? []),
   };
 }
 
@@ -628,6 +631,9 @@ export class Project {
   }
   get objections() {
     return this.state.objections;
+  }
+  get plans() {
+    return this.state.plans;
   }
 
   onCommit(listener: (e: EventRecord) => void): () => void {

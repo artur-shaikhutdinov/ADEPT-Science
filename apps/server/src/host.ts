@@ -1844,9 +1844,14 @@ export class HostServer {
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
+          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
+          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
           prompt: finalPrompt,
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
@@ -1858,8 +1863,14 @@ export class HostServer {
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
+          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
+          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
           prompt: String(p.prompt || ""),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
+          ...(p.mutating === true ? { mutating: true } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: Boolean(p.awaitCompletion),
@@ -1871,8 +1882,14 @@ export class HostServer {
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
+          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
+          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
           prompt: String(p.prompt || ""),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
+          ...(p.mutating === true ? { mutating: true } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
@@ -1889,15 +1906,40 @@ export class HostServer {
       }
       case "harness.plan.list": {
         const rt = this.requireProject(projectId);
-        return { plans: rt.harness.listPlans(typeof p.sessionId === "string" ? p.sessionId : undefined) };
+        return {
+          plans: rt.harness.listPlans(
+            typeof p.sessionId === "string" ? p.sessionId : undefined,
+            typeof p.threadId === "string" ? p.threadId : undefined,
+          ),
+        };
       }
       case "harness.plan.approve": {
         const rt = this.requireProject(projectId);
-        return rt.harness.approvePlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+        const approved = rt.harness.approvePlan(String(p.planId || ""), {
+          ...(typeof p.reason === "string" ? { reason: p.reason } : {}),
+          ...(typeof p.approvedBy === "string" ? { approvedBy: p.approvedBy } : {}),
+          ...(typeof p.expectedRevision === "number" ? { expectedRevision: p.expectedRevision } : {}),
+          ...(typeof p.expectedDigest === "string" ? { expectedDigest: p.expectedDigest } : {}),
+        });
+        this.broadcastInbox();
+        return approved;
       }
       case "harness.plan.reject": {
         const rt = this.requireProject(projectId);
-        return rt.harness.rejectPlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+        const rejected = rt.harness.rejectPlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+        this.broadcastInbox();
+        return rejected;
+      }
+      case "harness.plan.revise": {
+        const rt = this.requireProject(projectId);
+        const revised = rt.harness.revisePlan(
+          String(p.planId || ""),
+          Array.isArray(p.steps) ? p.steps : [],
+          typeof p.summary === "string" ? p.summary : undefined,
+          typeof p.title === "string" ? p.title : undefined,
+        );
+        this.broadcastInbox();
+        return revised;
       }
       case "harness.lease.acquire": {
         const rt = this.requireProject(projectId);

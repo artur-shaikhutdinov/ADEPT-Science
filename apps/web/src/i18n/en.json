@@ -465,5 +465,21 @@
   "picker.thinkingLabel": "Thinking modes",
   "settings.refreshKeychain": "Refresh Keychain status",
   "settings.lastLiveTurn": "Last live turn",
-  "settings.reviewerModelCustom": "Custom model ID…"
+  "settings.reviewerModelCustom": "Custom model ID…",
+  "settings.conformanceDetails": "Protocol checks ({passed}/{total})",
+  "settings.conformanceCheckPass": "PASS",
+  "settings.conformanceCheckFail": "FAIL",
+  "settings.conformanceCheckedAt": "Checked at {time}",
+  "composer.agreePlanFirst": "Agree plan first",
+  "composer.agreePlanFirstTitle": "Require an approved step-by-step plan before mutating files or running commands",
+  "plan.approveAndExecute": "Approve & Execute",
+  "plan.revision": "rev {rev}",
+  "plan.statusPending": "Pending approval",
+  "plan.statusApproved": "Approved",
+  "plan.statusExecuting": "Executing",
+  "plan.statusCompleted": "Completed",
+  "plan.statusRejected": "Rejected",
+  "plan.statusAborted": "Aborted",
+  "inbox.planSummary": "Plan awaiting approval (rev {rev}): {title}",
+  "inbox.consequencePlan": "Mutating execution is blocked until this plan is approved."
 }

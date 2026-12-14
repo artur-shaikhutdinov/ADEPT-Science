@@ -49,6 +49,9 @@ type Props = {
   mode: ComposerMode;
   permissionMode: PermissionMode;
   maxPermissionCeiling?: PermissionMode;
+  planGatePolicyEnabled?: boolean;
+  agreePlanFirst?: boolean;
+  onToggleAgreePlanFirst?: (v: boolean) => void;
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
@@ -423,7 +426,37 @@ export function CenterStage(props: Props) {
                   )}
                   {item.tex && <MathBlock display tex={item.tex} />}
                   {item.kind === "plan" && item.plan ? (
-                    <div className="proposed-plan-body">
+                    <div className="proposed-plan-body" data-testid={`plan-card-${item.plan.planId}`}>
+                      <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+                        <span className="pill mono" style={{ fontSize: 10.5 }} data-testid={`plan-rev-${item.plan.planId}`}>
+                          {t("plan.revision", { rev: item.plan.revision ?? 1 })}
+                        </span>
+                        <span
+                          className={`pill ${
+                            item.plan.status === "completed" || item.plan.status === "approved"
+                              ? "ok"
+                              : item.plan.status === "rejected" || item.plan.status === "aborted"
+                                ? "err"
+                                : item.plan.status === "executing"
+                                  ? "accent"
+                                  : "warn"
+                          }`}
+                          style={{ fontSize: 10.5 }}
+                          data-testid={`plan-status-${item.plan.planId}`}
+                        >
+                          {item.plan.status === "approved"
+                            ? t("plan.statusApproved")
+                            : item.plan.status === "executing"
+                              ? t("plan.statusExecuting")
+                              : item.plan.status === "completed"
+                                ? t("plan.statusCompleted")
+                                : item.plan.status === "rejected"
+                                  ? t("plan.statusRejected")
+                                  : item.plan.status === "aborted"
+                                    ? t("plan.statusAborted")
+                                    : t("plan.statusPending")}
+                        </span>
+                      </div>
                       <ol className="proposed-plan-steps">
                         {item.plan.steps.map(st => (
                           <li key={st.id}>{st.description}</li>
@@ -438,7 +471,7 @@ export function CenterStage(props: Props) {
                             data-testid={`plan-approve-${item.plan.planId}`}
                           >
                             <CheckCircle2 size={12} />
-                            <span>{t("plan.approve")}</span>
+                            <span>{t("plan.approveAndExecute")}</span>
                           </button>
                           <button
                             type="button"
@@ -611,6 +644,9 @@ export function CenterStage(props: Props) {
         mode={props.mode}
         permissionMode={props.permissionMode}
         maxPermissionCeiling={props.maxPermissionCeiling}
+        planGatePolicyEnabled={props.planGatePolicyEnabled}
+        agreePlanFirst={props.agreePlanFirst}
+        onToggleAgreePlanFirst={props.onToggleAgreePlanFirst}
         prompt={props.prompt}
         draftStash={props.draftStash}
         promptHistory={props.promptHistory}
