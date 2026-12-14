@@ -40,6 +40,9 @@ type Props = {
   mode: ComposerMode;
   permissionMode: PermissionMode;
   maxPermissionCeiling?: PermissionMode;
+  planGatePolicyEnabled?: boolean;
+  agreePlanFirst?: boolean;
+  onToggleAgreePlanFirst?: (v: boolean) => void;
   prompt: string;
   draftStash: string[];
   promptHistory: string[];
@@ -278,6 +281,21 @@ export function ComposerIsland(props: Props) {
               <option value="plan">{t("center.modePlan")}</option>
               <option value="review">{t("center.modeReview")}</option>
             </select>
+
+            {props.mode === "research" && props.planGatePolicyEnabled !== false && props.onToggleAgreePlanFirst && (
+              <button
+                type="button"
+                className={`ghost ${props.agreePlanFirst ? "active-toggle" : ""}`}
+                aria-pressed={Boolean(props.agreePlanFirst)}
+                title={t("composer.agreePlanFirstTitle")}
+                onClick={() => props.onToggleAgreePlanFirst?.(!props.agreePlanFirst)}
+                data-testid="composer-plan-gate-toggle"
+                style={{ fontSize: 11.5, padding: "2px 7px" }}
+              >
+                <ShieldCheck size={12} className={props.agreePlanFirst ? "accent-icon" : ""} />
+                <span>{t("composer.agreePlanFirst")}</span>
+              </button>
+            )}
 
             <div className="actions-popover-anchor" ref={actionsAnchorRef}>
               <button

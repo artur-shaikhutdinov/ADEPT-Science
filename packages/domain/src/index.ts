@@ -35,6 +35,8 @@ import {
   type LineageChain,
   type LogChunkRef,
   type PermissionMode,
+  type PlanApprovalScope,
+  type ProposedPlan,
   type Receipt,
   type ReproducibilityVerification,
   type ResultManifest,
@@ -144,6 +146,8 @@ export type ProjectState = {
   // V-06.1 epistemic stale explanations & reproducibility verifications
   staleReasons: Map<string, StaleExplanation>;
   reproducibilityVerifications: Map<string, ReproducibilityVerification[]>;
+  // V-06.3 task-scoped Plan Gate state
+  plans: Map<string, ProposedPlan>;
 };
 
 const VALID_NODE_KINDS: ReadonlySet<string> = new Set(GRAPH_NODE_KINDS);
@@ -218,6 +222,7 @@ export function createProjectState(projectId: string): ProjectState {
     resultMeta: new Map(),
     staleReasons: new Map(),
     reproducibilityVerifications: new Map(),
+    plans: new Map(),
   };
   upsertNode(state, 0, {
     id: `project:${projectId}`,
@@ -695,6 +700,35 @@ export function validateDomainEvent(
       if (existing.outcome) throw new ServiceError("INVALID_REQUEST", "Turn already completed");
       if (typeof d.outcome !== "string" || !VALID_TURN_OUTCOMES.has(d.outcome)) {
         throw new ServiceError("INVALID_REQUEST", "Invalid turn outcome");
+      }
+      break;
+    }
+    case "PlanProposed": {
+      const plan = d.plan as Partial<ProposedPlan> | undefined;
+      if (!plan || typeof plan !== "object" || typeof plan.planId !== "string" || !plan.planId.trim()) {
+        throw new ServiceError("INVALID_REQUEST", "Missing or invalid planId in PlanProposed");
+      }
+      if (typeof plan.sessionId !== "string" || !plan.sessionId.trim()) {
+        throw new ServiceError("INVALID_REQUEST", "Missing sessionId in PlanProposed");
+      }
+      if (!Array.isArray(plan.steps)) {
+        throw new ServiceError("INVALID_REQUEST", "PlanProposed requires steps array");
+      }
+      break;
+    }
+    case "PlanDecided": {
+      const planId = String(d.planId || "");
+      const existing = state.plans.get(planId);
+      if (!existing) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
+      const decision = String(d.decision || "");
+      if (
+        decision !== "approved" &&
+        decision !== "rejected" &&
+        decision !== "executing" &&
+        decision !== "completed" &&
+        decision !== "aborted"
+      ) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid plan decision: " + decision);
       }
       break;
     }
@@ -1307,6 +1341,31 @@ export function applyDomainEvent(
       if (d.usage) existing.usage = d.usage as TokenUsage;
       if (typeof d.error === "string") existing.error = d.error;
     }
+  } else if (e.type === "PlanProposed") {
+    const raw = d.plan as ProposedPlan;
+    const plan: ProposedPlan = {
+      ...raw,
+      projectId: raw.projectId ?? state.projectId,
+      revision: typeof raw.revision === "number" && raw.revision >= 1 ? raw.revision : 1,
+      status: "pending",
+      approvalScope: undefined,
+      decidedAt: undefined,
+      steps: Array.isArray(raw.steps) ? raw.steps.map(s => ({ ...s })) : [],
+    };
+    state.plans.set(plan.planId, plan);
+  } else if (e.type === "PlanDecided") {
+    const existing = state.plans.get(String(d.planId));
+    if (existing) {
+      const decision = d.decision as ProposedPlan["status"];
+      existing.status = decision;
+      if (typeof d.decidedAt === "string") existing.decidedAt = d.decidedAt;
+      if (typeof d.reason === "string") existing.reason = d.reason;
+      if (decision === "approved" && d.approvalScope && typeof d.approvalScope === "object") {
+        existing.approvalScope = d.approvalScope as PlanApprovalScope;
+      } else if (decision === "rejected" || decision === "aborted") {
+        existing.approvalScope = undefined;
+      }
+    }
   }
   state.events.push(e);
   state.requests.set(e.requestId, e);
@@ -1710,6 +1769,36 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           blockingObjections: elig.openObjections.length,
           eligible: elig.eligible,
           blockingReasons: elig.reasons,
+        },
+      });
+    }
+  }
+  for (const plan of state.plans.values()) {
+    if (plan.status === "pending") {
+      items.push({
+        id: `${state.projectId}::plan:${plan.planId}`,
+        kind: "plan",
+        projectId: state.projectId,
+        projectRoot,
+        priority: "high",
+        ...(plan.createdAt ? { createdAt: plan.createdAt } : {}),
+        consequenceKey: "inbox.consequencePlan",
+        consequenceParams: { title: plan.title },
+        ...(plan.threadId ? { targetThreadId: plan.threadId } : {}),
+        targetObjectId: plan.planId,
+        summary: `Plan awaiting approval: ${plan.title}`,
+        summaryKey: "inbox.planSummary",
+        summaryParams: { title: plan.title, rev: plan.revision ?? 1 },
+        payload: {
+          planId: plan.planId,
+          sessionId: plan.sessionId,
+          turnId: plan.turnId,
+          ...(plan.threadId ? { threadId: plan.threadId } : {}),
+          ...(plan.taskId ? { taskId: plan.taskId } : {}),
+          revision: plan.revision ?? 1,
+          ...(plan.planDigest ? { planDigest: plan.planDigest } : {}),
+          title: plan.title,
+          stepsCount: plan.steps.length,
         },
       });
     }

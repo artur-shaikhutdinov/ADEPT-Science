@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  canonical,
   DEFAULT_PERMISSION_MODE,
+  digest,
   PERMISSION_RANK,
   ServiceError,
   validatePermissionMode,
@@ -13,7 +15,9 @@ import {
   type HostConfig,
   type NormalizedTurnEvent,
   type PermissionMode,
+  type PlanApprovalScope,
   type ProposedPlan,
+  type ProposedPlanStep,
   type QueuedTurnItem,
   type ThreadLease,
   type TurnOutcome,
@@ -234,9 +238,14 @@ export type SendTurnInput = {
   sessionId: string;
   turnId?: string;
   requestId?: string;
+  threadId?: string;
+  taskId?: string;
   prompt: string;
   mode?: "research" | "plan" | "review";
   mutating?: boolean;
+  approvedPlanId?: string;
+  approvedPlanRevision?: number;
+  approvedPlanDigest?: string;
   pinnedModel?: string | null;
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
@@ -248,7 +257,18 @@ function isMutatingToolName(toolName: string): boolean {
   );
 }
 
-function buildProposedPlan(sessionId: string, turnId: string, prompt: string, responseText: string): ProposedPlan {
+export function computePlanDigest(plan: { title: string; summary: string; steps: ProposedPlanStep[] }): string {
+  return digest(canonical({ title: plan.title, summary: plan.summary, steps: plan.steps }));
+}
+
+function buildProposedPlan(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+  prompt: string,
+  responseText: string,
+  opts: { threadId?: string; taskId?: string; planId?: string; revision?: number } = {},
+): ProposedPlan {
   const lines = responseText
     .split(/\r?\n/)
     .map(l => l.trim())
@@ -261,12 +281,23 @@ function buildProposedPlan(sessionId: string, turnId: string, prompt: string, re
     }),
   );
   const titleLine = lines.find(l => l.startsWith("#"))?.replace(/^#+\s*/, "");
+  const title = titleLine || `Proposed plan: ${prompt.slice(0, 64)}`;
+  const summary = lines.slice(0, 3).join(" ").slice(0, 320);
+  const planDigest = computePlanDigest({ title, summary, steps });
+  const taskPromptDigest = digest(prompt.trim());
+  const revision = opts.revision ?? 1;
   return {
-    planId: `plan-${randomUUID().slice(0, 12)}`,
+    planId: opts.planId || `plan-${randomUUID().slice(0, 12)}`,
+    projectId,
+    ...(opts.threadId ? { threadId: opts.threadId } : {}),
     sessionId,
     turnId,
-    title: titleLine || `Proposed plan: ${prompt.slice(0, 64)}`,
-    summary: lines.slice(0, 3).join(" ").slice(0, 320),
+    taskId: opts.taskId || `task-${turnId.slice(0, 12)}`,
+    revision,
+    planDigest,
+    taskPromptDigest,
+    title,
+    summary,
     steps,
     status: "pending",
     createdAt: new Date().toISOString(),
@@ -320,10 +351,57 @@ export class HarnessManager {
   }
 
   hasApprovedPlan(sessionId: string): boolean {
-    for (const p of this.plans.values()) {
+    for (const p of this.project.plans.values()) {
       if (p.sessionId === sessionId && p.status === "approved") return true;
     }
     return false;
+  }
+
+  private isPlanApprovedForTurn(
+    live: LiveSession,
+    input: SendTurnInput,
+    policy: HostConfig | null,
+  ): { ok: true; plan: ProposedPlan } | { ok: false; reason: string } {
+    if (policy && PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[policy.maxPermissionCeiling]) {
+      return { ok: false, reason: "Session permission mode exceeds current ceiling" };
+    }
+    if (!input.approvedPlanId) {
+      return { ok: false, reason: "No approvedPlanId provided for mutating task" };
+    }
+    const plan = this.project.plans.get(input.approvedPlanId);
+    if (!plan) {
+      return { ok: false, reason: "Unknown approvedPlanId" };
+    }
+    if (plan.status !== "approved" || !plan.approvalScope) {
+      return { ok: false, reason: `Plan ${plan.planId} is not approved (status: ${plan.status})` };
+    }
+    const scope = plan.approvalScope;
+    if (scope.projectId !== this.project.projectId) {
+      return { ok: false, reason: "Plan approval belongs to a different project" };
+    }
+    if (scope.sessionId !== live.sessionId) {
+      return { ok: false, reason: "Plan approval belongs to a different session" };
+    }
+    if ((scope.threadId || input.threadId) && scope.threadId !== input.threadId) {
+      return { ok: false, reason: "Plan approval belongs to a different thread" };
+    }
+    if (input.taskId && scope.taskId !== input.taskId) {
+      return { ok: false, reason: "Plan approval belongs to a different taskId" };
+    }
+    const currentRev = plan.revision ?? 1;
+    if (scope.revision !== currentRev) {
+      return { ok: false, reason: "Plan was revised after approval" };
+    }
+    if (input.approvedPlanRevision !== undefined && input.approvedPlanRevision !== currentRev) {
+      return { ok: false, reason: "Plan revision mismatch" };
+    }
+    if (!plan.planDigest || scope.planDigest !== plan.planDigest) {
+      return { ok: false, reason: "Plan digest changed after approval" };
+    }
+    if (input.approvedPlanDigest && input.approvedPlanDigest !== plan.planDigest) {
+      return { ok: false, reason: "Approved plan digest mismatch" };
+    }
+    return { ok: true, plan };
   }
 
   onPolicyCeilingChanged(newCeiling: PermissionMode): { downgradedSessions: string[]; revokedApprovals: string[] } {
@@ -661,17 +739,41 @@ export class HarnessManager {
     const turnId = input.turnId || randomUUID();
     const requestId = input.requestId || `turn/${turnId}/start`;
     const pinnedModel = input.pinnedModel ?? live.model;
-    const planGateRequired =
-      Boolean(policy?.requirePlanGateForMutating) && !this.hasApprovedPlan(live.sessionId);
-    const effectiveMode =
-      input.mode === "plan" || (planGateRequired && input.mutating === true && input.mode !== "review")
-        ? "plan"
-        : input.mode;
+    const planGatePolicyActive = Boolean(policy?.requirePlanGateForMutating);
+    let activeApprovedPlan: ProposedPlan | null = null;
+    let effectiveMode = input.mode;
+    if (input.mode === "plan") {
+      effectiveMode = "plan";
+    } else if (planGatePolicyActive && input.mutating === true && input.mode !== "review") {
+      const check = this.isPlanApprovedForTurn(live, input, policy);
+      if (check.ok) {
+        activeApprovedPlan = check.plan;
+      } else {
+        effectiveMode = "plan";
+      }
+    } else if (input.approvedPlanId) {
+      const check = this.isPlanApprovedForTurn(live, input, policy);
+      if (check.ok) {
+        activeApprovedPlan = check.plan;
+      }
+    }
     const effectivePrompt =
       effectiveMode === "plan"
         ? `[PLAN_GATE: Propose a structured step-by-step plan ONLY. Do NOT mutate files or run destructive commands until approved.]\n\n${input.prompt}`
         : input.prompt;
     const promptDigest = this.project.put(Buffer.from(effectivePrompt, "utf8"));
+
+    if (activeApprovedPlan) {
+      this.project.commit({
+        requestId: `plan/${activeApprovedPlan.planId}/rev-${activeApprovedPlan.revision ?? 1}/exec-${turnId}`,
+        type: "PlanDecided",
+        data: {
+          planId: activeApprovedPlan.planId,
+          decision: "executing",
+          decidedAt: new Date().toISOString(),
+        },
+      });
+    }
 
     // Domain validates MODEL_PIN_VIOLATION before launching turn.
     this.project.commit({
@@ -693,7 +795,7 @@ export class HarnessManager {
       const blockedByPlanGate =
         Boolean(currentPolicy?.requirePlanGateForMutating) &&
         isMutatingToolName(req.toolName) &&
-        !this.hasApprovedPlan(live.sessionId);
+        !activeApprovedPlan;
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -917,8 +1019,36 @@ export class HarnessManager {
             });
           } catch {}
         }
+        if (activeApprovedPlan) {
+          try {
+            this.project.commit({
+              requestId: `plan/${activeApprovedPlan.planId}/rev-${activeApprovedPlan.revision ?? 1}/finish-${turnId}`,
+              type: "PlanDecided",
+              data: {
+                planId: activeApprovedPlan.planId,
+                decision: result.outcome === "completed" ? "completed" : "aborted",
+                decidedAt: new Date().toISOString(),
+              },
+            });
+          } catch {}
+        }
         if (effectiveMode === "plan" && result.outcome === "completed") {
-          proposedPlan = buildProposedPlan(live.sessionId, turnId, input.prompt, result.text);
+          proposedPlan = buildProposedPlan(
+            this.project.projectId,
+            live.sessionId,
+            turnId,
+            input.prompt,
+            result.text,
+            {
+              threadId: input.threadId,
+              taskId: input.taskId,
+            },
+          );
+          this.project.commit({
+            requestId: `plan/${proposedPlan.planId}/rev-${proposedPlan.revision ?? 1}`,
+            type: "PlanProposed",
+            data: { plan: proposedPlan },
+          });
           this.plans.set(proposedPlan.planId, proposedPlan);
           this.emitEvent({
             type: "plan.proposed",
@@ -942,12 +1072,26 @@ export class HarnessManager {
           ...(usedModel ? { effectiveModel: usedModel } : {}),
           ...(fallbackNotice ? { fallbackNotice } : {}),
           ...(proposedPlan ? { proposedPlan } : {}),
+          ...(activeApprovedPlan ? { approvedPlanId: activeApprovedPlan.planId } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
           ...(result.errorCode ? { errorCode: result.errorCode } : {}),
         };
       })
       .catch(err => {
+        if (activeApprovedPlan) {
+          try {
+            this.project.commit({
+              requestId: `plan/${activeApprovedPlan.planId}/rev-${activeApprovedPlan.revision ?? 1}/abort-${turnId}`,
+              type: "PlanDecided",
+              data: {
+                planId: activeApprovedPlan.planId,
+                decision: "aborted",
+                decidedAt: new Date().toISOString(),
+              },
+            });
+          } catch {}
+        }
         live.activeTurnId = null;
         live.activeTurnPromise = null;
         this.drainQueue(live);
@@ -1136,27 +1280,129 @@ export class HarnessManager {
     }
   }
 
-  listPlans(sessionId?: string): ProposedPlan[] {
-    const all = [...this.plans.values()];
-    return sessionId ? all.filter(p => p.sessionId === sessionId) : all;
+  listPlans(sessionId?: string, threadId?: string): ProposedPlan[] {
+    const all = [...this.project.plans.values()];
+    return all.filter(p => {
+      if (sessionId && p.sessionId !== sessionId) return false;
+      if (threadId && p.threadId !== threadId) return false;
+      return true;
+    });
   }
 
-  approvePlan(planId: string, reason?: string): ProposedPlan {
-    const plan = this.plans.get(planId);
+  approvePlan(
+    planId: string,
+    opts?: string | { reason?: string; approvedBy?: string; expectedRevision?: number; expectedDigest?: string },
+  ): ProposedPlan {
+    this.project.assertHealthy();
+    const plan = this.project.plans.get(planId);
     if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
-    plan.status = "approved";
-    plan.decidedAt = new Date().toISOString();
-    if (reason) plan.reason = reason;
-    return { ...plan };
+    const options = typeof opts === "string" ? { reason: opts } : opts ?? {};
+    const currentRev = plan.revision ?? 1;
+    if (options.expectedRevision !== undefined && options.expectedRevision !== currentRev) {
+      throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} revision mismatch (expected ${options.expectedRevision}, actual ${currentRev})`);
+    }
+    if (options.expectedDigest && plan.planDigest && options.expectedDigest !== plan.planDigest) {
+      throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} digest mismatch`);
+    }
+    if (plan.status !== "pending") {
+      throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} cannot be approved from status '${plan.status}'`);
+    }
+    const now = new Date().toISOString();
+    const scope: PlanApprovalScope = {
+      projectId: plan.projectId ?? this.project.projectId,
+      ...(plan.threadId ? { threadId: plan.threadId } : {}),
+      sessionId: plan.sessionId,
+      taskId: plan.taskId ?? `task-${plan.turnId.slice(0, 12)}`,
+      planId: plan.planId,
+      revision: currentRev,
+      planDigest: plan.planDigest ?? computePlanDigest(plan),
+      taskPromptDigest: plan.taskPromptDigest ?? "",
+      approvedAt: now,
+      approvedBy: options.approvedBy || os.userInfo().username || "user",
+    };
+    this.project.commit({
+      requestId: `plan/${planId}/rev-${currentRev}/approve-${randomUUID().slice(0, 8)}`,
+      type: "PlanDecided",
+      data: {
+        planId,
+        decision: "approved",
+        decidedAt: now,
+        ...(options.reason ? { reason: options.reason } : {}),
+        approvalScope: scope,
+      },
+    });
+    const updated = this.project.plans.get(planId)!;
+    this.plans.set(planId, updated);
+    return { ...updated };
   }
 
   rejectPlan(planId: string, reason?: string): ProposedPlan {
-    const plan = this.plans.get(planId);
+    this.project.assertHealthy();
+    const plan = this.project.plans.get(planId);
     if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
-    plan.status = "rejected";
-    plan.decidedAt = new Date().toISOString();
-    if (reason) plan.reason = reason;
-    return { ...plan };
+    const now = new Date().toISOString();
+    const currentRev = plan.revision ?? 1;
+    this.project.commit({
+      requestId: `plan/${planId}/rev-${currentRev}/reject-${randomUUID().slice(0, 8)}`,
+      type: "PlanDecided",
+      data: {
+        planId,
+        decision: "rejected",
+        decidedAt: now,
+        ...(reason ? { reason } : {}),
+      },
+    });
+    const updated = this.project.plans.get(planId)!;
+    this.plans.set(planId, updated);
+    return { ...updated };
+  }
+
+  revisePlan(
+    planId: string,
+    steps: ProposedPlanStep[],
+    summary?: string,
+    title?: string,
+  ): ProposedPlan {
+    this.project.assertHealthy();
+    const existing = this.project.plans.get(planId);
+    if (!existing) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
+    if (!Array.isArray(steps) || steps.length === 0) {
+      throw new ServiceError("INVALID_REQUEST", "Revised plan must contain at least one step");
+    }
+    const nextRev = (existing.revision ?? 1) + 1;
+    const nextTitle = typeof title === "string" && title.trim() ? title.trim() : existing.title;
+    const nextSummary = typeof summary === "string" && summary.trim() ? summary.trim() : existing.summary;
+    const nextSteps = steps.map((s, i) => ({
+      id: s.id || `step-${i + 1}`,
+      description: String(s.description || "").trim(),
+      ...(s.targetFiles ? { targetFiles: s.targetFiles } : {}),
+    }));
+    const revised: ProposedPlan = {
+      ...existing,
+      revision: nextRev,
+      title: nextTitle,
+      summary: nextSummary,
+      steps: nextSteps,
+      planDigest: computePlanDigest({ title: nextTitle, summary: nextSummary, steps: nextSteps }),
+      status: "pending",
+      decidedAt: undefined,
+      approvalScope: undefined,
+      reason: undefined,
+    };
+    this.project.commit({
+      requestId: `plan/${planId}/rev-${nextRev}`,
+      type: "PlanProposed",
+      data: { plan: revised },
+    });
+    const updated = this.project.plans.get(planId)!;
+    this.plans.set(planId, updated);
+    this.emitEvent({
+      type: "plan.proposed",
+      sessionId: updated.sessionId,
+      turnId: updated.turnId,
+      plan: updated,
+    });
+    return { ...updated };
   }
 
   acquireLease(sessionId: string, clientId: string): ThreadLease {

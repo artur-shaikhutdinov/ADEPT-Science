@@ -90,7 +90,20 @@ export function LeftRail(props: Props) {
     return t("inbox.waitHours", { h: Math.floor(diffMin / 60) });
   };
 
-  const totalNeedsYouCount = props.inbox.length + props.outbox.length + props.pendingPlans.length;
+  const inboxPlanIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of props.inbox) {
+      if (item.kind === "plan" && typeof item.payload?.planId === "string") {
+        ids.add(item.payload.planId);
+      }
+    }
+    return ids;
+  }, [props.inbox]);
+  const dedupedPendingPlans = React.useMemo(
+    () => props.pendingPlans.filter(pl => !inboxPlanIds.has(pl.planId)),
+    [props.pendingPlans, inboxPlanIds],
+  );
+  const totalNeedsYouCount = props.inbox.length + props.outbox.length + dedupedPendingPlans.length;
 
   const formatInboxSummary = (item: InboxItem): string => {
     if (item.summaryKey) {
@@ -293,7 +306,7 @@ export function LeftRail(props: Props) {
               </button>
             </div>
           ))}
-          {props.pendingPlans.map(pl => (
+          {dedupedPendingPlans.map(pl => (
             <div key={`plan-${pl.planId}`} className="inbox-card" data-testid="inbox-item-plan">
               <div className="row-between">
                 <span className="pill accent">{t("inbox.planPendingBadge")}</span>

@@ -465,5 +465,21 @@
   "picker.thinkingLabel": "Режимы размышления",
   "settings.refreshKeychain": "Обновить состояние хранилища",
   "settings.lastLiveTurn": "Последний живой ответ",
-  "settings.reviewerModelCustom": "Указать ID модели вручную…"
+  "settings.reviewerModelCustom": "Указать ID модели вручную…",
+  "settings.conformanceDetails": "Проверки протокола ({passed}/{total})",
+  "settings.conformanceCheckPass": "PASS",
+  "settings.conformanceCheckFail": "FAIL",
+  "settings.conformanceCheckedAt": "Проверено в {time}",
+  "composer.agreePlanFirst": "Сначала согласовать план",
+  "composer.agreePlanFirstTitle": "Запросить пошаговый план на согласование до изменения файлов и выполнения команд",
+  "plan.approveAndExecute": "Одобрить и выполнить",
+  "plan.revision": "рев. {rev}",
+  "plan.statusPending": "Ожидает одобрения",
+  "plan.statusApproved": "Одобрен",
+  "plan.statusExecuting": "Выполняется",
+  "plan.statusCompleted": "Выполнен",
+  "plan.statusRejected": "Отклонён",
+  "plan.statusAborted": "Прерван",
+  "inbox.planSummary": "План ожидает одобрения (рев. {rev}): {title}",
+  "inbox.consequencePlan": "Изменяющее выполнение заблокировано до одобрения этого плана."
 }

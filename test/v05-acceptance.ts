@@ -331,7 +331,34 @@ try {
       s => s.reviewerSelectValue === "acp:mock-reviewer",
       "persisted reviewerHarness restored from HostConfig after Desktop restart",
     );
+    // V-06.3-A P2-2: Verify expandable Conformance breakdown (7/7 Passed + details)
+    await win.run("click", "settings-tab-harnesses");
+    await win.run("click", "btn-expand-harness-acp:mock-author");
+    await win.run("click", "btn-run-conformance-acp:mock-author");
+    const confState = await win.state(
+      s => s.mockAuthorDiagText.includes("/") && s.hasMockAuthorConformanceDetails,
+      "Conformance badge shows ratio and expandable checklist details",
+    );
     await win.run("click", "settings-back-btn");
+
+    // V-06.3-A P0-4: Verify GUI Plan Gate toggle -> ProposedPlan card -> Approve & Execute
+    await win.run("click", "model-picker-trigger");
+    await win.run("clickSelector", '[data-testid="provider-tab-acp:mock-author"]');
+    await win.run("clickSelector", '[data-testid="model-option-acp:mock-author-default"]');
+    await win.run("click", "composer-plan-gate-toggle");
+    await win.run("type", { id: "composer-input", value: "Update parameters in oscillator.py" });
+    await win.run("click", "composer-send");
+    const planProposedState = await win.state(
+      s => Array.isArray(s.planApproveTestIds) && s.planApproveTestIds.length > 0,
+      "GUI Plan Gate proposed a plan card with Approve & Execute button",
+    );
+    const approveBtnId = planProposedState.planApproveTestIds[0];
+    await win.run("click", approveBtnId);
+    const planCompletedState = await win.state(
+      s => Array.isArray(s.planStatuses) && s.planStatuses.some((st: string) => /completed|выполнен/i.test(st)),
+      "GUI Plan Gate executed approved plan and transitioned to Completed",
+    );
+
     record("desktop-cli-reconnect-agreement", {
       cliSequence: cliState.sequence,
       cliAccepted: cliState.accepted,
@@ -339,6 +366,8 @@ try {
       threadHistoryRestored: reconnected.streamText.includes("SymPy"),
       reviewerPolicyPersisted: persistedPolicy.reviewerSelectValue === "acp:mock-reviewer",
       settingsTabsVerified: 7,
+      conformanceBreakdown: confState.mockAuthorDiagText,
+      guiPlanGateCompleted: planCompletedState.planStatuses,
     });
   } finally {
     await win.close();

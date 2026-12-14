@@ -87,6 +87,11 @@ function controls(action, payload) {
     activeTabGraph: byId("tab-graph")?.getAttribute("aria-current") === "true",
     reviewerSelectValue: byId("settings-reviewer-harness-select")?.value ?? "",
     hasAcpModalError: Boolean(byId("acp-modal-error")),
+    planApproveTestIds: [...document.querySelectorAll('[data-testid^="plan-approve-"]')].map(el => el.getAttribute("data-testid")),
+    planStatuses: [...document.querySelectorAll('[data-testid^="plan-status-"]')].map(el => el.textContent?.trim() ?? ""),
+    modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
+    mockAuthorDiagText: byId("diag-conformance-acp:mock-author")?.textContent?.trim() ?? "",
+    hasMockAuthorConformanceDetails: Boolean(byId("conformance-details-acp:mock-author")),
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
       return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;

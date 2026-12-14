@@ -223,10 +223,17 @@ export function ModelPicker(props: Props) {
   );
   const activeHarnessName = activeHarness?.name ?? props.selectedHarness;
   const resolvedDefault = activeProfileModels?.resolvedDefaultModel;
+  const friendlyDefault = React.useMemo(() => {
+    if (!resolvedDefault) return "";
+    const match = activeProfileModels?.models.find(m => m.id === resolvedDefault);
+    if (match?.label) return match.label;
+    const stripped = resolvedDefault.replace(/^[^/]+\//, "");
+    return stripped || resolvedDefault;
+  }, [activeProfileModels, resolvedDefault]);
   const activeModelLabel = props.modelPin
     ? activeChoice?.label ?? props.modelPin
-    : resolvedDefault
-      ? resolvedDefault
+    : friendlyDefault
+      ? `${friendlyDefault} (${t("picker.defaultModel")})`
       : t("picker.defaultModel");
   const triggerTitle = !props.modelPin && resolvedDefault
     ? t("picker.defaultResolved", { model: resolvedDefault })
