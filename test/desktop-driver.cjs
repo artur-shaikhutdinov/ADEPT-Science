@@ -89,6 +89,7 @@ function controls(action, payload) {
     hasAcpModalError: Boolean(byId("acp-modal-error")),
     planApproveTestIds: [...document.querySelectorAll('[data-testid^="plan-approve-"]')].map(el => el.getAttribute("data-testid")),
     planStatuses: [...document.querySelectorAll('[data-testid^="plan-status-"]')].map(el => el.textContent?.trim() ?? ""),
+    hasSendButton: Boolean(byId("composer-send")),
     modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
     mockAuthorDiagText: byId("diag-conformance-acp:mock-author")?.textContent?.trim() ?? "",
     hasMockAuthorConformanceDetails: Boolean(byId("conformance-details-acp:mock-author")),

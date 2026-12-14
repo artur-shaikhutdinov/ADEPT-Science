@@ -121,7 +121,7 @@ try {
     await win.run("type", { id: "composer-input", value: "[MEM_GET]" });
     await win.run("click", "composer-send");
     const t2State = await win.state(
-      s => s.streamText.includes("NONE") && !s.streamText.includes("LIMA-7385-Q"),
+      s => s.streamText.includes("NONE") && !s.streamText.includes("LIMA-7385-Q") && s.hasSendButton,
       "Thread 2 received NONE with zero context leakage from Thread 1",
     );
     record("thread-session-isolation", { thread2GotNone: t2State.streamText.includes("NONE") });
