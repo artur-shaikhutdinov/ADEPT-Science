@@ -30,7 +30,7 @@ class UnavailableKeychainBackend implements KeychainBackend {
   probe() {
     return {
       available: false,
-      backend: "unavailable" as const,
+      backend: "none" as const,
       reason: "Simulated headless environment without OS Keychain",
     };
   }
@@ -458,7 +458,9 @@ test("V-06.2: Native OS Keychain round-trip (and Windows clean-room Cyrillic+spa
       const cleanExe = path.join(cleanDir, "adept-win-keychain.exe");
       fs.copyFileSync(builtExe, cleanExe);
 
-      const store = new OsKeychainStore(cleanDir, { winHelperPath: cleanExe });
+      const prevHelperEnv = process.env.ADEPT_WIN_KEYCHAIN;
+      process.env.ADEPT_WIN_KEYCHAIN = cleanExe;
+      const store = new OsKeychainStore(cleanDir);
       const probe = store.probe();
       assert.equal(probe.available, true, `Windows Credential Manager must be available: ${probe.reason}`);
       assert.equal(probe.backend, "windows-credman");
@@ -472,6 +474,8 @@ test("V-06.2: Native OS Keychain round-trip (and Windows clean-room Cyrillic+spa
         try {
           store.delete(testRef);
         } catch {}
+        if (prevHelperEnv === undefined) delete process.env.ADEPT_WIN_KEYCHAIN;
+        else process.env.ADEPT_WIN_KEYCHAIN = prevHelperEnv;
       }
     } else {
       const store = new OsKeychainStore(tmp);
