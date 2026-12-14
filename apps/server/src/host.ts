@@ -1828,7 +1828,7 @@ export class HostServer {
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
         const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
-        let finalPrompt = rawPrompt;
+        let languageDirective: string | undefined;
         if (agentLang) {
           const msNote =
             manuscriptLang === "en"
@@ -1836,11 +1836,10 @@ export class HostServer {
               : manuscriptLang === "ru"
                 ? " Пиши текст рукописи и LaTeX на русском языке (RU)."
                 : "";
-          const directive =
+          languageDirective =
             agentLang === "en"
               ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${msNote}]`
               : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${msNote}]`;
-          finalPrompt = `${directive}\n\n${rawPrompt}`;
         }
         return await rt.harness.sendTurn({
           sessionId: String(p.sessionId || ""),
@@ -1848,8 +1847,8 @@ export class HostServer {
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
-          prompt: finalPrompt,
+          prompt: rawPrompt,
+          ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
           ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
@@ -1863,14 +1862,21 @@ export class HostServer {
       case "harness.turn.queue": {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
+        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const languageDirective = agentLang
+          ? agentLang === "en"
+            ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
+            : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
+          : undefined;
         return await rt.harness.queueTurn({
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
           prompt: rawPrompt,
+          ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
           ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
@@ -1884,14 +1890,21 @@ export class HostServer {
       case "harness.turn.steer": {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
+        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const languageDirective = agentLang
+          ? agentLang === "en"
+            ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
+            : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
+          : undefined;
         return await rt.harness.steerTurn({
           sessionId: String(p.sessionId || ""),
           turnId: p.turnId,
           requestId,
           ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
           ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          taskPrompt: typeof p.taskPrompt === "string" ? p.taskPrompt : rawPrompt,
           prompt: rawPrompt,
+          ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
           ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
@@ -1927,6 +1940,7 @@ export class HostServer {
           ...(typeof p.approvedBy === "string" ? { approvedBy: p.approvedBy } : {}),
           ...(typeof p.expectedRevision === "number" ? { expectedRevision: p.expectedRevision } : {}),
           ...(typeof p.expectedDigest === "string" ? { expectedDigest: p.expectedDigest } : {}),
+          ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
         });
         this.broadcastInbox();
         return approved;

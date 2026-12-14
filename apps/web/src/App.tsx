@@ -2550,10 +2550,32 @@ function AppInner() {
                   (planObj ? `Execute approved plan: ${planObj.title}` : "");
                 void (async () => {
                   try {
+                    const slice = useAppStore.getState().getSlice(pid);
+                    const tid = slice.activeThreadId ?? slice.threads[0]?.threadId ?? "";
+                    let sid: string | undefined;
+                    if (tid) {
+                      const skey = makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode);
+                      sid = sessionRegistryRef.current.getSession(skey) ?? undefined;
+                      if (!sid) {
+                        const started = await client.request<{ sessionId: string }>(
+                          "harness.session.start",
+                          {
+                            profileId: selectedHarness,
+                            model: modelPin || null,
+                            permissionMode,
+                            allowUnverifiedAuth: true,
+                          },
+                          { projectId: pid },
+                        );
+                        sid = String(started.sessionId);
+                        sessionRegistryRef.current.setSession(skey, sid);
+                      }
+                    }
                     const approved = await client.request<ProposedPlan>(
                       "harness.plan.approve",
                       {
                         planId,
+                        ...(sid ? { sessionId: sid } : {}),
                         ...(planObj?.revision !== undefined ? { expectedRevision: planObj.revision } : {}),
                         ...(planObj?.planDigest ? { expectedDigest: planObj.planDigest } : {}),
                       },

@@ -241,8 +241,8 @@ export type SendTurnInput = {
   requestId?: string;
   threadId?: string;
   taskId?: string;
-  taskPrompt?: string;
   prompt: string;
+  languageDirective?: string;
   mode?: "research" | "plan" | "review";
   mutating?: boolean;
   approvedPlanId?: string;
@@ -269,6 +269,25 @@ export function computeTaskPromptDigest(raw: string): string {
 
 export function computePlanDigest(plan: { title: string; summary: string; steps: ProposedPlanStep[] }): string {
   return digest(canonical({ title: plan.title, summary: plan.summary, steps: plan.steps }));
+}
+
+export function buildApprovedPlanExecutionPrompt(plan: ProposedPlan): string {
+  const rev = plan.revision ?? 1;
+  const task = plan.taskPrompt || plan.title;
+  const stepLines = plan.steps.map((s, idx) => `${idx + 1}. ${s.description}`).join("\n");
+  return [
+    `[APPROVED_PLAN_EXECUTION]`,
+    `Plan ID: ${plan.planId} (revision ${rev}, digest ${plan.planDigest ?? "unknown"})`,
+    `Original Task: ${task}`,
+    ``,
+    `Approved Steps (execute strictly in order and respect every approved constraint):`,
+    stepLines,
+    ``,
+    `Constraints:`,
+    `- Follow the approved revision ${rev} steps above faithfully.`,
+    `- Do NOT silently deviate from the approved scope or constraints.`,
+    `- If you discover a substantial deviation is required, STOP and propose a revised plan for approval before mutating files.`,
+  ].join("\n");
 }
 
 function buildProposedPlan(
@@ -413,7 +432,7 @@ export class HarnessManager {
     if (scope.taskId !== input.taskId) {
       return { ok: false, reason: "Plan approval belongs to a different taskId" };
     }
-    const incomingTaskDigest = computeTaskPromptDigest(input.taskPrompt ?? input.prompt);
+    const incomingTaskDigest = computeTaskPromptDigest(input.prompt);
     if (!scope.taskPromptDigest || !plan.taskPromptDigest) {
       return { ok: false, reason: "Plan approval is missing canonical taskPromptDigest" };
     }
@@ -789,10 +808,15 @@ export class HarnessManager {
         activeApprovedPlan = check.plan;
       }
     }
-    const effectivePrompt =
+    const bodyPrompt =
       effectiveMode === "plan"
         ? `[PLAN_GATE: Propose a structured step-by-step plan ONLY. Do NOT mutate files or run destructive commands until approved.]\n\n${input.prompt}`
-        : input.prompt;
+        : activeApprovedPlan
+          ? buildApprovedPlanExecutionPrompt(activeApprovedPlan)
+          : input.prompt;
+    const effectivePrompt = input.languageDirective
+      ? `${input.languageDirective}\n\n${bodyPrompt}`
+      : bodyPrompt;
     const promptDigest = this.project.put(Buffer.from(effectivePrompt, "utf8"));
 
     if (activeApprovedPlan) {
@@ -803,6 +827,7 @@ export class HarnessManager {
           planId: activeApprovedPlan.planId,
           decision: "executing",
           decidedAt: new Date().toISOString(),
+          executionPromptDigest: promptDigest,
         },
       });
     }
@@ -1069,7 +1094,7 @@ export class HarnessManager {
             this.project.projectId,
             live.sessionId,
             turnId,
-            input.taskPrompt ?? input.prompt,
+            input.prompt,
             result.text,
             {
               threadId: input.threadId,
@@ -1104,7 +1129,7 @@ export class HarnessManager {
           ...(usedModel ? { effectiveModel: usedModel } : {}),
           ...(fallbackNotice ? { fallbackNotice } : {}),
           ...(proposedPlan ? { proposedPlan } : {}),
-          ...(activeApprovedPlan ? { approvedPlanId: activeApprovedPlan.planId } : {}),
+          ...(activeApprovedPlan ? { approvedPlanId: activeApprovedPlan.planId, executionPromptDigest: promptDigest } : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
           ...(result.errorCode ? { errorCode: result.errorCode } : {}),
@@ -1323,7 +1348,15 @@ export class HarnessManager {
 
   approvePlan(
     planId: string,
-    opts?: string | { reason?: string; approvedBy?: string; expectedRevision?: number; expectedDigest?: string },
+    opts?:
+      | string
+      | {
+          reason?: string;
+          approvedBy?: string;
+          expectedRevision?: number;
+          expectedDigest?: string;
+          sessionId?: string;
+        },
   ): ProposedPlan {
     this.project.assertHealthy();
     const plan = this.project.plans.get(planId);
@@ -1339,11 +1372,17 @@ export class HarnessManager {
     if (plan.status !== "pending") {
       throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} cannot be approved from status '${plan.status}'`);
     }
+    // Allow re-binding to a live session in the same project/thread ONLY when the original session
+    // is no longer alive (e.g., restored after Host/Desktop restart).
+    const boundSessionId =
+      options.sessionId && this.sessions.has(options.sessionId) && !this.sessions.has(plan.sessionId)
+        ? options.sessionId
+        : plan.sessionId;
     const now = new Date().toISOString();
     const scope: PlanApprovalScope = {
       projectId: plan.projectId ?? this.project.projectId,
       ...(plan.threadId ? { threadId: plan.threadId } : {}),
-      sessionId: plan.sessionId,
+      sessionId: boundSessionId,
       taskId: plan.taskId ?? `task-${plan.turnId.slice(0, 12)}`,
       planId: plan.planId,
       revision: currentRev,

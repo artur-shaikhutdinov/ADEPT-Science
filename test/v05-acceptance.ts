@@ -350,7 +350,7 @@ try {
     const baseCount = baselineInbox.needsYouCount;
 
     await win.run("click", "composer-plan-gate-toggle");
-    await win.run("type", { id: "composer-input", value: "Update parameters in oscillator.py" });
+    await win.run("type", { id: "composer-input", value: "Update sample table title" });
     await win.run("click", "composer-send");
     const planProposedState = await win.state(
       s =>
@@ -360,39 +360,53 @@ try {
         s.planRawDetailsCount >= 1,
       "GUI Plan Gate proposed unified P1 card and live-incremented Needs You without restart",
     );
-    const approveBtnId = planProposedState.planApproveTestIds[0];
-    await win.run("click", approveBtnId);
+    // V-06.3-A.2 P0-2 & P1: Revise P1 in GUI to QA631_BLUE, approve & execute, then verify
+    // outgoing Raw Wire session/prompt ACTUALLY contains the revised steps + executionPromptDigest!
+    const p1Id = planProposedState.planApproveTestIds[0].replace(/^plan-approve-/, "");
+    await win.run("click", `plan-revise-${p1Id}`);
+    await win.run("type", { id: `plan-revise-input-${p1Id}`, value: "Use title QA631_BLUE\nVerify column headings" });
+    await win.run("click", `plan-revise-save-${p1Id}`);
+    await win.state(
+      s => s.planRevs.some((r: string) => r.includes("2")) && s.planDiffCount >= 1 && s.needsYouCount === baseCount + 1,
+      "GUI revision editor bumped P1 to rev 2 with diff",
+    );
+    await win.run("click", `plan-approve-${p1Id}`);
     const planCompletedState = await win.state(
       s =>
         Array.isArray(s.planStatuses) &&
         s.planStatuses.some((st: string) => /completed|выполнен/i.test(st)) &&
         s.needsYouCount === baseCount &&
         s.hasSendButton,
-      "GUI Plan Gate executed P1 to Completed and live-decremented Needs You back to baseline",
+      "GUI Plan Gate executed revised P1 to Completed and live-decremented Needs You back to baseline",
     );
+    const planListAfterP1 = await hostCall(hostDir, "harness.plan.list", {}, opened.projectId);
+    const executedP1 = (planListAfterP1.plans as any[]).find(pl => pl.planId === p1Id);
+    assert.ok(executedP1?.executionPromptDigest && /^[a-f0-9]{64}$/.test(executedP1.executionPromptDigest), "P1 must persist executionPromptDigest");
+    const wireAfterP1 = await hostCall(
+      hostDir,
+      "harness.wire.read",
+      { sessionId: executedP1.approvalScope?.sessionId || executedP1.sessionId, afterSeq: 0, limit: 200 },
+      opened.projectId,
+    );
+    const lastExecPrompt = (wireAfterP1.records as any[])
+      .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
+      .map(r => JSON.stringify(r.packet?.params ?? {}))
+      .at(-1) ?? "";
+    assert.ok(lastExecPrompt.includes("1. Use title QA631_BLUE"), "E2E outgoing Raw Wire must contain revised step 1");
+    assert.ok(lastExecPrompt.includes("2. Verify column headings"), "E2E outgoing Raw Wire must contain revised step 2");
 
-    // Create P2 -> Needs You +1 -> Revise in GUI -> rev 2 + diff + Needs You stays +1 -> Reject -> baseline
+    // Create P2 -> Needs You +1 -> Reject -> baseline
     await win.run("type", { id: "composer-input", value: "Edit report.md to add second result" });
     await win.run("click", "composer-send");
     const p2Proposed = await win.state(
       s =>
-        Array.isArray(s.planReviseTestIds) &&
-        s.planReviseTestIds.length > 0 &&
+        Array.isArray(s.planRejectTestIds) &&
+        s.planRejectTestIds.length > 0 &&
         s.needsYouCount === baseCount + 1 &&
         s.hasSendButton,
       "GUI Plan Gate proposed P2 and live-incremented Needs You",
     );
-    const p2Id = p2Proposed.planReviseTestIds[0].replace(/^plan-revise-/, "");
-    await win.run("click", `plan-revise-${p2Id}`);
-    await win.run("type", { id: `plan-revise-input-${p2Id}`, value: "Check SymPy formula\nAppend Table 2 to report.md" });
-    await win.run("click", `plan-revise-save-${p2Id}`);
-    await win.state(
-      s =>
-        s.planRevs.some((r: string) => r.includes("2")) &&
-        s.planDiffCount >= 1 &&
-        s.needsYouCount === baseCount + 1,
-      "GUI revision editor bumped P2 to rev 2 with diff and kept Needs You count",
-    );
+    const p2Id = p2Proposed.planRejectTestIds[0].replace(/^plan-reject-/, "");
     await win.run("click", `plan-reject-${p2Id}`);
     await win.state(
       s =>
@@ -412,6 +426,8 @@ try {
       guiPlanGateCompleted: planCompletedState.planStatuses,
       liveNeedsYouTransitions: true,
       guiPlanRevisionDiff: true,
+      wireVerifiedRevisedSteps: true,
+      executionPromptDigest: executedP1.executionPromptDigest.slice(0, 12),
     });
   } finally {
     await win.close();
