@@ -2,10 +2,14 @@ import {
   adversarialReviewSchema,
   bindingId as defaultBindingId,
   bindingIdSchema,
+  epistemicNodeRecordSchema,
   GRAPH_EDGE_KINDS,
   GRAPH_NODE_KINDS,
+  normalizeResultManifest,
   objectionDecisionSchema,
   PERMISSION_RANK,
+  reproducibilityVerificationSchema,
+  resultManifestV2Schema,
   ServiceError,
   validatePermissionMode,
   verificationCheckSchema,
@@ -32,10 +36,12 @@ import {
   type LogChunkRef,
   type PermissionMode,
   type Receipt,
+  type ReproducibilityVerification,
   type ResultManifest,
   type ReviewObjection,
   type SandboxGrant,
   type SandboxReport,
+  type StaleExplanation,
   type TokenUsage,
   type TurnOutcome,
   type VerificationCheck,
@@ -135,6 +141,9 @@ export type ProjectState = {
   nodes: Map<string, GraphNode>;
   edges: Map<string, GraphEdge>;
   resultMeta: Map<string, { ts?: string; seq: number }>;
+  // V-06.1 epistemic stale explanations & reproducibility verifications
+  staleReasons: Map<string, StaleExplanation>;
+  reproducibilityVerifications: Map<string, ReproducibilityVerification[]>;
 };
 
 const VALID_NODE_KINDS: ReadonlySet<string> = new Set(GRAPH_NODE_KINDS);
@@ -207,6 +216,8 @@ export function createProjectState(projectId: string): ProjectState {
     nodes: new Map(),
     edges: new Map(),
     resultMeta: new Map(),
+    staleReasons: new Map(),
+    reproducibilityVerifications: new Map(),
   };
   upsertNode(state, 0, {
     id: `project:${projectId}`,
@@ -239,11 +250,11 @@ export function combinedChecksForAttempt(state: ProjectState, attemptId: string)
   const result = state.results.get(attemptId);
   const manifestChecks = (result?.checks ?? []).map(c => ({
     name: c.name,
-    engine: "manifest",
+    engine: ("engine" in c && typeof c.engine === "string" && c.engine) ? c.engine : "manifest",
     criterion: c.criterion,
-    observed: c.observed as number | string,
+    observed: (c.observed ?? "null") as number | string,
     passed: c.passed,
-    blocking: true,
+    blocking: "blocking" in c && typeof c.blocking === "boolean" ? c.blocking : true,
   }));
   const recorded = (state.verifications.get(attemptId) ?? []).map(v => ({
     name: v.name,
@@ -424,19 +435,46 @@ export function validateDomainEvent(
       if (
         !job ||
         state.results.has(m.attempt.attemptId) ||
-        m.schema !== 1 ||
+        (m.schema !== 1 && m.schema !== 2) ||
         job.target !== m.attempt.inputRevision ||
         job.source !== m.attempt.source ||
         job.environment !== m.attempt.environment
       ) {
         throw Error("Manifest disagrees with attempt");
       }
-      if (
-        !Number.isFinite(m.period) ||
-        !m.checks.length ||
-        !m.checks.every(c => typeof c.passed === "boolean" && Number.isFinite(c.observed))
-      ) {
-        throw Error("Invalid scientific result");
+      if (m.schema === 1) {
+        if (
+          !Number.isFinite(m.period) ||
+          !m.checks.length ||
+          !m.checks.every(c => typeof c.passed === "boolean" && Number.isFinite(c.observed))
+        ) {
+          throw Error("Invalid scientific result");
+        }
+      } else {
+        const parsed = resultManifestV2Schema.safeParse(m);
+        if (!parsed.success) {
+          throw new ServiceError("INVALID_REQUEST", "Invalid ResultManifest v2", parsed.error.issues);
+        }
+      }
+      break;
+    }
+    case "EpistemicNodeRecorded": {
+      const parsed = epistemicNodeRecordSchema.safeParse(d);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid EpistemicNodeRecorded payload", parsed.error.issues);
+      }
+      break;
+    }
+    case "ReproducibilityVerified": {
+      const parsed = reproducibilityVerificationSchema.safeParse(d);
+      if (!parsed.success) {
+        throw new ServiceError("INVALID_REQUEST", "Invalid ReproducibilityVerified payload", parsed.error.issues);
+      }
+      if (!state.results.has(parsed.data.attemptId)) {
+        throw new ServiceError(
+          "ATTEMPT_NOT_FOUND",
+          "Cannot verify reproducibility for attempt without committed result: " + parsed.data.attemptId,
+        );
       }
       break;
     }
@@ -652,15 +690,163 @@ export function validateDomainEvent(
   }
 }
 
+/**
+ * Directional, cycle-safe typed stale propagation across the epistemic research graph.
+ *
+ * Edge semantics:
+ * - `derivedFrom` (v -> u), `dependsOn` (v -> u), `consumed` (v -> u): v becomes stale when u changes/becomes stale.
+ * - `produced` (u -> v), `producedBy` (v -> u): artifact v becomes stale when producer u becomes stale.
+ * - `supports` (u -> claim): recalculate all supporting nodes for `claim`; `claim` becomes stale ONLY if zero
+ *   non-stale, non-dead_end supporting nodes remain.
+ * - `cites` (v -> u), `reviews` (v -> u), `verifies` (review v -> u), `binds_manuscript` (v -> u): v becomes stale.
+ * - `supersedes` (new -> old): preserves history without propagating stale to independent branches.
+ * - `dead_end` nodes: permanent negative results — never deleted and never converted to current/published.
+ */
+export function propagateStaleFrom(
+  state: ProjectState,
+  rootNodeId: string,
+  seq: number,
+  reason: string,
+): string[] {
+  const marked: string[] = [];
+  const visited = new Set<string>([rootNodeId]);
+  type QueueEntry = {
+    nodeId: string;
+    edgePath: Array<{ from: string; to: string; kind: GraphEdgeKind }>;
+  };
+  const queue: QueueEntry[] = [{ nodeId: rootNodeId, edgePath: [] }];
+
+  const markNodeStale = (
+    targetId: string,
+    edgePath: Array<{ from: string; to: string; kind: GraphEdgeKind }>,
+  ) => {
+    const node = state.nodes.get(targetId);
+    if (!node) return;
+    if (node.kind === "dead_end") return;
+    node.freshness = "stale";
+    node.updatedSeq = seq;
+    state.staleReasons.set(targetId, {
+      nodeId: targetId,
+      reason,
+      rootCauseNodeId: rootNodeId,
+      rootCauseSeq: seq,
+      edgePath,
+      markedAtSeq: seq,
+    });
+    marked.push(targetId);
+    queue.push({ nodeId: targetId, edgePath });
+  };
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const u = current.nodeId;
+
+    for (const edge of state.edges.values()) {
+      // 1. derivedFrom / dependsOn / consumed / cites / reviews / binds_manuscript: v --kind--> u
+      if (
+        edge.to === u &&
+        (edge.kind === "derivedFrom" ||
+          edge.kind === "dependsOn" ||
+          edge.kind === "consumed" ||
+          edge.kind === "cites" ||
+          edge.kind === "reviews" ||
+          edge.kind === "binds_manuscript")
+      ) {
+        const v = edge.from;
+        if (!visited.has(v)) {
+          visited.add(v);
+          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
+        }
+        continue;
+      }
+
+      // 2. produced (u -> v) or producedBy (v -> u)
+      if (edge.kind === "produced" && edge.from === u) {
+        const v = edge.to;
+        if (!visited.has(v)) {
+          visited.add(v);
+          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
+        }
+        continue;
+      }
+      if (edge.kind === "producedBy" && edge.to === u) {
+        const v = edge.from;
+        if (!visited.has(v)) {
+          visited.add(v);
+          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
+        }
+        continue;
+      }
+
+      // 3. verifies (review v -> u): reviews verifying a stale attempt/artifact become stale
+      if (edge.kind === "verifies" && edge.to === u) {
+        const vNode = state.nodes.get(edge.from);
+        if (vNode && vNode.kind === "review" && !visited.has(edge.from)) {
+          visited.add(edge.from);
+          markNodeStale(edge.from, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
+        }
+        continue;
+      }
+
+      // 4. supports (u -> claim): multi-evidence claim support recalculation
+      if (edge.kind === "supports" && edge.from === u) {
+        const claimId = edge.to;
+        if (visited.has(claimId)) continue;
+        // Check if any OTHER supporting node for claimId is still current/non-stale
+        let hasActiveSupport = false;
+        for (const e2 of state.edges.values()) {
+          if (e2.kind === "supports" && e2.to === claimId && e2.from !== u) {
+            const supporter = state.nodes.get(e2.from);
+            if (supporter && supporter.kind !== "dead_end" && supporter.freshness !== "stale") {
+              hasActiveSupport = true;
+              break;
+            }
+          }
+        }
+        if (!hasActiveSupport) {
+          visited.add(claimId);
+          markNodeStale(claimId, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
+        }
+        continue;
+      }
+
+      // 5. supersedes: intentionally does NOT propagate stale across independent branches.
+    }
+  }
+
+  return marked;
+}
+
 function refreshBindingGraphFreshness(state: ProjectState, bId: string, seq: number) {
   const binding = state.bindings.get(bId);
   if (!binding) return;
   for (const [attemptId, job] of state.jobs.entries()) {
     if (job.bindingId !== bId) continue;
-    const node = state.nodes.get(`attempt:${attemptId}`);
+    const nodeId = `attempt:${attemptId}`;
+    const node = state.nodes.get(nodeId);
     if (node) {
-      node.freshness = job.target === binding.target ? "current" : "stale";
+      const nextFreshness = job.target === binding.target ? "current" : "stale";
+      const becameStale = nextFreshness === "stale" && node.freshness !== "stale";
+      node.freshness = nextFreshness;
       node.updatedSeq = seq;
+      if (becameStale) {
+        state.staleReasons.set(nodeId, {
+          nodeId,
+          reason: `Binding ${bId} target updated to ${binding.target.slice(0, 12)}`,
+          rootCauseNodeId: `binding:${bId}`,
+          rootCauseSeq: seq,
+          edgePath: [{ from: nodeId, to: `binding:${bId}`, kind: "targets" }],
+          markedAtSeq: seq,
+        });
+        propagateStaleFrom(
+          state,
+          nodeId,
+          seq,
+          `Upstream attempt ${attemptId} became stale after binding ${bId} target changed`,
+        );
+      } else if (nextFreshness === "current") {
+        state.staleReasons.delete(nodeId);
+      }
     }
   }
 }
@@ -770,8 +956,12 @@ export function applyDomainEvent(
     const ts = typeof rawTs === "string" && rawTs ? rawTs : undefined;
     state.resultMeta.set(attemptId, { ts, seq: e.seq });
     const job = state.jobs.get(attemptId);
-    const bId = job?.bindingId ?? defaultBindingId;
+    const bId =
+      resolvedManifest.schema === 2
+        ? resolvedManifest.bindingId
+        : job?.bindingId ?? defaultBindingId;
     const binding = ensureBinding(state, bId);
+    const norm = normalizeResultManifest(resolvedManifest, bId);
     const freshness = resolvedManifest.attempt.inputRevision === binding.target ? "current" : "stale";
 
     upsertNode(state, e.seq, {
@@ -784,35 +974,111 @@ export function applyDomainEvent(
       data: {
         attemptId,
         bindingId: bId,
+        manifestSchema: norm.schema,
         target: resolvedManifest.attempt.inputRevision,
         source: resolvedManifest.attempt.source,
         environment: resolvedManifest.attempt.environment,
-        period: resolvedManifest.period,
-        artifact: resolvedManifest.artifact,
+        ...(norm.period !== undefined ? { period: norm.period } : {}),
+        primaryValue: norm.primaryValue,
+        primaryUnit: norm.primaryUnit,
+        primaryLabel: norm.primaryLabel,
+        artifact: norm.primaryArtifactDigest,
+        ...(norm.reproducibility ? { reproducibility: norm.reproducibility } : {}),
       },
     });
-    const artifactNodeId = `artifact:${resolvedManifest.artifact}`;
-    upsertNode(state, e.seq, {
-      id: artifactNodeId,
-      kind: "artifact",
-      label: `${attemptId} artifact`,
-      digest: resolvedManifest.artifact,
-      data: { digest: resolvedManifest.artifact, attemptId, bindingId: bId, period: resolvedManifest.period },
-    });
-    addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
+    if (resolvedManifest.schema === 1) {
+      const artifactNodeId = `artifact:${resolvedManifest.artifact}`;
+      upsertNode(state, e.seq, {
+        id: artifactNodeId,
+        kind: "artifact",
+        label: `${attemptId} artifact`,
+        digest: resolvedManifest.artifact,
+        data: { digest: resolvedManifest.artifact, attemptId, bindingId: bId, period: resolvedManifest.period },
+      });
+      addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
+    } else {
+      for (const art of resolvedManifest.artifacts) {
+        const artifactNodeId = art.digest ? `artifact:${art.digest}` : `artifact:${attemptId}:${art.artifactId}`;
+        upsertNode(state, e.seq, {
+          id: artifactNodeId,
+          kind: "artifact",
+          label: art.label || `${attemptId} ${art.artifactId}`,
+          freshness,
+          ...(art.digest ? { digest: art.digest } : {}),
+          data: {
+            artifactId: art.artifactId,
+            kind: art.kind,
+            role: art.role,
+            digest: art.digest,
+            attemptId,
+            bindingId: art.bindingId ?? bId,
+            value: art.value ?? null,
+            unit: art.unit ?? null,
+          },
+        });
+        addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
+        addEdge(state, e.seq, "produced", `attempt:${attemptId}`, artifactNodeId);
+      }
+    }
 
-    for (let i = 0; i < resolvedManifest.checks.length; i++) {
-      const c = resolvedManifest.checks[i];
-      const checkNodeId = `check:${attemptId}:manifest-${i}`;
+    for (let i = 0; i < norm.checks.length; i++) {
+      const c = norm.checks[i];
+      const checkNodeId = c.checkId ? `check:${c.checkId}` : `check:${attemptId}:manifest-${i}`;
       upsertNode(state, e.seq, {
         id: checkNodeId,
         kind: "check",
         label: c.name,
         status: c.passed ? "passed" : "failed",
-        data: { attemptId, bindingId: bId, engine: "manifest", ...c },
+        data: { attemptId, bindingId: bId, engine: c.engine || "manifest", ...c },
       });
       addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
     }
+  } else if (e.type === "EpistemicNodeRecorded") {
+    const parsed = epistemicNodeRecordSchema.parse(d);
+    const prev = state.nodes.get(parsed.nodeId);
+    const digestChanged = Boolean(prev?.digest && parsed.digest && prev.digest !== parsed.digest);
+    const markedStaleExplicitly = parsed.freshness === "stale" && prev?.freshness !== "stale";
+    upsertNode(state, e.seq, {
+      id: parsed.nodeId,
+      kind: parsed.kind,
+      label: parsed.label,
+      ...(parsed.status ? { status: parsed.status } : parsed.kind === "dead_end" ? { status: "dead_end" } : {}),
+      freshness: parsed.freshness ?? (parsed.kind === "dead_end" ? "unknown" : prev?.freshness ?? "current"),
+      ...(parsed.digest ? { digest: parsed.digest } : {}),
+      data: parsed.data,
+    });
+    for (const edge of parsed.edges) {
+      if (edge.direction === "incoming") {
+        addEdge(state, e.seq, edge.kind, edge.targetId, parsed.nodeId, edge.data);
+      } else {
+        addEdge(state, e.seq, edge.kind, parsed.nodeId, edge.targetId, edge.data);
+      }
+    }
+    if (digestChanged || markedStaleExplicitly) {
+      propagateStaleFrom(
+        state,
+        parsed.nodeId,
+        e.seq,
+        digestChanged
+          ? `Upstream node ${parsed.nodeId} digest changed`
+          : `Upstream node ${parsed.nodeId} marked stale`,
+      );
+    }
+  } else if (e.type === "ReproducibilityVerified") {
+    const parsed = reproducibilityVerificationSchema.parse(d);
+    const list = state.reproducibilityVerifications.get(parsed.attemptId) ?? [];
+    list.push(parsed);
+    state.reproducibilityVerifications.set(parsed.attemptId, list);
+    const checkNodeId = `check:repro:${parsed.verificationId}`;
+    upsertNode(state, e.seq, {
+      id: checkNodeId,
+      kind: "check",
+      label: `Reproducibility (${parsed.criterion})`,
+      status: parsed.passed ? "passed" : "failed",
+      ...(parsed.observedDigest ? { digest: parsed.observedDigest } : {}),
+      data: parsed as unknown as Record<string, unknown>,
+    });
+    addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${parsed.attemptId}`);
   } else if (e.type === "VerificationRecorded") {
     const check = verificationCheckSchema.parse(d.check);
     const list = state.verifications.get(check.targetAttempt) ?? [];
@@ -1085,7 +1351,11 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
     const digest = startIdOrDigest.startsWith("artifact:") ? startIdOrDigest.slice("artifact:".length) : startIdOrDigest;
     startNodeId = `artifact:${digest}`;
     for (const [id, res] of state.results.entries()) {
-      if (res.artifact === digest) {
+      const norm = normalizeResultManifest(res, state.jobs.get(id)?.bindingId ?? defaultBindingId);
+      const matched =
+        norm.primaryArtifactDigest === digest ||
+        norm.artifacts.some(a => a.digest === digest);
+      if (matched) {
         attemptId = id;
         bId = state.jobs.get(id)?.bindingId ?? defaultBindingId;
         hops = 1;
@@ -1116,11 +1386,14 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
   const freshness: "current" | "stale" | "unknown" =
     !job || !binding?.target ? "unknown" : job.target === binding.target ? "current" : "stale";
 
+  const normResult = result ? normalizeResultManifest(result, bId ?? defaultBindingId) : null;
   const relatedNodeIds = new Set<string>();
   if (state.nodes.has(startNodeId)) relatedNodeIds.add(startNodeId);
   if (bId && state.nodes.has(`binding:${bId}`)) relatedNodeIds.add(`binding:${bId}`);
   if (attemptId && state.nodes.has(`attempt:${attemptId}`)) relatedNodeIds.add(`attempt:${attemptId}`);
-  if (result && state.nodes.has(`artifact:${result.artifact}`)) relatedNodeIds.add(`artifact:${result.artifact}`);
+  if (normResult && state.nodes.has(`artifact:${normResult.primaryArtifactDigest}`)) {
+    relatedNodeIds.add(`artifact:${normResult.primaryArtifactDigest}`);
+  }
   for (const edge of state.edges.values()) {
     if (
       attemptId &&
@@ -1141,7 +1414,7 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
     hops: Math.min(hops + (checks.length > 0 ? 1 : 0), 2),
     bindingId: bId,
     attemptId,
-    artifactDigest: result?.artifact ?? null,
+    artifactDigest: normResult?.primaryArtifactDigest ?? null,
     inputRevision: job?.target ?? null,
     sourceDigest: job?.source ?? null,
     environmentDigest: job?.environment ?? null,
@@ -1164,6 +1437,7 @@ function buildComparisonSide(state: ProjectState, attemptId: string): Comparison
   const binding = state.bindings.get(bId);
   const elig = evaluateCandidateEligibility(state, attemptId, bId);
   const checks = combinedChecksForAttempt(state, attemptId);
+  const norm = result ? normalizeResultManifest(result, bId) : null;
   return {
     attemptId,
     bindingId: bId,
@@ -1172,7 +1446,16 @@ function buildComparisonSide(state: ProjectState, attemptId: string): Comparison
     published: binding?.accepted === attemptId,
     eligibleForAcceptance: elig.eligible,
     blockingReasons: elig.reasons,
-    ...(result ? { period: result.period, artifactDigest: result.artifact } : {}),
+    ...(norm
+      ? {
+          ...(norm.period !== undefined ? { period: norm.period } : {}),
+          primaryValue: norm.primaryValue,
+          primaryUnit: norm.primaryUnit,
+          primaryLabel: norm.primaryLabel,
+          manifestSchema: norm.schema,
+          artifactDigest: norm.primaryArtifactDigest,
+        }
+      : {}),
     inputRevision: job.target,
     sourceDigest: job.source,
     environmentDigest: job.environment,
@@ -1200,6 +1483,61 @@ export function compareAttempts(
       ? right.period / left.period
       : null;
 
+  const unitsCompatible =
+    (left.primaryUnit ?? "") === (right.primaryUnit ?? "");
+  const primaryDelta =
+    unitsCompatible &&
+    typeof left.primaryValue === "number" &&
+    typeof right.primaryValue === "number"
+      ? right.primaryValue - left.primaryValue
+      : null;
+  const primaryRatio =
+    unitsCompatible &&
+    typeof left.primaryValue === "number" &&
+    typeof right.primaryValue === "number" &&
+    left.primaryValue !== 0
+      ? right.primaryValue / left.primaryValue
+      : null;
+
+  const leftRes = state.results.get(leftAttemptId);
+  const rightRes = state.results.get(rightAttemptId);
+  const leftNorm = leftRes ? normalizeResultManifest(leftRes, left.bindingId) : null;
+  const rightNorm = rightRes ? normalizeResultManifest(rightRes, right.bindingId) : null;
+  const scalarDiffs: NonNullable<ComparisonReport["scalarDiffs"]> = [];
+  if (leftNorm && rightNorm) {
+    const leftScalars = new Map(
+      leftNorm.artifacts
+        .filter(a => a.kind === "quantity" || typeof a.value === "number")
+        .map(a => [a.label || a.artifactId, a]),
+    );
+    const rightScalars = new Map(
+      rightNorm.artifacts
+        .filter(a => a.kind === "quantity" || typeof a.value === "number")
+        .map(a => [a.label || a.artifactId, a]),
+    );
+    const keys = [...new Set([...leftScalars.keys(), ...rightScalars.keys()])].sort();
+    for (const key of keys) {
+      const la = leftScalars.get(key);
+      const ra = rightScalars.get(key);
+      const lv = typeof la?.value === "number" ? la.value : null;
+      const rv = typeof ra?.value === "number" ? ra.value : null;
+      const lu = la?.unit ?? null;
+      const ru = ra?.unit ?? null;
+      const compat = (lu ?? "") === (ru ?? "");
+      scalarDiffs.push({
+        artifactId: ra?.artifactId ?? la?.artifactId ?? key,
+        label: key,
+        leftValue: lv,
+        rightValue: rv,
+        leftUnit: lu,
+        rightUnit: ru,
+        delta: compat && lv !== null && rv !== null ? rv - lv : null,
+        ratio: compat && lv !== null && rv !== null && lv !== 0 ? rv / lv : null,
+        unitsCompatible: compat,
+      });
+    }
+  }
+
   const inputDiff: Array<{ key: string; left: unknown; right: unknown }> = [];
   if (leftInput || rightInput) {
     const keys = [...new Set([...Object.keys(leftInput ?? {}), ...Object.keys(rightInput ?? {})])].sort();
@@ -1221,6 +1559,11 @@ export function compareAttempts(
     right,
     periodDelta,
     periodRatio,
+    primaryDelta,
+    primaryRatio,
+    primaryUnit: unitsCompatible ? (right.primaryUnit ?? left.primaryUnit ?? null) : null,
+    unitsCompatible,
+    ...(scalarDiffs.length > 0 ? { scalarDiffs } : {}),
     inputDiff,
   };
 }
@@ -1326,6 +1669,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
     if (!decided) {
       const elig = evaluateCandidateEligibility(state, id, bId);
       const meta = state.resultMeta.get(id) ?? resultEventMap.get(id);
+      const norm = normalizeResultManifest(result, bId);
       items.push({
         id: `${state.projectId}::review:${id}`,
         kind: "review",
@@ -1346,7 +1690,9 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           candidate: id,
           bindingId: bId,
           freshness: elig.freshness,
-          period: result.period,
+          ...(norm.period !== undefined ? { period: norm.period } : {}),
+          primaryValue: norm.primaryValue,
+          primaryUnit: norm.primaryUnit,
           checksPassed: elig.failedChecks.length === 0,
           blockingObjections: elig.openObjections.length,
           eligible: elig.eligible,
@@ -1383,17 +1729,32 @@ export function buildProjectSummary(state: ProjectState) {
       const receipt = binding?.reviews[id] ?? state.reviews.get(id) ?? null;
       const execution = r ? "complete" : t?.outcome ?? "incomplete";
       const extraVerifications = state.verifications.get(id);
+      const norm = r ? normalizeResultManifest(r, j.bindingId) : null;
+      const staleExplanation = state.staleReasons.get(`attempt:${id}`);
+      const reproVerifs = state.reproducibilityVerifications.get(id);
       return {
         id,
+        bindingId: j.bindingId,
         execution,
         freshness: j.target === target ? "current" : "stale",
         review: decision ?? (r ? "pending" : null),
         receipt,
         published: accepted === id,
-        period: r?.period,
-        artifact: r?.artifact,
+        period: norm?.period,
+        artifact: norm?.primaryArtifactDigest,
+        ...(norm
+          ? {
+              manifestSchema: norm.schema,
+              primaryValue: norm.primaryValue,
+              primaryUnit: norm.primaryUnit,
+              primaryLabel: norm.primaryLabel,
+              ...(norm.reproducibility ? { reproducibility: norm.reproducibility } : {}),
+            }
+          : {}),
         checks: r?.checks,
         ...(extraVerifications?.length ? { verifications: extraVerifications } : {}),
+        ...(staleExplanation ? { staleExplanation } : {}),
+        ...(reproVerifs?.length ? { reproducibilityVerifications: reproVerifs } : {}),
         ...(t ? { terminal: t } : {}),
         ...(j.snapshot ? { snapshot: j.snapshot } : {}),
         ...(j.sandbox ? { sandbox: j.sandbox } : {}),

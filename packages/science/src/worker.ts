@@ -1,5 +1,7 @@
 import * as fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -38,7 +40,20 @@ export class ScienceWorkerClient {
 
   async call<T = Record<string, unknown>>(action: string, params: Record<string, unknown> = {}): Promise<T> {
     const source = fs.readFileSync(this.workerPath, "utf8");
-    const proc = runExecFile(this.pythonBin, ["-I", "-X", "utf8", "-c", source], {
+    const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
+    const cachedPath = path.join(os.tmpdir(), `adept-science-worker-${hash}.py`);
+    if (!fs.existsSync(cachedPath)) {
+      const tmp = `${cachedPath}.${randomUUID()}.tmp`;
+      fs.writeFileSync(tmp, source, "utf8");
+      try {
+        fs.renameSync(tmp, cachedPath);
+      } catch {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {}
+      }
+    }
+    const proc = runExecFile(this.pythonBin, ["-I", "-X", "utf8", cachedPath], {
       encoding: "utf8",
       timeout: this.timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
@@ -137,6 +152,113 @@ export class ScienceWorkerClient {
       error?: string;
     }>("verify.numeric_compare", params);
   }
+
+  propagateUncertainty(params: {
+    formula: string;
+    inputs: Array<{
+      name: string;
+      value: number;
+      uncertainty: number;
+      unit?: string;
+      type?: "A" | "B";
+      dof?: number | null;
+      distribution?: "normal" | "uniform" | "triangular" | "student_t";
+    }>;
+    correlations?: Array<{ left: string; right: string; r: number }>;
+    correlationMatrix?: number[][];
+    outputUnit?: string;
+    coverageProbability?: number;
+    monteCarloSamples?: number;
+    seed?: number;
+  }) {
+    return this.call<{
+      formula: string;
+      formulaLatex: string;
+      value: number;
+      unit: string | null;
+      uncertaintyGUM: number;
+      expandedUncertaintyGUM: number;
+      coverageFactor: number;
+      effectiveDof: number | null;
+      coverageProbability: number;
+      uncertaintyMC: number;
+      mcMean: number;
+      mcMedian: number;
+      intervalLow: number;
+      intervalHigh: number;
+      asymmetric: boolean;
+      nearZero: boolean;
+      absDiffMean: number;
+      absDiffStd: number;
+      relDiffPct: number | null;
+      gumMcConsistent: boolean;
+      convergence: {
+        samples: number;
+        seed: number;
+        halfMeanDiff: number;
+        halfStdDiff: number;
+        converged: boolean;
+      };
+      budget: Array<{
+        name: string;
+        value: number;
+        uncertainty: number;
+        unit: string | null;
+        type: string;
+        dof: number | null;
+        distribution: string;
+        sensitivity: number;
+        varianceContribution: number;
+        sharePct: number;
+      }>;
+    }>("metrology.propagate_uncertainty", params as Record<string, unknown>);
+  }
+
+  calibrationFit(params: {
+    x: number[];
+    y: number[];
+    sigmaY?: number[];
+    model?: "linear" | "quadratic" | "power" | "exponential";
+    xLabel?: string;
+    yLabel?: string;
+    xUnit?: string;
+    yUnit?: string;
+  }) {
+    return this.call<{
+      model: string;
+      parameters: Record<string, number>;
+      uncertainties: Record<string, number>;
+      covarianceMatrix: number[][];
+      chi2: number;
+      dof: number;
+      reducedChi2: number | null;
+      r2: number;
+      residuals: number[];
+      series: {
+        x: number[];
+        y: number[];
+        sigmaY: number[] | null;
+        yFit: number[];
+        residuals: number[];
+      };
+      svg: string;
+    }>("metrology.calibration_fit", params as Record<string, unknown>);
+  }
+
+  auditUnits(params: { source: string }) {
+    return this.call<{
+      passed: boolean;
+      errorCount: number;
+      warningCount: number;
+      findings: Array<{
+        severity: "error" | "warning";
+        code: string;
+        line: number;
+        message: string;
+        explanation: string;
+      }>;
+    }>("metrology.audit_units", params);
+  }
 }
 
 export type OscillatorWorkflowInput = {
@@ -180,7 +302,7 @@ export async function runOscillatorWorkflow(
           name: c.name,
           engine,
           criterion: c.criterion,
-          observed: c.observed,
+          observed: c.observed ?? 0,
           passed: c.passed,
           blocking: true,
           sourceDigest: existing.manifest.attempt.source,

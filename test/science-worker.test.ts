@@ -105,6 +105,9 @@ test("packages/science MCP stdio server exposes verified tools via @modelcontext
     const names = listed.tools.map(t => t.name).sort();
     assert.deepEqual(names, [
       "adept_cas_verify",
+      "adept_metrology_audit_units",
+      "adept_metrology_fit",
+      "adept_metrology_propagate",
       "adept_numeric_compare",
       "adept_oscillator_solve",
       "adept_units_check",

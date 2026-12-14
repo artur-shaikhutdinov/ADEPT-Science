@@ -221,6 +221,19 @@ async function runCommand(cmd: string, args: string[]) {
         const opened = await openProject(client, args[0]);
         return await client.request("journal.verify", {}, { projectId: opened.projectId });
       }
+      case "rerun-verify": {
+        const root = args.length >= 2 ? args[0] : process.cwd();
+        const attemptId = args.length >= 2 ? args[1] : args[0];
+        if (!attemptId) {
+          throw new ServiceError("INVALID_REQUEST", "adept rerun-verify [PROJECT] ATTEMPT_ID");
+        }
+        const opened = await openProject(client, root);
+        return await client.request(
+          "project.rerunVerify",
+          { attemptId },
+          { projectId: opened.projectId },
+        );
+      }
       case "notebook": {
         return await client.request("project.notebook");
       }

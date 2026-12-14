@@ -10,10 +10,12 @@ import {
   checkHash,
   digest,
   identifier,
+  resultManifestV2Schema,
   reviewCommand,
   ServiceError,
   type Command,
   type ComparisonReport,
+  type EpistemicNodeRecord,
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
@@ -22,7 +24,10 @@ import {
   type LineageChain,
   type ObjectionDecision,
   type Receipt,
+  type ReproducibilityVerification,
   type ResultManifest,
+  type ResultManifestV2,
+  type StaleExplanation,
   type VerificationCheck,
 } from "../../contracts/src/index.ts";
 import {
@@ -102,6 +107,8 @@ type SerializedProjectState = {
   adversarialReviews: Array<[string, any]>;
   objections: Array<[string, any]>;
   resultMeta?: Array<[string, { ts?: string; seq: number }]>;
+  staleReasons?: Array<[string, StaleExplanation]>;
+  reproducibilityVerifications?: Array<[string, ReproducibilityVerification[]]>;
 };
 
 function serializeProjectState(s: ProjectState): SerializedProjectState {
@@ -127,6 +134,8 @@ function serializeProjectState(s: ProjectState): SerializedProjectState {
     adversarialReviews: [...s.adversarialReviews.entries()],
     objections: [...s.objections.entries()],
     resultMeta: [...s.resultMeta.entries()],
+    staleReasons: [...s.staleReasons.entries()],
+    reproducibilityVerifications: [...s.reproducibilityVerifications.entries()],
   };
 }
 
@@ -153,6 +162,8 @@ function deserializeProjectState(raw: SerializedProjectState): ProjectState {
     adversarialReviews: new Map(raw.adversarialReviews),
     objections: new Map(raw.objections),
     resultMeta: new Map(raw.resultMeta ?? []),
+    staleReasons: new Map(raw.staleReasons ?? []),
+    reproducibilityVerifications: new Map(raw.reproducibilityVerifications ?? []),
   };
 }
 
@@ -191,6 +202,8 @@ function collectEventHashes(e: EventRecord): string[] {
     if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
   } else if (e.type === "TurnCompleted") {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
+  } else if (e.type === "EpistemicNodeRecorded") {
+    if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;
 }
@@ -757,7 +770,17 @@ export class Project {
       const manifestHash = String(d.manifest);
       const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.resolveObjectFile(manifestHash));
       resolvedManifest = JSON.parse(raw.toString()) as ResultManifest;
-      this.assertObjectPresent(resolvedManifest.artifact, verifyBytes);
+      if (resolvedManifest.schema === 2) {
+        this.assertObjectPresent(resolvedManifest.sourceDigest, verifyBytes);
+        this.assertObjectPresent(resolvedManifest.environmentDigest, verifyBytes);
+        for (const art of resolvedManifest.artifacts ?? []) {
+          if (art.packaged !== false && typeof art.digest === "string") {
+            this.assertObjectPresent(art.digest, verifyBytes);
+          }
+        }
+      } else {
+        this.assertObjectPresent(resolvedManifest.artifact, verifyBytes);
+      }
     } else {
       for (const h of collectEventHashes(e)) {
         this.assertObjectPresent(h, verifyBytes);
@@ -991,6 +1014,7 @@ export class Project {
         requestId: r.requestId,
         type: r.decision,
         data: {
+          ...(r.bindingId === bindingId ? {} : { bindingId: r.bindingId }),
           attempt: r.candidate,
           expectedTarget: r.expectedTarget,
           expectedAccepted: r.expectedAccepted,
@@ -1164,6 +1188,40 @@ export class Project {
     return this.commit({ requestId, type: "ResultCommitted", data: { manifest: hash } });
   }
 
+  finishV2(requestId: string, manifest: ResultManifestV2) {
+    const parsed = resultManifestV2Schema.safeParse(manifest);
+    if (!parsed.success) {
+      throw new ServiceError("INVALID_REQUEST", "Invalid ResultManifest v2", parsed.error.issues);
+    }
+    return this.finish(requestId, parsed.data as ResultManifestV2);
+  }
+
+  recordEpistemicNode(requestId: string, record: EpistemicNodeRecord) {
+    return this.commit({
+      requestId,
+      type: "EpistemicNodeRecorded",
+      data: record as unknown as Record<string, unknown>,
+    });
+  }
+
+  recordReproducibilityVerification(requestId: string, record: ReproducibilityVerification) {
+    return this.commit({
+      requestId,
+      type: "ReproducibilityVerified",
+      data: record as unknown as Record<string, unknown>,
+    });
+  }
+
+  staleExplanation(nodeId: string): StaleExplanation | null {
+    this.assertHealthy();
+    return this.state.staleReasons.get(nodeId) ?? null;
+  }
+
+  listStaleExplanations(): StaleExplanation[] {
+    this.assertHealthy();
+    return [...this.state.staleReasons.values()];
+  }
+
   summary() {
     this.assertHealthy();
     return buildProjectSummary(this.state);
@@ -1185,11 +1243,34 @@ export class Project {
         return raw;
       }
     };
+    const staleExplanation = this.state.staleReasons.get(`attempt:${id}`);
+    const reproducibilityVerifications = this.state.reproducibilityVerifications.get(id) ?? [];
+    const artifactPayloads: Record<string, unknown> = {};
+    if (m.schema === 2) {
+      for (const art of m.artifacts) {
+        if (art.packaged !== false && typeof art.digest === "string") {
+          try {
+            const buf = this.bytes(art.digest);
+            if (buf.length <= 256 * 1024) {
+              const text = buf.toString("utf8");
+              try {
+                artifactPayloads[art.artifactId] = JSON.parse(text);
+              } catch {
+                artifactPayloads[art.artifactId] = text;
+              }
+            }
+          } catch {}
+        }
+      }
+    }
     return {
       manifest: m,
+      ...(m.schema === 2 ? { manifestV2: m, artifactPayloads } : {}),
       input: safeParseJson(m.attempt.inputRevision),
       source: this.bytes(m.attempt.source).toString("utf8"),
       environment: safeParseJson(m.attempt.environment),
+      ...(staleExplanation ? { staleExplanation } : {}),
+      ...(reproducibilityVerifications.length ? { reproducibilityVerifications } : {}),
       ...(job?.snapshot ? { snapshot: job.snapshot } : {}),
       ...(job?.sandbox ? { sandbox: job.sandbox } : {}),
       ...(terminal ? { terminal } : {}),
@@ -1204,7 +1285,20 @@ export class Project {
     for (const e of this.state.events) {
       for (const h of collectEventHashes(e)) reachable.add(h);
     }
-    for (const m of this.state.results.values()) reachable.add(m.artifact);
+    for (const m of this.state.results.values()) {
+      if (m.schema === 2) {
+        reachable.add(m.sourceDigest);
+        reachable.add(m.environmentDigest);
+        for (const h of Object.values(m.inputDigests)) reachable.add(h);
+        for (const art of m.artifacts) {
+          if (art.packaged !== false && typeof art.digest === "string") {
+            reachable.add(art.digest);
+          }
+        }
+      } else {
+        reachable.add(m.artifact);
+      }
+    }
     return reachable;
   }
 
