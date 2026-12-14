@@ -53,6 +53,7 @@ export type TransportStartResult = {
   resolvedModel?: string | null;
   modelSelectionVerified?: boolean;
   modelVerificationReason?: string;
+  discoveredModels?: unknown;
 };
 
 export interface HarnessTransportHandle {
@@ -91,10 +92,20 @@ export function spawnHarnessProcess(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): ChildProcess {
-  if (executable.endsWith(".mjs") || executable.endsWith(".js")) {
+  const isNodeScript =
+    executable.endsWith(".mjs") || executable.endsWith(".js") || executable.endsWith(".ts");
+  if (isNodeScript) {
     return spawn(process.execPath, [executable, ...args], {
       cwd,
-      env,
+      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+  }
+  if (executable === process.execPath) {
+    return spawn(executable, args, {
+      cwd,
+      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

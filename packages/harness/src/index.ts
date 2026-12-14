@@ -1,5 +1,10 @@
 export { BUILTIN_HARNESS_PROFILES, ProfileStore } from "./catalog.ts";
-export { discoverHarnessModels, readCodexConfiguredDefault } from "./models.ts";
+export {
+  discoverHarnessModels,
+  parseAcpSessionModels,
+  readCodexConfiguredDefault,
+  type DiscoverModelsOptions,
+} from "./models.ts";
 export {
   isModelNotFoundError,
   ModelHealthStore,

@@ -72,6 +72,7 @@ type Props = {
   isDesktop?: boolean;
   loadingProfileId?: string | null;
   runningDiagnosticId?: string | null;
+  conformanceErrorByProfile?: Record<string, string>;
   reviewerHarness: string;
   reviewerModelPin?: string;
   permissionMode: PermissionMode;
@@ -148,6 +149,18 @@ export function SettingsView(props: Props) {
   const [secretFeedback, setSecretFeedback] = React.useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const [copiedCmd, setCopiedCmd] = React.useState<string | null>(null);
   const [policyError, setPolicyError] = React.useState<string>("");
+  const [customReviewerModelMode, setCustomReviewerModelMode] = React.useState(false);
+
+  React.useEffect(() => {
+    if (
+      props.activeTab === "science" &&
+      props.reviewerHarness &&
+      !props.modelsByProfile?.[props.reviewerHarness] &&
+      props.onLoadModels
+    ) {
+      props.onLoadModels(props.reviewerHarness);
+    }
+  }, [props.activeTab, props.reviewerHarness]);
 
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
   const mod = isMac ? "⌘" : "Ctrl+";
@@ -428,6 +441,16 @@ export function SettingsView(props: Props) {
                                   ? t("settings.liveFailed")
                                   : t("settings.notVerified")}
                             </span>
+                            {diag?.lastLiveTurnAt && (
+                              <span
+                                className="pill ok"
+                                data-testid={`diag-last-turn-${h.id}`}
+                              >
+                                {t("settings.lastLiveTurn")}:{" "}
+                                {diag.lastLiveTurnModel ? `${diag.lastLiveTurnModel} · ` : ""}
+                                {formatShortTime(diag.lastLiveTurnAt)}
+                              </span>
+                            )}
                             {diag?.stale && (
                               <span className="pill warn" title={diag.staleReason || ""}>
                                 {t("settings.diagStale")}
@@ -575,6 +598,27 @@ export function SettingsView(props: Props) {
                               </div>
                             </div>
 
+                            {props.conformanceErrorByProfile?.[h.id] && (
+                              <div className="banner warn" style={{ fontSize: 11 }} data-testid={`conformance-error-${h.id}`}>
+                                <AlertTriangle size={12} />
+                                <span>{props.conformanceErrorByProfile[h.id]}</span>
+                              </div>
+                            )}
+                            {modelEntry?.status === "timeout" && (
+                              <div className="banner warn row-between" style={{ fontSize: 11 }}>
+                                <span>{modelEntry.message || t("picker.discoveryTimeout")}</span>
+                                {props.onLoadModels && (
+                                  <button
+                                    type="button"
+                                    className="ghost"
+                                    style={{ fontSize: 11, padding: "1px 6px" }}
+                                    onClick={() => props.onLoadModels?.(h.id)}
+                                  >
+                                    {t("picker.retryDiscovery")}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             {models.length > 0 && (
                               <div className="row" style={{ gap: 5, flexWrap: "wrap" }}>
                                 {models.slice(0, 12).map(m => {
@@ -623,7 +667,7 @@ export function SettingsView(props: Props) {
                   {props.onRefreshKeychain && (
                     <button type="button" onClick={props.onRefreshKeychain} data-testid="btn-refresh-keychain">
                       <RefreshCw size={13} />
-                      <span>{t("settings.probeCli")}</span>
+                      <span>{t("settings.refreshKeychain")}</span>
                     </button>
                   )}
                 </div>
@@ -842,18 +886,54 @@ export function SettingsView(props: Props) {
                       ))}
                     </select>
                   </div>
-                  <div className="settings-row">
+                  <div className="settings-row" style={{ flexWrap: "wrap", gap: 8 }}>
                     <div className="settings-row-meta">
                       <span className="settings-row-title">{t("settings.reviewerModelPinLabel")}</span>
                     </div>
-                    <input
-                      type="text"
-                      value={props.reviewerModelPin ?? ""}
-                      onChange={e => props.onChangeReviewerModelPin?.(e.target.value)}
-                      placeholder={t("settings.vendorDefault")}
-                      style={{ minWidth: 200 }}
-                      data-testid="settings-reviewer-model-pin"
-                    />
+                    {(() => {
+                      const revModels = (props.modelsByProfile?.[props.reviewerHarness]?.models ?? []).filter(m =>
+                        Boolean(m.id),
+                      );
+                      const curPin = props.reviewerModelPin ?? "";
+                      const pinInCatalog = !curPin || revModels.some(m => m.id === curPin);
+                      const showCustomInput = customReviewerModelMode || !pinInCatalog;
+                      return (
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <select
+                            aria-label={t("settings.reviewerModelPinLabel")}
+                            value={showCustomInput ? "__custom__" : curPin}
+                            onChange={e => {
+                              const v = e.target.value;
+                              if (v === "__custom__") {
+                                setCustomReviewerModelMode(true);
+                              } else {
+                                setCustomReviewerModelMode(false);
+                                props.onChangeReviewerModelPin?.(v);
+                              }
+                            }}
+                            data-testid="settings-reviewer-model-select"
+                          >
+                            <option value="">{t("settings.vendorDefault")}</option>
+                            {revModels.map(m => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                            <option value="__custom__">{t("settings.reviewerModelCustom")}</option>
+                          </select>
+                          {showCustomInput && (
+                            <input
+                              type="text"
+                              value={curPin}
+                              onChange={e => props.onChangeReviewerModelPin?.(e.target.value)}
+                              placeholder={t("settings.reviewerModelCustom")}
+                              style={{ minWidth: 180 }}
+                              data-testid="settings-reviewer-model-pin"
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   {(() => {
                     const revProf = props.harnesses.find(h => h.id === props.reviewerHarness);

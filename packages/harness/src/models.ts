@@ -7,10 +7,19 @@ import type {
   DiscoveredModel,
   HarnessModelsResult,
   HarnessProfile,
+  HostConfig,
 } from "../../contracts/src/index.ts";
+import type { KeychainBackend } from "./keychain.ts";
+import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
 import { spawnHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
+
+export type DiscoverModelsOptions = {
+  keychain?: KeychainBackend | null;
+  policy?: HostConfig | null;
+  timeoutMs?: number;
+};
 
 /**
  * Reads configured default model from ~/.codex/config.toml (strictly read-only).
@@ -164,16 +173,114 @@ function queryOpenCodeModels(executable: string, env: NodeJS.ProcessEnv): Discov
   ];
 }
 
+function extractContextWindow(m: any): number | undefined {
+  const raw =
+    m?.contextWindow ??
+    m?.context_window ??
+    m?.maxContextTokens ??
+    m?.max_context_tokens ??
+    m?.contextLength ??
+    m?.context_length ??
+    m?.meta?.contextWindow ??
+    m?.meta?.context_window;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
+
+export function parseAcpSessionModels(
+  profile: HarnessProfile,
+  sessionResult: unknown,
+): HarnessModelsResult {
+  const result = (sessionResult && typeof sessionResult === "object" ? sessionResult : {}) as any;
+  const models: DiscoveredModel[] = [{ id: "", label: `${profile.name} Default`, isDefault: true }];
+  const seen = new Set<string>([""]);
+  let sharedEfforts: string[] | undefined;
+  let sharedThinking: string[] | undefined;
+
+  if (Array.isArray(result.configOptions)) {
+    for (const opt of result.configOptions) {
+      const idStr = String(opt?.id || "");
+      const cat = String(opt?.category || "");
+      if ((cat === "thought_level" || /reason|effort/i.test(idStr)) && Array.isArray(opt.options)) {
+        sharedEfforts = opt.options.map((o: any) => String(o?.value || o?.id || "")).filter(Boolean);
+      }
+      if (/think/i.test(idStr) && Array.isArray(opt.options)) {
+        sharedThinking = opt.options.map((o: any) => String(o?.name || o?.value || o?.id || "")).filter(Boolean);
+      }
+    }
+  }
+
+  const avail = result.models?.availableModels;
+  const currentId = String(result.models?.currentModelId || "").trim();
+  const pushModel = (m: any, rawId: string, rawLabel: string) => {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const ctx = extractContextWindow(m);
+    const modelEfforts = Array.isArray(m?.reasoningEfforts)
+      ? m.reasoningEfforts.map(String).filter(Boolean)
+      : sharedEfforts;
+    const modelThinking = Array.isArray(m?.thinkingVariants)
+      ? m.thinkingVariants.map(String).filter(Boolean)
+      : sharedThinking;
+    models.push({
+      id,
+      label: rawLabel.trim() || id,
+      ...(typeof m?.description === "string" && m.description.trim() ? { description: m.description.trim() } : {}),
+      ...(id === currentId ? { isDefault: true } : {}),
+      ...(ctx ? { contextWindow: ctx } : {}),
+      ...(modelEfforts && modelEfforts.length > 0 ? { reasoningEfforts: modelEfforts } : {}),
+      ...(modelThinking && modelThinking.length > 0 ? { thinkingVariants: modelThinking } : {}),
+    });
+  };
+
+  if (Array.isArray(avail)) {
+    for (const m of avail) {
+      pushModel(m, String(m?.modelId || m?.id || ""), String(m?.name || m?.label || m?.modelId || m?.id || ""));
+    }
+  }
+
+  if (Array.isArray(result.configOptions)) {
+    for (const opt of result.configOptions) {
+      if ((opt?.category === "model" || opt?.id === "model") && Array.isArray(opt.options)) {
+        for (const o of opt.options) {
+          pushModel(o, String(o?.value || o?.id || ""), String(o?.name || o?.label || o?.value || o?.id || ""));
+        }
+      }
+    }
+  }
+
+  // Update Default entry label if currentModelId is known
+  if (currentId) {
+    const matched = models.find(m => m.id === currentId);
+    models[0] = {
+      ...models[0],
+      label: `${profile.name} Default (${matched?.label || currentId})`,
+    };
+  }
+
+  return {
+    profileId: profile.id,
+    status: models.length > 1 ? "live" : "default_only",
+    models,
+    ...(currentId ? { configuredDefaultModel: currentId } : {}),
+  };
+}
+
 async function queryAcpModels(
   profile: HarnessProfile,
   executable: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  timeoutMs = 25_000,
 ): Promise<HarnessModelsResult> {
   const child = spawnHarnessProcess(executable, args, cwd, env);
   const rl = createInterface({ input: child.stdout! });
-  child.stderr?.resume();
+  let stderrBuf = "";
+  child.stderr?.on("data", chunk => {
+    stderrBuf = (stderrBuf + String(chunk)).slice(-1024);
+  });
 
   return await new Promise<HarnessModelsResult>(resolve => {
     let settled = false;
@@ -185,14 +292,35 @@ async function queryAcpModels(
       killTree(child.pid);
       resolve(res);
     };
-    const timer = setTimeout(() => finish(defaultOnly(profile, "default_only")), 6000);
+    const effectiveTimeout = Math.max(250, timeoutMs);
+    const timer = setTimeout(
+      () =>
+        finish(
+          defaultOnly(
+            profile,
+            "timeout",
+            `Timed out after ${Math.round(effectiveTimeout / 1000)}s waiting for ${profile.name} ACP model catalog`,
+          ),
+        ),
+      effectiveTimeout,
+    );
     const send = (pkt: unknown) => {
       try {
         child.stdin?.write(JSON.stringify(pkt) + "\n");
       } catch {}
     };
-    child.on("error", () => finish(defaultOnly(profile, "default_only")));
-    child.on("close", () => finish(defaultOnly(profile, "default_only")));
+    child.on("error", err =>
+      finish(defaultOnly(profile, "default_only", `Failed to launch ${profile.name}: ${err.message}`)),
+    );
+    child.on("close", () =>
+      finish(
+        defaultOnly(
+          profile,
+          "default_only",
+          stderrBuf.trim() ? stderrBuf.trim().slice(0, 240) : undefined,
+        ),
+      ),
+    );
 
     rl.on("line", line => {
       try {
@@ -212,61 +340,7 @@ async function queryAcpModels(
               defaultOnly(profile, /auth|login|unauth|-32000/i.test(em) ? "auth_required" : "default_only", em),
             );
           }
-          const result = msg.result ?? {};
-          const models: DiscoveredModel[] = [{ id: "", label: `${profile.name} Default`, isDefault: true }];
-          const seen = new Set<string>([""]);
-          let sharedEfforts: string[] | undefined;
-
-          if (Array.isArray(result.configOptions)) {
-            for (const opt of result.configOptions) {
-              const idStr = String(opt?.id || "");
-              const cat = String(opt?.category || "");
-              if ((cat === "thought_level" || /reason|effort|think/i.test(idStr)) && Array.isArray(opt.options)) {
-                sharedEfforts = opt.options.map((o: any) => String(o?.value || o?.id || "")).filter(Boolean);
-              }
-            }
-          }
-
-          const avail = result.models?.availableModels;
-          const currentId = String(result.models?.currentModelId || "");
-          if (Array.isArray(avail)) {
-            for (const m of avail) {
-              const id = String(m?.modelId || m?.id || "").trim();
-              if (!id || seen.has(id)) continue;
-              seen.add(id);
-              models.push({
-                id,
-                label: String(m?.name || id),
-                ...(typeof m?.description === "string" ? { description: m.description } : {}),
-                ...(id === currentId ? { isDefault: true } : {}),
-                ...(sharedEfforts && sharedEfforts.length > 0 ? { reasoningEfforts: sharedEfforts } : {}),
-              });
-            }
-          }
-
-          if (Array.isArray(result.configOptions)) {
-            for (const opt of result.configOptions) {
-              if ((opt?.category === "model" || opt?.id === "model") && Array.isArray(opt.options)) {
-                for (const o of opt.options) {
-                  const id = String(o?.value || o?.id || "").trim();
-                  if (!id || seen.has(id)) continue;
-                  seen.add(id);
-                  models.push({
-                    id,
-                    label: String(o?.name || id),
-                    ...(typeof o?.description === "string" ? { description: o.description } : {}),
-                    ...(sharedEfforts && sharedEfforts.length > 0 ? { reasoningEfforts: sharedEfforts } : {}),
-                  });
-                }
-              }
-            }
-          }
-
-          finish({
-            profileId: profile.id,
-            status: models.length > 1 ? "live" : "default_only",
-            models,
-          });
+          finish(parseAcpSessionModels(profile, msg.result));
         }
       } catch {}
     });
@@ -289,18 +363,37 @@ export async function discoverHarnessModels(
   probeEnv: ProbeEnv = {},
   cwd: string = process.cwd(),
   healthSnapshot?: ModelHealthSnapshot | null,
+  opts: DiscoverModelsOptions = {},
 ): Promise<HarnessModelsResult> {
-  const probe = probeHarnessProfile(profile, { ...probeEnv, checkVersion: false });
+  const keychainRefs = opts.keychain ? new Set(opts.keychain.listRefs()) : probeEnv.keychainRefs;
+  const probe = probeHarnessProfile(profile, {
+    ...probeEnv,
+    ...(keychainRefs ? { keychainRefs } : {}),
+    checkVersion: false,
+  });
   const execPath = probe.bridgePath ?? probe.cliPath;
   if (probe.cliStatus === "missing" || !execPath) {
     return defaultOnly(profile, "not_installed", `${profile.name} CLI not found`);
   }
 
-  const env = probeEnv.env ?? process.env;
+  // P1-4: Use the exact same isolated credential/environment resolution as HarnessManager.startSession()
+  let env: NodeJS.ProcessEnv;
+  try {
+    env = buildHarnessEnv(
+      profile,
+      execPath,
+      probeEnv.env ?? process.env,
+      opts.keychain ?? null,
+      opts.policy ?? null,
+    ).env;
+  } catch (err) {
+    return defaultOnly(profile, "auth_required", (err as Error).message);
+  }
   const homeDir = probeEnv.homeDir ?? os.homedir();
 
   const enrichWithHealth = (base: HarnessModelsResult): HarnessModelsResult => {
-    const configured = profile.id === "codex" ? readCodexConfiguredDefault(homeDir) : null;
+    const configured =
+      base.configuredDefaultModel ?? (profile.id === "codex" ? readCodexConfiguredDefault(homeDir) : null);
     const verifiedModels = healthSnapshot?.verifiedModels ?? [];
     const unavailableModels = healthSnapshot?.unavailableModels ?? [];
     const unavailMap = new Map(unavailableModels.map(u => [u.id, u]));
@@ -317,9 +410,13 @@ export async function discoverHarnessModels(
       defaultModelWarning = `${configured}: ${reason}`;
     }
 
+    const matchedLabel = resolvedDefaultModel
+      ? base.models.find(m => m.id === resolvedDefaultModel)?.label || resolvedDefaultModel
+      : undefined;
+
     const models = base.models.map(m => {
-      if (m.id === "" && resolvedDefaultModel) {
-        return { ...m, label: `${profile.name} Default (${resolvedDefaultModel})` };
+      if (m.id === "" && matchedLabel) {
+        return { ...m, label: `${profile.name} Default (${matchedLabel})` };
       }
       return m;
     });
@@ -355,7 +452,9 @@ export async function discoverHarnessModels(
   }
 
   if (probe.effectiveTransport === "acp") {
-    return enrichWithHealth(await queryAcpModels(profile, execPath, profile.arguments, cwd, env));
+    return enrichWithHealth(
+      await queryAcpModels(profile, execPath, profile.arguments, cwd, env, opts.timeoutMs ?? 25_000),
+    );
   }
 
   return enrichWithHealth(defaultOnly(profile, "default_only"));

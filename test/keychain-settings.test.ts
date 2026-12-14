@@ -501,3 +501,307 @@ test("V-06.2: Native OS Keychain round-trip (and Windows clean-room Cyrillic+spa
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("V-06.2.1: ACP model discovery timeout vs live, unified isolated env, catalog preservation & live-session harvesting", async () => {
+  const tmp = makeTempDir("adept-v0621-disc-");
+  const hostDir = path.join(tmp, "host");
+  const projDir = path.join(tmp, "proj");
+  fs.mkdirSync(projDir, { recursive: true });
+
+  // Deterministic slow mock ACP script that emits availableModels + currentModelId + contextWindow
+  const slowAcpScript = path.join(tmp, "slow-acp.mjs");
+  fs.writeFileSync(
+    slowAcpScript,
+    `
+import { createInterface } from "node:readline";
+const delayMs = Number(process.env.MOCK_HARNESS_DELAY_MS || "0");
+const rl = createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\\n");
+rl.on("line", line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "slow-acp", version: "1.0" } } });
+  } else if (msg.method === "session/new") {
+    setTimeout(() => {
+      send({
+        id: msg.id,
+        result: {
+          sessionId: "sess-slow-1",
+          models: {
+            currentModelId: "vendor/M3.1-Flash",
+            availableModels: [
+              { modelId: "vendor/M4", name: "M4", contextWindow: 400000 },
+              { modelId: "vendor/M3.1-Flash", name: "M3.1-Flash", contextWindow: 400000 },
+              { modelId: "vendor/M3", name: "M3", contextWindow: 512000 },
+            ],
+          },
+          configOptions: [
+            {
+              id: "thought_level",
+              category: "thought_level",
+              options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+            },
+          ],
+        },
+      });
+    }, delayMs);
+  }
+});
+`,
+    "utf8",
+  );
+
+  const keychain = new InMemoryKeychainBackend();
+  const server = new HostServer(
+    hostDir,
+    { env: { ...process.env, MOCK_HARNESS_DELAY_MS: "500" } },
+    { keychain },
+  );
+  const info = await server.listen();
+  const { client: ipc } = await HostClient.connect({
+    hostDir,
+    transport: "ipc",
+    ipcEndpointOverride: info.ipcEndpoint,
+    tokenOverride: server.token,
+  });
+
+  try {
+    await ipc.request("harness.profile.register", {
+      profile: {
+        id: "acp:slow-models",
+        name: "Slow Models ACP",
+        builtin: false,
+        tier: "experimental",
+        transport: "acp",
+        executable: process.execPath,
+        arguments: [slowAcpScript],
+        envRefs: [],
+      },
+    });
+
+    // 1. Short timeout (< 500ms delay) -> status: "timeout" with explicit message
+    const timedOut = await ipc.request<any>("harness.models.list", {
+      profileId: "acp:slow-models",
+      refresh: true,
+      timeoutMs: 250,
+    });
+    assert.equal(timedOut.status, "timeout");
+    assert.ok(String(timedOut.message || "").includes("Timed out"));
+
+    // 2. Sufficient timeout -> status: "live" with all models, friendly Default label, contextWindow & efforts
+    const live = await ipc.request<any>("harness.models.list", {
+      profileId: "acp:slow-models",
+      refresh: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(live.status, "live");
+    assert.equal(live.configuredDefaultModel, "vendor/M3.1-Flash");
+    assert.equal(live.models[0].label, "Slow Models ACP Default (M3.1-Flash)");
+    assert.equal(live.models.find((m: any) => m.id === "vendor/M3")?.contextWindow, 512000);
+    assert.deepEqual(live.models.find((m: any) => m.id === "vendor/M4")?.reasoningEfforts, ["low", "medium", "high"]);
+
+    // 3. Subsequent refresh timeout preserves last known good catalog while surfacing timeout warning
+    const preserved = await ipc.request<any>("harness.models.list", {
+      profileId: "acp:slow-models",
+      refresh: true,
+      timeoutMs: 250,
+    });
+    assert.equal(preserved.status, "timeout");
+    assert.ok(preserved.models.some((m: any) => m.id === "vendor/M4"), "Previous live models must be preserved on refresh timeout");
+
+    // 4. Live ACP session harvests availableModels directly into HostServer model cache
+    await ipc.request("harness.profile.register", {
+      profile: {
+        id: "acp:harvest-models",
+        name: "Harvest ACP",
+        builtin: false,
+        tier: "experimental",
+        transport: "acp",
+        executable: process.execPath,
+        arguments: [slowAcpScript],
+        envRefs: [],
+      },
+    });
+    const opened = await ipc.request<{ projectId: string }>("host.projects.open", { root: projDir });
+    await ipc.request(
+      "harness.session.start",
+      { profileId: "acp:harvest-models", permissionMode: "supervised", allowUnverifiedAuth: true },
+      { projectId: opened.projectId },
+    );
+    const allCached = await ipc.request<{ byProfile: Record<string, any> }>("harness.models.list", {});
+    assert.equal(allCached.byProfile["acp:harvest-models"]?.status, "live");
+    assert.ok(
+      allCached.byProfile["acp:harvest-models"]?.models?.some((m: any) => m.id === "vendor/M3.1-Flash"),
+      "Live ACP session must harvest availableModels into model cache",
+    );
+  } finally {
+    ipc.close();
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+  }
+});
+
+test("V-06.2.1: Packaged clean-room host-daemon runs harness.conformance.run outside repo (Cyrillic+spaces path)", async () => {
+  const tmp = makeTempDir("adept-v0621-pkg-");
+  const cleanDir = path.join(tmp, "Тест Пробел Packaged");
+  const hostDir = path.join(tmp, "host");
+  fs.mkdirSync(cleanDir, { recursive: true });
+  fs.mkdirSync(hostDir, { recursive: true });
+
+  const daemonSrc = path.resolve("dist", "host-daemon.mjs");
+  const acpSrc = path.resolve("dist", "mock-acp-agent.mjs");
+  const codexSrc = path.resolve("dist", "mock-codex-agent.mjs");
+  assert.ok(fs.existsSync(daemonSrc), "dist/host-daemon.mjs must exist");
+  assert.ok(fs.existsSync(acpSrc), "dist/mock-acp-agent.mjs must exist");
+  assert.ok(fs.existsSync(codexSrc), "dist/mock-codex-agent.mjs must exist");
+
+  const cleanDist = path.join(cleanDir, "dist");
+  const cleanPy = path.join(cleanDir, "packages", "science", "python");
+  fs.mkdirSync(cleanDist, { recursive: true });
+  fs.mkdirSync(cleanPy, { recursive: true });
+
+  fs.copyFileSync(daemonSrc, path.join(cleanDist, "host-daemon.mjs"));
+  fs.copyFileSync(acpSrc, path.join(cleanDist, "mock-acp-agent.mjs"));
+  fs.copyFileSync(codexSrc, path.join(cleanDist, "mock-codex-agent.mjs"));
+  const distNodeModules = path.resolve("dist", "node_modules");
+  if (fs.existsSync(distNodeModules)) {
+    fs.cpSync(distNodeModules, path.join(cleanDist, "node_modules"), { recursive: true });
+  }
+  fs.cpSync(path.resolve("packages", "science", "python"), cleanPy, { recursive: true });
+
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, [path.join(cleanDist, "host-daemon.mjs"), hostDir], {
+    cwd: cleanDir,
+    env: { ...process.env, ADEPT_HOST_DIR: hostDir },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  try {
+    // Wait for session.key + ws.json
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(path.join(hostDir, "ws.json")) && fs.existsSync(path.join(hostDir, "session.key"))) {
+        break;
+      }
+      await new Promise(r => setTimeout(r, 80));
+    }
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc" });
+    try {
+      const acpRes = await client.request<any>("harness.conformance.run", { profileId: "minimax" });
+      assert.equal(acpRes.report.passed, true, "Packaged ACP conformance must pass outside repo");
+      const codexRes = await client.request<any>("harness.conformance.run", { profileId: "codex" });
+      assert.equal(codexRes.report.passed, true, "Packaged Codex conformance must pass outside repo");
+    } finally {
+      await client.request("host.shutdown").catch(() => {});
+      client.close();
+    }
+  } finally {
+    try {
+      child.kill();
+    } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 80 });
+  }
+});
+
+test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & independent lastLiveTurn tracking", async () => {
+  const tmp = makeTempDir("adept-v0621-plangate-");
+  const hostDir = path.join(tmp, "host");
+  const projDir = path.join(tmp, "proj");
+  fs.mkdirSync(projDir, { recursive: true });
+
+  const keychain = new InMemoryKeychainBackend();
+  const server = new HostServer(hostDir, {}, { keychain });
+  const info = await server.listen();
+  const { client: ipc } = await HostClient.connect({
+    hostDir,
+    transport: "ipc",
+    ipcEndpointOverride: info.ipcEndpoint,
+    tokenOverride: server.token,
+  });
+
+  try {
+    await ipc.request("harness.profile.register", {
+      profile: {
+        id: "acp:mock-pg",
+        name: "Mock PlanGate ACP",
+        builtin: false,
+        tier: "experimental",
+        transport: "acp",
+        executable: process.execPath,
+        arguments: [MOCK_ACP_SCRIPT],
+        envRefs: [],
+      },
+    });
+    const opened = await ipc.request<{ projectId: string }>("host.projects.open", { root: projDir });
+
+    // Raise ceiling to "full" via trusted IPC so we can test Plan Gate blocking auto-approval in "full" mode!
+    await ipc.request("host.config.update", {
+      patch: { maxPermissionCeiling: "full", requirePlanGateForMutating: true },
+    });
+
+    const sess1 = await ipc.request<{ sessionId: string }>(
+      "harness.session.start",
+      { profileId: "acp:mock-pg", permissionMode: "full", allowUnverifiedAuth: true },
+      { projectId: opened.projectId },
+    );
+
+    // 1. With requirePlanGateForMutating=true: mutating turn forces Plan Gate -> emits proposedPlan!
+    const tPlan = await ipc.request<any>(
+      "harness.turn.send",
+      { sessionId: sess1.sessionId, prompt: "Edit solver.py", mutating: true, awaitCompletion: true },
+      { projectId: opened.projectId },
+    );
+    assert.ok(tPlan.proposedPlan, "mutating turn without approved plan must trigger Plan Gate");
+
+    // 2. Also verify lastLiveTurnAt & lastLiveTurnModel recorded independently of liveVerified
+    const diags = await ipc.request<{ diagnostics: Record<string, any> }>("harness.diagnostics.list", {});
+    assert.ok(diags.diagnostics["acp:mock-pg"]?.lastLiveTurnAt, "lastLiveTurnAt must be recorded on completed turn");
+    assert.equal(diags.diagnostics["acp:mock-pg"]?.liveVerified, undefined, "liveVerified must remain separate from regular turns");
+
+    // 3. With requirePlanGateForMutating=true and NO approved plan, [APPROVAL] mutating tool is NOT auto-approved even in "full" mode
+    await ipc.request("harness.events.subscribe", {}, { projectId: opened.projectId });
+    let planGateApprovalSeen = false;
+    ipc.onAnyEvent(ev => {
+      if (ev.topic === "harness.event" && (ev.payload as any)?.type === "approval.requested") {
+        const p = ev.payload as any;
+        if (String(p.summary || "").includes("[Plan Gate]")) {
+          planGateApprovalSeen = true;
+          void ipc.request(
+            "harness.approval.decide",
+            { approvalId: p.approvalId, decision: "allow-once" },
+            { projectId: opened.projectId },
+          );
+        }
+      }
+    });
+    const tApprovalBlocked = await ipc.request<any>(
+      "harness.turn.send",
+      { sessionId: sess1.sessionId, prompt: "[APPROVAL] edit file", awaitCompletion: true },
+      { projectId: opened.projectId },
+    );
+    assert.equal(tApprovalBlocked.outcome, "completed");
+    assert.equal(planGateApprovalSeen, true, "Plan Gate must block auto-approval on mutating tools when requirePlanGateForMutating=true");
+
+    // 4. Switch requirePlanGateForMutating=false -> mutating turn does NOT force Plan Gate
+    await ipc.request("host.config.update", {
+      patch: { requirePlanGateForMutating: false },
+    });
+    const sess2 = await ipc.request<{ sessionId: string }>(
+      "harness.session.start",
+      { profileId: "acp:mock-pg", permissionMode: "full", allowUnverifiedAuth: true },
+      { projectId: opened.projectId },
+    );
+    const tDirect = await ipc.request<any>(
+      "harness.turn.send",
+      { sessionId: sess2.sessionId, prompt: "Edit solver.py directly", mutating: true, awaitCompletion: true },
+      { projectId: opened.projectId },
+    );
+    assert.equal(tDirect.proposedPlan, undefined, "requirePlanGateForMutating=false must not force Plan Gate");
+  } finally {
+    ipc.close();
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+  }
+});
