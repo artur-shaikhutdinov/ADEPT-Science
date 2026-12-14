@@ -1540,26 +1540,75 @@ export const resultManifestV2CheckSchema = z.object({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const resultManifestV2Schema = z.object({
-  schema: z.literal(2),
-  attempt: z.object({
-    attemptId: z.string().trim().min(1).max(256),
-    inputRevision: sha256Schema,
-    source: sha256Schema,
-    environment: sha256Schema,
-  }),
-  bindingId: bindingIdSchema,
-  domain: z.enum(["physics", "engineering", "mathematics", "cs_ml", "general"]).optional(),
-  sourceDigest: sha256Schema,
-  environmentDigest: sha256Schema,
-  inputDigests: z.record(z.string(), sha256Schema),
-  artifacts: z.array(typedArtifactRefSchema).min(1),
-  primaryArtifactId: z.string().trim().min(1).max(256).optional(),
-  checks: z.array(resultManifestV2CheckSchema),
-  reproducibility: reproducibilitySpecSchema,
-  execution: executionSpecSchema.optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-});
+export function checkManifestV2ProvenanceInvariants(m: ResultManifestV2): string[] {
+  const issues: string[] = [];
+  if (m.attempt.source !== m.sourceDigest) {
+    issues.push(`attempt.source (${m.attempt.source.slice(0, 12)}) !== sourceDigest (${m.sourceDigest.slice(0, 12)})`);
+  }
+  if (m.execution && m.execution.sourceDigest !== m.sourceDigest) {
+    issues.push(
+      `execution.sourceDigest (${m.execution.sourceDigest.slice(0, 12)}) !== sourceDigest (${m.sourceDigest.slice(0, 12)})`,
+    );
+  }
+  if (m.attempt.environment !== m.environmentDigest) {
+    issues.push(
+      `attempt.environment (${m.attempt.environment.slice(0, 12)}) !== environmentDigest (${m.environmentDigest.slice(0, 12)})`,
+    );
+  }
+  if (m.reproducibility.environmentDigest !== m.environmentDigest) {
+    issues.push(
+      `reproducibility.environmentDigest (${m.reproducibility.environmentDigest.slice(0, 12)}) !== environmentDigest (${m.environmentDigest.slice(0, 12)})`,
+    );
+  }
+  if (m.execution && m.execution.environmentDigest !== m.environmentDigest) {
+    issues.push(
+      `execution.environmentDigest (${m.execution.environmentDigest.slice(0, 12)}) !== environmentDigest (${m.environmentDigest.slice(0, 12)})`,
+    );
+  }
+  return issues;
+}
+
+export function assertManifestV2ProvenanceInvariants(m: ResultManifestV2): void {
+  const issues = checkManifestV2ProvenanceInvariants(m);
+  if (issues.length > 0) {
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "ResultManifest v2 provenance mismatch: " + issues.join("; "),
+      { issues },
+    );
+  }
+}
+
+export const resultManifestV2Schema = z
+  .object({
+    schema: z.literal(2),
+    attempt: z.object({
+      attemptId: z.string().trim().min(1).max(256),
+      inputRevision: sha256Schema,
+      source: sha256Schema,
+      environment: sha256Schema,
+    }),
+    bindingId: bindingIdSchema,
+    domain: z.enum(["physics", "engineering", "mathematics", "cs_ml", "general"]).optional(),
+    sourceDigest: sha256Schema,
+    environmentDigest: sha256Schema,
+    inputDigests: z.record(z.string(), sha256Schema),
+    artifacts: z.array(typedArtifactRefSchema).min(1),
+    primaryArtifactId: z.string().trim().min(1).max(256).optional(),
+    checks: z.array(resultManifestV2CheckSchema),
+    reproducibility: reproducibilitySpecSchema,
+    execution: executionSpecSchema.optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  })
+  .superRefine((m, ctx) => {
+    const issues = checkManifestV2ProvenanceInvariants(m as ResultManifestV2);
+    for (const msg of issues) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: msg,
+      });
+    }
+  });
 
 export const epistemicNodeRecordSchema = z.object({
   nodeId: z.string().trim().min(1).max(256),

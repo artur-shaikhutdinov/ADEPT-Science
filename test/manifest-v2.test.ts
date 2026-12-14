@@ -979,3 +979,216 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
     fs.rmSync(projDir, { recursive: true, force: true });
   }
 });
+
+test("V-06.1.2 P0-1: Contradictory provenance digests are rejected at finishV2 and Project.restore", () => {
+  const dir = makeTempDir("adept-v0612-prov-");
+  try {
+    const p = new Project(dir);
+    try {
+      const inpHash = p.json({ x: 1 });
+      const src1 = p.put(Buffer.from("console.log(1)\n", "utf8"));
+      const src2 = p.put(Buffer.from("console.log(2)\n", "utf8"));
+      const env1 = p.json({ runtime: "node", version: process.version });
+      const env2 = p.json({ runtime: "node", version: "v18.0.0-other" });
+      const artHash = p.put(Buffer.from("1\n", "utf8"));
+
+      p.commit({ requestId: "t/1", type: "BindingTargetChanged", data: { bindingId: "demo.prov", target: inpHash } });
+      p.commit({
+        requestId: "a1/start",
+        type: "RunRequested",
+        data: { attempt: "A1", bindingId: "demo.prov", target: inpHash, source: src1, environment: env2 },
+      });
+
+      // Experiment 1: reproducibility.environmentDigest points to current env1 while attempt/manifest use env2 -> MUST FAIL
+      assert.throws(
+        () =>
+          p.finishV2("a1/finish-bad-env", {
+            schema: 2,
+            attempt: { attemptId: "A1", inputRevision: inpHash, source: src1, environment: env2 },
+            bindingId: "demo.prov",
+            sourceDigest: src1,
+            environmentDigest: env2,
+            inputDigests: { target: inpHash },
+            primaryArtifactId: "val",
+            artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "v", digest: artHash, packaged: true, value: 1 }],
+            checks: [],
+            reproducibility: {
+              criterion: "numerical",
+              conditions: ["deterministic_local"],
+              seeds: {},
+              knownNondeterminism: [],
+              environmentDigest: env1, // contradictory!
+            },
+            execution: {
+              engineId: "adept.script.node",
+              engineVersion: "v18.0.0",
+              entrypoint: "entrypoint.mjs",
+              sourceDigest: src1,
+              environmentDigest: env2,
+            },
+          }),
+        (err: any) => err?.failure?.code === "INVALID_REQUEST",
+      );
+
+      // Experiment 2: execution.sourceDigest points to different source src2 -> MUST FAIL
+      assert.throws(
+        () =>
+          p.finishV2("a1/finish-bad-src", {
+            schema: 2,
+            attempt: { attemptId: "A1", inputRevision: inpHash, source: src1, environment: env2 },
+            bindingId: "demo.prov",
+            sourceDigest: src1,
+            environmentDigest: env2,
+            inputDigests: { target: inpHash },
+            primaryArtifactId: "val",
+            artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "v", digest: artHash, packaged: true, value: 1 }],
+            checks: [],
+            reproducibility: {
+              criterion: "numerical",
+              conditions: ["deterministic_local"],
+              seeds: {},
+              knownNondeterminism: [],
+              environmentDigest: env2,
+            },
+            execution: {
+              engineId: "adept.script.node",
+              engineVersion: "v18.0.0",
+              entrypoint: "entrypoint.mjs",
+              sourceDigest: src2, // contradictory!
+              environmentDigest: env2,
+            },
+          }),
+        (err: any) => err?.failure?.code === "INVALID_REQUEST",
+      );
+
+      // Confirm neither contradictory attempt was committed to the journal
+      assert.equal(p.results.has("A1"), false);
+
+      // Commit a valid V2 result, archive, tamper archive manifest with contradictory digest -> Project.restore MUST REJECT
+      p.finishV2("a1/finish-ok", {
+        schema: 2,
+        attempt: { attemptId: "A1", inputRevision: inpHash, source: src1, environment: env2 },
+        bindingId: "demo.prov",
+        sourceDigest: src1,
+        environmentDigest: env2,
+        inputDigests: { target: inpHash },
+        primaryArtifactId: "val",
+        artifacts: [{ artifactSchemaVersion: 1, artifactId: "val", kind: "quantity", label: "v", digest: artHash, packaged: true, value: 1 }],
+        checks: [],
+        reproducibility: {
+          criterion: "numerical",
+          conditions: ["deterministic_local"],
+          seeds: {},
+          knownNondeterminism: [],
+          environmentDigest: env2,
+        },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: "v18.0.0",
+          entrypoint: "entrypoint.mjs",
+          sourceDigest: src1,
+          environmentDigest: env2,
+        },
+      });
+      const archivePath = path.join(dir, "valid.archive.json");
+      p.archive(archivePath);
+
+      // Tamper the archived manifest JSON to introduce contradictory execution.sourceDigest
+      const arch = JSON.parse(fs.readFileSync(archivePath, "utf8"));
+      const commitEv = arch.events.find((e: any) => e.type === "ResultCommitted");
+      const origManifest = JSON.parse(Buffer.from(arch.objects[commitEv.data.manifest], "base64").toString("utf8"));
+      origManifest.execution.sourceDigest = src2;
+      const tamperedBuf = Buffer.from(JSON.stringify(origManifest), "utf8");
+      const tamperedHash = digest(tamperedBuf);
+      arch.objects[tamperedHash] = tamperedBuf.toString("base64");
+      arch.objects[src2] = Buffer.from("console.log(2)\n", "utf8").toString("base64");
+      commitEv.data.manifest = tamperedHash;
+      const tamperedArchive = path.join(dir, "tampered.archive.json");
+      fs.writeFileSync(tamperedArchive, JSON.stringify(arch), "utf8");
+
+      assert.throws(() => Project.restore(tamperedArchive, path.join(dir, "restored-tampered")));
+    } finally {
+      p.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("V-06.1.2 P1-1: Metrology preserves absolute vs interval temperature semantics", async () => {
+  const worker = new ScienceWorkerClient();
+
+  // 1. 20 °C + 9 Δ°F -> °F = 77 °F (absolute)
+  const absPlusDelta = await worker.propagateUncertainty({
+    formula: "t + dt",
+    inputs: [
+      { name: "t", value: 20.0, uncertainty: 0.1, unit: "degC" },
+      { name: "dt", value: 9.0, uncertainty: 0.18, unit: "delta_degF" },
+    ],
+    outputUnit: "degF",
+    monteCarloSamples: 10000,
+    seed: 201,
+  });
+  assert.ok(Math.abs(absPlusDelta.value - 77.0) < 1e-6);
+  assert.equal(absPlusDelta.temperatureSemantics, "absolute");
+
+  // 2. 68 °F - 10 °C -> Δ°C = 10 delta_degC (interval)
+  const diffToDelta = await worker.propagateUncertainty({
+    formula: "t1 - t2",
+    inputs: [
+      { name: "t1", value: 68.0, uncertainty: 0.18, unit: "degF" },
+      { name: "t2", value: 10.0, uncertainty: 0.1, unit: "degC" },
+    ],
+    outputUnit: "delta_degC",
+    monteCarloSamples: 10000,
+    seed: 202,
+  });
+  assert.ok(Math.abs(diffToDelta.value - 10.0) < 1e-6);
+  assert.equal(diffToDelta.temperatureSemantics, "interval");
+
+  // 3. 68 °F - 10 °C -> °C MUST FAIL and suggest delta_degC
+  await assert.rejects(
+    () =>
+      worker.propagateUncertainty({
+        formula: "t1 - t2",
+        inputs: [
+          { name: "t1", value: 68.0, uncertainty: 0.18, unit: "degF" },
+          { name: "t2", value: 10.0, uncertainty: 0.1, unit: "degC" },
+        ],
+        outputUnit: "degC",
+        monteCarloSamples: 5000,
+        seed: 203,
+      }),
+    /delta_degC/,
+  );
+
+  // 4. 20 °C + 10 °C -> °C MUST FAIL (ambiguous sum of two absolute temperatures)
+  await assert.rejects(
+    () =>
+      worker.propagateUncertainty({
+        formula: "t1 + t2",
+        inputs: [
+          { name: "t1", value: 20.0, uncertainty: 0.1, unit: "degC" },
+          { name: "t2", value: 10.0, uncertainty: 0.1, unit: "degC" },
+        ],
+        outputUnit: "degC",
+        monteCarloSamples: 5000,
+        seed: 204,
+      }),
+    /Ambiguous combination of absolute temperatures/,
+  );
+
+  // 5. Affine midpoint (20 °C + 40 °C) / 2 -> °C = 30 °C (absolute)
+  const midpoint = await worker.propagateUncertainty({
+    formula: "(t1 + t2) / 2",
+    inputs: [
+      { name: "t1", value: 20.0, uncertainty: 0.2, unit: "degC" },
+      { name: "t2", value: 40.0, uncertainty: 0.2, unit: "degC" },
+    ],
+    outputUnit: "degC",
+    monteCarloSamples: 10000,
+    seed: 205,
+  });
+  assert.ok(Math.abs(midpoint.value - 30.0) < 1e-6);
+  assert.equal(midpoint.temperatureSemantics, "absolute");
+});

@@ -440,6 +440,101 @@ def _delta_unit_name(unit_obj) -> str:
     return "delta_" + s
 
 
+def _temp_input_kind(unit_str):
+    if not unit_str:
+        return None
+    low = str(unit_str).strip().lower()
+    if low.startswith("delta_") or low in ("Δ°c", "Δ°f", "Δk"):
+        try:
+            q = ureg.Quantity(1.0, unit_str)
+            if q.is_compatible_with("kelvin"):
+                return "delta"
+        except Exception:
+            pass
+    if _is_offset_unit(unit_str):
+        try:
+            if ureg.Quantity(0.0, unit_str).is_compatible_with("kelvin"):
+                return "absolute_offset"
+        except Exception:
+            pass
+    try:
+        q = ureg.Quantity(1.0, unit_str)
+        if q.is_compatible_with("kelvin"):
+            if str(q.units).startswith("delta_"):
+                return "delta"
+            return "absolute_kelvin"
+    except Exception:
+        pass
+    return None
+
+
+def _analyze_temperature_semantics(formula_str: str, sym_temp_kind: dict):
+    """Affine-space analyzer for temperature expressions.
+
+    Returns (is_pure_temp: bool, alpha: float, used_offset_abs: bool) where:
+      - alpha == 0.0  => temperature interval / difference (e.g., T2 - T1, dT1 + dT2)
+      - alpha == 1.0  => absolute temperature (e.g., T1 + dT, (T1 + T2) / 2)
+      - other alpha   => physically ambiguous combination of absolute temperatures (e.g., T1 + T2 => alpha=2)
+    """
+    tree = ast.parse(formula_str.strip(), mode="eval")
+
+    def visit(node):
+        if isinstance(node, ast.Expression):
+            return visit(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return (False, 0.0, False, float(node.value))
+        if isinstance(node, ast.Name):
+            kind = sym_temp_kind.get(node.id)
+            if kind == "delta":
+                return (True, 0.0, False, None)
+            if kind == "absolute_offset":
+                return (True, 1.0, True, None)
+            if kind == "absolute_kelvin":
+                return (True, 1.0, False, None)
+            return (False, 0.0, False, None)
+        if isinstance(node, ast.UnaryOp):
+            is_t, alpha, off, val = visit(node.operand)
+            if isinstance(node.op, ast.UAdd):
+                return (is_t, alpha, off, val)
+            if isinstance(node.op, ast.USub):
+                return (is_t, -alpha, off, (-val if val is not None else None))
+            return (False, 0.0, False, None)
+        if isinstance(node, ast.BinOp):
+            lt, la, lo, lv = visit(node.left)
+            rt, ra, ro, rv = visit(node.right)
+            if isinstance(node.op, ast.Add):
+                if lt and rt:
+                    return (True, la + ra, lo or ro, None)
+                if not lt and not rt and lv is not None and rv is not None:
+                    return (False, 0.0, False, lv + rv)
+                return (lt or rt, la + ra, lo or ro, None)
+            if isinstance(node.op, ast.Sub):
+                if lt and rt:
+                    return (True, la - ra, lo or ro, None)
+                if not lt and not rt and lv is not None and rv is not None:
+                    return (False, 0.0, False, lv - rv)
+                return (lt or rt, la - ra, lo or ro, None)
+            if isinstance(node.op, ast.Mult):
+                if lt and not rt and rv is not None:
+                    return (True, la * rv, lo, None)
+                if rt and not lt and lv is not None:
+                    return (True, ra * lv, ro, None)
+                if not lt and not rt and lv is not None and rv is not None:
+                    return (False, 0.0, False, lv * rv)
+                return (False, 0.0, False, None)
+            if isinstance(node.op, ast.Div):
+                if lt and not rt and rv is not None and rv != 0.0:
+                    return (True, la / rv, lo, None)
+                if not lt and not rt and lv is not None and rv is not None and rv != 0.0:
+                    return (False, 0.0, False, lv / rv)
+                return (False, 0.0, False, None)
+            return (False, 0.0, False, None)
+        return (False, 0.0, False, None)
+
+    is_t, alpha, off, _ = visit(tree)
+    return is_t, alpha, off
+
+
 def action_metrology_propagate_uncertainty(params):
     formula_str = str(params["formula"])
     raw_inputs = params.get("inputs") or []
@@ -514,6 +609,8 @@ def action_metrology_propagate_uncertainty(params):
     out_scale = 1.0
     out_offset = 0.0
     y_nom = y_nom_si
+    temp_semantics = None
+    sym_temp_kind = {n: _temp_input_kind(u) for n, u in zip(names, orig_units)}
     if any(u is not None for u in units_si):
         try:
             q_si_inputs = [
@@ -537,17 +634,58 @@ def action_metrology_propagate_uncertainty(params):
             if hasattr(q_out_si, "units"):
                 q_out_base = q_out_si.to_base_units()
                 y_nom_si = float(q_out_base.magnitude)
+
+                # Preserve absolute vs interval temperature semantics (P1-1)
+                if q_out_base.is_compatible_with("kelvin"):
+                    is_pure_temp, alpha, _used_offset_abs = _analyze_temperature_semantics(formula_str, sym_temp_kind)
+                    if is_pure_temp:
+                        if abs(alpha) < 1e-9:
+                            temp_semantics = "interval"
+                        elif abs(alpha - 1.0) < 1e-9:
+                            temp_semantics = "absolute"
+                        else:
+                            raise ValueError(
+                                f"Ambiguous combination of absolute temperatures (affine weight {alpha:g}): "
+                                "convert one operand to a temperature interval (e.g. 'delta_degC' or 'delta_degF') "
+                                "or express an explicit affine combination."
+                            )
+
                 if output_unit:
-                    q_target = q_out_base.to(str(output_unit))
-                    y_nom = float(q_target.magnitude)
-                    resolved_unit = str(q_target.units)
-                    if _is_offset_unit(str(output_unit)):
-                        delta_out = _delta_unit_name(q_target.units)
-                        out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(delta_out).magnitude)
-                        out_offset = y_nom - y_nom_si * out_scale
-                    else:
+                    out_temp_kind = _temp_input_kind(str(output_unit))
+                    if temp_semantics == "interval" and out_temp_kind == "absolute_offset":
+                        canon_u = str(ureg.Unit(str(output_unit)))
+                        suggested = (
+                            "delta_degC"
+                            if "celsius" in canon_u.lower()
+                            else "delta_degF"
+                            if "fahrenheit" in canon_u.lower()
+                            else _delta_unit_name(canon_u)
+                        )
+                        raise ValueError(
+                            f"Temperature difference (interval) cannot be converted to absolute unit '{output_unit}'; "
+                            f"use '{suggested}' (or 'K') instead."
+                        )
+                    if temp_semantics == "absolute" and out_temp_kind == "delta":
+                        raise ValueError(
+                            f"Absolute temperature cannot be expressed as temperature interval '{output_unit}'."
+                        )
+
+                    if temp_semantics == "interval" and out_temp_kind == "delta":
                         out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(str(output_unit)).magnitude)
                         out_offset = 0.0
+                        y_nom = y_nom_si * out_scale
+                        resolved_unit = str(ureg.Unit(str(output_unit)))
+                    else:
+                        q_target = q_out_base.to(str(output_unit))
+                        y_nom = float(q_target.magnitude)
+                        resolved_unit = str(q_target.units)
+                        if _is_offset_unit(str(output_unit)):
+                            delta_out = _delta_unit_name(q_target.units)
+                            out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(delta_out).magnitude)
+                            out_offset = y_nom - y_nom_si * out_scale
+                        else:
+                            out_scale = float(ureg.Quantity(1.0, q_out_base.units).to(str(output_unit)).magnitude)
+                            out_offset = 0.0
                 else:
                     y_nom = y_nom_si
                     resolved_unit = str(q_out_base.units)
@@ -665,6 +803,7 @@ def action_metrology_propagate_uncertainty(params):
         "formulaLatex": sp.latex(expr),
         "value": y_nom,
         "unit": resolved_unit,
+        "temperatureSemantics": temp_semantics,
         "uncertaintyGUM": u_c,
         "expandedUncertaintyGUM": u_expanded,
         "coverageFactor": k_factor,
