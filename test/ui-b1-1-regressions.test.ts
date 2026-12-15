@@ -146,7 +146,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
 
     // Accept R2 in sample project, then re-run host.sample.open -> idempotent, preserves accepted=R2 and 3 attempts
     const sampleSum1 = await client.request<any>("project.inspect", {}, { projectId: sample.projectId });
-    assert.equal(sampleSum1.attempts.length, 3);
+    assert.equal(sampleSum1.attempts.length, 4);
     await client.request(
       "review.submit",
       {
@@ -167,7 +167,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
     assert.equal(sampleAgain.projectId, sample.projectId);
     const sampleSum2 = await client.request<any>("project.inspect", {}, { projectId: sample.projectId });
     assert.equal(sampleSum2.accepted, "R2");
-    assert.equal(sampleSum2.attempts.length, 3);
+    assert.equal(sampleSum2.attempts.length, 4);
   } finally {
     try {
       await client.request("host.shutdown");

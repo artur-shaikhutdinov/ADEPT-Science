@@ -1,3 +1,4 @@
+import {Catalog,EvidenceData} from "./DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
   AlertTriangle,
@@ -46,7 +47,7 @@ export type ReviewConflictBanner = {
   message: string;
 };
 
-type Props = {
+type Props = {dataProject:string;dataClient:any;importSignal:number;
   locale: Locale;
   width: number;
   isOverlay: boolean;
@@ -537,6 +538,7 @@ export function RightInspector(props: Props) {
 
         {props.tab === "evidence" && (
           <>
+            {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
             <input
               id="filter"
               type="search"
@@ -573,14 +575,7 @@ export function RightInspector(props: Props) {
                 {/* SELECTED RESULT FIRST: figure, source, checks right below sticky bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-                    {props.evidence.svg && (
-                      <img
-                        alt="Oscillator displacement over two periods"
-                        data-testid="evidence-figure"
-                        src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(props.evidence.svg)}
-                      />
-                    )}
-
+                    <EvidenceData key={props.dataProject+evidenceAttemptId} client={props.dataClient} pid={props.dataProject} locale={props.locale} ev={props.evidence} onOpen={props.onLoadEvidence} warning={selectedDerived?.eligibleForQuantitativeComparison?"":"⚠"}/>
                     <button
                       className="primary"
                       onClick={() => setSourceExpanded(true)}

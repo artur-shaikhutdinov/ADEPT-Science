@@ -222,6 +222,8 @@ function collectEventHashes(e: EventRecord): string[] {
     if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
   } else if (e.type === "TurnCompleted") {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
+  } else if (["DatasetRegistered","DatasetRevisionAdded"].includes(e.type)) {
+    if ((d.data as any).packaged) hashes.push(String(d.digest));
   } else if (e.type === "EpistemicNodeRecorded") {
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
@@ -1402,6 +1404,7 @@ export class Project {
 
   archive(file: string) {
     const reachable = this.reachableHashes();
+    if ([...reachable].reduce((n,h)=>n+fs.statSync(this.resolveObjectFile(h)).size,0)>64*1024*1024) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","Use export-dir for large projects");
     const objects = Object.fromEntries([...reachable].map(h => [h, this.bytes(h).toString("base64")]));
     if (fs.existsSync(file)) throw Error("Archive path already exists");
     publishFile(

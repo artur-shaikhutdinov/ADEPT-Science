@@ -57,6 +57,15 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if(cmd==="import-dir")return client.request("project.importDirectory",{src:path.resolve(args[0]),dest:path.resolve(args[1])})
+    if(cmd==="export-dir"){
+      const {projectId}=await openProject(client,args[0])
+      return client.request("project.exportDirectory",{dest:path.resolve(args[1])},{projectId})
+    }
+    if (cmd==="data"){
+      const {projectId}=await openProject(client,args[0])
+      return client.request(args[1],JSON.parse(args[2]||"{}"),{projectId,requestId:randomUUID()})
+    }
     if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
       const [root, first, second, ...rest] = args;
       if (!root) throw new ServiceError("INVALID_REQUEST", "Project path required");

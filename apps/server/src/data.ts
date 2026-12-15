@@ -1,0 +1,707 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+
+import { Project } from "../../../packages/storage/src/index.ts";
+import {
+  canonical,
+  digest,
+  scientificTableSchema,
+  ServiceError,
+} from "../../../packages/contracts/src/index.ts";
+import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+
+const worker = new ScienceWorkerClient();
+const script = path.join(path.dirname(worker.workerPath), "table_worker.py");
+const fp = fs.promises;
+const uid = () => randomUUID();
+function invalid(msg: string): never {
+  throw new ServiceError("INVALID_REQUEST", msg);
+}
+function cas(p: Project, h: string) {
+  if (!/^[a-f0-9]{64}$/.test(h)) invalid("Digest");
+  return path.join(p.dir, "objects", "sha256", h.slice(0, 2), h);
+}
+// A fixed buffer bounds native allocations even if GC is delayed during multi-GiB transfers.
+async function hash(file: string, dest?: string) {
+  const h = createHash("sha256");
+  const input = await fp.open(file, "r");
+  try {
+    const output = dest ? await fp.open(dest, "wx") : undefined;
+    try {
+      const buf = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        const { bytesRead } = await input.read(buf, 0, buf.length, null);
+        if (!bytesRead) break;
+        h.update(buf.subarray(0, bytesRead));
+        if (output)
+          for (let offset = 0; offset < bytesRead;) {
+            const { bytesWritten } = await output.write(buf, offset, bytesRead - offset, null);
+            if (!bytesWritten) throw Error("Short write");
+            offset += bytesWritten;
+          }
+      }
+      if (output) await output.sync();
+    } finally {
+      await output?.close();
+    }
+  } finally {
+    await input.close();
+  }
+  return h.digest("hex");
+}
+async function copy(src: string, dest: string) {
+  await fp.mkdir(path.dirname(dest), { recursive: true });
+  return hash(src, dest);
+}
+async function publish(p: Project, src: string, packaged = true) {
+  const tmp = path.join(p.dir, uid() + ".part");
+  try {
+    const h = packaged ? await copy(src, tmp) : await hash(src);
+    if (packaged) {
+      const dest = cas(p, h);
+      await fp.mkdir(path.dirname(dest), { recursive: true });
+      if (!fs.existsSync(dest)) await fp.rename(tmp, dest);
+      if ((await hash(dest)) !== h) throw new ServiceError("CORRUPT_STORE", "Digest mismatch");
+    }
+    return h;
+  } finally {
+    await fp.rm(tmp, { force: true });
+  }
+}
+const jobs = new Map<Project, any>();
+const uploads = new Map<string, { project: Project; file: string; local: boolean }>();
+function run(p: Project, args: any): Promise<any> {
+  if (jobs.get(p)?.state === "running") invalid("Operation running");
+  const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", script], {
+    windowsHide: true,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([key]) =>
+          /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|localappdata|appdata|lang|lc_all|virtual_env|ld_library_path)$/i.test(
+            key,
+          ),
+        ),
+      ),
+      OPENBLAS_NUM_THREADS: "1",
+      MKL_NUM_THREADS: "1",
+    },
+  });
+  const job = { id: uid(), state: "running", rows: 0, child };
+  jobs.set(p, job);
+  return new Promise((resolve, reject) => {
+    let buf = "",
+      err = "";
+    child.stdout.on("data", (b) => {
+      buf += b;
+      if (buf.length > 12000000) child.kill();
+    });
+    child.stderr.on("data", (b) => {
+      err = String(b);
+      if (+err) job.rows = +err;
+    });
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8");
+    child.once("error", reject);
+    child.once("close", (code) => {
+      job.state = "failed";
+      if (args.db && code !== 0) fs.rmSync(args.db + ".building", { force: true });
+      try {
+        if (code !== 0) invalid("Cancelled or failed: " + err.slice(-300));
+        const res = JSON.parse(buf);
+        if (res?.error) {
+          if (args.db) fs.rmSync(args.db + ".building", { force: true });
+          invalid(res.error);
+        }
+        job.state = "done";
+        resolve(res);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    child.stdin.end(JSON.stringify(args));
+  });
+}
+function history(p: Project): any[] {
+  return p.events
+    .filter((e) => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type))
+    .map((e) => e.data.data);
+}
+const link = (p: Project, h: string) => path.join(p.dir, "external-" + h + ".local");
+function source(p: Project, s: any) {
+  if (s?.attemptId) {
+    const a = p.results.get(s.attemptId)?.artifacts.find((a) => a.artifactId === s.artifactId);
+    if (a?.kind !== "table" || a.digest !== s.digest) invalid("Unknown table");
+    return { ...a, packaged: true, options: { format: a.format } };
+  }
+  const d = history(p).find(
+    (d) => d.datasetId === s?.datasetId && d.revision === s.revision && d.digest === s.digest,
+  );
+  if (!d) invalid("Unknown dataset revision");
+  return d;
+}
+async function indexArgs(p: Project, d: any, verify = false) {
+  const dir = path.join(p.dir, "indexes");
+  fs.mkdirSync(dir, { recursive: true });
+  const db = path.join(dir, d.digest + "-" + digest(canonical([d.options, d.columns])) + ".sqlite");
+  let file = cas(p, d.digest);
+  if (!d.packaged) {
+    const local = link(p, d.digest);
+    if (!fs.existsSync(local) || !fs.existsSync((file = fs.readFileSync(local, "utf8"))))
+      throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
+  }
+  if (!fs.existsSync(file))
+    throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Dataset missing");
+  if ((!fs.existsSync(db) || verify) && (await hash(file)) !== d.digest)
+    throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Changed dataset");
+  return { db, file, options: d.options, columns: d.columns };
+}
+async function register(p: Project, src: string, q: any, id: string) {
+  const options = q.options,
+    columns = scientificTableSchema.parse({ schema: "adept.table.v1", columns: q.columns, rows: [] }).columns;
+  const packaged = q.packaged !== false;
+  const size = (await fp.stat(src)).size;
+  const disk = await fp.statfs(p.dir);
+  if (disk.bavail * disk.bsize < size * (packaged ? 2 : 1)) invalid("Disk space");
+  const h = await publish(p, src, packaged);
+  const schemaDigest = digest(canonical({ columns, options }));
+  const log = history(p);
+  const datasetId = q.datasetId || uid();
+  if (!/^[a-z0-9_-]{1,64}$/.test(datasetId)) invalid("Dataset ID");
+  const previous = log.filter((r) => r.datasetId === datasetId).at(-1);
+  const same = log.find(
+    (r) => r.digest === h && r.schemaDigest === schemaDigest && (!q.datasetId || r.datasetId === datasetId),
+  );
+  if (same) return same;
+  if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
+  const revision = (previous?.revision || 0) + 1;
+  const data = {
+    datasetId,
+    revision,
+    digest: h,
+    bytes: size,
+    columns,
+    options,
+    schemaDigest,
+    packaged,
+    label: String(q.label || datasetId),
+    author: q.author || "",
+    method: q.method || "",
+    license: q.license || "",
+    source: q.origin || "",
+    createdAt: new Date().toISOString(),
+    rowCount: 0,
+    validated: true,
+  };
+  if (!packaged) fs.writeFileSync(link(p, h), path.resolve(src));
+  const args = await indexArgs(p, data);
+  data.rowCount = await run(p, { action: "index", ...args });
+  if (!packaged && (await hash(src)) !== h) invalid("Changed during import");
+  if (
+    history(p)
+      .filter((r) => r.datasetId === datasetId)
+      .at(-1)?.revision !== previous?.revision
+  )
+    invalid("Revision conflict");
+  if (!packaged && (await hash(src)) !== h) {
+    await fp.rm(args.db, { force: true });
+    invalid("Source changed during indexing");
+  }
+  const nodeId = "ep:dataset:" + datasetId + ":" + revision;
+  p.commit({
+    type: previous ? "DatasetRevisionAdded" : "DatasetRegistered",
+    requestId: id,
+    data: {
+      kind: "dataset",
+      nodeId,
+      label: data.label,
+      digest: h,
+      data,
+      edges: previous
+        ? [{ kind: "supersedes", targetId: "ep:dataset:" + datasetId + ":" + previous.revision }]
+        : [],
+    },
+  });
+  return data;
+}
+export async function dataRpc(
+  p: Project,
+  method: string,
+  q: any,
+  id: string = uid(),
+  local = false,
+): Promise<any> {
+  if (method.startsWith("data.operation.")) {
+    const job = jobs.get(p);
+    if (!job) return { state: "idle" };
+    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id)) job.child.kill();
+    return { id: job.id, state: job.state, rows: job.rows };
+  }
+  if (method === "dataset.list") return [...new Map(history(p).map((d) => [d.datasetId, d])).values()];
+  if (method === "dataset.history") return history(p).filter((d) => d.datasetId === q.datasetId);
+  if (method.startsWith("dataset.import.")) {
+    if (method.endsWith("begin")) {
+      const token = uid();
+      if (q.file && !local) invalid("Local only");
+      const file = q.file ? path.resolve(q.file) : path.join(p.dir, token + ".upload");
+      if (!q.file) fs.writeFileSync(file, "", { flag: "wx" });
+      uploads.set(token, { project: p, file, local: !!q.file });
+      return { token };
+    }
+    const up = uploads.get(q.token);
+    if (!up || up.project !== p) invalid("Upload");
+    if (method.endsWith("append")) {
+      if (up.local || q.offset !== fs.statSync(up.file).size || q.data.length > 1400000) invalid("Offset");
+      await fp.appendFile(up.file, Buffer.from(q.data, "base64"));
+      return true;
+    }
+    if (method.endsWith("preview")) return run(p, { action: "preview", file: up.file, options: q.options });
+    if (method.endsWith("commit") && q.packaged === false && !up.local)
+      invalid("External source requires local input");
+    if (!method.endsWith("cancel") && !method.endsWith("commit")) invalid("Upload action");
+    const result = method.endsWith("cancel") ? true : await register(p, up.file, q, id);
+    if (!up.local) await fp.unlink(up.file);
+    uploads.delete(q.token);
+    return result;
+  }
+  const d = source(p, q.source);
+  if (method === "science.calibration.run" && q.rerun) {
+    const result = p.results.get(q.rerun);
+    if (
+      result?.execution?.engineId !== "adept.science.calibration" ||
+      canonical(p.evidence(q.rerun).input) !==
+        canonical(Object.fromEntries(Object.entries(q).filter(([k]) => k !== "rerun")))
+    )
+      invalid("Run mismatch");
+  }
+  if (
+    method === "science.calibration.run" &&
+    !q.rerun &&
+    d.datasetId &&
+    history(p)
+      .filter((x) => x.datasetId === d.datasetId)
+      .at(-1)?.revision !== d.revision
+  )
+    invalid("Select current dataset revision");
+  if (method === "dataset.relink") {
+    if (!local || d.packaged || (await hash(q.file)) !== d.digest) invalid("Cannot relink");
+    fs.writeFileSync(link(p, d.digest), path.resolve(q.file));
+    return true;
+  }
+  if (method === "dataset.get" || method === "table.describe") return d;
+  const args = await indexArgs(
+    p,
+    d,
+    method === "dataset.verify" || method === "science.calibration.run" || method === "data.export",
+  );
+  if (method === "dataset.verify") return { ok: true };
+  if (method === "science.calibration.run") return calibration(p, q, d, args, id);
+  if (
+    ![
+      "calibration.preview",
+      "table.query",
+      "table.statistics",
+      "plot.nearest",
+      "plot.query",
+      "data.export",
+    ].includes(method)
+  )
+    invalid("Dataset method");
+  if (method === "data.export") {
+    if (!local || !q.dest) invalid("Local output required");
+    const dest = path.resolve(q.dest);
+    if (fs.existsSync(dest)) invalid("Destination exists");
+    if (q.rawBytes === true) {
+      const sha = await copy(args.file, dest);
+      if (sha !== d.digest) {
+        await fp.unlink(dest);
+        invalid("Changed during export");
+      }
+      return { digest: sha };
+    }
+    const temp = dest + "." + uid() + ".tmp";
+    try {
+      const result = await run(p, { ...args, query: q, action: method, out: temp });
+      const sha = await hash(temp);
+      await fp.rename(temp, dest);
+      fs.writeFileSync(
+        dest + ".provenance.json",
+        JSON.stringify({ source: q.source, sha, rows: result.rows, query: { ...q, dest: undefined } }),
+        { flag: "wx" },
+      );
+      return result;
+    } finally {
+      await fp.rm(temp, { force: true });
+    }
+  }
+  return run(p, { ...args, query: q, action: method });
+}
+async function calibration(p: Project, q: any, d: any, args: any, id: string) {
+  if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
+  const orig = q.rerun ? p.results.get(q.rerun) : null;
+  const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
+  const sourceDigest = p.put(fs.readFileSync(script)),
+    environmentDigest = p.json(await worker.environment());
+  const units = [q.x, q.y, q.sigma]
+    .filter(Boolean)
+    .map((k) => d.columns.find((c) => c.id === k)?.unit || "1");
+  const out = path.join(p.dir, uid() + ".csv");
+  try {
+    const { points, ...report } = await run(p, { ...args, action: "fit", query: { ...q, units }, out });
+    if (orig) {
+      const old: any = orig.metadata.report;
+      const environmentMatched = environmentDigest === orig.environmentDigest;
+      const passed =
+        environmentMatched &&
+        sourceDigest === orig.sourceDigest &&
+        old.selectionDigest === report.selectionDigest &&
+        old.n === report.n &&
+        old.dof === report.dof &&
+        old.covariance.every((row, i) =>
+          row.every((v, j) => Math.abs(v - report.covariance[i][j]) <= 1e-12 + 1e-6 * Math.abs(v)),
+        ) &&
+        old.parameters.every((v, i) => Math.abs(report.parameters[i] - v) <= 1e-10 + 1e-7 * Math.abs(v));
+      const record = {
+        verificationId: id,
+        attemptId,
+        passed,
+        environmentMatched,
+        criterion: "numerical" as const,
+        runsExecuted: 1,
+        verifiedAt: new Date().toISOString(),
+        details: "Parameters and selected rows",
+      };
+      p.recordReproducibilityVerification(id, record);
+      return record;
+    }
+    if (p.jobs.has(attemptId)) invalid("Attempt already exists");
+    const bindingId =
+      "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
+    const cfg = {
+      source: q.source,
+      x: q.x,
+      y: q.y,
+      sigma: q.sigma || null,
+      filters: q.filters || [],
+      search: q.search || "",
+      any: !!q.any,
+      model: q.model,
+      block: !!q.block,
+    };
+    const target = p.json(cfg);
+    const csvHash = await publish(p, out);
+    const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" };
+    const axis = (id: string, unit: string) => {
+      const c = d.columns.find((c) => c.id === id);
+      return { label: c.label, semanticId: c.semanticId || id, unit };
+    };
+    const xAxis = axis(q.x, units[0]),
+      yAxis = axis(q.y, units[1]);
+    const col = (i: number) => points.map((r) => r[i]);
+    const xs = col(1);
+    const series = [
+      { id: "data", label: "Y", role: "data", x: xs, y: col(2), ...(q.sigma ? { yErr: col(3) } : {}) },
+      { id: "fit", label: "Fit", role: "fit", x: xs, y: col(4) },
+      { id: "residual", label: "Residual", role: "residual", x: xs, y: col(5) },
+    ];
+    const names = q.model === "quadratic" ? ["a", "b", "c"] : ["a", "b"];
+    const coeff = names.map((name, j) => {
+      const power = names.length - 1 - j;
+      const unit = ["power", "exponential"].includes(q.model)
+        ? j
+          ? "1"
+          : units[1]
+        : power
+          ? "(" + units[1] + ")/(" + units[0] + ")**" + power
+          : units[1];
+      return {
+        ...base,
+        kind: "quantity",
+        artifactId: name,
+        label: name,
+        semanticId: q.model + "." + name,
+        unit,
+        value: report.parameters[j],
+        uncertaintyGUM: report.uncertainty[j],
+        digest: p.json({ name, value: report.parameters[j], unit }),
+      };
+    });
+    const cols = ["id", "x", "y", "sigma", "fit", "residual"].map((k, j) => ({
+      id: k,
+      label: k,
+      type: j ? "number" : "integer",
+      nullable: j === 3,
+      unit: j === 0 ? "1" : j === 1 ? units[0] : units[1],
+    }));
+    const cov = names.map((k) => ({ id: k, label: k, type: "number", nullable: false }));
+    const figs = ["fit", "residuals"].map((title, i) => {
+      const yy = i ? col(5) : col(4),
+        lo = Math.min(...yy),
+        hi = Math.max(...yy),
+        xl = Math.min(...xs),
+        xh = Math.max(...xs);
+      const coords = xs
+        .map((x, j) =>
+          [10 + (480 * (x - xl)) / (xh - xl || 1), 190 - (180 * (yy[j] - lo)) / (hi - lo || 1)].join(","),
+        )
+        .join(" ");
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200"><polyline fill="none" stroke="#5287ea" points="' +
+        coords +
+        '"/></svg>';
+      return {
+        ...base,
+        kind: "figure",
+        artifactId: title,
+        label: title,
+        origin: "numeric",
+        xAxis,
+        yAxis,
+        mediaType: "image/svg+xml",
+        digest: p.put(Buffer.from(svg)),
+        seriesDigest: p.json({
+          schema: "adept.plot.v1",
+          title,
+          xAxis,
+          yAxis,
+          series: i ? [{ ...series[2], role: "data" }] : series,
+        }),
+        metadata: { total: report.n, tableId: "observations" },
+      };
+    });
+    const artifacts = [
+      ...coeff,
+      ...figs,
+      {
+        ...base,
+        kind: "table",
+        artifactId: "observations",
+        label: "Observations",
+        format: "csv",
+        columns: cols,
+        rowCount: report.n,
+        digest: csvHash,
+        mediaType: "text/csv",
+      },
+      {
+        ...base,
+        kind: "table",
+        artifactId: "covariance",
+        label: "Covariance",
+        format: "json",
+        columns: cov,
+        rowCount: names.length,
+        digest: p.json({ schema: "adept.table.v1", columns: cov, rows: report.covariance }),
+      },
+      {
+        ...base,
+        kind: "dataset_ref",
+        artifactId: "inputs",
+        label: d.label,
+        digest: d.digest,
+        bytes: fs.statSync(args.file).size,
+        packaged: d.packaged,
+        ...(!d.packaged ? { externalUri: "adept:" + d.datasetId } : {}),
+      },
+      {
+        ...base,
+        kind: "custom",
+        display: "json",
+        artifactId: "report",
+        label: "Fit",
+        digest: p.json(report),
+      },
+    ];
+    const datasetNode = d.datasetId
+      ? "ep:dataset:" + d.datasetId + ":" + d.revision
+      : "artifact:" + encodeURIComponent(q.source.attemptId) + ":" + encodeURIComponent(q.source.artifactId);
+    p.commit({ type: "BindingTargetChanged", requestId: id + "/target", data: { bindingId, target } });
+    p.commit({
+      type: "RunRequested",
+      requestId: id + "/run",
+      data: { attempt: attemptId, bindingId, target, source: sourceDigest, environment: environmentDigest },
+    });
+    p.finishV2(id, {
+      schema: 2,
+      domain: "engineering",
+      bindingId,
+      attempt: { attemptId, inputRevision: target, source: sourceDigest, environment: environmentDigest },
+      sourceDigest,
+      environmentDigest,
+      inputDigests: { target, dataset: d.digest },
+      execution: {
+        engineId: "adept.science.calibration",
+        engineVersion: "1",
+        entrypoint: "table_worker.py",
+        sourceDigest,
+        environmentDigest,
+      },
+      reproducibility: {
+        criterion: "numerical",
+        conditions: ["deterministic_local"],
+        atol: 1e-10,
+        rtol: 1e-7,
+        seeds: {},
+        knownNondeterminism: [],
+        environmentDigest,
+      },
+      metadata: { datasetNode, report },
+      primaryArtifactId: "a",
+      artifacts,
+      checks: [
+        {
+          name: "Rank",
+          criterion: "positive degrees of freedom, finite covariance",
+          observed: report.dof,
+          passed: report.dof > 0 && report.uncertainty.every(Number.isFinite),
+          engine: "metrology",
+        },
+        {
+          name: "Units",
+          criterion: "Pint parsing and sigma compatibility",
+          observed: units.join(", "),
+          passed: units.length >= 2,
+          engine: "units",
+        },
+      ],
+    } as any);
+    return { attemptId, report };
+  } finally {
+    await fp.rm(out, { force: true });
+  }
+}
+export async function rerunCalibration(p: Project, attemptId: string, id: string) {
+  return dataRpc(
+    p,
+    "science.calibration.run",
+    { ...(p.evidence(attemptId).input as any), rerun: attemptId },
+    id,
+  );
+}
+export async function sampleCalibration(p: Project) {
+  if (p.results.has("CAL1")) return;
+  const file = path.join(p.dir, uid() + ".csv");
+  let seed = 6303;
+  const rand = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) + 1) / 4294967297;
+  try {
+    fs.writeFileSync(
+      file,
+      "V,K,sigma\n" +
+        Array.from({ length: 101 }, (_, i) => {
+          const x = i / 10,
+            s = 0.1 + x * 0.015;
+          return [
+            x,
+            273.15 +
+              3 * x +
+              0.12 * x * x +
+              s * Math.sqrt(-2 * Math.log(rand())) * Math.cos(2 * Math.PI * rand()),
+            s,
+          ].join(",");
+        }).join("\n"),
+    );
+    const d = await register(
+      p,
+      file,
+      {
+        datasetId: "sensor",
+        label: "Synthetic • V → K",
+        method: "LCG 6303, Box-Muller, T=273.15+3V+0.12V², σ=0.1+0.015V",
+        columns: ["V", "K", "sigma"].map((id, i) => ({
+          id,
+          label: id,
+          type: "number",
+          unit: i ? "K" : "V",
+          nullable: false,
+        })),
+        options: { format: "csv" },
+      },
+      "sensor",
+    );
+    await dataRpc(
+      p,
+      "science.calibration.run",
+      {
+        source: { datasetId: d.datasetId, digest: d.digest, revision: d.revision },
+        x: "V",
+        y: "K",
+        sigma: "sigma",
+        model: "quadratic",
+        attemptId: "CAL1",
+      },
+      "sample-cal1",
+    );
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+// A portable directory contains only replay inputs. Rebuild every derived database.
+export async function moveSnapshot(src: string, dest: string, project?: Project) {
+  src = path.resolve(src);
+  dest = path.resolve(dest);
+  if (fs.existsSync(dest) || dest.startsWith(src + path.sep)) invalid("New directory required");
+  const tmp = await fp.mkdtemp(path.join(path.dirname(dest), ".adept-transfer-"));
+  try {
+    const hashes: Record<string, string> = {};
+    const safe = async (name: string) => {
+      if (
+        !/^(project\.json|threads\.json|events\/seg-\d+\.ndjson|objects\/sha256\/[0-9a-f]{2}\/[0-9a-f]{64}|snapshot\.json)$/.test(
+          name,
+        )
+      )
+        invalid("Unexpected file");
+      let f = src;
+      for (const part of name.split("/")) {
+        f = path.join(f, part);
+        if ((await fp.lstat(f)).isSymbolicLink()) invalid("Linked file");
+      }
+      if (!(await fp.stat(f)).isFile()) invalid("Regular file required");
+      return f;
+    };
+    if (project) {
+      const seq = project.events.length;
+      const files = [
+        "project.json",
+        ...(fs.existsSync(path.join(src, "threads.json")) ? ["threads.json"] : []),
+        ...fs
+          .readdirSync(path.join(src, "events"))
+          .filter((n) => /^seg-\d+\.ndjson$/.test(n))
+          .map((n) => "events/" + n),
+        ...[...project.reachableHashes()].map((h) => "objects/sha256/" + h.slice(0, 2) + "/" + h),
+      ];
+      for (const name of files) {
+        const h = await copy(await safe(name), path.join(tmp, name));
+        if (name.startsWith("objects/") && !name.endsWith(h)) throw Error("CAS checksum");
+        hashes[name] = h;
+      }
+      if (
+        seq !== project.events.length ||
+        (hashes["threads.json"] && hashes["threads.json"] !== (await hash(path.join(src, "threads.json"))))
+      )
+        invalid("Project changed");
+      await fp.writeFile(path.join(tmp, "snapshot.json"), JSON.stringify({ schema: 2, seq, hashes }));
+    } else {
+      const meta = JSON.parse(await fp.readFile(await safe("snapshot.json"), "utf8"));
+      if (meta.schema !== 2 || !meta.hashes?.["project.json"]) invalid("Invalid snapshot");
+      const store = path.join(tmp, ".adept");
+      for (const [name, h] of Object.entries(meta.hashes)) {
+        if ((await copy(await safe(name), path.join(store, name))) !== h)
+          throw Error("Transfer checksum mismatch");
+      }
+      const opened = new Project(tmp);
+      try {
+        if (opened.verify().sequence !== meta.seq) throw Error("Sequence");
+        for (const d of history(opened))
+          if (d.packaged) await run(opened, { action: "index", ...(await indexArgs(opened, d)) });
+      } finally {
+        opened.close();
+      }
+    }
+    await fp.rename(tmp, dest);
+    return { dest };
+  } finally {
+    await fp.rm(tmp, { recursive: true, force: true });
+  }
+}

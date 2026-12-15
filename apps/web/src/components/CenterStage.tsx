@@ -90,6 +90,7 @@ type Props = {
   onApprovePlan: (planId: string) => void;
   onRejectPlan: (planId: string) => void;
   onRevisePlan: (planId: string, steps: Array<{ id: string; description: string }>, summary?: string) => void;
+  openImport:()=>void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -290,6 +291,7 @@ export function CenterStage(props: Props) {
 
               <div className="welcome-section">
                 <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
+                <button onClick={props.openImport}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}</button>
                 <div className="welcome-sample-card">
                   <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1 }}>
                     <div className="row" style={{ gap: 6 }}>
@@ -763,7 +765,7 @@ export function CenterStage(props: Props) {
         </div>
       )}
 
-      <ComposerIsland
+      <ComposerIsland openImport={props.openImport}
         locale={props.locale}
         textareaRef={textareaRef}
         harnesses={props.harnesses}

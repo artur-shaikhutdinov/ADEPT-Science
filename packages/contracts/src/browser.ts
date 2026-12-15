@@ -61,6 +61,7 @@ export const SUPPORTED_EXECUTION_ENGINES = [
   "adept.script.python",
   "adept.script.node",
   "adept.science.oscillator",
+  "adept.science.calibration",
 ] as const;
 export type ExecutionEngineId = (typeof SUPPORTED_EXECUTION_ENGINES)[number];
 
@@ -1956,3 +1957,18 @@ export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
 
 
 
+
+export type DatasetColumn=ScientificTablePayload["columns"][number]
+export type DatasetRevision={datasetId:string;revision:number;digest:string;schemaDigest:string;columns:DatasetColumn[];rowCount:number;bytes:number;packaged:boolean}
+export type DatasetDescriptor=DatasetRevision & {label:string;author:string;source:string;method:string;license:string;createdAt:string;options:Record<string,unknown>}
+export type TableSourceRef=Pick<DatasetRevision,"datasetId"|"revision"|"digest">|{attemptId:string;artifactId:string;digest:string}
+export type TableQuery={source:TableSourceRef;offset?:number;columns?:string[];filters?:{id:string;op:string;value?:string|number}[];sort?:{id:string;desc:boolean}[];search?:string}
+export type TablePage={offset:number;total:number;rows:ScientificTablePayload["rows"]}
+export type TableStatistics=Record<string,Record<string,number|null>>
+export type PlotSpecification=TableQuery & {x:string;y:string;ys?:string[];sigma?:string;low?:string;high?:string}
+export type PlotViewport={x:[number,number];y:[number,number]}
+export type PlotQueryResult={rows:TablePage["rows"];fields:string[];total:number}
+export type CalibrationSpec=PlotSpecification & {model:"linear"|"quadratic"|"power"|"exponential"}
+export type CalibrationReport={parameters:number[];covariance:number[][];n:number;rmse:number;chi2:number|null;reducedChi2:number|null;selectionDigest:string}
+export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"csv";width:number;height:number;dpi:number}
+export type DataOperation={id:string;state:string;rows:number}
