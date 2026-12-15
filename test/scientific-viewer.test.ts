@@ -135,6 +135,8 @@ test("B: numerical arrays, manuscript lifecycle, export and restore", async t =>
     approve("A");
     const bind = { ...f, attemptId: "A", artifactId: "period", template: "T = {{result}}" };
     assert.deepEqual(rpc("bind", bind), rpc("bind", bind));
+    const other = { fragmentId: "earlier" };
+    rpc("bind", { ...bind, ...other }, "bind-earlier");
     await run("B", 9);
     assert.equal(rpc("get", f).status, "stale");
     assert.equal(rpc("export.preview").allowed, false);
@@ -144,6 +146,15 @@ test("B: numerical arrays, manuscript lifecycle, export and restore", async t =>
     approve("B");
     assert.equal(rpc("get", f).status, "update_available");
     const proposal = rpc("proposeUpdate", { ...f, expectedRevision: 1 });
+    const graphNode = (nodeId: string) => researchRpc(p, "graph.epistemic.get", { nodeId }) as any;
+    assert.equal(graphNode(proposal.nodeId).freshness, "stale");
+    rpc("proposeUpdate", { ...other, expectedRevision: 1 }, "offer");
+    const kept = rpc("keepPrevious", { ...other, expectedRevision: 2 });
+    assert.equal(graphNode(kept.nodeId).freshness, "stale");
+    assert.equal(rpc("get", other).status, "update_available");
+    const historical = rpc("markHistorical", { ...other, expectedRevision: 3 });
+    assert.equal(graphNode(historical.nodeId).freshness, "current");
+    assert.equal(rpc("get", other).status, "historical");
     assert.match(proposal.data.diff.after, /2\.094/);
     assert.throws(() => rpc("acceptUpdate", { ...f, expectedRevision: 1 }), /Revision/);
     p.close();
@@ -151,14 +162,15 @@ test("B: numerical arrays, manuscript lifecycle, export and restore", async t =>
     rpc("acceptUpdate", { ...f, expectedRevision: 2 });
     for (const artifactId of ["trajectory", "trajectory_samples"])
       rpc("bind", { fragmentId: artifactId, attemptId: "B", artifactId }, artifactId);
-    rpc("bind", { ...bind, fragmentId: "original", historical: true }, "history-A");
+    assert.equal(graphNode(proposal.nodeId).freshness, "stale");
+    assert.equal(rpc("export.preview").allowed, true);
     const dest = path.join(dir, "out");
     rpc("export", { dest });
     assert.throws(() => rpc("export", { dest }), /directory/);
     const prov = JSON.parse(fs.readFileSync(path.join(dest, "provenance.json"), "utf8"));
     assert.equal(prov.fragments.length, 4);
     assert.equal(prov.fragments[0].history.length, 3);
-    assert.equal(prov.fragments[3].status, "historical");
+    assert.equal(prov.fragments[1].status, "historical");
     for (const [file, h] of Object.entries(prov.hashes))
       assert.equal(digest(fs.readFileSync(path.join(dest, file))), h);
     const archive = path.join(dir, "a.json");

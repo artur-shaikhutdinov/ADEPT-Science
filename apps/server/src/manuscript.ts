@@ -120,6 +120,13 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
       .map(e => ({ ...e, freshness: nodes.get(e.nodeId)?.freshness }));
     if (method === "graph.epistemic.list")
       return list.filter(e => !p.freshness || e.freshness === p.freshness);
+    if (typeof p.nodeId === "string" && p.nodeId.includes(":") &&
+        (method === "graph.epistemic.get" || method === "graph.epistemic.history")) {
+      const exact = list.find(e => e.nodeId === p.nodeId) ?? invalid("Unknown node");
+      if (method === "graph.epistemic.get") return exact;
+      return list.filter(e => e.kind === exact.kind && (exact.data.logicalId
+        ? e.data.logicalId === exact.data.logicalId : e.data.fragmentId === exact.data.fragmentId));
+    }
     const id = key(p.nodeId);
     const revisions = list.filter(e => e.data.logicalId === id || e.nodeId === id);
     if (method === "graph.epistemic.history") return revisions;

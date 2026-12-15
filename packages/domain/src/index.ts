@@ -764,7 +764,7 @@ export function propagateStaleFrom(
   ) => {
     const node = state.nodes.get(targetId);
     if (!node) return;
-    if (node.kind === "dead_end") return;
+    if (node.kind === "dead_end" || (node.kind === "manuscript_fragment" && node.data?.historical === true)) return;
     node.freshness = "stale";
     node.updatedSeq = seq;
     state.staleReasons.set(targetId, {
@@ -1084,13 +1084,37 @@ export function applyDomainEvent(
       }
     }
     for (const edge of parsed.edges) {
-      if (edge.kind === "supersedes" && parsed.nodeId.startsWith("ep:")) {
+      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
         const old = state.nodes.get(edge.targetId);
         if (old && old.kind !== "dead_end") {
           old.freshness = "stale";
           old.updatedSeq = e.seq;
+          state.staleReasons.set(old.id, {
+            nodeId: old.id, reason: "Superseded by " + parsed.nodeId,
+            rootCauseNodeId: parsed.nodeId, rootCauseSeq: e.seq, markedAtSeq: e.seq,
+            edgePath: [{ from: parsed.nodeId, to: old.id, kind: "supersedes" }],
+          });
           propagateStaleFrom(state, old.id, e.seq, "Revised " + old.id);
         }
+      }
+    }
+    // A proposal or a refusal still quotes the prior evidence until accepted.
+    // Replay must also handle dependencies that were already stale at insertion.
+    const inserted = state.nodes.get(parsed.nodeId)!;
+    if (parsed.kind !== "dead_end" && !(parsed.kind === "manuscript_fragment" && parsed.data.historical === true)) {
+      const dependency = parsed.edges.find(edge =>
+        edge.direction !== "incoming" && ["derivedFrom", "dependsOn", "cites", "binds_manuscript"].includes(edge.kind)
+        && (state.nodes.get(edge.targetId)?.freshness === "stale" ||
+          (edge.kind === "binds_manuscript" && parsed.data.attemptId !== undefined && state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId))
+      );
+      if (dependency) {
+        const reason = "Outdated dependency " + dependency.targetId;
+        inserted.freshness = "stale";
+        state.staleReasons.set(parsed.nodeId, {
+          nodeId: parsed.nodeId, reason, rootCauseNodeId: dependency.targetId, rootCauseSeq: e.seq,
+          markedAtSeq: e.seq, edgePath: [{ from: parsed.nodeId, to: dependency.targetId, kind: dependency.kind }],
+        });
+        propagateStaleFrom(state, parsed.nodeId, e.seq, reason);
       }
     }
     if (digestChanged || markedStaleExplicitly) {
