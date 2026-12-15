@@ -304,7 +304,7 @@ def fit(con,sql,args,q,n,total,out):
             p+=step
             if np.linalg.norm(step)<1e-11*(1+np.linalg.norm(p)):break
         else:raise ValueError('Fit did not converge')
-    gram=np.zeros((d,d))
+    factor=np.empty((0,d))
     rss=chi=mean=tss=used=0
     selected=hashlib.sha256()
     points=[]
@@ -321,14 +321,15 @@ def fit(con,sql,args,q,n,total,out):
             tss+=float(y.var())*len(y)+dx**2*used*len(y)/(used+len(y))
             mean+=dx*len(y)/(used+len(y))
             matrix=J/w[:,None]
-            gram+=matrix.T@matrix
+            factor=np.linalg.qr(np.vstack((factor,matrix)),mode="r")
             for j,vals in enumerate(zip(row.astype(int).tolist(),x.tolist(),y.tolist(),w.tolist() if weighted else itertools.repeat(None),v.tolist(),r.tolist())):
                 wr.writerow(vals)
                 if (used+j)%math.ceil(n/1600)==0 or used+j==n-1:points.append(vals)
             used+=len(y)
-    if np.linalg.matrix_rank(gram)<d or np.linalg.cond(gram)>1e14:raise ValueError('Singular or ill-conditioned fit')
-    cov=np.linalg.inv(gram)*(1 if weighted else rss/(n-d))
-    return dict(parameters=p.tolist(),covariance=cov.tolist(),uncertainty=np.sqrt(cov.diagonal()).tolist(),n=n,total=total,dof=n-d,rmse=math.sqrt(rss/n),r2=1-rss/tss if tss else None,chi2=chi if weighted else None,reducedChi2=chi/(n-d) if weighted else None,selectionDigest=selected.hexdigest(),algorithm='curve_fit' if small else 'block-QR',points=points)
+    if np.linalg.matrix_rank(factor)<d or np.linalg.cond(factor)>1e7:raise ValueError('Singular or ill-conditioned fit')
+    inverse=np.linalg.solve(factor,np.eye(d))
+    cov=(inverse@inverse.T)*(1 if weighted else rss/(n-d))
+    return dict(normalization=('x / (1 '+q['units'][0]+')' if model in ('exponential','power') else None),conditionNumber=float(np.linalg.cond(factor)),parameters=p.tolist(),covariance=cov.tolist(),uncertainty=np.sqrt(cov.diagonal()).tolist(),n=n,total=total,dof=n-d,rmse=math.sqrt(rss/n),r2=1-rss/tss if tss else None,chi2=chi if weighted else None,reducedChi2=chi/(n-d) if weighted else None,selectionDigest=selected.hexdigest(),algorithm='curve_fit' if small else 'block-QR',points=points)
 
 def main(p):
     a=p['action']

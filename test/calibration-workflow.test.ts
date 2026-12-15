@@ -30,6 +30,10 @@ test("CAL1 weighted SciPy, QR, repeat, version invalidation", async (t) => {
   const a: any = p.results.get("CAL1").metadata.report;
   const b = (await call("science.calibration.run", spec)).report;
   assert.equal(a.n, 101);
+  for (const [i, row] of a.covariance.entries())
+    for (const [j, value] of row.entries())
+      assert.ok(Math.abs(b.covariance[i][j] - value) <= 1e-12 + 1e-6 * Math.abs(value));
+
   a.parameters.forEach((v, i) => assert.ok(Math.abs(v - b.parameters[i]) < 1e-10 + 1e-7 * Math.abs(v)));
   assert.ok((await rerunCalibration(p, "CAL1", "verify")).passed);
   const file = path.join(dir, "changed.csv");

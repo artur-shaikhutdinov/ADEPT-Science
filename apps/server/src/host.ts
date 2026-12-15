@@ -800,10 +800,17 @@ export class HostServer {
         }
         rt.project.assertHealthy();
         const beforeSum = rt.project.summary();
-        const alreadyInitialized = ["R1", "R2", "unit-error"].every(id =>
+        const oscillatorReady = ["R1", "R2", "unit-error"].every(id =>
           beforeSum.attempts.some(a => a.id === id),
         );
-        if ((!alreadyInitialized || Boolean(p.rerun)) && !rt.demoBusy) {
+        const alreadyInitialized = oscillatorReady && rt.project.results.has("CAL1");
+        const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+        if (!marker.managedByHost || marker.kind !== "oscillator") throw new ServiceError("INVALID_REQUEST","Unmanaged sample");
+        if (oscillatorReady && !alreadyInitialized && marker.schema === 2 && !rt.demoBusy) {
+          rt.demoBusy = true;
+          try { await sampleCalibration(rt.project); } finally { rt.demoBusy = false; }
+        }
+        if ((!oscillatorReady || Boolean(p.rerun)) && !rt.demoBusy) {
           rt.demoBusy = true;
           try {
             await runOscillatorWorkflow(

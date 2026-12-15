@@ -95,7 +95,7 @@ ipcMain.handle("desktop:bootstrap", async event => {
 
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
  assertTrustedSender(event,"picker")
- if(q){
+ if(q&&!q.relink){
  const {filePath,canceled}=await dialog.showSaveDialog(win!,{defaultPath:"observations.csv"})
  if(canceled||!filePath)return null
  return withLocalHostIpc(client=>client.request("data.export",{...q,dest:filePath},{projectId}))
@@ -103,6 +103,7 @@ ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,u
  const pick=await dialog.showOpenDialog(win!,{properties:["openFile"],filters:[{name:"Data",extensions:["csv","tsv","json"]}]})
  if(pick.canceled)return null
  const file=pick.filePaths[0]
+ if(q?.relink)return withLocalHostIpc(client=>client.request("dataset.relink",{source:q.source,file},{projectId}))
  const result=await withLocalHostIpc(client=>client.request<{token:string}>("dataset.import.begin",{file},{projectId}))
  return {...result,name:path.basename(file)}
 })

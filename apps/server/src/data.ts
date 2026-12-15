@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { pipeline } from "node:stream/promises";
+
 import { Project } from "../../../packages/storage/src/index.ts";
 import {
   canonical,
@@ -23,19 +23,37 @@ function cas(p: Project, h: string) {
   if (!/^[a-f0-9]{64}$/.test(h)) invalid("Digest");
   return path.join(p.dir, "objects", "sha256", h.slice(0, 2), h);
 }
-async function hash(file: string) {
+// A fixed buffer bounds native allocations even if GC is delayed during multi-GiB transfers.
+async function hash(file: string, dest?: string) {
   const h = createHash("sha256");
-  for await (const chunk of fs.createReadStream(file)) h.update(chunk);
+  const input = await fp.open(file, "r");
+  try {
+    const output = dest ? await fp.open(dest, "wx") : undefined;
+    try {
+      const buf = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        const { bytesRead } = await input.read(buf, 0, buf.length, null);
+        if (!bytesRead) break;
+        h.update(buf.subarray(0, bytesRead));
+        if (output)
+          for (let offset = 0; offset < bytesRead;) {
+            const { bytesWritten } = await output.write(buf, offset, bytesRead - offset, null);
+            if (!bytesWritten) throw Error("Short write");
+            offset += bytesWritten;
+          }
+      }
+      if (output) await output.sync();
+    } finally {
+      await output?.close();
+    }
+  } finally {
+    await input.close();
+  }
   return h.digest("hex");
 }
 async function copy(src: string, dest: string) {
   await fp.mkdir(path.dirname(dest), { recursive: true });
-  const h = createHash("sha256");
-  await pipeline(
-    fs.createReadStream(src).on("data", (b) => h.update(b)),
-    fs.createWriteStream(dest, { flags: "wx" }),
-  );
-  return h.digest("hex");
+  return hash(src, dest);
 }
 async function publish(p: Project, src: string, packaged = true) {
   const tmp = path.join(p.dir, uid() + ".part");
@@ -58,7 +76,17 @@ function run(p: Project, args: any): Promise<any> {
   if (jobs.get(p)?.state === "running") invalid("Operation running");
   const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", script], {
     windowsHide: true,
-    env: { ...process.env, OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1" },
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([key]) =>
+          /^(path|systemroot|windir|temp|tmp|tmpdir|home|userprofile|localappdata|appdata|lang|lc_all|virtual_env|ld_library_path)$/i.test(
+            key,
+          ),
+        ),
+      ),
+      OPENBLAS_NUM_THREADS: "1",
+      MKL_NUM_THREADS: "1",
+    },
   });
   const job = { id: uid(), state: "running", rows: 0, child };
   jobs.set(p, job);
@@ -78,10 +106,14 @@ function run(p: Project, args: any): Promise<any> {
     child.once("error", reject);
     child.once("close", (code) => {
       job.state = "failed";
+      if (args.db && code !== 0) fs.rmSync(args.db + ".building", { force: true });
       try {
         if (code !== 0) invalid("Cancelled or failed: " + err.slice(-300));
         const res = JSON.parse(buf);
-        if (res?.error) invalid(res.error);
+        if (res?.error) {
+          if (args.db) fs.rmSync(args.db + ".building", { force: true });
+          invalid(res.error);
+        }
         job.state = "done";
         resolve(res);
       } catch (e) {
@@ -119,6 +151,8 @@ async function indexArgs(p: Project, d: any, verify = false) {
     if (!fs.existsSync(local) || !fs.existsSync((file = fs.readFileSync(local, "utf8"))))
       throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
   }
+  if (!fs.existsSync(file))
+    throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Dataset missing");
   if ((!fs.existsSync(db) || verify) && (await hash(file)) !== d.digest)
     throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Changed dataset");
   return { db, file, options: d.options, columns: d.columns };
@@ -161,8 +195,19 @@ async function register(p: Project, src: string, q: any, id: string) {
     validated: true,
   };
   if (!packaged) fs.writeFileSync(link(p, h), path.resolve(src));
-  data.rowCount = await run(p, { action: "index", ...(await indexArgs(p, data)) });
+  const args = await indexArgs(p, data);
+  data.rowCount = await run(p, { action: "index", ...args });
   if (!packaged && (await hash(src)) !== h) invalid("Changed during import");
+  if (
+    history(p)
+      .filter((r) => r.datasetId === datasetId)
+      .at(-1)?.revision !== previous?.revision
+  )
+    invalid("Revision conflict");
+  if (!packaged && (await hash(src)) !== h) {
+    await fp.rm(args.db, { force: true });
+    invalid("Source changed during indexing");
+  }
   const nodeId = "ep:dataset:" + datasetId + ":" + revision;
   p.commit({
     type: previous ? "DatasetRevisionAdded" : "DatasetRegistered",
@@ -245,7 +290,11 @@ export async function dataRpc(
     return true;
   }
   if (method === "dataset.get" || method === "table.describe") return d;
-  const args = await indexArgs(p, d, method === "dataset.verify" || method === "science.calibration.run");
+  const args = await indexArgs(
+    p,
+    d,
+    method === "dataset.verify" || method === "science.calibration.run" || method === "data.export",
+  );
   if (method === "dataset.verify") return { ok: true };
   if (method === "science.calibration.run") return calibration(p, q, d, args, id);
   if (
@@ -263,7 +312,14 @@ export async function dataRpc(
     if (!local || !q.dest) invalid("Local output required");
     const dest = path.resolve(q.dest);
     if (fs.existsSync(dest)) invalid("Destination exists");
-    if (q.original) return { digest: await copy(args.file, dest) };
+    if (q.rawBytes === true) {
+      const sha = await copy(args.file, dest);
+      if (sha !== d.digest) {
+        await fp.unlink(dest);
+        invalid("Changed during export");
+      }
+      return { digest: sha };
+    }
     const temp = dest + "." + uid() + ".tmp";
     try {
       const result = await run(p, { ...args, query: q, action: method, out: temp });
@@ -282,6 +338,7 @@ export async function dataRpc(
   return run(p, { ...args, query: q, action: method });
 }
 async function calibration(p: Project, q: any, d: any, args: any, id: string) {
+  if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
   const orig = q.rerun ? p.results.get(q.rerun) : null;
   const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
   const sourceDigest = p.put(fs.readFileSync(script)),
@@ -299,6 +356,11 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         environmentMatched &&
         sourceDigest === orig.sourceDigest &&
         old.selectionDigest === report.selectionDigest &&
+        old.n === report.n &&
+        old.dof === report.dof &&
+        old.covariance.every((row, i) =>
+          row.every((v, j) => Math.abs(v - report.covariance[i][j]) <= 1e-12 + 1e-6 * Math.abs(v)),
+        ) &&
         old.parameters.every((v, i) => Math.abs(report.parameters[i] - v) <= 1e-10 + 1e-7 * Math.abs(v));
       const record = {
         verificationId: id,
@@ -330,8 +392,12 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
     const target = p.json(cfg);
     const csvHash = await publish(p, out);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" };
-    const xAxis = { label: q.x, semanticId: q.x, unit: units[0] },
-      yAxis = { label: q.y, semanticId: q.y, unit: units[1] };
+    const axis = (id: string, unit: string) => {
+      const c = d.columns.find((c) => c.id === id);
+      return { label: c.label, semanticId: c.semanticId || id, unit };
+    };
+    const xAxis = axis(q.x, units[0]),
+      yAxis = axis(q.y, units[1]);
     const col = (i: number) => points.map((r) => r[i]);
     const xs = col(1);
     const series = [

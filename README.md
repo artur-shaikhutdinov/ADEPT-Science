@@ -6,7 +6,7 @@ It provides a single host control plane for orchestrating AI coding/research age
 
 ## V-06.3-C · Experimental datasets and scientific charts
 
-Based on [#38](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/38) (merged, three-platform CI passed). Follow [CI for this branch](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml).
+[PR #39](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/39) tracks the three-platform checks. Based on [#38](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/38) (merged, three-platform CI passed). Follow [CI for this branch](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml).
 
 Import CSV, TSV or JSON from Evidence, inspect indexed pages and statistics, plot columns, and fit linear, quadratic, power or exponential models. The managed tutorial adds a weighted calibration (CAL1) alongside R1, R2 and unit-error. A fit uses the filtered observations independently of display sampling. Use the observations table for full-resolution CSV.
 

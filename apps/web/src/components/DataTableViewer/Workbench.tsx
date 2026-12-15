@@ -239,6 +239,44 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     [active, select] = useState<any>(null),
     [error, fail] = useState("");
   const [adding, add] = useState<any>(false);
+  const [versions, setVersions] = useState<any[]>([]);
+  const [verified, setVerified] = useState("");
+  const [activity, setActivity] = useState<any>(null);
+  useEffect(() => {
+    let current = true;
+    setVerified("");
+    setVersions([]);
+    if (active)
+      rpc("dataset.history", { datasetId: active.datasetId })
+        .then((items) => {
+          if (current) setVersions(items);
+        })
+        .catch((e) => {
+          if (current) fail(e.message);
+        });
+    return () => {
+      current = false;
+    };
+  }, [active]);
+  useEffect(() => {
+    let current = true,
+      timer;
+    async function poll() {
+      try {
+        const job = await rpc("data.operation.get");
+        if (current) setActivity(job.state === "running" ? job : null);
+      } catch {
+      } finally {
+        if (current) timer = setTimeout(poll, 1000);
+      }
+    }
+    poll();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [pid]);
+
   function refresh() {
     rpc("dataset.list")
       .then(show)
@@ -266,11 +304,75 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
         <button onClick={() => add(true)}>＋ {t("Импорт", "Import")}</button>
         {active && (
           <>
-            <button onClick={() => add(active)}>+ rev</button>
+            {versions.length > 1 && (
+              <select
+                aria-label={t("Ревизия", "Revision")}
+                value={active.revision}
+                onChange={(e) => select(versions.find((d) => d.revision === Number(e.target.value)))}
+              >
+                {versions.map((d) => (
+                  <option key={d.revision} value={d.revision}>
+                    r{d.revision} · {d.createdAt.slice(0, 10)}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              onClick={() =>
+                rpc("dataset.verify", {
+                  source: { datasetId: active.datasetId, digest: active.digest, revision: active.revision },
+                })
+                  .then(() => {
+                    fail("");
+                    setVerified(active.digest);
+                  })
+                  .catch((e) => {
+                    setVerified("");
+                    fail(e.message);
+                  })
+              }
+            >
+              {verified === active.digest ? "✓ " : ""}SHA-256
+            </button>
+            {!active.packaged && desktop()?.saveDataset && (
+              <button
+                onClick={() =>
+                  desktop()
+                    .saveDataset(pid, {
+                      relink: true,
+                      source: {
+                        datasetId: active.datasetId,
+                        digest: active.digest,
+                        revision: active.revision,
+                      },
+                    })
+                    .then((ok) => {
+                      if (ok) {
+                        fail("");
+                        setVerified(active.digest);
+                        select(null);
+                      }
+                    })
+                    .catch((e) => fail(e.message))
+                }
+              >
+                {t("Привязать файл", "Relink")}
+              </button>
+            )}
+            <button onClick={() => add(list.find((d) => d.datasetId === active.datasetId))}>+ rev</button>
             <button onClick={() => select(null)}>✕</button>
           </>
         )}
       </div>
+      {activity && (
+        <div role="status" className="sc-row">
+          <progress />
+          {activity.rows}{" "}
+          <button onClick={() => rpc("data.operation.cancel", { id: activity.id })}>
+            {t("Отменить", "Cancel")}
+          </button>
+        </div>
+      )}
       {error}
       {adding ? (
         <Importer
@@ -359,7 +461,7 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
     return { label: c.label, unit: c.unit || "1", semanticId: c.semanticId || c.id };
   };
   const go = (rowId) => call("table.query", { rowId });
-  const exportRows = async () => {
+  const exportRows = async (rawBytes = false) => {
     if (!desktop()?.saveDataset)
       return patch({
         error: t("Для потокового экспорта откройте Desktop", "Use Desktop for streaming export"),
@@ -367,6 +469,7 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
     try {
       await desktop().saveDataset(pid, {
         ...(q.filtered ? body : { source }),
+        rawBytes: rawBytes === true,
         columns: selected.map((c) => c.id),
         safe: q.safe !== false,
         bom: !!q.bom,
@@ -528,7 +631,53 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
           </div>
         </>
       )}
-      {state["table.statistics"] && <pre>{JSON.stringify(state["table.statistics"], null, 2)}</pre>}
+      {state["table.statistics"] && (
+        <div className="sc-scroll">
+          <table aria-label={t("Статистика", "Statistics")}>
+            <thead>
+              <tr>
+                <th>{t("Величина", "Variable")}</th>
+                {[
+                  "N",
+                  "n",
+                  t("Пропуски", "Missing"),
+                  "min",
+                  "Q1",
+                  t("Медиана", "Median"),
+                  "Q3",
+                  "max",
+                  t("Среднее", "Mean"),
+                  "s",
+                  "σ",
+                ].map((k) => (
+                  <th key={k}>{k}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {nums
+                .filter((c) => state["table.statistics"][c.id])
+                .map((c) => (
+                  <tr key={c.id}>
+                    <td>
+                      {c.label} {c.unit}
+                    </td>
+                    {["N", "n", "missing", "min", "Q1", "median", "Q3", "max", "mean", "s", "sigma"].map(
+                      (k) => {
+                        const x = state["table.statistics"][c.id][k];
+                        return (
+                          <td key={k} title={String(x ?? "—")}>
+                            {x == null ? "—" : Number(x.toPrecision(9))}
+                          </td>
+                        );
+                      },
+                    )}
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {nums.length > 0 && (
         <>
           <div className="sc-row">
@@ -613,7 +762,11 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
               </button>
               {state["calibration.preview"] && (
                 <>
-                  {JSON.stringify(state["calibration.preview"])}
+                  <span>
+                    {t("Допустимых", "Valid")} {state["calibration.preview"].valid} /{" "}
+                    {state["calibration.preview"].total} · {t("Пропуски", "Missing")}{" "}
+                    {state["calibration.preview"].excluded}
+                  </span>
                   <button
                     className="primary"
                     disabled={state.busy}
@@ -643,7 +796,8 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
           <option>,</option>
           <option>;</option>
         </select>
-        <button onClick={exportRows}>↓ CSV</button>
+        <button onClick={() => exportRows(true)}>{t("Исходный файл", "Raw file")}</button>
+        <button onClick={() => exportRows()}>↓ CSV</button>
       </details>
       {state.busy && (
         <button onClick={() => rpc("data.operation.cancel")}>… {t("Отменить", "Cancel")}</button>
@@ -658,6 +812,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
   const attemptId = ev.manifest.attempt.attemptId;
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
+  const [exportError, setExportError] = useState("");
   const artifacts = ev.manifest.artifacts.filter((a) => ["figure", "table"].includes(a.kind));
   const [v, set] = useView(pid + attemptId + ev.manifest.attempt.inputRevision, {});
   const a = artifacts.find((a) => a.artifactId === v.id) || artifacts[0];
@@ -690,6 +845,20 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
   }, [source.digest, v.retry]);
   if (!a) return null;
   const report = ev.manifest.metadata?.report;
+  const observations = artifacts.find((x) => x.artifactId === a.metadata?.tableId);
+  const exportFull = async () => {
+    try {
+      if (!desktop()?.saveDataset)
+        throw Error(t("Экспорт полной таблицы доступен в Desktop", "Use Desktop to export the full table"));
+      await desktop().saveDataset(pid, {
+        source: { attemptId, artifactId: observations.artifactId, digest: observations.digest },
+        safe: true,
+      });
+      setExportError("");
+    } catch (e) {
+      setExportError(e.message);
+    }
+  };
   return (
     <section className="sci" data-testid="evidence-figure">
       <div className="sc-row">
@@ -715,19 +884,51 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
         <img alt={a.label} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)} />
       ) : (
         <Plot
+          exportRows={observations ? exportFull : undefined}
           key={source.digest}
           data={{ ...value.data, total: a.metadata?.total }}
           identity={JSON.stringify(source)}
           {...{ source, t }}
         />
       )}
+      {exportError && <div role="alert">{exportError}</div>}
       {report && (
         <details>
           <summary>
             RMSE {report.rmse.toPrecision(5)} · R² {report.r2?.toPrecision(5)} · χ²ν{" "}
             {report.reducedChi2?.toPrecision(5) ?? "—"}
           </summary>
-          <pre>{JSON.stringify(report, null, 2)}</pre>
+          <div className="sc-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>{t("Параметр", "Parameter")}</th>
+                  <th>{t("Оценка", "Estimate")}</th>
+                  <th>u</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ev.manifest.artifacts
+                  .filter((x) => x.kind === "quantity")
+                  .map((x) => (
+                    <tr key={x.artifactId}>
+                      <td>
+                        {x.label} [{x.unit}]
+                      </td>
+                      <td>{x.value}</td>
+                      <td>{x.uncertaintyGUM}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+          <p>
+            n = {report.n} · ν = {report.dof} · χ² = {report.chi2 ?? "—"} · {report.algorithm}
+          </p>
+          <details>
+            <summary>{t("Диагностика", "Diagnostics")}</summary>
+            <pre>{JSON.stringify(report, null, 2)}</pre>
+          </details>
         </details>
       )}
     </section>

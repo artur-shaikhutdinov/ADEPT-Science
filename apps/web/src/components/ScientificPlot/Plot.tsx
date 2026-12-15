@@ -24,13 +24,23 @@ export function useView(key: string, initial: any) {
 }
 export function Frame({ children, t, name, tools }: any) {
   const [full, toggle] = state(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const prior = useRef(false);
+  React.useLayoutEffect(() => {
+    if (full || prior.current) button.current?.focus({ preventScroll: true });
+    prior.current = full;
+  }, [full]);
   useLayer({ id: React.useId(), active: full, priority: 40, onEscape: () => toggle(false) });
   const el = (
     <div className={"sci " + (full ? "sci-full" : "")} role={full ? "dialog" : "region"} aria-label={name}>
       <div className="sc-row">
         <strong>{name}</strong>
         {tools}
-        <button title={t("Развернуть", "Expand")} onClick={() => toggle(!full)}>
+        <button
+          ref={button}
+          title={full ? t("Свернуть", "Collapse") : t("Развернуть", "Expand")}
+          onClick={() => toggle(!full)}
+        >
           {full ? "✕" : "⤢"}
         </button>
       </div>
@@ -47,6 +57,14 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     [drag, start] = state<any>(null),
     [options, edit] = state<any>(null);
   const ref = useRef<SVGSVGElement>(null);
+  React.useEffect(() => {
+    const svg = ref.current;
+    const stop = (e: WheelEvent) => {
+      if (document.activeElement === svg) e.preventDefault();
+    };
+    svg?.addEventListener("wheel", stop, { passive: false });
+    return () => svg?.removeEventListener("wheel", stop);
+  });
   const [width, size] = state(480);
   const box = useRef<HTMLDivElement>(null);
   React.useEffect(() => {

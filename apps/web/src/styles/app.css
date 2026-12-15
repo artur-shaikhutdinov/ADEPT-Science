@@ -2091,3 +2091,9 @@ html[data-desktop="darwin"] .settings-topbar {
 .sci-full svg{max-height:68vh}
 .sci small{opacity:.8}
 @container (max-width:350px){.sci .sc-row select{max-width:130px}}
+
+.inbox-card, .inbox-card > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.inbox-card :is(code, .badge, .pill) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sci td:first-child { resize: none; }
+.sci-full { grid-auto-rows: max-content; }
+.sci-full > .sc-row:first-child { position:sticky; top:0; background:var(--bg,Canvas); z-index:4; }
