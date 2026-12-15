@@ -380,8 +380,8 @@ export function RightInspector(props: Props) {
               <div className="row-between">
                 <strong>
                   {t("inspector.selectedResult")}: {props.evidence.manifest.attempt.attemptId}
-                  {selectedAttemptSummary?.period !== undefined
-                    ? ` · ${selectedAttemptSummary.period.toFixed(6)} s`
+                  {selectedAttemptSummary?.primaryValue != null
+                    ? ` · ${selectedAttemptSummary.primaryValue.toFixed(6)} ${selectedAttemptSummary.primaryUnit??""}`
                     : ""}
                 </strong>
                 {props.evidence.lineage && (
@@ -648,7 +648,7 @@ export function RightInspector(props: Props) {
                           {t("inspector.figureEvidence")}
                         </button>
                       </h2>
-                      <p className="attempt-period">{r.period !== undefined ? `${r.period.toFixed(6)} s` : "—"}</p>
+                      <p className="attempt-period">{r.primaryValue != null ? `${r.primaryValue.toFixed(6)} ${r.primaryUnit??""}` : "—"}</p>
                       <StatusBadges4 locale={props.locale} st={derived} />
 
                       {derived.decision.status === "pending" && nonDecidedBlockers.length > 0 && (

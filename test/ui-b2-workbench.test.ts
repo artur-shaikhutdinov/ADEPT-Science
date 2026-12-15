@@ -265,7 +265,7 @@ test("PR-B2 P0: deriveScientificStatuses separates 4 independent statuses, dedup
     review: "accepted",
     receipt: { requestId: "req-1", status: "committed", seq: 4, actor: "Admin" } as any,
     published: false,
-    period: Math.PI,
+    primaryValue: Math.PI,
     checks: [
       { name: "CAS residual", engine: "SymPy", passed: true },
       { name: "CAS residual", engine: "SymPy", passed: true }, // duplicate must be deduplicated
@@ -290,7 +290,7 @@ test("PR-B2 P0: deriveScientificStatuses separates 4 independent statuses, dedup
     freshness: "stale",
     review: null,
     published: false,
-    period: Math.PI,
+    primaryValue: Math.PI,
     checks: [{ name: "SI dimensional check", engine: "Pint", passed: false, blocking: true }],
   };
   const dErr = deriveScientificStatuses(unitErr, [], "oscillator.period");
@@ -310,7 +310,7 @@ test("PR-B2 P0: deriveScientificStatuses separates 4 independent statuses, dedup
     review: "accepted",
     receipt: { requestId: "req-2", status: "committed", seq: 11, actor: "Admin" } as any,
     published: true,
-    period: (2 * Math.PI) / 3,
+    primaryValue: (2 * Math.PI) / 3,
     checks: [{ name: "CAS residual", engine: "SymPy", passed: true }],
   };
   const d2 = deriveScientificStatuses(r2, [], "oscillator.period");
@@ -523,7 +523,7 @@ test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and popul
 test("PR-B2 Perf Benchmark (30 iterations): 1,000 attempts & 10,000 events -> filter/status p95 <= 100ms, cached lookup p95 <= 200ms", () => {
   const attempts: AttemptSummaryLike[] = Array.from({ length: 1000 }, (_, i) => ({
     id: `R${i + 1}`,
-    period: 2 * Math.PI * Math.sqrt(1 / (i + 1)),
+    primaryValue: 2 * Math.PI * Math.sqrt(1 / (i + 1)),
     stale: i < 999,
     decision: i % 3 === 0 ? { status: "accepted", actor: "Admin", seq: i * 10 + 1 } : null,
     published: i === 999,
@@ -538,9 +538,9 @@ test("PR-B2 Perf Benchmark (30 iterations): 1,000 attempts & 10,000 events -> fi
     type: i % 5 === 0 ? "AttemptRecorded" : "CheckRecorded",
     attempt: `R${(i % 1000) + 1}`,
   }));
-  const evidenceCache = new Map<string, { attemptId: string; period: number; eventsCount: number }>();
+  const evidenceCache = new Map<string, { attemptId: string; primaryValue: number; eventsCount: number }>();
   for (const a of attempts) {
-    evidenceCache.set(a.id, { attemptId: a.id, period: a.period ?? 0, eventsCount: 10 });
+    evidenceCache.set(a.id, { attemptId: a.id, primaryValue: a.primaryValue ?? 0, eventsCount: 10 });
   }
 
   const filterTimes: number[] = [];

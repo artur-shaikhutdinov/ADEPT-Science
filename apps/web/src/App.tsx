@@ -2051,7 +2051,7 @@ function AppInner() {
     ...((summary?.attempts ?? []) as any[]).map(a => ({
       id: `attempt-${a.id}`,
       group: "attempts" as const,
-      label: `${a.id}${a.period !== undefined ? ` · ${Number(a.period).toFixed(6)} s` : ""}`,
+      label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit??""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
       run: () => void handleLoadEvidence(a.id),
     })),

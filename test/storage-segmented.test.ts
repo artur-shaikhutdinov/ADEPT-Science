@@ -1,3 +1,4 @@
+import {migrate} from "../scripts/migrate-science-v2.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -70,7 +71,7 @@ test("segmented NDJSON journal rotates cleanly, rebuilds SQLite graph tables, an
   );
 });
 
-test("storage transparently reads legacy P0/V-01 per-file events and flat CAS objects then appends to segments", t => {
+test("offline migration converts legacy P0/V-01 per-file events and flat CAS objects then appends to segments", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-v04-legacy-read-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 
@@ -90,6 +91,7 @@ test("storage transparently reads legacy P0/V-01 per-file events and flat CAS ob
   const legacyEvt = { schema: 1, seq: 1, type: "TargetChanged", data, requestId: "leg-1", fingerprint };
   fs.writeFileSync(path.join(adeptDir, "events", "000000000001.json"), JSON.stringify(legacyEvt));
 
+  migrate(root,"--apply");
   const p = new Project(root);
   try {
     assert.equal(p.events.length, 1);

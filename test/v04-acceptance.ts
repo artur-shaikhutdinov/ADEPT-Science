@@ -56,10 +56,10 @@ async function main() {
       { attemptId: "R1", stiffnessNm: 4 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR1.manifest.period - Math.PI) < 1e-12);
+    assert.ok(Math.abs(evR1.manifest.artifacts.find((a:any)=>a.kind==="quantity").value - Math.PI) < 1e-12);
     assert.equal(evR1.verifications.length, 3);
     assert.equal(evR1.verifications.every((v: any) => v.passed), true);
-    checks.push({ name: "oscillator-R1-k4-pi", passed: true, detail: `period=${evR1.manifest.period}` });
+    checks.push({ name: "oscillator-R1-k4-pi", passed: true, detail: `period=${evR1.manifest.artifacts.find((a:any)=>a.kind==="quantity").value}` });
 
     const recR1 = await wsClient.request(
       "review.submit",
@@ -83,8 +83,8 @@ async function main() {
       { attemptId: "R2", stiffnessNm: 9 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR2.manifest.period - (2 * Math.PI) / 3) < 1e-12);
-    checks.push({ name: "oscillator-R2-k9-2pi-over-3", passed: true, detail: `period=${evR2.manifest.period}` });
+    assert.ok(Math.abs(evR2.manifest.artifacts.find((a:any)=>a.kind==="quantity").value - (2 * Math.PI) / 3) < 1e-12);
+    checks.push({ name: "oscillator-R2-k9-2pi-over-3", passed: true, detail: `period=${evR2.manifest.artifacts.find((a:any)=>a.kind==="quantity").value}` });
 
     // 3. Run unit-error candidate for k=9 (without changing target) -> Pint SI units + ODE fail -> blocks normal acceptance!
     const evBad = await wsClient.request(
@@ -142,7 +142,7 @@ async function main() {
     assert.equal(cmp.right.published, false);
     assert.equal(cmp.right.freshness, "current");
     assert.equal(cmp.right.review, "pending");
-    assert.ok(Math.abs(cmp.periodRatio - 2 / 3) < 1e-12);
+    assert.ok(Math.abs(cmp.primaryRatio - 2 / 3) < 1e-12);
     checks.push({ name: "cli-graph-compare-R1-vs-R2", passed: true });
 
     // 5. Record adversarial review with blocking objection -> blocks R2 acceptance until decided!
@@ -156,7 +156,7 @@ async function main() {
         reviewerProfileId: "codex",
         verdict: "request-changes",
         summary: "Confirm k=9 N/m boundary tolerance",
-        evidenceDigests: [evR2.manifest.artifact],
+        evidenceDigests: [evR2.manifest.artifacts.find((a:any)=>a.kind==="figure").digest],
         objections: [
           {
             objectionId: "obj-v04-1",
@@ -248,7 +248,7 @@ async function main() {
 
     const segExists = fs.existsSync(path.join(projDir, ".adept", "events", "seg-000001.ndjson"));
     const shardedExists = fs.existsSync(
-      path.join(projDir, ".adept", "objects", "sha256", evR2.manifest.artifact.slice(0, 2), evR2.manifest.artifact),
+      path.join(projDir, ".adept", "objects", "sha256", evR2.manifest.artifacts.find((a:any)=>a.kind==="figure").digest.slice(0, 2), evR2.manifest.artifacts.find((a:any)=>a.kind==="figure").digest),
     );
     assert.equal(segExists, true);
     assert.equal(shardedExists, true);

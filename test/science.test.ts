@@ -13,8 +13,8 @@ test("scientific review and restore include the failed unit conversion",async t=
     const s=await demo(p);
     assert.equal(s.accepted,"R1");
     const [r1,bad,r2]=s.attempts;
-    assert.equal(r1.freshness,"stale");assert.equal(r1.period,Math.PI);
-    assert.equal(r2.review,"pending"); assert.ok(Math.abs(r2.period!-2*Math.PI/3)<1e-12);
+    assert.equal(r1.freshness,"stale");assert.equal(r1.primaryValue,Math.PI);
+    assert.equal(r2.review,"pending"); assert.ok(Math.abs(r2.primaryValue!-2*Math.PI/3)<1e-12);
     assert.ok(r2.checks!.every(c=>c.passed));assert.ok(!bad.checks![1].passed);
     for (const [attempt,old] of [["unit-error","R1"],["R2","other"]]) {
       assert.throws(()=>p.commit({requestId:"invalid",type:"Accepted",data:{attempt,expectedTarget:p.target,expectedAccepted:old}}));

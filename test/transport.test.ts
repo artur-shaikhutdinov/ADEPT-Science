@@ -63,7 +63,7 @@ for (const point of ["intent", "object", "event", "index", "ack"]) {
         const replay = await hostCall(hostDir, "project.demo", {}, opened.projectId);
         assert.equal(replay.sequence, 18);
         assert.equal(replay.accepted, "R1");
-        assert.equal(replay.attempts[0].artifact, h.attempts[0].artifact);
+        assert.equal(replay.attempts[0].artifactDigest, h.attempts[0].artifactDigest);
         assert.deepEqual(replay, await hostCall(hostDir, "project.demo", {}, opened.projectId));
       }
     } finally {

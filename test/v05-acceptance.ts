@@ -205,7 +205,7 @@ try {
         reviewerModel: "mock-v1",
         verdict: "request-changes",
         summary: "Verify tolerance bound on R2",
-        evidenceDigests: [ev.manifest.artifact],
+        evidenceDigests: [ev.manifest.artifacts.find((a:any)=>a.kind==="figure").digest],
         objections: [
           {
             objectionId: "obj-tol-1",

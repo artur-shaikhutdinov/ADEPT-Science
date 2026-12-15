@@ -151,11 +151,8 @@ test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Reques
     type: "RunRequested",
     data: { attempt: "R1", target: legacyTarget, source: legacySource, environment: legacyEnv },
   });
-  p.finish("R1/finish", {
-    schema: 1,
-    attempt: { attemptId: "R1", inputRevision: legacyTarget, source: legacySource, environment: legacyEnv },
-    artifact: legacyArtifact,
-    period: Math.PI,
+  p.finishV2("R1/finish", {
+    schema:2,attempt:{ attemptId: "R1", inputRevision: legacyTarget, source: legacySource, environment: legacyEnv },bindingId:"oscillator.period",sourceDigest:legacySource,environmentDigest:legacyEnv,inputDigests:{},primaryArtifactId:"T",artifacts:[{artifactSchemaVersion:2,artifactId:"T",kind:"quantity",label:"T",unit:"s",value:Math.PI,digest:legacyArtifact}],reproducibility:{criterion:"numerical",atol:1e-9,rtol:1e-9,conditions:["deterministic_local"],environmentDigest:legacyEnv,seeds:{},knownNondeterminism:[]},
     checks: [{ name: "CAS residual", criterion: "== 0", observed: 0, passed: true }],
   });
 

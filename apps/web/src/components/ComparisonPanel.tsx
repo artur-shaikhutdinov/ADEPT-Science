@@ -71,12 +71,12 @@ export function ComparisonPanel(props: Props) {
   const excludedAttempts = statuses.filter(s => !s.derived.eligibleForQuantitativeComparison);
 
   const leftParsed = React.useMemo(
-    () => parseOscillatorSvg(props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.period),
-    [props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.period],
+    () => parseOscillatorSvg(props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.primaryValue),
+    [props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.primaryValue],
   );
   const rightParsed = React.useMemo(
-    () => parseOscillatorSvg(props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.period),
-    [props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.period],
+    () => parseOscillatorSvg(props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.primaryValue),
+    [props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.primaryValue],
   );
   const overlayModel = React.useMemo(
     () => buildOverlaySvgModel(leftParsed, rightParsed),
@@ -115,19 +115,11 @@ export function ComparisonPanel(props: Props) {
     [leftChecks, rightChecks],
   );
 
-  // Exact pre-rounding delta (B - A) & ratio (B / A) from raw manifest values
-  const leftPeriod = leftRaw?.period;
-  const rightPeriod = rightRaw?.period;
-  const unitsCompatible =
-    !leftParsed || !rightParsed || (leftParsed.unitX === rightParsed.unitX && leftParsed.unitT === rightParsed.unitT);
-  const exactDelta =
-    bothDistinctValid && unitsCompatible && leftPeriod !== undefined && rightPeriod !== undefined
-      ? rightPeriod - leftPeriod
-      : null;
-  const exactRatio =
-    bothDistinctValid && unitsCompatible && leftPeriod !== undefined && rightPeriod !== undefined && leftPeriod !== 0
-      ? rightPeriod / leftPeriod
-      : null;
+  const report=props.comparison?.left.attemptId===props.leftAttemptId&&props.comparison?.right.attemptId===props.rightAttemptId?props.comparison:null;
+  const leftPeriod=report?.left.primaryValue??undefined;
+  const rightPeriod=report?.right.primaryValue??undefined;
+  const exactDelta=bothDistinctValid?report?.primaryDelta??null:null;
+  const exactRatio=bothDistinctValid?report?.primaryRatio??null:null;
 
   const leftInput = (props.leftEvidence?.input ?? {}) as Record<string, unknown>;
   const rightInput = (props.rightEvidence?.input ?? {}) as Record<string, unknown>;
@@ -194,7 +186,7 @@ export function ComparisonPanel(props: Props) {
               {exactDelta !== null && (
                 <span className="pill accent mono" data-testid="compare-period-delta">
                   {t("inspector.deltaPeriod")}: {exactDelta >= 0 ? "+" : ""}
-                  {exactDelta.toFixed(6)} s
+                  {exactDelta.toFixed(6)} {report?.primaryUnit}
                 </span>
               )}
               {exactRatio !== null && (
@@ -236,9 +228,9 @@ export function ComparisonPanel(props: Props) {
             </thead>
             <tbody>
               <tr>
-                <td>{localizeParamLabel(props.locale, "period")}</td>
-                <td className="mono">{leftPeriod !== undefined ? leftPeriod.toFixed(6) : "—"}</td>
-                <td className="mono">{rightPeriod !== undefined ? rightPeriod.toFixed(6) : "—"}</td>
+                <td>{report?.left.primaryLabel}</td>
+                <td className="mono">{leftPeriod !== undefined ? leftPeriod.toFixed(6)+" "+report?.left.primaryUnit : "—"}</td>
+                <td className="mono">{rightPeriod !== undefined ? rightPeriod.toFixed(6)+" "+report?.right.primaryUnit : "—"}</td>
                 <td className="mono">
                   {exactDelta !== null ? `${exactDelta >= 0 ? "+" : ""}${exactDelta.toFixed(6)}` : "—"}
                 </td>
