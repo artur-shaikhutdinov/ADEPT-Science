@@ -1,3 +1,4 @@
+import {randomUUID} from "node:crypto";
 import path from "node:path";
 import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
@@ -56,6 +57,55 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
+      const [root, first, second, ...rest] = args;
+      if (!root) throw new ServiceError("INVALID_REQUEST", "Project path required");
+      const { projectId } = await openProject(client, root);
+      const methods = {
+        "artifact-get": "graph.artifact.get",
+        "epistemic-record": "graph.epistemic.record",
+        "epistemic-list": "graph.epistemic.list",
+        "epistemic-history": "graph.epistemic.history",
+        "epistemic-get": "graph.epistemic.get",
+        "manuscript-bind": "manuscript.bind",
+        "manuscript-list": "manuscript.list",
+        "manuscript-get": "manuscript.get",
+        "manuscript-history": "manuscript.history",
+        "manuscript-propose-update": "manuscript.proposeUpdate",
+        "manuscript-accept-update": "manuscript.acceptUpdate",
+        "manuscript-keep-previous": "manuscript.keepPrevious",
+        "manuscript-mark-historical": "manuscript.markHistorical",
+        "manuscript-export": "manuscript.export",
+        "manuscript-export-preview": "manuscript.export.preview",
+      };
+      const method = methods[cmd];
+      if (!method) throw new ServiceError("INVALID_REQUEST", "Unknown command");
+      const opts = (list: string[]) => {
+        const flags: Record<string, unknown> = {};
+        for (let i = 0; i < list.length; i += 2) {
+          const flag = list[i].slice(2);
+          if (
+            !list[i].startsWith("--") ||
+            !["mode", "format", "offset", "length", "part", "encoding"].includes(flag) ||
+            list[i + 1] === undefined
+          )
+            throw new ServiceError("INVALID_REQUEST", "Unknown or incomplete option");
+          flags[flag] = ["length", "offset"].includes(flag) ? Number(list[i + 1]) : list[i + 1];
+        }
+        return flags;
+      };
+      const params =
+        cmd === "artifact-get"
+          ? { attemptId: first, artifactId: second, ...opts(rest) }
+          : cmd === "manuscript-export"
+            ? { dest: first && path.resolve(first), ...opts(args.slice(2)) }
+            : cmd === "manuscript-export-preview"
+              ? opts(args.slice(1))
+              : /-(get|history)$/.test(cmd)
+                ? { [cmd.startsWith("epistemic") ? "nodeId" : "fragmentId"]: first }
+                : JSON.parse(first ?? "{}");
+      return await client.request(method, params, { projectId, requestId: params.requestId ?? randomUUID() });
+    }
     switch (cmd) {
       // --- Host & Control Plane ---
       case "host-info":

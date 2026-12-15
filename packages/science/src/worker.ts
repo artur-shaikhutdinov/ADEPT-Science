@@ -1,3 +1,4 @@
+import {scientificPlotSchema, scientificTableSchema} from "../../contracts/src/browser.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -127,6 +128,7 @@ export class ScienceWorkerClient {
     return this.call<{
       period: number;
       analyticalPeriod: number;
+      samples:Record<"t"|"x"|"v"|"reference"|"residual",number[]>;
       formulaLatex: string;
       svg: string;
       checks: Array<{
@@ -393,21 +395,114 @@ export async function runOscillatorWorkflow(
 
   const out = await worker.solveOscillator(caseData);
   const artifactHash = project.put(Buffer.from(out.svg, "utf8"));
-  project.finish(`${input.attemptId}/finish`, {
-    schema: 1,
+  const { t, x, v, reference, residual } = out.samples;
+  const unit = caseData.seedUnitError ? "mm" : "m";
+  const axis = (semanticId: string, label: string, unit: string) => ({ semanticId, label, unit });
+  const xAxis = axis("time", "t", "s"),
+    yAxis = axis("displacement", "x", unit);
+  const plot = scientificPlotSchema.parse({
+    schema: "adept.plot.v1",
+    title: "Displacement",
+    xAxis,
+    yAxis,
+    series: [
+      { id: "x", label: "x", x: t, y: x, role: "data" },
+      ...(caseData.seedUnitError
+        ? []
+        : [
+            { id: "reference", label: "Reference", x: t, y: reference, role: "reference" },
+            { id: "residual", label: "Residual", x: t, y: residual, role: "residual" },
+          ]),
+    ],
+  });
+  const table = scientificTableSchema.parse({
+    schema: "adept.table.v1",
+    columns: [
+      xAxis,
+      yAxis,
+      axis("velocity", "v", "m/s"),
+      axis("reference", "Reference", "m"),
+      axis("residual", "Residual", "m"),
+    ].map(a => ({ ...a, id: a.semanticId, type: "number", nullable: false })),
+    rows: t
+      .map((time, i) => [time, x[i], v[i], reference[i], caseData.seedUnitError ? null : residual[i]])
+      .map(row =>
+        caseData.seedUnitError ? [...row.slice(0, 4), Number(row[1]) / 1000 - Number(row[3])] : row,
+      ),
+  });
+  const base = { artifactSchemaVersion: 2 as const, packaged: true as const };
+  project.finishV2(input.attemptId + "/finish", {
+    schema: 2,
+    domain: "physics",
+    bindingId: bId,
+    primaryArtifactId: "period",
     attempt: {
       attemptId: input.attemptId,
       inputRevision: targetHash,
       source: sourceHash,
       environment: envHash,
     },
-    artifact: artifactHash,
-    period: out.period,
-    checks: out.checks.map(c => ({
-      name: c.name,
-      criterion: c.criterion,
-      observed: c.observed,
-      passed: c.passed,
+    sourceDigest: sourceHash,
+    environmentDigest: envHash,
+    inputDigests: { target: targetHash },
+    execution: {
+      engineId: "adept.science.oscillator",
+      engineVersion: "2",
+      entrypoint: "science_worker.py",
+      sourceDigest: sourceHash,
+      environmentDigest: envHash,
+    },
+    reproducibility: {
+      criterion: "numerical",
+      conditions: ["deterministic_local"],
+      atol: 1e-9,
+      rtol: 1e-9,
+      seeds: {},
+      knownNondeterminism: [],
+      environmentDigest: envHash,
+    },
+    artifacts: [
+      {
+        ...base,
+        artifactId: "period",
+        semanticId: "oscillator.period",
+        kind: "quantity",
+        role: "primary",
+        label: "T",
+        unit: "s",
+        value: out.period,
+        mediaType: "application/json",
+        digest: project.json({ value: out.period, unit: "s" }),
+      },
+      {
+        ...base,
+        artifactId: "trajectory",
+        kind: "figure",
+        label: "x(t)",
+        mediaType: "image/svg+xml",
+        digest: artifactHash,
+        seriesDigest: project.json(plot),
+        xAxis,
+        yAxis,
+        origin: "numeric",
+      },
+      {
+        ...base,
+        artifactId: "trajectory_samples",
+        kind: "table",
+        label: "Trajectory",
+        mediaType: "application/json",
+        format: "json",
+        digest: project.json(table),
+        columns: table.columns,
+        rowCount: table.rows.length,
+        previewRows: table.rows.slice(0, 5),
+      },
+    ],
+    checks: out.checks.map((c, i) => ({
+      ...c,
+      artifactId: i ? "trajectory" : "period",
+      checkId: input.attemptId + ":" + c.engine + ":" + i,
     })),
   });
 

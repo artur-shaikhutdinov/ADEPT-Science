@@ -1066,14 +1066,37 @@ function AppInner() {
       return;
     }
     const reqSeq = ++compareReqSeqRef.current;
+    const loadEvidence = async (attemptId: string) => {
+      const ev = await client.request<any>("graph.evidence.get", { attemptId }, { projectId: pid });
+      const figure = ev.manifest.artifacts.find(
+        a =>
+          a.kind === "figure" &&
+          a.origin === "numeric" &&
+          a.xAxis?.semanticId === "time" &&
+          a.yAxis?.semanticId === "displacement",
+      );
+      if (!figure) return ev;
+      const result = await client.request<{ data: string }>(
+        "graph.artifact.get",
+        {
+          attemptId,
+          artifactId: figure.artifactId,
+          part: "series",
+          expectedDigest: figure.seriesDigest,
+          encoding: "utf8",
+        },
+        { projectId: pid },
+      );
+      return { ...ev, plot: JSON.parse(result.data) };
+    };
     void Promise.all([
       client.request<ComparisonReport>(
         "graph.compare",
         { leftId: compareLeftId, rightId: compareRightId },
         { projectId: pid },
       ).catch(() => null),
-      client.request("graph.evidence.get", { attemptId: compareLeftId }, { projectId: pid }).catch(() => null),
-      client.request("graph.evidence.get", { attemptId: compareRightId }, { projectId: pid }).catch(() => null),
+      loadEvidence(compareLeftId).catch(() => null),
+      loadEvidence(compareRightId).catch(() => null),
     ]).then(([cmp, leftEv, rightEv]) => {
       if (compareReqSeqRef.current !== reqSeq || activeProjectRef.current !== pid) return;
       setComparison(cmp);
@@ -2009,8 +2032,20 @@ function AppInner() {
       hint: "Ctrl+,",
       run: () => setViewMode("settings"),
     },
-    { id: "lang-en", group: "commands", label: t("palette.switchEn"), hint: "EN", run: () => setLocale("en") },
-    { id: "lang-ru", group: "commands", label: t("palette.switchRu"), hint: "RU", run: () => setLocale("ru") },
+    {
+      id: "lang-en",
+      group: "commands",
+      label: t("palette.switchEn"),
+      hint: "EN",
+      run: () => setLocale("en"),
+    },
+    {
+      id: "lang-ru",
+      group: "commands",
+      label: t("palette.switchRu"),
+      hint: "RU",
+      run: () => setLocale("ru"),
+    },
     {
       id: "toggle-theme",
       group: "commands",
@@ -2025,10 +2060,37 @@ function AppInner() {
       hint: "Ctrl+J",
       run: () => setDrawerOpen(v => !v),
     },
-    { id: "run-osc", group: "commands", label: t("composer.sampleOscillatorIsolated"), run: () => void handleOpenOscillatorSample() },
-    { id: "run-checks", group: "commands", label: t("center.quickChecks"), run: () => void handleRunChecks() },
-    { id: "tab-diff", group: "commands", label: t("inspector.tabDiff"), run: () => { setRightRailOpen(true); setInspectorTab("diff"); void refreshWorkspace(); } },
-    { id: "tab-graph", group: "commands", label: t("inspector.tabGraph"), run: () => { setRightRailOpen(true); setInspectorTab("graph"); } },
+    {
+      id: "run-osc",
+      group: "commands",
+      label: t("composer.sampleOscillatorIsolated"),
+      run: () => void handleOpenOscillatorSample(),
+    },
+    {
+      id: "run-checks",
+      group: "commands",
+      label: t("center.quickChecks"),
+      run: () => void handleRunChecks(),
+    },
+    {
+      id: "tab-diff",
+      group: "commands",
+      label: t("inspector.tabDiff"),
+      run: () => {
+        setRightRailOpen(true);
+        setInspectorTab("diff");
+        void refreshWorkspace();
+      },
+    },
+    {
+      id: "tab-graph",
+      group: "commands",
+      label: t("inspector.tabGraph"),
+      run: () => {
+        setRightRailOpen(true);
+        setInspectorTab("graph");
+      },
+    },
     ...projects.map(p => ({
       id: `proj-${p.projectId}`,
       group: "projects" as const,
@@ -2051,7 +2113,7 @@ function AppInner() {
     ...((summary?.attempts ?? []) as any[]).map(a => ({
       id: `attempt-${a.id}`,
       group: "attempts" as const,
-      label: `${a.id}${a.period !== undefined ? ` · ${Number(a.period).toFixed(6)} s` : ""}`,
+      label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
       run: () => void handleLoadEvidence(a.id),
     })),

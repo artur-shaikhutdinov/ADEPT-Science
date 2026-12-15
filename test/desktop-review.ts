@@ -88,7 +88,7 @@ async function scenario(
 
   try {
     await reopen();
-    await win!.state(s => s.sequence === "Event 10" && s.canAccept, "review visible");
+    await win!.state(s => s.sequence === "Event 19" && s.canAccept, "review visible");
     await run({ hostDir, projectDir, wire, token: info.token, screen: () => win!, reopen, close, exited });
     console.log("PASS " + name);
   } finally {
@@ -104,7 +104,7 @@ async function race(order: string) {
   await scenario(order, async ({ hostDir, projectDir, wire, token, screen }) => {
     const cliEnv = { ADEPT_IPC_ENDPOINT: wire.ipcEndpoint, ADEPT_HOST_TOKEN: token };
     const h = (await cli(hostDir, projectDir, "inspect", [], cliEnv)).value;
-    assert.equal(h.sequence, 10);
+    assert.equal(h.sequence, 19);
     const gates = { ws: Promise.withResolvers<void>(), ipc: Promise.withResolvers<void>() };
     const arrived = new Set<string>();
     let uiID = "";
@@ -144,19 +144,22 @@ async function race(order: string) {
       if (order !== "simultaneous") assert.equal(uiWon, order === "ui-first");
       const uiOutcome = await screen().state(
         s =>
-          s.sequence === "Event 11" &&
+          s.sequence === "Event 20" &&
           (uiWon ? s.status.some((t: string) => t.includes("R2 accepted")) : s.alert?.includes("REVIEW_CONFLICT")),
         "desktop outcome",
       );
       if (uiWon) assert.equal(cliOutcome.value.code, "REVIEW_CONFLICT");
       const end = (await cli(hostDir, projectDir, "inspect")).value;
-      assert.equal(end.sequence, 11);
+      assert.equal(end.sequence, 20);
       assert.equal(end.accepted, uiWon ? "R2" : "R1");
       const r = end.attempts.find((a: any) => a.id === "R2").receipt;
       assert.equal(r.decision, uiWon ? "Accepted" : "Rejected");
       assert.ok(r.actor);
       assert.equal(uiOutcome.cards, 3);
-      assert.equal((await hostCall(hostDir, "journal.subscribe", { afterSequence: 10 }, projectDir)).events.length, 1);
+      assert.equal(
+        (await hostCall(hostDir, "journal.subscribe", { afterSequence: 19 }, projectDir)).events.length,
+        1,
+      );
       record({ scenario: order, receipt: r, cli: cliOutcome, desktop: uiWon ? uiOutcome.status : uiOutcome.alert });
     } finally {
       gates.ws.resolve();
@@ -182,7 +185,7 @@ async function loss(mode: "before" | "after" | "changed") {
 
     await screen().run("accept");
     await until(async () => sent, n => n === 1, "original send");
-    const sequence = mode === "after" ? 11 : 10;
+    const sequence = mode === "after" ? 20 : 19;
     await until(async () => (await cli(hostDir, projectDir, "inspect")).value.sequence, n => n === sequence, "delivery outcome");
     await close();
 
@@ -211,7 +214,7 @@ async function loss(mode: "before" | "after" | "changed") {
     } else {
       await screen().state(s => s.pending?.includes(id), "explicit retry offered");
       assert.equal(sent, 1);
-      assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, mode === "changed" ? 11 : 10);
+      assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, mode === "changed" ? 20 : 19);
       await screen().run("retry");
       await screen().state(
         s =>
@@ -224,7 +227,7 @@ async function loss(mode: "before" | "after" | "changed") {
       assert.equal(sent, 2);
     }
     const end = (await cli(hostDir, projectDir, "inspect")).value;
-    assert.equal(end.sequence, 11);
+    assert.equal(end.sequence, 20);
     assert.equal(end.accepted, mode === "changed" ? "R1" : "R2");
     record({ scenario: "loss-" + mode, requestId: id, desktopSends: sent, sequence: end.sequence, accepted: end.accepted });
   });
@@ -233,7 +236,7 @@ async function loss(mode: "before" | "after" | "changed") {
 try {
   const project = new Project(path.join(tmp, "source"));
   try {
-    assert.equal((await demo(project)).sequence, 10);
+    assert.equal((await demo(project)).sequence, 19);
     project.archive(archive);
   } finally {
     project.close();
@@ -246,27 +249,30 @@ try {
     assert.equal((await exited!)[0], 73);
     const index = new DatabaseSync(path.join(projectDir, ".adept", "index.sqlite"), { readOnly: true });
     try {
-      assert.equal(index.prepare("SELECT sequence FROM projection").get()?.sequence, 10);
+      assert.equal(index.prepare("SELECT sequence FROM projection").get()?.sequence, 19);
     } finally {
       index.close();
     }
     const segPath = path.join(projectDir, ".adept", "events", "seg-000001.ndjson");
     assert.ok(fs.existsSync(segPath));
-    assert.equal(fs.readFileSync(segPath, "utf8").trimEnd().split("\n").length, 11);
+    assert.equal(fs.readFileSync(segPath, "utf8").trimEnd().split("\n").length, 20);
 
     await ensureHost(hostDir);
     const h = (await cli(hostDir, projectDir, "inspect")).value;
     const r = h.attempts.find((a: any) => a.id === "R2").receipt;
-    assert.equal(h.sequence, 11);
+    assert.equal(h.sequence, 20);
     assert.equal(h.accepted, "R2");
     assert.deepEqual((await cli(hostDir, projectDir, "receipt", [r.requestId])).value, r);
     // Reopen window against restarted host (new session.key) to verify full recovery from IndexedDB outbox + journal.
     await reopen();
     await screen().state(
-      s => s.sequence === "Event 11" && s.card.includes("Published") && s.status.some((t: string) => t.includes("R2 accepted")),
+      s =>
+        s.sequence === "Event 20" &&
+        s.card.includes("Published") &&
+        s.status.some((t: string) => t.includes("R2 accepted")),
       "desktop recovered after writer crash",
     );
-    record({ scenario: "writer-crash", projectionBefore: 10, sequence: h.sequence, receipt: r });
+    record({ scenario: "writer-crash", projectionBefore: 19, sequence: h.sequence, receipt: r });
   });
 
   await scenario("reconnect", async ({ hostDir, projectDir, wire, screen }) => {
@@ -286,9 +292,12 @@ try {
     const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision"])).value;
 
     offline = false;
-    await screen().state(s => s.sequence === "Event 11" && s.card.includes("Rejected"), "missed decision replayed");
-    assert.ok(seen.includes(10), "Expected reconnect catch-up from cursor 10: " + JSON.stringify(seen));
-    assert.equal((await cli(hostDir, projectDir, "subscribe", ["11"])).value.events.length, 0);
+    await screen().state(
+      s => s.sequence === "Event 20" && s.card.includes("Rejected"),
+      "missed decision replayed",
+    );
+    assert.ok(seen.includes(19), "Expected reconnect catch-up from cursor 19: " + JSON.stringify(seen));
+    assert.equal((await cli(hostDir, projectDir, "subscribe", ["20"])).value.events.length, 0);
     record({ scenario: "reconnect", receipt: r, observedCursors: seen });
   });
 } finally {

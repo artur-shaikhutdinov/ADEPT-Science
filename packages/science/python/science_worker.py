@@ -190,6 +190,45 @@ def action_cas_verify_identity(params):
     }
 
 
+def action_compare_quantities(params):
+    def compare(pair):
+        a, b = pair
+        left, right = a["unit"], b["unit"]
+        try:
+            def semantics(q):
+                kind = _temp_input_kind(q["unit"])
+                expected = {"delta": "interval", "absolute_offset": "absolute"}.get(kind)
+                declared = q.get("temperatureSemantics")
+                if declared and (not kind or expected and expected != declared):
+                    raise ValueError("temperature")
+                return declared or expected or ("absolute" if kind else None)
+            if semantics(a) != semantics(b):
+                return {"reason": "temperature_mismatch"}
+            absolute = semantics(a) == "absolute"
+            def convert(value):
+                return float(ureg.Quantity(value, right).to(left).magnitude)
+            val = convert(b["value"])
+            delta = val - a["value"]
+            scale = abs(convert(1) - convert(0))
+            result = dict(convertedRight=val, delta=delta, unitsCompatible=True,
+                          deltaUnit=_delta_unit_name(ureg.Unit(left)) if absolute and _is_offset_unit(left) else left,
+                          ratio=None if absolute or a["value"] == 0 else val / a["value"])
+            for method in ("GUM", "MC"):
+                u = b.get("uncertainty" + method)
+                if u is not None:
+                    result["converted" + method] = u * scale
+            if b.get("intervalLow") is not None:
+                lo, hi = convert(b["intervalLow"]), convert(b["intervalHigh"])
+                result["convertedInterval"] = [lo, hi]
+                if a.get("intervalLow") is not None and a.get("coverageProbability") and a.get("coverageProbability") == b.get("coverageProbability"):
+                    result["intervalsOverlap"] = max(lo, a["intervalLow"]) <= min(hi, a["intervalHigh"])
+            json.dumps(result, allow_nan=False)
+            return result
+        except Exception:
+            return {"reason": "incompatible_or_invalid_unit"}
+    return {"items": [compare(pair) for pair in params["pairs"]]}
+
+
 def action_units_check(params):
     mode = params.get("mode", "oscillator")
     if mode == "convert":
@@ -306,17 +345,21 @@ def action_oscillator_solve(params):
         f"{10 + 480 * x / grid[-1]:.2f},{100 - 85 * y / scale:.2f}"
         for x, y in zip(grid, position)
     )
+    unit = "mm" if seed_unit_error else "m"
     figure = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 210">'
-        f'<title>Displacement in metres over two periods ({2 * period:.6f} s)</title>'
+        f'<title>Displacement in {unit} over two periods ({2 * period:.6f} s)</title>'
         f'<path d="M10 100H490" stroke="gray"/><polyline points="{points}" '
         f'fill="none" stroke="#31747b" stroke-width="2"/>'
-        f'<text x="10" y="205">x [m], range ±{scale:.4g} · t = 0…{2 * period:.4g} s</text></svg>'
+        f'<text x="10" y="205">x [{unit}], range ±{scale:.4g} · t = 0…{2 * period:.4g} s</text></svg>'
     )
     unit_scale_err = 0.0 if unit_res["passed"] else abs((unit_res.get("scaleFactor") or 0.0) - 1.0)
     return {
         "period": period,
         "analyticalPeriod": period,
+        "samples": {"t": grid.tolist(), "x": position.tolist(), "v": trajectory.y[1].tolist(),
+                    "reference": np.broadcast_to(reference, grid.shape).tolist(),
+                    "residual": (position - reference).tolist()},
         "formulaLatex": sp.latex(2 * sp.pi / omega),
         "svg": figure,
         "checks": [
@@ -1162,6 +1205,7 @@ ACTIONS = {
     "cas.verify_oscillator": action_cas_verify_oscillator,
     "cas.verify_identity": action_cas_verify_identity,
     "units.check": action_units_check,
+    "quantity.compare": action_compare_quantities,
     "oscillator.solve": action_oscillator_solve,
     "verify.numeric_compare": action_numeric_compare,
     "verify.statistical_equivalence": action_verify_statistical_equivalence,

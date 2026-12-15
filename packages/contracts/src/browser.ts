@@ -45,15 +45,7 @@ export type Check = {
   passed: boolean;
 };
 
-export type ResultManifestV1 = {
-  schema: 1;
-  attempt: Attempt;
-  artifact: string;
-  period: number;
-  checks: Check[];
-};
-
-export type ReproducibilityCriterion = "bitwise" | "numerical" | "statistical";
+export type ReproducibilityCriterion = "bitwise" | "numerical" | "statistical" | "unavailable";
 
 export type ReproducibilityCondition =
   | "deterministic_local"
@@ -108,41 +100,7 @@ export type TypedArtifactKind =
   | "dataset_ref"
   | "custom";
 
-export type TypedArtifactRef = {
-  artifactSchemaVersion: number;
-  artifactId: string;
-  kind: TypedArtifactKind;
-  label: string;
-  role?: "primary" | "supporting" | "diagnostic" | "input" | "figure" | "table" | "proof";
-  bindingId?: string;
-  digest?: string;
-  mediaType?: string;
-  bytes?: number;
-  packaged?: boolean;
-  externalUri?: string;
-  value?: number | null;
-  missingReason?: string;
-  unit?: string;
-  uncertaintyGUM?: number | null;
-  uncertaintyMC?: number | null;
-  coverageFactor?: number | null;
-  effectiveDof?: number | null;
-  coverageProbability?: number | null;
-  intervalLow?: number | null;
-  intervalHigh?: number | null;
-  asymmetric?: boolean;
-  nearZero?: boolean;
-  relDiffPct?: number | null;
-  method?: string;
-  theorem?: string;
-  axioms?: string[];
-  usesSorry?: boolean;
-  usesNativeDecide?: boolean;
-  unapprovedAxioms?: string[];
-  toolchain?: string;
-  leanVersion?: string;
-  metadata?: Record<string, unknown>;
-};
+export type TypedArtifactRef = z.infer<typeof typedArtifactRefSchema>;
 
 export type ResultManifestV2Check = {
   checkId?: string;
@@ -168,17 +126,17 @@ export type ResultManifestV2 = {
   environmentDigest: string;
   inputDigests: Record<string, string>;
   artifacts: TypedArtifactRef[];
-  primaryArtifactId?: string;
+  primaryArtifactId: string;
   checks: ResultManifestV2Check[];
   reproducibility: ReproducibilitySpec;
   execution?: ExecutionSpec;
   metadata?: Record<string, unknown>;
 };
 
-export type ResultManifest = ResultManifestV1 | ResultManifestV2;
+export type ResultManifest = ResultManifestV2;
 
 export type NormalizedResultManifest = {
-  schema: 1 | 2;
+  schema: 2;
   attempt: Attempt;
   bindingId: string;
   primaryArtifactDigest: string;
@@ -191,7 +149,7 @@ export type NormalizedResultManifest = {
   environmentDigest: string;
   inputDigests: Record<string, string>;
   reproducibility: ReproducibilitySpec | null;
-  period?: number;
+
   raw: ResultManifest;
 };
 
@@ -199,19 +157,14 @@ export function normalizeResultManifest(
   manifest: ResultManifest,
   defaultBinding = bindingId,
 ): NormalizedResultManifest {
-  if (manifest.schema === 2) {
-    const primary =
-      (manifest.primaryArtifactId
-        ? manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)
-        : undefined) ??
-      manifest.artifacts.find(a => a.role === "primary") ??
-      manifest.artifacts[0];
-    const primaryDigest =
-      primary?.digest ??
-      manifest.artifacts.find(a => typeof a.digest === "string" && a.digest.length === 64)?.digest ??
-      manifest.sourceDigest;
-    const primaryValue = typeof primary?.value === "number" && Number.isFinite(primary.value) ? primary.value : null;
-    const primaryUnit = typeof primary?.unit === "string" ? primary.unit : null;
+    const primary = manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)!;
+    const primaryDigest = primary.digest;
+    const primaryValue =
+      primary?.kind === "quantity" && typeof primary.value === "number" && Number.isFinite(primary.value)
+        ? primary.value
+        : null;
+    const primaryUnit =
+      primary?.kind === "quantity" && typeof primary.unit === "string" ? primary.unit : null;
     return {
       schema: 2,
       attempt: manifest.attempt,
@@ -226,48 +179,8 @@ export function normalizeResultManifest(
       environmentDigest: manifest.environmentDigest,
       inputDigests: manifest.inputDigests,
       reproducibility: manifest.reproducibility,
-      ...(manifest.bindingId === bindingId && primaryValue !== null ? { period: primaryValue } : {}),
       raw: manifest,
     };
-  }
-  return {
-    schema: 1,
-    attempt: manifest.attempt,
-    bindingId: defaultBinding,
-    primaryArtifactDigest: manifest.artifact,
-    primaryValue: manifest.period,
-    primaryUnit: "s",
-    primaryLabel: defaultBinding,
-    artifacts: [
-      {
-        artifactSchemaVersion: 1,
-        artifactId: `${manifest.attempt.attemptId}:primary`,
-        kind: "quantity",
-        label: defaultBinding,
-        role: "primary",
-        bindingId: defaultBinding,
-        digest: manifest.artifact,
-        mediaType: "image/svg+xml",
-        packaged: true,
-        value: manifest.period,
-        unit: "s",
-      },
-    ],
-    checks: manifest.checks.map(c => ({
-      artifactId: `${manifest.attempt.attemptId}:primary`,
-      name: c.name,
-      criterion: c.criterion,
-      observed: c.observed,
-      passed: c.passed,
-      blocking: true,
-    })),
-    sourceDigest: manifest.attempt.source,
-    environmentDigest: manifest.attempt.environment,
-    inputDigests: { target: manifest.attempt.inputRevision },
-    reproducibility: null,
-    period: manifest.period,
-    raw: manifest,
-  };
 }
 
 export type Command = {
@@ -277,8 +190,7 @@ export type Command = {
 };
 
 export type EventRecord = Command & { seq: number; fingerprint: string } & (
-  | { schema: 1 }
-  | { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
+    { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
 );
 
 export type ScientificCheckIdentity = {
@@ -336,7 +248,7 @@ export function deduplicateScientificChecks<T extends ScientificCheckIdentity>(
 
   const seenManifest = new Set<string>();
   for (const m of manifestChecks ?? []) {
-    if (!m || !m.name) continue;
+    if (!m || !m.name || (m.checkId && seenCheckIds.has(m.checkId))) continue;
     const normName = m.name.trim().toLowerCase();
     const normEngine = (m.engine || "").trim().toLowerCase();
     const isManifestMirror = !normEngine || normEngine === "manifest";
@@ -401,6 +313,7 @@ export type FailureCode =
   | "RESOURCE_LIMIT_EXCEEDED"
   | "ATTEMPT_UNCERTAIN"
   | "ATTEMPT_ACTIVE"
+  | "ARTIFACT_NOT_FOUND"
   | "ATTEMPT_NOT_FOUND"
   | "CANCEL_BLOCKED"
   | "UNAUTHORIZED"
@@ -1276,11 +1189,11 @@ export type ComparisonAttemptSide = {
   published: boolean;
   eligibleForAcceptance: boolean;
   blockingReasons: string[];
-  period?: number;
+
   primaryValue?: number | null;
   primaryUnit?: string | null;
   primaryLabel?: string;
-  manifestSchema?: 1 | 2;
+  manifestSchema?: 2;
   artifactDigest?: string;
   inputRevision?: string;
   sourceDigest?: string;
@@ -1303,24 +1216,38 @@ export type ComparisonReport = {
   acceptedAttempt: string | null;
   left: ComparisonAttemptSide;
   right: ComparisonAttemptSide;
-  periodDelta: number | null;
-  periodRatio: number | null;
+
   primaryDelta?: number | null;
   primaryRatio?: number | null;
   primaryUnit?: string | null;
   unitsCompatible?: boolean;
-  scalarDiffs?: Array<{
-    artifactId: string;
-    label: string;
-    leftValue: number | null;
-    rightValue: number | null;
-    leftUnit: string | null;
-    rightUnit: string | null;
-    delta: number | null;
-    ratio: number | null;
-    unitsCompatible: boolean;
-  }>;
+  primaryComparison?: QuantityComparison;
+  scalarDiffs?: QuantityComparison[];
   inputDiff: Array<{ key: string; left: unknown; right: unknown }>;
+};
+export type QuantityComparison = {
+  leftId?: string;
+  rightId?: string;
+  reason?: string;
+  convertedRight?: number;
+  deltaUnit?: string;
+  convertedGUM?: number;
+  convertedMC?: number;
+  convertedInterval?: number[];
+  intervalsOverlap?: boolean;
+  leftTemperature?: string;
+  rightTemperature?: string;
+  primary?: boolean;
+
+  artifactId: string;
+  label: string;
+  leftValue: number | null;
+  rightValue: number | null;
+  leftUnit: string | null;
+  rightUnit: string | null;
+  delta: number | null;
+  ratio: number | null;
+  unitsCompatible: boolean;
 };
 
 export type LineageChain = {
@@ -1504,7 +1431,7 @@ export const reproducibilityStatisticalSchema = z.object({
 
 export const reproducibilitySpecSchema = z
   .object({
-    criterion: z.enum(["bitwise", "numerical", "statistical"]),
+    criterion:z.enum(["bitwise","numerical","statistical","unavailable"]),
     conditions: z
       .array(
         z.enum([
@@ -1514,7 +1441,7 @@ export const reproducibilitySpecSchema = z
           "external_data_bound",
         ]),
       )
-      .min(1),
+      .min(0),
     atol: z.number().finite().nonnegative().optional(),
     rtol: z.number().finite().nonnegative().optional(),
     statistical: reproducibilityStatisticalSchema.optional(),
@@ -1527,41 +1454,203 @@ export const reproducibilitySpecSchema = z
     { message: "statistical criterion requires a statistical equivalence specification" },
   );
 
-export const typedArtifactRefSchema = z.object({
-  artifactSchemaVersion: z.number().int().min(1).default(1),
+const idText = z.string().trim().min(1).max(256);
+const axis = z.strictObject({
+  semanticId: idText,
+  label: idText,
+  unit: idText,
+  scale: z.enum(["linear", "log"]).optional(),
+});
+const samples = z.array(z.number().nullable());
+export const scientificPlotSchema = z
+  .strictObject({
+    schema: z.literal("adept.plot.v1"),
+    title: idText,
+    xAxis: axis,
+    yAxis: axis,
+    series: z
+      .array(
+        z
+          .strictObject({
+            id: idText,
+            label: idText,
+            x: z.array(z.number()).min(1),
+            y: samples,
+            yErr: samples.optional(),
+            yLow: samples.optional(),
+            yHigh: samples.optional(),
+            role: z.enum(["data", "reference", "fit", "residual"]).optional(),
+          })
+          .refine(
+            r =>
+              [r.y, r.yErr, r.yLow, r.yHigh].every(v => !v || v.length === r.x.length) &&
+              !!r.yLow === !!r.yHigh &&
+              !(r.yErr && r.yLow) &&
+              !r.yErr?.some(v => v !== null && v < 0) &&
+              !r.yLow?.some((v, i) =>
+                v === null ? r.yHigh[i] !== null : r.yHigh[i] === null || v > r.yHigh[i],
+              ),
+            "Invalid series",
+          ),
+      )
+      .min(1),
+  })
+  .refine(p => new Set(p.series.map(s => s.id)).size === p.series.length);
+const columns = z
+  .array(
+    z.strictObject({
+      id: idText,
+      label: idText,
+      type: z.enum(["number", "integer", "boolean", "string", "datetime"]),
+      unit: idText.optional(),
+      nullable: z.boolean(),
+      semanticId: idText.optional(),
+    }),
+  )
+  .min(1)
+  .refine(c => new Set(c.map(x => x.id)).size === c.length);
+const rows = z.array(z.array(z.union([z.number(), z.boolean(), z.string(), z.null()])));
+export const scientificTableSchema = z
+  .strictObject({ schema: z.literal("adept.table.v1"), columns, rows })
+  .refine(
+    t =>
+      t.rows.every(
+        r =>
+          r.length === t.columns.length &&
+          r.every((v, i) => {
+            const c = t.columns[i];
+            return v === null
+              ? c.nullable
+              : c.type === "integer"
+                ? Number.isSafeInteger(v)
+                : c.type === "datetime"
+                  ? typeof v === "string" && Number.isFinite(Date.parse(v))
+                  : typeof v === c.type;
+          }),
+      ),
+    "Invalid table cell or width",
+  );
+export type ScientificTablePayload = z.infer<typeof scientificTableSchema>;
+export type ScientificPlotPayload = z.infer<typeof scientificPlotSchema>;
+
+const common = {
+  artifactSchemaVersion: z.literal(2),
   artifactId: z.string().trim().min(1).max(256),
-  kind: z.enum(["quantity", "table", "figure", "proof", "metrics", "dataset_ref", "custom"]),
+  semanticId: idText.optional(),
   label: z.string().trim().min(1).max(512),
   role: z.enum(["primary", "supporting", "diagnostic", "input", "figure", "table", "proof"]).optional(),
   bindingId: bindingIdSchema.optional(),
-  digest: sha256Schema.optional(),
-  mediaType: z.string().max(128).optional(),
+  digest: sha256Schema,
+  mediaType: idText.optional(),
   bytes: z.number().int().nonnegative().optional(),
-  packaged: z.boolean().optional(),
-  externalUri: z.string().max(2048).optional(),
-  value: z.number().finite().nullable().optional(),
-  missingReason: z.string().max(512).optional(),
-  unit: z.string().max(128).optional(),
-  uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
-  uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
-  coverageFactor: z.number().finite().positive().nullable().optional(),
-  effectiveDof: z.number().finite().positive().nullable().optional(),
-  coverageProbability: z.number().finite().gt(0).lt(1).nullable().optional(),
-  intervalLow: z.number().finite().nullable().optional(),
-  intervalHigh: z.number().finite().nullable().optional(),
-  asymmetric: z.boolean().optional(),
-  nearZero: z.boolean().optional(),
-  relDiffPct: z.number().finite().nonnegative().nullable().optional(),
-  method: z.string().max(128).optional(),
-  theorem: z.string().max(512).optional(),
-  axioms: z.array(z.string().max(256)).optional(),
-  usesSorry: z.boolean().optional(),
-  usesNativeDecide: z.boolean().optional(),
-  unapprovedAxioms: z.array(z.string().max(256)).optional(),
-  toolchain: z.string().max(256).optional(),
-  leanVersion: z.string().max(128).optional(),
+  packaged: z.literal(true).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
-});
+};
+export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("quantity"),
+      value: z.number().nullable(),
+      missingReason: idText.optional(),
+      unit: idText,
+      temperatureSemantics: z.enum(["absolute", "interval"]).optional(),
+      uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
+      uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
+      coverageFactor: z.number().finite().positive().nullable().optional(),
+      effectiveDof: z.number().finite().positive().nullable().optional(),
+      coverageProbability: z.number().finite().gt(0).lt(1).nullable().optional(),
+      intervalLow: z.number().finite().nullable().optional(),
+      intervalHigh: z.number().finite().nullable().optional(),
+      asymmetric: z.boolean().optional(),
+      nearZero: z.boolean().optional(),
+      relDiffPct: z.number().finite().nonnegative().nullable().optional(),
+      method: z.string().max(128).optional(),
+    })
+    .refine(
+      q =>
+        (q.value === null) === !!q.missingReason &&
+        (q.intervalLow == null
+          ? q.intervalHigh == null
+          : q.intervalHigh != null && q.intervalLow <= q.intervalHigh),
+    ),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("figure"),
+      mediaType: z.enum(["image/svg+xml", "image/png", "image/jpeg", "image/webp"]),
+      seriesDigest: sha256Schema.optional(),
+      xAxis: axis.optional(),
+      yAxis: axis.optional(),
+      origin: z.enum(["numeric", "image", "historical"]).default("image"),
+    })
+    .refine(a => a.origin !== "numeric" || !!(a.seriesDigest && a.xAxis && a.yAxis)),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("table"),
+      format: z.enum(["json", "csv", "tsv"]),
+      columns,
+      rowCount: z.number().int().nonnegative(),
+      previewRows: rows.optional(),
+    })
+    .refine(
+      a =>
+        !a.previewRows ||
+        (a.previewRows.length <= Math.min(20, a.rowCount) &&
+          scientificTableSchema.safeParse({
+            schema: "adept.table.v1",
+            columns: a.columns,
+            rows: a.previewRows,
+          }).success),
+    ),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("proof"),
+      theorem: idText,
+      toolchain: idText,
+      leanVersion: idText,
+      sourceDigest: sha256Schema,
+      status: z.enum(["verified", "blocked"]),
+      sorryCount: z.number().int().nonnegative(),
+      axioms: z.array(idText),
+      unapprovedAxioms: z.array(idText),
+      usesNativeDecide: z.boolean(),
+    })
+    .refine(
+      a =>
+        a.status !== "verified" ||
+        (!a.sorryCount && !a.unapprovedAxioms.length && !a.axioms.includes("sorryAx")),
+    ),
+  z.strictObject({
+    ...common,
+    kind: z.literal("metrics"),
+    modelName: idText,
+    backend: idText,
+    device: idText,
+    seed: z.number().int(),
+    scalars: z.record(idText, z.number()),
+    hyperparameters: z.record(idText, z.unknown()),
+    splitDigest: sha256Schema,
+    curvesDigest: sha256Schema.optional(),
+  }),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("dataset_ref"),
+      bytes: z.number().int().nonnegative(),
+      packaged: z.boolean(),
+      externalUri: z.string().min(1).optional(),
+    })
+    .refine(a => a.packaged || !!a.externalUri),
+  z.strictObject({
+    ...common,
+    kind: z.literal("custom"),
+    mediaType: idText,
+    display: z.enum(["json", "text", "markdown", "download"]),
+  }),
+]);
 
 export const resultManifestV2CheckSchema = z.object({
   checkId: z.string().trim().min(1).max(256).optional(),
@@ -1632,7 +1721,7 @@ export const resultManifestV2Schema = z
     environmentDigest: sha256Schema,
     inputDigests: z.record(z.string(), sha256Schema),
     artifacts: z.array(typedArtifactRefSchema).min(1),
-    primaryArtifactId: z.string().trim().min(1).max(256).optional(),
+    primaryArtifactId: idText,
     checks: z.array(resultManifestV2CheckSchema),
     reproducibility: reproducibilitySpecSchema,
     execution: executionSpecSchema.optional(),
@@ -1640,6 +1729,22 @@ export const resultManifestV2Schema = z
   })
   .superRefine((m, ctx) => {
     const issues = checkManifestV2ProvenanceInvariants(m as ResultManifestV2);
+    if (
+      m.reproducibility.criterion === "unavailable"
+        ? !m.metadata?.originalManifest || m.execution
+        : !m.execution || !m.reproducibility.conditions.length
+    )
+      issues.push("Invalid reproduction metadata");
+    if (m.artifacts.some(a => a.artifactId === m.primaryArtifactId && a.packaged === false))
+      issues.push("Primary artifact must be packaged");
+    const ids = new Set(m.artifacts.map(a => a.artifactId));
+    if (
+      ids.size !== m.artifacts.length ||
+      !ids.has(m.primaryArtifactId) ||
+      m.artifacts.some(a => a.role === "primary" && a.artifactId !== m.primaryArtifactId) ||
+      m.checks.some(c => c.artifactId && !ids.has(c.artifactId))
+    )
+      issues.push("Invalid artifact references");
     for (const msg of issues) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

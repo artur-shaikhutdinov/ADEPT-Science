@@ -23,8 +23,9 @@ export type AttemptSummaryLike = {
   review?: string | null;
   receipt?: Receipt | null;
   published?: boolean;
-  period?: number;
-  artifact?: string;
+  primaryValue?: number;
+  primaryUnit?: string;
+  artifactDigest?: string;
   checks?: CheckLike[];
   verifications?: CheckLike[];
 };
@@ -123,7 +124,7 @@ export function deriveScientificStatuses(
 
   const canAccept = acceptBlockers.length === 0;
   const eligibleForQuantitativeComparison =
-    execution === "complete" && verStatus === "passed" && attempt.period !== undefined;
+    execution === "complete" && verStatus === "passed" && attempt.primaryValue != null;
 
   return {
     attemptId: attempt.id,

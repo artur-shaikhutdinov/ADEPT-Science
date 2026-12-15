@@ -65,6 +65,7 @@
   "inspector.tabNotebook": "Трасса блокнота",
   "inspector.filterPlaceholder": "Фильтр попыток…",
   "inspector.compareTitle": "Сравнение бок о бок",
+  "inspector.approximate": "Приближённые координаты из SVG",
   "inspector.deltaPeriod": "Δ Период",
   "inspector.published": "Опубликовано",
   "inspector.checksPassed": "Проверки пройдены",

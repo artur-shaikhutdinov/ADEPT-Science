@@ -1,5 +1,5 @@
 import {
-  adversarialReviewSchema,
+  adversarialReviewSchema, deduplicateScientificChecks,
   bindingId as defaultBindingId,
   bindingIdSchema,
   epistemicNodeRecordSchema,
@@ -243,8 +243,8 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
     bindingId: bId,
     requestId: e.requestId,
     seq: e.seq,
-    eventId: e.schema === 2 ? e.eventId : projectId + "/" + e.seq,
-    actor: e.schema === 2 ? e.actor : null,
+    eventId: e.eventId,
+    actor: e.actor,
     decision: e.type,
     candidate: String(e.data.attempt),
     ...(typeof e.data.reason === "string" ? { reason: e.data.reason } : {}),
@@ -254,6 +254,7 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
 export function combinedChecksForAttempt(state: ProjectState, attemptId: string) {
   const result = state.results.get(attemptId);
   const manifestChecks = (result?.checks ?? []).map(c => ({
+    checkId:c.checkId,
     name: c.name,
     engine: ("engine" in c && typeof c.engine === "string" && c.engine) ? c.engine : "manifest",
     criterion: c.criterion,
@@ -262,6 +263,7 @@ export function combinedChecksForAttempt(state: ProjectState, attemptId: string)
     blocking: "blocking" in c && typeof c.blocking === "boolean" ? c.blocking : true,
   }));
   const recorded = (state.verifications.get(attemptId) ?? []).map(v => ({
+    checkId:v.checkId,
     name: v.name,
     engine: v.engine,
     criterion: v.criterion,
@@ -270,7 +272,7 @@ export function combinedChecksForAttempt(state: ProjectState, attemptId: string)
     blocking: v.blocking,
     sourceDigest: v.sourceDigest,
   }));
-  return [...manifestChecks, ...recorded];
+  return deduplicateScientificChecks<typeof manifestChecks[number]>(manifestChecks,recorded);
 }
 
 export function openBlockingObjectionsForAttempt(state: ProjectState, attemptId: string): ReviewObjection[] {
@@ -440,28 +442,21 @@ export function validateDomainEvent(
       if (
         !job ||
         state.results.has(m.attempt.attemptId) ||
-        (m.schema !== 1 && m.schema !== 2) ||
+        m.schema !== 2 ||
         job.target !== m.attempt.inputRevision ||
         job.source !== m.attempt.source ||
         job.environment !== m.attempt.environment
       ) {
         throw Error("Manifest disagrees with attempt");
       }
-      if (m.schema === 1) {
-        if (
-          !Number.isFinite(m.period) ||
-          !m.checks.length ||
-          !m.checks.every(c => typeof c.passed === "boolean" && Number.isFinite(c.observed))
-        ) {
-          throw Error("Invalid scientific result");
-        }
-      } else {
+      {
         const parsed = resultManifestV2Schema.safeParse(m);
         if (!parsed.success) {
           throw new ServiceError("INVALID_REQUEST", "Invalid ResultManifest v2", parsed.error.issues);
         }
         const v2 = parsed.data;
         if (
+          v2.bindingId !== (job.bindingId ?? defaultBindingId) ||
           v2.sourceDigest !== job.source ||
           (v2.execution && v2.execution.sourceDigest !== job.source) ||
           v2.environmentDigest !== job.environment ||
@@ -769,7 +764,7 @@ export function propagateStaleFrom(
   ) => {
     const node = state.nodes.get(targetId);
     if (!node) return;
-    if (node.kind === "dead_end") return;
+    if (node.kind === "dead_end" || (node.kind === "manuscript_fragment" && node.data?.historical === true)) return;
     node.freshness = "stale";
     node.updatedSeq = seq;
     state.staleReasons.set(targetId, {
@@ -1003,10 +998,7 @@ export function applyDomainEvent(
     const ts = typeof rawTs === "string" && rawTs ? rawTs : undefined;
     state.resultMeta.set(attemptId, { ts, seq: e.seq });
     const job = state.jobs.get(attemptId);
-    const bId =
-      resolvedManifest.schema === 2
-        ? resolvedManifest.bindingId
-        : job?.bindingId ?? defaultBindingId;
+    const bId = resolvedManifest.bindingId;
     const binding = ensureBinding(state, bId);
     const norm = normalizeResultManifest(resolvedManifest, bId);
     const freshness = resolvedManifest.attempt.inputRevision === binding.target ? "current" : "stale";
@@ -1025,27 +1017,17 @@ export function applyDomainEvent(
         target: resolvedManifest.attempt.inputRevision,
         source: resolvedManifest.attempt.source,
         environment: resolvedManifest.attempt.environment,
-        ...(norm.period !== undefined ? { period: norm.period } : {}),
+
         primaryValue: norm.primaryValue,
         primaryUnit: norm.primaryUnit,
         primaryLabel: norm.primaryLabel,
-        artifact: norm.primaryArtifactDigest,
+        artifactDigest: norm.primaryArtifactDigest,
         ...(norm.reproducibility ? { reproducibility: norm.reproducibility } : {}),
       },
     });
-    if (resolvedManifest.schema === 1) {
-      const artifactNodeId = `artifact:${resolvedManifest.artifact}`;
-      upsertNode(state, e.seq, {
-        id: artifactNodeId,
-        kind: "artifact",
-        label: `${attemptId} artifact`,
-        digest: resolvedManifest.artifact,
-        data: { digest: resolvedManifest.artifact, attemptId, bindingId: bId, period: resolvedManifest.period },
-      });
-      addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
-    } else {
+    {
       for (const art of resolvedManifest.artifacts) {
-        const artifactNodeId = art.digest ? `artifact:${art.digest}` : `artifact:${attemptId}:${art.artifactId}`;
+        const artifactNodeId = `artifact:${encodeURIComponent(attemptId)}:${encodeURIComponent(art.artifactId)}`;
         upsertNode(state, e.seq, {
           id: artifactNodeId,
           kind: "artifact",
@@ -1059,8 +1041,8 @@ export function applyDomainEvent(
             digest: art.digest,
             attemptId,
             bindingId: art.bindingId ?? bId,
-            value: art.value ?? null,
-            unit: art.unit ?? null,
+            value: art.kind === "quantity" ? art.value : null,
+            unit: art.kind === "quantity" ? art.unit : null,
           },
         });
         addEdge(state, e.seq, "producedBy", artifactNodeId, `attempt:${attemptId}`);
@@ -1099,6 +1081,40 @@ export function applyDomainEvent(
         addEdge(state, e.seq, edge.kind, edge.targetId, parsed.nodeId, edge.data);
       } else {
         addEdge(state, e.seq, edge.kind, parsed.nodeId, edge.targetId, edge.data);
+      }
+    }
+    for (const edge of parsed.edges) {
+      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
+        const old = state.nodes.get(edge.targetId);
+        if (old && old.kind !== "dead_end") {
+          old.freshness = "stale";
+          old.updatedSeq = e.seq;
+          state.staleReasons.set(old.id, {
+            nodeId: old.id, reason: "Superseded by " + parsed.nodeId,
+            rootCauseNodeId: parsed.nodeId, rootCauseSeq: e.seq, markedAtSeq: e.seq,
+            edgePath: [{ from: parsed.nodeId, to: old.id, kind: "supersedes" }],
+          });
+          propagateStaleFrom(state, old.id, e.seq, "Revised " + old.id);
+        }
+      }
+    }
+    // A proposal or a refusal still quotes the prior evidence until accepted.
+    // Replay must also handle dependencies that were already stale at insertion.
+    const inserted = state.nodes.get(parsed.nodeId)!;
+    if (parsed.kind !== "dead_end" && !(parsed.kind === "manuscript_fragment" && parsed.data.historical === true)) {
+      const dependency = parsed.edges.find(edge =>
+        edge.direction !== "incoming" && ["derivedFrom", "dependsOn", "cites", "binds_manuscript"].includes(edge.kind)
+        && (state.nodes.get(edge.targetId)?.freshness === "stale" ||
+          (edge.kind === "binds_manuscript" && parsed.data.attemptId !== undefined && state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId))
+      );
+      if (dependency) {
+        const reason = "Outdated dependency " + dependency.targetId;
+        inserted.freshness = "stale";
+        state.staleReasons.set(parsed.nodeId, {
+          nodeId: parsed.nodeId, reason, rootCauseNodeId: dependency.targetId, rootCauseSeq: e.seq,
+          markedAtSeq: e.seq, edgePath: [{ from: parsed.nodeId, to: dependency.targetId, kind: dependency.kind }],
+        });
+        propagateStaleFrom(state, parsed.nodeId, e.seq, reason);
       }
     }
     if (digestChanged || markedStaleExplicitly) {
@@ -1435,17 +1451,17 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
     hops = attemptId ? 1 : 0;
   } else if (startIdOrDigest.startsWith("artifact:") || /^[a-f0-9]{64}$/.test(startIdOrDigest)) {
     const digest = startIdOrDigest.startsWith("artifact:") ? startIdOrDigest.slice("artifact:".length) : startIdOrDigest;
-    startNodeId = `artifact:${digest}`;
+    const selected = state.nodes.get(startIdOrDigest);
     for (const [id, res] of state.results.entries()) {
       const norm = normalizeResultManifest(res, state.jobs.get(id)?.bindingId ?? defaultBindingId);
       const matched =
         norm.primaryArtifactDigest === digest ||
         norm.artifacts.some(a => a.digest === digest);
-      if (matched) {
+      if (selected?.kind === "artifact" ? selected.data.attemptId === id : matched) {
+        if (attemptId) throw new ServiceError("INVALID_REQUEST", "Ambiguous digest. Select an artifact node");
         attemptId = id;
         bId = state.jobs.get(id)?.bindingId ?? defaultBindingId;
         hops = 1;
-        break;
       }
     }
     if (!attemptId) throw new ServiceError("INVALID_REQUEST", "Unknown artifact digest: " + digest);
@@ -1477,9 +1493,6 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
   if (state.nodes.has(startNodeId)) relatedNodeIds.add(startNodeId);
   if (bId && state.nodes.has(`binding:${bId}`)) relatedNodeIds.add(`binding:${bId}`);
   if (attemptId && state.nodes.has(`attempt:${attemptId}`)) relatedNodeIds.add(`attempt:${attemptId}`);
-  if (normResult && state.nodes.has(`artifact:${normResult.primaryArtifactDigest}`)) {
-    relatedNodeIds.add(`artifact:${normResult.primaryArtifactDigest}`);
-  }
   for (const edge of state.edges.values()) {
     if (
       attemptId &&
@@ -1534,7 +1547,7 @@ function buildComparisonSide(state: ProjectState, attemptId: string): Comparison
     blockingReasons: elig.reasons,
     ...(norm
       ? {
-          ...(norm.period !== undefined ? { period: norm.period } : {}),
+
           primaryValue: norm.primaryValue,
           primaryUnit: norm.primaryUnit,
           primaryLabel: norm.primaryLabel,
@@ -1562,68 +1575,62 @@ export function compareAttempts(
   const bId = right.bindingId;
   const binding = state.bindings.get(bId);
 
-  const periodDelta =
-    left.period !== undefined && right.period !== undefined ? right.period - left.period : null;
-  const periodRatio =
-    left.period !== undefined && right.period !== undefined && left.period !== 0
-      ? right.period / left.period
-      : null;
-
-  const unitsCompatible =
-    (left.primaryUnit ?? "") === (right.primaryUnit ?? "");
-  const primaryDelta =
-    unitsCompatible &&
-    typeof left.primaryValue === "number" &&
-    typeof right.primaryValue === "number"
-      ? right.primaryValue - left.primaryValue
-      : null;
-  const primaryRatio =
-    unitsCompatible &&
-    typeof left.primaryValue === "number" &&
-    typeof right.primaryValue === "number" &&
-    left.primaryValue !== 0
-      ? right.primaryValue / left.primaryValue
-      : null;
-
-  const leftRes = state.results.get(leftAttemptId);
-  const rightRes = state.results.get(rightAttemptId);
-  const leftNorm = leftRes ? normalizeResultManifest(leftRes, left.bindingId) : null;
-  const rightNorm = rightRes ? normalizeResultManifest(rightRes, right.bindingId) : null;
+  const a = state.results.get(leftAttemptId),
+    b = state.results.get(rightAttemptId);
   const scalarDiffs: NonNullable<ComparisonReport["scalarDiffs"]> = [];
-  if (leftNorm && rightNorm) {
-    const leftScalars = new Map(
-      leftNorm.artifacts
-        .filter(a => a.kind === "quantity" || typeof a.value === "number")
-        .map(a => [a.label || a.artifactId, a]),
-    );
-    const rightScalars = new Map(
-      rightNorm.artifacts
-        .filter(a => a.kind === "quantity" || typeof a.value === "number")
-        .map(a => [a.label || a.artifactId, a]),
-    );
-    const keys = [...new Set([...leftScalars.keys(), ...rightScalars.keys()])].sort();
-    for (const key of keys) {
-      const la = leftScalars.get(key);
-      const ra = rightScalars.get(key);
-      const lv = typeof la?.value === "number" ? la.value : null;
-      const rv = typeof ra?.value === "number" ? ra.value : null;
-      const lu = la?.unit ?? null;
-      const ru = ra?.unit ?? null;
-      const compat = (lu ?? "") === (ru ?? "");
-      scalarDiffs.push({
-        artifactId: ra?.artifactId ?? la?.artifactId ?? key,
-        label: key,
-        leftValue: lv,
-        rightValue: rv,
-        leftUnit: lu,
-        rightUnit: ru,
-        delta: compat && lv !== null && rv !== null ? rv - lv : null,
-        ratio: compat && lv !== null && rv !== null && lv !== 0 ? rv / lv : null,
-        unitsCompatible: compat,
-      });
-    }
+  const quantities = (m: typeof a) => m?.artifacts.filter(q => q.kind === "quantity") ?? [];
+  const key = (m: typeof a, q: ReturnType<typeof quantities>[number]) =>
+    q.semanticId
+      ? "s:" + q.semanticId
+      : JSON.stringify([
+          q.bindingId ?? m.bindingId,
+          q.artifactId === m.primaryArtifactId ? null : q.artifactId,
+        ]);
+  const la = quantities(a),
+    rb = quantities(b);
+  const blocked = [left, right].some(
+    side => !side.checks.length || side.checks.some(c => c.blocking && !c.passed),
+  );
+  for (const k of new Set([...la.map(q => key(a, q)), ...rb.map(q => key(b, q))])) {
+    const ls = la.filter(q => key(a, q) === k),
+      rs = rb.filter(q => key(b, q) === k);
+    const l = ls[0],
+      r = rs[0];
+    const reason =
+      ls.length > 1 || rs.length > 1
+        ? "ambiguous"
+        : !l || !r
+          ? "unmatched"
+          : blocked
+            ? "failed_checks"
+            : l.value == null || r.value == null
+              ? "missing_value"
+              : undefined;
+    const simple =
+      !reason &&
+      l.unit === r.unit &&
+      !l.temperatureSemantics &&
+      !r.temperatureSemantics &&
+      ["m", "kg", "s", "1", "Pa"].includes(l.unit);
+    scalarDiffs.push({
+      artifactId: (l ?? r).artifactId,
+      label: (l ?? r).label,
+      leftId: l?.artifactId,
+      rightId: r?.artifactId,
+      primary: !!l && !!r && l.artifactId === a.primaryArtifactId && r.artifactId === b.primaryArtifactId,
+      leftValue: l?.value ?? null,
+      rightValue: r?.value ?? null,
+      leftUnit: l?.unit ?? null,
+      rightUnit: r?.unit ?? null,
+      leftTemperature: l?.temperatureSemantics,
+      rightTemperature: r?.temperatureSemantics,
+      delta: simple ? r.value - l.value : null,
+      ratio: simple && l.value !== 0 ? r.value / l.value : null,
+      unitsCompatible: simple,
+      reason: reason ?? (simple ? undefined : "conversion_required"),
+    });
   }
-
+  const primaryComparison = scalarDiffs.find(s => s.primary);
   const inputDiff: Array<{ key: string; left: unknown; right: unknown }> = [];
   if (leftInput || rightInput) {
     const keys = [...new Set([...Object.keys(leftInput ?? {}), ...Object.keys(rightInput ?? {})])].sort();
@@ -1643,12 +1650,11 @@ export function compareAttempts(
     acceptedAttempt: binding?.accepted ?? state.accepted,
     left,
     right,
-    periodDelta,
-    periodRatio,
-    primaryDelta,
-    primaryRatio,
-    primaryUnit: unitsCompatible ? (right.primaryUnit ?? left.primaryUnit ?? null) : null,
-    unitsCompatible,
+    primaryComparison,
+    primaryDelta: primaryComparison?.delta ?? null,
+    primaryRatio: primaryComparison?.ratio ?? null,
+    primaryUnit: primaryComparison?.deltaUnit ?? primaryComparison?.leftUnit ?? null,
+    unitsCompatible: primaryComparison?.unitsCompatible ?? false,
     ...(scalarDiffs.length > 0 ? { scalarDiffs } : {}),
     inputDiff,
   };
@@ -1776,7 +1782,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           candidate: id,
           bindingId: bId,
           freshness: elig.freshness,
-          ...(norm.period !== undefined ? { period: norm.period } : {}),
+
           primaryValue: norm.primaryValue,
           primaryUnit: norm.primaryUnit,
           checksPassed: elig.failedChecks.length === 0,
@@ -1856,8 +1862,8 @@ export function buildProjectSummary(state: ProjectState) {
         review: decision ?? (r ? "pending" : null),
         receipt,
         published: accepted === id,
-        period: norm?.period,
-        artifact: norm?.primaryArtifactDigest,
+
+        artifactDigest: norm?.primaryArtifactDigest,
         ...(norm
           ? {
               manifestSchema: norm.schema,

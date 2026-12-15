@@ -1,3 +1,4 @@
+import {migrateArchive} from "../scripts/migrate-science-v2.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -26,10 +27,14 @@ test("P0 archives retain original event bytes and receive a stable project ident
     fingerprint:digest(JSON.stringify({data, type:"TargetChanged"}))};
   const archive = path.join(root,"old.json"), project = path.join(root,"project");
   fs.writeFileSync(archive, JSON.stringify({schema:1, events:[event], objects:{[target]:Buffer.from("input").toString("base64")}}));
-  Project.restore(archive, project);
+  assert.throws(()=>Project.restore(archive,project));migrateArchive(archive,project);
   const p = new Project(project);
   try {
-    assert.deepEqual(p.events,[event]);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(project, ".adept-before-v2/events/seg-000001.ndjson"), "utf8")),
+      event,
+    );
+    assert.equal(p.events[0].schema, 2);
     p.commit({requestId:"next", type:"TargetChanged", data});
     p.archive(path.join(root,"new.json"));
     Project.restore(path.join(root,"new.json"), path.join(root,"copy"));

@@ -31,11 +31,35 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       type: "RunRequested",
       data: { attempt: "R1", bindingId: customBinding, target: k4, source: src, environment: env },
     });
-    p.finish("r1-finish", {
-      schema: 1,
+    p.finishV2("r1-finish", {
+      schema: 2,
       attempt: { attemptId: "R1", inputRevision: k4, source: src, environment: env },
-      artifact: svg4,
-      period: Math.PI,
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: Math.PI,
+          digest: svg4,
+        },
+      ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
 
@@ -65,11 +89,35 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       type: "RunRequested",
       data: { attempt: "unit-error", bindingId: customBinding, target: k9, source: src, environment: env },
     });
-    p.finish("bad-finish", {
-      schema: 1,
+    p.finishV2("bad-finish", {
+      schema: 2,
       attempt: { attemptId: "unit-error", inputRevision: k9, source: src, environment: env },
-      artifact: svgBad,
-      period: (2 * Math.PI) / 3,
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: (2 * Math.PI) / 3,
+          digest: svgBad,
+        },
+      ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
     p.recordVerification("bad-units-check", {
@@ -108,11 +156,35 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       type: "RunRequested",
       data: { attempt: "R2", bindingId: customBinding, target: k9, source: src, environment: env },
     });
-    p.finish("r2-finish", {
-      schema: 1,
+    p.finishV2("r2-finish", {
+      schema: 2,
       attempt: { attemptId: "R2", inputRevision: k9, source: src, environment: env },
-      artifact: svg9,
-      period: (2 * Math.PI) / 3,
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: (2 * Math.PI) / 3,
+          digest: svg9,
+        },
+      ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
 
@@ -158,7 +230,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
     assert.equal(cmp.left.freshness, "stale");
     assert.equal(cmp.right.published, false);
     assert.equal(cmp.right.freshness, "current");
-    assert.ok(Math.abs((cmp.periodRatio ?? 0) - 2 / 3) < 1e-12);
+    assert.ok(Math.abs((cmp.primaryRatio ?? 0) - 2 / 3) < 1e-12);
     assert.deepEqual(cmp.inputDiff, [{ key: "stiffnessNm", left: 4, right: 9 }]);
 
     // Resolve blocking objection -> R2 becomes eligible and can be accepted!

@@ -2,7 +2,7 @@ import React from "react";
 import { Columns2, Layers } from "lucide-react";
 import {
   deduplicateScientificChecks,
-  type ComparisonReport,
+  type ComparisonReport, scientificPlotSchema,
   type ReviewObjection,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
@@ -59,6 +59,26 @@ type Props = {
   onChangeMode: (mode: "overlay" | "side-by-side") => void;
 };
 
+function trajectory(attemptId: string, ev: any) {
+  if (ev?.manifest?.attempt?.attemptId !== attemptId) return null;
+  const plot = scientificPlotSchema.safeParse(ev.plot);
+  if (plot.success) {
+    const s = plot.data.series.find(s => s.role === "data");
+    if (!s || s.y.includes(null)) return null;
+    return {
+      attemptId,
+      points: s.x.map((t, i) => ({ t, x: s.y[i] })),
+      maxT: s.x.at(-1),
+      maxAbsX: s.y.reduce((m, y) => Math.max(m, Math.abs(y)), 1e-12),
+      unitX: plot.data.yAxis.unit,
+      unitT: plot.data.xAxis.unit,
+    };
+  }
+  return ev.manifest.artifacts.some(a => a.origin === "historical")
+    ? parseOscillatorSvg(attemptId, ev.svg)
+    : null;
+}
+
 export function ComparisonPanel(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
@@ -71,19 +91,19 @@ export function ComparisonPanel(props: Props) {
   const excludedAttempts = statuses.filter(s => !s.derived.eligibleForQuantitativeComparison);
 
   const leftParsed = React.useMemo(
-    () => parseOscillatorSvg(props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.period),
-    [props.leftAttemptId, props.leftEvidence?.svg, props.comparison?.left?.period],
+    () => trajectory(props.leftAttemptId,props.leftEvidence),
+    [props.leftAttemptId,props.leftEvidence],
   );
   const rightParsed = React.useMemo(
-    () => parseOscillatorSvg(props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.period),
-    [props.rightAttemptId, props.rightEvidence?.svg, props.comparison?.right?.period],
+    () => trajectory(props.rightAttemptId,props.rightEvidence),
+    [props.rightAttemptId,props.rightEvidence],
   );
   const overlayModel = React.useMemo(
     () => buildOverlaySvgModel(leftParsed, rightParsed),
     [leftParsed, rightParsed],
   );
 
-  if (props.attempts.length < 2) return null;
+
 
   const leftEntry = validAttempts.find(s => s.attempt.id === props.leftAttemptId);
   const rightEntry = validAttempts.find(s => s.attempt.id === props.rightAttemptId);
@@ -115,19 +135,16 @@ export function ComparisonPanel(props: Props) {
     [leftChecks, rightChecks],
   );
 
-  // Exact pre-rounding delta (B - A) & ratio (B / A) from raw manifest values
-  const leftPeriod = leftRaw?.period;
-  const rightPeriod = rightRaw?.period;
-  const unitsCompatible =
-    !leftParsed || !rightParsed || (leftParsed.unitX === rightParsed.unitX && leftParsed.unitT === rightParsed.unitT);
-  const exactDelta =
-    bothDistinctValid && unitsCompatible && leftPeriod !== undefined && rightPeriod !== undefined
-      ? rightPeriod - leftPeriod
+  if (props.attempts.length < 2) return null;
+  const report =
+    props.comparison?.left.attemptId === props.leftAttemptId &&
+    props.comparison?.right.attemptId === props.rightAttemptId
+      ? props.comparison
       : null;
-  const exactRatio =
-    bothDistinctValid && unitsCompatible && leftPeriod !== undefined && rightPeriod !== undefined && leftPeriod !== 0
-      ? rightPeriod / leftPeriod
-      : null;
+  const leftPeriod = report?.left.primaryValue ?? undefined;
+  const rightPeriod = report?.right.primaryValue ?? undefined;
+  const exactDelta = bothDistinctValid ? (report?.primaryDelta ?? null) : null;
+  const exactRatio = bothDistinctValid ? (report?.primaryRatio ?? null) : null;
 
   const leftInput = (props.leftEvidence?.input ?? {}) as Record<string, unknown>;
   const rightInput = (props.rightEvidence?.input ?? {}) as Record<string, unknown>;
@@ -193,8 +210,8 @@ export function ComparisonPanel(props: Props) {
             <div className="row" style={{ gap: 6 }}>
               {exactDelta !== null && (
                 <span className="pill accent mono" data-testid="compare-period-delta">
-                  {t("inspector.deltaPeriod")}: {exactDelta >= 0 ? "+" : ""}
-                  {exactDelta.toFixed(6)} s
+                  {report?.left.primaryLabel} Δ: {exactDelta >= 0 ? "+" : ""}
+                  {exactDelta.toFixed(6)} {report?.primaryUnit}
                 </span>
               )}
               {exactRatio !== null && (
@@ -236,9 +253,13 @@ export function ComparisonPanel(props: Props) {
             </thead>
             <tbody>
               <tr>
-                <td>{localizeParamLabel(props.locale, "period")}</td>
-                <td className="mono">{leftPeriod !== undefined ? leftPeriod.toFixed(6) : "—"}</td>
-                <td className="mono">{rightPeriod !== undefined ? rightPeriod.toFixed(6) : "—"}</td>
+                <td>{report?.left.primaryLabel}</td>
+                <td className="mono">
+                  {leftPeriod !== undefined ? leftPeriod.toFixed(6) + " " + report?.left.primaryUnit : "—"}
+                </td>
+                <td className="mono">
+                  {rightPeriod !== undefined ? rightPeriod.toFixed(6) + " " + report?.right.primaryUnit : "—"}
+                </td>
                 <td className="mono">
                   {exactDelta !== null ? `${exactDelta >= 0 ? "+" : ""}${exactDelta.toFixed(6)}` : "—"}
                 </td>
@@ -247,8 +268,7 @@ export function ComparisonPanel(props: Props) {
                 const lv = leftInput[k];
                 const rv = rightInput[k];
                 const changed = JSON.stringify(lv) !== JSON.stringify(rv);
-                const numDelta =
-                  typeof lv === "number" && typeof rv === "number" ? rv - lv : null;
+                const numDelta = typeof lv === "number" && typeof rv === "number" ? rv - lv : null;
                 return (
                   <tr key={k} className={changed ? "compare-row-diff" : ""}>
                     <td>{localizeParamLabel(props.locale, k)}</td>
@@ -269,7 +289,9 @@ export function ComparisonPanel(props: Props) {
 
           {leftDerived && rightDerived && (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div className="section-header" style={{ padding: 0 }}>{t("inspector.compareStatusesTitle")}</div>
+              <div className="section-header" style={{ padding: 0 }}>
+                {t("inspector.compareStatusesTitle")}
+              </div>
               <table className="compare-table" data-testid="compare-statuses-table">
                 <thead>
                   <tr>
@@ -318,7 +340,9 @@ export function ComparisonPanel(props: Props) {
 
           {alignedCheckRows.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div className="section-header" style={{ padding: 0 }}>{t("inspector.compareChecksTitle")}</div>
+              <div className="section-header" style={{ padding: 0 }}>
+                {t("inspector.compareChecksTitle")}
+              </div>
               <table className="compare-table" data-testid="compare-checks-table">
                 <thead>
                   <tr>
@@ -341,8 +365,10 @@ export function ComparisonPanel(props: Props) {
                             <span>A: {row.leftToleranceText}</span>
                             <span>B: {row.rightToleranceText}</span>
                           </div>
+                        ) : row.left ? (
+                          row.leftToleranceText
                         ) : (
-                          row.left ? row.leftToleranceText : row.rightToleranceText
+                          row.rightToleranceText
                         )}
                       </td>
                       <td className="mono">
@@ -365,14 +391,31 @@ export function ComparisonPanel(props: Props) {
               </div>
             ) : (
               <div className="compare-overlay-box" data-testid="compare-svg-overlay">
+                {(!props.leftEvidence?.plot || !props.rightEvidence?.plot) && (
+                  <small>{t("inspector.approximate")}</small>
+                )}
                 <svg viewBox="0 0 500 228" width="100%" role="img" aria-label={t("inspector.compareOverlay")}>
                   <rect x="44" y="18" width="440" height="174" fill="var(--bg-app)" stroke="var(--border)" />
-                  <line x1="44" y1="105" x2="484" y2="105" stroke="var(--border-strong)" strokeDasharray="3 3" />
+                  <line
+                    x1="44"
+                    y1="105"
+                    x2="484"
+                    y2="105"
+                    stroke="var(--border-strong)"
+                    strokeDasharray="3 3"
+                  />
                   {overlayModel.xTicks.map((tk, idx) => (
                     <g key={`xt-${idx}`}>
                       <line x1={tk.px} y1="192" x2={tk.px} y2="196" stroke="var(--text-muted)" />
                       {idx > 0 && idx < overlayModel.xTicks.length - 1 && (
-                        <line x1={tk.px} y1="18" x2={tk.px} y2="192" stroke="var(--border)" strokeOpacity="0.45" />
+                        <line
+                          x1={tk.px}
+                          y1="18"
+                          x2={tk.px}
+                          y2="192"
+                          stroke="var(--border)"
+                          strokeOpacity="0.45"
+                        />
                       )}
                       <text x={tk.px} y="206" fontSize="9.5" textAnchor="middle" fill="var(--text-muted)">
                         {tk.label}
@@ -387,12 +430,7 @@ export function ComparisonPanel(props: Props) {
                       </text>
                     </g>
                   ))}
-                  <polyline
-                    points={overlayModel.leftPolyline}
-                    fill="none"
-                    stroke="#2563eb"
-                    strokeWidth="2"
-                  />
+                  <polyline points={overlayModel.leftPolyline} fill="none" stroke="#2563eb" strokeWidth="2" />
                   <polyline
                     points={overlayModel.rightPolyline}
                     fill="none"

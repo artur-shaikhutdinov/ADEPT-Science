@@ -185,16 +185,40 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     const manifestHash = rtA.project.put(
       Buffer.from(
         JSON.stringify({
-          schema: 1,
+          schema: 2,
           attempt: {
             attemptId: "A-inbox",
             inputRevision: h,
             source: h,
             environment: h,
           },
-          period: 2.006,
-          checks: [{ name: "period", passed: true, observed: 2.006 }],
-          artifact: h,
+          bindingId: "oscillator.period",
+          sourceDigest: h,
+          environmentDigest: h,
+          inputDigests: {},
+          primaryArtifactId: "T",
+          artifacts: [
+            {
+              artifactSchemaVersion: 2,
+              artifactId: "T",
+              kind: "quantity",
+              label: "T",
+              unit: "s",
+              value: 2.006,
+              digest: h,
+            },
+          ],
+          execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: h, environmentDigest: h },
+          reproducibility: {
+            criterion: "numerical",
+            atol: 1e-9,
+            rtol: 1e-9,
+            conditions: ["deterministic_local"],
+            environmentDigest: h,
+            seeds: {},
+            knownNondeterminism: [],
+          },
+          checks: [{ name: "period", criterion: "exact", passed: true, observed: 2.006 }],
         }),
       ),
     );

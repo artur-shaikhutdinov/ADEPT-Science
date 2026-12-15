@@ -1,3 +1,4 @@
+import {migrateArchive} from "../scripts/migrate-science-v2.ts";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -28,12 +29,13 @@ test("review compares the observed binding and target independently of unrelated
     const data=JSON.parse(fs.readFileSync(archive,"utf8"));
     const legacy=data.events.map(({type,data,requestId,seq,fingerprint})=>({schema:1,type,data,requestId,seq,fingerprint}));
     fs.writeFileSync(archive,JSON.stringify({schema:1,objects:data.objects,events:legacy}));
-    const copy=path.join(root,"old");Project.restore(archive,copy);
+    const copy = path.join(root, "old");
+    migrateArchive(archive, copy);
     const old=new Project(copy);
     try{
-      assert.deepEqual(old.events,legacy);
+      assert.deepEqual(old.events.map(e=>e.requestId),legacy.map(e=>e.requestId));
       const receipt=old.review({...cmd,projectId:old.projectId});
-      assert.equal(receipt.seq,5);assert.equal(receipt.actor,null);
+      assert.equal(receipt.seq,5);assert.equal(receipt.actor,"unknown");
       assert.deepEqual(old.receipt(old.projectId,"publish-R1"),receipt);
       assert.equal(old.summary().accepted,"R1");
     }finally{old.close();}
