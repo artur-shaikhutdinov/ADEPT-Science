@@ -264,6 +264,7 @@ try {
 
     // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).
     await win.run("click", "tab-evidence");
+    await win.state(s=>s.cards===3,"evidence cards after notebook navigation");
     let clicks = 0;
     await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
     clicks++;

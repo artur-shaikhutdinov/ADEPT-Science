@@ -159,8 +159,12 @@ export function normalizeResultManifest(
 ): NormalizedResultManifest {
     const primary = manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)!;
     const primaryDigest = primary.digest;
-    const primaryValue = primary?.kind === "quantity" && typeof primary.value === "number" && Number.isFinite(primary.value) ? primary.value : null;
-    const primaryUnit = primary?.kind === "quantity" && typeof primary.unit === "string" ? primary.unit : null;
+    const primaryValue =
+      primary?.kind === "quantity" && typeof primary.value === "number" && Number.isFinite(primary.value)
+        ? primary.value
+        : null;
+    const primaryUnit =
+      primary?.kind === "quantity" && typeof primary.unit === "string" ? primary.unit : null;
     return {
       schema: 2,
       attempt: manifest.attempt,
@@ -186,8 +190,7 @@ export type Command = {
 };
 
 export type EventRecord = Command & { seq: number; fingerprint: string } & (
-  | { schema: 1 }
-  | { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
+    { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
 );
 
 export type ScientificCheckIdentity = {
@@ -1223,28 +1226,28 @@ export type ComparisonReport = {
   inputDiff: Array<{ key: string; left: unknown; right: unknown }>;
 };
 export type QuantityComparison = {
-    leftId?:string;
-    rightId?:string;
-    reason?:string;
-    convertedRight?:number;
-    deltaUnit?:string;
-    convertedGUM?:number;
-    convertedMC?:number;
-    convertedInterval?:number[];
-    intervalsOverlap?:boolean;
-    leftTemperature?:string;
-    rightTemperature?:string;
-    primary?: boolean;
+  leftId?: string;
+  rightId?: string;
+  reason?: string;
+  convertedRight?: number;
+  deltaUnit?: string;
+  convertedGUM?: number;
+  convertedMC?: number;
+  convertedInterval?: number[];
+  intervalsOverlap?: boolean;
+  leftTemperature?: string;
+  rightTemperature?: string;
+  primary?: boolean;
 
-    artifactId: string;
-    label: string;
-    leftValue: number | null;
-    rightValue: number | null;
-    leftUnit: string | null;
-    rightUnit: string | null;
-    delta: number | null;
-    ratio: number | null;
-    unitsCompatible: boolean;
+  artifactId: string;
+  label: string;
+  leftValue: number | null;
+  rightValue: number | null;
+  leftUnit: string | null;
+  rightUnit: string | null;
+  delta: number | null;
+  ratio: number | null;
+  unitsCompatible: boolean;
 };
 
 export type LineageChain = {
@@ -1452,60 +1455,201 @@ export const reproducibilitySpecSchema = z
   );
 
 const idText = z.string().trim().min(1).max(256);
-const axis = z.strictObject({ semanticId:idText,label:idText,unit:idText,scale:z.enum(["linear","log"]).optional() });
+const axis = z.strictObject({
+  semanticId: idText,
+  label: idText,
+  unit: idText,
+  scale: z.enum(["linear", "log"]).optional(),
+});
 const samples = z.array(z.number().nullable());
-export const scientificPlotSchema = z.strictObject({
- schema:z.literal("adept.plot.v1"), title:idText, xAxis:axis,yAxis:axis,
- series:z.array(z.strictObject({
- id:idText,label:idText,x:z.array(z.number()).min(1),y:samples,
- yErr:samples.optional(),yLow:samples.optional(),yHigh:samples.optional(),
- role:z.enum(["data","reference","fit","residual"]).optional()
- }).refine(r=>[r.y,r.yErr,r.yLow,r.yHigh].every(v=>!v||v.length===r.x.length)
- && !!r.yLow===!!r.yHigh && !(r.yErr&&r.yLow)
- && !r.yErr?.some(v=>v!==null&&v<0)
- && !r.yLow?.some((v,i)=>v===null?r.yHigh[i]!==null:r.yHigh[i]===null||v>r.yHigh[i]),"Invalid series")).min(1)
-}).refine(p=>new Set(p.series.map(s=>s.id)).size===p.series.length);
-const columns=z.array(z.strictObject({id:idText,label:idText,type:z.enum(["number","integer","boolean","string","datetime"]),unit:idText.optional(),nullable:z.boolean(),semanticId:idText.optional()})).min(1).refine(c=>new Set(c.map(x=>x.id)).size===c.length);
-const rows=z.array(z.array(z.union([z.number(),z.boolean(),z.string(),z.null()])));
-export const scientificTableSchema=z.strictObject({schema:z.literal("adept.table.v1"),columns,rows}).refine(t=>t.rows.every(r=>r.length===t.columns.length && r.every((v,i)=>{
- const c=t.columns[i];
- return v===null?c.nullable:c.type==="integer"?Number.isSafeInteger(v):c.type==="datetime"?typeof v==="string"&&Number.isFinite(Date.parse(v)):typeof v===c.type;
-})), "Invalid table cell or width");
-export type ScientificTablePayload=z.infer<typeof scientificTableSchema>;
-export type ScientificPlotPayload=z.infer<typeof scientificPlotSchema>;
+export const scientificPlotSchema = z
+  .strictObject({
+    schema: z.literal("adept.plot.v1"),
+    title: idText,
+    xAxis: axis,
+    yAxis: axis,
+    series: z
+      .array(
+        z
+          .strictObject({
+            id: idText,
+            label: idText,
+            x: z.array(z.number()).min(1),
+            y: samples,
+            yErr: samples.optional(),
+            yLow: samples.optional(),
+            yHigh: samples.optional(),
+            role: z.enum(["data", "reference", "fit", "residual"]).optional(),
+          })
+          .refine(
+            r =>
+              [r.y, r.yErr, r.yLow, r.yHigh].every(v => !v || v.length === r.x.length) &&
+              !!r.yLow === !!r.yHigh &&
+              !(r.yErr && r.yLow) &&
+              !r.yErr?.some(v => v !== null && v < 0) &&
+              !r.yLow?.some((v, i) =>
+                v === null ? r.yHigh[i] !== null : r.yHigh[i] === null || v > r.yHigh[i],
+              ),
+            "Invalid series",
+          ),
+      )
+      .min(1),
+  })
+  .refine(p => new Set(p.series.map(s => s.id)).size === p.series.length);
+const columns = z
+  .array(
+    z.strictObject({
+      id: idText,
+      label: idText,
+      type: z.enum(["number", "integer", "boolean", "string", "datetime"]),
+      unit: idText.optional(),
+      nullable: z.boolean(),
+      semanticId: idText.optional(),
+    }),
+  )
+  .min(1)
+  .refine(c => new Set(c.map(x => x.id)).size === c.length);
+const rows = z.array(z.array(z.union([z.number(), z.boolean(), z.string(), z.null()])));
+export const scientificTableSchema = z
+  .strictObject({ schema: z.literal("adept.table.v1"), columns, rows })
+  .refine(
+    t =>
+      t.rows.every(
+        r =>
+          r.length === t.columns.length &&
+          r.every((v, i) => {
+            const c = t.columns[i];
+            return v === null
+              ? c.nullable
+              : c.type === "integer"
+                ? Number.isSafeInteger(v)
+                : c.type === "datetime"
+                  ? typeof v === "string" && Number.isFinite(Date.parse(v))
+                  : typeof v === c.type;
+          }),
+      ),
+    "Invalid table cell or width",
+  );
+export type ScientificTablePayload = z.infer<typeof scientificTableSchema>;
+export type ScientificPlotPayload = z.infer<typeof scientificPlotSchema>;
 
 const common = {
   artifactSchemaVersion: z.literal(2),
   artifactId: z.string().trim().min(1).max(256),
-  semanticId:idText.optional(),
+  semanticId: idText.optional(),
   label: z.string().trim().min(1).max(512),
   role: z.enum(["primary", "supporting", "diagnostic", "input", "figure", "table", "proof"]).optional(),
   bindingId: bindingIdSchema.optional(),
   digest: sha256Schema,
-  mediaType:idText.optional(), bytes:z.number().int().nonnegative().optional(), packaged:z.literal(true).optional(),
-  metadata:z.record(z.string(),z.unknown()).optional()
+  mediaType: idText.optional(),
+  bytes: z.number().int().nonnegative().optional(),
+  packaged: z.literal(true).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 };
-export const typedArtifactRefSchema=z.discriminatedUnion("kind",[
- z.strictObject({...common,kind:z.literal("quantity"),value:z.number().nullable(),missingReason:idText.optional(),unit:idText,
-  temperatureSemantics:z.enum(["absolute","interval"]).optional(),
-  uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
-  uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
-  coverageFactor: z.number().finite().positive().nullable().optional(),
-  effectiveDof: z.number().finite().positive().nullable().optional(),
-  coverageProbability: z.number().finite().gt(0).lt(1).nullable().optional(),
-  intervalLow: z.number().finite().nullable().optional(),
-  intervalHigh: z.number().finite().nullable().optional(),
-  asymmetric: z.boolean().optional(),
-  nearZero: z.boolean().optional(),
-  relDiffPct: z.number().finite().nonnegative().nullable().optional(),
-  method: z.string().max(128).optional(),
- }).refine(q=>(q.value===null)===!!q.missingReason && (q.intervalLow==null?q.intervalHigh==null:q.intervalHigh!=null&&q.intervalLow<=q.intervalHigh)),
- z.strictObject({...common,kind:z.literal("figure"),mediaType:z.enum(["image/svg+xml","image/png","image/jpeg","image/webp"]),seriesDigest:sha256Schema.optional(),xAxis:axis.optional(),yAxis:axis.optional(),origin:z.enum(["numeric","image","historical"]).default("image")}).refine(a=>a.origin!=="numeric"||!!(a.seriesDigest&&a.xAxis&&a.yAxis)),
- z.strictObject({...common,kind:z.literal("table"),format:z.enum(["json","csv","tsv"]),columns,rowCount:z.number().int().nonnegative(),previewRows:rows.optional()}).refine(a=>!a.previewRows||a.previewRows.length<=Math.min(20,a.rowCount)&&scientificTableSchema.safeParse({schema:"adept.table.v1",columns:a.columns,rows:a.previewRows}).success),
- z.strictObject({...common,kind:z.literal("proof"),theorem:idText,toolchain:idText,leanVersion:idText,sourceDigest:sha256Schema,status:z.enum(["verified","blocked"]),sorryCount:z.number().int().nonnegative(),axioms:z.array(idText),unapprovedAxioms:z.array(idText),usesNativeDecide:z.boolean()}).refine(a=>a.status!=="verified"||(!a.sorryCount&&!a.unapprovedAxioms.length&&!a.axioms.includes("sorryAx"))),
- z.strictObject({...common,kind:z.literal("metrics"),modelName:idText,backend:idText,device:idText,seed:z.number().int(),scalars:z.record(idText,z.number()),hyperparameters:z.record(idText,z.unknown()),splitDigest:sha256Schema,curvesDigest:sha256Schema.optional()}),
- z.strictObject({...common,kind:z.literal("dataset_ref"),bytes:z.number().int().nonnegative(),packaged:z.boolean(),externalUri:z.string().min(1).optional()}).refine(a=>a.packaged||!!a.externalUri),
- z.strictObject({...common,kind:z.literal("custom"),mediaType:idText,display:z.enum(["json","text","markdown","download"])})
+export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("quantity"),
+      value: z.number().nullable(),
+      missingReason: idText.optional(),
+      unit: idText,
+      temperatureSemantics: z.enum(["absolute", "interval"]).optional(),
+      uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
+      uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
+      coverageFactor: z.number().finite().positive().nullable().optional(),
+      effectiveDof: z.number().finite().positive().nullable().optional(),
+      coverageProbability: z.number().finite().gt(0).lt(1).nullable().optional(),
+      intervalLow: z.number().finite().nullable().optional(),
+      intervalHigh: z.number().finite().nullable().optional(),
+      asymmetric: z.boolean().optional(),
+      nearZero: z.boolean().optional(),
+      relDiffPct: z.number().finite().nonnegative().nullable().optional(),
+      method: z.string().max(128).optional(),
+    })
+    .refine(
+      q =>
+        (q.value === null) === !!q.missingReason &&
+        (q.intervalLow == null
+          ? q.intervalHigh == null
+          : q.intervalHigh != null && q.intervalLow <= q.intervalHigh),
+    ),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("figure"),
+      mediaType: z.enum(["image/svg+xml", "image/png", "image/jpeg", "image/webp"]),
+      seriesDigest: sha256Schema.optional(),
+      xAxis: axis.optional(),
+      yAxis: axis.optional(),
+      origin: z.enum(["numeric", "image", "historical"]).default("image"),
+    })
+    .refine(a => a.origin !== "numeric" || !!(a.seriesDigest && a.xAxis && a.yAxis)),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("table"),
+      format: z.enum(["json", "csv", "tsv"]),
+      columns,
+      rowCount: z.number().int().nonnegative(),
+      previewRows: rows.optional(),
+    })
+    .refine(
+      a =>
+        !a.previewRows ||
+        (a.previewRows.length <= Math.min(20, a.rowCount) &&
+          scientificTableSchema.safeParse({
+            schema: "adept.table.v1",
+            columns: a.columns,
+            rows: a.previewRows,
+          }).success),
+    ),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("proof"),
+      theorem: idText,
+      toolchain: idText,
+      leanVersion: idText,
+      sourceDigest: sha256Schema,
+      status: z.enum(["verified", "blocked"]),
+      sorryCount: z.number().int().nonnegative(),
+      axioms: z.array(idText),
+      unapprovedAxioms: z.array(idText),
+      usesNativeDecide: z.boolean(),
+    })
+    .refine(
+      a =>
+        a.status !== "verified" ||
+        (!a.sorryCount && !a.unapprovedAxioms.length && !a.axioms.includes("sorryAx")),
+    ),
+  z.strictObject({
+    ...common,
+    kind: z.literal("metrics"),
+    modelName: idText,
+    backend: idText,
+    device: idText,
+    seed: z.number().int(),
+    scalars: z.record(idText, z.number()),
+    hyperparameters: z.record(idText, z.unknown()),
+    splitDigest: sha256Schema,
+    curvesDigest: sha256Schema.optional(),
+  }),
+  z
+    .strictObject({
+      ...common,
+      kind: z.literal("dataset_ref"),
+      bytes: z.number().int().nonnegative(),
+      packaged: z.boolean(),
+      externalUri: z.string().min(1).optional(),
+    })
+    .refine(a => a.packaged || !!a.externalUri),
+  z.strictObject({
+    ...common,
+    kind: z.literal("custom"),
+    mediaType: idText,
+    display: z.enum(["json", "text", "markdown", "download"]),
+  }),
 ]);
 
 export const resultManifestV2CheckSchema = z.object({
@@ -1585,9 +1729,22 @@ export const resultManifestV2Schema = z
   })
   .superRefine((m, ctx) => {
     const issues = checkManifestV2ProvenanceInvariants(m as ResultManifestV2);
-    if(m.reproducibility.criterion==="unavailable"? !m.metadata?.originalManifest || m.execution : !m.reproducibility.conditions.length)issues.push("Invalid reproduction metadata");
-    const ids=new Set(m.artifacts.map(a=>a.artifactId));
-    if(ids.size!==m.artifacts.length||!ids.has(m.primaryArtifactId)||m.artifacts.some(a=>a.role==="primary"&&a.artifactId!==m.primaryArtifactId)||m.checks.some(c=>c.artifactId&&!ids.has(c.artifactId))) issues.push("Invalid artifact references");
+    if (
+      m.reproducibility.criterion === "unavailable"
+        ? !m.metadata?.originalManifest || m.execution
+        : !m.reproducibility.conditions.length
+    )
+      issues.push("Invalid reproduction metadata");
+    if (m.artifacts.some(a => a.artifactId === m.primaryArtifactId && a.packaged === false))
+      issues.push("Primary artifact must be packaged");
+    const ids = new Set(m.artifacts.map(a => a.artifactId));
+    if (
+      ids.size !== m.artifacts.length ||
+      !ids.has(m.primaryArtifactId) ||
+      m.artifacts.some(a => a.role === "primary" && a.artifactId !== m.primaryArtifactId) ||
+      m.checks.some(c => c.artifactId && !ids.has(c.artifactId))
+    )
+      issues.push("Invalid artifact references");
     for (const msg of issues) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

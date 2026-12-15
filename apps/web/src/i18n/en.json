@@ -65,6 +65,7 @@
   "inspector.tabNotebook": "Notebook Trace",
   "inspector.filterPlaceholder": "Filter attempts…",
   "inspector.compareTitle": "Side-by-side comparison",
+  "inspector.approximate": "Approximate coordinates from SVG",
   "inspector.deltaPeriod": "Δ Period",
   "inspector.published": "Published",
   "inspector.checksPassed": "Checks passed",

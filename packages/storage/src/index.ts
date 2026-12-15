@@ -53,7 +53,7 @@ export type ProjectOptions = {
 
 const DEFAULT_SEGMENT_MAX_EVENTS = 4096;
 const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
-const LEGACY_EVENT_RE = /^\d{12}\.json$/;
+
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 
 export function syncDir(dir: string) {
@@ -170,17 +170,21 @@ function deserializeProjectState(raw: SerializedProjectState): ProjectState {
   };
 }
 
-function manifestObjects(m:ResultManifest){
- const refs=new Map<string,string>([["source",m.sourceDigest],["environment",m.environmentDigest]]);
- const external=new Set(m.artifacts.filter(a=>a.packaged===false).map(a=>a.digest));
- for(const a of m.artifacts){
-  if(a.packaged!==false)refs.set("artifact:"+a.artifactId,a.digest);
-  if(a.kind==="figure"&&a.seriesDigest) refs.set("series:"+a.artifactId,a.seriesDigest);
-  if(a.kind==="metrics"&&a.curvesDigest)refs.set("curves:"+a.artifactId,a.curvesDigest);
-  if(a.kind==="proof")refs.set("proof:"+a.artifactId,a.sourceDigest);
- }
- for(const [key,h] of Object.entries(m.inputDigests))if(!external.has(h))refs.set("inputDigests."+key,h);
- return refs;
+function manifestObjects(m: ResultManifest) {
+  const refs = new Map<string, string>([
+    ["source", m.sourceDigest],
+    ["environment", m.environmentDigest],
+  ]);
+  const external = new Set(m.artifacts.filter(a => a.packaged === false).map(a => a.digest));
+  for (const a of m.artifacts) {
+    if (a.packaged !== false) refs.set("artifact:" + a.artifactId, a.digest);
+    if (a.kind === "figure" && a.seriesDigest) refs.set("series:" + a.artifactId, a.seriesDigest);
+    if (a.kind === "metrics" && a.curvesDigest) refs.set("curves:" + a.artifactId, a.curvesDigest);
+    if (a.kind === "proof") refs.set("proof:" + a.artifactId, a.sourceDigest);
+  }
+  for (const [key, h] of Object.entries(m.inputDigests))
+    if (!external.has(h)) refs.set("inputDigests." + key, h);
+  return refs;
 }
 
 function collectEventHashes(e: EventRecord): string[] {
@@ -301,12 +305,12 @@ export class Project {
 
       if (indexExisted && fs.existsSync(snapshotPath)) {
         try {
-          const projRow = this.index
-            .prepare("SELECT sequence FROM projection WHERE id=1")
-            .get() as { sequence?: number } | undefined;
-          const countRow = this.index
-            .prepare("SELECT COUNT(*) AS n FROM timeline")
-            .get() as { n?: number } | undefined;
+          const projRow = this.index.prepare("SELECT sequence FROM projection WHERE id=1").get() as
+            | { sequence?: number }
+            | undefined;
+          const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as
+            | { n?: number }
+            | undefined;
           const metaProject = this.index
             .prepare("SELECT value FROM projection_meta WHERE key='project_id'")
             .get() as { value?: string } | undefined;
@@ -320,7 +324,11 @@ export class Project {
           const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
           const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
           const count = typeof countRow?.n === "number" ? countRow.n : -1;
-          const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
+          const segPath = path.join(
+            this.dir,
+            "events",
+            segmentFileName(Number(snap?.activeSegmentIndex ?? 1)),
+          );
           const segBuf = fs.existsSync(segPath) ? fs.readFileSync(segPath) : Buffer.alloc(0);
           const segSize = segBuf.length;
           const prefixDigestOk =
@@ -396,12 +404,12 @@ export class Project {
       let appliedSeq = 0;
       let canIncremental = false;
       if (indexExisted) {
-        const projRow = this.index
-          .prepare("SELECT sequence FROM projection WHERE id=1")
-          .get() as { sequence?: number } | undefined;
-        const countRow = this.index
-          .prepare("SELECT COUNT(*) AS n FROM timeline")
-          .get() as { n?: number } | undefined;
+        const projRow = this.index.prepare("SELECT sequence FROM projection WHERE id=1").get() as
+          | { sequence?: number }
+          | undefined;
+        const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as
+          | { n?: number }
+          | undefined;
         const metaProject = this.index
           .prepare("SELECT value FROM projection_meta WHERE key='project_id'")
           .get() as { value?: string } | undefined;
@@ -415,7 +423,7 @@ export class Project {
         const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
         const count = typeof countRow?.n === "number" ? countRow.n : -1;
         if (
-          (metaSchema?.value === "v063b") &&
+          metaSchema?.value === "v063b" &&
           seq >= 0 &&
           seq === count &&
           seq <= loaded.length &&
@@ -529,7 +537,8 @@ export class Project {
         }
       }
       this.activeSegmentIndex = seg.num;
-      this.activeSegmentEvents = seg.num === startSegIndex ? this.activeSegmentEvents + countInSeg : countInSeg;
+      this.activeSegmentEvents =
+        seg.num === startSegIndex ? this.activeSegmentEvents + countInSeg : countInSeg;
       this.activeSegmentBytes = rawBuf.length;
     }
     return entries;
@@ -538,26 +547,11 @@ export class Project {
   private readAllJournalEntries(): LoadedEventEntry[] {
     const eventsDir = path.join(this.dir, "events");
     const names = fs.readdirSync(eventsDir);
-    const legacyFiles = names.filter(n => LEGACY_EVENT_RE.test(n)).sort();
     const segmentFiles = names
       .filter(n => SEGMENT_FILE_RE.test(n))
       .sort((a, b) => Number(SEGMENT_FILE_RE.exec(a)![1]) - Number(SEGMENT_FILE_RE.exec(b)![1]));
 
     const entries: LoadedEventEntry[] = [];
-    for (const name of legacyFiles) {
-      const expectedSeq = entries.length + 1;
-      const expectedName = String(expectedSeq).padStart(12, "0") + ".json";
-      if (name !== expectedName) {
-        throw Error(`Cannot replay events/${name}: Expected ${expectedName}`);
-      }
-      try {
-        const event = JSON.parse(fs.readFileSync(path.join(eventsDir, name), "utf8")) as EventRecord;
-        entries.push({ sourceLabel: name, event });
-      } catch (err) {
-        throw Error(`Cannot replay events/${name}: ${(err as Error).message}`);
-      }
-    }
-
     let lastSegIndex = 1;
     let lastSegEvents = 0;
     let lastSegBytes = 0;
@@ -701,17 +695,12 @@ export class Project {
 
   assertHealthy() {
     if (this.needsRecovery) {
-      throw new ServiceError(
-        "RECOVERY_REQUIRED",
-        "Reopen the project to recover the committed journal",
-      );
+      throw new ServiceError("RECOVERY_REQUIRED", "Reopen the project to recover the committed journal");
     }
   }
 
   private setMeta(key: string, value: string) {
-    this.index
-      .prepare("INSERT OR REPLACE INTO projection_meta(key, value) VALUES (?, ?)")
-      .run(key, value);
+    this.index.prepare("INSERT OR REPLACE INTO projection_meta(key, value) VALUES (?, ?)").run(key, value);
   }
 
   private shardedObjectFile(hash: string): string {
@@ -719,17 +708,8 @@ export class Project {
     return path.join(this.dir, "objects", "sha256", hash.slice(0, 2), hash);
   }
 
-  private legacyObjectFile(hash: string): string {
-    checkHash(hash);
-    return path.join(this.dir, "objects", "sha256", hash);
-  }
-
-  private resolveObjectFile(hash: string): string {
-    const sharded = this.shardedObjectFile(hash);
-    if (fs.existsSync(sharded)) return sharded;
-    const legacy = this.legacyObjectFile(hash);
-    if (fs.existsSync(legacy)) return legacy;
-    return sharded;
+  private resolveObjectFile(hash: string) {
+    return this.shardedObjectFile(hash);
   }
 
   put(bytes: Buffer): string {
@@ -770,9 +750,7 @@ export class Project {
         if (err instanceof ServiceError) throw err;
         throw new ServiceError(
           "CORRUPT_STORE",
-          label
-            ? `Corrupt local object for ${label}: ${hash}`
-            : `Corrupt local object ${hash}`,
+          label ? `Corrupt local object for ${label}: ${hash}` : `Corrupt local object ${hash}`,
           { digest: hash, ...(label ? { label } : {}) },
         );
       }
@@ -782,7 +760,7 @@ export class Project {
   private validate(e: EventRecord, verifyBytes: boolean): ResultManifest | undefined {
     if (e.seq !== this.state.events.length + 1) throw Error("Journal sequence mismatch");
     if (e.schema !== 2) throw Error("Unsupported event schema");
-    if (e.schema === 2) {
+    {
       const { checksum, ...rest } = e;
       if (
         e.projectId !== this.projectId ||
@@ -802,10 +780,14 @@ export class Project {
     if (e.type === "ResultCommitted") {
       const manifestHash = String(d.manifest);
       this.assertObjectPresent(manifestHash, verifyBytes, "manifest");
-      const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.resolveObjectFile(manifestHash));
+      const raw = verifyBytes
+        ? this.bytes(manifestHash)
+        : fs.readFileSync(this.resolveObjectFile(manifestHash));
       resolvedManifest = JSON.parse(raw.toString()) as ResultManifest;
-      if(!resultManifestV2Schema.safeParse(resolvedManifest).success)throw new ServiceError("CORRUPT_STORE","Invalid scientific manifest or provenance");
-      for(const [key,hash] of manifestObjects(resolvedManifest))this.assertObjectPresent(hash,verifyBytes,key);
+      if (!resultManifestV2Schema.safeParse(resolvedManifest).success)
+        throw new ServiceError("CORRUPT_STORE", "Invalid scientific manifest or provenance");
+      for (const [key, hash] of manifestObjects(resolvedManifest))
+        this.assertObjectPresent(hash, verifyBytes, key);
     } else {
       for (const h of collectEventHashes(e)) {
         this.assertObjectPresent(h, verifyBytes);
@@ -846,14 +828,7 @@ export class Project {
       "INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
     );
     for (const ed of this.state.edges.values()) {
-      insEdge.run(
-        ed.id,
-        ed.kind,
-        ed.from,
-        ed.to,
-        ed.createdSeq,
-        ed.data ? JSON.stringify(ed.data) : null,
-      );
+      insEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, ed.data ? JSON.stringify(ed.data) : null);
       rows++;
     }
     const insBind = this.index.prepare(
@@ -1115,7 +1090,9 @@ export class Project {
         ...(payload.reviewerModel !== undefined ? { reviewerModel: payload.reviewerModel } : {}),
         ...(payload.requestedModel !== undefined ? { requestedModel: payload.requestedModel } : {}),
         ...(payload.resolvedModel !== undefined ? { resolvedModel: payload.resolvedModel } : {}),
-        ...(payload.modelSelectionVerified !== undefined ? { modelSelectionVerified: payload.modelSelectionVerified } : {}),
+        ...(payload.modelSelectionVerified !== undefined
+          ? { modelSelectionVerified: payload.modelSelectionVerified }
+          : {}),
         ...(payload.reviewerSessionId !== undefined ? { reviewerSessionId: payload.reviewerSessionId } : {}),
         ...(payload.reviewerTurnId !== undefined ? { reviewerTurnId: payload.reviewerTurnId } : {}),
         ...(payload.evidencePacketDigest ? { evidencePacketDigest: payload.evidencePacketDigest } : {}),
@@ -1141,12 +1118,14 @@ export class Project {
     return buildGraphSnapshot(this.state);
   }
 
-  queryGraph(filter: {
-    kind?: GraphNodeKind;
-    freshness?: "current" | "stale" | "unknown";
-    status?: string;
-    bindingId?: string;
-  } = {}) {
+  queryGraph(
+    filter: {
+      kind?: GraphNodeKind;
+      freshness?: "current" | "stale" | "unknown";
+      status?: string;
+      bindingId?: string;
+    } = {},
+  ) {
     this.assertHealthy();
     return queryGraphNodes(this.state, filter);
   }
@@ -1190,13 +1169,7 @@ export class Project {
       throw new ServiceError("INVALID_REQUEST", "Cursor outside the journal");
     }
     const safeLimit = Math.max(1, Math.min(2048, Number.isSafeInteger(limit) ? limit : 256));
-    const events = this.state.events
-      .slice(after, after + safeLimit)
-      .map(e =>
-        e.schema === 2
-          ? e
-          : { ...e, projectId: this.projectId, eventId: this.projectId + "/" + e.seq, actor: null },
-      );
+    const events = this.state.events.slice(after, after + safeLimit);
     const nextAfter = after + events.length;
     return {
       projectId: this.projectId,
@@ -1214,7 +1187,7 @@ export class Project {
     }
     const hash = this.json(parsed.data);
     this.boundary("object", "ResultCommitted");
-    return this.commit({ requestId, type:"ResultCommitted",data:{manifest:hash} });
+    return this.commit({ requestId, type: "ResultCommitted", data: { manifest: hash } });
   }
 
   recordEpistemicNode(requestId: string, record: EpistemicNodeRecord) {
@@ -1248,38 +1221,91 @@ export class Project {
     return buildProjectSummary(this.state);
   }
 
-  async artifact(p:Record<string,any>){
-    const fail=(msg:string):never=>{throw new ServiceError("INVALID_REQUEST",msg)};
-    const m=this.results.get(p.attemptId);
-    if(!m)throw new ServiceError("ATTEMPT_NOT_FOUND","Unknown attempt");
-    const a=m.artifacts.find(a=>a.artifactId===p.artifactId);
-    const part=p.part??"content";
-    const hash=a&&(part==="content"?a.digest:part==="series"&&a.kind==="figure"?a.seriesDigest:part==="curves"&&a.kind==="metrics"?a.curvesDigest:part==="source"&&a.kind==="proof"?a.sourceDigest:null);
-    if(!hash||p.expectedDigest!==undefined&&hash!==p.expectedDigest)throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact or revision");
-    if(a.packaged===false)throw new ServiceError("EXTERNAL_DATA_MISSING","External dataset");
-    const offset=p.offset??0,length=p.length??262144,encoding=p.encoding??"base64";
-    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<=0||!["base64","utf8"].includes(encoding))fail("Invalid byte range or encoding");
-    if(length>8*1024*1024)throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","Block exceeds 8 MiB");
-    const mediaType=part==="content"?a.mediaType??"application/octet-stream":part==="source"?"text/plain":"application/json";
+  async artifact(p: Record<string, any>) {
+    const fail = (msg: string): never => {
+      throw new ServiceError("INVALID_REQUEST", msg);
+    };
+    const m = this.results.get(p.attemptId);
+    if (!m) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt");
+    const a = m.artifacts.find(a => a.artifactId === p.artifactId);
+    const part = p.part ?? "content";
+    const hash =
+      a &&
+      (part === "content"
+        ? a.digest
+        : part === "series" && a.kind === "figure"
+          ? a.seriesDigest
+          : part === "curves" && a.kind === "metrics"
+            ? a.curvesDigest
+            : part === "source" && a.kind === "proof"
+              ? a.sourceDigest
+              : null);
+    if (!hash || (p.expectedDigest !== undefined && hash !== p.expectedDigest))
+      throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact or revision");
+    if (a.packaged === false) throw new ServiceError("EXTERNAL_DATA_MISSING", "External dataset");
+    const offset = p.offset ?? 0,
+      length = p.length ?? 262144,
+      encoding = p.encoding ?? "base64";
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(length) ||
+      length <= 0 ||
+      !["base64", "utf8"].includes(encoding)
+    )
+      fail("Invalid byte range or encoding");
+    if (length > 8 * 1024 * 1024) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Block exceeds 8 MiB");
+    const mediaType =
+      part === "content"
+        ? (a.mediaType ?? "application/octet-stream")
+        : part === "source"
+          ? "text/plain"
+          : "application/json";
     try {
-      const file=await fs.promises.open(this.resolveObjectFile(hash),"r");
+      const file = await fs.promises.open(this.resolveObjectFile(hash), "r");
       try {
-        const totalBytes=(await file.stat()).size;
-        if(offset>totalBytes||p.length!==undefined&&length>totalBytes-offset)fail("Range outside object");
-        const byteLength=Math.min(length,totalBytes-offset);
-        if(encoding==="utf8"&&(offset||byteLength!==totalBytes||!(/^(text\/|application\/json$|image\/svg\+xml$)/.test(mediaType))))fail("UTF-8 requires complete text");
-        const buf=Buffer.alloc(byteLength), sha=createHash("sha256");
-        let pos=0;
-        for await(const chunk of file.createReadStream({autoClose:false,highWaterMark:65536})){
+        const totalBytes = (await file.stat()).size;
+        if (offset > totalBytes || (p.length !== undefined && length > totalBytes - offset))
+          fail("Range outside object");
+        const byteLength = Math.min(length, totalBytes - offset);
+        if (
+          encoding === "utf8" &&
+          (offset ||
+            byteLength !== totalBytes ||
+            !/^(text\/|application\/json$|image\/svg\+xml$)/.test(mediaType))
+        )
+          fail("UTF-8 requires complete text");
+        const buf = Buffer.alloc(byteLength),
+          sha = createHash("sha256");
+        let pos = 0;
+        for await (const chunk of file.createReadStream({ autoClose: false, highWaterMark: 65536 })) {
           sha.update(chunk);
-          const start=Math.max(pos,offset),end=Math.min(pos+chunk.length,offset+byteLength);
-          if(end>start)chunk.copy(buf,start-offset,start-pos,end-pos);
-          pos+=chunk.length;
+          const start = Math.max(pos, offset),
+            end = Math.min(pos + chunk.length, offset + byteLength);
+          if (end > start) chunk.copy(buf, start - offset, start - pos, end - pos);
+          pos += chunk.length;
         }
-        if(pos!==totalBytes||sha.digest("hex")!==hash)throw new Error("SHA-256 mismatch");
-        return {digest:hash,mediaType,totalBytes,offset,byteLength,encoding,data:encoding==="base64"?buf.toString("base64"):new TextDecoder("utf-8",{fatal:true}).decode(buf),nextOffset:offset+byteLength<totalBytes?offset+byteLength:null};
-      }finally{await file.close()}
-    }catch(e){if(e instanceof ServiceError)throw e;throw new ServiceError("CORRUPT_STORE","Unreadable or corrupt artifact "+hash)}
+        if (pos !== totalBytes || sha.digest("hex") !== hash) throw new Error("SHA-256 mismatch");
+        return {
+          digest: hash,
+          mediaType,
+          totalBytes,
+          offset,
+          byteLength,
+          encoding,
+          data:
+            encoding === "base64"
+              ? buf.toString("base64")
+              : new TextDecoder("utf-8", { fatal: true }).decode(buf),
+          nextOffset: offset + byteLength < totalBytes ? offset + byteLength : null,
+        };
+      } finally {
+        await file.close();
+      }
+    } catch (e) {
+      if (e instanceof ServiceError) throw e;
+      throw new ServiceError("CORRUPT_STORE", "Unreadable or corrupt artifact " + hash);
+    }
   }
 
   evidence(id: string) {
@@ -1301,17 +1327,23 @@ export class Project {
     const staleExplanation = this.state.staleReasons.get(`attempt:${id}`);
     const reproducibilityVerifications = this.state.reproducibilityVerifications.get(id) ?? [];
     const artifactPayloads: Record<string, unknown> = Object.create(null);
-    let budget=256*1024;
-    for(const a of m.artifacts){
-      if(a.packaged===false||!["application/json","text/plain","text/csv","image/svg+xml"].includes(a.mediaType))continue;
-      const size=fs.statSync(this.resolveObjectFile(a.digest),{throwIfNoEntry:false})?.size;
-      if(size===undefined)throw new ServiceError("CORRUPT_STORE","Missing artifact");
-      if(size>budget)continue;
-      budget-=size;
-      artifactPayloads[a.artifactId]=a.mediaType==="application/json"?safeParseJson(a.digest):this.bytes(a.digest).toString("utf8");
+    let budget = 256 * 1024;
+    for (const a of m.artifacts) {
+      if (
+        a.packaged === false ||
+        !["application/json", "text/plain", "text/csv", "image/svg+xml"].includes(a.mediaType)
+      )
+        continue;
+      const size = fs.statSync(this.resolveObjectFile(a.digest), { throwIfNoEntry: false })?.size;
+      if (size === undefined) throw new ServiceError("CORRUPT_STORE", "Missing artifact");
+      if (size > budget) continue;
+      budget -= size;
+      artifactPayloads[a.artifactId] =
+        a.mediaType === "application/json" ? safeParseJson(a.digest) : this.bytes(a.digest).toString("utf8");
     }
     return {
-      manifest: m, artifactPayloads,
+      manifest: m,
+      artifactPayloads,
       input: safeParseJson(m.attempt.inputRevision),
       source: this.bytes(m.attempt.source).toString("utf8"),
       environment: safeParseJson(m.attempt.environment),
@@ -1332,7 +1364,7 @@ export class Project {
       for (const h of collectEventHashes(e)) reachable.add(h);
     }
     for (const m of this.state.results.values()) {
-      for(const hash of manifestObjects(m).values())reachable.add(hash);
+      for (const hash of manifestObjects(m).values()) reachable.add(hash);
     }
     return reachable;
   }
@@ -1358,9 +1390,7 @@ export class Project {
 
   archive(file: string) {
     const reachable = this.reachableHashes();
-    const objects = Object.fromEntries(
-      [...reachable].map(h => [h, this.bytes(h).toString("base64")]),
-    );
+    const objects = Object.fromEntries([...reachable].map(h => [h, this.bytes(h).toString("base64")]));
     if (fs.existsSync(file)) throw Error("Archive path already exists");
     publishFile(
       file,
@@ -1382,7 +1412,7 @@ export class Project {
     }
     const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(root)), ".restore-"));
     try {
-      const p = new Project(staging, undefined, data.schema === 2 ? data.projectId : undefined);
+      const p = new Project(staging, undefined, data.projectId);
       try {
         for (const [hash, b64] of Object.entries(data.objects)) {
           if (typeof b64 !== "string" || p.put(Buffer.from(b64, "base64")) !== hash) {

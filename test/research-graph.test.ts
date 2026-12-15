@@ -32,7 +32,33 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       data: { attempt: "R1", bindingId: customBinding, target: k4, source: src, environment: env },
     });
     p.finishV2("r1-finish", {
-      schema:2,attempt:{ attemptId: "R1", inputRevision: k4, source: src, environment: env },bindingId:customBinding,sourceDigest:src,environmentDigest:env,inputDigests:{},primaryArtifactId:"T",artifacts:[{artifactSchemaVersion:2,artifactId:"T",kind:"quantity",label:"T",unit:"s",value:Math.PI,digest:svg4}],reproducibility:{criterion:"numerical",atol:1e-9,rtol:1e-9,conditions:["deterministic_local"],environmentDigest:env,seeds:{},knownNondeterminism:[]},
+      schema: 2,
+      attempt: { attemptId: "R1", inputRevision: k4, source: src, environment: env },
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: Math.PI,
+          digest: svg4,
+        },
+      ],
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
 
@@ -63,7 +89,33 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       data: { attempt: "unit-error", bindingId: customBinding, target: k9, source: src, environment: env },
     });
     p.finishV2("bad-finish", {
-      schema:2,attempt:{ attemptId: "unit-error", inputRevision: k9, source: src, environment: env },bindingId:customBinding,sourceDigest:src,environmentDigest:env,inputDigests:{},primaryArtifactId:"T",artifacts:[{artifactSchemaVersion:2,artifactId:"T",kind:"quantity",label:"T",unit:"s",value:(2 * Math.PI) / 3,digest:svgBad}],reproducibility:{criterion:"numerical",atol:1e-9,rtol:1e-9,conditions:["deterministic_local"],environmentDigest:env,seeds:{},knownNondeterminism:[]},
+      schema: 2,
+      attempt: { attemptId: "unit-error", inputRevision: k9, source: src, environment: env },
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: (2 * Math.PI) / 3,
+          digest: svgBad,
+        },
+      ],
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
     p.recordVerification("bad-units-check", {
@@ -103,7 +155,33 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       data: { attempt: "R2", bindingId: customBinding, target: k9, source: src, environment: env },
     });
     p.finishV2("r2-finish", {
-      schema:2,attempt:{ attemptId: "R2", inputRevision: k9, source: src, environment: env },bindingId:customBinding,sourceDigest:src,environmentDigest:env,inputDigests:{},primaryArtifactId:"T",artifacts:[{artifactSchemaVersion:2,artifactId:"T",kind:"quantity",label:"T",unit:"s",value:(2 * Math.PI) / 3,digest:svg9}],reproducibility:{criterion:"numerical",atol:1e-9,rtol:1e-9,conditions:["deterministic_local"],environmentDigest:env,seeds:{},knownNondeterminism:[]},
+      schema: 2,
+      attempt: { attemptId: "R2", inputRevision: k9, source: src, environment: env },
+      bindingId: customBinding,
+      sourceDigest: src,
+      environmentDigest: env,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: (2 * Math.PI) / 3,
+          digest: svg9,
+        },
+      ],
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: env,
+        seeds: {},
+        knownNondeterminism: [],
+      },
       checks: [{ name: "CAS residual", criterion: "0", observed: 0, passed: true }],
     });
 

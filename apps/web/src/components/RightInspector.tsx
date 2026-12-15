@@ -381,7 +381,7 @@ export function RightInspector(props: Props) {
                 <strong>
                   {t("inspector.selectedResult")}: {props.evidence.manifest.attempt.attemptId}
                   {selectedAttemptSummary?.primaryValue != null
-                    ? ` · ${selectedAttemptSummary.primaryValue.toFixed(6)} ${selectedAttemptSummary.primaryUnit??""}`
+                    ? ` · ${selectedAttemptSummary.primaryValue.toFixed(6)} ${selectedAttemptSummary.primaryUnit ?? ""}`
                     : ""}
                 </strong>
                 {props.evidence.lineage && (
@@ -424,7 +424,10 @@ export function RightInspector(props: Props) {
                       type="button"
                       className="ghost"
                       onClick={() => {
-                        if (evidenceAttemptId !== props.compareLeftId && evidenceAttemptId !== props.compareRightId) {
+                        if (
+                          evidenceAttemptId !== props.compareLeftId &&
+                          evidenceAttemptId !== props.compareRightId
+                        ) {
                           props.onChangeCompareRight(evidenceAttemptId);
                         }
                         document
@@ -465,7 +468,11 @@ export function RightInspector(props: Props) {
           )}
 
         {props.reviewConflict && (
-          <section className="banner alert" style={{ flexDirection: "column", alignItems: "stretch" }} data-testid="review-conflict-banner">
+          <section
+            className="banner alert"
+            style={{ flexDirection: "column", alignItems: "stretch" }}
+            data-testid="review-conflict-banner"
+          >
             <div className="row-between">
               <strong className="row">
                 <AlertTriangle size={13} />
@@ -566,7 +573,6 @@ export function RightInspector(props: Props) {
                 {/* SELECTED RESULT FIRST: figure, source, checks right below sticky bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-
                     {props.evidence.svg && (
                       <img
                         alt="Oscillator displacement over two periods"
@@ -586,16 +592,22 @@ export function RightInspector(props: Props) {
 
                     <div data-testid="evidence-checks">
                       <div className="section-header">{t("inspector.checks")}</div>
-                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map((c: any) => (
-                        <div key={`${c.name}-${c.engine ?? "m"}`} className="row-between" style={{ padding: "3px 0" }}>
-                          <span>
-                            <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
-                          </span>
-                          <span className={`pill ${c.passed ? "ok" : "danger"}`}>
-                            {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
-                          </span>
-                        </div>
-                      ))}
+                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map(
+                        (c: any) => (
+                          <div
+                            key={`${c.name}-${c.engine ?? "m"}`}
+                            className="row-between"
+                            style={{ padding: "3px 0" }}
+                          >
+                            <span>
+                              <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
+                            </span>
+                            <span className={`pill ${c.passed ? "ok" : "danger"}`}>
+                              {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
+                            </span>
+                          </div>
+                        ),
+                      )}
                     </div>
 
                     <details open={sourceExpanded} data-testid="evidence-source">
@@ -634,12 +646,13 @@ export function RightInspector(props: Props) {
                           <span>{r.id}</span>
                           {derived.execution !== "complete" && (
                             <span className="pill warn">
-                              {t("inspector.dimExecution")}: {localizeReviewStatus(props.locale, derived.execution)}
+                              {t("inspector.dimExecution")}:{" "}
+                              {localizeReviewStatus(props.locale, derived.execution)}
                             </span>
                           )}
                         </span>
                         <button
-                          disabled={!r.artifact}
+                          disabled={!r.artifactDigest}
                           onClick={() => props.onLoadEvidence(r.id)}
                           data-testid={`evidence-btn-${r.id}`}
                           style={{ fontSize: 11.5, padding: "3px 8px" }}
@@ -648,11 +661,17 @@ export function RightInspector(props: Props) {
                           {t("inspector.figureEvidence")}
                         </button>
                       </h2>
-                      <p className="attempt-period">{r.primaryValue != null ? `${r.primaryValue.toFixed(6)} ${r.primaryUnit??""}` : "—"}</p>
+                      <p className="attempt-period">
+                        {r.primaryValue != null ? `${r.primaryValue.toFixed(6)} ${r.primaryUnit ?? ""}` : "—"}
+                      </p>
                       <StatusBadges4 locale={props.locale} st={derived} />
 
                       {derived.decision.status === "pending" && nonDecidedBlockers.length > 0 && (
-                        <div className="muted" style={{ fontSize: 11 }} data-testid={`blocked-reasons-${r.id}`}>
+                        <div
+                          className="muted"
+                          style={{ fontSize: 11 }}
+                          data-testid={`blocked-reasons-${r.id}`}
+                        >
                           {t("inspector.acceptBlockedBy", {
                             reasons: nonDecidedBlockers.map(b => localizeBlocker(props.locale, b)).join(", "),
                           })}
@@ -760,40 +779,38 @@ export function RightInspector(props: Props) {
               </div>
             ) : (
               <div className="code-view diff-lines" data-testid="git-diff-view">
-                {parsedDiff.length > 0 ? (
-                  parsedDiff.map((dl, idx) => {
-                    const isAdded = dl.side === "new";
-                    const isRemoved = dl.side === "old";
-                    const isMeta = dl.side === "meta";
-                    const lineNum = isAdded ? dl.newLine ?? idx + 1 : dl.oldLine ?? idx + 1;
-                    return (
-                      <div
-                        key={idx}
-                        className={`diff-line ${isAdded ? "diff-add" : isRemoved ? "diff-del" : isMeta ? "diff-meta" : ""}`}
-                      >
-                        <span className="diff-line-text">{dl.text || " "}</span>
-                        {(isAdded || isRemoved) && (
-                          <button
-                            className="ghost diff-comment-btn"
-                            type="button"
-                            onClick={() =>
-                              props.onInsertDiffComment(dl.filePath, lineNum, dl.text, {
-                                side: dl.side,
-                                revision: dl.revision,
-                              })
-                            }
-                            title={t("diff.addComment")}
-                          >
-                            <MessageSquarePlus size={10} />
-                            {t("diff.addComment")}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })
-                ) : (
-                  t("inspector.noDiff")
-                )}
+                {parsedDiff.length > 0
+                  ? parsedDiff.map((dl, idx) => {
+                      const isAdded = dl.side === "new";
+                      const isRemoved = dl.side === "old";
+                      const isMeta = dl.side === "meta";
+                      const lineNum = isAdded ? (dl.newLine ?? idx + 1) : (dl.oldLine ?? idx + 1);
+                      return (
+                        <div
+                          key={idx}
+                          className={`diff-line ${isAdded ? "diff-add" : isRemoved ? "diff-del" : isMeta ? "diff-meta" : ""}`}
+                        >
+                          <span className="diff-line-text">{dl.text || " "}</span>
+                          {(isAdded || isRemoved) && (
+                            <button
+                              className="ghost diff-comment-btn"
+                              type="button"
+                              onClick={() =>
+                                props.onInsertDiffComment(dl.filePath, lineNum, dl.text, {
+                                  side: dl.side,
+                                  revision: dl.revision,
+                                })
+                              }
+                              title={t("diff.addComment")}
+                            >
+                              <MessageSquarePlus size={10} />
+                              {t("diff.addComment")}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  : t("inspector.noDiff")}
               </div>
             )}
 
@@ -843,16 +860,18 @@ export function RightInspector(props: Props) {
               )}
             </div>
 
-            <div className="section-header">
-              {t("inspector.reviewsTitle", { count: reviews.length })}
-            </div>
+            <div className="section-header">{t("inspector.reviewsTitle", { count: reviews.length })}</div>
             {reviews.length === 0 ? (
               <p className="muted">{t("inspector.noReviews")}</p>
             ) : (
               reviews.map(rev => {
                 const revObjs = objections.filter(o => o.reviewId === rev.reviewId);
                 return (
-                  <div key={rev.reviewId} className="attempt-card" data-testid={`review-card-${rev.reviewId}`}>
+                  <div
+                    key={rev.reviewId}
+                    className="attempt-card"
+                    data-testid={`review-card-${rev.reviewId}`}
+                  >
                     <div className="row-between">
                       <strong>
                         {rev.reviewerProfileId} → {rev.attempt}
@@ -863,8 +882,7 @@ export function RightInspector(props: Props) {
                     </div>
                     {(rev.resolvedModel || rev.requestedModel) && (
                       <div className="muted mono" style={{ fontSize: 11 }}>
-                        {rev.resolvedModel || rev.requestedModel} ·{" "}
-                        {rev.modelSelectionVerified ? "✓" : "⚠"}
+                        {rev.resolvedModel || rev.requestedModel} · {rev.modelSelectionVerified ? "✓" : "⚠"}
                       </div>
                     )}
                     <div style={{ fontSize: 12 }}>{rev.summary}</div>
@@ -872,7 +890,11 @@ export function RightInspector(props: Props) {
                       const reasonVal = (objReasons[obj.objectionId] ?? "").trim();
                       const attemptVal = (objAttempts[obj.objectionId] ?? "").trim();
                       return (
-                        <div key={obj.objectionId} className="compare-box" data-testid={`objection-${obj.objectionId}`}>
+                        <div
+                          key={obj.objectionId}
+                          className="compare-box"
+                          data-testid={`objection-${obj.objectionId}`}
+                        >
                           <div className="row-between">
                             <span className={`pill ${obj.severity === "blocking" ? "danger" : "warn"}`}>
                               {obj.severity} · {obj.category}

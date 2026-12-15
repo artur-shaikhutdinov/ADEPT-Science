@@ -91,7 +91,7 @@ test("offline migration converts legacy P0/V-01 per-file events and flat CAS obj
   const legacyEvt = { schema: 1, seq: 1, type: "TargetChanged", data, requestId: "leg-1", fingerprint };
   fs.writeFileSync(path.join(adeptDir, "events", "000000000001.json"), JSON.stringify(legacyEvt));
 
-  migrate(root,"--apply");
+  migrate(root, "--apply");
   const p = new Project(root);
   try {
     assert.equal(p.events.length, 1);

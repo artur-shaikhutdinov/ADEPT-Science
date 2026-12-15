@@ -1,3 +1,4 @@
+import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -649,6 +650,9 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
+    if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
+      return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
+    }
     switch (req.method) {
       case "host.ping":
         return { pid: process.pid, hostId: this.hostId, rss: process.memoryUsage.rss() };
@@ -668,8 +672,7 @@ export class HostServer {
         return this.config.get();
       case "host.config.update": {
         const patch = (p.patch ?? p) as Record<string, unknown>;
-        const expectedRevision =
-          typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
+        const expectedRevision = typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
         const result = this.config.update(patch as any, {
           expectedRevision,
           trustedLocal: conn.transport === "ipc",
@@ -689,9 +692,7 @@ export class HostServer {
         const languages: Partial<HostConfig["languages"]> = {
           ...(p.uiLang === "en" || p.uiLang === "ru" ? { ui: p.uiLang } : {}),
           ...(p.agentLang === "en" || p.agentLang === "ru" ? { agent: p.agentLang } : {}),
-          ...(p.manuscriptLang === "en" || p.manuscriptLang === "ru"
-            ? { manuscript: p.manuscriptLang }
-            : {}),
+          ...(p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? { manuscript: p.manuscriptLang } : {}),
           ...(p.languages && typeof p.languages === "object" ? p.languages : {}),
         };
         const res = this.config.migrateFromLocalStorage({
@@ -797,7 +798,9 @@ export class HostServer {
             );
             const sumAfterR1 = rt.project.summary();
             const r1Attempt = sumAfterR1.attempts.find(a => a.id === "R1");
-            const r1Decided = Boolean(r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined);
+            const r1Decided = Boolean(
+              r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined,
+            );
             if (!sumAfterR1.accepted && !r1Decided) {
               rt.project.reviewBinding({
                 projectId: rt.projectId,
@@ -866,7 +869,10 @@ export class HostServer {
             rt.harness.hasActiveTurns() ||
             ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
           ) {
-            throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
+            throw new ServiceError(
+              "ATTEMPT_ACTIVE",
+              "Active work must finish or be cancelled before shutdown",
+            );
           }
         }
         setImmediate(() => void this.close());
@@ -950,14 +956,19 @@ export class HostServer {
         return trace.map((e: any) => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
       }
       case "project.evidence":
-      case "graph.evidence.get":{
-        const project=this.requireProject(projectId).project;
-        const id=String(p.attemptId||p.resultId||"");
-        const ev=project.evidence(id);
-        const fig=ev.manifest.artifacts.find(a=>a.kind==="figure"&&a.mediaType==="image/svg+xml");
-        return {...ev,svg:fig?ev.artifactPayloads[fig.artifactId]:undefined,lineage:project.lineage(id)};
+      case "graph.evidence.get": {
+        const project = this.requireProject(projectId).project;
+        const id = String(p.attemptId || p.resultId || "");
+        const ev = project.evidence(id);
+        const fig = ev.manifest.artifacts.find(a => a.kind === "figure" && a.mediaType === "image/svg+xml");
+        return {
+          ...ev,
+          svg: fig ? ev.artifactPayloads[fig.artifactId] : undefined,
+          lineage: project.lineage(id),
+        };
       }
-      case "graph.artifact.get":return this.requireProject(projectId).project.artifact(p);
+      case "graph.artifact.get":
+        return this.requireProject(projectId).project.artifact(p);
       case "workspace.files.list": {
         const rt = this.requireProject(projectId);
         return { files: listWorkspaceFiles(rt.root, typeof p.dir === "string" ? p.dir : "") };
@@ -1006,7 +1017,14 @@ export class HostServer {
         const streamId = randomUUID();
         const fn = (ev: TerminalDataEvent) => {
           if (filterTerm && ev.terminalId !== filterTerm) return;
-          conn.send({ kind: "evt", streamId, topic: "terminal.data", seq: ev.seq, provisional: true, payload: ev });
+          conn.send({
+            kind: "evt",
+            streamId,
+            topic: "terminal.data",
+            seq: ev.seq,
+            provisional: true,
+            payload: ev,
+          });
         };
         rt.terminalSubs.set(streamId, fn);
         conn.cleanups.set(streamId, () => rt.terminalSubs.delete(streamId));
@@ -1048,7 +1066,10 @@ export class HostServer {
           conn.send({ kind: "evt", streamId: subId, topic: "stream.chunk", provisional: true, payload: ev });
         });
         conn.cleanups.set(subId, unsub);
-        const initial = rt.streams.readTail(targetStream, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
+        const initial = rt.streams.readTail(
+          targetStream,
+          typeof p.maxChars === "number" ? p.maxChars : 64 * 1024,
+        );
         return { subscriptionId: subId, ...initial };
       }
 
@@ -1454,19 +1475,36 @@ export class HostServer {
       }
       case "graph.compare": {
         const rt = this.requireProject(projectId);
-        const report=rt.project.compare(String(p.leftId || ""), String(p.rightId || ""));
-        const rows=(report.scalarDiffs??[]).filter(r=>!r.reason||r.reason==="conversion_required");
-        if(rows.length){
-          const pairs=rows.map(r=>[rt.project.results.get(p.leftId).artifacts.find(a=>a.artifactId===r.leftId),rt.project.results.get(p.rightId).artifacts.find(a=>a.artifactId===r.rightId)]);
-          try{
-            const {items}=await this.science.call<{items:any[]}>("quantity.compare",{pairs});
-            rows.forEach((r,i)=>Object.assign(r,{reason:undefined,delta:null,ratio:null,unitsCompatible:false},items[i]));
-          }catch{
-            for(const r of rows)Object.assign(r,{reason:"conversion_unavailable",delta:null,ratio:null,unitsCompatible:false});
+        const report = rt.project.compare(String(p.leftId || ""), String(p.rightId || ""));
+        const rows = (report.scalarDiffs ?? []).filter(r => !r.reason || r.reason === "conversion_required");
+        if (rows.length) {
+          const pairs = rows.map(r => [
+            rt.project.results.get(p.leftId).artifacts.find(a => a.artifactId === r.leftId),
+            rt.project.results.get(p.rightId).artifacts.find(a => a.artifactId === r.rightId),
+          ]);
+          try {
+            const { items } = await this.science.call<{ items: any[] }>("quantity.compare", { pairs });
+            rows.forEach((r, i) =>
+              Object.assign(
+                r,
+                { reason: undefined, delta: null, ratio: null, unitsCompatible: false },
+                items[i],
+              ),
+            );
+          } catch {
+            for (const r of rows)
+              Object.assign(r, {
+                reason: "conversion_unavailable",
+                delta: null,
+                ratio: null,
+                unitsCompatible: false,
+              });
           }
-          const q=report.primaryComparison;
-          report.primaryDelta=q?.delta??null;report.primaryRatio=q?.ratio??null;
-          report.primaryUnit=q?.deltaUnit??q?.leftUnit??null;report.unitsCompatible=!!q?.unitsCompatible;
+          const q = report.primaryComparison;
+          report.primaryDelta = q?.delta ?? null;
+          report.primaryRatio = q?.ratio ?? null;
+          report.primaryUnit = q?.deltaUnit ?? q?.leftUnit ?? null;
+          report.unitsCompatible = !!q?.unitsCompatible;
         }
         return report;
       }
@@ -1738,10 +1776,15 @@ export class HostServer {
               ...base,
               models: (base.models ?? []).map((m: any) =>
                 m.id === ""
-                  ? { ...m, label: matchedLabel ? `${prof.name} Default (${matchedLabel})` : `${prof.name} Default` }
+                  ? {
+                      ...m,
+                      label: matchedLabel ? `${prof.name} Default (${matchedLabel})` : `${prof.name} Default`,
+                    }
                   : m,
               ),
-              ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
+              ...(resolvedDefault
+                ? { resolvedDefaultModel: resolvedDefault }
+                : { resolvedDefaultModel: undefined }),
               verifiedModels: healthSnap.verifiedModels,
               unavailableModels: healthSnap.unavailableModels,
               ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
@@ -1786,7 +1829,9 @@ export class HostServer {
           cwd: p.cwd,
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
-          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
+          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId
+            ? { resumeThreadId: p.resumeThreadId }
+            : {}),
         });
       }
       case "harness.session.list": {
@@ -1797,7 +1842,8 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang =
+          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         let languageDirective: string | undefined;
         if (agentLang) {
           const msNote =
@@ -1821,9 +1867,15 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
+            ? { approvedPlanId: p.approvedPlanId }
+            : {}),
+          ...(typeof p.approvedPlanRevision === "number"
+            ? { approvedPlanRevision: p.approvedPlanRevision }
+            : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
+            ? { approvedPlanDigest: p.approvedPlanDigest }
+            : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
@@ -1833,7 +1885,8 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang =
+          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
@@ -1849,9 +1902,15 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
+            ? { approvedPlanId: p.approvedPlanId }
+            : {}),
+          ...(typeof p.approvedPlanRevision === "number"
+            ? { approvedPlanRevision: p.approvedPlanRevision }
+            : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
+            ? { approvedPlanDigest: p.approvedPlanDigest }
+            : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: Boolean(p.awaitCompletion),
@@ -1861,7 +1920,8 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang =
+          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
@@ -1877,9 +1937,15 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
+            ? { approvedPlanId: p.approvedPlanId }
+            : {}),
+          ...(typeof p.approvedPlanRevision === "number"
+            ? { approvedPlanRevision: p.approvedPlanRevision }
+            : {}),
+          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
+            ? { approvedPlanDigest: p.approvedPlanDigest }
+            : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
           awaitCompletion: p.awaitCompletion !== false,
@@ -1918,7 +1984,10 @@ export class HostServer {
       }
       case "harness.plan.reject": {
         const rt = this.requireProject(projectId);
-        const rejected = rt.harness.rejectPlan(String(p.planId || ""), typeof p.reason === "string" ? p.reason : undefined);
+        const rejected = rt.harness.rejectPlan(
+          String(p.planId || ""),
+          typeof p.reason === "string" ? p.reason : undefined,
+        );
         this.broadcastInbox();
         return rejected;
       }
@@ -2015,12 +2084,15 @@ export class HostServer {
         );
       }
     }
-    const spec=norm.reproducibility;
-    const engineId=ev.manifest.execution?.engineId;
-    if(!engineId||!SUPPORTED_EXECUTION_ENGINES.includes(engineId)||spec.criterion==="unavailable")
-      throw new ServiceError("INVALID_REQUEST","No verified execution metadata for this run");
-    if(engineId==="adept.science.oscillator"&&digest(fs.readFileSync(this.science.workerPath))!==ev.manifest.sourceDigest)
-      throw new ServiceError("REPRODUCIBILITY_FAILED","Installed worker differs from the recorded source");
+    const spec = norm.reproducibility;
+    const engineId = ev.manifest.execution?.engineId;
+    if (!engineId || !SUPPORTED_EXECUTION_ENGINES.includes(engineId) || spec.criterion === "unavailable")
+      throw new ServiceError("INVALID_REQUEST", "No verified execution metadata for this run");
+    if (
+      engineId === "adept.science.oscillator" &&
+      digest(fs.readFileSync(this.science.workerPath)) !== ev.manifest.sourceDigest
+    )
+      throw new ServiceError("REPRODUCIBILITY_FAILED", "Installed worker differs from the recorded source");
     // P0-2: Validate statistical spec strictly before executing (no silent clamping, no unknown methods)
     let runsRequested = 1;
     if (spec.criterion === "statistical") {
@@ -2090,13 +2162,26 @@ export class HostServer {
         });
         sandboxDriver = "science-worker-isolated";
         return {
-          valid: Number.isFinite(res.period)&&res.checks.every(c=>c.passed)&&ev.manifest.artifacts.every(a=>{
-          if(a.kind!=="figure"||!a.seriesDigest)return true;
-          const series=JSON.parse(project.bytes(a.seriesDigest).toString()).series;
-          return series.every(r=>["x","reference","residual"].includes(r.id)&&r.x.length===res.samples.t.length&&r.y.length===r.x.length&&r.x.every((t,i)=>Math.abs(t-res.samples.t[i])<=1e-9&&Math.abs(r.y[i]-res.samples[r.id][i])<=1e-9));
-          }),
+          valid:
+            Number.isFinite(res.period) &&
+            res.checks.every(c => c.passed) &&
+            ev.manifest.artifacts.every(a => {
+              if (a.kind !== "figure" || !a.seriesDigest) return true;
+              const series = JSON.parse(project.bytes(a.seriesDigest).toString()).series;
+              return series.every(
+                r =>
+                  ["x", "reference", "residual"].includes(r.id) &&
+                  r.x.length === res.samples.t.length &&
+                  r.y.length === r.x.length &&
+                  r.x.every(
+                    (t, i) =>
+                      Math.abs(t - res.samples.t[i]) <= 1e-9 &&
+                      Math.abs(r.y[i] - res.samples[r.id][i]) <= 1e-9,
+                  ),
+              );
+            }),
           value: Number.isFinite(res.period) ? res.period : null,
-          outDigest: digest(canonical({value:res.period,unit:"s"})),
+          outDigest: digest(canonical({ value: res.period, unit: "s" })),
         };
       }
 
@@ -2304,7 +2389,7 @@ export class HostServer {
       sourceDigest: norm.sourceDigest,
       inputRevision: ev.manifest.attempt.inputRevision,
       environmentDigest: norm.environmentDigest,
-      
+
       primaryValue: norm.primaryValue,
       primaryUnit: norm.primaryUnit,
       primaryLabel: norm.primaryLabel,

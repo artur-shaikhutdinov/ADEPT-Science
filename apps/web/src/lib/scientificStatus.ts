@@ -25,7 +25,7 @@ export type AttemptSummaryLike = {
   published?: boolean;
   primaryValue?: number;
   primaryUnit?: string;
-  artifact?: string;
+  artifactDigest?: string;
   checks?: CheckLike[];
   verifications?: CheckLike[];
 };

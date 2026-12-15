@@ -1,7 +1,7 @@
 import { Project } from "./storage.ts";
-import {runOscillatorWorkflow} from "../packages/science/src/worker.ts";
-export function oscillator(p: Project,id:string,stiffness:number,seedError=false){
- return runOscillatorWorkflow(p,{attemptId:id,stiffnessNm:stiffness,seedUnitError:seedError});
+import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
+export function oscillator(p: Project, id: string, stiffness: number, seedError = false) {
+  return runOscillatorWorkflow(p, { attemptId: id, stiffnessNm: stiffness, seedUnitError: seedError });
 }
 export async function demo(p: Project) {
   await oscillator(p,"R1",4);

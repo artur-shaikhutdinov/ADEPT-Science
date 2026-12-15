@@ -94,7 +94,8 @@ test("V-06.1 ResultManifest v2 validation, normalization, and generalized review
             role: "input",
             packaged: false,
             externalUri: "file:///mnt/lab/raw.parquet",
-            bytes:1234,digest:"d".repeat(64),
+            bytes: 1234,
+            digest: "d".repeat(64),
           },
         ],
         checks: [
@@ -346,14 +347,29 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         });
         p.finishV2("g/finish", {
           schema: 2,
-          attempt: { attemptId: "GOOD1", inputRevision: inputHash, source: goodSrcHash, environment: envHash },
+          attempt: {
+            attemptId: "GOOD1",
+            inputRevision: inputHash,
+            source: goodSrcHash,
+            environment: envHash,
+          },
           bindingId: "demo.product",
           sourceDigest: goodSrcHash,
           environmentDigest: envHash,
           inputDigests: { target: inputHash },
           primaryArtifactId: "val",
           artifacts: [
-            { artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "a*b", role: "primary", digest: goodArtHash, packaged: true, value: 12 },
+            {
+              artifactSchemaVersion: 2,
+              artifactId: "val",
+              kind: "quantity",
+              unit: "1",
+              label: "a*b",
+              role: "primary",
+              digest: goodArtHash,
+              packaged: true,
+              value: 12,
+            },
           ],
           checks: [{ name: "product", criterion: "a*b==12", observed: 12, passed: true }],
           reproducibility: {
@@ -392,7 +408,17 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
           inputDigests: { target: inputHash },
           primaryArtifactId: "val",
           artifacts: [
-            { artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "a*b", role: "primary", digest: bitArtHash, packaged: true, value: 12 },
+            {
+              artifactSchemaVersion: 2,
+              artifactId: "val",
+              kind: "quantity",
+              unit: "1",
+              label: "a*b",
+              role: "primary",
+              digest: bitArtHash,
+              packaged: true,
+              value: 12,
+            },
           ],
           checks: [{ name: "product", criterion: "bitwise", observed: 12, passed: true }],
           reproducibility: {
@@ -425,14 +451,29 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         });
         p.finishV2("stat/finish", {
           schema: 2,
-          attempt: { attemptId: "STAT1", inputRevision: inputHash, source: statSrcHash, environment: envHash },
+          attempt: {
+            attemptId: "STAT1",
+            inputRevision: inputHash,
+            source: statSrcHash,
+            environment: envHash,
+          },
           bindingId: "demo.product",
           sourceDigest: statSrcHash,
           environmentDigest: envHash,
           inputDigests: { target: inputHash },
           primaryArtifactId: "val",
           artifacts: [
-            { artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "mc_est", role: "primary", digest: statArtHash, packaged: true, value: 10.0 },
+            {
+              artifactSchemaVersion: 2,
+              artifactId: "val",
+              kind: "quantity",
+              unit: "1",
+              label: "mc_est",
+              role: "primary",
+              digest: statArtHash,
+              packaged: true,
+              value: 10.0,
+            },
           ],
           checks: [{ name: "stat", criterion: "equiv", observed: 10.0, passed: true }],
           reproducibility: {
@@ -467,7 +508,17 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
           inputDigests: { target: inputHash },
           primaryArtifactId: "val",
           artifacts: [
-            { artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "a*b", role: "primary", digest: goodArtHash, packaged: true, value: 999 },
+            {
+              artifactSchemaVersion: 2,
+              artifactId: "val",
+              kind: "quantity",
+              unit: "1",
+              label: "a*b",
+              role: "primary",
+              digest: goodArtHash,
+              packaged: true,
+              value: 999,
+            },
           ],
           checks: [{ name: "product", criterion: "a*b==999", observed: 999, passed: true }],
           reproducibility: {
@@ -757,12 +808,28 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
     // P0-2 schema check: unknown statistical method & runs > 200 must fail Zod validation
     const badMethodParse = resultManifestV2Schema.safeParse({
       schema: 2,
-      attempt: { attemptId: "X", inputRevision: "a".repeat(64), source: "b".repeat(64), environment: "c".repeat(64) },
+      attempt: {
+        attemptId: "X",
+        inputRevision: "a".repeat(64),
+        source: "b".repeat(64),
+        environment: "c".repeat(64),
+      },
       bindingId: "demo.x",
       sourceDigest: "b".repeat(64),
       environmentDigest: "c".repeat(64),
       inputDigests: { target: "a".repeat(64) },
-      primaryArtifactId:"v",artifacts: [{ artifactSchemaVersion: 2, digest:"a".repeat(64),artifactId: "v", kind: "quantity", unit:"1", label: "v", value: 1 }],
+      primaryArtifactId: "v",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          digest: "a".repeat(64),
+          artifactId: "v",
+          kind: "quantity",
+          unit: "1",
+          label: "v",
+          value: 1,
+        },
+      ],
       checks: [],
       reproducibility: {
         criterion: "statistical",
@@ -795,15 +862,37 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
         () =>
           p.finishV2("p12/finish", {
             schema: 2,
-            attempt: { attemptId: "MISS_INP", inputRevision: stiffnessInputHash, source: srcDummyHash, environment: envHash },
+            attempt: {
+              attemptId: "MISS_INP",
+              inputRevision: stiffnessInputHash,
+              source: srcDummyHash,
+              environment: envHash,
+            },
             bindingId: "demo.p12",
             sourceDigest: srcDummyHash,
             environmentDigest: envHash,
             inputDigests: { target: stiffnessInputHash, missingExtra: missingDigest },
             primaryArtifactId: "val",
-            artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "v", digest: dummyArtHash, packaged: true, value: 1 }],
+            artifacts: [
+              {
+                artifactSchemaVersion: 2,
+                artifactId: "val",
+                kind: "quantity",
+                unit: "1",
+                label: "v",
+                digest: dummyArtHash,
+                packaged: true,
+                value: 1,
+              },
+            ],
             checks: [],
-            reproducibility: { criterion: "numerical", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
+            reproducibility: {
+              criterion: "numerical",
+              conditions: ["deterministic_local"],
+              seeds: {},
+              knownNondeterminism: [],
+              environmentDigest: envHash,
+            },
           }),
         (err: any) => err?.failure?.code === "CORRUPT_STORE",
       );
@@ -821,16 +910,46 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       });
       p.finishV2("eng/finish", {
         schema: 2,
-        attempt: { attemptId: "ENG_STIFF", inputRevision: stiffnessInputHash, source: engSrcHash, environment: envHash },
+        attempt: {
+          attemptId: "ENG_STIFF",
+          inputRevision: stiffnessInputHash,
+          source: engSrcHash,
+          environment: envHash,
+        },
         bindingId: "demo.p12",
         sourceDigest: engSrcHash,
         environmentDigest: envHash,
         inputDigests: { target: stiffnessInputHash },
         primaryArtifactId: "val",
-        artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "beam", digest: dummyArtHash, packaged: true, value: 90 }],
+        artifacts: [
+          {
+            artifactSchemaVersion: 2,
+            artifactId: "val",
+            kind: "quantity",
+            unit: "1",
+            label: "beam",
+            digest: dummyArtHash,
+            packaged: true,
+            value: 90,
+          },
+        ],
         checks: [{ name: "beam", criterion: "90", observed: 90, passed: true }],
-        reproducibility: { criterion: "numerical", conditions: ["deterministic_local"], atol: 1e-6, rtol: 1e-6, seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
-        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: engSrcHash, environmentDigest: envHash },
+        reproducibility: {
+          criterion: "numerical",
+          conditions: ["deterministic_local"],
+          atol: 1e-6,
+          rtol: 1e-6,
+          seeds: {},
+          knownNondeterminism: [],
+          environmentDigest: envHash,
+        },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: process.version,
+          entrypoint: "entrypoint.mjs",
+          sourceDigest: engSrcHash,
+          environmentDigest: envHash,
+        },
       });
 
       // P0-2: Partial / null statistical runs (4 requested, 2 valid + 2 null) MUST FAIL CLOSED
@@ -846,13 +965,29 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       });
       p.finishV2("part/finish", {
         schema: 2,
-        attempt: { attemptId: "STAT_PARTIAL", inputRevision: stiffnessInputHash, source: partialSrcHash, environment: envHash },
+        attempt: {
+          attemptId: "STAT_PARTIAL",
+          inputRevision: stiffnessInputHash,
+          source: partialSrcHash,
+          environment: envHash,
+        },
         bindingId: "demo.p12",
         sourceDigest: partialSrcHash,
         environmentDigest: envHash,
         inputDigests: { target: stiffnessInputHash },
         primaryArtifactId: "val",
-        artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "s", digest: dummyArtHash, packaged: true, value: 10.0 }],
+        artifacts: [
+          {
+            artifactSchemaVersion: 2,
+            artifactId: "val",
+            kind: "quantity",
+            unit: "1",
+            label: "s",
+            digest: dummyArtHash,
+            packaged: true,
+            value: 10.0,
+          },
+        ],
         checks: [],
         reproducibility: {
           criterion: "statistical",
@@ -862,7 +997,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
           knownNondeterminism: [],
           environmentDigest: envHash,
         },
-        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: partialSrcHash, environmentDigest: envHash },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: process.version,
+          entrypoint: "entrypoint.mjs",
+          sourceDigest: partialSrcHash,
+          environmentDigest: envHash,
+        },
       });
 
       // P1-3a: Forged digest in stdout JSON MUST NOT fool bitwise verification
@@ -878,16 +1019,44 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       });
       p.finishV2("forg/finish", {
         schema: 2,
-        attempt: { attemptId: "FORGED_DIGEST", inputRevision: stiffnessInputHash, source: forgedSrcHash, environment: envHash },
+        attempt: {
+          attemptId: "FORGED_DIGEST",
+          inputRevision: stiffnessInputHash,
+          source: forgedSrcHash,
+          environment: envHash,
+        },
         bindingId: "demo.p12",
         sourceDigest: forgedSrcHash,
         environmentDigest: envHash,
         inputDigests: { target: stiffnessInputHash },
         primaryArtifactId: "val",
-        artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "f", digest: dummyArtHash, packaged: true, value: 90 }],
+        artifacts: [
+          {
+            artifactSchemaVersion: 2,
+            artifactId: "val",
+            kind: "quantity",
+            unit: "1",
+            label: "f",
+            digest: dummyArtHash,
+            packaged: true,
+            value: 90,
+          },
+        ],
         checks: [],
-        reproducibility: { criterion: "bitwise", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: envHash },
-        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "entrypoint.mjs", sourceDigest: forgedSrcHash, environmentDigest: envHash },
+        reproducibility: {
+          criterion: "bitwise",
+          conditions: ["deterministic_local"],
+          seeds: {},
+          knownNondeterminism: [],
+          environmentDigest: envHash,
+        },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: process.version,
+          entrypoint: "entrypoint.mjs",
+          sourceDigest: forgedSrcHash,
+          environmentDigest: envHash,
+        },
       });
 
       // P1-3b: Mismatched environmentDigest MUST fail bitwise verification with environmentMatched=false
@@ -901,16 +1070,44 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       });
       p.finishV2("envm/finish", {
         schema: 2,
-        attempt: { attemptId: "ENV_MISMATCH", inputRevision: stiffnessInputHash, source: exactSrcHash, environment: wrongEnvHash },
+        attempt: {
+          attemptId: "ENV_MISMATCH",
+          inputRevision: stiffnessInputHash,
+          source: exactSrcHash,
+          environment: wrongEnvHash,
+        },
         bindingId: "demo.p12",
         sourceDigest: exactSrcHash,
         environmentDigest: wrongEnvHash,
         inputDigests: { target: stiffnessInputHash },
         primaryArtifactId: "val",
-        artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "e", digest: exactArtHash, packaged: true, value: 90 }],
+        artifacts: [
+          {
+            artifactSchemaVersion: 2,
+            artifactId: "val",
+            kind: "quantity",
+            unit: "1",
+            label: "e",
+            digest: exactArtHash,
+            packaged: true,
+            value: 90,
+          },
+        ],
         checks: [],
-        reproducibility: { criterion: "bitwise", conditions: ["deterministic_local"], seeds: {}, knownNondeterminism: [], environmentDigest: wrongEnvHash },
-        execution: { engineId: "adept.script.node", engineVersion: "v18.0.0", entrypoint: "entrypoint.mjs", sourceDigest: exactSrcHash, environmentDigest: wrongEnvHash },
+        reproducibility: {
+          criterion: "bitwise",
+          conditions: ["deterministic_local"],
+          seeds: {},
+          knownNondeterminism: [],
+          environmentDigest: wrongEnvHash,
+        },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: "v18.0.0",
+          entrypoint: "entrypoint.mjs",
+          sourceDigest: exactSrcHash,
+          environmentDigest: wrongEnvHash,
+        },
       });
     } finally {
       p.close();
@@ -991,7 +1188,18 @@ test("V-06.1.2 P0-1: Contradictory provenance digests are rejected at finishV2 a
             environmentDigest: env2,
             inputDigests: { target: inpHash },
             primaryArtifactId: "val",
-            artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "v", digest: artHash, packaged: true, value: 1 }],
+            artifacts: [
+              {
+                artifactSchemaVersion: 2,
+                artifactId: "val",
+                kind: "quantity",
+                unit: "1",
+                label: "v",
+                digest: artHash,
+                packaged: true,
+                value: 1,
+              },
+            ],
             checks: [],
             reproducibility: {
               criterion: "numerical",
@@ -1022,7 +1230,18 @@ test("V-06.1.2 P0-1: Contradictory provenance digests are rejected at finishV2 a
             environmentDigest: env2,
             inputDigests: { target: inpHash },
             primaryArtifactId: "val",
-            artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "v", digest: artHash, packaged: true, value: 1 }],
+            artifacts: [
+              {
+                artifactSchemaVersion: 2,
+                artifactId: "val",
+                kind: "quantity",
+                unit: "1",
+                label: "v",
+                digest: artHash,
+                packaged: true,
+                value: 1,
+              },
+            ],
             checks: [],
             reproducibility: {
               criterion: "numerical",
@@ -1054,7 +1273,18 @@ test("V-06.1.2 P0-1: Contradictory provenance digests are rejected at finishV2 a
         environmentDigest: env2,
         inputDigests: { target: inpHash },
         primaryArtifactId: "val",
-        artifacts: [{ artifactSchemaVersion: 2, artifactId: "val", kind: "quantity", unit:"1", label: "v", digest: artHash, packaged: true, value: 1 }],
+        artifacts: [
+          {
+            artifactSchemaVersion: 2,
+            artifactId: "val",
+            kind: "quantity",
+            unit: "1",
+            label: "v",
+            digest: artHash,
+            packaged: true,
+            value: 1,
+          },
+        ],
         checks: [],
         reproducibility: {
           criterion: "numerical",
