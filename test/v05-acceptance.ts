@@ -164,7 +164,7 @@ try {
     await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
-    await win.state(s => s.cards === 3 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
+    await win.state(s => s.cards === 4 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
@@ -176,7 +176,7 @@ try {
     const reopenState = await win.state(
       s => {
         const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
-        return s.cards === 3 && matches.length === 1;
+        return s.cards === 4 && matches.length === 1;
       },
       "re-opening oscillator sample does not duplicate summary card",
     );
@@ -264,7 +264,7 @@ try {
 
     // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).
     await win.run("click", "tab-evidence");
-    await win.state(s=>s.cards===3,"evidence cards after notebook navigation");
+    await win.state(s=>s.cards===4,"evidence cards after notebook navigation");
     let clicks = 0;
     await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
     clicks++;
@@ -304,7 +304,7 @@ try {
     );
     await win.state(s => s.hasFilterEmpty && !s.hasFigure, "R9 empty filter hides unrelated figure");
     await win.run("click", "filter-reset-btn");
-    await win.state(s => !s.hasFilterEmpty && s.cards === 3, "Reset filter restores all 3 attempts");
+    await win.state(s => !s.hasFilterEmpty && s.cards === 4, "Reset filter restores all 3 attempts");
 
     for (const z of [1.0, 1.5, 2.0]) {
       const zState = await win.run("setZoom", z);

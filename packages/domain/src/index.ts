@@ -303,7 +303,7 @@ export function evaluateCandidateEligibility(
   const target = binding?.target ?? state.target;
 
   const freshness: "current" | "stale" | "unknown" =
-    !result || !target ? "unknown" : result.attempt.inputRevision === target ? "current" : "stale";
+    !result || !target ? "unknown" : result.attempt.inputRevision === target && !state.staleReasons.has("attempt:"+attemptId) ? "current" : "stale";
 
   const checks = combinedChecksForAttempt(state, attemptId);
   const failedChecks = checks
@@ -471,6 +471,8 @@ export function validateDomainEvent(
       }
       break;
     }
+    case "DatasetRegistered":
+    case "DatasetRevisionAdded":
     case "EpistemicNodeRecorded": {
       const parsed = epistemicNodeRecordSchema.safeParse(d);
       if (!parsed.success) {
@@ -1000,6 +1002,7 @@ export function applyDomainEvent(
     const job = state.jobs.get(attemptId);
     const bId = resolvedManifest.bindingId;
     const binding = ensureBinding(state, bId);
+    if(resolvedManifest.metadata?.datasetNode) addEdge(state,e.seq,"dependsOn","attempt:"+attemptId,String(resolvedManifest.metadata.datasetNode));
     const norm = normalizeResultManifest(resolvedManifest, bId);
     const freshness = resolvedManifest.attempt.inputRevision === binding.target ? "current" : "stale";
 
@@ -1062,7 +1065,7 @@ export function applyDomainEvent(
       });
       addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
     }
-  } else if (e.type === "EpistemicNodeRecorded") {
+  } else if (["DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
     const parsed = epistemicNodeRecordSchema.parse(d);
     const prev = state.nodes.get(parsed.nodeId);
     const digestChanged = Boolean(prev?.digest && parsed.digest && prev.digest !== parsed.digest);
@@ -1856,9 +1859,9 @@ export function buildProjectSummary(state: ProjectState) {
       const reproVerifs = state.reproducibilityVerifications.get(id);
       return {
         id,
-        bindingId: j.bindingId,
+        bindingId: j.bindingId, bindingTarget:target, bindingAccepted:binding?.accepted??null,
         execution,
-        freshness: j.target === target ? "current" : "stale",
+        freshness: j.target === target && !staleExplanation ? "current" : "stale",
         review: decision ?? (r ? "pending" : null),
         receipt,
         published: accepted === id,

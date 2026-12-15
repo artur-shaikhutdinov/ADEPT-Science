@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("adeptDesktop", {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
+  pickDataset:(pid:string)=>ipcRenderer.invoke("desktop:dataset",pid),
+  saveDataset:(pid:string,q:unknown)=>ipcRenderer.invoke("desktop:dataset",pid,q),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),
   setTitleBarTheme: (theme: "dark" | "light") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme),
   setSecret: (envRef: string, value: string) => ipcRenderer.invoke("desktop:secret-set", envRef, value),

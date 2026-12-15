@@ -1,3 +1,4 @@
+import {Plot} from "./ScientificPlot/Plot.tsx";
 import React from "react";
 import { Columns2, Layers } from "lucide-react";
 import {
@@ -385,6 +386,8 @@ export function ComparisonPanel(props: Props) {
           )}
 
           {props.mode === "overlay" ? (
+            bothDistinctValid&&props.leftEvidence?.plot?.series.some(s=>s.role==="data")&&props.rightEvidence?.plot?.series.some(s=>s.role==="data")?
+              <div data-testid="compare-svg-overlay"><Plot t={(ru,en)=>props.locale==="ru"?ru:en} identity={JSON.stringify([props.leftEvidence.manifest.attempt,props.rightEvidence.manifest.attempt])} source={{A:props.leftEvidence.manifest.attempt,B:props.rightEvidence.manifest.attempt,conversion:props.rightEvidence.plot.conversion}} data={{...props.leftEvidence.plot,title:props.leftAttemptId+" / "+props.rightAttemptId,series:[props.leftEvidence,props.rightEvidence].map(ev=>({...ev.plot.series.find(s=>s.role==="data"),id:ev.manifest.attempt.attemptId,label:ev.manifest.attempt.attemptId}))}}/></div>:
             "reason" in overlayModel ? (
               <div className="muted" style={{ fontSize: 11.5 }}>
                 {t("inspector.compareIncompatible", { reason: overlayModel.reason })}

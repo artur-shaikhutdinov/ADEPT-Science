@@ -1,0 +1,735 @@
+import React, { useEffect, useState, useRef } from "react";
+import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
+import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
+const desktop = () => (window as any).adeptDesktop;
+export async function artifact(rpc, s, part = "series") {
+  const chunks: Uint8Array[] = [];
+  let offset = 0,
+    length;
+  do {
+    const res = await rpc("graph.artifact.get", {
+      attemptId: s.attemptId,
+      artifactId: s.artifactId,
+      part,
+      expectedDigest: s.digest,
+      offset,
+      length,
+      encoding: "base64",
+    });
+    if (res.digest !== s.digest || res.offset !== offset || res.totalBytes > 64 * 1024 * 1024)
+      throw Error("Artifact size or digest");
+    chunks.push(Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0)));
+    offset = res.nextOffset;
+    length = Math.min(8 * 1024 * 1024, res.totalBytes - offset);
+  } while (offset !== null);
+  const raw = await new Blob(chunks as BlobPart[]).text();
+  return part === "series" ? scientificPlotSchema.parse(JSON.parse(raw)) : raw;
+}
+function Importer({ rpc, t, pid, done, prior }: any) {
+  const [s, change] = useState<any>({
+    step: 0,
+    format: "csv",
+    separator: ",",
+    encoding: "utf8",
+    header: true,
+    decimal: ".",
+    missing: "",
+    packaged: true,
+  });
+  const set = (p) => change((a) => ({ ...a, ...p }));
+  const opts = {
+    format: s.format,
+    separator: s.separator,
+    encoding: s.encoding,
+    header: s.header,
+    decimal: s.decimal,
+    missing: s.missing.split("|"),
+  };
+  async function next() {
+    set({ busy: true, error: "" });
+    try {
+      if (!s.step) {
+        let chosen;
+        if (desktop()?.pickDataset) chosen = await desktop().pickDataset(pid);
+        else {
+          if (!s.file) throw Error(t("Выберите файл", "Select file"));
+          chosen = await rpc("dataset.import.begin", {});
+          chosen.name = s.file.name;
+          for (let offset = 0; offset < s.file.size; offset += 1048576) {
+            const bytes = new Uint8Array(await s.file.slice(offset, offset + 1048576).arrayBuffer());
+            let str = "";
+            for (let i = 0; i < bytes.length; i += 8192)
+              str += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            await rpc("dataset.import.append", { token: chosen.token, offset, data: btoa(str) });
+          }
+        }
+        if (!chosen) return;
+        const format = chosen.name.split(".").pop().toLowerCase();
+        set({
+          token: chosen.token,
+          label: chosen.name,
+          format,
+          separator: format === "tsv" ? "\t" : ",",
+          step: 1,
+        });
+      } else if (s.step === 1) {
+        const res = await rpc("dataset.import.preview", { token: s.token, options: opts });
+        set({ ...res, step: 2 });
+      } else if (s.step === 2) set({ step: 3 });
+      else {
+        const row = await rpc("dataset.import.commit", {
+          options: opts,
+          token: s.token,
+          label: s.label,
+          origin: s.origin,
+          author: s.author,
+          method: s.method,
+          license: s.license,
+          columns: s.columns,
+          packaged: s.packaged,
+          datasetId: prior?.datasetId,
+          expectedRevision: prior?.revision,
+        });
+        done(row);
+      }
+    } catch (e) {
+      set({ error: e.message });
+    } finally {
+      set({ busy: false });
+    }
+  }
+  const entry = (k, l) => (
+    <label>
+      {l}
+      <input value={s[k] || ""} onChange={(e) => set({ [k]: e.target.value })} />
+    </label>
+  );
+  return (
+    <Frame name={t("Импорт", "Import") + " · " + (s.step + 1) + "/4"} t={t}>
+      {s.step === 0 &&
+        (desktop()?.pickDataset ? (
+          <label>
+            <input type="checkbox" checked={s.packaged} onChange={() => set({ packaged: !s.packaged })} />
+            {t("Копия в проекте", "Copy into project")}
+          </label>
+        ) : (
+          <input type="file" accept=".csv,.tsv,.json" onChange={(e) => set({ file: e.target.files[0] })} />
+        ))}
+      {s.step === 1 && (
+        <div className="sc-row">
+          {s.label}
+          {Object.entries({
+            format: ["csv", "tsv", "json"],
+            separator: [",", ";", "\t"],
+            encoding: ["utf8", "cp1251"],
+            decimal: [".", ","],
+          }).map(([k, vals]) => (
+            <label key={k}>
+              {k}
+              <select value={s[k]} onChange={(e) => set({ [k]: e.target.value })}>
+                {vals.map((x) => (
+                  <option key={x} value={x}>
+                    {x === "\t" ? "Tab" : x}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <label>
+            <input type="checkbox" checked={s.header} onChange={() => set({ header: !s.header })} />
+            {t("Заголовок", "Header")}
+          </label>
+          {entry("missing", t("Пропуски через |", "Missing values |"))}
+        </div>
+      )}
+      {s.step === 2 && (
+        <div className="sc-scroll">
+          <table>
+            <tbody>
+              {s.columns.map((c, i) => {
+                const update = (patch) =>
+                  set({ columns: s.columns.map((col, j) => (i === j ? { ...c, ...patch } : col)) });
+                return (
+                  <tr key={i}>
+                    <td>{c.label}</td>
+                    <td>
+                      <select value={c.type} onChange={(e) => update({ type: e.target.value })}>
+                        {["number", "integer", "boolean", "string", "datetime"].map((k) => (
+                          <option key={k}>{k}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      {["unit", "semanticId"].map((k) => (
+                        <input
+                          key={k}
+                          placeholder={k}
+                          value={c[k] || ""}
+                          onChange={(e) => update({ [k]: e.target.value || undefined })}
+                        />
+                      ))}
+                    </td>
+                    <td>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={c.nullable}
+                          onChange={() => update({ nullable: !c.nullable })}
+                        />
+                        null
+                      </label>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <table>
+            <tbody>
+              {s.rows.map((r, i) => (
+                <tr key={i}>
+                  {r.map((x, j) => (
+                    <td key={j}>{String(x)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {s.step === 3 && (
+        <div className="sc-row">
+          {entry("label", t("Название", "Title"))}
+          {entry("origin", t("Источник", "Source"))}
+          {entry("author", t("Автор", "Author"))}
+          {entry("method", t("Метод", "Method"))}
+          {entry("license", t("Лицензия", "License"))}
+        </div>
+      )}
+      <div className="sc-row">
+        <button
+          onClick={() => {
+            if (s.token) void rpc("dataset.import.cancel", { token: s.token });
+            done();
+          }}
+        >
+          ✕
+        </button>
+        {s.step > 1 && <button onClick={() => set({ step: s.step - 1 })}>←</button>}
+        <button className="primary" disabled={s.busy} onClick={next}>
+          {s.busy
+            ? "…"
+            : !s.step
+              ? t("Выбрать файл", "Choose file")
+              : s.step === 3
+                ? t("Импортировать", "Import")
+                : t("Далее", "Next")}
+        </button>
+      </div>
+      {s.error}
+    </Frame>
+  );
+}
+
+export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
+  const t = (ru, en) => (locale === "ru" ? ru : en);
+  const rpc = (method, params = {}) =>
+    client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
+  const [list, show] = useState([]),
+    [active, select] = useState<any>(null),
+    [error, fail] = useState("");
+  const [adding, add] = useState<any>(false);
+  function refresh() {
+    rpc("dataset.list")
+      .then(show)
+      .catch((e) => fail(e.message));
+  }
+  useEffect(() => {
+    refresh();
+    if (trigger) add(true);
+  }, [trigger]);
+  return (
+    <div className="sci">
+      <div className="sc-row">
+        <strong>{t("Данные", "Data")}</strong>
+        <select
+          value={active?.datasetId || ""}
+          onChange={(e) => select(list.find((d) => d.datasetId === e.target.value))}
+        >
+          <option value="">— {list.length}</option>
+          {list.map((d) => (
+            <option key={d.datasetId} value={d.datasetId}>
+              {d.label} · r{d.revision}
+            </option>
+          ))}
+        </select>
+        <button onClick={() => add(true)}>＋ {t("Импорт", "Import")}</button>
+        {active && (
+          <>
+            <button onClick={() => add(active)}>+ rev</button>
+            <button onClick={() => select(null)}>✕</button>
+          </>
+        )}
+      </div>
+      {error}
+      {adding ? (
+        <Importer
+          pid={pid}
+          t={t}
+          rpc={rpc}
+          prior={adding === true ? null : adding}
+          done={(d) => {
+            add(false);
+            refresh();
+            if (d) select(d);
+          }}
+        />
+      ) : (
+        active && (
+          <Table
+            key={active.digest + active.revision}
+            {...{ pid, t, rpc, onOpen }}
+            d={active}
+            source={{ datasetId: active.datasetId, revision: active.revision, digest: active.digest }}
+          />
+        )
+      )}
+    </div>
+  );
+}
+function Table({ d, source, t, rpc, pid, onOpen }: any) {
+  const cols = d.columns,
+    nums = cols.filter((c) => ["number", "integer"].includes(c.type));
+  const key = pid + JSON.stringify(source);
+  const [q, set] = useView(key, {
+    x: nums[0]?.id,
+    y: nums[1]?.id || nums[0]?.id,
+    offset: 0,
+    search: "",
+    filters: [],
+    sort: [],
+    hidden: [],
+    model: "linear",
+  });
+  const [state, update] = useState<any>({}),
+    seq = useRef(0);
+  const patch = (part) => update((v) => ({ ...v, ...part }));
+  const body = { ...q, source };
+  const selected = cols.filter((c) => !q.hidden.includes(c.id));
+  async function call(method, extra = {}) {
+    const token = ++seq.current;
+    patch({ busy: true, error: "" });
+    try {
+      const value = await rpc(method, { ...body, ...extra });
+      if (token === seq.current) {
+        patch({ [method]: value });
+        if (method === "science.calibration.run") onOpen(value.attemptId);
+      }
+    } catch (e) {
+      if (token === seq.current) patch({ error: e.message });
+    } finally {
+      if (token === seq.current) patch({ busy: false });
+    }
+  }
+  useEffect(() => {
+    update({});
+    const timer = setTimeout(() => call("table.query"), 130);
+    return () => {
+      clearTimeout(timer);
+      seq.current++;
+    };
+  }, [JSON.stringify(q)]);
+  const page = state["table.query"],
+    plot = state["plot.query"];
+  const choose = (k, l, optional = false) => (
+    <label key={k}>
+      {l}
+      <select value={q[k] || ""} onChange={(e) => set({ [k]: e.target.value })}>
+        {optional && <option value="">—</option>}
+        {nums.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label} {c.unit}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const axis = (k) => {
+    const c = cols.find((c) => c.id === k);
+    return { label: c.label, unit: c.unit || "1", semanticId: c.semanticId || c.id };
+  };
+  const go = (rowId) => call("table.query", { rowId });
+  const exportRows = async () => {
+    if (!desktop()?.saveDataset)
+      return patch({
+        error: t("Для потокового экспорта откройте Desktop", "Use Desktop for streaming export"),
+      });
+    try {
+      await desktop().saveDataset(pid, {
+        ...(q.filtered ? body : { source }),
+        columns: selected.map((c) => c.id),
+        safe: q.safe !== false,
+        bom: !!q.bom,
+        separator: q.sep || ",",
+      });
+    } catch (e) {
+      patch({ error: e.message });
+    }
+  };
+  return (
+    <Frame t={t} name={d.label}>
+      <div className="sc-row">
+        <input
+          type="search"
+          placeholder={t("Поиск", "Search")}
+          value={q.search}
+          onChange={(e) => set({ search: e.target.value, offset: 0 })}
+        />
+        <button
+          onClick={() => set({ filters: [...q.filters, { id: cols[0].id, op: "=", value: "" }], offset: 0 })}
+        >
+          + {t("Фильтр", "Filter")}
+        </button>
+        <button onClick={() => set({ full: !q.full })}>{q.full ? "1.23" : "1.23456…"}</button>
+        <button onClick={() => call("table.statistics")}>{t("Статистика", "Statistics")}</button>
+      </div>
+      {q.filters.map((f, i) => {
+        const updateF = (val) =>
+          set({ offset: 0, filters: q.filters.map((x, j) => (i === j ? { ...x, ...val } : x)) });
+        return (
+          <div className="sc-row" key={i}>
+            <select value={f.id} onChange={(e) => updateF({ id: e.target.value })}>
+              {cols.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <select value={f.op} onChange={(e) => updateF({ op: e.target.value })}>
+              {["=", "!=", ">", ">=", "<", "<=", "null", "present"].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+            <input value={f.value} onChange={(e) => updateF({ value: e.target.value })} />
+            <button onClick={() => set({ filters: q.filters.filter((_, j) => i !== j) })}>✕</button>
+          </div>
+        );
+      })}
+      <details>
+        <summary>
+          {t("Столбцы", "Columns")} · {d.digest.slice(0, 12)}
+        </summary>
+        {cols.map((c) => (
+          <label key={c.id}>
+            <input
+              type="checkbox"
+              checked={!q.hidden.includes(c.id)}
+              onChange={() =>
+                set({
+                  hidden: q.hidden.includes(c.id) ? q.hidden.filter((k) => k !== c.id) : [...q.hidden, c.id],
+                })
+              }
+            />
+            {c.label}{" "}
+          </label>
+        ))}
+      </details>
+      {page && (
+        <>
+          <div className="sc-scroll" key={page.offset}>
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  {selected.map((c) => (
+                    <th
+                      key={c.id}
+                      onClick={(e) =>
+                        set({
+                          sort: [
+                            ...(e.shiftKey ? q.sort.filter((s) => s.id !== c.id) : []),
+                            {
+                              id: c.id,
+                              desc:
+                                !q.sort.find((s) => s.id === c.id)?.desc && q.sort.some((s) => s.id === c.id),
+                            },
+                          ],
+                          offset: 0,
+                        })
+                      }
+                    >
+                      {c.label} {c.unit && "[" + c.unit + "]"}{" "}
+                      {q.sort.find((s) => s.id === c.id)?.desc
+                        ? "↓"
+                        : q.sort.some((s) => s.id === c.id)
+                          ? "↑"
+                          : ""}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {page.rows.map((r, i) => (
+                  <tr
+                    key={r[0]}
+                    onClick={(e) => patch({ first: e.shiftKey ? (state.first ?? i) : i, last: i })}
+                    aria-selected={
+                      i >= Math.min(state.first, state.last) && i <= Math.max(state.first, state.last)
+                    }
+                  >
+                    <td>{r[0]}</td>
+                    {selected.map((c) => {
+                      const x = r[cols.indexOf(c) + 1];
+                      return (
+                        <td key={c.id} title={String(x)}>
+                          {x == null
+                            ? "—"
+                            : typeof x === "number" && !q.full
+                              ? Number(x.toPrecision(7))
+                              : String(x)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="sc-row">
+            <button disabled={!page.offset} onClick={() => set({ offset: Math.max(0, page.offset - 200) })}>
+              ←
+            </button>
+            {page.offset + 1}–{page.offset + page.rows.length} / {page.total} · Σ {d.rowCount}
+            <button
+              disabled={page.offset + page.rows.length >= page.total}
+              onClick={() => set({ offset: page.offset + page.rows.length })}
+            >
+              →
+            </button>
+            <input
+              placeholder="#"
+              type="number"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") go(+e.currentTarget.value);
+              }}
+            />
+            <button
+              onClick={() =>
+                navigator.clipboard.writeText(
+                  page.rows
+                    .slice(Math.min(state.first, state.last), Math.max(state.first, state.last) + 1)
+                    .map((r) => selected.map((c) => r[cols.indexOf(c) + 1]).join("\t"))
+                    .join("\n"),
+                )
+              }
+            >
+              ⧉ TSV
+            </button>
+          </div>
+        </>
+      )}
+      {state["table.statistics"] && <pre>{JSON.stringify(state["table.statistics"], null, 2)}</pre>}
+      {nums.length > 0 && (
+        <>
+          <div className="sc-row">
+            {choose("x", "X")}
+            {choose("y", "Y")}
+            {choose("sigma", "±σ", true)}
+            <button onClick={() => call("plot.query", { ys: [q.y, ...(q.more || [])] })}>
+              {t("Построить", "Plot")}
+            </button>
+          </div>
+          <details>
+            <summary>{t("Серии и интервалы", "Series and intervals")}</summary>
+            {nums
+              .filter((c) => c.id !== q.y)
+              .map((c) => (
+                <label key={c.id}>
+                  <input
+                    type="checkbox"
+                    checked={q.more?.includes(c.id) || false}
+                    onChange={() =>
+                      set({
+                        more: q.more?.includes(c.id)
+                          ? q.more.filter((k) => k !== c.id)
+                          : [...(q.more || []), c.id],
+                      })
+                    }
+                  />
+                  {c.label}
+                </label>
+              ))}
+            {choose("low", "Low", true)}
+            {choose("high", "High", true)}
+            <label>
+              <input type="checkbox" checked={!!q.original} onChange={() => set({ original: !q.original })} />
+              {t("Порядок строк", "Row order")}
+            </label>
+          </details>
+          {plot && (
+            <Plot
+              identity={key + "plot"}
+              t={t}
+              source={body}
+              exportRows={exportRows}
+              onRange={(xRange) => {
+                if (xRange || plot.ranged) call("plot.query", { xRange, ys: [q.y, ...(q.more || [])] });
+              }}
+              nearest={
+                plot.rows.length < plot.total
+                  ? (at, pickY) => rpc("plot.nearest", { ...body, at, pickY, ys: [q.y, ...(q.more || [])] })
+                  : null
+              }
+              go={(j, id) => go(id ?? plot.rows[j][0])}
+              data={{
+                title: d.label,
+                total: plot.total,
+                xAxis: axis(q.x),
+                yAxis: axis(q.y),
+                series: [q.y, ...(q.more || [])].map((k, i) => ({
+                  id: k,
+                  label: axis(k).label,
+                  x: plot.rows.map((r) => r[1]),
+                  y: plot.rows.map((r) => r[i + 2]),
+                  yErr: q.sigma ? plot.rows.map((r) => r[plot.fields.indexOf(q.sigma) + 1]) : null,
+                  yLow: q.low ? plot.rows.map((r) => r[plot.fields.indexOf(q.low) + 1]) : null,
+                  yHigh: q.high ? plot.rows.map((r) => r[plot.fields.indexOf(q.high) + 1]) : null,
+                })),
+              }}
+            />
+          )}
+          <details>
+            <summary>{t("Выполнить калибровку", "Run calibration")}</summary>
+            <div className="sc-row">
+              <select value={q.model} onChange={(e) => set({ model: e.target.value })}>
+                {["linear", "quadratic", "power", "exponential"].map((k, i) => (
+                  <option value={k} key={k}>
+                    {["ax + b", "ax² + bx + c", "axᵇ", "a exp(bx)"][i]}
+                  </option>
+                ))}
+              </select>
+              <button onClick={() => call("calibration.preview")}>
+                {t("Проверить выборку", "Preview selection")}
+              </button>
+              {state["calibration.preview"] && (
+                <>
+                  {JSON.stringify(state["calibration.preview"])}
+                  <button
+                    className="primary"
+                    disabled={state.busy}
+                    onClick={() => call("science.calibration.run")}
+                  >
+                    {t("Запустить расчёт", "Run fit")}
+                  </button>
+                </>
+              )}
+            </div>
+          </details>
+        </>
+      )}
+      <details>
+        <summary>{t("Экспорт CSV", "Export CSV")}</summary>
+        {["filtered", "safe", "bom"].map((k, i) => (
+          <label key={k}>
+            <input
+              type="checkbox"
+              checked={q[k] ?? k === "safe"}
+              onChange={(e) => set({ [k]: e.target.checked })}
+            />
+            {[t("Выборка", "Filtered"), t("Безопасный CSV", "Safe CSV"), "BOM"][i]}
+          </label>
+        ))}
+        <select onChange={(e) => set({ sep: e.target.value })}>
+          <option>,</option>
+          <option>;</option>
+        </select>
+        <button onClick={exportRows}>↓ CSV</button>
+      </details>
+      {state.busy && (
+        <button onClick={() => rpc("data.operation.cancel")}>… {t("Отменить", "Cancel")}</button>
+      )}
+      {state.error}
+    </Frame>
+  );
+}
+
+export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) {
+  const t = (ru, en) => (locale === "ru" ? ru : en);
+  const attemptId = ev.manifest.attempt.attemptId;
+  const rpc = (method, params = {}) =>
+    client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
+  const artifacts = ev.manifest.artifacts.filter((a) => ["figure", "table"].includes(a.kind));
+  const [v, set] = useView(pid + attemptId + ev.manifest.attempt.inputRevision, {});
+  const a = artifacts.find((a) => a.artifactId === v.id) || artifacts[0];
+  const source = {
+    projectId: pid,
+    attemptId,
+    artifactId: a?.artifactId,
+    digest: v.original ? a?.digest : a?.seriesDigest || a?.digest,
+    warning,
+  };
+  const [value, show] = useState<any>({});
+  useEffect(() => {
+    let ok = true;
+    if (a?.kind === "figure") {
+      const original = v.original || !a.seriesDigest;
+      const inline = ev.artifactPayloads[a.artifactId];
+      const get =
+        original && inline ? Promise.resolve(inline) : artifact(rpc, source, original ? "content" : "series");
+      get
+        .then((data) => {
+          if (ok) show({ digest: source.digest, data });
+        })
+        .catch((e) => {
+          if (ok) show({ digest: source.digest, error: e.message });
+        });
+    }
+    return () => {
+      ok = false;
+    };
+  }, [source.digest, v.retry]);
+  if (!a) return null;
+  const report = ev.manifest.metadata?.report;
+  return (
+    <section className="sci" data-testid="evidence-figure">
+      <div className="sc-row">
+        {artifacts.map((x) => (
+          <button
+            data-sci={x.kind}
+            key={x.artifactId}
+            aria-pressed={a === x && !v.original}
+            onClick={() => set({ id: x.artifactId, original: false })}
+          >
+            {x.kind === "figure" ? "∿" : "▦"} {x.label}
+          </button>
+        ))}
+        {a.seriesDigest && <button onClick={() => set({ original: true })}>SVG</button>}
+      </div>
+      {a.kind === "table" ? (
+        <Table key={a.digest} {...{ source, pid, rpc, t, onOpen }} d={a} />
+      ) : value.digest !== source.digest ? (
+        "…"
+      ) : value.error ? (
+        <button onClick={() => set({ retry: Date.now() })}>{value.error} ↻</button>
+      ) : typeof value.data === "string" ? (
+        <img alt={a.label} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)} />
+      ) : (
+        <Plot
+          key={source.digest}
+          data={{ ...value.data, total: a.metadata?.total }}
+          identity={JSON.stringify(source)}
+          {...{ source, t }}
+        />
+      )}
+      {report && (
+        <details>
+          <summary>
+            RMSE {report.rmse.toPrecision(5)} · R² {report.r2?.toPrecision(5)} · χ²ν{" "}
+            {report.reducedChi2?.toPrecision(5) ?? "—"}
+          </summary>
+          <pre>{JSON.stringify(report, null, 2)}</pre>
+        </details>
+      )}
+    </section>
+  );
+}

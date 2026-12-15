@@ -67,6 +67,7 @@ type Props = {
   onQueueTurn: () => void;
   onSteerTurn: () => void;
   onCancelTurn: () => void;
+  openImport:()=>void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -323,6 +324,7 @@ export function ComposerIsland(props: Props) {
                   >
                     <Play size={13} className="accent-icon" />
                     <span>{t("composer.sampleOscillatorIsolated")}</span>
+                  </button><button className="list-item" onClick={()=>{setActionsOpen(false);props.openImport()}}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}
                   </button>
                   <button
                     type="button"

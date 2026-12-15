@@ -1,3 +1,4 @@
+import {artifact} from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
   PERMISSION_RANK,
@@ -470,7 +471,7 @@ function AppInner() {
       .map((a: any) => a.id);
     if (validIds.length >= 2) {
       setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
-      setCompareRightId(prev => (prev && validIds.includes(prev) && prev !== validIds[0] ? prev : validIds[validIds.length - 1]));
+      setCompareRightId(prev => (prev && validIds.includes(prev) && prev !== validIds[0] ? prev : validIds.includes("R2")?"R2":validIds[validIds.length - 1]));
     } else {
       setComparison(null);
       setLeftEvidence(null);
@@ -993,14 +994,15 @@ function AppInner() {
 
   const handleDecideReview = (candidate: string, decision: Decision) => {
     if (!summary) return;
+    const attempt = summary.attempts.find(row=>row.id===candidate) as any
     const entry: ClientOutboxEntry = {
       projectId: summary.projectId,
-      bindingId: summary.bindingId,
+      bindingId: attempt?.bindingId??summary.bindingId,
       candidate,
       decision,
       requestId: crypto.randomUUID(),
-      expectedAccepted: summary.accepted,
-      expectedTarget: summary.target,
+      expectedAccepted: attempt?.bindingTarget?attempt.bindingAccepted:summary.accepted,
+      expectedTarget: attempt?.bindingTarget??summary.target,
       ...(decision === "Rejected" && reasons[candidate] ? { reason: reasons[candidate] } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -1071,23 +1073,10 @@ function AppInner() {
       const figure = ev.manifest.artifacts.find(
         a =>
           a.kind === "figure" &&
-          a.origin === "numeric" &&
-          a.xAxis?.semanticId === "time" &&
-          a.yAxis?.semanticId === "displacement",
+          a.origin === "numeric",
       );
       if (!figure) return ev;
-      const result = await client.request<{ data: string }>(
-        "graph.artifact.get",
-        {
-          attemptId,
-          artifactId: figure.artifactId,
-          part: "series",
-          expectedDigest: figure.seriesDigest,
-          encoding: "utf8",
-        },
-        { projectId: pid },
-      );
-      return { ...ev, plot: JSON.parse(result.data) };
+      return {...ev,plot:await artifact((m,p)=>client.request(m,p,{projectId:pid}),{attemptId,artifactId:figure.artifactId,digest:figure.seriesDigest})};
     };
     void Promise.all([
       client.request<ComparisonReport>(
@@ -1097,7 +1086,21 @@ function AppInner() {
       ).catch(() => null),
       loadEvidence(compareLeftId).catch(() => null),
       loadEvidence(compareRightId).catch(() => null),
-    ]).then(([cmp, leftEv, rightEv]) => {
+    ]).then(async ([cmp, leftEv, rightEv]) => {
+      const l=leftEv?.plot,r=rightEv?.plot
+      if(l&&r){
+        const axes=["xAxis","yAxis"]
+        if(axes.some(k=>l[k].semanticId!==r[k].semanticId)) rightEv.plot=null
+        else if(axes.some(k=>l[k].unit!==r[k].unit)){
+          const fields=g=>({xAxis:g.xAxis,yAxis:g.yAxis})
+          const conversion=await client.request<any>("plot.convertAxes",{left:fields(l),right:fields(r)},{projectId:pid}).catch(()=>null)
+          if(!conversion)rightEv.plot=null
+          else{
+            const [x,y]=conversion
+            rightEv.plot={...r,xAxis:l.xAxis,yAxis:l.yAxis,conversion,series:r.series.map(s=>({...s,x:s.x.map(n=>n*x.scale+x.offset),y:s.y.map(n=>n==null?null:n*y.scale+y.offset),yErr:s.yErr?.map(n=>n==null?null:n*Math.abs(y.scale)),yLow:s.yLow?.map(n=>n==null?null:n*y.scale+y.offset),yHigh:s.yHigh?.map(n=>n==null?null:n*y.scale+y.offset)}))}
+          }
+        }
+      }
       if (compareReqSeqRef.current !== reqSeq || activeProjectRef.current !== pid) return;
       setComparison(cmp);
       setLeftEvidence(leftEv);
@@ -1125,7 +1128,7 @@ function AppInner() {
     try {
       const prev = await client.request<EvidencePacketPreview>(
         "review.packet.preview",
-        { attempt: targetAttempt, bindingId: summary?.bindingId ?? "oscillator.period" },
+        { attempt: targetAttempt, bindingId: (summary?.attempts.find(x=>x.id===targetAttempt) as any)?.bindingId??summary?.bindingId ?? "oscillator.period" },
         { projectId: originProjectId },
       );
       setReviewPreview(prev);
@@ -2013,7 +2016,7 @@ function AppInner() {
             body: t("center.oscillatorSampleBody"),
             bodyKey: "center.oscillatorSampleBody",
             tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
-            attemptRefs: ["R1", "R2", "unit-error"],
+            attemptRefs: ["R1", "R2", "unit-error","CAL1"],
           },
         ]);
       }
@@ -2024,7 +2027,10 @@ function AppInner() {
     }
   };
 
+  const [importSignal,beginImport]=React.useState(0)
+  const openImport=()=>{setRightRailOpen(true);setInspectorTab("evidence");beginImport(n=>n+1)}
   const paletteActions: PaletteAction[] = [
+    {id:"import-data",group:"commands",label:locale==="ru"?"Импортировать данные":"Import data",run:openImport},
     {
       id: "open-settings",
       group: "commands",
@@ -2476,7 +2482,7 @@ function AppInner() {
               </>
             )}
 
-            <CenterStage
+            <CenterStage openImport={openImport}
               locale={locale}
               projects={projects}
               activeProjectId={activeProjectId}
@@ -2765,7 +2771,7 @@ function AppInner() {
                     }}
                   />
                 )}
-                <RightInspector
+                <RightInspector dataClient={clientRef.current} importSignal={importSignal} dataProject={activeProjectId}
                   locale={locale}
                   width={panelSizes.right}
                   isOverlay={rightIsOverlay}

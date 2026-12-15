@@ -162,12 +162,12 @@ test("PR-B1.2 P1: project.demo is unconditionally rejected on non-sample project
 
     const first = await client.request<any>("host.sample.open", { sampleId: "oscillator" });
     assert.equal(first.alreadyInitialized, false);
-    assert.equal(first.summary.attempts.length, 3);
+    assert.equal(first.summary.attempts.length, 4);
 
     const second = await client.request<any>("host.sample.open", { sampleId: "oscillator" });
     assert.equal(second.projectId, first.projectId);
     assert.equal(second.alreadyInitialized, true);
-    assert.equal(second.summary.attempts.length, 3);
+    assert.equal(second.summary.attempts.length, 4);
   } finally {
     try {
       await client.request("host.shutdown");

@@ -1,3 +1,4 @@
+import {moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -650,6 +651,20 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
+    if(req.method==="plot.convertAxes"){
+      const pairs=["xAxis","yAxis"].flatMap(k=>[0,1].map(value=>[{unit:String(p.left[k].unit),value:0},{unit:String(p.right[k].unit),value}]))
+      const {items}=await this.science.call<any>("quantity.compare",{pairs})
+      if(items.some(a=>!a.unitsCompatible))return null
+      return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
+    }
+    if(req.method==="project.exportDirectory"||req.method==="project.importDirectory"){
+      if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Local only")
+      if(req.method==="project.importDirectory")return moveSnapshot(p.src,p.dest)
+      const project=this.requireProject(projectId).project
+      return moveSnapshot(project.dir,p.dest,project)
+    }
+    if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
+      return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
       return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
@@ -780,7 +795,7 @@ export class HostServer {
         if (!fs.existsSync(markerPath)) {
           fs.writeFileSync(
             markerPath,
-            JSON.stringify({ schema: 1, kind: "oscillator", managedByHost: true }, null, 2),
+            JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2),
           );
         }
         rt.project.assertHealthy();
@@ -822,6 +837,7 @@ export class HostServer {
               { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
               this.science,
             );
+            await sampleCalibration(rt.project)
           } finally {
             rt.demoBusy = false;
           }
@@ -1560,6 +1576,7 @@ export class HostServer {
         if (!attemptId) {
           throw new ServiceError("INVALID_REQUEST", "attemptId is required for project.rerunVerify");
         }
+        if(rt.project.results.get(attemptId)?.execution?.engineId==="adept.science.calibration")return rerunCalibration(rt.project,attemptId,requestId||randomUUID())
         return await this.rerunVerifyAttempt(rt.project, attemptId, requestId);
       }
 
