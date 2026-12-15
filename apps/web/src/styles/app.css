@@ -312,6 +312,7 @@ html[data-desktop="darwin"] .topbar {
   border-color: transparent;
 }
 
+.pill.err,
 .pill.danger {
   color: var(--danger);
   background: var(--danger-soft);
@@ -1065,6 +1066,55 @@ html[data-desktop="darwin"] .settings-topbar {
 .settings-row-desc {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+/* Header and status tracks stay aligned even after a long live model ID arrives. */
+.settings-row.harness-entry {
+  container-type: inline-size;
+  flex-flow: column nowrap;
+  align-items: stretch;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.harness-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.harness-identity { min-width: 0; gap: 6px; }
+.harness-enabled { font-size: 12px; gap: 5px; cursor: pointer; }
+.harness-diagnostics {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1.18fr 1.55fr 1.14fr;
+  gap: 6px;
+}
+
+.harness-entry .pill {
+  white-space: normal;
+  justify-content: center;
+  text-align: center;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.harness-history {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+}
+
+.harness-entry :is(select, label, button) { max-width: 100%; }
+.harness-entry select { min-width: 0; }
+@container (max-width: 659px) {
+  .harness-diagnostics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 355px) {
+  .harness-diagnostics { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* --- Right Inspector --- */

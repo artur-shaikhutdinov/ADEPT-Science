@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { HarnessDiagnosticsStore } from "../apps/server/src/config.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -36,6 +38,15 @@ try {
   spawnSync("git", ["-C", projectDir, "commit", "-m", "initial oscillator"], { windowsHide: true });
   fs.writeFileSync(path.join(projectDir, "oscillator_notes.py"), "m = 1.0\nk = 9.0  # updated stiffness\n");
 
+  // Isolated presentation fixture only. Never call a vendor or write to the user's diagnostics.
+  fs.mkdirSync(hostDir, { recursive: true });
+  const diagnostics = new HarnessDiagnosticsStore(hostDir);
+  const sample = { profileId: "minimax", cliVersion: null, executablePath: null, executableDigest: null,
+    transport: "acp", accountKey: "", model: "minimax/MiniMax-M3.1-Flash" };
+  diagnostics.recordConformance({ ...sample, passed: true,
+    checks: Array.from({ length: 7 }, (_, i) => ({ check: String(i), passed: true, detail: "fixture" })) });
+  diagnostics.recordLive({ ...sample, verified: true });
+  diagnostics.recordLiveTurn(sample);
   await ensureHost(hostDir);
   const info = readHostConnectionInfo(hostDir);
 
@@ -106,7 +117,7 @@ try {
     await win.run("type", { id: "composer-input", value: "[DERIVE_MATH] Derive the damped oscillator quasi-period" });
     await win.run("click", "composer-send");
     const turnState = await win.state(
-      s => s.hasKatex && s.streamText.includes("quasi-period") && s.streamText.includes("T_d"),
+      s => s.hasSendButton && s.hasKatex && s.streamText.includes("quasi-period") && s.streamText.includes("T_d"),
       "real agent LaTeX derivation streamed with KaTeX",
     );
     record("derivation-and-katex", { hasKatex: turnState.hasKatex });
@@ -114,7 +125,7 @@ try {
     // 2a. Verify thread-scoped agent session isolation: Thread 1 sets LIMA-7385-Q -> Thread 2 gets NONE (zero leak!).
     await win.run("type", { id: "composer-input", value: "[MEM_SET:LIMA-7385-Q]" });
     await win.run("click", "composer-send");
-    await win.state(s => s.streamText.includes("LIMA-7385-Q") && s.streamText.includes("OK"), "Thread 1 stored tag");
+    await win.state(s => s.hasSendButton && s.streamText.includes("LIMA-7385-Q") && s.streamText.includes("OK"), "Thread 1 stored tag");
 
     await win.run("click", "btn-new-thread");
     await win.state(s => !s.streamText.includes("LIMA-7385-Q"), "Switched to empty Thread 2");
@@ -333,6 +344,33 @@ try {
     );
     // V-06.3-A P2-2: Verify expandable Conformance breakdown (7/7 Passed + details)
     await win.run("click", "settings-tab-harnesses");
+    for (const locale of ["en", "ru"]) {
+      if (locale === "ru") {
+        await win.run("click", "settings-tab-languages");
+        await win.run("clickSelector", ".settings-card .lang-group button:nth-child(2)");
+        await win.run("click", "settings-tab-harnesses");
+      }
+      await win.state(s => s.miniMaxStatus?.includes("7/7") && s.miniMaxLive?.includes(locale === "ru" ? "Успешно" : "Verified"),
+        "MiniMax collapsed summary " + locale);
+      if (process.env.ADEPT_LAYOUT_DIR) await win.run("captureHarnesses", locale);
+      for (const zoom of [1, 1.5, 2]) {
+        const { harnessLayout } = await win.run("setZoom", zoom);
+        assert.ok(harnessLayout.length >= 10);
+        for (const row of harnessLayout) {
+          assert.ok(row.aligned && row.toggleOffset === 0 && row.overflow <= 1,
+            JSON.stringify({ locale, zoom, row }));
+          assert.deepEqual(row.columns, harnessLayout[0].columns);
+        }
+      }
+      await win.run("setZoom", 1);
+      await win.run("click", "btn-expand-harness-minimax");
+      await win.state(s => s.liveModel?.includes(sample.model) && s.lastLiveTurn?.includes(sample.model),
+        "MiniMax separate live diagnostic and last turn");
+      await win.run("click", "btn-expand-harness-minimax");
+    }
+    await win.run("click", "settings-tab-languages");
+    await win.run("clickSelector", ".settings-card .lang-group button:first-child");
+    await win.run("click", "settings-tab-harnesses");
     await win.run("click", "btn-expand-harness-acp:mock-author");
     await win.run("click", "btn-run-conformance-acp:mock-author");
     const confState = await win.state(
@@ -346,6 +384,7 @@ try {
     await win.run("click", "model-picker-trigger");
     await win.run("clickSelector", '[data-testid="provider-tab-acp:mock-author"]');
     await win.run("clickSelector", '[data-testid="model-option-acp:mock-author-default"]');
+    if ((await win.run("read")).needsYouCount < 0) await win.run("click", "toggle-left-rail");
     const baselineInbox = await win.state(s => s.needsYouCount >= 0, "Needs You badge visible");
     const baseCount = baselineInbox.needsYouCount;
 
@@ -370,6 +409,13 @@ try {
       s => s.planRevs.some((r: string) => r.includes("2")) && s.planDiffCount >= 1 && s.needsYouCount === baseCount + 1,
       "GUI revision editor bumped P1 to rev 2 with diff",
     );
+    // Closing the renderer must not orphan the host's still-live approved session.
+    const before = await hostCall(hostDir, "harness.plan.list", {}, opened.projectId);
+    const original = before.plans.find((p: any) => p.planId === p1Id);
+    await win.close();
+    win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
+    await win.state(s => s.planApproveTestIds.includes(`plan-approve-${p1Id}`) && s.planDiffCount === 1 &&
+      s.needsYouCount === baseCount + 1 && s.streamText.includes("QA631_BLUE"), "pending rev 2 after renderer restart");
     await win.run("click", `plan-approve-${p1Id}`);
     const planCompletedState = await win.state(
       s =>
@@ -382,12 +428,21 @@ try {
     const planListAfterP1 = await hostCall(hostDir, "harness.plan.list", {}, opened.projectId);
     const executedP1 = (planListAfterP1.plans as any[]).find(pl => pl.planId === p1Id);
     assert.ok(executedP1?.executionPromptDigest && /^[a-f0-9]{64}$/.test(executedP1.executionPromptDigest), "P1 must persist executionPromptDigest");
+    assert.equal(executedP1.approvalScope.sessionId, original.sessionId);
+    assert.equal(planListAfterP1.plans.length, before.plans.length);
+    assert.equal(planCompletedState.planStatuses.length, 1);
+    assert.equal(planCompletedState.streamText.includes("Proposed Plan"), false);
     const wireAfterP1 = await hostCall(
       hostDir,
       "harness.wire.read",
       { sessionId: executedP1.approvalScope?.sessionId || executedP1.sessionId, afterSeq: 0, limit: 200 },
       opened.projectId,
     );
+    const prompts = (wireAfterP1.records as any[]).filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
+      .map(r => r.packet.params.prompt[0].text as string);
+    assert.equal(prompts.filter(p => p.includes("[PLAN_GATE:")).length, 1);
+    assert.equal(prompts.filter(p => p.includes("[APPROVED_PLAN_EXECUTION]")).length, 1);
+    assert.equal(createHash("sha256").update(prompts.at(-1)!).digest("hex"), executedP1.executionPromptDigest);
     const lastExecPrompt = (wireAfterP1.records as any[])
       .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
       .map(r => JSON.stringify(r.packet?.params ?? {}))
@@ -395,6 +450,8 @@ try {
     assert.ok(lastExecPrompt.includes("1. Use title QA631_BLUE"), "E2E outgoing Raw Wire must contain revised step 1");
     assert.ok(lastExecPrompt.includes("2. Verify column headings"), "E2E outgoing Raw Wire must contain revised step 2");
 
+    // The renderer's per-composer toggle starts off after relaunch.
+    await win.run("click", "composer-plan-gate-toggle");
     // Create P2 -> Needs You +1 -> Reject -> baseline
     await win.run("type", { id: "composer-input", value: "Edit report.md to add second result" });
     await win.run("click", "composer-send");
@@ -422,6 +479,8 @@ try {
       threadHistoryRestored: reconnected.streamText.includes("SymPy"),
       reviewerPolicyPersisted: persistedPolicy.reviewerSelectValue === "acp:mock-reviewer",
       settingsTabsVerified: 7,
+      rendererRestartSameSession: true,
+      harnessLayoutLocales: ["en", "ru"],
       conformanceBreakdown: confState.mockAuthorDiagText,
       guiPlanGateCompleted: planCompletedState.planStatuses,
       liveNeedsYouTransitions: true,

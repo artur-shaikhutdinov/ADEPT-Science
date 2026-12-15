@@ -357,18 +357,28 @@ export function CenterStage(props: Props) {
                       {item.kind === "plan" && item.plan && (
                         <span
                           className={`pill ${
-                            item.plan.status === "approved"
+                            item.plan.status === "completed" || item.plan.status === "approved"
                               ? "ok"
-                              : item.plan.status === "rejected"
-                                ? "danger"
-                                : "accent"
+                              : item.plan.status === "rejected" || item.plan.status === "aborted"
+                                ? "err"
+                                : item.plan.status === "executing"
+                                  ? "accent"
+                                  : "warn"
                           }`}
+                          style={{ fontSize: 10.5 }}
+                          data-testid={`plan-status-${item.plan.planId}`}
                         >
                           {item.plan.status === "approved"
-                            ? t("plan.approved")
-                            : item.plan.status === "rejected"
-                              ? t("plan.rejected")
-                              : t("plan.badge")}
+                            ? t("plan.statusApproved")
+                            : item.plan.status === "executing"
+                              ? t("plan.statusExecuting")
+                              : item.plan.status === "completed"
+                                ? t("plan.statusCompleted")
+                                : item.plan.status === "rejected"
+                                  ? t("plan.statusRejected")
+                                  : item.plan.status === "aborted"
+                                    ? t("plan.statusAborted")
+                                    : t("plan.statusPending")}
                         </span>
                       )}
                       {isWorking && (
@@ -442,31 +452,6 @@ export function CenterStage(props: Props) {
                       <div className="row" style={{ gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
                         <span className="pill mono" style={{ fontSize: 10.5 }} data-testid={`plan-rev-${item.plan.planId}`}>
                           {t("plan.revision", { rev: item.plan.revision ?? 1 })}
-                        </span>
-                        <span
-                          className={`pill ${
-                            item.plan.status === "completed" || item.plan.status === "approved"
-                              ? "ok"
-                              : item.plan.status === "rejected" || item.plan.status === "aborted"
-                                ? "err"
-                                : item.plan.status === "executing"
-                                  ? "accent"
-                                  : "warn"
-                          }`}
-                          style={{ fontSize: 10.5 }}
-                          data-testid={`plan-status-${item.plan.planId}`}
-                        >
-                          {item.plan.status === "approved"
-                            ? t("plan.statusApproved")
-                            : item.plan.status === "executing"
-                              ? t("plan.statusExecuting")
-                              : item.plan.status === "completed"
-                                ? t("plan.statusCompleted")
-                                : item.plan.status === "rejected"
-                                  ? t("plan.statusRejected")
-                                  : item.plan.status === "aborted"
-                                    ? t("plan.statusAborted")
-                                    : t("plan.statusPending")}
                         </span>
                         {(item.plan.approvalScope?.approvedBy || item.plan.decidedBy) && item.plan.decidedAt && (
                           <span className="muted mono" style={{ fontSize: 10.5 }} data-testid={`plan-decided-meta-${item.plan.planId}`}>

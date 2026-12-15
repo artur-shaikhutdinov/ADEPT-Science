@@ -1942,6 +1942,7 @@ export class HostServer {
           ...(typeof p.expectedDigest === "string" ? { expectedDigest: p.expectedDigest } : {}),
           ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
         });
+        if (approved.approvalScope) rt.harness.acquireLease(approved.approvalScope.sessionId, conn.clientId);
         this.broadcastInbox();
         return approved;
       }
