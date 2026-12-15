@@ -4,6 +4,16 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
+## V-06.3-C.1 · Vector PDF and large observation tables
+
+[PR #40](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/40) · [Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml). Based on [#39](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/39), merged as `257e804` with green three-platform CI.
+
+In Desktop, open a chart and choose **Export → PDF** for a single vector page with a separate SHA-256 provenance file. Choose publication width in millimetres and position or hide the legend. Use `\includegraphics[width=\linewidth]{figure.pdf}` with the LaTeX `graphicx` package. Browser sessions use the system print dialog.
+
+Scroll through indexed datasets, drag or Shift-click a rectangular selection and export its visible columns in the active sort order. Calibration tables above 65,536 rows use verified CAS blocks. Zoom into a calibration chart to query observations from the indexed table. Use **Cancel** during ingestion or fitting to abandon the operation.
+
+After building, run `node test/v063c-acceptance.ts` for Electron checks and `pnpm exec electron test/v063c1-render.cjs` for 100,000-point rendering. Run `node test/v063c1-large.ts 1` and `node test/v063c1-large.ts 5` separately on a machine with sufficient temporary disk space. Each run creates an isolated sample and uses a simulated file chooser.
+
 ## V-06.3-C · Experimental datasets and scientific charts
 
 [PR #39](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/39) tracks the three-platform checks. Based on [#38](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/38) (merged, three-platform CI passed). Follow [CI for this branch](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml).

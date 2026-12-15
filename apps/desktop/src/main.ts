@@ -93,6 +93,21 @@ ipcMain.handle("desktop:bootstrap", async event => {
   return await bootstrapPromise;
 });
 
+// A fresh, sandboxed print surface renders the chart without loading any project code.
+let printing=false;
+ipcMain.handle("desktop:plot-pdf", async (event,svg:string,width:number,height:number)=>{
+ assertTrustedSender(event,"plot PDF")
+ if(printing||typeof svg!=="string"||svg.length>16*1024*1024||![width,height].every(v=>Number.isFinite(v)&&v>=5&&v<=1200))throw Error("Invalid PDF dimensions or busy")
+ const paper=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}})
+ printing=true
+ try{
+ const html=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>@page{size:${width}mm ${height}mm;margin:0}*{margin:0;padding:0}img{display:block;width:100vw;height:100vh;print-color-adjust:exact}</style><img>`
+ await paper.loadURL("data:text/html;charset=utf-8,"+encodeURIComponent(html))
+ const src="data:image/svg+xml;base64,"+Buffer.from(svg).toString("base64")
+ await paper.webContents.executeJavaScript(`(async()=>{const img=document.images[0];img.src=${JSON.stringify(src)};await img.decode();await document.fonts.ready;return true})()`)
+ return await paper.webContents.printToPDF({printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false,margins:{top:0,bottom:0,left:0,right:0}})
+ }finally{printing=false;paper.destroy()}
+})
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
  assertTrustedSender(event,"picker")
  if(q&&!q.relink){

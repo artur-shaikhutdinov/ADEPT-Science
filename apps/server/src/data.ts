@@ -1,4 +1,31 @@
 import fs from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+type Job = {
+  id: string;
+  state: "running" | "done" | "cancelled" | "failed";
+  rows: number;
+  controller: AbortController;
+  child?: ReturnType<typeof spawn>;
+  token?: string;
+};
+const running = new AsyncLocalStorage<Job>();
+const checkCancel = () => running.getStore()?.controller.signal.throwIfAborted();
+export function hasActiveData(p: Project) {
+  return jobs.get(p)?.state === "running";
+}
+async function track<T>(p: Project, fn: () => Promise<T>, token?: string) {
+  if (hasActiveData(p)) invalid("Operation running");
+  const job: Job = { id: uid(), state: "running", rows: 0, controller: new AbortController(), token };
+  jobs.set(p, job);
+  try {
+    const result = await running.run(job, fn);
+    job.state = "done";
+    return result;
+  } catch (err) {
+    job.state = job.controller.signal.aborted ? "cancelled" : "failed";
+    throw err;
+  }
+}
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -32,6 +59,7 @@ async function hash(file: string, dest?: string) {
     try {
       const buf = Buffer.allocUnsafe(64 * 1024);
       for (;;) {
+        checkCancel();
         const { bytesRead } = await input.read(buf, 0, buf.length, null);
         if (!bytesRead) break;
         h.update(buf.subarray(0, bytesRead));
@@ -70,10 +98,20 @@ async function publish(p: Project, src: string, packaged = true) {
     await fp.rm(tmp, { force: true });
   }
 }
-const jobs = new Map<Project, any>();
+const jobs = new WeakMap<Project, Job>();
+// Call once after acquiring the project writer lock. A crashed browser upload
+// or an abandoned staging copy is never part of a committed dataset.
+export function recoverDataStaging(p: Project) {
+  for (const entry of fs.readdirSync(p.dir, { withFileTypes: true })) {
+    if (entry.isFile() && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(upload|part)$/.test(entry.name)) {
+      fs.rmSync(path.join(p.dir, entry.name), { force: true });
+    }
+  }
+}
 const uploads = new Map<string, { project: Project; file: string; local: boolean }>();
 function run(p: Project, args: any): Promise<any> {
-  if (jobs.get(p)?.state === "running") invalid("Operation running");
+  if (!running.getStore()) return track(p, () => run(p, args));
+  checkCancel();
   const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", script], {
     windowsHide: true,
     env: {
@@ -88,8 +126,8 @@ function run(p: Project, args: any): Promise<any> {
       MKL_NUM_THREADS: "1",
     },
   });
-  const job = { id: uid(), state: "running", rows: 0, child };
-  jobs.set(p, job);
+  const job = running.getStore()!;
+  job.child = child;
   return new Promise((resolve, reject) => {
     let buf = "",
       err = "";
@@ -105,7 +143,7 @@ function run(p: Project, args: any): Promise<any> {
     child.stdout.setEncoding("utf8");
     child.once("error", reject);
     child.once("close", (code) => {
-      job.state = "failed";
+      job.child = undefined;
       if (args.db && code !== 0) fs.rmSync(args.db + ".building", { force: true });
       try {
         if (code !== 0) invalid("Cancelled or failed: " + err.slice(-300));
@@ -114,7 +152,7 @@ function run(p: Project, args: any): Promise<any> {
           if (args.db) fs.rmSync(args.db + ".building", { force: true });
           invalid(res.error);
         }
-        job.state = "done";
+        checkCancel();
         resolve(res);
       } catch (e) {
         reject(e);
@@ -155,7 +193,28 @@ async function indexArgs(p: Project, d: any, verify = false) {
     throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Dataset missing");
   if ((!fs.existsSync(db) || verify) && (await hash(file)) !== d.digest)
     throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Changed dataset");
-  return { db, file, options: d.options, columns: d.columns };
+  const parts: string[] = [];
+  if (d.blocks) {
+    if (!fs.existsSync(db) || verify) {
+      const manifest = JSON.parse(await fp.readFile(file, "utf8"));
+      if (
+        manifest.schema !== "adept.blocks.v1" ||
+        manifest.rowCount !== d.rowCount ||
+        canonical(manifest.blocks) !== canonical(d.blocks)
+      )
+        throw new ServiceError("CORRUPT_STORE", "Block manifest mismatch");
+    }
+    for (const b of d.blocks) {
+      const name = cas(p, b.digest);
+      if (
+        (!fs.existsSync(db) || verify) &&
+        (!fs.existsSync(name) || (await fp.stat(name)).size !== b.bytes || (await hash(name)) !== b.digest)
+      )
+        throw new ServiceError("CORRUPT_STORE", "Table block mismatch");
+      parts.push(name);
+    }
+  }
+  return { db, file: parts.length ? parts : file, options: d.options, columns: d.columns };
 }
 async function register(p: Project, src: string, q: any, id: string) {
   const options = q.options,
@@ -197,7 +256,7 @@ async function register(p: Project, src: string, q: any, id: string) {
   if (!packaged) fs.writeFileSync(link(p, h), path.resolve(src));
   const args = await indexArgs(p, data);
   data.rowCount = await run(p, { action: "index", ...args });
-  if (!packaged && (await hash(src)) !== h) invalid("Changed during import");
+  checkCancel();
   if (
     history(p)
       .filter((r) => r.datasetId === datasetId)
@@ -235,7 +294,10 @@ export async function dataRpc(
   if (method.startsWith("data.operation.")) {
     const job = jobs.get(p);
     if (!job) return { state: "idle" };
-    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id)) job.child.kill();
+    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id)) {
+      job.controller.abort();
+      job.child?.kill();
+    }
     return { id: job.id, state: job.state, rows: job.rows };
   }
   if (method === "dataset.list") return [...new Map(history(p).map((d) => [d.datasetId, d])).values()];
@@ -250,6 +312,12 @@ export async function dataRpc(
       return { token };
     }
     const up = uploads.get(q.token);
+    const active = jobs.get(p);
+    if (method.endsWith("cancel") && active?.state === "running" && active.token === q.token && up) {
+      active.controller.abort();
+      active.child?.kill();
+      return true;
+    }
     if (!up || up.project !== p) invalid("Upload");
     if (method.endsWith("append")) {
       if (up.local || q.offset !== fs.statSync(up.file).size || q.data.length > 1400000) invalid("Offset");
@@ -260,11 +328,27 @@ export async function dataRpc(
     if (method.endsWith("commit") && q.packaged === false && !up.local)
       invalid("External source requires local input");
     if (!method.endsWith("cancel") && !method.endsWith("commit")) invalid("Upload action");
-    const result = method.endsWith("cancel") ? true : await register(p, up.file, q, id);
+    if (method.endsWith("commit")) {
+      try {
+        const result = await track(p, () => register(p, up.file, q, id), q.token);
+        if (!up.local) await fp.rm(up.file, { force: true });
+        uploads.delete(q.token);
+        return result;
+      } catch (error) {
+        if (jobs.get(p)?.state === "cancelled") {
+          if (!up.local) await fp.rm(up.file, { force: true });
+          uploads.delete(q.token);
+        }
+        throw error;
+      }
+    }
+    const result = true;
     if (!up.local) await fp.unlink(up.file);
     uploads.delete(q.token);
     return result;
   }
+  if (!running.getStore() && !["table.describe", "dataset.get"].includes(method))
+    return track(p, () => dataRpc(p, method, q, id, local));
   const d = source(p, q.source);
   if (method === "science.calibration.run" && q.rerun) {
     const result = p.results.get(q.rerun);
@@ -313,6 +397,27 @@ export async function dataRpc(
     const dest = path.resolve(q.dest);
     if (fs.existsSync(dest)) invalid("Destination exists");
     if (q.rawBytes === true) {
+      if (Array.isArray(args.file)) {
+        const temp = dest + "." + uid() + ".tmp";
+        const digest = createHash("sha256");
+        try {
+          const stream = await fp.open(temp, "wx");
+          try {
+            for (const part of args.file)
+              for await (const chunk of fs.createReadStream(part)) {
+                checkCancel();
+                await stream.writeFile(chunk);
+                digest.update(chunk);
+              }
+          } finally {
+            await stream.close();
+          }
+          await fp.rename(temp, dest);
+          return { digest: digest.digest("hex") };
+        } finally {
+          await fp.rm(temp, { force: true });
+        }
+      }
       const sha = await copy(args.file, dest);
       if (sha !== d.digest) {
         await fp.unlink(dest);
@@ -336,6 +441,30 @@ export async function dataRpc(
     }
   }
   return run(p, { ...args, query: q, action: method });
+}
+// Numeric worker output has one CRLF-delimited record per observation.
+// Split only at complete records. Concatenation reproduces the exact source bytes.
+async function storeObservations(p: Project, out: string, rowCount: number) {
+  if (rowCount <= 65536) return { digest: await publish(p, out) };
+  const blocks: { digest: string; bytes: number; rows: number }[] = [];
+  let tail = Buffer.alloc(0);
+  const emit = (data: Buffer) => {
+    let rows = blocks.length ? 0 : -1;
+    for (let i = data.indexOf(10); i !== -1; i = data.indexOf(10, i + 1)) rows++;
+    if (rows <= 0) invalid("Incomplete observation block");
+    blocks.push({ digest: p.put(data), bytes: data.length, rows });
+  };
+  for await (const buf of fs.createReadStream(out, { highWaterMark: 4 * 1024 * 1024 })) {
+    checkCancel();
+    const data = Buffer.concat([tail, buf]);
+    const end = data.lastIndexOf(10) + 1;
+    if (!end) invalid("Invalid observation record");
+    emit(data.subarray(0, end));
+    tail = Buffer.from(data.subarray(end));
+  }
+  if (tail.length || blocks.reduce((s, b) => s + b.rows, 0) !== rowCount)
+    invalid("Invalid observation count");
+  return { blocks, digest: p.json({ schema: "adept.blocks.v1", blocks, rowCount }) };
 }
 async function calibration(p: Project, q: any, d: any, args: any, id: string) {
   if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
@@ -390,7 +519,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
       block: !!q.block,
     };
     const target = p.json(cfg);
-    const csvHash = await publish(p, out);
+    const stored = await storeObservations(p, out, report.n);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" };
     const axis = (id: string, unit: string) => {
       const c = d.columns.find((c) => c.id === id);
@@ -481,7 +610,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         format: "csv",
         columns: cols,
         rowCount: report.n,
-        digest: csvHash,
+        ...stored,
         mediaType: "text/csv",
       },
       {
@@ -500,7 +629,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         artifactId: "inputs",
         label: d.label,
         digest: d.digest,
-        bytes: fs.statSync(args.file).size,
+        bytes: d.blocks?.reduce((n, b) => n + b.bytes, 0) ?? fs.statSync(args.file).size,
         packaged: d.packaged,
         ...(!d.packaged ? { externalUri: "adept:" + d.datasetId } : {}),
       },
@@ -516,6 +645,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
     const datasetNode = d.datasetId
       ? "ep:dataset:" + d.datasetId + ":" + d.revision
       : "artifact:" + encodeURIComponent(q.source.attemptId) + ":" + encodeURIComponent(q.source.artifactId);
+    checkCancel();
     p.commit({ type: "BindingTargetChanged", requestId: id + "/target", data: { bindingId, target } });
     p.commit({
       type: "RunRequested",

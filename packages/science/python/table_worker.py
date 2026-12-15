@@ -56,6 +56,10 @@ def records(f):
     if token():raise ValueError('Trailing JSON')
 
 def parse(file,p):
+    if isinstance(file,list):
+        for i,part in enumerate(file):
+            yield from parse(part,{**p,'header':i==0})
+        return
     with open(file,encoding={'cp1251':'cp1251','utf8':'utf-8-sig'}[p.get('encoding','utf8')],newline='') as f:
         if p['format']=='json':
             # canonical tables may place columns before rows; other order uses a metadata pass
@@ -174,7 +178,7 @@ def query(con,cols,q,action,out):
             args.append(test['value'])
         else:raise ValueError('Filter')
     if tests:where.append('('+(' or ' if q.get('any') else ' and ').join(tests)+')')
-    if action.startswith('plot.') and q.get('xRange'):
+    if (action.startswith('plot.') or action=='data.export') and q.get('xRange'):
         where.append(field(q['x'])+' between ? and ?')
         args.extend(map(float,q['xRange']))
     base=' from t'+(' where '+' and '.join(where) if where else '')
@@ -190,7 +194,12 @@ def query(con,cols,q,action,out):
             offset=pos[0]
         rows=[]
         size=0
-        for row in con.execute(select+base+order+' limit 200 offset ?',args+[offset]):
+        paging=' limit 200 offset ?'
+        params=args+[offset]
+        if not where and not q.get('sort'):
+            paging=' where rowid>? order by rowid limit 200'
+            order=''
+        for row in con.execute(select+base+order+paging,params):
             size+=sum(len(x.encode()) if isinstance(x,str) else 20 for x in row)
             if size>2000000:
                 if not rows:raise ValueError('Row exceeds display budget')
@@ -202,7 +211,14 @@ def query(con,cols,q,action,out):
             writer=csv.writer(f,delimiter=q.get('separator',','))
             def safe(x):return "'"+x if q.get('safe',True) and isinstance(x,str) and re.match(r'^[\s]*[=+@-]',x) else x
             writer.writerow([safe(c['label']+(' ['+c['unit']+']' if c.get('unit') else '')) for c in (cols[ids.index(k)] for k in keys)])
-            for row in con.execute(select+base+order,args):writer.writerow(map(safe,row[1:]))
+            limit=''
+            if q.get('rowRange') is not None:
+                start,end=q['rowRange']
+                if type(start)!=int or type(end)!=int or not 0<=start<=end<n:raise ValueError('Selection outside result')
+                n=end-start+1
+                limit=' limit ? offset ?'
+                args.extend([n,start])
+            for row in con.execute(select+base+order+limit,args):writer.writerow(map(safe,row[1:]))
         return dict(rows=n)
     if action=='table.statistics':
         import numpy as np
@@ -235,10 +251,26 @@ def query(con,cols,q,action,out):
         sql='select rowid,'+','.join(map(field,fields))+base
         if action=='plot.nearest':
             at=float(q['at'])
-            test=sql+(' and ' if where else ' where ')+field(q.get('pickY') or y)+' is not null and '+field(x)
+            if q.get('original') and q.get('nearY') is not None:
+                fx,fy=field(x),field(q.get('pickY') or y)
+                distance='((%s-?)/?)*((%s-?)/?)'
+                order='+'.join(distance%(f,f) for f in [fx,fy])
+                params=args+[at,max(1e-30,float(q["spanX"]))]*2+[float(q["nearY"]),max(1e-30,float(q["spanY"]))]*2
+                return con.execute(sql+(' and ' if where else ' where ')+fx+' is not null and '+fy+' is not null order by '+order+',rowid limit 1',params).fetchone()
+            test=sql+(' and '  if where else ' where ')+field(q.get('pickY') or y)+' is not null and '+field(x)
             choices=[con.execute(test+op+'? order by '+field(x)+direction+' limit 1',args+[at]).fetchone() for op,direction in [('<=',' desc'),('>=',' asc')]]
             return min(filter(bool,choices),key=lambda r:(abs(r[1]-at),r[0]),default=None)
         rows=[]
+        # For unordered observations keep representatives in X/Y space as well as
+        # the acquisition-order envelope. Row ids restore the original ordering.
+        spatial=q.get("original") and n>2000
+        axes=[field(k) for k in [x]+(q.get("ys") or [y])]
+        if spatial:
+            bounds=con.execute("select "+",".join("min("+k+"),max("+k+")" for k in axes)+base,args).fetchone()
+            def cell(index,value):
+                lo,hi=bounds[2*index:2*index+2]
+                return int(31*(value-lo)/(hi-lo or 1))
+            occupied=set()
         step=max(1,math.ceil(n/1000)) if n>2000 else 1
         if n>10000 and not q.get('original'):
             con.execute('create index if not exists ix_'+field(x)+' on t('+field(x)+')')
@@ -249,11 +281,31 @@ def query(con,cols,q,action,out):
                 continue
             keep={0,len(block)-1}
             for j in range(2,2+len(q.get('ys') or [y])):
-                ids=[i for i,r in enumerate(block) if r[1]!=None and r[j]!=None]
-                if ids:keep.update([min(ids,key=lambda i:block[i][j]),max(ids,key=lambda i:block[i][j])])
-                if len(ids)!=len(block):
-                    keep.add(next(i for i,r in enumerate(block) if r[1]==None or r[j]==None))
+                valid=[]
+                missing=False
+                for i,r in enumerate(block):
+                    if r[1] is None or r[j] is None:
+                        if not missing:keep.add(i)
+                        missing=True
+                        continue
+                    if missing:keep.add(i)
+                    missing=False
+                    valid.append(i)
+                    if spatial:
+                        key=(j,cell(0,r[1]),cell(j-1,r[j]))
+                        if key not in occupied:
+                            occupied.add(key)
+                            keep.add(i)
+                if valid:
+                    keep.update([min(valid,key=lambda i:block[i][j]),max(valid,key=lambda i:block[i][j])])
+                    # Keep both sides of log-domain transitions even on linear previews.
+                    for axis in (1,j):
+                        for left,right in zip(valid,valid[1:]):
+                            if (block[left][axis]>0)!=(block[right][axis]>0):
+                                keep.update((left,right))
             rows.extend(block[i] for i in sorted(keep))
+            if len(rows)>max(20000,100000//len(fields)):
+                raise ValueError("Too many discontinuities for a single plot. Filter the range.")
         return dict(total=n,rows=rows,fields=fields,ranged=bool(q.get("xRange")))
     valid=' and '.join(field(k)+' is not null' for k in fields)
     subset=base+(' and ' if where else ' where ')+valid

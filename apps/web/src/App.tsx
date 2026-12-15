@@ -52,7 +52,7 @@ import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import {
-  ScientificSelectionManager,
+  ScientificSelectionManager,captureScienceViews,restoreScienceViews,
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
@@ -208,6 +208,7 @@ function AppInner() {
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
+  const [scienceEpoch,setScienceEpoch]=React.useState(0)
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const compareReqSeqRef = React.useRef(0);
@@ -1554,6 +1555,8 @@ function AppInner() {
     setRightRailOpen(true);
     setInspectorTab(targetTab);
     if (pushHistory) {
+      selectionRef.current.updateCurrent({scienceViews:captureScienceViews()})
+      restoreScienceViews()
       selectionRef.current.select({
         projectId: pid,
         threadId: useAppStore.getState().getSlice(pid).activeThreadId,
@@ -1596,6 +1599,8 @@ function AppInner() {
     const pid = activeProjectRef.current;
     setInspectorTab(nextTab);
     if (pid) {
+      selectionRef.current.updateCurrent({scienceViews:captureScienceViews()})
+      restoreScienceViews()
       selectionRef.current.select({
         projectId: pid,
         threadId: useAppStore.getState().getSlice(pid).activeThreadId,
@@ -1640,6 +1645,8 @@ function AppInner() {
     if (sel.projectId !== activeProjectRef.current) {
       await subscribeToProject(sel.projectId);
     }
+    restoreScienceViews(sel.scienceViews)
+    setScienceEpoch(v=>v+1)
     if (sel.filter !== undefined) setFilter(sel.filter);
     if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
     setGraphFullscreen(Boolean(sel.graphFullscreen));
@@ -1672,11 +1679,13 @@ function AppInner() {
   };
 
   const handleNavBack = () => {
+    selectionRef.current.updateCurrent({scienceViews:captureScienceViews()})
     const target = selectionRef.current.back(sel => projects.some(p => p.projectId === sel.projectId));
     void applyRestoredSelection(target);
   };
 
   const handleNavForward = () => {
+    selectionRef.current.updateCurrent({scienceViews:captureScienceViews()})
     const target = selectionRef.current.forward(sel => projects.some(p => p.projectId === sel.projectId));
     void applyRestoredSelection(target);
   };
@@ -2771,7 +2780,7 @@ function AppInner() {
                     }}
                   />
                 )}
-                <RightInspector dataClient={clientRef.current} importSignal={importSignal} dataProject={activeProjectId}
+                <RightInspector scienceEpoch={scienceEpoch} dataClient={clientRef.current} importSignal={importSignal} dataProject={activeProjectId}
                   locale={locale}
                   width={panelSizes.right}
                   isOverlay={rightIsOverlay}

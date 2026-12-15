@@ -1,4 +1,4 @@
-import {moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import {recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -477,6 +477,7 @@ export class HostServer {
       }
       throw err;
     }
+    try {recoverDataStaging(project)} catch(error){project.close();throw error}
     const supervisor = new ScriptSupervisor(project, resolved);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
@@ -887,7 +888,7 @@ export class HostServer {
       case "host.shutdown": {
         for (const rt of this.projects.values()) {
           if (
-            rt.demoBusy ||
+            hasActiveData(rt.project) || rt.demoBusy ||
             rt.supervisor.hasActive() ||
             rt.harness.hasActiveTurns() ||
             ["running", "cancelling"].includes(rt.jobs.status()?.state || "")

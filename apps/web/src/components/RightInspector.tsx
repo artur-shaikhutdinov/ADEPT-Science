@@ -47,7 +47,7 @@ export type ReviewConflictBanner = {
   message: string;
 };
 
-type Props = {dataProject:string;dataClient:any;importSignal:number;
+type Props = {scienceEpoch:number;dataProject:string;dataClient:any;importSignal:number;
   locale: Locale;
   width: number;
   isOverlay: boolean;
@@ -538,7 +538,7 @@ export function RightInspector(props: Props) {
 
         {props.tab === "evidence" && (
           <>
-            {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
+            {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
             <input
               id="filter"
               type="search"
@@ -575,7 +575,7 @@ export function RightInspector(props: Props) {
                 {/* SELECTED RESULT FIRST: figure, source, checks right below sticky bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-                    <EvidenceData key={props.dataProject+evidenceAttemptId} client={props.dataClient} pid={props.dataProject} locale={props.locale} ev={props.evidence} onOpen={props.onLoadEvidence} warning={selectedDerived?.eligibleForQuantitativeComparison?"":"⚠"}/>
+                    <EvidenceData key={props.dataProject+evidenceAttemptId+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} ev={props.evidence} onOpen={props.onLoadEvidence} warning={selectedDerived?.eligibleForQuantitativeComparison?"":"⚠"}/>
                     <button
                       className="primary"
                       onClick={() => setSourceExpanded(true)}
