@@ -97,6 +97,23 @@ function controls(action, payload) {
     needsYouCount: Number(byId("needs-you-count")?.textContent?.trim() ?? -1),
     hasSendButton: Boolean(byId("composer-send")),
     modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
+    harnessLayout: [...document.querySelectorAll(".harness-summary")].map(row => {
+      const box = row.getBoundingClientRect();
+      const toggle = row.querySelector(".harness-enabled").getBoundingClientRect();
+      const identity = row.querySelector(".harness-identity").getBoundingClientRect();
+      const pills = [...row.querySelectorAll(".harness-diagnostics .pill")];
+      return {
+        id: row.parentElement.dataset.testid,
+        toggleOffset: Math.round(box.right - toggle.right),
+        aligned: Math.abs((toggle.top + toggle.bottom) - (identity.top + identity.bottom)) < 3,
+        columns: pills.map(p => Math.round(p.getBoundingClientRect().left - box.left)),
+        overflow: Math.max(...[row, ...pills].map(el => el.scrollWidth - el.clientWidth)),
+      };
+    }),
+    miniMaxStatus: byId("diag-conformance-minimax")?.textContent,
+    miniMaxLive: byId("diag-live-minimax")?.textContent,
+    liveModel: byId("diag-live-model-minimax")?.textContent,
+    lastLiveTurn: byId("diag-last-turn-minimax")?.textContent,
     mockAuthorDiagText: byId("diag-conformance-acp:mock-author")?.textContent?.trim() ?? "",
     hasMockAuthorConformanceDetails: Boolean(byId("conformance-details-acp:mock-author")),
     tabsOverflowPx: (() => {
@@ -122,6 +139,12 @@ async function drive() {
     try {
       const win = BrowserWindow.getAllWindows()[0];
       if (parsed.action === "close") {
+        response = {};
+      } else if (parsed.action === "captureHarnesses") {
+        await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
+        await pause(200);
+        await fs.writeFile(path.join(process.env.ADEPT_LAYOUT_DIR, parsed.payload === "ru" ? "ru.png" : "en.png"),
+          (await win.webContents.capturePage()).toPNG());
         response = {};
       } else if (parsed.action === "setZoom") {
         win.webContents.setZoomFactor(Number(parsed.payload ?? 1));

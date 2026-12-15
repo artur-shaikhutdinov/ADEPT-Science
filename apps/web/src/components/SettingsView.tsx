@@ -387,13 +387,14 @@ export function SettingsView(props: Props) {
                     const unavailMap = new Map((modelEntry?.unavailableModels ?? []).map(u => [u.id, u.reason]));
 
                     return (
-                      <div key={h.id} className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }} data-testid={`settings-harness-${h.id}`}>
-                        <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
-                          <div className="row" style={{ gap: 6 }}>
+                      <div key={h.id} className="settings-row harness-entry" data-testid={`settings-harness-${h.id}`}>
+                        <div className="harness-summary">
+                          <div className="row harness-identity">
                             <button
                               type="button"
                               className="ghost"
                               style={{ padding: "2px 4px" }}
+                              aria-label={h.name}
                               aria-expanded={isExpanded}
                               onClick={() => {
                                 setExpandedHarness(prev => ({ ...prev, [h.id]: !prev[h.id] }));
@@ -407,11 +408,30 @@ export function SettingsView(props: Props) {
                             </button>
                             <div className="settings-row-meta">
                               <span className="settings-row-title" style={{ opacity: enabled ? 1 : 0.55 }}>{h.name}</span>
+                              {diag?.stale && <span className="pill warn" title={diag.staleReason || ""}>{t("settings.diagStale")}</span>}
                               <span className="settings-row-desc mono">{h.id}{pr?.cliVersion ? ` · v${pr.cliVersion}` : ""}</span>
                             </div>
                           </div>
 
-                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <label className="row harness-enabled">
+                            <input
+                              type="checkbox"
+                              checked={enabled}
+                              onChange={e =>
+                                void props.onUpdateHostConfig?.({
+                                  profileModelDefaults: {
+                                    [h.id]: {
+                                      defaultModel: defaultModel || null,
+                                      enabled: e.target.checked,
+                                    },
+                                  },
+                                })
+                              }
+                              data-testid={`toggle-harness-enabled-${h.id}`}
+                            />
+                            <span>{enabled ? t("settings.harnessEnabled") : t("settings.harnessDisabled")}</span>
+                          </label>
+                          <div className="harness-diagnostics">
                             <span className={`pill ${pr ? (cliOk ? "ok" : "warn") : ""}`}>
                               {t("settings.statusCli")}: {localizeCliStatus(props.locale, pr?.cliStatus)}
                             </span>
@@ -434,7 +454,6 @@ export function SettingsView(props: Props) {
                                     : diag?.conformancePassed === false
                                       ? `${ratioPrefix}${t("settings.conformanceFailed")}`
                                       : t("settings.notVerified")}
-                                  {diag?.conformanceAt ? ` (${formatShortTime(diag.conformanceAt)})` : ""}
                                 </span>
                               );
                             })()}
@@ -444,44 +463,11 @@ export function SettingsView(props: Props) {
                             >
                               {t("settings.statusLive")}:{" "}
                               {diag?.liveVerified === true
-                                ? `${t("settings.liveVerified")}${diag.liveModel ? ` · ${diag.liveModel}` : ""}`
+                                ? t("settings.liveVerified")
                                 : diag?.liveVerified === false
                                   ? t("settings.liveFailed")
                                   : t("settings.notVerified")}
                             </span>
-                            {diag?.lastLiveTurnAt && (
-                              <span
-                                className="pill ok"
-                                data-testid={`diag-last-turn-${h.id}`}
-                              >
-                                {t("settings.lastLiveTurn")}:{" "}
-                                {diag.lastLiveTurnModel ? `${diag.lastLiveTurnModel} · ` : ""}
-                                {formatShortTime(diag.lastLiveTurnAt)}
-                              </span>
-                            )}
-                            {diag?.stale && (
-                              <span className="pill warn" title={diag.staleReason || ""}>
-                                {t("settings.diagStale")}
-                              </span>
-                            )}
-                            <label className="row" style={{ fontSize: 11, gap: 4, cursor: "pointer" }}>
-                              <input
-                                type="checkbox"
-                                checked={enabled}
-                                onChange={e =>
-                                  void props.onUpdateHostConfig?.({
-                                    profileModelDefaults: {
-                                      [h.id]: {
-                                        defaultModel: defaultModel || null,
-                                        enabled: e.target.checked,
-                                      },
-                                    },
-                                  })
-                                }
-                                data-testid={`toggle-harness-enabled-${h.id}`}
-                              />
-                              <span>{enabled ? t("settings.harnessEnabled") : t("settings.harnessDisabled")}</span>
-                            </label>
                           </div>
                         </div>
 
@@ -496,6 +482,25 @@ export function SettingsView(props: Props) {
                               gap: 8,
                             }}
                           >
+                            {(diag?.liveModel || diag?.lastLiveTurnAt) && (
+                              <div className="harness-history">
+                                {diag.liveModel && (
+                                  <span data-testid={`diag-live-model-${h.id}`}>
+                                    {t("settings.statusLive")}: <strong className="mono">{diag.liveModel}</strong>
+                                  </span>
+                                )}
+                                {diag?.lastLiveTurnAt && (
+                                  <span
+                                    className="muted"
+                                    data-testid={`diag-last-turn-${h.id}`}
+                                  >
+                                    {t("settings.lastLiveTurn")}:{" "}
+                                    {diag.lastLiveTurnModel ? `${diag.lastLiveTurnModel} · ` : ""}
+                                    {formatShortTime(diag.lastLiveTurnAt)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
                               <label className="row" style={{ gap: 6, fontSize: 12 }}>
                                 <span className="muted">{t("settings.defaultModelLabel")}:</span>

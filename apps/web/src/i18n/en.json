@@ -474,6 +474,7 @@
   "composer.agreePlanFirstTitle": "Require an approved step-by-step plan before mutating files or running commands",
   "plan.approveAndExecute": "Approve & Execute",
   "plan.revision": "rev {rev}",
+  "plan.sessionConflict": "Check the original thread, harness, model and permission mode. Wait for any active turn to finish before approving.",
   "plan.statusPending": "Pending approval",
   "plan.statusApproved": "Approved",
   "plan.statusExecuting": "Executing",

@@ -1212,6 +1212,7 @@ function AppInner() {
     clearDraft: boolean;
     mutating?: boolean;
     taskId?: string;
+    approvedSessionId?: string;
     approvedPlanId?: string;
     approvedPlanRevision?: number;
     approvedPlanDigest?: string;
@@ -1299,7 +1300,7 @@ function AppInner() {
     setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
 
     try {
-      let sid = sessionRegistryRef.current.getSession(sessionKey);
+      let sid = opts.approvedSessionId ?? sessionRegistryRef.current.getSession(sessionKey);
       if (!sid) {
         const started = await client.request(
           "harness.session.start",
@@ -2552,25 +2553,24 @@ function AppInner() {
                   try {
                     const slice = useAppStore.getState().getSlice(pid);
                     const tid = slice.activeThreadId ?? slice.threads[0]?.threadId ?? "";
-                    let sid: string | undefined;
-                    if (tid) {
-                      const skey = makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode);
-                      sid = sessionRegistryRef.current.getSession(skey) ?? undefined;
-                      if (!sid) {
-                        const started = await client.request<{ sessionId: string }>(
-                          "harness.session.start",
-                          {
-                            profileId: selectedHarness,
-                            model: modelPin || null,
-                            permissionMode,
-                            allowUnverifiedAuth: true,
-                          },
-                          { projectId: pid },
-                        );
-                        sid = String(started.sessionId);
-                        sessionRegistryRef.current.setSession(skey, sid);
-                      }
-                    }
+                    const conflict = () => new Error(t("plan.sessionConflict"));
+                    if (!tid || !planObj || planObj.threadId !== tid || planObj.projectId !== pid) throw conflict();
+                    // A renderer restart clears the local registry, but the host may still own the original transport.
+                    const { sessions } = await client.request<{ sessions: Array<{
+                      sessionId: string; profileId: string; model: string | null; permissionMode: PermissionMode;
+                      live: boolean; activeTurnId: string | null;
+                    }> }>("harness.session.list", {}, { projectId: pid });
+                    const source = sessions.find(session => session.sessionId === planObj.sessionId);
+                    if (!source || source.profileId !== selectedHarness || source.model !== (modelPin || null) ||
+                        source.permissionMode !== permissionMode || source.activeTurnId) throw conflict();
+                    const sid = source.live ? source.sessionId : (await client.request<{ sessionId: string }>(
+                      "harness.session.start",
+                      { profileId: source.profileId, model: source.model, permissionMode, allowUnverifiedAuth: true },
+                      { projectId: pid },
+                    )).sessionId;
+                    const stillHere = () => activeProjectRef.current === pid &&
+                      (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
+                    if (!stillHere()) throw conflict();
                     const approved = await client.request<ProposedPlan>(
                       "harness.plan.approve",
                       {
@@ -2581,6 +2581,9 @@ function AppInner() {
                       },
                       { projectId: pid },
                     );
+                    const approvedSessionId = approved.approvalScope?.sessionId;
+                    if (!approvedSessionId || approvedSessionId !== sid || !stillHere()) throw conflict();
+                    sessionRegistryRef.current.setSession(makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode), approvedSessionId);
                     setStreamItems(prev => {
                       const next = prev.map(it =>
                         it.plan?.planId === planId
@@ -2596,6 +2599,7 @@ function AppInner() {
                       clearDraft: false,
                       mutating: true,
                       taskId: approved.taskId,
+                      approvedSessionId,
                       approvedPlanId: approved.planId,
                       approvedPlanRevision: approved.revision,
                       approvedPlanDigest: approved.planDigest,
@@ -2603,10 +2607,8 @@ function AppInner() {
                     const latestPlans = await client
                       .request<{ plans: ProposedPlan[] }>("harness.plan.list", {}, { projectId: pid })
                       .catch(() => null);
-                    const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? {
-                      ...approved,
-                      status: "completed" as const,
-                    };
+                    const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
+                    if (!stillHere()) return;
                     setStreamItems(prev => {
                       const next = prev.map(it =>
                         it.plan?.planId === planId ? { ...it, plan: finalPlan } : it,

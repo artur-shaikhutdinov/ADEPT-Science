@@ -55,6 +55,7 @@ type PendingApproval = {
 };
 
 type LiveSession = {
+  threadId?: string;
   sessionId: string;
   remoteSessionId: string;
   profile: HarnessProfile;
@@ -787,6 +788,7 @@ export class HarnessManager {
       throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
     }
 
+    if (input.threadId) live.threadId ??= input.threadId;
     const turnId = input.turnId || randomUUID();
     const requestId = input.requestId || `turn/${turnId}/start`;
     const pinnedModel = input.pinnedModel ?? live.model;
@@ -1372,12 +1374,17 @@ export class HarnessManager {
     if (plan.status !== "pending") {
       throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} cannot be approved from status '${plan.status}'`);
     }
-    // Allow re-binding to a live session in the same project/thread ONLY when the original session
-    // is no longer alive (e.g., restored after Host/Desktop restart).
-    const boundSessionId =
-      options.sessionId && this.sessions.has(options.sessionId) && !this.sessions.has(plan.sessionId)
-        ? options.sessionId
-        : plan.sessionId;
+    // Never silently approve on a session other than the one about to execute.
+    const source = this.project.sessions.get(plan.sessionId);
+    const boundSessionId = options.sessionId ?? plan.sessionId;
+    const target = this.sessions.get(boundSessionId);
+    if (!source || !target || target.activeTurnId ||
+        (boundSessionId !== plan.sessionId && this.sessions.has(plan.sessionId)) ||
+        target.profile.id !== source.profileId || target.model !== source.model ||
+        target.permissionMode !== source.permissionMode ||
+        (target.threadId && target.threadId !== plan.threadId)) {
+      throw new ServiceError("REVIEW_CONFLICT", "Plan requires an idle, compatible session in its original thread");
+    }
     const now = new Date().toISOString();
     const scope: PlanApprovalScope = {
       projectId: plan.projectId ?? this.project.projectId,
@@ -1405,6 +1412,7 @@ export class HarnessManager {
     });
     const updated = this.project.plans.get(planId)!;
     this.plans.set(planId, updated);
+    target.threadId ??= plan.threadId;
     return { ...updated };
   }
 
