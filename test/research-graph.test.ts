@@ -50,6 +50,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svg4,
         },
       ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,
@@ -107,6 +108,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svgBad,
         },
       ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,
@@ -173,6 +175,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svg9,
         },
       ],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,

@@ -1732,7 +1732,7 @@ export const resultManifestV2Schema = z
     if (
       m.reproducibility.criterion === "unavailable"
         ? !m.metadata?.originalManifest || m.execution
-        : !m.reproducibility.conditions.length
+        : !m.execution || !m.reproducibility.conditions.length
     )
       issues.push("Invalid reproduction metadata");
     if (m.artifacts.some(a => a.artifactId === m.primaryArtifactId && a.packaged === false))

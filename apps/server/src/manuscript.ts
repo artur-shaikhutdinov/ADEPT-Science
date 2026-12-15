@@ -282,6 +282,7 @@ function exportDocument(
   if (!report.allowed)
     throw new ServiceError("CANDIDATE_INELIGIBLE", "Resolve manuscript issues or export a draft", report);
   if (typeof p.dest !== "string" || !p.dest) invalid("Destination required");
+  project.verify();
   const dest = path.resolve(p.dest);
   if (fs.existsSync(dest) || dest.startsWith(project.dir + path.sep))
     invalid("Choose a new output directory outside .adept");
@@ -309,7 +310,7 @@ function exportDocument(
       const { a, m, receipt } = describe(project, f.attemptId, f.artifactId);
       const prefix = f.status === "current" ? "" : "[" + f.status + " · " + f.attemptId + "] ";
       const [before, after] = f.template.split("{{result}}");
-      const name = "a-" + a.digest;
+      const name = "a-" + a.digest + "-" + f.seq;
       const asset = project.bytes(a.digest);
       let body = md(render(a)),
         bodyTex = tex(render(a));

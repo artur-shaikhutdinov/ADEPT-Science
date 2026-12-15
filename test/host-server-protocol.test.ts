@@ -208,6 +208,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
               digest: h,
             },
           ],
+          execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: h, environmentDigest: h },
           reproducibility: {
             criterion: "numerical",
             atol: 1e-9,

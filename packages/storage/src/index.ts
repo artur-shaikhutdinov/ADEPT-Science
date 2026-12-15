@@ -745,7 +745,14 @@ export class Project {
     }
     if (verifyBytes) {
       try {
-        this.bytes(hash);
+        const fd = fs.openSync(file,"r");
+        try {
+          const sha=createHash("sha256"),scratch=Buffer.allocUnsafe(65536);
+          let count:number;
+          while ((count=fs.readSync(fd,scratch,0,scratch.length,null))>0)
+            sha.update(scratch.subarray(0,count));
+          if (sha.digest("hex")!==hash) throw Error("SHA-256 mismatch");
+        } finally { fs.closeSync(fd); }
       } catch (err) {
         if (err instanceof ServiceError) throw err;
         throw new ServiceError(
@@ -1278,7 +1285,12 @@ export class Project {
         const buf = Buffer.alloc(byteLength),
           sha = createHash("sha256");
         let pos = 0;
-        for await (const chunk of file.createReadStream({ autoClose: false, highWaterMark: 65536 })) {
+        // Reuse one buffer. Allocating a fresh chunk on each read inflates RSS until GC.
+        const scratch = Buffer.allocUnsafe(65536);
+        while (true) {
+          const { bytesRead } = await file.read(scratch,0,scratch.length,pos);
+          if (!bytesRead) break;
+          const chunk = scratch.subarray(0,bytesRead);
           sha.update(chunk);
           const start = Math.max(pos, offset),
             end = Math.min(pos + chunk.length, offset + byteLength);
@@ -1375,7 +1387,7 @@ export class Project {
     let totalBytes = 0;
     for (const h of hashes) {
       this.assertObjectPresent(h, true);
-      totalBytes += this.bytes(h).length;
+      totalBytes += fs.statSync(this.resolveObjectFile(h)).size;
     }
     return {
       ok: true,

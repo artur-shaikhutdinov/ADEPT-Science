@@ -27,6 +27,7 @@ p.finishV2("finish", {
       digest: p.put(Buffer.from("<svg/>")),
     },
   ],
+  execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: source, environmentDigest: environment },
   reproducibility: {
     criterion: "numerical",
     atol: 1e-9,

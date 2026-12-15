@@ -170,6 +170,7 @@ test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Reques
         digest: legacyArtifact,
       },
     ],
+    execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: legacySource, environmentDigest: legacyEnv },
     reproducibility: {
       criterion: "numerical",
       atol: 1e-9,

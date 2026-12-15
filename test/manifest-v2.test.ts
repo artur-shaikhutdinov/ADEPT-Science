@@ -113,6 +113,7 @@ test("V-06.1 ResultManifest v2 validation, normalization, and generalized review
             blocking: true,
           },
         ],
+        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: sourceHash, environmentDigest: envHash },
         reproducibility: {
           criterion: "numerical",
           conditions: ["deterministic_local"],
@@ -831,6 +832,7 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
         },
       ],
       checks: [],
+      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: "b".repeat(64), environmentDigest: "c".repeat(64) },
       reproducibility: {
         criterion: "statistical",
         conditions: ["seeded_stochastic"],
@@ -886,6 +888,7 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
               },
             ],
             checks: [],
+            execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: srcDummyHash, environmentDigest: envHash },
             reproducibility: {
               criterion: "numerical",
               conditions: ["deterministic_local"],
