@@ -364,6 +364,9 @@ export function buildWindowsSpawn(opts: {
   const moduleArgs = useAppContainer && opts.runtime === "node"
     ? ["--preserve-symlinks-main", "--preserve-symlinks"]
     : [];
+  // Electron's stdio initializer opens NUL, which can be unavailable in
+  // AppContainer on Windows Server. The helper already wires up all three handles.
+  if (executable !== runtimeExe) moduleArgs.unshift("--no-stdio-init");
   helperArgs.push("--", executable, ...moduleArgs, ...runtimeArgs, entrypointFile, ...scriptArgs);
 
   let report: SandboxReport = probe;
