@@ -1122,10 +1122,13 @@ html[data-desktop="darwin"] .settings-topbar {
 }
 
 /* --- Right Inspector --- */
+:root { --workspace-header-height: 42px; }
 .tabs {
+  height:var(--workspace-header-height);
+  align-items:center;
   display: flex;
   gap: 3px;
-  padding: 6px 10px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-sidebar);
   overflow-x: auto;

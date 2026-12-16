@@ -93,12 +93,13 @@ try {
     await win.state((s) => s.cards >= 16, "gallery");
     for (const lang of ["ru", "en"]) {
       await win.run("click", "lang-" + lang);
-      const { tutorials } = await win.state(
+      const { tutorials, wave } = await win.state(
         (s) =>
           s.tutorials?.[1]?.title ===
           (lang === "ru" ? "Исследовательский стенд" : "Scientific Workbench"),
         "distinct tutorials " + lang,
       );
+      assert(wave);
       assert.deepEqual(
         tutorials.map((t) => t.action),
         ["btn-open-sample-project", "open-gallery"],
@@ -115,6 +116,15 @@ try {
     await win.state((s) => s.desk?.includes("identity"), "forward to proof");
     await win.run("click", "desk-chat");
     await win.state((s) => !s.desk && s.cards >= 16, "back to chat");
+    const single = await win.run("read");
+    assert(
+      single.strip.headers != null && single.strip.headers <= 1,
+      JSON.stringify(single.strip),
+    );
+    assert(
+      single.strip.cross <= 0.5 && !single.strip.arrows,
+      JSON.stringify(single.strip),
+    );
     console.log("PASS RU/EN tutorial layout and shared history");
     const narrow = await win.run("setZoom", 2);
     if (!narrow.cards) await win.run("click", "toggle-right-rail");
@@ -139,6 +149,27 @@ try {
       );
       console.log("PASS", name);
     }
+    const crowded = await win.state(
+      (s) => s.strip?.arrows,
+      "overflow controls",
+    );
+    assert.equal(crowded.strip.scrollbar, "none");
+    for (const [direction, edge] of [
+      ["left", "start"],
+      ["right", "end"],
+      ["left", "start"],
+    ]) {
+      let view = await win.run("read");
+      for (let page = 0; page < 10 && !view.strip[edge]; page++) {
+        await win.run("click", "scroll-tabs-" + direction);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        view = await win.run("read");
+      }
+      assert(view.strip[edge] && view.chatActive, JSON.stringify(view.strip));
+      assert.deepEqual(view.strip.history, crowded.strip.history);
+      assert.equal(view.strip.offset > 1, edge === "end");
+    }
+    console.log("PASS fixed history and tab scrolling");
     await win.run("click", "evidence-btn-GUM1");
     await win.state((s) => s.compact?.includes("GUM1"), "GUM1 selected");
     await win.run("click", "center-compare");
@@ -178,6 +209,7 @@ try {
         "close without leaving chat",
       );
     }
+    await win.state((s) => !s.strip?.arrows, "overflow controls removed");
     console.log("PASS active and background tabs, permanent chat");
   } finally {
     await win.close();

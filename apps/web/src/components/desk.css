@@ -7,7 +7,9 @@
   min-width: 0;
 }
 .desk-tabs {
-  overflow: auto;
+  height: var(--workspace-header-height);
+  padding: 0 6px;
+  gap: 4px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
   flex: none;
@@ -21,7 +23,7 @@
 }
 .desk-tabs button[aria-pressed="true"] {
   background: var(--bg-elevated);
-  border-bottom: 2px solid var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
 }
 .desk {
   min-width: 0;
@@ -100,41 +102,146 @@
 }
 
 @media (max-height: 380px) {
-  .desk-tabs { padding-block: 0; }
-  .d-body > .sc-row:first-child { padding-block: 0; }
-  .d-scroll { padding: 0 6px 6px; }
-  .d-scroll .sc-row { padding-block: 2px; }
-  .d-pair > section { padding: 4px; }
+  .d-body > .sc-row:first-child {
+    padding-block: 0;
+  }
+  .d-scroll {
+    padding: 0 6px 6px;
+  }
+  .d-scroll .sc-row {
+    padding-block: 2px;
+  }
+  .d-pair > section {
+    padding: 4px;
+  }
 }
 
-.series-columns { display:grid; gap:10px; min-width:0; border:1px solid var(--border); border-radius:10px; }
-.series-columns label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.series-columns select { flex:1; min-width:110px; }
+.series-columns {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.series-columns label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.series-columns select {
+  flex: 1;
+  min-width: 110px;
+}
 
 .desk-tab {
-  display:flex;
-  flex:0 0 auto;
-  align-items:center;
-  background:var(--bg-surface);
-  border:1px solid var(--border);
-  border-radius:8px;
-  padding-inline-end:2px;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  height: 32px;
+  max-width: 100cqi;
+  min-width: 0;
 }
-.desk-tab[aria-current=true] {
-  background:var(--bg-elevated);
-  box-shadow:inset 0 -2px var(--accent);
+.desk-tab[aria-current="true"] {
+  background: var(--bg-elevated);
+  box-shadow: inset 0 -2px var(--accent);
 }
 .desk-tabs .desk-tab button {
-  border:0;
-  background:transparent;
-  box-shadow:none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.desk-tabs .desk-tab-title {display:block; max-width:180px; text-overflow:ellipsis;}
+.desk-tabs .desk-tab-title {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 4px 0 9px;
+  text-overflow: ellipsis;
+}
 .desk-tabs .desk-tab-close {
-  width:32px;
-  padding:0;
-  font-size:18px;
-  color:var(--text-muted);
+  width: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
 }
-.desk-tabs .desk-tab button:hover {background:var(--bg-hover);color:var(--text-primary);}
-.desk-tabs .desk-tab button:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;}
+.desk-tabs .desk-tab button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.desk-tabs .desk-tab button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.desk-strip,
+.desk-viewport {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.desk-viewport {
+  container-type: inline-size;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  padding-block: 2px;
+}
+.desk-viewport::-webkit-scrollbar {
+  display: none;
+}
+.desk-track,
+.desk-scroll-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.desk-scroll-controls {
+  gap: 0;
+  padding-left: 4px;
+  margin-left: 4px;
+  border-left: 1px solid var(--border);
+}
+.desk-tabs > button,
+.desk-scroll-controls button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+}
+.desk-tabs > button:not([aria-pressed]),
+.desk-scroll-controls button {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+.desk-tabs > button[aria-pressed] {
+  width: auto;
+  padding-inline: 9px;
+}
+.desk-tabs .desk-tab button {
+  height: 30px;
+  min-height: 30px;
+  line-height: 30px;
+}
+.desk-tabs .desk-tab-close svg {
+  display: block;
+}
+
+.desk-tab-clipped:not(:focus-within) {
+  opacity: 0;
+  pointer-events: none;
+}
+.desk-tabs > button:not(:disabled):hover,
+.desk-scroll-controls button:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}

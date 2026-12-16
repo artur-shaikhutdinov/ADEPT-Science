@@ -4,6 +4,12 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
+## V-06.3-D.2 · Workspace tabs
+
+[PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45) follows [#44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49815620776)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45/checks).
+
+Back, Forward and Chat stay in place. When result tabs overflow, use the chevrons on the right to scroll. The inspector and workspace share one header height. A sine wave identifies the oscillator tutorial.
+
 ## V-06.3-D.1 · Opening and comparing results
 
 [PR #44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) builds on [#43](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/43) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49806672666)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44/checks).
