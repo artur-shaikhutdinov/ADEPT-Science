@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("adeptDesktop", {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
+  plotPdf:(svg:string,width:number,height:number)=>ipcRenderer.invoke("desktop:plot-pdf",svg,width,height),
   pickDataset:(pid:string)=>ipcRenderer.invoke("desktop:dataset",pid),
   saveDataset:(pid:string,q:unknown)=>ipcRenderer.invoke("desktop:dataset",pid,q),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),

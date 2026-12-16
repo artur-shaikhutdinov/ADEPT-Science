@@ -1593,17 +1593,18 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       format: z.enum(["json", "csv", "tsv"]),
       columns,
       rowCount: z.number().int().nonnegative(),
+      blocks:z.array(z.strictObject({digest:sha256Schema,bytes:z.number().int().positive(),rows:z.number().int().positive()})).nonempty().optional(),
       previewRows: rows.optional(),
     })
     .refine(
       a =>
-        !a.previewRows ||
+        (!a.blocks || (a.format==="csv" && a.blocks.reduce((sum,b)=>sum+b.rows,0)===a.rowCount)) && (!a.previewRows ||
         (a.previewRows.length <= Math.min(20, a.rowCount) &&
           scientificTableSchema.safeParse({
             schema: "adept.table.v1",
             columns: a.columns,
             rows: a.previewRows,
-          }).success),
+          }).success)),
     ),
   z
     .strictObject({
@@ -1962,7 +1963,7 @@ export type DatasetColumn=ScientificTablePayload["columns"][number]
 export type DatasetRevision={datasetId:string;revision:number;digest:string;schemaDigest:string;columns:DatasetColumn[];rowCount:number;bytes:number;packaged:boolean}
 export type DatasetDescriptor=DatasetRevision & {label:string;author:string;source:string;method:string;license:string;createdAt:string;options:Record<string,unknown>}
 export type TableSourceRef=Pick<DatasetRevision,"datasetId"|"revision"|"digest">|{attemptId:string;artifactId:string;digest:string}
-export type TableQuery={source:TableSourceRef;offset?:number;columns?:string[];filters?:{id:string;op:string;value?:string|number}[];sort?:{id:string;desc:boolean}[];search?:string}
+export type TableQuery={source:TableSourceRef;rowRange?:[number,number];xRange?:[number,number];offset?:number;columns?:string[];filters?:{id:string;op:string;value?:string|number}[];sort?:{id:string;desc:boolean}[];search?:string}
 export type TablePage={offset:number;total:number;rows:ScientificTablePayload["rows"]}
 export type TableStatistics=Record<string,Record<string,number|null>>
 export type PlotSpecification=TableQuery & {x:string;y:string;ys?:string[];sigma?:string;low?:string;high?:string}
@@ -1970,5 +1971,5 @@ export type PlotViewport={x:[number,number];y:[number,number]}
 export type PlotQueryResult={rows:TablePage["rows"];fields:string[];total:number}
 export type CalibrationSpec=PlotSpecification & {model:"linear"|"quadratic"|"power"|"exponential"}
 export type CalibrationReport={parameters:number[];covariance:number[][];n:number;rmse:number;chi2:number|null;reducedChi2:number|null;selectionDigest:string}
-export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"csv";width:number;height:number;dpi:number}
+export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"pdf"|"csv";width:number;height:number;dpi:number}
 export type DataOperation={id:string;state:string;rows:number}

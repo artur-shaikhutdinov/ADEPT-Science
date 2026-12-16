@@ -178,6 +178,7 @@ function manifestObjects(m: ResultManifest) {
   const external = new Set(m.artifacts.filter(a => a.packaged === false).map(a => a.digest));
   for (const a of m.artifacts) {
     if (a.packaged !== false) refs.set("artifact:" + a.artifactId, a.digest);
+    if(a.kind==="table")a.blocks?.forEach((b,i)=>refs.set("table:"+a.artifactId+":"+i,b.digest))
     if (a.kind === "figure" && a.seriesDigest) refs.set("series:" + a.artifactId, a.seriesDigest);
     if (a.kind === "metrics" && a.curvesDigest) refs.set("curves:" + a.artifactId, a.curvesDigest);
     if (a.kind === "proof") refs.set("proof:" + a.artifactId, a.sourceDigest);
@@ -1352,6 +1353,7 @@ export class Project {
       if (size === undefined) throw new ServiceError("CORRUPT_STORE", "Missing artifact");
       if (size > budget) continue;
       budget -= size;
+      if(a.kind==="table"&&a.blocks)continue
       artifactPayloads[a.artifactId] =
         a.mediaType === "application/json" ? safeParseJson(a.digest) : this.bytes(a.digest).toString("utf8");
     }

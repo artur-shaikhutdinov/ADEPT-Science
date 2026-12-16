@@ -3,6 +3,10 @@ import path from "node:path";
 import os from "node:os";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import { desktop, hostCall } from "./desktop-fixture.ts";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
+process.env.ADEPT_TEST_DOWNLOADS = "yes";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-science-c-"));
 const hostDir = path.join(tmp, "host");
 await ensureHost(hostDir);
@@ -26,6 +30,32 @@ try {
       await win.state((s) => s.gridRows > 0, "indexed rows " + id);
       await win.run("clickSelector", "[data-sci=figure]");
       await win.state((s) => s.plots > 0, "return to chart " + id);
+      if (id === "R2") {
+        await win.run("click", "plot-export");
+        await win.run("click", "plot-export-pdf");
+        const folder = path.join(
+          tmp,
+          fs.readdirSync(tmp).find((f) => f.startsWith("driver-"))!,
+        );
+        let name: string | undefined;
+        for (let i = 0; i < 150; i++) {
+          name = fs
+            .readdirSync(folder)
+            .find((f) => f.endsWith(".pdf") && fs.existsSync(path.join(folder, f + ".provenance.json")));
+          if (name) break;
+          await pause(100);
+        }
+        assert.ok(name);
+        const file = path.join(folder, name),
+          pdf = fs.readFileSync(file);
+        assert.match(pdf.toString("latin1"), /^%PDF-/);
+        assert.equal(pdf.toString("latin1").match(/\/Type\s*\/Page\b/g)?.length, 1);
+        assert.equal(
+          JSON.parse(fs.readFileSync(file + ".provenance.json", "utf8")).sha256,
+          createHash("sha256").update(pdf).digest("hex"),
+        );
+        console.log("PASS PDF and provenance");
+      }
       console.log("PASS", id);
     }
   } finally {

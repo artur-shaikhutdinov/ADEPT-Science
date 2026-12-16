@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
 const desktop = () => (window as any).adeptDesktop;
@@ -36,6 +37,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
     missing: "",
     packaged: true,
   });
+  const stopped = useRef(false);
   const set = (p) => change((a) => ({ ...a, ...p }));
   const opts = {
     format: s.format,
@@ -55,7 +57,12 @@ function Importer({ rpc, t, pid, done, prior }: any) {
           if (!s.file) throw Error(t("Выберите файл", "Select file"));
           chosen = await rpc("dataset.import.begin", {});
           chosen.name = s.file.name;
+          set({ token: chosen.token });
           for (let offset = 0; offset < s.file.size; offset += 1048576) {
+            if (stopped.current) {
+              await rpc("dataset.import.cancel", { token: chosen.token }).catch(() => {});
+              return;
+            }
             const bytes = new Uint8Array(await s.file.slice(offset, offset + 1048576).arrayBuffer());
             let str = "";
             for (let i = 0; i < bytes.length; i += 8192)
@@ -90,7 +97,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
           datasetId: prior?.datasetId,
           expectedRevision: prior?.revision,
         });
-        done(row);
+        if (!stopped.current) done(row);
       }
     } catch (e) {
       set({ error: e.message });
@@ -209,6 +216,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
       <div className="sc-row">
         <button
           onClick={() => {
+            stopped.current = true;
             if (s.token) void rpc("dataset.import.cancel", { token: s.token });
             done();
           }}
@@ -238,6 +246,29 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
   const [list, show] = useState([]),
     [active, select] = useState<any>(null),
     [error, fail] = useState("");
+  const catalogKey = "catalog:" + pid;
+  React.useLayoutEffect(
+    () =>
+      registerScienceView(catalogKey, () =>
+        active ? { datasetId: active.datasetId, revision: active.revision, digest: active.digest } : null,
+      ),
+    [catalogKey, active],
+  );
+  useEffect(() => {
+    const source = initialScienceView(catalogKey);
+    let valid = true;
+    if (source)
+      rpc("dataset.get", { source })
+        .then((d) => {
+          if (valid) select(d);
+        })
+        .catch((e) => {
+          if (valid) fail(e.message);
+        });
+    return () => {
+      valid = false;
+    };
+  }, [catalogKey]);
   const [adding, add] = useState<any>(false);
   const [versions, setVersions] = useState<any[]>([]);
   const [verified, setVerified] = useState("");
@@ -284,7 +315,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
   }
   useEffect(() => {
     refresh();
-    if (trigger) add(true);
+    if (trigger && !initialScienceView(catalogKey)) add(true);
   }, [trigger]);
   return (
     <div className="sci">
@@ -413,10 +444,74 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
     hidden: [],
     model: "linear",
   });
+  const plotKey = "chart:" + key;
+  const restorePlot = useRef(initialScienceView(plotKey));
   const [state, update] = useState<any>({}),
     seq = useRef(0);
   const patch = (part) => update((v) => ({ ...v, ...part }));
   const body = { ...q, source };
+  const scroller = useRef<HTMLDivElement>(null);
+  const scrollTimer = useRef<any>(null);
+  const dragging = useRef(false);
+  const [range, selectRange] = useState<number[] | null>(null);
+  const [scope, setScope] = useState("all");
+  const [xmin, setMin] = useState(""),
+    [xmax, setMax] = useState("");
+  const bounds = range && [
+    Math.min(range[0], range[2]),
+    Math.max(range[0], range[2]),
+    Math.min(range[1], range[3]),
+    Math.max(range[1], range[3]),
+  ];
+  useEffect(() => {
+    selectRange(null);
+  }, [JSON.stringify([q.sort, q.filters, q.search, q.any, q.hidden])]);
+  useEffect(() => {
+    const stop = () => (dragging.current = false);
+    window.addEventListener("pointerup", stop);
+    return () => {
+      clearTimeout(scrollTimer.current);
+      window.removeEventListener("pointerup", stop);
+    };
+  }, []);
+  const initialRow = useRef(
+    initialScienceView("row:" + key) ?? (Number(localStorage.getItem("row:" + key)) || 0),
+  );
+  const anchorRow = useRef(initialRow.current);
+  React.useLayoutEffect(() => registerScienceView("row:" + key, () => anchorRow.current), [key]);
+  const programmatic = useRef<number | null>(initialRow.current);
+  const viewport = useRef(0);
+  function jump(index: number) {
+    programmatic.current = index;
+    void call("table.query", { offset: Math.max(0, index - 40) });
+  }
+  function seek(e: React.UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    const top = el.scrollTop;
+    viewport.current = top;
+    const from = page.offset,
+      to = from + page.rows.length;
+    const row =
+      top < above
+        ? Math.floor(top / scale)
+        : top < above + page.rows.length * 32
+          ? from + Math.floor((top - above) / 32)
+          : to + Math.floor((top - above - page.rows.length * 32) / scale);
+    const index = Math.max(0, Math.min(page.total - 1, row));
+    anchorRow.current = index;
+    try {
+      localStorage.setItem("row:" + key, String(index));
+    } catch {}
+    clearTimeout(scrollTimer.current);
+    if (
+      (index < from + 10 && from > 0) ||
+      (index + Math.ceil(el.clientHeight / 32) + 10 >= to && to < page.total)
+    ) {
+      scrollTimer.current = setTimeout(() => {
+        if (!state.busy) jump(index);
+      }, 80);
+    }
+  }
   const selected = cols.filter((c) => !q.hidden.includes(c.id));
   async function call(method, extra = {}) {
     const token = ++seq.current;
@@ -435,7 +530,17 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
   }
   useEffect(() => {
     update({});
-    const timer = setTimeout(() => call("table.query"), 130);
+    clearTimeout(scrollTimer.current);
+    const index = initialRow.current;
+    initialRow.current = 0;
+    programmatic.current = index;
+    const timer = setTimeout(async () => {
+      await call("table.query", { offset: Math.max(0, index - 40) });
+      if (restorePlot.current) {
+        restorePlot.current = false;
+        await call("plot.query", { ys: [q.y, ...(q.more || [])] });
+      }
+    }, 80);
     return () => {
       clearTimeout(timer);
       seq.current++;
@@ -443,6 +548,7 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
   }, [JSON.stringify(q)]);
   const page = state["table.query"],
     plot = state["plot.query"];
+  React.useLayoutEffect(() => registerScienceView(plotKey, () => !!plot), [plotKey, plot]);
   const choose = (k, l, optional = false) => (
     <label key={k}>
       {l}
@@ -460,17 +566,72 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
     const c = cols.find((c) => c.id === k);
     return { label: c.label, unit: c.unit || "1", semanticId: c.semanticId || c.id };
   };
-  const go = (rowId) => call("table.query", { rowId });
+  const scale = Math.min(32, 8000000 / Math.max(1, page?.total || 1));
+  const above = Math.round((page?.offset || 0) * scale);
+  const below = page ? Math.round((page.total - page.offset - page.rows.length) * scale) : 0;
+  React.useLayoutEffect(() => {
+    if (scroller.current && page) {
+      const anchor = programmatic.current ?? page.offset;
+      viewport.current = above + 32 * Math.max(0, anchor - page.offset);
+      scroller.current.scrollTop = viewport.current;
+      programmatic.current = null;
+    }
+  }, [page]);
+  const go = (rowId) => {
+    programmatic.current = null;
+    return call("table.query", { rowId });
+  };
+  const rangeCols = bounds ? selected.slice(bounds[2], bounds[3] + 1) : selected;
+  async function copySelection() {
+    if (!bounds) return;
+    try {
+      if (bounds[1] - bounds[0] >= 10000)
+        throw Error(t("Для больших выделений используйте CSV", "Use CSV for larger selections"));
+      const lines: string[] = [];
+      let size = 0;
+      for (let start = bounds[0]; start <= bounds[1];) {
+        const result = await rpc("table.query", {
+          ...body,
+          offset: start,
+          columns: rangeCols.map((c) => c.id),
+        });
+        if (!result.rows.length) throw Error("Empty selection");
+        for (const row of result.rows.slice(0, bounds[1] - start + 1)) {
+          const line = row
+            .slice(1)
+            .map((x) => {
+              const s = String(x ?? "");
+              return /[\t\r\n"]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+            })
+            .join("\t");
+          size += line.length;
+          if (size > 8000000) throw Error("Use CSV");
+          lines.push(line);
+        }
+        start += result.rows.length;
+      }
+      await navigator.clipboard.writeText(lines.join("\n"));
+    } catch (e) {
+      patch({ error: e.message });
+    }
+  }
   const exportRows = async (rawBytes = false) => {
+    if (
+      !rawBytes &&
+      ((scope === "cells" && !bounds) || (scope === "x" && (!xmin || !xmax || Number(xmin) > Number(xmax))))
+    )
+      return patch({ error: t("Проверьте диапазон", "Check selection") });
     if (!desktop()?.saveDataset)
       return patch({
         error: t("Для потокового экспорта откройте Desktop", "Use Desktop for streaming export"),
       });
     try {
       await desktop().saveDataset(pid, {
-        ...(q.filtered ? body : { source }),
+        ...(scope === "all" || rawBytes ? { source } : body),
+        ...(scope === "cells" && bounds ? { rowRange: bounds.slice(0, 2) } : {}),
+        ...(scope === "x" ? { xRange: [Number(xmin), Number(xmax)] } : {}),
         rawBytes: rawBytes === true,
-        columns: selected.map((c) => c.id),
+        columns: (scope === "cells" ? rangeCols : selected).map((c) => c.id),
         safe: q.safe !== false,
         bom: !!q.bom,
         separator: q.sep || ",",
@@ -480,7 +641,7 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
     }
   };
   return (
-    <Frame t={t} name={d.label}>
+    <Frame t={t} viewKey={key} name={d.label}>
       <div className="sc-row">
         <input
           type="search"
@@ -494,7 +655,9 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
           + {t("Фильтр", "Filter")}
         </button>
         <button onClick={() => set({ full: !q.full })}>{q.full ? "1.23" : "1.23456…"}</button>
-        <button onClick={() => call("table.statistics")}>{t("Статистика", "Statistics")}</button>
+        <button disabled={state.busy} onClick={() => call("table.statistics")}>
+          {t("Статистика", "Statistics")}
+        </button>
       </div>
       {q.filters.map((f, i) => {
         const updateF = (val) =>
@@ -539,7 +702,16 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
       </details>
       {page && (
         <>
-          <div className="sc-scroll" key={page.offset}>
+          <div
+            className="sc-scroll sc-virtual"
+            data-testid="virtual-table"
+            tabIndex={0}
+            ref={(el) => {
+              scroller.current = el;
+              if (el) el.scrollTop = viewport.current;
+            }}
+            onScroll={seek}
+          >
             <table>
               <thead>
                 <tr>
@@ -572,19 +744,40 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
                 </tr>
               </thead>
               <tbody>
+                {above > 0 && <tr aria-hidden="true" style={{ height: above }} />}
                 {page.rows.map((r, i) => (
-                  <tr
-                    key={r[0]}
-                    onClick={(e) => patch({ first: e.shiftKey ? (state.first ?? i) : i, last: i })}
-                    aria-selected={
-                      i >= Math.min(state.first, state.last) && i <= Math.max(state.first, state.last)
-                    }
-                  >
-                    <td>{r[0]}</td>
-                    {selected.map((c) => {
+                  <tr key={r[0]} aria-rowindex={page.offset + i + 2}>
+                    <td
+                      onClick={() => selectRange([page.offset + i, 0, page.offset + i, selected.length - 1])}
+                    >
+                      {r[0]}
+                    </td>
+                    {selected.map((c, j) => {
+                      const row = page.offset + i;
                       const x = r[cols.indexOf(c) + 1];
                       return (
-                        <td key={c.id} title={String(x)}>
+                        <td
+                          key={c.id}
+                          title={String(x)}
+                          aria-selected={
+                            !!bounds &&
+                            row >= bounds[0] &&
+                            row <= bounds[1] &&
+                            j >= bounds[2] &&
+                            j <= bounds[3]
+                          }
+                          onPointerDown={(e) => {
+                            if (e.button !== 0) return;
+                            dragging.current = true;
+                            selectRange(
+                              e.shiftKey && range ? [range[0], range[1], row, j] : [row, j, row, j],
+                            );
+                          }}
+                          onPointerEnter={(e) => {
+                            if (dragging.current && e.buttons === 1)
+                              selectRange((old) => (old ? [old[0], old[1], row, j] : null));
+                          }}
+                        >
                           {x == null
                             ? "—"
                             : typeof x === "number" && !q.full
@@ -595,17 +788,18 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
                     })}
                   </tr>
                 ))}
+                {below > 0 && <tr aria-hidden="true" style={{ height: below }} />}
               </tbody>
             </table>
           </div>
           <div className="sc-row">
-            <button disabled={!page.offset} onClick={() => set({ offset: Math.max(0, page.offset - 200) })}>
+            <button disabled={!page.offset} onClick={() => jump(Math.max(0, page.offset - 200))}>
               ←
             </button>
             {page.offset + 1}–{page.offset + page.rows.length} / {page.total} · Σ {d.rowCount}
             <button
               disabled={page.offset + page.rows.length >= page.total}
-              onClick={() => set({ offset: page.offset + page.rows.length })}
+              onClick={() => jump(page.offset + page.rows.length)}
             >
               →
             </button>
@@ -616,16 +810,12 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
                 if (e.key === "Enter") go(+e.currentTarget.value);
               }}
             />
-            <button
-              onClick={() =>
-                navigator.clipboard.writeText(
-                  page.rows
-                    .slice(Math.min(state.first, state.last), Math.max(state.first, state.last) + 1)
-                    .map((r) => selected.map((c) => r[cols.indexOf(c) + 1]).join("\t"))
-                    .join("\n"),
-                )
-              }
-            >
+            {bounds && (
+              <span>
+                {bounds[1] - bounds[0] + 1} × {bounds[3] - bounds[2] + 1}
+              </span>
+            )}
+            <button disabled={!range} onClick={copySelection}>
               ⧉ TSV
             </button>
           </div>
@@ -684,7 +874,10 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
             {choose("x", "X")}
             {choose("y", "Y")}
             {choose("sigma", "±σ", true)}
-            <button onClick={() => call("plot.query", { ys: [q.y, ...(q.more || [])] })}>
+            <button
+              disabled={state.busy}
+              onClick={() => call("plot.query", { ys: [q.y, ...(q.more || [])] })}
+            >
               {t("Построить", "Plot")}
             </button>
           </div>
@@ -726,7 +919,8 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
               }}
               nearest={
                 plot.rows.length < plot.total
-                  ? (at, pickY) => rpc("plot.nearest", { ...body, at, pickY, ys: [q.y, ...(q.more || [])] })
+                  ? (at, pickY, location) =>
+                      rpc("plot.nearest", { ...body, ...location, at, pickY, ys: [q.y, ...(q.more || [])] })
                   : null
               }
               go={(j, id) => go(id ?? plot.rows[j][0])}
@@ -757,7 +951,7 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
                   </option>
                 ))}
               </select>
-              <button onClick={() => call("calibration.preview")}>
+              <button disabled={state.busy} onClick={() => call("calibration.preview")}>
                 {t("Проверить выборку", "Preview selection")}
               </button>
               {state["calibration.preview"] && (
@@ -782,14 +976,32 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
       )}
       <details>
         <summary>{t("Экспорт CSV", "Export CSV")}</summary>
-        {["filtered", "safe", "bom"].map((k, i) => (
+        <select
+          aria-label={t("Строки CSV", "CSV rows")}
+          value={scope}
+          onChange={(e) => setScope(e.target.value)}
+        >
+          <option value="all">{t("Все строки", "All rows")}</option>
+          <option value="filter">{t("Текущий фильтр", "Current filter")}</option>
+          <option value="cells" disabled={!bounds}>
+            {t("Выделение", "Selection")}
+          </option>
+          <option value="x">{t("Диапазон X", "X interval")}</option>
+        </select>
+        {scope === "x" && (
+          <div className="sc-row">
+            <input aria-label="X min" type="number" value={xmin} onChange={(e) => setMin(e.target.value)} />
+            <input aria-label="X max" type="number" value={xmax} onChange={(e) => setMax(e.target.value)} />
+          </div>
+        )}
+        {["safe", "bom"].map((k, i) => (
           <label key={k}>
             <input
               type="checkbox"
               checked={q[k] ?? k === "safe"}
               onChange={(e) => set({ [k]: e.target.checked })}
             />
-            {[t("Выборка", "Filtered"), t("Безопасный CSV", "Safe CSV"), "BOM"][i]}
+            {[t("Безопасный CSV", "Safe CSV"), "BOM"][i]}
           </label>
         ))}
         <select onChange={(e) => set({ sep: e.target.value })}>
@@ -804,6 +1016,67 @@ function Table({ d, source, t, rpc, pid, onOpen }: any) {
       )}
       {state.error}
     </Frame>
+  );
+}
+
+function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) {
+  const [slice, display] = useState<any>(null);
+  const [error, fail] = useState("");
+  const epoch = useRef(0);
+  const fields = data.series.map((s) => (s.id === "data" ? "y" : s.id));
+  const query = {
+    source: { attemptId: source.attemptId, artifactId: observations.artifactId, digest: observations.digest },
+    x: "x",
+    y: fields[0],
+    ys: fields,
+    sigma: data.series[0].yErr ? "sigma" : undefined,
+  };
+  useEffect(
+    () => () => {
+      epoch.current++;
+    },
+    [],
+  );
+  const range = async (xRange) => {
+    const seq = ++epoch.current;
+    fail("");
+    if (!xRange) {
+      display(null);
+      return;
+    }
+    try {
+      const { rows, total } = await rpc("plot.query", { ...query, xRange });
+      if (seq !== epoch.current) return;
+      if (!rows.length) {
+        fail(t("Нет точек в диапазоне", "No observations in range"));
+        return;
+      }
+      display({
+        ...data,
+        total,
+        series: data.series.map((s, i) => ({
+          ...s,
+          x: rows.map((r) => r[1]),
+          y: rows.map((r) => r[i + 2]),
+          yErr: s.yErr ? rows.map((r) => r.at(-1)) : undefined,
+        })),
+      });
+    } catch (e) {
+      if (seq === epoch.current) fail(e.message);
+    }
+  };
+  return (
+    <>
+      <Plot
+        {...props}
+        data={slice || data}
+        t={t}
+        source={source}
+        onRange={range}
+        nearest={(at, id) => rpc("plot.nearest", { ...query, at, pickY: id === "data" ? "y" : id })}
+      />
+      {error && <div role="alert">{error}</div>}
+    </>
   );
 }
 
@@ -846,6 +1119,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
   if (!a) return null;
   const report = ev.manifest.metadata?.report;
   const observations = artifacts.find((x) => x.artifactId === a.metadata?.tableId);
+  const Chart = observations && a.metadata?.total > 2000 ? ObservationPlot : Plot;
   const exportFull = async () => {
     try {
       if (!desktop()?.saveDataset)
@@ -883,7 +1157,9 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
       ) : typeof value.data === "string" ? (
         <img alt={a.label} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)} />
       ) : (
-        <Plot
+        <Chart
+          rpc={rpc}
+          observations={observations}
           exportRows={observations ? exportFull : undefined}
           key={source.digest}
           data={{ ...value.data, total: a.metadata?.total }}

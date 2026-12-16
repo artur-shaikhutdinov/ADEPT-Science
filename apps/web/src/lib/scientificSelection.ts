@@ -25,6 +25,7 @@ export type ScientificSelection = {
   scrollPosition?: number;
   filter?: string;
   graphViewport?: GraphViewportState;
+  scienceViews?:Record<string,unknown>;
   graphDepth?: 1 | 2 | 3 | "all";
   graphFullscreen?: boolean;
   focusedNodeId?: string | null;
@@ -220,3 +221,16 @@ export class ScientificSelectionManager {
     return null;
   }
 }
+
+// Capture only view metadata for currently mounted scientific controls.
+const views=new Map<string,()=>unknown>()
+let restored:Record<string,unknown>={}
+export function registerScienceView(key:string,read:()=>unknown){
+ views.set(key,read)
+ return ()=>{if(views.get(key)===read)views.delete(key)}
+}
+export function captureScienceViews(){
+ return Object.fromEntries([...views].map(([k,get])=>[k,get()]))
+}
+export function restoreScienceViews(values?:Record<string,unknown>){restored=values??{}}
+export function initialScienceView(key:string){return restored[key] as any}

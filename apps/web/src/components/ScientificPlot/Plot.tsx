@@ -1,15 +1,17 @@
 import React, { useState as state, useRef, useMemo } from "react";
+import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { createPortal } from "react-dom";
 import { sample, extent, save, sha } from "../../lib/plot/sample.ts";
 import { useLayer } from "../../hooks/useLayerStack.ts";
 export function useView(key: string, initial: any) {
   const [v, set] = state(() => {
     try {
-      return JSON.parse(localStorage.getItem("view:" + key) || "null") || initial;
+      return initialScienceView(key) ?? JSON.parse(localStorage.getItem("view:" + key) || "null") ?? initial;
     } catch {
       return initial;
     }
   });
+  React.useLayoutEffect(() => registerScienceView(key, () => v), [key, v]);
   return [
     v,
     (patch: any) =>
@@ -22,8 +24,10 @@ export function useView(key: string, initial: any) {
       }),
   ] as const;
 }
-export function Frame({ children, t, name, tools }: any) {
-  const [full, toggle] = state(false);
+export function Frame({ children, t, name, tools, viewKey }: any) {
+  const key = "full:" + viewKey;
+  const [full, toggle] = state(() => !!(viewKey && initialScienceView(key)));
+  React.useLayoutEffect(() => (viewKey ? registerScienceView(key, () => full) : undefined), [viewKey, full]);
   const button = useRef<HTMLButtonElement>(null);
   const prior = useRef(false);
   React.useLayoutEffect(() => {
@@ -90,26 +94,33 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       }),
     [data, v.logX, v.logY, v.std],
   );
-  const visible = items.filter((o) => !v.hidden.includes(o.s.id) && (!o.r || v.res));
-  const [xa, xb] = v.x || extent(visible.flatMap((o) => o.valid.map((p) => p[0])));
-  const [ya, yb] =
-    v.y ||
-    extent(
-      visible
-        .filter((o) => !o.r)
-        .flatMap(({ s, valid }) =>
-          valid.flatMap(([, y, j]) => [
-            y,
-            Y(s.yLow?.[j] ?? s.y[j] - (s.yErr?.[j] || 0)),
-            Y(s.yHigh?.[j] ?? s.y[j] + (s.yErr?.[j] || 0)),
-          ]),
-        ),
-    );
-  const hasR = visible.some((o) => o.r);
-  const rr = Math.max(
-    1e-30,
-    ...extent(visible.filter((o) => o.r).flatMap((o) => o.valid.map((p) => p[1]))).map(Math.abs),
+  const visible = useMemo(
+    () => items.filter((o) => !v.hidden.includes(o.s.id) && (!o.r || v.res)),
+    [items, v.hidden, v.res],
   );
+  const { xa, xb, ya, yb, rr } = useMemo(() => {
+    const [xa, xb] = v.x || extent(visible.flatMap((o) => o.valid.map((p) => p[0])));
+    const [ya, yb] =
+      v.y ||
+      extent(
+        visible
+          .filter((o) => !o.r)
+          .flatMap(({ s, valid }) =>
+            valid.flatMap(([, y, j]) => [
+              y,
+              Y(s.yLow?.[j] ?? s.y[j] - (s.yErr?.[j] || 0)),
+              Y(s.yHigh?.[j] ?? s.y[j] + (s.yErr?.[j] || 0)),
+            ]),
+          ),
+      );
+
+    const rr = Math.max(
+      1e-30,
+      ...extent(visible.filter((o) => o.r).flatMap((o) => o.valid.map((p) => p[1]))).map(Math.abs),
+    );
+    return { xa, xb, ya, yb, rr };
+  }, [visible, v.x, v.y, v.logY]);
+  const hasR = visible.some((o) => o.r);
   const w = width - 86,
     h = Math.min(440, Math.max(172, width * 0.49)),
     H = h + 68 + (hasR ? 100 : 0);
@@ -149,7 +160,14 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
         const dist = (sx(u) - x) ** 2 + (sy(b, o.r) - y) ** 2;
         if (dist < min) {
           min = dist;
-          best = { i: o.i, j, at: ix(xa + ((x - 64) * (xb - xa)) / w) };
+          best = {
+            i: o.i,
+            j,
+            nearY: iy(ya + (1 - (y - 18) / h) * (yb - ya)),
+            spanX: ix(xb) - ix(xa),
+            spanY: iy(yb) - iy(ya),
+            at: ix(xa + ((x - 64) * (xb - xa)) / w),
+          };
         }
       }
     hover(best);
@@ -165,7 +183,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     if (!nearest || !point || !Number.isFinite(pin.at)) return;
     const timer = setTimeout(
       () =>
-        nearest(pin.at, s.id)
+        nearest(pin.at, s.id, { nearY: pin.nearY, spanX: pin.spanX, spanY: pin.spanY })
           .then((row) => {
             if (ok && row) locate(row);
           })
@@ -176,99 +194,102 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       ok = false;
       clearTimeout(timer);
     };
-  }, [pin?.at, pin?.i, identity]);
+  }, [pin?.at, pin?.nearY, pin?.i, identity]);
   const px = exact?.[1] ?? s?.x[j],
     py = exact?.[pin?.i + 2] ?? s?.y[j];
   const title = (ax: any) => ax.label + " [" + ax.unit + "]";
   const id = React.useId().replace(/:/g, "");
-  let count = 0;
-  const curves = visible.map(({ s, i, points, r }) => {
-    const color = colors[i % colors.length];
-    const blocks: any[] = [];
-    let current: any[] = [];
-    for (const p of points) {
-      if (!p) {
-        if (current.length) blocks.push(current);
-        current = [];
-        continue;
+  const { curves, count } = useMemo(() => {
+    let count = 0;
+    const curves = visible.map(({ s, i, points, r }) => {
+      const color = colors[i % colors.length];
+      const blocks: any[] = [];
+      let current: any[] = [];
+      for (const p of points) {
+        if (!p) {
+          if (current.length) blocks.push(current);
+          current = [];
+          continue;
+        }
+        current.push(p);
       }
-      current.push(p);
-    }
-    if (current.length) blocks.push(current);
-    return (
-      <g key={i} clipPath={"url(#" + id + (r ? "r" : "m") + ")"}>
-        {blocks.map((block, b) => {
-          const pts = sample(
-            block.filter(
-              (p, j) =>
-                (p[0] >= xa && p[0] <= xb) ||
-                (block[j - 1]?.[0] <= xb && p[0] > xb) ||
-                (block[j + 1]?.[0] >= xa && p[0] < xa),
-            ),
-            points.length <= 2000 ? 2000 : Math.max(100, width * 2),
-          );
-          count += pts.length;
-          const bars =
-            r || !v.bars
-              ? []
-              : pts.flatMap(([x, y, j]) => {
-                  const a = s.yErr?.[j],
-                    l = s.yLow?.[j] ?? (a == null ? null : s.y[j] - a),
-                    u = s.yHigh?.[j] ?? (a == null ? null : s.y[j] + a);
-                  return l == null || !Number.isFinite(Y(u))
-                    ? []
-                    : [[sx(x), Number.isFinite(Y(l)) ? sy(Y(l)) : h + 18, sy(Y(u))]];
-                });
-          return (
-            <g key={b}>
-              {v.band && bars.length === pts.length && (
-                <polygon
-                  fill={color}
-                  opacity=".18"
-                  points={[
-                    ...bars.map(([x, l]) => x + "," + l),
-                    ...bars
-                      .slice()
-                      .reverse()
-                      .map(([x, l, u]) => x + "," + u),
-                  ].join(" ")}
-                />
-              )}
-              {(!v.band || bars.length !== pts.length) &&
-                bars.map(([x, l, u], k) => (
-                  <path
-                    key={k}
-                    d={"M" + x + " " + l + " V" + u + " m-3 0 h6 M" + (x - 3) + " " + l + "h6"}
-                    stroke={color}
-                    opacity=".65"
+      if (current.length) blocks.push(current);
+      return (
+        <g key={i} clipPath={"url(#" + id + (r ? "r" : "m") + ")"}>
+          {blocks.map((block, b) => {
+            const pts = sample(
+              block.filter(
+                (p, j) =>
+                  (p[0] >= xa && p[0] <= xb) ||
+                  (block[j - 1]?.[0] <= xb && p[0] > xb) ||
+                  (block[j + 1]?.[0] >= xa && p[0] < xa),
+              ),
+              points.length <= 2000 ? 2000 : Math.max(100, width * 2),
+            );
+            count += pts.length;
+            const bars =
+              r || !v.bars
+                ? []
+                : pts.flatMap(([x, y, j]) => {
+                    const a = s.yErr?.[j],
+                      l = s.yLow?.[j] ?? (a == null ? null : s.y[j] - a),
+                      u = s.yHigh?.[j] ?? (a == null ? null : s.y[j] + a);
+                    return l == null || !Number.isFinite(Y(u))
+                      ? []
+                      : [[sx(x), Number.isFinite(Y(l)) ? sy(Y(l)) : h + 18, sy(Y(u))]];
+                  });
+            return (
+              <g key={b}>
+                {v.band && bars.length === pts.length && (
+                  <polygon
+                    fill={color}
+                    opacity=".18"
+                    points={[
+                      ...bars.map(([x, l]) => x + "," + l),
+                      ...bars
+                        .slice()
+                        .reverse()
+                        .map(([x, l, u]) => x + "," + u),
+                    ].join(" ")}
                   />
-                ))}
-              {v.style !== "dots" && (
-                <polyline
-                  stroke={color}
-                  strokeWidth="1.8"
-                  strokeDasharray={i % 2 ? "6 4" : undefined}
-                  fill="none"
-                  points={pts.map(([x, y]) => sx(x) + "," + sy(y, r)).join(" ")}
-                />
-              )}
-              {source.A && pts.length > 0 && (
-                <circle
-                  data-testid={"compare-end-marker-" + (i ? "right" : "left")}
-                  cx={sx(pts.at(-1)[0])}
-                  cy={sy(pts.at(-1)[1])}
-                  r={3}
-                  fill={color}
-                />
-              )}
-              {(v.style !== "line" || pts.length === 1) &&
-                pts.map(([x, y], k) => <circle key={k} cx={sx(x)} cy={sy(y, r)} r="2.5" fill={color} />)}
-            </g>
-          );
-        })}
-      </g>
-    );
-  });
+                )}
+                {(!v.band || bars.length !== pts.length) &&
+                  bars.map(([x, l, u], k) => (
+                    <path
+                      key={k}
+                      d={"M" + x + " " + l + " V" + u + " m-3 0 h6 M" + (x - 3) + " " + l + "h6"}
+                      stroke={color}
+                      opacity=".65"
+                    />
+                  ))}
+                {v.style !== "dots" && (
+                  <polyline
+                    stroke={color}
+                    strokeWidth="1.8"
+                    strokeDasharray={i % 2 ? "6 4" : undefined}
+                    fill="none"
+                    points={pts.map(([x, y]) => sx(x) + "," + sy(y, r)).join(" ")}
+                  />
+                )}
+                {source.A && pts.length > 0 && (
+                  <circle
+                    data-testid={"compare-end-marker-" + (i ? "right" : "left")}
+                    cx={sx(pts.at(-1)[0])}
+                    cy={sy(pts.at(-1)[1])}
+                    r={3}
+                    fill={color}
+                  />
+                )}
+                {(v.style !== "line" || pts.length === 1) &&
+                  pts.map(([x, y], k) => <circle key={k} cx={sx(x)} cy={sy(y, r)} r="2.5" fill={color} />)}
+              </g>
+            );
+          })}
+        </g>
+      );
+    });
+    return { curves, count };
+  }, [visible, width, xa, xb, ya, yb, rr, v.bars, v.band, v.style, v.logY, source.A, id]);
   const svg = (
     <svg
       ref={ref}
@@ -384,9 +405,12 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     const node = ref.current.cloneNode(true) as SVGSVGElement;
     node.querySelectorAll("[data-cursor]").forEach((n) => n.remove());
     const W = pub ? Math.round((options.mm * options.dpi) / 25.4) : Math.round(width * options.scale),
-      height = H + 55 + visible.length * 15,
+      height = H + 56 + (options.legend === "none" ? 0 : visible.length * 15),
       B = Math.round((height / width) * W);
-    if (W * B > 32000000 || W < 100 || W > 16000) throw Error(t("Проверьте размер", "Invalid size"));
+    if (!Number.isFinite(W) || W < 1 || !visible.length)
+      throw Error(t("Проверьте серии и размер", "Check series and size"));
+    if (format === "png" && (W * B > 32000000 || W < 100 || W > 16000))
+      throw Error(t("Проверьте размер", "Invalid size"));
     node.setAttribute("width", String(W));
     node.setAttribute("height", String(B));
     node.setAttribute("viewBox", "0 0 " + width + " " + height);
@@ -396,21 +420,58 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       : pub
         ? "white"
         : getComputedStyle(document.body).backgroundColor;
+    const legend = options.legend === "none" ? [] : visible;
+    const top = options.legend === "top";
+    const nTotal = visible.reduce((n, o) => n + (data.total || o.s.x.length), 0);
+    if (top) node.setAttribute("viewBox", "0 " + -(height - H) + " " + width + " " + height);
     const lines = [
       options.caption,
-      ...visible.map((o) => o.s.label),
+      ...legend.map((o) => o.s.label),
       source?.attemptId || source?.datasetId || "",
-      count + " / " + (data.total || items.reduce((n, o) => n + o.s.x.length, 0)),
+      (source?.warning || "") +
+        " " +
+        count +
+        " / " +
+        nTotal +
+        (count < nTotal ? t(" · показана часть точек", " · subset shown") : ""),
     ];
     lines.forEach((l, i) => {
       const el = document.createElementNS(node.namespaceURI, "text");
       el.setAttribute("x", "16");
-      el.setAttribute("y", String(H + 14 + i * 15));
-      if (i && i <= visible.length) el.setAttribute("fill", colors[visible[i - 1].i % 5]);
+      el.setAttribute("y", String((top ? H - height : H) + 14 + i * 15));
+      if (i && i <= legend.length) el.setAttribute("fill", colors[visible[i - 1].i % 5]);
       el.textContent = l;
+      if (String(l).length * 7 > width - 32) {
+        el.setAttribute("textLength", String(width - 32));
+        el.setAttribute("lengthAdjust", "spacingAndGlyphs");
+      }
       node.append(el);
     });
     let blob = new Blob([new XMLSerializer().serializeToString(node)], { type: "image/svg+xml" });
+    if (format === "pdf") {
+      const mm = pub ? Number(options.mm) : (width * 25.4) / 96;
+      const bridge = (window as any).adeptDesktop;
+      if (!bridge?.plotPdf) {
+        const frame = document.createElement("iframe");
+        frame.style.cssText = "position:fixed;left:-10000px;border:0";
+        document.body.append(frame);
+        const doc = frame.contentDocument;
+        const style = doc.createElement("style");
+        style.textContent =
+          "@page{size:" +
+          mm +
+          "mm " +
+          (mm * height) / width +
+          "mm;margin:0}body{margin:0}svg{display:block;width:100vw;height:100vh;print-color-adjust:exact}";
+        doc.head.append(style);
+        doc.body.append(node);
+        frame.contentWindow.onafterprint = () => frame.remove();
+        frame.contentWindow.print();
+        return;
+      }
+      const bytes = await bridge.plotPdf(await blob.text(), mm, (mm * height) / width);
+      blob = new Blob([new Uint8Array(bytes)], { type: "application/pdf" });
+    }
     if (format === "png") {
       const im = new Image();
       im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(await blob.text());
@@ -455,9 +516,11 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
   return (
     <Frame
       t={t}
+      viewKey={identity}
       name={data.title}
       tools={
         <button
+          data-testid="plot-export"
           onClick={() =>
             edit(options ? null : { pub: false, mm: 160, dpi: 300, scale: 2, caption: data.title })
           }
@@ -522,8 +585,8 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
         ))}
       </div>
       <small>
-        {count} / {data.total || items.reduce((n, o) => n + o.s.x.length, 0)} · {t("исключено", "excluded")}{" "}
-        {excluded} {source?.warning}
+        {count} / {visible.reduce((n, o) => n + (data.total || o.s.x.length), 0)} ·{" "}
+        {t("исключено", "excluded")} {excluded} {source?.warning}
       </small>
       {point && (
         <div className="sc-row">
@@ -571,8 +634,21 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
           <button onClick={() => edit({ ...options, clear: !options.clear })} aria-pressed={!!options.clear}>
             {t("Прозрачный", "Transparent")}
           </button>
-          {["svg", "png", "csv"].map((f) => (
-            <button key={f} onClick={() => output(f).catch((e) => edit({ ...options, error: e.message }))}>
+          <select
+            aria-label={t("Легенда", "Legend")}
+            value={options.legend || "bottom"}
+            onChange={(e) => edit({ ...options, legend: e.target.value })}
+          >
+            <option value="bottom">{t("Легенда внизу", "Legend below")}</option>
+            <option value="top">{t("Легенда вверху", "Legend above")}</option>
+            <option value="none">{t("Без легенды", "No legend")}</option>
+          </select>
+          {["svg", "png", "pdf", "csv"].map((f) => (
+            <button
+              data-testid={"plot-export-" + f}
+              key={f}
+              onClick={() => output(f).catch((e) => edit({ ...options, error: e.message }))}
+            >
               {f.toUpperCase()}
             </button>
           ))}

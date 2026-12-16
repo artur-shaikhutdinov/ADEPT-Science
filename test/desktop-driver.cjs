@@ -5,9 +5,33 @@ const path = require("node:path");
 const { setTimeout: pause } = require("node:timers/promises");
 const folder = process.env.ADEPT_DRIVER;
 
+if (process.env.ADEPT_TEST_DOWNLOADS === "yes") {
+  app.whenReady().then(() => require("electron").session.defaultSession.on("will-download", (_, item) => {
+    item.setSavePath(path.join(folder, path.basename(item.getFilename())));
+  }));
+}
+
+if(process.env.ADEPT_TEST_CSV)require("electron").dialog.showOpenDialog=async()=>({canceled:false,filePaths:[process.env.ADEPT_TEST_CSV]})
+
 function controls(action, payload) {
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const card = byId("attempt-card-R2");
+
+  if(action==="chooseQA"){
+    const select=document.querySelector(".sci select")
+    const opt=Array.from(select.options).find(o=>o.text.includes(payload))
+    if(!opt)throw Error("Data missing")
+    select.value=opt.value;select.dispatchEvent(new Event("change",{bubbles:true}))
+  }
+  if(action==="jumpQA"){
+    const el=document.querySelector(".sc-virtual")
+    el.scrollTop=el.scrollHeight*payload
+  }
+  if(action==="sci"){
+    const el=[...document.querySelectorAll('.sci button,.sci summary')].reverse().find(b=>b.textContent.trim().toLowerCase()===payload.toLowerCase())
+    if(!el)throw Error("No control "+payload)
+    el.click()
+  }
 
   if (action === "accept") {
     const btn = byId("review-accept-R2");
@@ -57,6 +81,15 @@ function controls(action, payload) {
     pending: document.querySelector('[aria-label="Pending review"]')?.textContent ?? null,
     scienceText: document.querySelector('[data-testid="evidence-figure"]')?.textContent,
     plots: document.querySelectorAll('[data-testid="evidence-figure"] svg[role="img"]').length,
+    rowStart:document.querySelector(".sc-virtual tbody td")?.textContent,
+    busySci:[...document.querySelectorAll(".sci button")].some(x=>x.textContent.includes("Cancel")),
+    qaStats:!!document.querySelector(".sci table[aria-label=Statistics]"),
+    sciText:document.querySelector(".sci")?.innerText?.slice(-460),
+    datasets:document.querySelector(".sci select")?.textContent,
+    scienceShort:document.querySelector('.sci')?.textContent?.slice(-500),
+    xOverflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+    stats:document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0,200),
+    charts:document.querySelector('.sci')?.querySelectorAll('svg[role=img]').length,
     gridRows: document.querySelectorAll('[data-testid="evidence-figure"] .sc-scroll tbody tr').length,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
@@ -143,6 +176,8 @@ async function drive() {
       const win = BrowserWindow.getAllWindows()[0];
       if (parsed.action === "close") {
         response = {};
+      } else if (parsed.action === "rendererMemory") {
+        response={kib:app.getAppMetrics().find(m=>m.pid===win.webContents.getOSProcessId()).memory.workingSetSize}
       } else if (parsed.action === "captureHarnesses") {
         await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
         await pause(200);
