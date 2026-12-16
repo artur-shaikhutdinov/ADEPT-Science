@@ -67,22 +67,21 @@ export async function runSandboxedScriptOnce(
       ? `/work/in/${inputFileName}`
       : path.join(attemptIn, inputFileName);
 
-  const spec = prepareSandboxSpawn({
-    runtime: opts.runtime,
-    entrypointLogical,
-    scriptArgs: [containerInputPath],
-    attemptDir: runDir,
-    attemptIn,
-    attemptOut,
-    attemptTmp,
-    grant,
-    extraEnv: {
-      ...(opts.extraEnv ?? {}),
-      ADEPT_INPUT_JSON: containerInputPath,
-    },
-  });
-
   try {
+    const spec = prepareSandboxSpawn({
+      runtime: opts.runtime,
+      entrypointLogical,
+      scriptArgs: [containerInputPath],
+      attemptDir: runDir,
+      attemptIn,
+      attemptOut,
+      attemptTmp,
+      grant,
+      extraEnv: {
+        ...(opts.extraEnv ?? {}),
+        ADEPT_INPUT_JSON: containerInputPath,
+      },
+    });
     return await new Promise<SandboxedScriptRunResult>((resolve, reject) => {
       const child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,

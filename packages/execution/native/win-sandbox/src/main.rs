@@ -623,6 +623,13 @@ fn main() {
         }
     }
 
+    if cfg.use_appcontainer && !use_ext {
+        let error = unsafe { GetLastError() };
+        unsafe { CloseHandle(job) };
+        eprintln!("adept-win-sandbox: AppContainer attribute setup failed: {error}");
+        std::process::exit(4);
+    }
+
     // Prepare NUL stdin for the child so parent stdin can serve as cancel control channel.
     let nul_w = wide("NUL");
     let nul_sa = SECURITY_ATTRIBUTES {
@@ -681,6 +688,7 @@ fn main() {
             &mut pi,
         )
     };
+    let create_error = if created == FALSE { unsafe { GetLastError() } } else { 0 };
     if h_nul != INVALID_HANDLE_VALUE && !h_nul.is_null() {
         unsafe { CloseHandle(h_nul) };
     }
@@ -691,7 +699,7 @@ fn main() {
         unsafe { FreeSid(ac_sid) };
     }
     if created == FALSE {
-        let code = unsafe { GetLastError() };
+        let code = create_error;
         unsafe { CloseHandle(job) };
         eprintln!("adept-win-sandbox: CreateProcessW failed: {code}");
         std::process::exit(5);
