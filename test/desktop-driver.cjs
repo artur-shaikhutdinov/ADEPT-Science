@@ -106,6 +106,22 @@ function controls(action, payload) {
       action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
       textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
     })),
+    wave: !!byId("oscillator-wave"),
+    strip: (() => {
+      const el = document.querySelector(".desk-viewport");
+      if (!el) return null;
+      const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+      const mid = box => box && box.y + box.height / 2;
+      const right = rect('[data-testid="right-inspector"] .tabs');
+      return {
+        offset: el.scrollLeft, scrollbar: getComputedStyle(el).scrollbarWidth,
+        history: ["desk-back","desk-forward","desk-chat"].map(id => byId(id).getBoundingClientRect().x),
+        arrows: !!byId("scroll-tabs-right"),
+        start: byId("scroll-tabs-left")?.disabled, end: byId("scroll-tabs-right")?.disabled,
+        headers: right && Math.abs(right.bottom - rect(".desk-tabs").bottom),
+        cross: Math.abs(mid(rect(".desk-tab-close svg")) - mid(rect(".desk-tab-title")))
+      };
+    })(),
     tabCount:document.querySelectorAll('.desk-tab').length,
     closeCount:document.querySelectorAll('.desk-tab-close').length,
     chatActive:byId('desk-chat')?.getAttribute("aria-pressed")==="true",

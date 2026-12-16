@@ -590,5 +590,7 @@
   "stand.exactX": "Exact X after unit conversion, without interpolation",
   "stand.back": "Back",
   "stand.forward": "Forward",
-  "stand.resetMapping": "Edit mapping"
+  "stand.resetMapping": "Edit mapping",
+  "stand.scrollLeft": "Scroll tabs left",
+  "stand.scrollRight": "Scroll tabs right"
 }

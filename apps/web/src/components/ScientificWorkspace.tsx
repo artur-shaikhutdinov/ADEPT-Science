@@ -1,4 +1,11 @@
 import {
+  ChevronLeft,
+  ChevronRight,
+  X,
+  ArrowLeft,
+  ArrowRight,
+} from "lucide-react";
+import {
   captureScienceViews,
   restoreScienceViews,
 } from "../lib/scientificSelection.ts";
@@ -475,6 +482,141 @@ export function Compact({ ev, onOpen }) {
     </div>
   );
 }
+function TabStrip({
+  children,
+  t,
+  active,
+}: {
+  children: React.ReactNode;
+  t: (id: string) => string;
+  active: string;
+}) {
+  const holder = React.useRef<HTMLDivElement>(null);
+  const viewport = React.useRef<HTMLDivElement>(null);
+  const track = React.useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [edges, setEdges] = useState({ left: true, right: true });
+
+  const measure = React.useCallback(() => {
+    const el = viewport.current!;
+    const next = {
+      left: el.scrollLeft <= 0.5,
+      right: el.scrollWidth - el.clientWidth - el.scrollLeft <= 1,
+    };
+    setEdges((prev) =>
+      prev.left === next.left && prev.right === next.right ? prev : next,
+    );
+  }, []);
+  React.useLayoutEffect(() => {
+    const rail = holder.current!,
+      row = track.current!;
+    // Measure the space before the arrow buttons take their share.
+    const resize = () => {
+      setOverflow(row.scrollWidth > rail.clientWidth);
+      measure();
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(rail);
+    observer.observe(row);
+    observer.observe(viewport.current!);
+    resize();
+    return () => observer.disconnect();
+  }, [measure]);
+
+  React.useLayoutEffect(() => {
+    const row = track.current!,
+      el = viewport.current!;
+    const reveal = () => {
+      const tab = row.querySelector<HTMLElement>('[aria-current="true"]');
+      if (tab) {
+        const a = tab.getBoundingClientRect(),
+          b = el.getBoundingClientRect();
+        if (a.left < b.left) el.scrollLeft += a.left - b.left;
+        else if (a.right > b.right) el.scrollLeft += a.right - b.right;
+      }
+      measure();
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(el);
+    reveal();
+    return () => observer.disconnect();
+  }, [active, overflow, measure]);
+
+  // A cropped title must never leave an orphan close button next to Chat.
+  const count = React.Children.count(children);
+  React.useLayoutEffect(() => {
+    const root = viewport.current!;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          entry.target.parentElement?.classList.toggle(
+            "desk-tab-clipped",
+            entry.intersectionRatio < 0.5,
+          );
+        }
+      },
+      { root, threshold: 0.5 },
+    );
+    root
+      .querySelectorAll(".desk-tab-title")
+      .forEach((title) => observer.observe(title));
+    return () => observer.disconnect();
+  }, [count]);
+
+  function shift(direction: number) {
+    const el = viewport.current!;
+    el.scrollBy({
+      left: direction * Math.max(32, el.clientWidth - 40),
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
+  }
+
+  return (
+    <div className="desk-strip" ref={holder}>
+      <div
+        className="desk-viewport"
+        ref={viewport}
+        onScroll={measure}
+        onFocusCapture={(event) =>
+          event.target
+            .closest(".desk-tab")
+            ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+        }
+      >
+        <div className="desk-track" ref={track}>
+          {children}
+        </div>
+      </div>
+      {overflow && (
+        <div className="desk-scroll-controls">
+          <button
+            type="button"
+            data-testid="scroll-tabs-left"
+            disabled={edges.left}
+            aria-label={t("stand.scrollLeft")}
+            title={t("stand.scrollLeft")}
+            onClick={() => shift(-1)}
+          >
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid="scroll-tabs-right"
+            disabled={edges.right}
+            aria-label={t("stand.scrollRight")}
+            title={t("stand.scrollRight")}
+            onClick={() => shift(1)}
+          >
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Desk({ children }) {
   const {
     current,
@@ -503,14 +645,12 @@ export function Desk({ children }) {
     });
   const [drag, move] = useState(""),
     [menu, show] = useState(false);
-  useEffect(() => {
-    document
-      .querySelector('.desk-tab[aria-current="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [current?.key]);
   return (
     <div className="pane center-pane">
-      {(tabs.length > 0 || closed || manager.canBack() || manager.canForward()) && (
+      {(tabs.length > 0 ||
+        closed ||
+        manager.canBack() ||
+        manager.canForward()) && (
         <div className="desk-tabs">
           <button
             aria-label={t("stand.back")}
@@ -518,7 +658,7 @@ export function Desk({ children }) {
             disabled={!manager.canBack()}
             onClick={() => history(false)}
           >
-            ←
+            <ArrowLeft size={15} aria-hidden="true" />
           </button>
           <button
             aria-label={t("stand.forward")}
@@ -526,7 +666,7 @@ export function Desk({ children }) {
             disabled={!manager.canForward()}
             onClick={() => history(true)}
           >
-            →
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
           <button
             data-testid="desk-chat"
@@ -535,68 +675,72 @@ export function Desk({ children }) {
           >
             {t("stand.Chat")}
           </button>
-          {tabs.map((tab) => (
-            <div
-              className="desk-tab"
-              key={tab.key}
-              aria-current={current === tab}
-            >
-              <button
-                className="desk-tab-title"
-                title={displayName(tab.left)}
-                aria-pressed={current === tab}
-                draggable
-                onDragStart={() => move(tab.key)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  const next = tabs.slice(),
-                    i = next.findIndex((x) => x.key === drag);
-                  if (i < 0) return;
-                  next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
-                  set({
-                    ...state,
-                    tabs: next.sort(
-                      (a, b) => Number(!!b.pin) - Number(!!a.pin),
-                    ),
-                  });
-                }}
-                onClick={() => navigate(tab.key)}
-                onAuxClick={(e) => {
-                  if (e.button === 1) close(tab);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  navigate(tab.key);
-                  show(true);
-                }}
+          <TabStrip active={current?.key ?? ""} t={t}>
+            {tabs.map((tab) => (
+              <div
+                className="desk-tab"
+                key={tab.key}
+                aria-current={current === tab}
               >
-                {tab.pin ? "◆ " : ""}
-                {displayName(tab.left)}
-                {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
-              </button>
-              <button
-                type="button"
-                className="desk-tab-close"
-                data-testid={
-                  tab.compare ? "close-comparison" : "close-artifact"
-                }
-                aria-label={[
-                  t("stand.Close"),
-                  displayName(tab.left),
-                  tab.compare ? "↔ " + (tab.right?.label || "B") : "",
-                ]
-                  .join(" ")
-                  .trim()}
-                title={t("stand.Close") + (current === tab ? " (Ctrl+W)" : "")}
-                onClick={() => {
-                  show(false);
-                  close(tab);
-                }}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+                <button
+                  className="desk-tab-title"
+                  title={displayName(tab.left)}
+                  aria-pressed={current === tab}
+                  draggable
+                  onDragStart={() => move(tab.key)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    const next = tabs.slice(),
+                      i = next.findIndex((x) => x.key === drag);
+                    if (i < 0) return;
+                    next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
+                    set({
+                      ...state,
+                      tabs: next.sort(
+                        (a, b) => Number(!!b.pin) - Number(!!a.pin),
+                      ),
+                    });
+                  }}
+                  onClick={() => navigate(tab.key)}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) close(tab);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    navigate(tab.key);
+                    show(true);
+                  }}
+                >
+                  {tab.pin ? "◆ " : ""}
+                  {displayName(tab.left)}
+                  {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
+                </button>
+                <button
+                  type="button"
+                  className="desk-tab-close"
+                  data-testid={
+                    tab.compare ? "close-comparison" : "close-artifact"
+                  }
+                  aria-label={[
+                    t("stand.Close"),
+                    displayName(tab.left),
+                    tab.compare ? "↔ " + (tab.right?.label || "B") : "",
+                  ]
+                    .join(" ")
+                    .trim()}
+                  title={
+                    t("stand.Close") + (current === tab ? " (Ctrl+W)" : "")
+                  }
+                  onClick={() => {
+                    show(false);
+                    close(tab);
+                  }}
+                >
+                  <X size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </TabStrip>
         </div>
       )}
       {msg && <button onClick={() => error("")}>{msg} ×</button>}

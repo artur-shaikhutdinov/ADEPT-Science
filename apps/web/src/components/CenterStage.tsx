@@ -5,7 +5,6 @@ import {
   Atom,
   CheckCircle2,
   ClipboardList,
-  FlaskConical,
   FolderOpen,
   Loader2,
   MessageSquarePlus,
@@ -294,7 +293,11 @@ export function CenterStage(props: Props) {
                 <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
                 <div className="tutorial-grid">
                   <article className="tutorial" data-testid="tutorial-oscillator">
-                    <FlaskConical size={20} className="accent-icon" />
+                    <svg className="accent-icon" data-testid="oscillator-wave" aria-hidden="true"
+                      width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round">
+                      <path d="M2 12H22" strokeDasharray="2 3" opacity=".5" />
+                      <path d="M2 12C3.67 4.67 5.33 4.67 7 12S10.33 19.33 12 12S15.33 4.67 17 12S20.33 19.33 22 12" strokeWidth="1.9" />
+                    </svg>
                     <strong>{t("welcome.sampleOscillatorTitle")}</strong>
                     <p>{t("welcome.sampleOscillatorDesc")}</p>
                     <button disabled={props.busy || !props.connected} onClick={props.onOpenSampleProject}

@@ -590,5 +590,7 @@
   "stand.exactX": "Точные совпадения X после перевода единиц, без интерполяции",
   "stand.back": "Назад",
   "stand.forward": "Вперёд",
-  "stand.resetMapping": "Изменить сопоставление"
+  "stand.resetMapping": "Изменить сопоставление",
+  "stand.scrollLeft": "Прокрутить вкладки влево",
+  "stand.scrollRight": "Прокрутить вкладки вправо"
 }
