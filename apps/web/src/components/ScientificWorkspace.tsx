@@ -1,6 +1,6 @@
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext } from "react";
-import { Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
+import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
 import { save } from "../lib/plot/sample.ts";
@@ -10,6 +10,11 @@ import "./desk.css";
 import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
 type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
+function displayName(item?: Ref) {
+  if (!item) return "";
+  const id = item.attemptId ?? ("rev " + item.revision);
+  return id === item.label ? id : id + " · " + item.label;
+}
 const keyOf = (a: Ref) =>
   JSON.stringify([
     a.projectId,
@@ -245,7 +250,7 @@ export function DeskProvider({
         inspect,
       }}
     >
-      {children}
+      <FieldLocale.Provider value={locale}>{children}</FieldLocale.Provider>
     </Context.Provider>
   );
 }
@@ -399,7 +404,7 @@ export function Desk({ children }) {
               }}
             >
               {tab.pin ? "◆ " : ""}
-              {tab.left.attemptId} {tab.left.label}
+              {displayName(tab.left)}
               {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
             </button>
           ))}
@@ -499,7 +504,7 @@ function Resource({ item }: { item: Ref }) {
   return (
     <>
       <h3>
-        {item.attemptId} · {item.label}
+        {displayName(item)}
       </h3>
       {value.manifest.metadata?.educational && (
         <strong>{t("stand.Teachingexample")}</strong>
@@ -547,7 +552,7 @@ function Picker({ side, item, select }: any) {
   return (
     <section>
       <strong>
-        {side} · {item?.attemptId || item?.datasetId} {item?.label}
+        {side} · {displayName(item)}
       </strong>
       <div className="sc-row">
         <select
@@ -581,7 +586,7 @@ function Picker({ side, item, select }: any) {
             <option value="">{t("stand.Select")}</option>
             {value.map((a) => (
               <option key={keyOf(a)} value={keyOf(a)}>
-                {a.attemptId || "rev " + a.revision} · {a.label} ·{" "}
+                {displayName(a)} ·{" "}
                 {a.artifactId || a.kind}
               </option>
             ))}

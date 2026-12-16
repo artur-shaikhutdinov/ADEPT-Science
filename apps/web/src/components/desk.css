@@ -98,3 +98,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+@media (max-height: 380px) {
+  .desk-tabs { padding-block: 0; }
+  .d-body > .sc-row:first-child { padding-block: 0; }
+  .d-scroll { padding: 0 6px 6px; }
+  .d-scroll .sc-row { padding-block: 2px; }
+  .d-pair > section { padding: 4px; }
+}

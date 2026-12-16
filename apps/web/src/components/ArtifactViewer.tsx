@@ -41,12 +41,19 @@ export function useLoad<T>(key: string, read: () => Promise<T>) {
       ),
   };
 }
+export const FieldLocale = React.createContext<"en" | "ru">("en");
 export function Fields({ data }: { data: Record<string, unknown> }) {
+  const locale = React.useContext(FieldLocale);
+  const label = (key: string) => {
+    const id = "stand.field." + key;
+    const name = translate(locale, id as Parameters<typeof translate>[1]);
+    return name === id ? key : name;
+  };
   return (
     <dl className="d-fields">
       {Object.entries(data).map(([k, v]) => (
         <React.Fragment key={k}>
-          <dt>{k}</dt>
+          <dt title={k}>{label(k)}</dt>
           <dd>
             {v == null ? (
               "—"
@@ -56,7 +63,7 @@ export function Fields({ data }: { data: Record<string, unknown> }) {
                 <pre>{JSON.stringify(v, null, 2)}</pre>
               </details>
             ) : (
-              String(v)
+              typeof v === "boolean" ? label(String(v)) : String(v)
             )}
           </dd>
         </React.Fragment>

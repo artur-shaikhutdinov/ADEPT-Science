@@ -89,7 +89,7 @@ try {
     await win.state((s) => s.availableB?.includes("GUM2"), "second catalog");
     await win.run("selectArtifact", { id: "pick-B", label: "GUM2" });
     const observed = await win.state(
-      (s) => s.deskError || s.desk?.includes("convertedRight"),
+      (s) => s.deskError || s.desk?.includes("B in units of A"),
       "comparison result",
     );
     assert.ok(!observed.deskError, observed.deskError);
