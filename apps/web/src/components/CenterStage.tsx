@@ -292,37 +292,26 @@ export function CenterStage(props: Props) {
 
               <div className="welcome-section">
                 <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
-                <button onClick={props.openImport}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}</button>
-                <div className="welcome-sample-card">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: 1 }}>
-                    <div className="row" style={{ gap: 6 }}>
-                      <FlaskConical size={14} className="accent-icon" />
-                      <strong>{t("welcome.sampleOscillatorTitle")}</strong>
-                      <span className="pill warn">{t("welcome.sampleBadge")}</span>
-                    </div>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {t("welcome.sampleOscillatorDesc")}
-                    </span>
-                  </div>
-                  <div className="row">
-                    <button
-                      type="button"
-                      disabled={props.busy || !props.connected}
-                      onClick={props.onOpenSampleProject}
-                      data-testid="btn-open-sample-project"
-                    >
-                      <span>{t("welcome.openSampleBtn")}</span>
-                    </button><GalleryButton/>
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={props.busy || !props.connected}
-                      onClick={props.onVerifyStore}
-                    >
-                      <ShieldCheck size={13} />
-                      <span>{t("topbar.verify")}</span>
-                    </button>
-                  </div>
+                <div className="tutorial-grid">
+                  <article className="tutorial" data-testid="tutorial-oscillator">
+                    <FlaskConical size={20} className="accent-icon" />
+                    <strong>{t("welcome.sampleOscillatorTitle")}</strong>
+                    <p>{t("welcome.sampleOscillatorDesc")}</p>
+                    <button disabled={props.busy || !props.connected} onClick={props.onOpenSampleProject}
+                      data-testid="btn-open-sample-project">{t("welcome.openSampleBtn")} →</button>
+                  </article>
+                  <article className="tutorial" data-testid="tutorial-gallery">
+                    <span className="accent-icon" aria-hidden="true">Σ</span>
+                    <strong>{t("stand.ScientificWorkbench")}</strong>
+                    <p>{t("welcome.galleryDesc")}</p>
+                    <GalleryButton disabled={props.busy || !props.connected}/>
+                  </article>
+                </div>
+                <div className="project-tools">
+                  <button onClick={props.openImport}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}</button>
+                  <button type="button" className="ghost" disabled={props.busy || !props.connected} onClick={props.onVerifyStore}>
+                    <ShieldCheck size={13}/>{t("topbar.verify")}
+                  </button>
                 </div>
               </div>
             </div>

@@ -209,6 +209,7 @@ function AppInner() {
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
+  const [deskRestore, setDeskRestore] = React.useState<{target: ScientificSelection} | null>(null);
   const [scienceEpoch,setScienceEpoch]=React.useState(0)
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -1646,6 +1647,7 @@ function AppInner() {
     if (sel.projectId !== activeProjectRef.current) {
       await subscribeToProject(sel.projectId);
     }
+    setDeskRestore({target:sel});
     restoreScienceViews(sel.scienceViews)
     setScienceEpoch(v=>v+1)
     if (sel.filter !== undefined) setFilter(sel.filter);
@@ -1657,8 +1659,9 @@ function AppInner() {
       setCompareRightId(sel.compare.rightAttemptId);
       setCompareMode(sel.compare.mode);
     }
-    setRightRailOpen(true);
+    setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
     setInspectorTab(sel.inspectorTab);
+    if (sel.workspaceTab) return;
     if (["attempt","compare","graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
       await handleLoadEvidence(sel.objectId, {
         pushHistory: false,
@@ -2312,6 +2315,8 @@ function AppInner() {
           )}
 
           <DeskProvider key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
+          manager={selectionRef.current} restore={deskRestore} historyBack={handleNavBack} historyForward={handleNavForward}
+          onHistoryChange={()=>setNavVersion(v=>v+1)} epoch={scienceEpoch}
           openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
           back={tid=>{const th=projectThreads.find(x=>x.threadId===tid);if(th&&tid!==activeThreadId){useAppStore.getState().setActiveThreadId(activeProjectId,tid);setStreamItems(th.items)}}}
           openGallery={async()=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind:"gallery"});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>

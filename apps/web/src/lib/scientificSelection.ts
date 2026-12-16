@@ -28,6 +28,7 @@ export type ScientificSelection = {
   graphViewport?: GraphViewportState;
   artifactId?: string;
   workspaceTabId?:string;
+  workspaceTab?: WorkspaceTab;
   mode?:"compact"|"center"|"fullscreen";
   scienceViews?:Record<string,unknown>;
   graphDepth?: 1 | 2 | 3 | "all";
@@ -83,6 +84,12 @@ export class ScientificSelectionManager {
 
   getCurrent(): ScientificSelection | null {
     return this.current;
+  }
+
+  forgetWorkspaceTab(projectId: string, key: string) {
+    const keep = (item: ScientificSelection) => item.projectId !== projectId || item.workspaceTabId !== key;
+    this.backStack = this.backStack.filter(keep);
+    this.forwardStack = this.forwardStack.filter(keep);
   }
 
   canBack(): boolean {

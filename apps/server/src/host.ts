@@ -725,6 +725,24 @@ export class HostServer {
         else if(!(a.semanticId&&a.semanticId===b.semanticId)&&!p.confirmed)report.reason="confirm_semantics"
         else report.quantity=(await this.science.call<any>("quantity.compare",{pairs:[[a,b]]})).items[0]
       }
+      if (allowed && p.query && [a.kind,b.kind].includes("figure") && [a.kind,b.kind].includes("table")) {
+        const i = a.kind === "figure" ? 0 : 1;
+        const fig = i === 0 ? a : b, table = i === 0 ? b : a;
+        const {seriesId, x, y, confirmAxes} = p.query;
+        if (!fig.seriesDigest || !fig.xAxis || !fig.yAxis || !seriesId || x===y || !confirmAxes)
+          throw new ServiceError("INVALID_REQUEST", "Confirm numeric axes and select a series");
+        for (const [id, axis] of [[x,fig.xAxis],[y,fig.yAxis]]) {
+          const col = table.columns.find(c=>c.id===id);
+          if (!col || !["integer","number"].includes(col.type) ||
+              (col.semanticId && axis.semanticId && col.semanticId !== axis.semanticId))
+            throw new ServiceError("INVALID_REQUEST","Incompatible axis or column");
+        }
+        const pair = (name,id) => i===0 ? [name,id] : [id,name];
+        report.query = {seriesId,x,y,confirmAxes:true,keys:[pair("x",x)],columns:[pair("y",y)]};
+        report.seriesDigest = fig.seriesDigest;
+        report.axes = [fig.xAxis,fig.yAxis];
+        report.table = await compareTables(owner,projects,req.method,{...p,query:report.query});
+      }
       if(a.kind==="table"&&b.kind==="table"&&allowed&&p.query){
         report.columns=[a.columns,b.columns]
         report.query=p.query

@@ -430,11 +430,29 @@ def comparison(p):
         return round((s*scales[side]+(float(q.get('offsetSeconds',0)) if side=='b' else 0))*1e6)
     scales={}
     if time and (col(0,time[0])['type']=='datetime')!=(col(1,time[1])['type']=='datetime'):raise ValueError('Different time bases')
+    mixed=any('seriesFile' in side for side in p['sides'])
     for l,r in keys:
         a,b=col(0,l),col(1,r)
+        if mixed:
+            sx,offset=factor(a.get('unit') or '1',b.get('unit') or '1')
+            continue
         if (a['type'],a.get('unit'))!=(b['type'],b.get('unit')):raise ValueError('Key types and units must match')
     for i,side in enumerate('ab'):
-        con.execute('attach database ? as src'+side,(p['sides'][i]['db'],))
+        descriptor=p['sides'][i]
+        if 'seriesFile' in descriptor:
+            with open(descriptor['seriesFile'],encoding='utf8') as stream:
+                payload=json.load(stream)
+            series=[s for s in payload['series'] if s['id']==q['seriesId']]
+            if len(series)!=1:raise ValueError('Unknown or duplicate series')
+            xs,ys=series[0]['x'],series[0]['y']
+            if len(xs)!=len(ys):raise ValueError('Series length mismatch')
+            for j,axis in enumerate(('xAxis','yAxis')):
+                if (payload[axis].get('unit') or '1')!=cols[i][j]['unit']:raise ValueError('Axis unit mismatch')
+            con.execute("attach database '' as src"+side)
+            con.execute('create table src'+side+'.t(c0 real,c1 real)')
+            con.executemany('insert into src'+side+'.t values(?,?)',zip(xs,ys))
+        else:
+            con.execute('attach database ? as src'+side,(descriptor['db'],))
         con.execute('create table '+side+'(id integer primary key,k text,t integer)')
         ki=[pos(i,k[i]) for k in keys]
         ti=pos(i,time[i]) if time else None
@@ -443,6 +461,14 @@ def comparison(p):
         fields=ki+([ti] if time else [])
         def entries():
             for row in con.execute('select rowid,'+','.join('c'+str(j) for j in fields)+' from src'+side+'.t'):
+                if mixed:
+                    value=row[1]
+                    if value is not None:
+                        value=float(value) if i==0 else value*sx+offset
+                        if not math.isfinite(value):raise ValueError('Invalid X')
+                        value=value or 0.0
+                    yield row[0],json.dumps(value) if value is not None else None,0
+                    continue
                 yield row[0],json.dumps(row[1:len(ki)+1]) if None not in row[1:] else None,stamp(row[-1],side) if time else 0
         con.executemany('insert into '+side+' values(?,?,?)',entries())
         con.execute('create index keys'+side+' on '+side+'(k,t)')
@@ -467,8 +493,9 @@ def comparison(p):
         a,b=col(0,l),col(1,r)
         numeric=all(c['type'] in ('number','integer') for c in (a,b))
         try:
-            cv=factor(a.get('unit','1'),b.get('unit','1')) if numeric else (1,0) if a['type']==b['type'] else None
+            cv=factor(a.get('unit') or '1',b.get('unit') or '1') if numeric else (1,0) if a['type']==b['type'] else None
         except Exception:cv=None
+        if mixed and not cv:raise ValueError('Incompatible Y units')
         pairs.append((pos(0,l),pos(1,r),l,r,numeric,cv))
     manual=q.get('manual',{})
     if manual and not time:raise ValueError('Overrides require time mode')
