@@ -309,6 +309,18 @@ export function buildWindowsSpawn(opts: {
 
   const useAppContainer = probe.driver === "win-job-appcontainer" && grant.network === "deny";
   const entrypointFile = path.join(attemptIn, entrypointLogical);
+  let executable = runtimeExe;
+  if (useAppContainer && opts.runtime === "node" && process.versions.electron) {
+    // Chromium rejects installation directories with a private AppContainer
+    // ACE. Give this attempt a private, read-only Node runtime instead.
+    const runtimeDir = path.join(path.dirname(attemptIn), "electron-runtime");
+    fs.mkdirSync(runtimeDir);
+    executable = path.join(runtimeDir, path.basename(runtimeExe));
+    for (const name of [path.basename(runtimeExe), "icudtl.dat", "snapshot_blob.bin", "v8_context_snapshot.bin", "ffmpeg.dll"]) {
+      const source = path.join(path.dirname(runtimeExe), name);
+      if (fs.existsSync(source)) fs.copyFileSync(source, path.join(runtimeDir, name), fs.constants.COPYFILE_EXCL);
+    }
+  }
 
   const systemRoot = process.env.SystemRoot || "C:\\Windows";
   const innerEnv: Record<string, string> = {
@@ -317,7 +329,7 @@ export function buildWindowsSpawn(opts: {
     ...(opts.runtime === "node" && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     WINDIR: systemRoot,
     COMSPEC: process.env.ComSpec || path.join(systemRoot, "System32", "cmd.exe"),
-    PATH: [path.dirname(runtimeExe), path.join(systemRoot, "System32"), systemRoot].join(";"),
+    PATH: [path.dirname(executable), path.join(systemRoot, "System32"), systemRoot].join(";"),
     ADEPT_INPUT_DIR: attemptIn,
     ADEPT_OUTPUT_DIR: attemptOut,
     PYTHONPATH: attemptIn,
@@ -336,12 +348,12 @@ export function buildWindowsSpawn(opts: {
 
   if (useAppContainer) {
     helperArgs.push("--appcontainer", "--profile", PROFILE_NAME);
-    const roSet = new Set<string>([attemptIn, path.dirname(runtimeExe)]);
-    try {
-      roSet.add(path.dirname(fs.realpathSync(runtimeExe)));
-    } catch {}
-    for (const ro of roSet) {
-      if (ro !== probedPythonDir || ro === attemptIn) helperArgs.push("--ro", ro);
+    helperArgs.push("--ro", attemptIn);
+    if (opts.runtime === "python") {
+      const dirs = new Set([path.dirname(executable), path.dirname(fs.realpathSync(executable))]);
+      for (const dir of dirs) if (dir !== probedPythonDir) helperArgs.push("--ro", dir);
+    } else if (executable !== runtimeExe) {
+      helperArgs.push("--ro", path.dirname(executable));
     }
     helperArgs.push("--rw", attemptOut, "--rw", attemptTmp);
   }
@@ -352,7 +364,7 @@ export function buildWindowsSpawn(opts: {
   const moduleArgs = useAppContainer && opts.runtime === "node"
     ? ["--preserve-symlinks-main", "--preserve-symlinks"]
     : [];
-  helperArgs.push("--", runtimeExe, ...moduleArgs, ...runtimeArgs, entrypointFile, ...scriptArgs);
+  helperArgs.push("--", executable, ...moduleArgs, ...runtimeArgs, entrypointFile, ...scriptArgs);
 
   let report: SandboxReport = probe;
   if (!useAppContainer && probe.driver === "win-job-appcontainer") {

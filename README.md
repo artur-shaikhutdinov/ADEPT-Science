@@ -8,7 +8,7 @@ It provides a single host control plane for orchestrating AI coding/research age
 
 [PR #42](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/42) · [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/42/checks). Based on [#41](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/41), merged as `d1e293b` with [green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49701588911).
 
-The Windows launcher supplies a per-attempt `LOCALAPPDATA` for the AppContainer environment. Its Python probe checks the actual token and writes a temporary file before reporting `win-job-appcontainer`. Both native helpers stop if the security attributes cannot be installed. Node uses the frozen entry path without requesting drive-root access. To inspect the active driver, use `adept sandbox-probe PROJECT` on a freshly started host.
+The Windows launcher supplies a per-attempt `LOCALAPPDATA` for the AppContainer environment. Its Python probe checks the actual token and writes a temporary file before reporting `win-job-appcontainer`. Both native helpers stop if the security attributes cannot be installed. Node uses the frozen entry path without requesting drive-root access. Packaged Node runs use a temporary read-only Electron runtime so that the installation directory keeps its original permissions. To inspect the active driver, use `adept sandbox-probe PROJECT` on a freshly started host.
 
 ## V-06.3-C.1 · Desktop save dialog
 

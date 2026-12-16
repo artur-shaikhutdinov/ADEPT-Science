@@ -163,6 +163,7 @@ export class ScriptSupervisor {
       const attemptDir = path.join(this.attemptsRoot, attemptId);
       cleanupDirectory(path.join(attemptDir, "in"));
       cleanupDirectory(path.join(attemptDir, "tmp"));
+      cleanupDirectory(path.join(attemptDir, "electron-runtime"));
 
       this.project.commit({
         requestId: `reconcile/${attemptId}/unknown`,
@@ -514,6 +515,7 @@ export class ScriptSupervisor {
 
       cleanupDirectory(run.attemptIn);
       cleanupDirectory(run.attemptTmp);
+      cleanupDirectory(path.join(run.attemptDir, "electron-runtime"));
       cleanupDirectory(run.attemptOut);
 
       this.writeStateFile(run.attemptId, {
