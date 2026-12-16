@@ -1,4 +1,5 @@
 export type ScientificObjectKind =
+  | "dataset" | "dataset_revision" | "manuscript_fragment" | "citation" | "claim" | "dead_end"
   | "thread"
   | "attempt"
   | "artifact"
@@ -25,6 +26,9 @@ export type ScientificSelection = {
   scrollPosition?: number;
   filter?: string;
   graphViewport?: GraphViewportState;
+  artifactId?: string;
+  workspaceTabId?:string;
+  mode?:"compact"|"center"|"fullscreen";
   scienceViews?:Record<string,unknown>;
   graphDepth?: 1 | 2 | 3 | "all";
   graphFullscreen?: boolean;
@@ -48,6 +52,8 @@ function sameSelection(a: ScientificSelection | null, b: ScientificSelection): b
   if (!a) return false;
   return (
     a.projectId === b.projectId &&
+    a.threadId === b.threadId && a.artifactId===b.artifactId &&
+    a.workspaceTabId===b.workspaceTabId && a.mode===b.mode &&
     a.objectKind === b.objectKind &&
     a.objectId === b.objectId &&
     a.inspectorTab === b.inspectorTab &&
@@ -234,3 +240,26 @@ export function captureScienceViews(){
 }
 export function restoreScienceViews(values?:Record<string,unknown>){restored=values??{}}
 export function initialScienceView(key:string){return restored[key] as any}
+
+export type WorkspaceRef = {
+  projectId: string;
+  digest: string;
+  label: string;
+  kind: string;
+  attemptId?: string;
+  artifactId?: string;
+  inputRevision?: string;
+  datasetId?: string;
+  revision?: number;
+  schemaDigest?: string;
+};
+export type WorkspaceTab = {
+  key: string;
+  left: WorkspaceRef;
+  right?: WorkspaceRef;
+  pin?: boolean;
+  compare?: boolean;
+  thread?: string;
+  anchor?: { id?: string; top: number; offset: number };
+  params?: any;
+};

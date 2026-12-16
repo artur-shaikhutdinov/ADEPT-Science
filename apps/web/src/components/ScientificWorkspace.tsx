@@ -1,0 +1,1288 @@
+import React, { useState, useEffect, useContext } from "react";
+import { Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
+import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
+import { Plot, useView } from "./ScientificPlot/Plot.tsx";
+import { save } from "../lib/plot/sample.ts";
+import { translate } from "../i18n/index.ts";
+import "./desk.css";
+
+import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
+type State = { tabs: Tab[]; active: string };
+export const Context = React.createContext<any>(null);
+const keyOf = (a: Ref) =>
+  JSON.stringify([
+    a.projectId,
+    a.attemptId,
+    a.artifactId,
+    a.inputRevision,
+    a.datasetId,
+    a.revision,
+    a.schemaDigest,
+    a.digest,
+  ]);
+const fromData = (projectId, d): Ref => ({
+  projectId,
+  kind: "table",
+  datasetId: d.datasetId,
+  revision: d.revision,
+  schemaDigest: d.schemaDigest,
+  digest: d.digest,
+  label: d.label,
+});
+const fromArtifact = (projectId, ev, a): Ref => ({
+  projectId,
+  kind: a.kind,
+  attemptId: ev.manifest.attempt.attemptId,
+  inputRevision: ev.manifest.attempt.inputRevision,
+  artifactId: a.artifactId,
+  digest: a.digest,
+  label: a.label,
+});
+const wrap =
+  (client, pid) =>
+  (method, params = {}) =>
+    client.request(method, params, {
+      projectId: pid,
+      requestId: crypto.randomUUID(),
+    });
+const stream = () =>
+  document.querySelector<HTMLElement>('[data-testid="turn-stream"]');
+function capture() {
+  const el = stream(),
+    row =
+      el &&
+      Array.from(el.querySelectorAll<HTMLElement>("[data-msg]")).find(
+        (r) =>
+          r.getBoundingClientRect().bottom > el.getBoundingClientRect().top,
+      );
+  return {
+    id: row?.dataset.msg,
+    top: el?.scrollTop || 0,
+    offset: row
+      ? row.getBoundingClientRect().top - el.getBoundingClientRect().top
+      : 0,
+  };
+}
+function readState(key: string): State {
+  try {
+    const x = JSON.parse(localStorage.getItem(key));
+    if (
+      Array.isArray(x?.tabs) &&
+      x.tabs.length <= 20 &&
+      x.tabs.every((a) => a?.left?.digest && typeof a.key === "string")
+    )
+      return x;
+  } catch {}
+  return { active: "", tabs: [] };
+}
+export function DeskProvider({
+  pid,
+  tid,
+  client,
+  projects,
+  locale,
+  children,
+  back,
+  openGallery,
+  hideRail,
+  openAttempt,
+}: any) {
+  const storage = "adept.scientificWorkspace.v2:" + pid;
+  const [state, set] = useState(() => readState(storage)),
+    [closed, remember] = useState<Tab>();
+  const [trail, record] = useState<{ past: string[]; future: string[] }>({
+    past: [],
+    future: [],
+  });
+  const [point, inspect] = useState(null);
+  const [msg, error] = useState("");
+  const { tabs, active } = state;
+  const current = tabs.find((x) => x.key === active);
+  const t = (key, en?) =>
+    en === undefined ? translate(locale, key) : locale === "ru" ? key : en;
+  useEffect(() => {
+    try {
+      localStorage.setItem(storage, JSON.stringify(state));
+    } catch {}
+  }, [state, storage]);
+  const patch = (change) =>
+    set((old) => ({
+      ...old,
+      tabs: old.tabs.map((a) => (a.key === active ? { ...a, ...change } : a)),
+    }));
+  const navigate = (key: string) => {
+    if (key !== active)
+      record((x) => ({ past: [...x.past, active].slice(-50), future: [] }));
+    set((s) => ({ ...s, active: key }));
+  };
+  function history(forward = false) {
+    const valid = (k: string) => !k || tabs.some((x) => x.key === k);
+    const from = (forward ? trail.future : trail.past).filter(valid),
+      key = from.pop();
+    if (key === undefined) return;
+    record(
+      forward
+        ? { past: [...trail.past, active], future: from }
+        : { past: from, future: [...trail.future, active] },
+    );
+    if (!key) chat(false);
+    else set((s) => ({ ...s, active: key }));
+  }
+  useEffect(() => {
+    inspect(null);
+  }, [active]);
+  function chat(push = true) {
+    if (current?.thread) back(current.thread);
+    if (push) navigate("");
+    else set((s) => ({ ...s, active: "" }));
+    const a = current?.anchor;
+    if (a)
+      requestAnimationFrame(() => {
+        const el = stream();
+        if (!el) return;
+        const row = Array.from(
+          el.querySelectorAll<HTMLElement>("[data-msg]"),
+        ).find((r) => r.dataset.msg === a.id);
+        el.scrollTop = row
+          ? el.scrollTop +
+            row.getBoundingClientRect().top -
+            el.getBoundingClientRect().top -
+            a.offset
+          : a.top;
+      });
+  }
+  function open(left: Ref, compare = false) {
+    const key = (compare ? "pair" : "view") + keyOf(left);
+    const tab = tabs.find((x) => x.key === key);
+    if (!tab && tabs.length >= 20) return error(t("stand.Closeoneofthe20tabs"));
+    const added = {
+      key,
+      left,
+      compare,
+      thread: current?.thread || tid,
+      anchor: current?.anchor || capture(),
+    };
+    navigate(key);
+    set({ active: key, tabs: tab ? tabs : [...tabs, added] });
+    if (window.innerWidth < 1280) hideRail();
+  }
+  function close(tab: Tab) {
+    if (tab.key === active) chat();
+    remember(tab);
+    set((s) => ({ ...s, tabs: s.tabs.filter((x) => x.key !== tab.key) }));
+  }
+  useEffect(() => {
+    const handle = (e: KeyboardEvent) => {
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        ["ArrowLeft", "ArrowRight"].includes(e.code) &&
+        !document.querySelector('[role="dialog"]') &&
+        (e.code === "ArrowLeft"
+          ? current && trail.past.length
+          : trail.future.length)
+      ) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        history(e.code === "ArrowRight");
+        return;
+      }
+      if (
+        e.defaultPrevented ||
+        !(e.ctrlKey || e.metaKey) ||
+        document.querySelector('[role="dialog"]') ||
+        (e.target as HTMLElement)?.closest(".xterm")
+      )
+        return;
+      if (e.code === "KeyW" && current) close(current);
+      else if (
+        e.code === "KeyT" &&
+        e.shiftKey &&
+        closed &&
+        !tabs.some((x) => x.key === closed.key) &&
+        tabs.length < 20
+      ) {
+        set({ active: closed.key, tabs: [...tabs, closed] });
+        remember(undefined);
+      } else if (e.code === "Tab" && tabs.length) {
+        const all = ["", ...tabs.map((x) => x.key)],
+          i = all.indexOf(active);
+        const key = all[(i + (e.shiftKey ? -1 : 1) + all.length) % all.length];
+        if (key) navigate(key);
+        else chat();
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", handle, true);
+    return () => window.removeEventListener("keydown", handle, true);
+  });
+  return (
+    <Context.Provider
+      value={{
+        pid,
+        tid,
+        client,
+        projects,
+        locale,
+        open,
+        openGallery,
+        openAttempt,
+        current,
+        patch,
+        state,
+        set,
+        close,
+        chat,
+        t,
+        msg,
+        error,
+        navigate,
+        trail,
+        history,
+        point,
+        inspect,
+      }}
+    >
+      {children}
+    </Context.Provider>
+  );
+}
+export function GalleryButton() {
+  const { openGallery, t } = useContext(Context);
+  return (
+    <button data-testid="open-gallery" onClick={openGallery}>
+      {t("stand.ScientificWorkbench")}
+    </button>
+  );
+}
+export function OpenData({ d }) {
+  const { pid, open, t } = useContext(Context);
+  return (
+    <button onClick={() => open(fromData(pid, d))}>
+      {t("stand.Openincenter")}
+    </button>
+  );
+}
+export function Compact({ ev, onOpen }) {
+  const { pid, open, client, t, locale } = useContext(Context);
+  const list = ev.manifest.artifacts,
+    [view, setView] = useView(JSON.stringify(["compact", pid, ev.manifest.attempt.attemptId, ev.manifest.attempt.inputRevision]), {});
+  const id = view.id, choose = (id: string) => setView({ id });
+  const a =
+    list.find((x) => x.artifactId === id) ??
+    list.find((x) => x.kind === "figure") ??
+    list.find((x) => x.kind === "table") ??
+    list[0];
+  if (!a) return null;
+  const ref = fromArtifact(pid, ev, a);
+  return (
+    <div className="desk sci">
+      <div className="sc-row">
+        <select
+          aria-label={t("stand.Artifact")}
+          value={a.artifactId}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {list.map((x) => (
+            <option key={x.artifactId} value={x.artifactId}>
+              {x.label} · {x.kind}
+            </option>
+          ))}
+        </select>
+        <button data-testid="center-open" onClick={() => open(ref)}>
+          {t("stand.Openincenter")}
+        </button>
+        <button data-testid="center-compare" onClick={() => open(ref, true)}>
+          {t("stand.Compare")}
+        </button>
+      </div>
+      {ev.manifest.metadata?.educational && (
+        <strong>{t("stand.Teachingexample")}</strong>
+      )}
+      {["figure", "table"].includes(a.kind) ? (
+        <EvidenceData
+          key={id}
+          {...{
+            client,
+            pid,
+            locale,
+            ev,
+            onOpen,
+            initialId: a.artifactId,
+            onSelect: choose,
+          }}
+          warning={
+            ev.staleExplanation || ev.manifest.checks.some((c) => !c.passed)
+              ? "⚠"
+              : ""
+          }
+        />
+      ) : (
+        <Viewer
+          compact
+          key={id}
+          rpc={wrap(client, pid)}
+          {...{ a, ev, client, pid, locale, t, onOpen }}
+        />
+      )}
+      <ReviewInfo ev={ev} t={t} rpc={wrap(client, pid)} />
+    </div>
+  );
+}
+export function Desk({ children }) {
+  const {
+    current,
+    state,
+    set,
+    patch,
+    chat,
+    close,
+    t,
+    open,
+    msg,
+    error,
+    navigate,
+    trail,
+    history,
+  } = useContext(Context);
+  const { tabs } = state;
+  const { inspect } = useContext(Context);
+  const inspectCell = (cell, row) =>
+    inspect({
+      row: row?.cells[0]?.innerText,
+      column: cell.cellIndex,
+      value: cell.innerText.slice(0, 512),
+    });
+  const [drag, move] = useState(""),
+    [menu, show] = useState(false);
+  return (
+    <div className="pane center-pane">
+      {tabs.length > 0 && (
+        <div className="desk-tabs">
+          <button disabled={!trail.past.length} onClick={() => history(false)}>
+            ←
+          </button>
+          <button disabled={!trail.future.length} onClick={() => history(true)}>
+            →
+          </button>
+          <button onClick={() => chat()} aria-pressed={!current}>
+            {t("stand.Chat")}
+          </button>
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              title={tab.left.label}
+              aria-pressed={current === tab}
+              draggable
+              onDragStart={() => move(tab.key)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                const next = tabs.slice(),
+                  i = next.findIndex((x) => x.key === drag);
+                if (i < 0) return;
+                next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
+                set({
+                  ...state,
+                  tabs: next.sort((a, b) => Number(!!b.pin) - Number(!!a.pin)),
+                });
+              }}
+              onClick={() => navigate(tab.key)}
+              onAuxClick={(e) => {
+                if (e.button === 1) close(tab);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                set({ ...state, active: tab.key });
+                show(true);
+              }}
+            >
+              {tab.pin ? "◆ " : ""}
+              {tab.left.attemptId} {tab.left.label}
+              {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
+            </button>
+          ))}
+        </div>
+      )}
+      {msg && <button onClick={() => error("")}>{msg} ×</button>}
+      <div
+        style={{ display: current ? "none" : "flex", minHeight: 0, flex: 1 }}
+      >
+        {children}
+      </div>
+      {current && (
+        <section className="desk sci d-body">
+          <div className="sc-row">
+            <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
+            {!current.compare && (
+              <button onClick={() => open(current.left, true)}>
+                {t("stand.Compare")}
+              </button>
+            )}
+            <button onClick={() => show(!menu)}>•••</button>
+            <button
+              onClick={() => close(current)}
+              aria-label={t("stand.Close")}
+            >
+              ×
+            </button>
+          </div>
+          {menu && (
+            <div className="sc-row">
+              <button
+                onClick={() => {
+                  const a = tabs.filter((x) => x !== current);
+                  const b = { ...current, pin: !current.pin };
+                  set({ ...state, tabs: b.pin ? [b, ...a] : [...a, b] });
+                  show(false);
+                }}
+              >
+                {current.pin ? t("stand.Unpin") : t("stand.Pin")}
+              </button>
+              <button
+                onClick={() => {
+                  set({
+                    ...state,
+                    tabs: tabs.filter((a) => a.pin || a === current),
+                  });
+                  show(false);
+                }}
+              >
+                {t("stand.Closeothers")}
+              </button>
+            </div>
+          )}
+          <div
+            className="d-scroll"
+            key={current.key}
+            onClick={(e) => {
+              const cell = (e.target as HTMLElement).closest("td");
+              if (cell) {
+                const row = cell.closest("tr");
+                inspectCell(cell, row);
+              }
+            }}
+          >
+            {current.compare ? (
+              <Comparison />
+            ) : (
+              <Resource item={current.left} />
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+function Resource({ item }: { item: Ref }) {
+  const { client, t, locale, openAttempt } = useContext(Context),
+    pid = item.projectId,
+    rpc = wrap(client, pid);
+  const { value, waiting } = useLoad<any>(keyOf(item), () =>
+    item.datasetId
+      ? rpc("dataset.get", { source: item })
+      : rpc("graph.evidence.get", { attemptId: item.attemptId }),
+  );
+  if (!value) return waiting;
+  if (item.datasetId)
+    return (
+      <Table
+        {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }}
+      />
+    );
+  const a = value.manifest.artifacts.find(
+    (x) => x.artifactId === item.artifactId && x.digest === item.digest,
+  );
+  if (!a || value.manifest.attempt.inputRevision !== item.inputRevision)
+    return <strong>ARTIFACT_NOT_FOUND</strong>;
+  return (
+    <>
+      <h3>
+        {item.attemptId} · {item.label}
+      </h3>
+      {value.manifest.metadata?.educational && (
+        <strong>{t("stand.Teachingexample")}</strong>
+      )}
+      {value.staleExplanation && (
+        <Fields data={{ stale: value.staleExplanation }} />
+      )}
+      <Viewer
+        key={keyOf(item)}
+        {...{ a, client, pid, t, rpc, locale, ev: value, onOpen: openAttempt }}
+      />
+      <ReviewInfo ev={value} rpc={rpc} t={t} />
+      <details>
+        <summary>SHA-256 · JSON</summary>
+        <Fields data={a} />
+      </details>
+    </>
+  );
+}
+function Picker({ side, item, select }: any) {
+  const { client, projects, t, pid } = useContext(Context);
+  const [filter, search] = useState("");
+  const [id, set] = useState(item?.projectId ?? pid);
+  useEffect(() => {
+    if (item) set(item.projectId);
+  }, [item]);
+  const { value, waiting } = useLoad<Ref[]>(
+    id + JSON.stringify(projects.map((p) => p.projectId)),
+    async () => {
+      const rpc = wrap(client, id),
+        all: Ref[] = [];
+      for (;;) {
+        const page = await rpc("graph.artifacts.list", { offset: all.length });
+        all.push(...page.items);
+        if (all.length >= page.total) break;
+      }
+      for (const d of await rpc("dataset.list"))
+        for (const rev of await rpc("dataset.history", {
+          datasetId: d.datasetId,
+        }))
+          all.push(fromData(id, rev));
+      return all;
+    },
+  );
+  return (
+    <section>
+      <strong>
+        {side} · {item?.attemptId || item?.datasetId} {item?.label}
+      </strong>
+      <div className="sc-row">
+        <select
+          aria-label={side + " project"}
+          value={id}
+          onChange={(e) => {
+            set(e.target.value);
+            select(null);
+          }}
+        >
+          {projects.map((p) => (
+            <option key={p.projectId} value={p.projectId}>
+              {p.root.split(/[\\/]/).pop()} · {p.projectId.slice(0, 7)}
+            </option>
+          ))}
+        </select>
+        <input
+          type="search"
+          placeholder="ID · SHA-256"
+          value={filter}
+          onChange={(e) => search(e.target.value)}
+        />
+        {value ? (
+          <select
+            data-testid={"pick-" + side}
+            value={item ? keyOf(item) : ""}
+            onChange={(e) =>
+              select(value.find((a) => keyOf(a) === e.target.value))
+            }
+          >
+            <option value="">{t("stand.Select")}</option>
+            {value.map((a) => (
+              <option key={keyOf(a)} value={keyOf(a)}>
+                {a.attemptId || "rev " + a.revision} · {a.label} ·{" "}
+                {a.artifactId || a.kind}
+              </option>
+            ))}
+          </select>
+        ) : (
+          waiting
+        )}
+      </div>
+      <code title={item?.digest}>{item?.digest.slice(0, 14)}</code>
+    </section>
+  );
+}
+function Comparison() {
+  const { current, patch, t } = useContext(Context);
+  const [left, set] = useState(current.left);
+  const [right, choose] = useState(current.right);
+  const swap = () => {
+    set(right);
+    choose(left);
+    patch({ left: right, right: left, params: null });
+  };
+  return (
+    <>
+      <div className="sc-row">
+        <strong>Δ = B − A</strong>
+        <button disabled={!left || !right} onClick={swap}>
+          ⇄ {t("stand.Swap")}
+        </button>
+      </div>
+      <div className="d-pair">
+        <Picker
+          key={"A" + (left?.projectId ?? "")}
+          side="A"
+          item={left}
+          select={(a) => {
+            set(a);
+            if (a) patch({ left: a, params: null });
+          }}
+        />
+        <Picker
+          key={"B" + (right?.projectId ?? "")}
+          side="B"
+          item={right}
+          select={(b) => {
+            choose(b);
+            patch({ right: b, params: null });
+          }}
+        />
+      </div>
+      {left &&
+        right &&
+        (keyOf(left) === keyOf(right) ? (
+          t("stand.Choosedifferentsources")
+        ) : (
+          <Report key={keyOf(left) + keyOf(right)} refs={[left, right]} />
+        ))}
+    </>
+  );
+}
+async function sideData(client, ref) {
+  const rpc = wrap(client, ref.projectId);
+  if (ref.datasetId)
+    return { ...(await rpc("dataset.get", { source: ref })), kind: "table" };
+  const { artifact: a } = await rpc("graph.artifact.describe", ref);
+  return a;
+}
+function TableOptions({ sides, apply, params, t }) {
+  const [a, b] = sides.map((s) => s.columns);
+  const [keys, change] = useState(params?.keys ?? [[a[0].id, b[0].id]]);
+  const [time, when] = useState(params?.time ?? null);
+  const [opts, update] = useState(params ?? {});
+  const [columns, mapColumns] = useState(params?.columns ?? null);
+  function pair(k, onChange) {
+    return [a, b].map((cols, i) => (
+      <select
+        key={i}
+        value={k[i]}
+        onChange={(e) =>
+          onChange(k.map((v, j) => (j === i ? e.target.value : v)))
+        }
+      >
+        {cols.map((c) => (
+          <option value={c.id} key={c.id}>
+            {c.label} · {c.id} {c.unit}
+          </option>
+        ))}
+      </select>
+    ));
+  }
+  return (
+    <section>
+      <h4>{t("stand.Matchrows")}</h4>
+      {keys.map((k, i) => (
+        <div key={i} className="sc-row">
+          {pair(k, (v) => change(keys.map((o, j) => (i === j ? v : o))))}
+          <button onClick={() => change(keys.filter((_, j) => i !== j))}>
+            −
+          </button>
+        </div>
+      ))}
+      <div className="sc-row">
+        <button onClick={() => change([...keys, [a[0].id, b[0].id]])}>
+          + {t("stand.Key")}
+        </button>
+        <label>
+          <input
+            type="checkbox"
+            checked={!!time}
+            onChange={() => when(time ? null : [a[0].id, b[0].id])}
+          />
+          {t("stand.Nearesttime")}
+        </label>
+      </div>
+      {time && (
+        <div className="sc-row">
+          {pair(time, when)}
+          <label>
+            <input
+              type="checkbox"
+              checked={!!opts.reuse}
+              onChange={() => update({ ...opts, reuse: !opts.reuse })}
+            />
+            {t("stand.ReuseB")}
+          </label>
+        </div>
+      )}
+      {time && (
+        <div className="sc-row">
+          {["a", "b"].map((id) => (
+            <label key={id}>
+              {id.toUpperCase()} UTC ± min{" "}
+              <input
+                type="number"
+                style={{ width: 75 }}
+                value={opts.zones?.[id] ?? ""}
+                onChange={(e) =>
+                  update({
+                    ...opts,
+                    zones: { ...opts.zones, [id]: Number(e.target.value) },
+                  })
+                }
+              />
+            </label>
+          ))}
+        </div>
+      )}
+      <details>
+        <summary>{t("stand.Columnmapping")}</summary>
+        {(columns ?? []).map((c, i) => (
+          <div key={i} className="sc-row">
+            {pair(c, (v) =>
+              mapColumns(columns.map((x, j) => (i === j ? v : x))),
+            )}
+            <button
+              onClick={() => mapColumns(columns.filter((_, j) => j !== i))}
+            >
+              −
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}
+        >
+          +
+        </button>
+        <button onClick={() => mapColumns(null)}>{t("stand.Automatic")}</button>
+      </details>
+      <div className="sc-row">
+        {["atol", "rtol", ...(time ? ["seconds", "offsetSeconds"] : [])].map(
+          (k) => (
+            <label key={k}>
+              {k}{" "}
+              <input
+                style={{ width: 88 }}
+                type="number"
+                step="any"
+                value={opts[k] ?? 0}
+                onChange={(e) =>
+                  update({ ...opts, [k]: Number(e.target.value) })
+                }
+              />
+            </label>
+          ),
+        )}
+        <button
+          className="primary"
+          disabled={!time && !keys.length}
+          onClick={() => apply({ ...opts, keys, time, columns, manual: {} })}
+        >
+          {t("stand.Comparerows")}
+        </button>
+      </div>
+    </section>
+  );
+}
+function Report({ refs }) {
+  const { client, pid, t, current, patch } = useContext(Context);
+  const rpc = wrap(client, pid);
+  const [params, update] = useState(current.params),
+    [confirmed, confirm] = useState(false);
+  const key = JSON.stringify([refs, params, confirmed]);
+  const { value, waiting } = useLoad<any>(key, async () => {
+    const sides = await Promise.all(refs.map((r) => sideData(client, r)));
+    const report = await rpc("graph.compare.v2", {
+      refs,
+      query: params,
+      confirmed,
+      operationKey: key,
+    });
+    return { sides, report };
+  });
+  const [progress, updateProgress] = useState("");
+  useEffect(() => {
+    if (value || !params) return;
+    const timer = setInterval(
+      () =>
+        rpc("data.operation.get", { token: key })
+          .then((job) => updateProgress(job.state + " · " + job.rows))
+          .catch(() => {}),
+      500,
+    );
+    return () => clearInterval(timer);
+  }, [key, value]);
+  const [csv, full] = useState(false),
+    [notice, setNotice] = useState("");
+  const token = value?.report.table?.token;
+  useEffect(
+    () => () => {
+      if (token) void rpc("comparison.release", { token }).catch(() => {});
+    },
+    [token],
+  );
+  if (!value)
+    return (
+      <>
+        {waiting}
+        {params && (
+          <>
+            <span>{progress}</span>
+            <button onClick={() => rpc("comparison.cancel", { token: key })}>
+              {t("stand.Canceloperation")}
+            </button>
+          </>
+        )}
+      </>
+    );
+  const { sides, report } = value,
+    [a, b] = sides;
+  const same = a.kind === b.kind;
+  const apply = (q) => {
+    update(q);
+    patch({ params: q });
+  };
+  const result = describe(a, b, report.allowed);
+  const exportReport = async () => {
+    const { table, ...summary } = report;
+    const data = {
+      ...summary,
+      algorithm: "adept.compare.1",
+      exportedAt: new Date().toISOString(),
+      confirmed,
+      result,
+      table: table && { counts: table.counts, first100: table.rows },
+    };
+    const json = JSON.stringify(data, null, 2);
+    const md =
+      "# ADEPT Science · A ↔ B\n\nΔ = B − A\n\n" +
+      refs
+        .map(
+          (r, i) =>
+            "### " +
+            "AB"[i] +
+            " · " +
+            (r.attemptId || r.datasetId) +
+            "\n\nSHA-256 " +
+            r.digest,
+        )
+        .join("\n\n") +
+      "\n\n" +
+      json
+        .split("\n")
+        .map((s) => "    " + s)
+        .join("\n");
+    const desktop = (window as any).adeptDesktop;
+    if (desktop?.saveComparison)
+      setNotice(
+        await desktop.saveComparison(pid, md, json, csv ? token : null),
+      );
+    else {
+      save("comparison.md", new Blob([md]));
+      save("comparison.json", new Blob([json]));
+    }
+  };
+  return (
+    <>
+      <div className="sc-row">
+        {token && (window as any).adeptDesktop && (
+          <label>
+            <input type="checkbox" checked={csv} onChange={() => full(!csv)} />{" "}
+            CSV
+          </label>
+        )}
+        {notice}
+        <button
+          onClick={() => exportReport().catch((e) => setNotice(e.message))}
+        >
+          {t("stand.Report")} · MD + JSON
+        </button>
+        <button onClick={() => apply(null)}>{t("stand.Refresh")}</button>
+      </div>
+      {report.reason === "confirm_semantics" ? (
+        <button onClick={() => confirm(true)}>
+          {t("stand.Confirmmatchingquantities")}
+        </button>
+      ) : (
+        report.reason && <p>⚠ {report.reason}</p>
+      )}
+      {report.quantity && (
+        <>
+          <Fields data={report.quantity} />
+          {report.quantity.intervalsOverlap != null && (
+            <small>
+              {t("stand.Intervaloverlapdoesnotestablishequivalence")}
+            </small>
+          )}
+        </>
+      )}
+      {same && a.kind === "table" && report.allowed && (
+        <TableOptions {...{ sides, params, apply, t }} />
+      )}
+      {token && (
+        <Rows key={token} {...{ rpc, t, apply, params, table: report.table }} />
+      )}
+      {same && ["figure", "metrics"].includes(a.kind) && report.allowed && (
+        <Overlay {...{ sides, refs, t, client, rpc }} />
+      )}
+      {result && <Fields data={result} />}
+      {same && ["custom", "proof"].includes(a.kind) && (
+        <TextDiff {...{ refs, sides, client }} />
+      )}
+      <div className="d-pair">
+        {refs.map((r, i) => (
+          <section key={keyOf(r)}>
+            <strong>{"AB"[i]}</strong>
+            {report.statuses[i] && <Fields data={report.statuses[i]} />}
+            <details>
+              <summary>{t("stand.Viewresult")}</summary>
+              <Deferred item={r} />
+            </details>
+          </section>
+        ))}
+      </div>
+    </>
+  );
+}
+function Deferred({ item }) {
+  const ref = React.useRef<HTMLDivElement>(null),
+    [show, set] = useState(false);
+  useEffect(() => {
+    const e = ref.current.closest("details"),
+      f = () => set(e.open);
+    e.addEventListener("toggle", f);
+    return () => e.removeEventListener("toggle", f);
+  }, []);
+  return <div ref={ref}>{show && <Resource item={item} />}</div>;
+}
+function describe(a, b, allowed) {
+  const base = {
+    kindA: a.kind,
+    kindB: b.kind,
+    identical: a.digest === b.digest,
+  };
+  if (a.kind !== b.kind) return base;
+  if (a.kind === "metrics") {
+    const sameSplit = a.splitDigest === b.splitDigest;
+    const rows = Object.entries<any>(a.definitions ?? {}).map(([k, d]) => {
+      const matches = Object.entries<any>(b.definitions ?? {}).filter(
+        ([, m]) => m.id === d.id && m.split === d.split && d.unit === m.unit,
+      );
+      if (matches.length !== 1 || !allowed)
+        return { id: d.id, comparable: false };
+      const [key, other] = matches[0],
+        delta = b.scalars[key] - a.scalars[k];
+      return {
+        id: d.id,
+        split: d.split,
+        A: a.scalars[k],
+        B: b.scalars[key],
+        delta,
+        improved:
+          sameSplit &&
+          d.direction === other.direction &&
+          d.direction !== "neutral"
+            ? d.direction === "maximize"
+              ? delta > 0
+              : delta < 0
+            : null,
+      };
+    });
+    return {
+      ...base,
+      split: sameSplit ? "=" : "⚠ splitDigest ≠",
+      metrics: rows,
+      backend: [a.backend, b.backend],
+      device: [a.device, b.device],
+      seed: [a.seed, b.seed],
+      hyperparameters: [a.hyperparameters, b.hyperparameters],
+    };
+  }
+  if (a.kind === "proof")
+    return {
+      ...base,
+      theorem: [a.theorem, b.theorem],
+      toolchain: [a.toolchain, b.toolchain],
+      added: b.axioms.filter((x) => !a.axioms.includes(x)),
+      removed: a.axioms.filter((x) => !b.axioms.includes(x)),
+      sorry: [a.sorryCount, b.sorryCount],
+      native_decide: [a.usesNativeDecide, b.usesNativeDecide],
+      source: [a.sourceDigest, b.sourceDigest],
+    };
+  if (a.kind === "table")
+    return { ...base, schemaA: a.columns, schemaB: b.columns };
+  return {
+    ...base,
+    bytes: [a.bytes, b.bytes],
+    mediaType: [a.mediaType, b.mediaType],
+  };
+}
+function Rows({ table, t, rpc, apply, params }) {
+  const [offset, page] = useState(0);
+  const { value, waiting } = useLoad<any>(String(offset), () =>
+    offset
+      ? rpc("comparison.page", { token: table.token, offset })
+      : Promise.resolve(table.rows),
+  );
+  const [a, setA] = useState(""),
+    [b, setB] = useState("");
+  return (
+    <>
+      <Fields data={table.counts} />
+      {params.time && (
+        <div className="sc-row">
+          <input
+            type="number"
+            placeholder="A row"
+            value={a}
+            onChange={(e) => setA(e.target.value)}
+          />
+          <input
+            type="number"
+            placeholder="B row"
+            value={b}
+            onChange={(e) => setB(e.target.value)}
+          />
+          <button
+            disabled={!a || !b}
+            onClick={() =>
+              apply({ ...params, manual: { ...params.manual, [a]: Number(b) } })
+            }
+          >
+            {t("stand.Pairrows")}
+          </button>
+        </div>
+      )}
+      <div className="sc-scroll">
+        {!value ? (
+          waiting
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                {Object.keys(value[0] ?? {}).map((k) => (
+                  <th key={k}>{k}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {value.map((row, i) => (
+                <tr key={i}>
+                  {Object.values(row).map((v, j) => (
+                    <td key={j}>{String(v ?? "—")}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      <button disabled={offset === 0} onClick={() => page(offset - 100)}>
+        ←
+      </button>{" "}
+      {offset} / {table.counts.diff}{" "}
+      <button
+        disabled={offset + 100 >= table.counts.diff}
+        onClick={() => page(offset + 100)}
+      >
+        →
+      </button>
+    </>
+  );
+}
+function Overlay({ sides, refs, t, client, rpc }) {
+  const { value, waiting } = useLoad<any>(JSON.stringify(refs), async () => {
+    const [a, b] = await Promise.all(
+      sides.map(async (s, i) => {
+        const digest = s.seriesDigest || s.curvesDigest;
+        if (!digest) return null;
+        const raw = await artifact(
+          wrap(client, refs[i].projectId),
+          { ...refs[i], digest },
+          s.seriesDigest ? "series" : "curves",
+        );
+        return typeof raw === "string" ? JSON.parse(raw) : raw;
+      }),
+    );
+    if (
+      !a ||
+      !b ||
+      a.xAxis.semanticId !== b.xAxis.semanticId ||
+      a.yAxis.semanticId !== b.yAxis.semanticId
+    )
+      return null;
+    const cv = await rpc("plot.convertAxes", {
+      left: { xAxis: a.xAxis, yAxis: a.yAxis },
+      right: { xAxis: b.xAxis, yAxis: b.yAxis },
+    });
+    if (!cv) return null;
+    const [x, y] = cv,
+      convert = (xs, c) =>
+        xs?.map((n) => (n == null ? null : n * c.scale + c.offset));
+    return {
+      ...a,
+      title: "A ↔ B",
+      series: [a, b].flatMap((p, i) =>
+        p.series.map((s) => ({
+          ...s,
+          id: i + ":" + s.id,
+          label: "AB"[i] + " · " + s.label,
+          ...(i
+            ? {
+                x: convert(s.x, x),
+                y: convert(s.y, y),
+                yLow: convert(s.yLow, y),
+                yHigh: convert(s.yHigh, y),
+                yErr: convert(s.yErr, { offset: 0, scale: Math.abs(y.scale) }),
+              }
+            : {}),
+        })),
+      ),
+    };
+  });
+  return value === undefined ? (
+    waiting
+  ) : value ? (
+    <Plot
+      identity={JSON.stringify(refs)}
+      source={{ refs }}
+      t={t}
+      data={value}
+    />
+  ) : (
+    <p>{t("stand.Nocompatiblenumericalaxes")}</p>
+  );
+}
+
+export function ContextInspector() {
+  const { current, t, point, client, projects, chat, open } =
+    useContext(Context);
+  const [side, select] = useState(0);
+  const item: Ref = side && current.right ? current.right : current.left;
+  const rpc = wrap(client, item.projectId);
+  const { value, waiting } = useLoad<any>(keyOf(item), () =>
+    item.datasetId
+      ? rpc("dataset.get", { source: item })
+      : rpc("graph.evidence.get", { attemptId: item.attemptId }),
+  );
+  return (
+    <div className="desk sci">
+      <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
+      {current.right && (
+        <div className="sc-row">
+          {["A", "B"].map((k, i) => (
+            <button key={k} aria-pressed={side === i} onClick={() => select(i)}>
+              {k}
+            </button>
+          ))}
+        </div>
+      )}
+      <h3>{item.label}</h3>
+      <small>
+        {projects
+          .find((p) => p.projectId === item.projectId)
+          ?.root.split(/[\\/]/)
+          .pop()}{" "}
+        · {item.projectId.slice(0, 8)}
+      </small>
+      {point && <Fields data={point} />}
+      <Fields
+        data={{
+          attempt: item.attemptId,
+          revision: item.revision ?? item.inputRevision,
+          sha256: item.digest,
+        }}
+      />
+      {!current.compare && (
+        <button onClick={() => open(item, true)}>{t("stand.Compare")}</button>
+      )}
+      {!value ? (
+        waiting
+      ) : item.datasetId ? (
+        <Fields data={{ columns: value.columns, rows: value.rowCount }} />
+      ) : (
+        <>
+          {value.staleExplanation && (
+            <Fields data={{ stale: value.staleExplanation }} />
+          )}
+          <Fields
+            data={{
+              checks: value.manifest.checks,
+              objections: value.objections,
+            }}
+          />
+          <details>
+            <summary>{t("stand.Provenance")}</summary>
+            <Fields
+              data={{ lineage: value.lineage, environment: value.environment }}
+            />
+          </details>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TextDiff({ refs, sides, client }) {
+  const { value, waiting } = useLoad<any>(JSON.stringify(refs), async () => {
+    const [a, b] = await Promise.all(
+      sides.map((s, i) =>
+        artifact(
+          wrap(client, refs[i].projectId),
+          { ...refs[i], digest: s.sourceDigest || s.digest },
+          s.kind === "proof" ? "source" : "content",
+        ),
+      ),
+    );
+    if (sides.some((x) => x.display === "download")) return [];
+    const changes = [];
+    if (sides.every((x) => x.display === "json")) {
+      function walk(x, y, path, depth) {
+        if (changes.length >= 1000 || Object.is(x, y)) return;
+        if (
+          depth < 40 &&
+          x &&
+          y &&
+          typeof x === "object" &&
+          typeof y === "object" &&
+          Array.isArray(x) === Array.isArray(y)
+        ) {
+          for (const k of new Set([...Object.keys(x), ...Object.keys(y)]))
+            walk(
+              Object.hasOwn(x, k) ? x[k] : undefined,
+              Object.hasOwn(y, k) ? y[k] : undefined,
+              path + "/" + k.replaceAll("~", "~0").replaceAll("/", "~1"),
+              depth + 1,
+            );
+        } else
+          changes.push([
+            path,
+            JSON.stringify(x)?.slice(0, 1024),
+            JSON.stringify(y)?.slice(0, 1024),
+          ]);
+      }
+      walk(JSON.parse(a), JSON.parse(b), "", 0);
+    } else {
+      const x = a.split("\n"),
+        y = b.split("\n");
+      for (
+        let i = 0;
+        i < Math.max(x.length, y.length) && changes.length < 1000;
+        i++
+      )
+        if (x[i] !== y[i])
+          changes.push([i + 1, x[i]?.slice(0, 1024), y[i]?.slice(0, 1024)]);
+    }
+    return changes;
+  });
+  return value ? (
+    <div className="sc-scroll">
+      <table>
+        <tbody>
+          {value.map(([k, x, y]) => (
+            <tr key={k}>
+              <th>{k}</th>
+              <td>− {x}</td>
+              <td>+ {y}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {value.length === 1000 && "1000+ …"}
+    </div>
+  ) : (
+    waiting
+  );
+}

@@ -319,6 +319,7 @@ export type FailureCode =
   | "CANCEL_BLOCKED"
   | "UNAUTHORIZED"
   | "PROTOCOL_UNSUPPORTED"
+  | "PROJECT_ID_CONFLICT"
   | "PROJECT_LOCKED"
   | "PROJECT_NOT_OPEN"
   | "HARNESS_UNAVAILABLE"
@@ -1556,6 +1557,7 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       missingReason: idText.optional(),
       unit: idText,
       temperatureSemantics: z.enum(["absolute", "interval"]).optional(),
+      uncertaintyBudgetDigest: sha256Schema.optional(),
       uncertaintyGUM: z.number().finite().nonnegative().nullable().optional(),
       uncertaintyMC: z.number().finite().nonnegative().nullable().optional(),
       coverageFactor: z.number().finite().positive().nullable().optional(),
@@ -1580,6 +1582,7 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       ...common,
       kind: z.literal("figure"),
       mediaType: z.enum(["image/svg+xml", "image/png", "image/jpeg", "image/webp"]),
+      generator: idText.optional(), generatorVersion:idText.optional(), generatorSourceDigest:sha256Schema.optional(),
       seriesDigest: sha256Schema.optional(),
       xAxis: axis.optional(),
       yAxis: axis.optional(),
@@ -1614,7 +1617,8 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       toolchain: idText,
       leanVersion: idText,
       sourceDigest: sha256Schema,
-      status: z.enum(["verified", "blocked"]),
+      reportDigest:sha256Schema.optional(), dependencies:z.array(idText).optional(),
+      status: z.enum(["verified", "blocked","unchecked"]),
       sorryCount: z.number().int().nonnegative(),
       axioms: z.array(idText),
       unapprovedAxioms: z.array(idText),
@@ -1635,6 +1639,8 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
     scalars: z.record(idText, z.number()),
     hyperparameters: z.record(idText, z.unknown()),
     splitDigest: sha256Schema,
+    parameterCount:z.number().int().nonnegative().optional(),
+    definitions:z.record(idText,z.strictObject({id:idText,split:z.enum(["train","validation","test"]),direction:z.enum(["minimize","maximize","neutral"]),unit:idText,seriesId:idText.optional()})).optional(),
     curvesDigest: sha256Schema.optional(),
   }),
   z
@@ -1643,6 +1649,7 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       kind: z.literal("dataset_ref"),
       bytes: z.number().int().nonnegative(),
       packaged: z.boolean(),
+      dataset:z.strictObject({datasetId:idText,revision:z.number().int().positive(),schemaDigest:sha256Schema}).optional(),
       externalUri: z.string().min(1).optional(),
     })
     .refine(a => a.packaged || !!a.externalUri),

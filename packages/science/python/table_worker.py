@@ -383,7 +383,141 @@ def fit(con,sql,args,q,n,total,out):
     cov=(inverse@inverse.T)*(1 if weighted else rss/(n-d))
     return dict(normalization=('x / (1 '+q['units'][0]+')' if model in ('exponential','power') else None),conditionNumber=float(np.linalg.cond(factor)),parameters=p.tolist(),covariance=cov.tolist(),uncertainty=np.sqrt(cov.diagonal()).tolist(),n=n,total=total,dof=n-d,rmse=math.sqrt(rss/n),r2=1-rss/tss if tss else None,chi2=chi if weighted else None,reducedChi2=chi/(n-d) if weighted else None,selectionDigest=selected.hexdigest(),algorithm='curve_fit' if small else 'block-QR',points=points)
 
+def comparison(p):
+    import bisect
+    q=p['query']
+    con=sqlite3.connect(p['db'])
+    con.execute('pragma temp_store=file')
+    con.execute('pragma cache_size=-16384')
+    con.execute('pragma journal_mode=OFF')
+    if p['action']=='differences':
+        cur=con.execute('select * from diff order by rowid limit ? offset ?',(-1 if p.get('out') else 100,q.get('offset',0)))
+        if p.get('out'):
+            with open(p['out'],'x',newline='',encoding='utf-8-sig') as f:
+                w=csv.writer(f)
+                w.writerow([c[0] for c in cur.description])
+                for row in cur:
+                    w.writerow(["'"+v if q.get("safe",True) and isinstance(v,str) and re.match(r"^[\s]*[=+@-]",v) else v for v in row])
+            return True
+        return [dict(zip([c[0] for c in cur.description],row)) for row in cur]
+    keys=q.get('keys',[])
+    time=q.get('time')
+    if not keys and not time: raise ValueError('Select a key')
+    reuse=bool(time and q.get('reuse'))
+    tol=float(q.get('seconds',0))
+    atol,rtol=float(q.get('atol',0)),float(q.get('rtol',0))
+    if not all(math.isfinite(n) and n>=0 for n in (tol,atol,rtol)):raise ValueError('Invalid tolerance')
+    cols=[d['columns'] for d in p['sides']]
+    ids=[[c['id'] for c in cs] for cs in cols]
+    def pos(i,name):return ids[i].index(name)
+    def col(i,name):return cols[i][pos(i,name)]
+    def factor(a,b):
+        if a==b:return 1,0
+        import pint
+        u=pint.UnitRegistry()
+        def cv(x):return float(u.Quantity(x,b).to(a).magnitude)
+        return cv(1)-cv(0),cv(0)
+    def stamp(s,side):
+        if s is None:return None
+        if isinstance(s,str):
+            if re.search(r'[.,]\d{7}',s):raise ValueError('Time resolution exceeds microseconds')
+            d=datetime.datetime.fromisoformat(s)
+            if d.tzinfo is None:
+                if side not in q.get('zones',{}):raise ValueError('UTC offset required')
+                d=d.replace(tzinfo=datetime.timezone(datetime.timedelta(minutes=int(q['zones'][side]))))
+            dt=d-datetime.datetime(1970,1,1,tzinfo=datetime.timezone.utc)
+            return (dt.days*86400+dt.seconds)*1000000+dt.microseconds
+        return round((s*scales[side]+(float(q.get('offsetSeconds',0)) if side=='b' else 0))*1e6)
+    scales={}
+    if time and (col(0,time[0])['type']=='datetime')!=(col(1,time[1])['type']=='datetime'):raise ValueError('Different time bases')
+    for l,r in keys:
+        a,b=col(0,l),col(1,r)
+        if (a['type'],a.get('unit'))!=(b['type'],b.get('unit')):raise ValueError('Key types and units must match')
+    for i,side in enumerate('ab'):
+        con.execute('attach database ? as src'+side,(p['sides'][i]['db'],))
+        con.execute('create table '+side+'(id integer primary key,k text,t integer)')
+        ki=[pos(i,k[i]) for k in keys]
+        ti=pos(i,time[i]) if time else None
+        if time and cols[i][ti]['type']!='datetime':
+            scales[side]=factor('s',cols[i][ti]['unit'])[0]
+        fields=ki+([ti] if time else [])
+        def entries():
+            for row in con.execute('select rowid,'+','.join('c'+str(j) for j in fields)+' from src'+side+'.t'):
+                yield row[0],json.dumps(row[1:len(ki)+1]) if None not in row[1:] else None,stamp(row[-1],side) if time else 0
+        con.executemany('insert into '+side+' values(?,?,?)',entries())
+        con.execute('create index keys'+side+' on '+side+'(k,t)')
+    con.execute('create table diff(aRow,bRow,key,columnA,columnB,valueA,valueB,convertedB,delta,status,seconds)')
+    con.execute('create table used(id integer primary key)')
+    counts={}
+    def inc(s):counts[s]=counts.get(s,0)+1
+    def diff(a,b,k,status,dt=None,values=(None,)*6):
+        inc(status)
+        con.execute('insert into diff values(?,?,?,?,?,?,?,?,?,?,?)',(a,b,k,*values,status,dt))
+    def near(side,k,t):
+        matches=[]
+        for op,order in [('>=','asc'),('<','desc')]:
+            matches+=con.execute('select id,t from '+side+' where k=? and t '+op+' ? order by t '+order+' limit 2',(k,t)).fetchall()
+        if not matches:return []
+        d=min(abs(t-v) for _,v in matches)
+        return [(j,v) for j,v in matches if abs(t-v)==d and d<=round(tol*1e6)]
+    pairs=[]
+    mapping=q.get('columns') or [[x,x] for x in ids[0] if x in ids[1]]
+    for l,r in mapping:
+        if [l,r] in keys or [l,r]==time:continue
+        a,b=col(0,l),col(1,r)
+        numeric=all(c['type'] in ('number','integer') for c in (a,b))
+        try:
+            cv=factor(a.get('unit','1'),b.get('unit','1')) if numeric else (1,0) if a['type']==b['type'] else None
+        except Exception:cv=None
+        pairs.append((pos(0,l),pos(1,r),l,r,numeric,cv))
+    manual=q.get('manual',{})
+    if manual and not time:raise ValueError('Overrides require time mode')
+    reserved=set()
+    for a,b in manual.items():
+        item=con.execute('select a.k,a.t,b.k,b.t from a,b where a.id=? and b.id=?',(int(a),b)).fetchone()
+        if not item or None in item or item[0]!=item[2] or abs(item[1]-item[3])>round(tol*1e6) or (not reuse and b in reserved):raise ValueError('Invalid manual pair')
+        reserved.add(b)
+    for a,k,t in con.execute('select id,k,t from a order by id'):
+        if a%65536==0:print(a,file=sys.stderr,flush=True)
+        if k is None:diff(a,None,k,'missingKeyA');continue
+        options=near('b',k,t)
+        if str(a) in manual:
+            b=manual[str(a)]
+            v=con.execute('select t from b where id=?',(b,)).fetchone()[0]
+        elif not options:diff(a,None,k,'removed');continue
+        else:
+            b,v=options[0]
+            if len(options)>1 or (not reuse and (b in reserved or near('a',k,v)!=[(a,t)])):
+                diff(a,b,k,'conflictA',(v-t)/1e6);continue
+        con.execute('insert or ignore into used values(?)',(b,))
+        inc('matched')
+        x=con.execute('select * from srca.t where rowid=?',(a,)).fetchone()
+        y=con.execute('select * from srcb.t where rowid=?',(b,)).fetchone()
+        changed=False
+        for i,j,l,r,num,cv in pairs:
+            left,right=x[i],y[j]
+            z=delta=None
+            if left is None and right is None:inc('bothMissing');continue
+            if left is None or right is None:status='missingA' if left is None else 'missingB'
+            elif not cv:status='incompatible'
+            elif num:
+                z=right*cv[0]+cv[1]
+                delta=z-left
+                if delta==0:continue
+                status='withinTolerance' if abs(delta)<=atol+rtol*max(abs(z),abs(left)) else 'changed'
+            elif left==right:continue
+            else:status='changed'
+            diff(a,b,k,status,(v-t)/1e6,(l,r,left,right,z,delta))
+            changed=True
+        if changed:inc('changedRows')
+    for b,k,v in con.execute('select id,k,t from b where not exists(select 1 from used where used.id=b.id) order by id'):
+        diff(None,b,k,'missingKeyB' if k is None else 'conflictB' if near('a',k,v) else 'added')
+    for side in ('a','b','used','diff'):counts[side]=con.execute('select count(*) from '+side).fetchone()[0]
+    con.commit()
+    return counts
+
 def main(p):
+    if p['action'] in ('compare','differences'):return comparison(p)
     a=p['action']
     if a=='preview':return preview(p['file'],p['options'])
     db=p['db']

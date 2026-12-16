@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
     ipcRenderer.invoke("desktop:save-figure", format, bytes, metadata),
   plotPdf:(svg:string,width:number,height:number)=>ipcRenderer.invoke("desktop:plot-pdf",svg,width,height),
   pickDataset:(pid:string)=>ipcRenderer.invoke("desktop:dataset",pid),
+  saveComparison:(pid:string,md:string,json:string,token?:string)=>ipcRenderer.invoke("desktop:comparison",pid,md,json,token),
   saveDataset:(pid:string,q:unknown)=>ipcRenderer.invoke("desktop:dataset",pid,q),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),
   setTitleBarTheme: (theme: "dark" | "light") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme),

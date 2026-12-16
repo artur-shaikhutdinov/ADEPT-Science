@@ -146,6 +146,23 @@ ipcMain.handle("desktop:plot-pdf", async (event,svg:string,width:number,height:n
  return await paper.webContents.printToPDF({printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false,margins:{top:0,bottom:0,left:0,right:0}})
  }finally{printing=false;paper.destroy()}
 })
+ipcMain.handle("desktop:comparison",async(event,projectId:string,md:string,json:string,token?:string)=>{
+ assertTrustedSender(event,"comparison")
+ if(typeof md!=="string"||typeof json!=="string"||md.length+json.length>16*1024*1024) throw Error("Invalid report")
+ const {filePath,canceled}=await dialog.showSaveDialog(win!,{defaultPath:"comparison.md",filters:[{name:"Markdown",extensions:["md"]}]})
+ if(canceled||!filePath)return ""
+ const base=filePath.replace(/\.md$/i,"")
+ const created:string[]=[]
+ try{
+  for(const [ext,content] of [[".md",md],[".json",json]]){
+   const file=await fs.promises.open(base+ext,"wx")
+   created.push(base+ext)
+   try{await file.writeFile(content)}finally{await file.close()}
+  }
+  if(token)await withLocalHostIpc(client=>client.request("comparison.export",{token,dest:base+".csv"},{projectId}))
+  return "✓"
+ }catch(e){await Promise.all(created.map(f=>fs.promises.rm(f,{force:true})));throw e}
+})
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
  assertTrustedSender(event,"picker")
  if(q&&!q.relink){

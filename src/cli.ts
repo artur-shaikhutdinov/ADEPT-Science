@@ -232,6 +232,40 @@ async function runCommand(cmd: string, args: string[]) {
         const opened = await openProject(client, root);
         return await client.request("graph.lineage.get", { nodeId }, { projectId: opened.projectId });
       }
+      case "artifact-list":
+      case "artifact-describe":{
+        const {projectId}=await openProject(client,args[0])
+        const all=[]
+        for(;;){
+          const page:any=await client.request("graph.artifacts.list",{attemptId:args[1],offset:all.length},{projectId})
+          all.push(...page.items)
+          if(all.length>=page.total)break
+        }
+        if(cmd==="artifact-list")return all
+        const ref=all.find(a=>a.artifactId===args[2])
+        if(!ref)throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
+        return client.request("graph.artifact.describe",ref,{projectId})
+      }
+      case "compare-v2":
+      case "comparison-export":{
+        const fs=await import("node:fs/promises")
+        const spec=JSON.parse(await fs.readFile(args[0],"utf8"))
+        const projectId=spec.ownerProjectId
+        const report:any=await client.request("graph.compare.v2",spec,{projectId})
+        const token=report.table?.token
+        try{
+          if(token) delete report.table.token
+          if(cmd==="comparison-export"){
+            const dest=path.resolve(args[1])
+            await fs.mkdir(dest)
+            const json=JSON.stringify(report,null,2)
+            await fs.writeFile(path.join(dest,"comparison.json"),json,{flag:"wx"})
+            await fs.writeFile(path.join(dest,"comparison.md"),"# ADEPT Science · A ↔ B\n\n    "+json.replaceAll("\n","\n    "),{flag:"wx"})
+            if(token)await client.request("comparison.export",{token,dest:path.join(dest,"differences.csv")},{projectId})
+          }
+          return report
+        }finally{if(token)await client.request("comparison.release",{token},{projectId})}
+      }
       case "graph-compare": {
         const [root, leftId, rightId] = args;
         if (!root || !leftId || !rightId) {

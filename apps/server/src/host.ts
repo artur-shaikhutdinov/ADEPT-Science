@@ -1,4 +1,5 @@
-import {recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import {gallery} from "./gallery.ts";
+import {compareTables,recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -367,6 +368,13 @@ export class HostServer {
     throw new ServiceError("PROJECT_NOT_OPEN", "Project is not open in host: " + projectIdOrRoot);
   }
 
+  private inboxFor(rt: ProjectRuntime) {
+    const items = rt.project.pendingInboxItems();
+    if (rt.root !== path.join(this.hostDir, "samples", "scientific-artifact-gallery")) return items;
+    return items.filter(item => item.kind !== "review" || !item.targetAttemptId ||
+      rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true);
+  }
+
   private listProjectsSummary() {
     return [...this.projects.values()].map(rt => ({
       projectId: rt.projectId,
@@ -374,14 +382,14 @@ export class HostServer {
       sequence: rt.project.events.length,
       activeRuns: rt.supervisor.hasActive(),
       activeTurns: rt.harness.hasActiveTurns(),
-      pendingInboxCount: rt.project.pendingInboxItems().length,
+      pendingInboxCount: this.inboxFor(rt).length,
     }));
   }
 
   private listInbox(): InboxItem[] {
     const items: InboxItem[] = [];
     for (const rt of this.projects.values()) {
-      items.push(...rt.project.pendingInboxItems());
+      items.push(...this.inboxFor(rt));
     }
     return items;
   }
@@ -476,6 +484,10 @@ export class HostServer {
         throw new ServiceError("PROJECT_LOCKED", "Project is locked by another writer: " + resolved);
       }
       throw err;
+    }
+    if (this.projects.has(project.projectId)) {
+      project.close();
+      throw new ServiceError("PROJECT_ID_CONFLICT", "Another open directory has the same project ID");
     }
     try {recoverDataStaging(project)} catch(error){project.close();throw error}
     const supervisor = new ScriptSupervisor(project, resolved);
@@ -596,7 +608,7 @@ export class HostServer {
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
     if (
-      rt.demoBusy ||
+      hasActiveData(rt.project) || rt.demoBusy ||
       rt.supervisor.hasActive() ||
       rt.harness.hasActiveTurns() ||
       ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
@@ -652,6 +664,71 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
+    if(req.method==="graph.artifact.lineage"){
+      const project=this.requireProject(projectId).project
+      const m=project.results.get(p.attemptId)
+      if(!m?.artifacts.some(a=>a.artifactId===p.artifactId&&a.digest===p.digest))throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
+      return project.lineage("artifact:"+encodeURIComponent(p.attemptId)+":"+encodeURIComponent(p.artifactId))
+    }
+    if(req.method==="comparison.cancel")return dataRpc(this.requireProject(projectId).project,"data.operation.cancel",p)
+    if(req.method==="graph.artifacts.list"||req.method==="graph.artifact.describe"){
+      const project=this.requireProject(projectId).project
+      const items=[]
+      for(const [attemptId,m] of project.results){
+        if(p.attemptId&&attemptId!==p.attemptId)continue
+        for(const a of m.artifacts){
+          if(req.method==="graph.artifact.describe"){
+            if(attemptId===p.attemptId&&a.artifactId===p.artifactId&&a.digest===p.digest)return {artifact:a,lineage:project.lineage(attemptId)}
+            continue
+          }
+          items.push({projectId:project.projectId,attemptId,inputRevision:m.attempt.inputRevision,artifactId:a.artifactId,digest:a.digest,label:a.label,kind:a.kind})
+        }
+      }
+      if(req.method==="graph.artifact.describe")throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
+      const offset=Math.max(0,Number(p.offset)||0)
+      return {items:items.slice(offset,offset+200),total:items.length}
+    }
+    if(["comparison.page","comparison.export","comparison.release"].includes(req.method))
+      return compareTables(this.requireProject(projectId).project,[],req.method,p,conn.transport==="ipc")
+    if(["graph.compare.v2","comparison.prepare","comparison.resolve"].includes(req.method)){
+      const owner=this.requireProject(projectId).project
+      const refs=p.refs
+      if(!Array.isArray(refs)||refs.length!==2)throw new ServiceError("INVALID_REQUEST","Select two resources")
+      const projects=refs.map(ref=>{
+        const project=this.requireProject(ref.projectId).project
+        if(project.projectId!==ref.projectId)throw new ServiceError("PROJECT_MISMATCH","Use project ID")
+        return project
+      })
+      const sides=projects.map((project,i)=>{
+        const ref=refs[i]
+        if(ref.datasetId)return null
+        const m=project.results.get(ref.attemptId)
+        const artifact=m?.artifacts.find(a=>a.artifactId===ref.artifactId&&a.digest===ref.digest)
+        if(!artifact||ref.inputRevision!==m.attempt.inputRevision) throw new ServiceError("ARTIFACT_NOT_FOUND","Resource changed")
+        return {artifact, status:project.compare(ref.attemptId,ref.attemptId).left}
+      })
+      for(const [i,side] of sides.entries())if(!side){
+        const d=await dataRpc(projects[i],"dataset.get",{source:refs[i]})
+        if(d.schemaDigest!==refs[i].schemaDigest)throw new ServiceError("INVALID_REQUEST","Dataset schema mismatch")
+        sides[i]={artifact:{...d,kind:"table"},status:null}
+      }
+      if(JSON.stringify(refs[0])===JSON.stringify(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
+      const [a,b]:any[]=sides.map(s=>s.artifact)
+      const allowed=sides.every(s=>!s.status||(s.status.checks.length&&s.status.checks.every(c=>!c.blocking||c.passed)))
+      const report:any={schema:"adept.comparison.v2",ownerProjectId:owner.projectId,refs,sequence:projects.map(x=>x.events.length),statuses:sides.map(s=>s.status),allowed}
+      if(!allowed)report.reason="failed_checks"
+      if(a.kind===b.kind&&a.kind==="quantity"&&allowed){
+        if(a.value==null||b.value==null)report.reason="missing_value"
+        else if(!(a.semanticId&&a.semanticId===b.semanticId)&&!p.confirmed)report.reason="confirm_semantics"
+        else report.quantity=(await this.science.call<any>("quantity.compare",{pairs:[[a,b]]})).items[0]
+      }
+      if(a.kind==="table"&&b.kind==="table"&&allowed&&p.query){
+        report.columns=[a.columns,b.columns]
+        report.query=p.query
+        report.table=await compareTables(owner,projects,req.method,p)
+      }
+      return report
+    }
     if(req.method==="plot.convertAxes"){
       const pairs=["xAxis","yAxis"].flatMap(k=>[0,1].map(value=>[{unit:String(p.left[k].unit),value:0},{unit:String(p.right[k].unit),value}]))
       const {items}=await this.science.call<any>("quantity.compare",{pairs})
@@ -787,6 +864,12 @@ export class HostServer {
         return { projects: this.listProjectsSummary() };
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
+        if(kind==="gallery"){
+          const root=path.join(this.hostDir,"samples","scientific-artifact-gallery")
+          await gallery(root,this.science)
+          const rt=this.openProject(root)
+          return {projectId:rt.projectId,root}
+        }
         if (kind !== "oscillator") {
           throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
         }

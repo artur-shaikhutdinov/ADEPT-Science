@@ -34,6 +34,12 @@ function controls(action, payload) {
     el.click()
   }
 
+  if(action==="selectArtifact"){
+    window.addEventListener("error",e=>{window.deskError=e.error?.stack||e.message})
+    const el=byId(payload.id)
+    el.value=[...el.options].find(o=>o.textContent.includes(payload.label)).value
+    el.dispatchEvent(new Event("change",{bubbles:true}))
+  }
   if (action === "accept") {
     const btn = byId("review-accept-R2");
     if (!btn || btn.disabled) throw Error("Control unavailable: review-accept-R2");
@@ -80,6 +86,11 @@ function controls(action, payload) {
     alert: document.querySelector("[role=alert]")?.textContent ?? null,
     status: [...document.querySelectorAll("[role=status]")].map(el => el.textContent),
     pending: document.querySelector('[aria-label="Pending review"]')?.textContent ?? null,
+    compact:byId("center-open")?.parentElement?.textContent,
+    desk:document.querySelector(".d-scroll")?.innerText?.slice(0,6000),
+    availableB:byId("pick-B")?.textContent,
+    deskError:window.deskError,
+    deskTabs:document.querySelector(".desk-tabs")?.textContent,
     scienceText: document.querySelector('[data-testid="evidence-figure"]')?.textContent,
     plots: document.querySelectorAll('[data-testid="evidence-figure"] svg[role="img"]').length,
     rowStart:document.querySelector(".sc-virtual tbody td")?.textContent,
