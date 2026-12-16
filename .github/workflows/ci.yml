@@ -134,6 +134,13 @@ jobs:
         if: runner.os != 'Linux'
         run: node test/v063c-acceptance.ts
 
+      - name: Scientific workspace (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/v063d-acceptance.ts
+      - name: Scientific workspace (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: node test/v063d-acceptance.ts
+
       - name: Package desktop app (on-demand)
         if: inputs.package_desktop == true
         run: pnpm package

@@ -1,3 +1,4 @@
+import {DeskProvider,Desk} from "./components/ScientificWorkspace.tsx";
 import {artifact} from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
@@ -1658,7 +1659,7 @@ function AppInner() {
     }
     setRightRailOpen(true);
     setInspectorTab(sel.inspectorTab);
-    if (sel.objectId && sel.objectId !== "root") {
+    if (["attempt","compare","graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
       await handleLoadEvidence(sel.objectId, {
         pushHistory: false,
         targetTab: sel.inspectorTab,
@@ -2310,6 +2311,10 @@ function AppInner() {
             </div>
           )}
 
+          <DeskProvider key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
+          openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
+          back={tid=>{const th=projectThreads.find(x=>x.threadId===tid);if(th&&tid!==activeThreadId){useAppStore.getState().setActiveThreadId(activeProjectId,tid);setStreamItems(th.items)}}}
+          openGallery={async()=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind:"gallery"});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
           <div className="workspace-body">
             {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
               <div
@@ -2491,7 +2496,7 @@ function AppInner() {
               </>
             )}
 
-            <CenterStage openImport={openImport}
+            <Desk><CenterStage openImport={openImport}
               locale={locale}
               projects={projects}
               activeProjectId={activeProjectId}
@@ -2755,6 +2760,7 @@ function AppInner() {
               }}
             />
 
+            </Desk>
             {rightRailOpen && (
               <>
                 {!rightIsOverlay && (
@@ -2899,6 +2905,7 @@ function AppInner() {
             )}
           </div>
 
+          </DeskProvider>
           <BottomDrawer
             locale={locale}
             theme={theme}

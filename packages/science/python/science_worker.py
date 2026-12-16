@@ -870,6 +870,10 @@ def action_metrology_propagate_uncertainty(params):
             "halfStdDiff": half_std_diff,
             "converged": converged,
         },
+        "correlationMatrix": corr.tolist(),
+        "covarianceTerms": [{"left": names[i], "right": names[j],
+                             "varianceContribution": float(2 * c_vec[i] * c_vec[j] * cov_si[i,j])}
+                            for i in range(n_vars) for j in range(i) if corr[i,j] != 0],
         "budget": budget,
     }
 

@@ -181,6 +181,9 @@ function manifestObjects(m: ResultManifest) {
     if(a.kind==="table")a.blocks?.forEach((b,i)=>refs.set("table:"+a.artifactId+":"+i,b.digest))
     if (a.kind === "figure" && a.seriesDigest) refs.set("series:" + a.artifactId, a.seriesDigest);
     if (a.kind === "metrics" && a.curvesDigest) refs.set("curves:" + a.artifactId, a.curvesDigest);
+    if(a.kind==="quantity"&&a.uncertaintyBudgetDigest) refs.set("budget:"+a.artifactId,a.uncertaintyBudgetDigest);
+    if(a.kind==="figure"&&a.generatorSourceDigest) refs.set("generator:"+a.artifactId,a.generatorSourceDigest);
+    if(a.kind==="proof"&&a.reportDigest) refs.set("report:"+a.artifactId,a.reportDigest);
     if (a.kind === "proof") refs.set("proof:" + a.artifactId, a.sourceDigest);
   }
   for (const [key, h] of Object.entries(m.inputDigests))
@@ -1241,7 +1244,10 @@ export class Project {
     const part = p.part ?? "content";
     const hash =
       a &&
-      (part === "content"
+      (part==="budget"&&a.kind==="quantity"?a.uncertaintyBudgetDigest:
+       part==="generator"&&a.kind==="figure"?a.generatorSourceDigest:
+       part==="report"&&a.kind==="proof"?a.reportDigest:
+       part === "content"
         ? a.digest
         : part === "series" && a.kind === "figure"
           ? a.seriesDigest

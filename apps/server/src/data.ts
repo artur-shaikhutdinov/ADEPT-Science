@@ -11,10 +11,10 @@ type Job = {
 const running = new AsyncLocalStorage<Job>();
 const checkCancel = () => running.getStore()?.controller.signal.throwIfAborted();
 export function hasActiveData(p: Project) {
-  return jobs.get(p)?.state === "running";
+  return jobs.get(p)?.state === "running" || waiting.some(w=>w.projects.includes(p));
 }
 async function track<T>(p: Project, fn: () => Promise<T>, token?: string) {
-  if (hasActiveData(p)) invalid("Operation running");
+  if (jobs.get(p)?.state==="running") invalid("Operation running");
   const job: Job = { id: uid(), state: "running", rows: 0, controller: new AbortController(), token };
   jobs.set(p, job);
   try {
@@ -102,6 +102,7 @@ const jobs = new WeakMap<Project, Job>();
 // Call once after acquiring the project writer lock. A crashed browser upload
 // or an abandoned staging copy is never part of a committed dataset.
 export function recoverDataStaging(p: Project) {
+  for(const name of fs.readdirSync(p.dir)) if(/^diff-[0-9a-f-]{36}\.sqlite$/.test(name)) fs.rmSync(path.join(p.dir,name),{force:true});
   for (const entry of fs.readdirSync(p.dir, { withFileTypes: true })) {
     if (entry.isFile() && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(upload|part)$/.test(entry.name)) {
       fs.rmSync(path.join(p.dir, entry.name), { force: true });
@@ -292,9 +293,14 @@ export async function dataRpc(
   local = false,
 ): Promise<any> {
   if (method.startsWith("data.operation.")) {
+    const queued=q.token&&waiting.find(w=>w.owner===p&&w.token===q.token)
+    if(queued){
+      if(method.endsWith("cancel"))queued.cancelled=true
+      return {state:queued.cancelled?"cancelled":"queued",rows:0}
+    }
     const job = jobs.get(p);
     if (!job) return { state: "idle" };
-    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id)) {
+    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id) && (!q.token||q.token===job.token)) {
       job.controller.abort();
       job.child?.kill();
     }
@@ -629,6 +635,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         artifactId: "inputs",
         label: d.label,
         digest: d.digest,
+        ...(d.datasetId?{dataset:{datasetId:d.datasetId,revision:d.revision,schemaDigest:d.schemaDigest}}:{}),
         bytes: d.blocks?.reduce((n, b) => n + b.bytes, 0) ?? fs.statSync(args.file).size,
         packaged: d.packaged,
         ...(!d.packaged ? { externalUri: "adept:" + d.datasetId } : {}),
@@ -834,4 +841,64 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
   } finally {
     await fp.rm(tmp, { recursive: true, force: true });
   }
+}
+
+const waiting:{projects:Project[],owner:Project,token:string,cancelled:boolean}[]=[]
+const comparisons=new WeakMap<Project,Map<string,{db:string,refs:any[],query:any}>>();
+export async function compareTables(owner:Project,projects:Project[],method:string,q:any,local=false){
+ const cache=comparisons.get(owner)??new Map()
+ comparisons.set(owner,cache)
+ const prior=cache.get(q.token)
+ if(method==="comparison.release"){
+   if(prior){cache.delete(q.token);await fp.rm(prior.db,{force:true})}
+   return true
+ }
+ if(method==="comparison.page"||method==="comparison.export"){
+   if(!prior)invalid("Expired comparison")
+   if(method==="comparison.export"&&(!local||typeof q.dest!=="string"))invalid("Local output required")
+   const offset=q.offset??0
+   if(!Number.isSafeInteger(offset)||offset<0)invalid("Invalid page")
+   if(method==="comparison.page")return run(owner,{action:"differences",db:prior.db,query:{offset}})
+   const tmp=q.dest+"."+uid()+".part"
+   try{
+     await run(owner,{action:"differences",db:prior.db,query:{offset:0,safe:q.safe!==false},out:tmp})
+     await fp.link(tmp,q.dest)
+     return true
+   }finally{await fp.rm(tmp,{force:true})}
+ }
+ const refs=q.refs
+ const descriptors=projects.map((p,i)=>source(p,refs[i]))
+ const locked=[...new Set([owner,...projects])].sort((a,b)=>a.projectId.localeCompare(b.projectId))
+ if(locked.some(hasActiveData)){
+   const req={projects:locked,owner,token:q.operationKey,cancelled:false}
+   waiting.push(req)
+   try{
+    while(locked.some(p=>jobs.get(p)?.state==="running")||waiting.slice(0,waiting.indexOf(req)).some(w=>w.projects.some(p=>locked.includes(p)))){
+      await new Promise(resolve=>setTimeout(resolve,100))
+      if(req.cancelled)invalid("Cancelled")
+    }
+   }finally{waiting.splice(waiting.indexOf(req),1)}
+ }
+ return track(owner,async()=>{
+  const job=running.getStore()!
+  locked.forEach(p=>jobs.set(p,job))
+  const token=uid(),db=path.join(owner.dir,"diff-"+token+".sqlite")
+  try{
+   const sides=[]
+   for(const [i,p] of projects.entries()){
+    const opts=await indexArgs(p,descriptors[i],true)
+    if(!fs.existsSync(opts.db))await run(p,{...opts,action:"index"})
+    sides.push({db:opts.db,columns:opts.columns})
+   }
+   const counts=await run(owner,{action:"compare",db,sides,query:q.query})
+   const rows=await run(owner,{action:"differences",db,query:{}})
+   if(cache.size>=20){
+     const first=cache.keys().next().value
+     await fp.rm(cache.get(first).db,{force:true})
+     cache.delete(first)
+   }
+   cache.set(token,{db,refs,query:q.query})
+   return {token,counts,rows}
+  }catch(e){await fp.rm(db,{force:true});throw e}
+ },q.operationKey)
 }

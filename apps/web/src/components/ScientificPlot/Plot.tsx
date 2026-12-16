@@ -1,3 +1,4 @@
+import {Context} from "../ScientificWorkspace.tsx"
 import React, { useState as state, useRef, useMemo } from "react";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { createPortal } from "react-dom";
@@ -197,6 +198,10 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
   }, [pin?.at, pin?.nearY, pin?.i, identity]);
   const px = exact?.[1] ?? s?.x[j],
     py = exact?.[pin?.i + 2] ?? s?.y[j];
+  const desk=React.useContext(Context)
+  React.useEffect(()=>{
+    if(desk?.current&&v.pin&&s)desk.inspect({series:s.label,[data.xAxis.label+" ["+data.xAxis.unit+"]"]:px,[data.yAxis.label+" ["+data.yAxis.unit+"]"]:py})
+  },[v.pin,px,py])
   const title = (ax: any) => ax.label + " [" + ax.unit + "]";
   const id = React.useId().replace(/:/g, "");
   const { curves, count } = useMemo(() => {

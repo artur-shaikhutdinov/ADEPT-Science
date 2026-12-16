@@ -1,3 +1,4 @@
+import {GalleryButton} from "./ScientificWorkspace.tsx";
 import React from "react";
 import {
   AlertTriangle,
@@ -311,7 +312,7 @@ export function CenterStage(props: Props) {
                       data-testid="btn-open-sample-project"
                     >
                       <span>{t("welcome.openSampleBtn")}</span>
-                    </button>
+                    </button><GalleryButton/>
                     <button
                       type="button"
                       className="ghost"
@@ -339,7 +340,7 @@ export function CenterStage(props: Props) {
                     : null;
               return (
                 <article
-                  key={item.id}
+                  key={item.id} data-msg={item.id}
                   className={`turn-card ${item.kind} ${item.passed === false || item.status === "error" ? "check-fail" : ""} ${isWorking ? "working" : ""}`}
                   data-testid={
                     item.kind === "plan"

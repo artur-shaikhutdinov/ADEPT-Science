@@ -1,3 +1,4 @@
+import {OpenData} from "../ScientificWorkspace.tsx";
 import React, { useEffect, useState, useRef } from "react";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
@@ -23,6 +24,7 @@ export async function artifact(rpc, s, part = "series") {
     offset = res.nextOffset;
     length = Math.min(8 * 1024 * 1024, res.totalBytes - offset);
   } while (offset !== null);
+  if(part==="content"&&["image/png","image/jpeg","image/webp"].includes(s.mediaType))return new Promise<string>((resolve,reject)=>{const f=new FileReader();f.onload=()=>resolve(String(f.result));f.onerror=()=>reject(f.error);f.readAsDataURL(new Blob(chunks as BlobPart[],{type:s.mediaType}))});
   const raw = await new Blob(chunks as BlobPart[]).text();
   return part === "series" ? scientificPlotSchema.parse(JSON.parse(raw)) : raw;
 }
@@ -390,7 +392,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                 {t("Привязать файл", "Relink")}
               </button>
             )}
-            <button onClick={() => add(list.find((d) => d.datasetId === active.datasetId))}>+ rev</button>
+            <OpenData d={active}/><button onClick={() => add(list.find((d) => d.datasetId === active.datasetId))}>+ rev</button>
             <button onClick={() => select(null)}>✕</button>
           </>
         )}
@@ -430,7 +432,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     </div>
   );
 }
-function Table({ d, source, t, rpc, pid, onOpen }: any) {
+export function Table({ d, source, t, rpc, pid, onOpen }: any) {
   const cols = d.columns,
     nums = cols.filter((c) => ["number", "integer"].includes(c.type));
   const key = pid + JSON.stringify(source);
@@ -1080,15 +1082,15 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) 
   );
 }
 
-export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) {
+export function EvidenceData({ client, pid, locale, ev, onOpen, warning,selected,initialId,onSelect }: any) {
   const t = (ru, en) => (locale === "ru" ? ru : en);
   const attemptId = ev.manifest.attempt.attemptId;
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
   const [exportError, setExportError] = useState("");
   const artifacts = ev.manifest.artifacts.filter((a) => ["figure", "table"].includes(a.kind));
-  const [v, set] = useView(pid + attemptId + ev.manifest.attempt.inputRevision, {});
-  const a = artifacts.find((a) => a.artifactId === v.id) || artifacts[0];
+  const [v, set] = useView(JSON.stringify(["artifact", pid, attemptId, ev.manifest.attempt.inputRevision]), {});
+  const a = artifacts.find((a) => a.artifactId === (selected ?? initialId ?? v.id)) || artifacts[0];
   const source = {
     projectId: pid,
     attemptId,
@@ -1103,7 +1105,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
       const original = v.original || !a.seriesDigest;
       const inline = ev.artifactPayloads[a.artifactId];
       const get =
-        original && inline ? Promise.resolve(inline) : artifact(rpc, source, original ? "content" : "series");
+        original && inline ? Promise.resolve(inline) : artifact(rpc, {...source,mediaType:a.mediaType}, original ? "content" : "series");
       get
         .then((data) => {
           if (ok) show({ digest: source.digest, data });
@@ -1136,12 +1138,12 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
   return (
     <section className="sci" data-testid="evidence-figure">
       <div className="sc-row">
-        {artifacts.map((x) => (
+        {!selected&&artifacts.map((x) => (
           <button
             data-sci={x.kind}
             key={x.artifactId}
             aria-pressed={a === x && !v.original}
-            onClick={() => set({ id: x.artifactId, original: false })}
+            onClick={() => {set({ id: x.artifactId, original: false });onSelect?.(x.artifactId)}}
           >
             {x.kind === "figure" ? "∿" : "▦"} {x.label}
           </button>
@@ -1155,7 +1157,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning }: any) 
       ) : value.error ? (
         <button onClick={() => set({ retry: Date.now() })}>{value.error} ↻</button>
       ) : typeof value.data === "string" ? (
-        <img alt={a.label} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)} />
+        <img alt={a.label} src={a.mediaType!=="image/svg+xml"?value.data:"data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)} />
       ) : (
         <Chart
           rpc={rpc}

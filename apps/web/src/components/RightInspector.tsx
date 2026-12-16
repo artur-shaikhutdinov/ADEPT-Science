@@ -1,3 +1,4 @@
+import {Compact,Context,ContextInspector} from "./ScientificWorkspace.tsx";
 import {Catalog,EvidenceData} from "./DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
@@ -228,6 +229,7 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
 }
 
 export function RightInspector(props: Props) {
+ const desk=React.useContext(Context)
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
     translate(props.locale, k, v);
 
@@ -373,7 +375,7 @@ export function RightInspector(props: Props) {
         onScroll={e => props.onScrollInspector?.((e.currentTarget as HTMLDivElement).scrollTop)}
       >
         {/* Truly sticky Selected Result action bar: direct child of .pane-scroll so it stays visible during deep comparison scroll */}
-        {props.tab === "evidence" &&
+        {props.tab === "evidence" && !desk?.current &&
           props.evidence &&
           evidenceMatchesFilter &&
           !(trimmedFilter && matches.length === 0) && (
@@ -536,7 +538,8 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.tab === "evidence" && (
+        {props.tab === "evidence" && desk?.current && <ContextInspector key={desk.current.key}/>}
+        {props.tab === "evidence" && !desk?.current && (
           <>
             {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
             <input
@@ -575,7 +578,7 @@ export function RightInspector(props: Props) {
                 {/* SELECTED RESULT FIRST: figure, source, checks right below sticky bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-                    <EvidenceData key={props.dataProject+evidenceAttemptId+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} ev={props.evidence} onOpen={props.onLoadEvidence} warning={selectedDerived?.eligibleForQuantitativeComparison?"":"⚠"}/>
+                    <Compact key={JSON.stringify([props.dataProject,evidenceAttemptId,props.scienceEpoch])} ev={props.evidence} onOpen={props.onLoadEvidence}/>
                     <button
                       className="primary"
                       onClick={() => setSourceExpanded(true)}

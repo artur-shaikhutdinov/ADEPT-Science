@@ -1,0 +1,108 @@
+.desk-tabs,
+.desk .sc-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px;
+  min-width: 0;
+}
+.desk-tabs {
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex: none;
+}
+.desk-tabs button {
+  flex: none;
+  max-width: 210px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.desk-tabs button[aria-pressed="true"] {
+  background: var(--bg-elevated);
+  border-bottom: 2px solid var(--accent);
+}
+.desk {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.desk :is(button, input, select),
+.desk-tabs button {
+  min-height: 32px;
+  max-width: 100%;
+}
+.desk .sc-row {
+  flex-wrap: wrap;
+}
+.desk .sc-row select {
+  flex: 1;
+  min-width: 100px;
+}
+.d-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.d-scroll {
+  overflow: auto;
+  min-height: 0;
+  padding: 8px 16px 20px;
+  flex: 1;
+}
+.d-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 6px;
+  padding: 8px;
+  background: var(--bg-surface);
+  border-radius: 8px;
+}
+.d-fields dt {
+  color: var(--text-secondary);
+}
+.d-fields dd {
+  margin: 0;
+  min-width: 0;
+}
+.desk pre {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.desk details {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.desk summary {
+  cursor: pointer;
+  min-height: 32px;
+}
+.d-pair {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.d-pair > section {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+@container (max-width:760px) {
+  .d-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 380px) {
+  .desk-tabs { padding-block: 0; }
+  .d-body > .sc-row:first-child { padding-block: 0; }
+  .d-scroll { padding: 0 6px 6px; }
+  .d-scroll .sc-row { padding-block: 2px; }
+  .d-pair > section { padding: 4px; }
+}
