@@ -12,7 +12,44 @@ import {
 } from "../../contracts/src/index.ts";
 import type { SandboxSpawnSpec } from "./sandbox-linux.ts";
 
+// TokenIsAppContainer = 29. Verify the child token and the redirected temp
+// directory inside the sandbox rather than relying on profile creation alone.
+const PROBE_PYTHON = [
+  "import ctypes as c, os, tempfile",
+  "token = c.c_void_p()",
+  "flag, size = c.c_ulong(), c.c_ulong()",
+  "api = c.windll.advapi32",
+  "if not api.OpenProcessToken(c.c_void_p(-1), 8, c.byref(token)): raise c.WinError()",
+  "if not api.GetTokenInformation(token, 29, c.byref(flag), c.sizeof(flag), c.byref(size)): raise c.WinError()",
+  "c.windll.kernel32.CloseHandle(token)",
+  "if not flag.value: raise RuntimeError('AppContainer token required')",
+  "with tempfile.TemporaryFile(dir=os.environ['TEMP']) as f: f.write(b'ok')",
+  "print('AC_OK')",
+].join("\n");
+
 const PROFILE_NAME = "ADEPT.Science.Sandbox.v1";
+
+// The Windows AppContainer launcher resolves LOCALAPPDATA before the
+// child starts (ERROR_ENVVAR_NOT_FOUND on build 26300). Root redirected
+// scratch directories in this attempt, never in the interactive user's profile.
+function windowsEnvArgs(env: Record<string, string>, scratch: string, appContainer: boolean): string[] {
+  const pairs = new Map<string, string>();
+  const names = new Map<string, string>();
+  for (const [key, value] of Object.entries(env)) {
+    if (!key || /[=\0]/.test(key) || value.includes("\0")) throw new Error("Invalid Windows environment entry");
+    pairs.set(key.toUpperCase(), value);
+    names.set(key.toUpperCase(), key);
+  }
+  pairs.set("SYSTEMROOT", process.env.SystemRoot || "C:\\Windows");
+  pairs.set("TEMP", scratch);
+  pairs.set("TMP", scratch);
+  if (appContainer) {
+    pairs.set("LOCALAPPDATA", scratch);
+    // Some builds rewrite TEMP and TMP without creating their target.
+    fs.mkdirSync(path.join(scratch, "Packages", PROFILE_NAME, "AC", "Temp"), { recursive: true });
+  }
+  return [...pairs.keys()].sort().flatMap(key => ["--env", (names.get(key) ?? key) + "=" + pairs.get(key)]);
+}
 
 function findWinSandboxHelper(): string | null {
   const fromEnv = process.env.ADEPT_WIN_SANDBOX;
@@ -72,10 +109,14 @@ function findWinSandboxHelper(): string | null {
   return null;
 }
 
+// The successful Python probe already granted its runtime tree read/execute.
+// Reapplying the inherited ACL on every attempt can outlast short job timeouts.
+let probedPythonDir: string | undefined;
 let cachedProbe: { helper: string | null; report: SandboxReport } | null = null;
 
 export function resetWinSandboxCache() {
   cachedProbe = null;
+  probedPythonDir = undefined;
 }
 
 export function probeWindowsSandbox(): { helper: string | null; report: SandboxReport } {
@@ -131,7 +172,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
         }
       }
       const pyDir = path.dirname(pyExe);
-      const systemRoot = process.env.SystemRoot || "C:\\Windows";
+      if (!path.isAbsolute(pyExe)) throw new Error("Python executable not resolved");
       const testSpawn = spawnSync(
         helper,
         [
@@ -147,24 +188,24 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
           tmpCwd,
           "--timeout-ms",
           "10000",
-          "--env",
-          `SystemRoot=${systemRoot}`,
-          "--env",
-          `TEMP=${tmpCwd}`,
-          "--env",
-          `TMP=${tmpCwd}`,
+          ...windowsEnvArgs({}, tmpCwd, true),
           "--",
           pyExe,
           "-I",
           "-c",
-          "print('AC_OK')",
+          PROBE_PYTHON,
         ],
         { encoding: "utf8", windowsHide: true, timeout: 15_000 },
       );
       if (testSpawn.status !== 0 || !testSpawn.stdout.includes("AC_OK")) {
         appContainer = false;
         appContainerError = (testSpawn.stderr || "AppContainer Python probe exited " + testSpawn.status).trim();
+      } else {
+        probedPythonDir = pyDir;
       }
+    } catch (error) {
+      appContainer = false;
+      appContainerError = (error as Error).message;
     } finally {
       fs.rmSync(tmpCwd, { recursive: true, force: true });
     }
@@ -239,6 +280,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
 }
 
 export function buildWindowsSpawn(opts: {
+  runtime: "python" | "node";
   runtimeExe: string;
   runtimeArgs: string[];
   entrypointLogical: string;
@@ -271,12 +313,11 @@ export function buildWindowsSpawn(opts: {
   const systemRoot = process.env.SystemRoot || "C:\\Windows";
   const innerEnv: Record<string, string> = {
     ...env,
-    SystemRoot: systemRoot,
+    // A packaged host uses the Electron executable as the Node runtime.
+    ...(opts.runtime === "node" && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     WINDIR: systemRoot,
     COMSPEC: process.env.ComSpec || path.join(systemRoot, "System32", "cmd.exe"),
     PATH: [path.dirname(runtimeExe), path.join(systemRoot, "System32"), systemRoot].join(";"),
-    TEMP: attemptTmp,
-    TMP: attemptTmp,
     ADEPT_INPUT_DIR: attemptIn,
     ADEPT_OUTPUT_DIR: attemptOut,
     PYTHONPATH: attemptIn,
@@ -299,14 +340,19 @@ export function buildWindowsSpawn(opts: {
     try {
       roSet.add(path.dirname(fs.realpathSync(runtimeExe)));
     } catch {}
-    for (const ro of roSet) helperArgs.push("--ro", ro);
+    for (const ro of roSet) {
+      if (ro !== probedPythonDir || ro === attemptIn) helperArgs.push("--ro", ro);
+    }
     helperArgs.push("--rw", attemptOut, "--rw", attemptTmp);
   }
 
-  for (const [k, v] of Object.entries(innerEnv)) {
-    helperArgs.push("--env", `${k}=${v}`);
-  }
-  helperArgs.push("--", runtimeExe, ...runtimeArgs, entrypointFile, ...scriptArgs);
+  helperArgs.push(...windowsEnvArgs(innerEnv, attemptTmp, useAppContainer));
+  // Node otherwise lstat()s every ancestor up to the drive root. Only the
+  // frozen input directory is readable, so retain its absolute module path.
+  const moduleArgs = useAppContainer && opts.runtime === "node"
+    ? ["--preserve-symlinks-main", "--preserve-symlinks"]
+    : [];
+  helperArgs.push("--", runtimeExe, ...moduleArgs, ...runtimeArgs, entrypointFile, ...scriptArgs);
 
   let report: SandboxReport = probe;
   if (!useAppContainer && probe.driver === "win-job-appcontainer") {

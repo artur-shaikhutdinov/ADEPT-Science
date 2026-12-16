@@ -125,6 +125,7 @@ export function prepareSandboxSpawn(opts: {
     const { helper, report } = probeWindowsSandbox();
     if (helper && report.driver !== "none") {
       spec = buildWindowsSpawn({
+        runtime: opts.runtime,
         runtimeExe: rt.exe,
         runtimeArgs: rt.baseArgs,
         entrypointLogical: opts.entrypointLogical,

@@ -469,7 +469,7 @@ export class ScriptSupervisor {
       if (spawnErr) {
         outcome = "failed";
         reason = "Spawn failed: " + spawnErr.message;
-      } else if (run.cancelled || (process.platform === "win32" && exitCode === 137)) {
+      } else if (run.cancelled || (!limitExceeded && process.platform === "win32" && exitCode === 137)) {
         outcome = "cancelled";
         reason = "Cancelled by client request";
       } else if (limitExceeded) {

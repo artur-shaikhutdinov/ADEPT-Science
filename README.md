@@ -4,6 +4,12 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
+## Windows AppContainer · process startup on build 26300
+
+[PR #42](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/42) · [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/42/checks). Based on [#41](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/41), merged as `d1e293b` with [green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49701588911).
+
+The Windows launcher supplies a per-attempt `LOCALAPPDATA` for the AppContainer environment. Its Python probe checks the actual token and writes a temporary file before reporting `win-job-appcontainer`. Both native helpers stop if the security attributes cannot be installed. Node uses the frozen entry path without requesting drive-root access. To inspect the active driver, use `adept sandbox-probe PROJECT` on a freshly started host.
+
 ## V-06.3-C.1 · Desktop save dialog
 
 [PR #40](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/40) merged as `b7020d7` with [green Windows, Linux and macOS checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49654818206). [Follow-up #41](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/41) saves the figure and its provenance in one dialog. Choose a new filename. Existing files are protected. The sidecar records the selected basename and the SHA-256 of the saved bytes.

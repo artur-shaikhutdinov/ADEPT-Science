@@ -341,6 +341,14 @@ internal static class AdeptWinSandbox
             }
         }
 
+        if (useAc && !useExt)
+        {
+            int attributeError = Marshal.GetLastWin32Error();
+            CloseHandle(job);
+            Console.Error.WriteLine("AppContainer attribute setup failed: " + attributeError);
+            return 4;
+        }
+
         var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), bInheritHandle = 1 };
         IntPtr hNul = CreateFileW("NUL", 0x80000000u, 3, ref sa, 3, 0, IntPtr.Zero);
         IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
