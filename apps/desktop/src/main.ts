@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, type IpcMainInvokeEvent } from "electron";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -91,6 +92,43 @@ ipcMain.handle("desktop:bootstrap", async event => {
   assertTrustedSender(event, "bootstrap");
   bootstrapPromise ??= resolveHostBootstrap();
   return await bootstrapPromise;
+});
+
+let savingFigure = false;
+ipcMain.handle("desktop:save-figure", async (event, format: string, bytes: Uint8Array, metadata) => {
+  assertTrustedSender(event, "save figure");
+  if (savingFigure || !["pdf", "png", "svg", "csv"].includes(format) ||
+      !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 160 * 1024 ** 2)
+    throw Error("Invalid figure or busy");
+  savingFigure = true;
+  try {
+    const { canceled, filePath } = await dialog.showSaveDialog(win!, {
+      defaultPath: "figure-" + Date.now() + "." + format,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }],
+    });
+    if (canceled || !filePath) return "cancelled";
+    const target = path.extname(filePath) ? filePath : filePath + "." + format;
+    if (path.extname(target).toLowerCase() !== "." + format) return "extension";
+    const meta = target + ".provenance.json";
+    const json = JSON.stringify({ ...metadata, file: path.basename(target),
+      sha256: createHash("sha256").update(bytes).digest("hex") }, null, 2);
+    // Exclusive creation protects both existing siblings, including on a name collision.
+    const created: string[] = [];
+    try {
+      for (const [name, content] of [[target, bytes], [meta, json]] as const) {
+        const handle = await fs.promises.open(name, "wx");
+        created.push(name);
+        try { await handle.writeFile(content); } finally { await handle.close(); }
+      }
+    } catch (error) {
+      await Promise.all(created.map(name => fs.promises.rm(name, { force: true })));
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+      throw error;
+    }
+    return "saved";
+  } finally {
+    savingFigure = false;
+  }
 });
 
 // A fresh, sandboxed print surface renders the chart without loading any project code.

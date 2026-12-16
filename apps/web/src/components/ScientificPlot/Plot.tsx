@@ -487,25 +487,18 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       blob = new Blob(["series,x,y,error,low,high\r\n" + csv()], { type: "text/csv" });
     }
     const file = "figure-" + Date.now() + "." + format;
+    const metadata = { source, options, view: v, displayed: count,
+      total: data.total || items.map((o) => o.s.x.length), file, sha256: await sha(blob) };
+    const desktop = (window as any).adeptDesktop;
+    if (desktop?.saveFigure) {
+      const result = await desktop.saveFigure(format, new Uint8Array(await blob.arrayBuffer()), metadata);
+      if (result === "exists") throw Error(t("Файл или его паспорт уже существует. Выберите другое имя.", "Figure or provenance file exists. Choose a new name."));
+      if (result === "extension") throw Error(t("Проверьте расширение файла", "Check the file extension"));
+      edit({ ...options, error: "" });
+      return;
+    }
     save(file, blob);
-    save(
-      file + ".provenance.json",
-      new Blob([
-        JSON.stringify(
-          {
-            source,
-            options,
-            view: v,
-            displayed: count,
-            total: data.total || items.map((o) => o.s.x.length),
-            file,
-            sha256: await sha(blob),
-          },
-          null,
-          2,
-        ),
-      ]),
-    );
+    save(file + ".provenance.json", new Blob([JSON.stringify(metadata, null, 2)]));
   }
   const button = (k, l) => (
     <button aria-pressed={!!v[k]} onClick={() => set({ [k]: !v[k] })}>
