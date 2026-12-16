@@ -1,3 +1,4 @@
+import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext } from "react";
 import { Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
@@ -777,11 +778,12 @@ function TableOptions({ sides, apply, params, t }) {
   );
 }
 function Report({ refs }) {
-  const { client, pid, t, current, patch } = useContext(Context);
+  const { client, pid, t, locale, current, patch } = useContext(Context);
   const rpc = wrap(client, pid);
   const [params, update] = useState(current.params),
     [confirmed, confirm] = useState(false);
-  const key = JSON.stringify([refs, params, confirmed]);
+  const [generation, refresh] = useState(0);
+  const key = JSON.stringify([refs, params, confirmed, generation]);
   const { value, waiting } = useLoad<any>(key, async () => {
     const sides = await Promise.all(refs.map((r) => sideData(client, r)));
     const report = await rpc("graph.compare.v2", {
@@ -846,24 +848,7 @@ function Report({ refs }) {
       table: table && { counts: table.counts, first100: table.rows },
     };
     const json = JSON.stringify(data, null, 2);
-    const md =
-      "# ADEPT Science · A ↔ B\n\nΔ = B − A\n\n" +
-      refs
-        .map(
-          (r, i) =>
-            "### " +
-            "AB"[i] +
-            " · " +
-            (r.attemptId || r.datasetId) +
-            "\n\nSHA-256 " +
-            r.digest,
-        )
-        .join("\n\n") +
-      "\n\n" +
-      json
-        .split("\n")
-        .map((s) => "    " + s)
-        .join("\n");
+    const md = comparisonMarkdown(data, locale);
     const desktop = (window as any).adeptDesktop;
     if (desktop?.saveComparison)
       setNotice(
@@ -889,7 +874,7 @@ function Report({ refs }) {
         >
           {t("stand.Report")} · MD + JSON
         </button>
-        <button onClick={() => apply(null)}>{t("stand.Refresh")}</button>
+        <button onClick={() => refresh(n => n + 1)}>{t("stand.Refresh")}</button>
       </div>
       {report.reason === "confirm_semantics" ? (
         <button onClick={() => confirm(true)}>

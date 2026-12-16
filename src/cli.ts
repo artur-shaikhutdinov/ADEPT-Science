@@ -260,7 +260,7 @@ async function runCommand(cmd: string, args: string[]) {
             await fs.mkdir(dest)
             const json=JSON.stringify(report,null,2)
             await fs.writeFile(path.join(dest,"comparison.json"),json,{flag:"wx"})
-            await fs.writeFile(path.join(dest,"comparison.md"),"# ADEPT Science · A ↔ B\n\n    "+json.replaceAll("\n","\n    "),{flag:"wx"})
+            await fs.writeFile(path.join(dest,"comparison.md"),(await import("../packages/contracts/src/comparison-report.ts")).comparisonMarkdown(report),{flag:"wx"})
             if(token)await client.request("comparison.export",{token,dest:path.join(dest,"differences.csv")},{projectId})
           }
           return report

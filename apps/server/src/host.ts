@@ -712,7 +712,10 @@ export class HostServer {
         if(d.schemaDigest!==refs[i].schemaDigest)throw new ServiceError("INVALID_REQUEST","Dataset schema mismatch")
         sides[i]={artifact:{...d,kind:"table"},status:null}
       }
-      if(JSON.stringify(refs[0])===JSON.stringify(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
+      const identity = (ref: any) => JSON.stringify(ref.datasetId
+        ? [ref.projectId, "dataset", ref.datasetId, ref.revision]
+        : [ref.projectId, "artifact", ref.attemptId, ref.artifactId])
+      if(identity(refs[0])===identity(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
       const [a,b]:any[]=sides.map(s=>s.artifact)
       const allowed=sides.every(s=>!s.status||(s.status.checks.length&&s.status.checks.every(c=>!c.blocking||c.passed)))
       const report:any={schema:"adept.comparison.v2",ownerProjectId:owner.projectId,refs,sequence:projects.map(x=>x.events.length),statuses:sides.map(s=>s.status),allowed}

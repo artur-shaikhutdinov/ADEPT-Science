@@ -94,3 +94,11 @@ test("D: distinguish unique mutual neighbors from reusable observations", async 
   assert.equal(counts.matched, 2);
   assert.equal(counts.used, 1);
 });
+
+test("D: Markdown preserves provenance and renders table contents as text", async () => {
+  const {comparisonMarkdown} = await import("../packages/contracts/src/comparison-report.ts");
+  const doc = comparisonMarkdown({refs:[{digest:"abcdef"}],table:{counts:{matched:1},first100:[{a:"<img>|[x](y)"}]}}, "ru");
+  assert.match(doc,/Первые 100 различий/);
+  assert.match(doc,/abcdef/);
+  assert.match(doc,/&lt;img&gt;&#124;&#91;x/);
+});

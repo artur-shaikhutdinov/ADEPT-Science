@@ -28,6 +28,9 @@ try {
     if (a === "TIME1") assert.equal(r.table.counts.conflictA, 1);
     console.log("PASS", a, b);
   }
+  await assert.rejects(rpc("graph.compare.v2", {
+    refs: [at("GUM1"), { ...at("GUM1"), label: "different display label" }],
+  }), /distinct resources/);
   const other = await hostCall(host, "host.sample.open", {
     kind: "oscillator",
   });
