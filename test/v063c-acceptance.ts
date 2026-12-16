@@ -46,6 +46,9 @@ try {
           await pause(100);
         }
         assert.ok(name);
+        assert.equal(name,"График 1.pdf");
+        assert.equal(fs.readFileSync(path.join(folder,"save-dialogs.txt"),"utf8").trim().split("\n").length,1);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(folder,name+".provenance.json"),"utf8")).file,name);
         const file = path.join(folder, name),
           pdf = fs.readFileSync(file);
         assert.match(pdf.toString("latin1"), /^%PDF-/);

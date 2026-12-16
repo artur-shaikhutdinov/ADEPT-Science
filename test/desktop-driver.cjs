@@ -6,9 +6,10 @@ const { setTimeout: pause } = require("node:timers/promises");
 const folder = process.env.ADEPT_DRIVER;
 
 if (process.env.ADEPT_TEST_DOWNLOADS === "yes") {
-  app.whenReady().then(() => require("electron").session.defaultSession.on("will-download", (_, item) => {
-    item.setSavePath(path.join(folder, path.basename(item.getFilename())));
-  }));
+  require("electron").dialog.showSaveDialog = async (_win, opts) => {
+    await fs.appendFile(path.join(folder, "save-dialogs.txt"), opts.defaultPath + "\n");
+    return { canceled: false, filePath: path.join(folder, "График 1." + opts.filters[0].extensions[0]) };
+  };
 }
 
 if(process.env.ADEPT_TEST_CSV)require("electron").dialog.showOpenDialog=async()=>({canceled:false,filePaths:[process.env.ADEPT_TEST_CSV]})

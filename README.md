@@ -4,6 +4,10 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
+## V-06.3-C.1 · Desktop save dialog
+
+[PR #40](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/40) merged as `b7020d7` with [green Windows, Linux and macOS checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49654818206). [Follow-up #41](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/41) saves the figure and its provenance in one dialog. Choose a new filename. Existing files are protected. The sidecar records the selected basename and the SHA-256 of the saved bytes.
+
 ## V-06.3-C.1 · Vector PDF and large observation tables
 
 [PR #40](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/40) · [Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml). Based on [#39](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/39), merged as `257e804` with green three-platform CI.
