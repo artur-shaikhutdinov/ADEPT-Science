@@ -2312,7 +2312,7 @@ function AppInner() {
           )}
 
           <DeskProvider key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
-          openAttempt={id=>void handleLoadEvidence(id)} hideRail={()=>setRightRailOpen(false)}
+          openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
           back={tid=>{const th=projectThreads.find(x=>x.threadId===tid);if(th&&tid!==activeThreadId){useAppStore.getState().setActiveThreadId(activeProjectId,tid);setStreamItems(th.items)}}}
           openGallery={async()=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind:"gallery"});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
           <div className="workspace-body">

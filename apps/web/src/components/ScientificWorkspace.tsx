@@ -90,7 +90,8 @@ export function DeskProvider({
   children,
   back,
   openGallery,
-  hideRail,
+  railOpen,
+  setRailOpen,
   openAttempt,
 }: any) {
   const storage = "adept.scientificWorkspace.v2:" + pid;
@@ -100,6 +101,7 @@ export function DeskProvider({
     past: [],
     future: [],
   });
+  const restoreRail = React.useRef(false);
   const [point, inspect] = useState(null);
   const [msg, error] = useState("");
   const { tabs, active } = state;
@@ -138,6 +140,10 @@ export function DeskProvider({
     inspect(null);
   }, [active]);
   function chat(push = true) {
+    if (restoreRail.current) {
+      setRailOpen(true);
+      restoreRail.current = false;
+    }
     if (current?.thread) back(current.thread);
     if (push) navigate("");
     else set((s) => ({ ...s, active: "" }));
@@ -170,7 +176,10 @@ export function DeskProvider({
     };
     navigate(key);
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
-    if (window.innerWidth < 1280) hideRail();
+    if (window.innerWidth < 1280 && railOpen) {
+      restoreRail.current = true;
+      setRailOpen(false);
+    }
   }
   function close(tab: Tab) {
     if (tab.key === active) chat();
@@ -372,7 +381,7 @@ export function Desk({ children }) {
           <button disabled={!trail.future.length} onClick={() => history(true)}>
             →
           </button>
-          <button onClick={() => chat()} aria-pressed={!current}>
+          <button data-testid="desk-chat" onClick={() => chat()} aria-pressed={!current}>
             {t("stand.Chat")}
           </button>
           {tabs.map((tab) => (

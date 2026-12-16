@@ -66,6 +66,9 @@ try {
   });
   try {
     await win.state((s) => s.cards >= 16, "gallery");
+    const narrow = await win.run("setZoom", 2);
+    if (!narrow.cards) await win.run("click", "toggle-right-rail");
+    await win.state(s => s.cards >= 16, "narrow inspector");
     for (const [name, expected] of [
       ["GUM1", "GUM"],
       ["LEAN1", "identity"],
@@ -79,7 +82,8 @@ try {
       await win.state((s) => s.compact?.includes(name), name);
       await win.run("click", "center-open");
       await win.state((s) => s.desk?.includes(expected), name + " center");
-      await win.run("clickSelector", ".desk-tabs button");
+      await win.run("click", "desk-chat");
+      await win.state(s => !s.desk && s.cards >= 16, name + " restore inspector");
       console.log("PASS", name);
     }
     await win.run("click", "evidence-btn-GUM1");
@@ -94,7 +98,7 @@ try {
     );
     assert.ok(!observed.deskError, observed.deskError);
     console.log("PASS comparison UI");
-    await win.run("clickSelector", ".desk-tabs button[aria-pressed=false]");
+    await win.run("click", "desk-chat");
   } finally {
     await win.close();
   }
