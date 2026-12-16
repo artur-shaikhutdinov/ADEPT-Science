@@ -86,6 +86,12 @@ export class ScientificSelectionManager {
     return this.current;
   }
 
+  forgetWorkspaceTab(projectId: string, key: string) {
+    const keep = (item: ScientificSelection) => item.projectId !== projectId || item.workspaceTabId !== key;
+    this.backStack = this.backStack.filter(keep);
+    this.forwardStack = this.forwardStack.filter(keep);
+  }
+
   canBack(): boolean {
     return this.backStack.length > 0;
   }

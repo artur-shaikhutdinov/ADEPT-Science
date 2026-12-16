@@ -296,7 +296,21 @@ export function DeskProvider({
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
   }
   function close(tab: Tab) {
-    if (tab.key === active) chat();
+    if (tab.key === active) {
+      const i = tabs.indexOf(tab);
+      const adjacent = tabs[i + 1] ?? tabs[i - 1];
+      if (adjacent) navigate(adjacent.key, adjacent);
+      else chat();
+    }
+    manager.forgetWorkspaceTab(pid, tab.key);
+    onHistoryChange();
+    requestAnimationFrame(() => {
+      const selected = document.querySelector<HTMLButtonElement>(
+        '.desk-tabs button[aria-pressed="true"]',
+      );
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
     remember(tab);
     set((s) => ({ ...s, tabs: s.tabs.filter((x) => x.key !== tab.key) }));
   }
@@ -317,6 +331,7 @@ export function DeskProvider({
         !tabs.some((x) => x.key === closed.key) &&
         tabs.length < 20
       ) {
+        navigate(closed.key, closed);
         set({ active: closed.key, tabs: [...tabs, closed] });
         remember(undefined);
       } else if (e.code === "Tab" && tabs.length) {
@@ -345,6 +360,7 @@ export function DeskProvider({
         current,
         patch,
         state,
+        closed,
         set,
         close,
         chat,
@@ -463,6 +479,7 @@ export function Desk({ children }) {
   const {
     current,
     state,
+    closed,
     set,
     patch,
     chat,
@@ -486,9 +503,14 @@ export function Desk({ children }) {
     });
   const [drag, move] = useState(""),
     [menu, show] = useState(false);
+  useEffect(() => {
+    document
+      .querySelector('.desk-tab[aria-current="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [current?.key]);
   return (
     <div className="pane center-pane">
-      {tabs.length > 0 && (
+      {(tabs.length > 0 || closed || manager.canBack() || manager.canForward()) && (
         <div className="desk-tabs">
           <button
             aria-label={t("stand.back")}
@@ -514,37 +536,66 @@ export function Desk({ children }) {
             {t("stand.Chat")}
           </button>
           {tabs.map((tab) => (
-            <button
+            <div
+              className="desk-tab"
               key={tab.key}
-              title={tab.left.label}
-              aria-pressed={current === tab}
-              draggable
-              onDragStart={() => move(tab.key)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => {
-                const next = tabs.slice(),
-                  i = next.findIndex((x) => x.key === drag);
-                if (i < 0) return;
-                next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
-                set({
-                  ...state,
-                  tabs: next.sort((a, b) => Number(!!b.pin) - Number(!!a.pin)),
-                });
-              }}
-              onClick={() => navigate(tab.key)}
-              onAuxClick={(e) => {
-                if (e.button === 1) close(tab);
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                navigate(tab.key);
-                show(true);
-              }}
+              aria-current={current === tab}
             >
-              {tab.pin ? "◆ " : ""}
-              {displayName(tab.left)}
-              {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
-            </button>
+              <button
+                className="desk-tab-title"
+                title={displayName(tab.left)}
+                aria-pressed={current === tab}
+                draggable
+                onDragStart={() => move(tab.key)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  const next = tabs.slice(),
+                    i = next.findIndex((x) => x.key === drag);
+                  if (i < 0) return;
+                  next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
+                  set({
+                    ...state,
+                    tabs: next.sort(
+                      (a, b) => Number(!!b.pin) - Number(!!a.pin),
+                    ),
+                  });
+                }}
+                onClick={() => navigate(tab.key)}
+                onAuxClick={(e) => {
+                  if (e.button === 1) close(tab);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  navigate(tab.key);
+                  show(true);
+                }}
+              >
+                {tab.pin ? "◆ " : ""}
+                {displayName(tab.left)}
+                {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
+              </button>
+              <button
+                type="button"
+                className="desk-tab-close"
+                data-testid={
+                  tab.compare ? "close-comparison" : "close-artifact"
+                }
+                aria-label={[
+                  t("stand.Close"),
+                  displayName(tab.left),
+                  tab.compare ? "↔ " + (tab.right?.label || "B") : "",
+                ]
+                  .join(" ")
+                  .trim()}
+                title={t("stand.Close") + (current === tab ? " (Ctrl+W)" : "")}
+                onClick={() => {
+                  show(false);
+                  close(tab);
+                }}
+              >
+                ×
+              </button>
+            </div>
           ))}
         </div>
       )}
@@ -564,12 +615,6 @@ export function Desk({ children }) {
               </button>
             )}
             <button onClick={() => show(!menu)}>•••</button>
-            <button
-              onClick={() => close(current)}
-              aria-label={t("stand.Close")}
-            >
-              ×
-            </button>
           </div>
           {menu && (
             <div className="sc-row">
@@ -585,6 +630,14 @@ export function Desk({ children }) {
               </button>
               <button
                 onClick={() => {
+                  tabs
+                    .filter((a) => !a.pin && a !== current)
+                    .forEach((a) =>
+                      manager.forgetWorkspaceTab(
+                        manager.getCurrent()?.projectId,
+                        a.key,
+                      ),
+                    );
                   set({
                     ...state,
                     tabs: tabs.filter((a) => a.pin || a === current),

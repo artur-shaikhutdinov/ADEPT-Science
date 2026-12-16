@@ -110,3 +110,31 @@
 .series-columns { display:grid; gap:10px; min-width:0; border:1px solid var(--border); border-radius:10px; }
 .series-columns label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .series-columns select { flex:1; min-width:110px; }
+
+.desk-tab {
+  display:flex;
+  flex:0 0 auto;
+  align-items:center;
+  background:var(--bg-surface);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding-inline-end:2px;
+}
+.desk-tab[aria-current=true] {
+  background:var(--bg-elevated);
+  box-shadow:inset 0 -2px var(--accent);
+}
+.desk-tabs .desk-tab button {
+  border:0;
+  background:transparent;
+  box-shadow:none;
+}
+.desk-tabs .desk-tab-title {display:block; max-width:180px; text-overflow:ellipsis;}
+.desk-tabs .desk-tab-close {
+  width:32px;
+  padding:0;
+  font-size:18px;
+  color:var(--text-muted);
+}
+.desk-tabs .desk-tab button:hover {background:var(--bg-hover);color:var(--text-primary);}
+.desk-tabs .desk-tab button:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;}

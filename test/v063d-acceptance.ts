@@ -158,7 +158,27 @@ try {
     await win.run("click", "compare-series");
     await win.state((s) => s.matchedRows === "2", "series result");
     console.log("PASS mixed GUI");
+    const tabs = await win.run("read");
+    assert.equal(tabs.tabCount, tabs.closeCount);
+    await win.run("click", "close-artifact");
+    await win.state(
+      (s) => s.tabCount === tabs.tabCount - 1 && s.matchedRows === "2",
+      "background close",
+    );
+    await win.run("click", "close-comparison");
+    await win.state(
+      (s) => s.tabCount === tabs.tabCount - 2 && !!s.desk && !s.chatActive,
+      "active close",
+    );
     await win.run("click", "desk-chat");
+    for (let n = tabs.tabCount - 3; n >= 0; n--) {
+      await win.run("click", "close-artifact");
+      await win.state(
+        (s) => s.closeCount === n && s.chatActive,
+        "close without leaving chat",
+      );
+    }
+    console.log("PASS active and background tabs, permanent chat");
   } finally {
     await win.close();
   }

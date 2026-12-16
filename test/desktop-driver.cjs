@@ -106,6 +106,9 @@ function controls(action, payload) {
       action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
       textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
     })),
+    tabCount:document.querySelectorAll('.desk-tab').length,
+    closeCount:document.querySelectorAll('.desk-tab-close').length,
+    chatActive:byId('desk-chat')?.getAttribute("aria-pressed")==="true",
     deskTabs:document.querySelector(".desk-tabs")?.textContent,
     scienceText: document.querySelector('[data-testid="evidence-figure"]')?.textContent,
     plots: document.querySelectorAll('[data-testid="evidence-figure"] svg[role="img"]').length,
