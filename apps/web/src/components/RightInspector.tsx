@@ -649,6 +649,12 @@ export function RightInspector(props: Props) {
                             </span>
                           )}
                         </span>
+                        <span className="attempt-open">
+                        <button className="primary" data-testid={`open-center-${r.id}`}
+                          disabled={!r.artifactDigest}
+                          onClick={() => desk.openResult(r.id)}>
+                          ↗ {t("stand.direct")}
+                        </button>
                         <button
                           disabled={!r.artifactDigest}
                           onClick={() => props.onLoadEvidence(r.id)}
@@ -658,6 +664,7 @@ export function RightInspector(props: Props) {
                           <Eye size={12} />
                           {t("inspector.figureEvidence")}
                         </button>
+                        </span>
                       </h2>
                       <p className="attempt-period">
                         {r.primaryValue != null ? `${r.primaryValue.toFixed(6)} ${r.primaryUnit ?? ""}` : "—"}

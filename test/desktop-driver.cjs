@@ -18,6 +18,15 @@ function controls(action, payload) {
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const card = byId("attempt-card-R2");
 
+  if(action==="seriesColumns"){
+    const root=byId("series-columns")
+    Array.from(root.querySelectorAll("select")).forEach((el,i)=>{
+      el.value=payload[i]
+      if(!el.value) throw Error("Invalid series mapping")
+      el.dispatchEvent(new Event("change",{bubbles:true}))
+    })
+    root.querySelector('input[type="checkbox"]').click()
+  }
   if(action==="chooseQA"){
     const select=document.querySelector(".sci select")
     const opt=Array.from(select.options).find(o=>o.text.includes(payload))
@@ -90,6 +99,13 @@ function controls(action, payload) {
     desk:document.querySelector(".d-scroll")?.innerText?.slice(0,6000),
     availableB:byId("pick-B")?.textContent,
     deskError:window.deskError,
+    matchedRows:byId("matched-rows")?.dataset.count,
+    seriesColumns:!!byId("series-columns"),
+    tutorials:[...document.querySelectorAll(".tutorial-grid > article")].map(el=>({
+      id:el.dataset.testid, title:el.querySelector("strong")?.textContent,
+      action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
+      textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
+    })),
     deskTabs:document.querySelector(".desk-tabs")?.textContent,
     scienceText: document.querySelector('[data-testid="evidence-figure"]')?.textContent,
     plots: document.querySelectorAll('[data-testid="evidence-figure"] svg[role="img"]').length,

@@ -731,25 +731,29 @@ html[data-desktop="darwin"] .topbar {
   color: var(--text-muted);
 }
 
-.welcome-sample-card {
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  border-radius: var(--radius-md);
-  padding: 12px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+.tutorial-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%, 230px),1fr));
+  gap:12px;
 }
-
-@container (max-width: 540px) {
-  .welcome-sample-card {
-    flex-direction: column;
-    align-items: stretch;
-  }
+.tutorial {
+  display:grid;
+  grid-template-columns:22px minmax(0,1fr);
+  grid-template-rows:auto 1fr auto;
+  align-items:start;
+  padding:16px;
+  gap:10px;
+  background:var(--bg-surface);
+  border:1px solid var(--border);
+  border-radius:var(--radius-md);
+  overflow-wrap:anywhere;
 }
-
+.tutorial strong {line-height:1.4; text-wrap:balance;}
+.tutorial p {grid-column:1/-1; margin:0; line-height:1.5; color:var(--text-muted);}
+.tutorial button {grid-column:1/-1; justify-self:start; min-height:32px;}
+.project-tools,.attempt-open {display:flex; gap:6px; flex-wrap:wrap;}
+.project-tools button,.attempt-open button {max-width:100%; white-space:normal; min-height:32px;}
+.attempt-card h2 {flex-wrap:wrap;gap:6px;}
 .turn-error-box {
   border: 1px solid var(--danger);
   background: var(--danger-soft);

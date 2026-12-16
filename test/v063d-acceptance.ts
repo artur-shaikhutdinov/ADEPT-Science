@@ -28,9 +28,34 @@ try {
     if (a === "TIME1") assert.equal(r.table.counts.conflictA, 1);
     console.log("PASS", a, b);
   }
-  await assert.rejects(rpc("graph.compare.v2", {
-    refs: [at("GUM1"), { ...at("GUM1"), label: "different display label" }],
-  }), /distinct resources/);
+  await assert.rejects(
+    rpc("graph.compare.v2", {
+      refs: [at("GUM1"), { ...at("GUM1"), label: "different display label" }],
+    }),
+    /distinct resources/,
+  );
+  const mixed = { seriesId: "x", x: "time", y: "x", confirmAxes: true };
+  const figure = items.find(
+    (a) => a.attemptId === "FIG1" && a.kind === "figure",
+  );
+  for (const refs of [
+    [figure, at("TABLE1")],
+    [at("TABLE1"), figure],
+  ]) {
+    const result = await rpc("graph.compare.v2", { refs, query: mixed });
+    assert.equal(result.table.counts.matched, 2);
+    assert.equal(result.table.counts.removed, 1);
+    assert.equal(result.table.counts.added, 1);
+    assert.equal(result.table.rows[0].delta, refs[0] === figure ? 2 : -2);
+    await rpc("comparison.release", { token: result.table.token });
+  }
+  await assert.rejects(
+    rpc("graph.compare.v2", {
+      refs: [figure, at("TABLE1")],
+      query: { ...mixed, confirmAxes: false },
+    }),
+  );
+  console.log("PASS bidirectional exact figure/table comparison");
   const other = await hostCall(host, "host.sample.open", {
     kind: "oscillator",
   });
@@ -66,9 +91,34 @@ try {
   });
   try {
     await win.state((s) => s.cards >= 16, "gallery");
+    for (const lang of ["ru", "en"]) {
+      await win.run("click", "lang-" + lang);
+      const { tutorials } = await win.state(
+        (s) =>
+          s.tutorials?.[1]?.title ===
+          (lang === "ru" ? "Исследовательский стенд" : "Scientific Workbench"),
+        "distinct tutorials " + lang,
+      );
+      assert.deepEqual(
+        tutorials.map((t) => t.action),
+        ["btn-open-sample-project", "open-gallery"],
+      );
+      assert(
+        tutorials.every((t) => t.overflow <= 1 && t.textWidth >= t.width - 40),
+      );
+    }
+    await win.run("click", "open-center-LEAN1");
+    await win.state((s) => s.desk?.includes("identity"), "direct proof");
+    await win.run("click", "desk-back");
+    await win.state((s) => !s.desk && s.cards >= 16, "back to inspector");
+    await win.run("click", "desk-forward");
+    await win.state((s) => s.desk?.includes("identity"), "forward to proof");
+    await win.run("click", "desk-chat");
+    await win.state((s) => !s.desk && s.cards >= 16, "back to chat");
+    console.log("PASS RU/EN tutorial layout and shared history");
     const narrow = await win.run("setZoom", 2);
     if (!narrow.cards) await win.run("click", "toggle-right-rail");
-    await win.state(s => s.cards >= 16, "narrow inspector");
+    await win.state((s) => s.cards >= 16, "narrow inspector");
     for (const [name, expected] of [
       ["GUM1", "GUM"],
       ["LEAN1", "identity"],
@@ -83,7 +133,10 @@ try {
       await win.run("click", "center-open");
       await win.state((s) => s.desk?.includes(expected), name + " center");
       await win.run("click", "desk-chat");
-      await win.state(s => !s.desk && s.cards >= 16, name + " restore inspector");
+      await win.state(
+        (s) => !s.desk && s.cards >= 16,
+        name + " restore inspector",
+      );
       console.log("PASS", name);
     }
     await win.run("click", "evidence-btn-GUM1");
@@ -98,6 +151,13 @@ try {
     );
     assert.ok(!observed.deskError, observed.deskError);
     console.log("PASS comparison UI");
+    await win.run("selectArtifact", { id: "pick-A", label: "FIG1" });
+    await win.run("selectArtifact", { id: "pick-B", label: "TABLE1" });
+    await win.state((s) => s.seriesColumns, "series columns");
+    await win.run("seriesColumns", ["x", "time", "x"]);
+    await win.run("click", "compare-series");
+    await win.state((s) => s.matchedRows === "2", "series result");
+    console.log("PASS mixed GUI");
     await win.run("click", "desk-chat");
   } finally {
     await win.close();

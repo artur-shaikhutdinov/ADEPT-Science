@@ -1,15 +1,21 @@
 # ADEPT Science
 
+**ADEPT Science** is a local-first, multi-harness <strong><ins>A</ins></strong>gent <strong><ins>D</ins></strong>evelopment <strong><ins>E</ins></strong>nvironment for the <strong><ins>P</ins></strong>hysical and <strong><ins>T</ins></strong>echnical Sciences (physics, engineering, computer science, and mathematics).
+
+It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
+
+## V-06.3-D.1 · Opening and comparing results
+
+[PR #44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) builds on [#43](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/43) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49806672666)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44/checks).
+
+Choose either tutorial on the welcome screen. Open a result directly in the center and use Back or Forward to revisit the inspector. Compare a numeric figure series with two table columns using their original observations.
+
 ## V-06.3-D · Scientific workspace
 
 [PR #43](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/43) builds on merged [#42](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/42). [Windows, Linux and macOS checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/43/checks) cover the gallery, artifact views and comparisons.
 
 Open the Scientific Workbench from the welcome screen to explore seven artifact types in a separate teaching project. Pin tabs per project and compare sources across open projects. Imported proofs and training traces carry their original status. Table comparisons support keys, mutual nearest timestamps, explicit conflict resolution and optional reuse of B. Save a Markdown or JSON report with the first 100 changes, or stream the complete CSV. Comparisons do not create research attempts.
 
-
-**ADEPT Science** is a local-first, multi-harness **A**gent **D**evelopment **E**nvironment for the **P**hysical and **T**echnical Sciences (physics, engineering, computer science, and mathematics).
-
-It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
 ## Windows AppContainer · process startup on build 26300
 

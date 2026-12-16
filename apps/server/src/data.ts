@@ -867,7 +867,16 @@ export async function compareTables(owner:Project,projects:Project[],method:stri
    }finally{await fp.rm(tmp,{force:true})}
  }
  const refs=q.refs
- const descriptors=projects.map((p,i)=>source(p,refs[i]))
+ const descriptors=projects.map((p,i)=>{
+   const ref = refs[i];
+   const a = p.results.get(ref.attemptId)?.artifacts.find(x=>x.artifactId===ref.artifactId);
+   if (a?.kind==="figure" && a.digest===ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
+     return {seriesFile:cas(p,a.seriesDigest), digest:a.seriesDigest, columns:[a.xAxis,a.yAxis].map((axis,j)=>({
+       type:"number", id:j?"y":"x", unit:axis.unit || "1"
+     }))};
+   }
+   return source(p,ref)
+ })
  const locked=[...new Set([owner,...projects])].sort((a,b)=>a.projectId.localeCompare(b.projectId))
  if(locked.some(hasActiveData)){
    const req={projects:locked,owner,token:q.operationKey,cancelled:false}
@@ -886,7 +895,14 @@ export async function compareTables(owner:Project,projects:Project[],method:stri
   try{
    const sides=[]
    for(const [i,p] of projects.entries()){
-    const opts=await indexArgs(p,descriptors[i],true)
+    const d=descriptors[i];
+    if (d.seriesFile) {
+      if (!fs.existsSync(d.seriesFile) || await hash(d.seriesFile)!==d.digest)
+        throw new ServiceError("CORRUPT_STORE","Invalid series digest");
+      sides.push(d);
+      continue;
+    }
+    const opts=await indexArgs(p,d,true)
     if(!fs.existsSync(opts.db))await run(p,{...opts,action:"index"})
     sides.push({db:opts.db,columns:opts.columns})
    }

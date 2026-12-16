@@ -12,7 +12,7 @@
   },
   "packageManager": "pnpm@11.25.0",
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --test --test-concurrency=3 test/*.test.ts",
     "test:review": "pnpm build && node test/desktop-review.ts",
     "test:v02": "node test/v02-acceptance.ts",
     "test:v03": "node test/v03-acceptance.ts",

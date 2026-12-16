@@ -1,18 +1,31 @@
+import {
+  captureScienceViews,
+  restoreScienceViews,
+} from "../lib/scientificSelection.ts";
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext } from "react";
-import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
+import {
+  FieldLocale,
+  Viewer,
+  Fields,
+  ReviewInfo,
+  useLoad,
+} from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
 import { save } from "../lib/plot/sample.ts";
 import { translate } from "../i18n/index.ts";
 import "./desk.css";
 
-import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
+import type {
+  WorkspaceRef as Ref,
+  WorkspaceTab as Tab,
+} from "../lib/scientificSelection.ts";
 type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
 function displayName(item?: Ref) {
   if (!item) return "";
-  const id = item.attemptId ?? ("rev " + item.revision);
+  const id = item.attemptId ?? "rev " + item.revision;
   return id === item.label ? id : id + " · " + item.label;
 }
 const keyOf = (a: Ref) =>
@@ -90,6 +103,12 @@ export function DeskProvider({
   children,
   back,
   openGallery,
+  manager,
+  restore,
+  historyBack,
+  historyForward,
+  onHistoryChange,
+  epoch,
   railOpen,
   setRailOpen,
   openAttempt,
@@ -97,10 +116,15 @@ export function DeskProvider({
   const storage = "adept.scientificWorkspace.v2:" + pid;
   const [state, set] = useState(() => readState(storage)),
     [closed, remember] = useState<Tab>();
-  const [trail, record] = useState<{ past: string[]; future: string[] }>({
-    past: [],
-    future: [],
-  });
+  const request = React.useRef(0);
+  // A restored project can already be showing a pinned comparison on first mount.
+  const mounted = React.useRef(false);
+  useEffect(
+    () => () => {
+      request.current++;
+    },
+    [pid],
+  );
   const restoreRail = React.useRef(false);
   const [point, inspect] = useState(null);
   const [msg, error] = useState("");
@@ -118,23 +142,117 @@ export function DeskProvider({
       ...old,
       tabs: old.tabs.map((a) => (a.key === active ? { ...a, ...change } : a)),
     }));
-  const navigate = (key: string) => {
-    if (key !== active)
-      record((x) => ({ past: [...x.past, active].slice(-50), future: [] }));
+  React.useLayoutEffect(() => {
+    if (mounted.current) return;
+    mounted.current = true;
+    if (!current || restore?.target === manager.getCurrent()) return;
+    manager.select({
+      projectId: pid,
+      threadId: current.thread ?? tid,
+      objectKind: "thread",
+      objectId: tid || "root",
+      inspectorTab: "evidence",
+      mode: "compact",
+    });
+    manager.select({
+      projectId: pid,
+      threadId: current.thread ?? tid,
+      objectKind: current.compare ? "compare" : "artifact",
+      objectId: current.left.attemptId ?? current.left.datasetId,
+      artifactId: current.left.artifactId,
+      inspectorTab: "evidence",
+      mode: "center",
+      workspaceTabId: current.key,
+      workspaceTab: current,
+    });
+    onHistoryChange();
+  }, []);
+  const history = (forward = false) =>
+    forward ? historyForward() : historyBack();
+  const navigate = (
+    key: string,
+    next = tabs.find((tab) => tab.key === key),
+  ) => {
+    if (key !== active) {
+      if (next && window.innerWidth < 1280 && railOpen) {
+        restoreRail.current = true;
+        setRailOpen(false);
+      }
+      request.current++;
+      const compact = {
+        projectId: pid,
+        threadId: tid,
+        objectKind: "thread",
+        objectId: tid || "root",
+        inspectorTab: "evidence",
+        mode: "compact",
+      };
+      const previous = manager.getCurrent();
+      if (previous?.projectId !== pid) manager.select(compact);
+      manager.updateCurrent({ scienceViews: captureScienceViews() });
+      restoreScienceViews();
+      manager.select(
+        next
+          ? {
+              ...compact,
+              mode: "center",
+              objectKind: next.compare ? "compare" : "artifact",
+              objectId: next.left.attemptId ?? next.left.datasetId,
+              artifactId: next.left.artifactId,
+              workspaceTabId: key,
+              workspaceTab: next,
+              threadId: next.thread ?? tid,
+            }
+          : compact,
+      );
+      onHistoryChange();
+    }
     set((s) => ({ ...s, active: key }));
   };
-  function history(forward = false) {
-    const valid = (k: string) => !k || tabs.some((x) => x.key === k);
-    const from = (forward ? trail.future : trail.past).filter(valid),
-      key = from.pop();
-    if (key === undefined) return;
-    record(
-      forward
-        ? { past: [...trail.past, active], future: from }
-        : { past: from, future: [...trail.future, active] },
-    );
-    if (!key) chat(false);
-    else set((s) => ({ ...s, active: key }));
+  React.useLayoutEffect(() => {
+    if (current && manager.getCurrent()?.workspaceTabId === current.key)
+      manager.updateCurrent({
+        workspaceTab: current,
+        artifactId: current.left.artifactId,
+      });
+  }, [current]);
+  React.useLayoutEffect(() => {
+    const target = restore?.target;
+    if (
+      target?.projectId !== pid ||
+      manager.getCurrent()?.workspaceTabId !== target.workspaceTabId
+    )
+      return;
+    request.current++;
+    const tab = target.workspaceTab;
+    if (!tab) {
+      if (current) chat(false);
+      return;
+    }
+    restoreRail.current = window.innerWidth < 1280;
+    set((s) => ({
+      active: tab.key,
+      tabs: [...s.tabs.filter((x) => x.key !== tab.key), tab].sort(
+        (a, b) => Number(!!b.pin) - Number(!!a.pin),
+      ),
+    }));
+  }, [restore]);
+  async function openResult(attemptId: string) {
+    const token = ++request.current;
+    try {
+      const { items } = await wrap(client, pid)("graph.artifacts.list", {
+        attemptId,
+      });
+      if (token !== request.current) return;
+      const item =
+        items.find((a) => a.kind === "figure") ??
+        items.find((a) => a.kind === "table") ??
+        items[0];
+      if (!item) throw Error(t("stand.noArtifact"));
+      open(item);
+    } catch (e) {
+      if (token === request.current) error(e.message);
+    }
   }
   useEffect(() => {
     inspect(null);
@@ -174,12 +292,8 @@ export function DeskProvider({
       thread: current?.thread || tid,
       anchor: current?.anchor || capture(),
     };
-    navigate(key);
+    navigate(key, tab ?? added);
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
-    if (window.innerWidth < 1280 && railOpen) {
-      restoreRail.current = true;
-      setRailOpen(false);
-    }
   }
   function close(tab: Tab) {
     if (tab.key === active) chat();
@@ -188,21 +302,6 @@ export function DeskProvider({
   }
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
-      if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        ["ArrowLeft", "ArrowRight"].includes(e.code) &&
-        !document.querySelector('[role="dialog"]') &&
-        (e.code === "ArrowLeft"
-          ? current && trail.past.length
-          : trail.future.length)
-      ) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        history(e.code === "ArrowRight");
-        return;
-      }
       if (
         e.defaultPrevented ||
         !(e.ctrlKey || e.metaKey) ||
@@ -253,7 +352,9 @@ export function DeskProvider({
         msg,
         error,
         navigate,
-        trail,
+        manager,
+        openResult,
+        epoch,
         history,
         point,
         inspect,
@@ -263,11 +364,15 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton() {
+export function GalleryButton({ disabled }) {
   const { openGallery, t } = useContext(Context);
   return (
-    <button data-testid="open-gallery" onClick={openGallery}>
-      {t("stand.ScientificWorkbench")}
+    <button
+      data-testid="open-gallery"
+      disabled={disabled}
+      onClick={openGallery}
+    >
+      {t("welcome.openSampleBtn")} →
     </button>
   );
 }
@@ -282,8 +387,17 @@ export function OpenData({ d }) {
 export function Compact({ ev, onOpen }) {
   const { pid, open, client, t, locale } = useContext(Context);
   const list = ev.manifest.artifacts,
-    [view, setView] = useView(JSON.stringify(["compact", pid, ev.manifest.attempt.attemptId, ev.manifest.attempt.inputRevision]), {});
-  const id = view.id, choose = (id: string) => setView({ id });
+    [view, setView] = useView(
+      JSON.stringify([
+        "compact",
+        pid,
+        ev.manifest.attempt.attemptId,
+        ev.manifest.attempt.inputRevision,
+      ]),
+      {},
+    );
+  const id = view.id,
+    choose = (id: string) => setView({ id });
   const a =
     list.find((x) => x.artifactId === id) ??
     list.find((x) => x.kind === "figure") ??
@@ -358,7 +472,8 @@ export function Desk({ children }) {
     msg,
     error,
     navigate,
-    trail,
+    manager,
+    epoch,
     history,
   } = useContext(Context);
   const { tabs } = state;
@@ -375,13 +490,27 @@ export function Desk({ children }) {
     <div className="pane center-pane">
       {tabs.length > 0 && (
         <div className="desk-tabs">
-          <button disabled={!trail.past.length} onClick={() => history(false)}>
+          <button
+            aria-label={t("stand.back")}
+            data-testid="desk-back"
+            disabled={!manager.canBack()}
+            onClick={() => history(false)}
+          >
             ←
           </button>
-          <button disabled={!trail.future.length} onClick={() => history(true)}>
+          <button
+            aria-label={t("stand.forward")}
+            data-testid="desk-forward"
+            disabled={!manager.canForward()}
+            onClick={() => history(true)}
+          >
             →
           </button>
-          <button data-testid="desk-chat" onClick={() => chat()} aria-pressed={!current}>
+          <button
+            data-testid="desk-chat"
+            onClick={() => chat()}
+            aria-pressed={!current}
+          >
             {t("stand.Chat")}
           </button>
           {tabs.map((tab) => (
@@ -408,7 +537,7 @@ export function Desk({ children }) {
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
-                set({ ...state, active: tab.key });
+                navigate(tab.key);
                 show(true);
               }}
             >
@@ -469,7 +598,7 @@ export function Desk({ children }) {
           )}
           <div
             className="d-scroll"
-            key={current.key}
+            key={current.key + epoch}
             onClick={(e) => {
               const cell = (e.target as HTMLElement).closest("td");
               if (cell) {
@@ -512,9 +641,7 @@ function Resource({ item }: { item: Ref }) {
     return <strong>ARTIFACT_NOT_FOUND</strong>;
   return (
     <>
-      <h3>
-        {displayName(item)}
-      </h3>
+      <h3>{displayName(item)}</h3>
       {value.manifest.metadata?.educational && (
         <strong>{t("stand.Teachingexample")}</strong>
       )}
@@ -595,8 +722,7 @@ function Picker({ side, item, select }: any) {
             <option value="">{t("stand.Select")}</option>
             {value.map((a) => (
               <option key={keyOf(a)} value={keyOf(a)}>
-                {displayName(a)} ·{" "}
-                {a.artifactId || a.kind}
+                {displayName(a)} · {a.artifactId || a.kind}
               </option>
             ))}
           </select>
@@ -661,6 +787,91 @@ async function sideData(client, ref) {
     return { ...(await rpc("dataset.get", { source: ref })), kind: "table" };
   const { artifact: a } = await rpc("graph.artifact.describe", ref);
   return a;
+}
+function SeriesColumns({ sides, refs, apply, params, t, client }) {
+  const index = sides.findIndex((s) => s.kind === "figure");
+  const figure = sides[index];
+  const columns = sides[1 - index].columns.filter((c) =>
+    ["integer", "number"].includes(c.type),
+  );
+  const [seriesId, select] = useState(params?.seriesId ?? "");
+  const [x, setX] = useState(params?.x ?? "");
+  const [y, setY] = useState(params?.y ?? "");
+  const [confirmed, confirm] = useState(false);
+  const { value, waiting } = useLoad<any>(figure.seriesDigest, async () => {
+    if (!figure.seriesDigest) return [];
+    const ref = refs[index];
+    const raw = await artifact(
+      wrap(client, ref.projectId),
+      { ...ref, digest: figure.seriesDigest },
+      "series",
+    );
+    return (typeof raw === "string" ? JSON.parse(raw) : raw).series.map(
+      ({ id, label }) => ({ id, label }),
+    );
+  });
+  if (!value) return waiting;
+  if (!value.length || columns.length < 2)
+    return <p>{t("stand.Nocompatiblenumericalaxes")}</p>;
+  const axis = (name, spec, selected, set) => (
+    <label>
+      {name} · {spec.label} [{spec.unit}]
+      <select
+        aria-label={name}
+        value={selected}
+        onChange={(e) => {
+          set(e.target.value);
+          confirm(false);
+        }}
+      >
+        <option value="">{t("stand.Select")}</option>
+        {columns.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label} [{c.unit || "1"}]
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <fieldset className="series-columns" data-testid="series-columns">
+      <legend>{t("stand.exactX")}</legend>
+      <label>
+        {t("stand.series")}
+        <select
+          value={seriesId}
+          onChange={(e) => {
+            select(e.target.value);
+            confirm(false);
+          }}
+        >
+          <option value="">{t("stand.Select")}</option>
+          {value.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label || s.id}
+            </option>
+          ))}
+        </select>
+      </label>
+      {axis("X", figure.xAxis, x, setX)}
+      {axis("Y", figure.yAxis, y, setY)}
+      <label>
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(e) => confirm(e.target.checked)}
+        />{" "}
+        {t("stand.confirmAxes")}
+      </label>
+      <button
+        data-testid="compare-series"
+        disabled={!confirmed || !seriesId || !x || !y || x === y}
+        onClick={() => apply({ seriesId, x, y, confirmAxes: true })}
+      >
+        {t("stand.Compare")}
+      </button>
+    </fieldset>
+  );
 }
 function TableOptions({ sides, apply, params, t }) {
   const [a, b] = sides.map((s) => s.columns);
@@ -797,7 +1008,8 @@ function Report({ refs }) {
   const [params, update] = useState(current.params),
     [confirmed, confirm] = useState(false);
   const [generation, refresh] = useState(0);
-  const key = JSON.stringify([refs, params, confirmed, generation]);
+  const [reset, change] = useState(0);
+  const key = JSON.stringify([refs, params, confirmed, generation, reset]);
   const { value, waiting } = useLoad<any>(key, async () => {
     const sides = await Promise.all(refs.map((r) => sideData(client, r)));
     const report = await rpc("graph.compare.v2", {
@@ -836,6 +1048,15 @@ function Report({ refs }) {
         {params && (
           <>
             <span>{progress}</span>
+            <button
+              onClick={() => {
+                update(null);
+                patch({ params: null });
+                change((v) => v + 1);
+              }}
+            >
+              {t("stand.resetMapping")}
+            </button>
             <button onClick={() => rpc("comparison.cancel", { token: key })}>
               {t("stand.Canceloperation")}
             </button>
@@ -888,7 +1109,9 @@ function Report({ refs }) {
         >
           {t("stand.Report")} · MD + JSON
         </button>
-        <button onClick={() => refresh(n => n + 1)}>{t("stand.Refresh")}</button>
+        <button onClick={() => refresh((n) => n + 1)}>
+          {t("stand.Refresh")}
+        </button>
       </div>
       {report.reason === "confirm_semantics" ? (
         <button onClick={() => confirm(true)}>
@@ -907,6 +1130,11 @@ function Report({ refs }) {
           )}
         </>
       )}
+      {report.allowed &&
+        [a.kind, b.kind].includes("table") &&
+        [a.kind, b.kind].includes("figure") && (
+          <SeriesColumns {...{ sides, refs, apply, params, t, client }} />
+        )}
       {same && a.kind === "table" && report.allowed && (
         <TableOptions {...{ sides, params, apply, t }} />
       )}
@@ -1019,7 +1247,9 @@ function Rows({ table, t, rpc, apply, params }) {
     [b, setB] = useState("");
   return (
     <>
-      <Fields data={table.counts} />
+      <div data-testid="matched-rows" data-count={table.counts.matched ?? 0}>
+        <Fields data={table.counts} />
+      </div>
       {params.time && (
         <div className="sc-row">
           <input

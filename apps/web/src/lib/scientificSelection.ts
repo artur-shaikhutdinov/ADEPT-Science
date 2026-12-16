@@ -28,6 +28,7 @@ export type ScientificSelection = {
   graphViewport?: GraphViewportState;
   artifactId?: string;
   workspaceTabId?:string;
+  workspaceTab?: WorkspaceTab;
   mode?:"compact"|"center"|"fullscreen";
   scienceViews?:Record<string,unknown>;
   graphDepth?: 1 | 2 | 3 | "all";
