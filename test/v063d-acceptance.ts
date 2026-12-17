@@ -102,7 +102,7 @@ try {
       assert(wave);
       assert.deepEqual(
         tutorials.map((t) => t.action),
-        ["btn-open-sample-project", "open-gallery"],
+        ["btn-open-sample-project", "open-gallery", "open-manuscript"],
       );
       assert(
         tutorials.every((t) => t.overflow <= 1 && t.textWidth >= t.width - 40),

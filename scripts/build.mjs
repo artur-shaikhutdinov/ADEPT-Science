@@ -15,6 +15,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
+    alias: { "sync-fetch-undici": path.resolve("scripts/offline-bibtex.mjs") },
     external: ["electron", "node-pty"],
   }),
   build({
@@ -32,6 +33,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
+    alias: { "sync-fetch-undici": path.resolve("scripts/offline-bibtex.mjs") },
     external: ["electron", "node-pty"],
   }),
   build({
@@ -41,6 +43,7 @@ await Promise.all([
     platform: "node",
     format: "esm",
     target: "node24",
+    alias: { "sync-fetch-undici": path.resolve("scripts/offline-bibtex.mjs") },
     external: ["electron", "node-pty"],
   }),
   build({

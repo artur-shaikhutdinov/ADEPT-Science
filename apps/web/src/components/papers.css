@@ -1,0 +1,90 @@
+.papers,
+.paper-editor {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  container-type: inline-size;
+}
+.papers article,
+.p-preview,
+.paper-editor .cm-editor {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px;
+  overflow: auto;
+}
+.p-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.p-actions button,
+.papers input,
+.p-file {
+  min-height: 32px;
+}
+.p-actions button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.p-actions strong {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.p-file {
+  cursor: pointer;
+}
+.p-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.p-layout > * {
+  min-width: 0;
+}
+.p-preview,
+.paper-editor .cm-editor {
+  height: 52vh;
+  line-height: 1.6;
+  background: var(--bg-surface);
+}
+.paper-editor .cm-gutters,
+.paper-editor .cm-tooltip {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+.paper-editor .cm-content {
+  caret-color: currentColor;
+}
+.paper-editor .cm-activeLine,
+.paper-editor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+@container (min-width:600px) {
+  .p-layout[data-mode="both"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:599px) {
+  .p-layout[data-mode="both"] .p-preview {
+    display: none;
+  }
+}
+.paper-library {
+  max-height: 32vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.paper-library textarea {
+  width: 100%;
+}
+.paper-library summary {
+  cursor: pointer;
+  padding: 6px;
+}
+.paper-library input {
+  min-width: 0;
+  max-width: 100%;
+}

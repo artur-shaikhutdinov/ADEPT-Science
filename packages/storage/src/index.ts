@@ -1,3 +1,4 @@
+import {publicationEvents} from "../../contracts/src/browser.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -228,7 +229,7 @@ function collectEventHashes(e: EventRecord): string[] {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
   } else if (["DatasetRegistered","DatasetRevisionAdded"].includes(e.type)) {
     if ((d.data as any).packaged) hashes.push(String(d.digest));
-  } else if (e.type === "EpistemicNodeRecorded") {
+  } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;
@@ -731,6 +732,11 @@ export class Project {
 
   json(value: unknown): string {
     return this.put(Buffer.from(canonical(value)));
+  }
+
+  copyObject(hash: string, destination: string) {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid object digest");
+    fs.copyFileSync(this.resolveObjectFile(hash), destination, fs.constants.COPYFILE_EXCL);
   }
 
   bytes(hash: string): Buffer {

@@ -4,6 +4,12 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
+## V-06.3-E · Linked manuscripts (in development)
+
+Based on [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45). The Manuscript inspector opens a versioned Markdown editor in the Scientific Workbench. Try the isolated Linked manuscript tutorial to inspect an accepted oscillator result, its trajectory and the associated table. A new scientific decision leaves quoted values unchanged until an author approves the update.
+
+LaTeX export includes ADEPT Article and Report, IEEE Journal and Conference, REVTeX APS and Preprint, Springer Nature (sn-jnl) and Elsevier (elsarticle). PDF compilation has been tested on local fixtures. Portable TeX packaging, full Zotero synchronization, final acceptance and three-platform CI for E remain open.
+
 ## V-06.3-D.2 · Workspace tabs
 
 [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45) follows [#44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49815620776)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45/checks).

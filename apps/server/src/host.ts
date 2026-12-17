@@ -1,5 +1,8 @@
+import {Zotero} from "./zotero.ts";
+import {paperLab} from "./paperLab.ts";
 import {gallery} from "./gallery.ts";
 import {compareTables,recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import {paperRpc} from "./paper.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -175,6 +178,7 @@ export class HostServer {
   private readonly modelHealth: ModelHealthStore;
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
+  private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
@@ -211,6 +215,7 @@ export class HostServer {
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
+    this.zotero=new Zotero(new OsKeychainStore(path.join(this.hostDir,"bibliography")));
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
   }
 
@@ -756,6 +761,12 @@ export class HostServer {
       if(items.some(a=>!a.unitsCompatible))return null
       return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
     }
+    if(req.method.startsWith("zotero.")){
+      if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Trusted local connection required")
+      if(req.method==="zotero.status")return this.zotero.status()
+      if(req.method==="zotero.connect")return this.zotero.connect(p.key)
+      return this.zotero.rpc(this.requireProject(projectId).project,req.method,p,requestId)
+    }
     if(req.method==="project.exportDirectory"||req.method==="project.importDirectory"){
       if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Local only")
       if(req.method==="project.importDirectory")return moveSnapshot(p.src,p.dest)
@@ -764,6 +775,9 @@ export class HostServer {
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
+    if (req.method==="manuscript.export" && conn.transport!=="ipc") throw new ServiceError("UNAUTHORIZED","Local export only");
+    if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
+      return paperRpc(this.requireProject(projectId).project,req.method,p,requestId)
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
       return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
@@ -885,6 +899,12 @@ export class HostServer {
         return { projects: this.listProjectsSummary() };
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
+        if(kind==="manuscript"){
+          const root=path.join(this.hostDir,"samples","linked-manuscript-lab")
+          await paperLab(root,this.science)
+          const rt=this.openProject(root)
+          return {projectId:rt.projectId,root}
+        }
         if(kind==="gallery"){
           const root=path.join(this.hostDir,"samples","scientific-artifact-gallery")
           await gallery(root,this.science)

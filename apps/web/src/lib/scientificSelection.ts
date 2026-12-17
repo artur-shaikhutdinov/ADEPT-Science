@@ -12,7 +12,7 @@ export type ScientificObjectKind =
   | "notebook"
   | "graph";
 
-export type InspectorTabKind = "evidence" | "diff" | "graph" | "notebook";
+export type InspectorTabKind = "evidence" | "manuscript" | "diff" | "graph" | "notebook";
 
 export type GraphViewportState = { x: number; y: number; zoom: number };
 

@@ -27,6 +27,7 @@ type Props = {
   onChangeFullscreen?: (fs: boolean) => void;
   focusedNodeId?: string | null;
   onChangeFocusedNodeId?: (id: string | null) => void;
+  onBranch?:(method:string,params:Record<string,string>)=>Promise<unknown>;
   onSelectAttempt: (attemptId: string) => void;
 };
 
@@ -40,12 +41,27 @@ function localizeNodeKind(locale: Locale, kind: string): string {
     review: "graph.kindReview",
     objection: "graph.kindObjection",
   };
+  const scientific: Record<string,string>={"question": "Вопрос", "hypothesis": "Гипотеза", "evidence": "Основание", "claim": "Утверждение", "experiment": "Эксперимент", "derivation": "Вывод", "run": "Запуск", "citation": "Источник", "manuscript_fragment": "Фрагмент", "publication": "Публикация", "dataset": "Данные", "dead_end": "Тупик"};
+  if(scientific[kind])return locale==="ru"?scientific[kind]:kind.replaceAll("_"," ");
   const key = map[kind];
   return key ? translate(locale, key) : kind;
 }
 
 const COLUMN_BY_KIND: Record<string, number> = {
   project: 0,
+  question: 0,
+  hypothesis: 1,
+  evidence: 4,
+  claim: 5,
+  experiment: 2,
+  derivation: 3,
+  run: 2,
+  citation: 4,
+  manuscript_fragment: 6,
+  publication: 7,
+  dataset: 1,
+  dead_end: 2,
+
   binding: 1,
   attempt: 2,
   artifact: 3,
@@ -56,6 +72,9 @@ const COLUMN_BY_KIND: Record<string, number> = {
 
 const COLOR_BY_KIND: Record<string, string> = {
   project: "#475569",
+  question:"#0284c7", hypothesis:"#8b5cf6", evidence:"#22c55e", claim:"#0d9488",
+  experiment:"#0369a1", derivation:"#a855f7", run:"#6264cf", citation:"#ca8a04",
+  manuscript_fragment:"#2563eb", publication:"#059669", dataset:"#0891b2", dead_end:"#e11d48",
   binding: "#3b82f6",
   attempt: "#6366f1",
   artifact: "#0ea5e9",
@@ -105,6 +124,9 @@ export function ProvenanceGraph(props: Props) {
 
   const [localDepth, setLocalDepth] = React.useState<GraphDepth>(2);
   const [localFullscreen, setLocalFullscreen] = React.useState(false);
+  const [search,find]=React.useState("")
+  const [fresh,filter]=React.useState("all")
+  const [reason,explain]=React.useState(""),[title,name]=React.useState(""),[message,notify]=React.useState("")
   const [kindFilter, setKindFilter] = React.useState<string>("all");
   const [localFocusedNodeId, setLocalFocusedNodeId] = React.useState<string | null>(null);
   const rfRef = React.useRef<ReactFlowInstance | null>(null);
@@ -272,7 +294,7 @@ export function ProvenanceGraph(props: Props) {
         source: e.from,
         target: e.to,
         animated: String(e.kind) === "blocks" || String(e.kind) === "reviewed_by",
-        style: { stroke: "var(--border-strong)" },
+        style: { stroke: "var(--border-strong)",strokeDasharray:["branchedFrom","supersedes"].includes(e.kind)?"5 4":undefined },
       }));
     return { nodes: rfNodes, edges: rfEdges };
   }, [graph, anchorId, depth, selectedAttemptId, locale]);
@@ -292,8 +314,16 @@ export function ProvenanceGraph(props: Props) {
   if (!graph || graph.nodes.length === 0) return null;
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
-  const filteredNodeList =
-    kindFilter === "all" ? graph.nodes : graph.nodes.filter(n => n.kind === kindFilter);
+  const ru=locale==="ru"
+  const anchor=graph.nodes.find(n=>n.id===anchorId)
+  const filteredNodeList=graph.nodes.filter(n=>(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
+  function download(){
+    const a=document.createElement("a")
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(graph,null,2)],{type:"application/json"}))
+    a.download="provenance-graph.json"
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+  }
 
   const renderCanvas = (isFull: boolean) => (
     <div className={isFull ? "xyflow-canvas-fullscreen" : "xyflow-canvas"}>
@@ -385,6 +415,25 @@ export function ProvenanceGraph(props: Props) {
         </>
       )}
 
+      <div className="p-actions">
+        <input value={search} onChange={e=>find(e.target.value)} placeholder={ru?"Название, ID, тип или статус":"Name, ID, type or status"}/>
+        <select aria-label={ru?"Актуальность":"Freshness"} value={fresh} onChange={e=>filter(e.target.value)}>
+        {["all","current","stale","unknown"].map((x,i)=><option value={x} key={x}>{ru?["Все","Актуальные","Устаревшие","Неизвестно"][i]:x}</option>)}</select>
+        <button onClick={download}>↓ JSON</button>
+      </div>
+      {anchor&&props.onBranch&&["dead_end","hypothesis"].includes(anchor.kind)&&<details key={anchor.id}>
+      <summary>{anchor.kind==="dead_end"?(ru?"Создать новую ветвь":"New branch"):(ru?"Завершить ветвь":"Record dead end")} · {anchor.label}</summary>
+      <form className="p-actions" onSubmit={async e=>{
+        e.preventDefault()
+        try{
+        await props.onBranch?.(anchor.kind==="dead_end"?"graph.branch.create":"graph.deadEnd.record",{from:anchor.id,nodeId:crypto.randomUUID(),title,reason})
+        explain("");name("");notify(ru?"Сохранено":"Saved")
+        }catch(e){notify(String(e))}
+      }}>
+      <input required placeholder={ru?"Название":"Title"} value={title} onChange={e=>name(e.target.value)}/>
+      <input required placeholder={ru?"Основание":"Reason"} value={reason} onChange={e=>explain(e.target.value)}/>
+      <button>{ru?"Сохранить":"Save"}</button><span role="status">{message}</span>
+      </form></details>}
       <div className="row-between" style={{ marginTop: 10 }}>
         <div className="section-header" style={{ marginBottom: 0 }}>
           {t("graph.nodeListTitle", { count: filteredNodeList.length })}

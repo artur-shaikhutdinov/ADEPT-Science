@@ -1,3 +1,4 @@
+import {publicationEvents} from "../../contracts/src/browser.ts";
 import {
   adversarialReviewSchema, deduplicateScientificChecks,
   bindingId as defaultBindingId,
@@ -473,6 +474,17 @@ export function validateDomainEvent(
     }
     case "DatasetRegistered":
     case "DatasetRevisionAdded":
+    case "ManuscriptCreated":
+    case "ManuscriptRevisionCommitted":
+    case "ManuscriptArchived":
+    case "ManuscriptRestored":
+    case "ManuscriptUpdateProposed":
+    case "ManuscriptUpdateDecided":
+    case "CitationRevisionRecorded":
+    case "CitationReadingConfirmed":
+    case "PublicationExported":
+    case "ResearchBranchCreated":
+    case "LibraryAttachmentRegistered":
     case "EpistemicNodeRecorded": {
       const parsed = epistemicNodeRecordSchema.safeParse(d);
       if (!parsed.success) {
@@ -1065,7 +1077,7 @@ export function applyDomainEvent(
       });
       addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
     }
-  } else if (["DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
+  } else if ([...publicationEvents,"DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
     const parsed = epistemicNodeRecordSchema.parse(d);
     const prev = state.nodes.get(parsed.nodeId);
     const digestChanged = Boolean(prev?.digest && parsed.digest && prev.digest !== parsed.digest);
@@ -1087,7 +1099,7 @@ export function applyDomainEvent(
       }
     }
     for (const edge of parsed.edges) {
-      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
+      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("paper:") || parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
         const old = state.nodes.get(edge.targetId);
         if (old && old.kind !== "dead_end") {
           old.freshness = "stale";

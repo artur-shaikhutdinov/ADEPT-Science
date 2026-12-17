@@ -1,3 +1,4 @@
+import {Editor} from "./Papers.tsx";
 import {
   ChevronLeft,
   ChevronRight,
@@ -32,6 +33,7 @@ type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
 function displayName(item?: Ref) {
   if (!item) return "";
+  if(item.kind==="manuscript")return item.label;
   const id = item.attemptId ?? "rev " + item.revision;
   return id === item.label ? id : id + " · " + item.label;
 }
@@ -164,8 +166,8 @@ export function DeskProvider({
     manager.select({
       projectId: pid,
       threadId: current.thread ?? tid,
-      objectKind: current.compare ? "compare" : "artifact",
-      objectId: current.left.attemptId ?? current.left.datasetId,
+      objectKind: current.left.kind==="manuscript"?"manuscript_fragment":current.compare ? "compare" : "artifact",
+      objectId: current.left.attemptId ?? current.left.datasetId ?? current.left.digest,
       artifactId: current.left.artifactId,
       inspectorTab: "evidence",
       mode: "center",
@@ -203,8 +205,8 @@ export function DeskProvider({
           ? {
               ...compact,
               mode: "center",
-              objectKind: next.compare ? "compare" : "artifact",
-              objectId: next.left.attemptId ?? next.left.datasetId,
+              objectKind: next.left.kind==="manuscript"?"manuscript_fragment":next.compare ? "compare" : "artifact",
+              objectId: next.left.attemptId ?? next.left.datasetId ?? next.left.digest,
               artifactId: next.left.artifactId,
               workspaceTabId: key,
               workspaceTab: next,
@@ -387,13 +389,13 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled }) {
+export function GalleryButton({ disabled, kind="gallery" }) {
   const { openGallery, t } = useContext(Context);
   return (
     <button
-      data-testid="open-gallery"
+      data-testid={"open-"+kind}
       disabled={disabled}
-      onClick={openGallery}
+      onClick={()=>openGallery(kind)}
     >
       {t("welcome.openSampleBtn")} →
     </button>
@@ -636,7 +638,8 @@ export function Desk({ children }) {
     history,
   } = useContext(Context);
   const { tabs } = state;
-  const { inspect } = useContext(Context);
+  const paperDesk=useContext(Context);
+  const { inspect } = paperDesk;
   const inspectCell = (cell, row) =>
     inspect({
       row: row?.cells[0]?.innerText,
@@ -753,7 +756,7 @@ export function Desk({ children }) {
         <section className="desk sci d-body">
           <div className="sc-row">
             <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
-            {!current.compare && (
+            {!current.compare && current.left.kind!=="manuscript" && (
               <button onClick={() => open(current.left, true)}>
                 {t("stand.Compare")}
               </button>
@@ -795,7 +798,7 @@ export function Desk({ children }) {
           )}
           <div
             className="d-scroll"
-            key={current.key + epoch}
+            key={current.left.kind==="manuscript"?current.key:current.key + epoch}
             onClick={(e) => {
               const cell = (e.target as HTMLElement).closest("td");
               if (cell) {
@@ -804,7 +807,7 @@ export function Desk({ children }) {
               }
             }}
           >
-            {current.compare ? (
+            {current.left.kind==="manuscript"?<Editor desk={paperDesk}/>:current.compare ? (
               <Comparison />
             ) : (
               <Resource item={current.left} />

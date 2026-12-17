@@ -309,6 +309,12 @@ export function CenterStage(props: Props) {
                     <p>{t("welcome.galleryDesc")}</p>
                     <GalleryButton disabled={props.busy || !props.connected}/>
                   </article>
+                  <article className="tutorial" data-testid="tutorial-manuscript">
+                    <span className="accent-icon" aria-hidden="true">▤</span>
+                    <strong>{t("welcome.paperTitle")}</strong>
+                    <p>{t("welcome.paperDesc")}</p>
+                    <GalleryButton kind="manuscript" disabled={props.busy || !props.connected}/>
+                  </article>
                 </div>
                 <div className="project-tools">
                   <button onClick={props.openImport}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}</button>

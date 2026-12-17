@@ -1,3 +1,5 @@
+import {Papers} from "./Papers.tsx";
+import {BookOpenText} from "lucide-react";
 import {Compact,Context,ContextInspector} from "./ScientificWorkspace.tsx";
 import {Catalog,EvidenceData} from "./DataTableViewer/Workbench.tsx";
 import React from "react";
@@ -39,7 +41,7 @@ import {
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
 import { ProvenanceGraph, type GraphDepth } from "./ProvenanceGraph.tsx";
 
-export type InspectorTab = "evidence" | "diff" | "graph" | "notebook";
+export type InspectorTab = "evidence" | "manuscript" | "diff" | "graph" | "notebook";
 
 export type ReviewConflictBanner = {
   candidate: string;
@@ -334,6 +336,9 @@ export function RightInspector(props: Props) {
           <Eye size={13} />
           <span className="tab-label">{t("inspector.tabEvidence")}</span>
         </button>
+        <button aria-current={props.tab==="manuscript"} title={t("paper.tab")} aria-label={t("paper.tab")} data-testid="tab-manuscript" onClick={()=>props.onSelectTab("manuscript")}>
+         <BookOpenText size={13}/><span className="tab-label">{t("paper.tab")}</span>
+        </button>
         <button
           aria-current={props.tab === "diff"}
           onClick={() => {
@@ -375,6 +380,7 @@ export function RightInspector(props: Props) {
         onScroll={e => props.onScrollInspector?.((e.currentTarget as HTMLDivElement).scrollTop)}
       >
         {/* Truly sticky Selected Result action bar: direct child of .pane-scroll so it stays visible during deep comparison scroll */}
+        {props.tab==="manuscript"&&desk&&<Papers desk={desk} key={desk.pid}/>}
         {props.tab === "evidence" && !desk?.current &&
           props.evidence &&
           evidenceMatchesFilter &&
@@ -538,7 +544,7 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.tab === "evidence" && desk?.current && <ContextInspector key={desk.current.key}/>}
+        {props.tab === "evidence" && desk?.current && (desk.current.left.kind==="manuscript"?<Papers desk={desk}/>:<ContextInspector key={desk.current.key}/>)}
         {props.tab === "evidence" && !desk?.current && (
           <>
             {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
@@ -988,6 +994,7 @@ export function RightInspector(props: Props) {
             )}
 
             <ProvenanceGraph
+              onBranch={desk?(method,params)=>desk.client.request(method,params,{projectId:desk.pid,requestId:crypto.randomUUID()}):undefined}
               locale={props.locale}
               graph={props.graph}
               selectedAttemptId={props.selectedAttemptId}

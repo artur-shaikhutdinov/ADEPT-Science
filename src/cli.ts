@@ -1,3 +1,4 @@
+import {verifyPublication} from "../apps/server/src/publication.ts";
 import {randomUUID} from "node:crypto";
 import path from "node:path";
 import { Project } from "./storage.ts";
@@ -21,6 +22,7 @@ async function openProject(client: HostClient, root: string): Promise<{ projectI
 }
 
 async function runCommand(cmd: string, args: string[]) {
+  if (cmd==="publication" && args[0]==="verify" && args[1])return verifyPublication(args[1])
   if (cmd === "restore") {
     const [root, archive] = args;
     if (!root || !archive) throw new ServiceError("INVALID_REQUEST", "adept restore PROJECT ARCHIVE");
@@ -57,6 +59,36 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if(cmd==="zotero"){
+      const [action,root,value]=args
+      if(action==="status")return client.request("zotero.status",{})
+      if(action==="connect"){
+        if(process.stdin.isTTY)throw Error("Supply a Zotero Web API key via stdin")
+        let key=""
+        for await (const chunk of process.stdin){key+=chunk;if(key.length>256)throw Error("Invalid key")}
+        return client.request("zotero.connect",{key:key.trim()})
+      }
+      const {projectId}=await openProject(client,root)
+      const method=action.replace("sync-","sync.")
+      return client.request("zotero."+method,method==="sync.apply"||method==="sync.cancel"?{planId:value}:JSON.parse(value),{projectId,requestId:randomUUID()})
+    }
+    if(cmd==="manuscript"){
+      const [action,root,manuscriptId,a,b]=args
+      if(!root)throw Error("adept manuscript ACTION PROJECT [DOCUMENT]")
+      const {projectId}=await openProject(client,root)
+      const call=(method:string,params:Record<string,unknown>={})=>client.request("manuscript."+method,params,{projectId,requestId:randomUUID()})
+      if(action==="list")return call("document.list")
+      if(action==="create")return call("document.create",{expectedRevision:0,manuscriptId:randomUUID(),document:{title:manuscriptId||"Manuscript",text:""}})
+      if(!manuscriptId)throw Error("Missing document ID")
+      if(action==="validate")return call("validate",{manuscriptId})
+      if(action==="history")return call("revision.list",{manuscriptId})
+      if(action==="diff")return call("revision.diff",{manuscriptId,a:Number(a),b:Number(b)})
+      if(action==="export"&&a){
+        const doc=await call("document.get",{manuscriptId})
+        return call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b||"final"})
+      }
+      throw Error("Invalid manuscript action or missing arguments")
+    }
     if(cmd==="import-dir")return client.request("project.importDirectory",{src:path.resolve(args[0]),dest:path.resolve(args[1])})
     if(cmd==="export-dir"){
       const {projectId}=await openProject(client,args[0])
