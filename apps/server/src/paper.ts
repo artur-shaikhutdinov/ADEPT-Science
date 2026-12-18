@@ -2,6 +2,7 @@ import { verifyPublication } from "./publication.ts";
 import { paperAssets } from "./paperAssets.ts";
 import { escapeTex, paperTex } from "./paperTex.ts";
 import fs from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -31,7 +32,16 @@ type Doc = ManuscriptDocument & {
   bindings: Binding[];
   proposals: Binding[];
   sources: Record<string, string>;
-  exceptions: Record<string, string>;
+  exceptions: Record<
+    string,
+    | string
+    | {
+        role: "constant" | "example" | "structural" | "citation";
+        actor: string;
+        revision: number;
+        source?: { key: string; locator: string; at: number; digest: string };
+      }
+  >;
 };
 function fail(message: string): never {
   throw new ServiceError("INVALID_REQUEST", message);
@@ -400,6 +410,25 @@ export function paperRpc(
         : status(project, b),
     }));
     const tokens = scan(doc.text);
+    const verifiedLocators = new Map<
+      number,
+      { key: string; locator: string; at: number; digest: string }
+    >();
+    const readings = new Map<string, Set<string>>();
+    for (const t of tokens) {
+      if (t.type !== "cite" || !t.locator) continue;
+      const hash = byKey.get(t.key)?.data.digest;
+      if (!hash || hash !== doc.sources[t.key]) continue;
+      if (!readings.has(hash))
+        readings.set(hash, new Set(data(byKey.get(t.key)).read));
+      if (readings.get(hash)?.has(t.locator))
+        verifiedLocators.set(t.at, {
+          key: t.key,
+          locator: t.locator,
+          at: t.at,
+          digest: hash,
+        });
+    }
     const resolved = tokens.map((t) => {
       const issue = (code: string) =>
         issues.push({ code, at: t.at, label: t.raw });
@@ -409,7 +438,20 @@ export function paperRpc(
         doc.text.slice(Math.max(0, t.at - 60), t.at + t.raw.length + 60),
       ]);
       if (t.type === "number") {
-        if (!doc.exceptions[signature]) issue("UNBOUND_NUMBER");
+        const basis = doc.exceptions[signature];
+        if (!basis) issue("UNBOUND_NUMBER");
+        else if (typeof basis !== "string" && basis.role === "citation") {
+          const source = basis.source;
+          const active = source && verifiedLocators.get(source.at);
+          if (
+            !active ||
+            !source ||
+            active.digest !== source.digest ||
+            active.locator !== source.locator ||
+            active.key !== source.key
+          )
+            issue("UNBOUND_NUMBER");
+        }
       } else if (t.type === "placeholder") issue("PLACEHOLDER");
       else if (t.type === "cite") {
         const e = byKey.get(t.key);
@@ -417,7 +459,7 @@ export function paperRpc(
         else if (doc.sources[t.key] !== e.data.digest)
           issue("CITATION_CONFLICT");
         else if (!t.locator) issue("MISSING_LOCATOR");
-        else if (!data(e).read.includes(t.locator)) issue("UNREAD_SOURCE");
+        else if (!verifiedLocators.has(t.at)) issue("UNREAD_SOURCE");
       } else {
         const b = bindings.find((x) => x.key === t.key);
         if (
@@ -445,6 +487,7 @@ export function paperRpc(
       bindings,
       issues,
       rendered,
+      verifiedLocators: [...verifiedLocators.values()],
       resolved,
       baseDigest: prev?.data.digest,
       allowed: !issues.length,
@@ -601,12 +644,24 @@ export function paperRpc(
       break;
     }
     case "manuscript.classify": {
+      const view = analyze();
       const t =
-        analyze().resolved.find((t) => t.at === p.at && t.type === "number") ??
+        view.resolved.find((t) => t.at === p.at && t.type === "number") ??
         fail("Select a number");
-      doc.exceptions[t.signature] = z
-        .enum(["constant", "example", "structural"])
+      const role = z
+        .enum(["constant", "example", "structural", "citation"])
         .parse(p.role);
+      const source =
+        role === "citation"
+          ? (view.verifiedLocators.find((s) => s.at === p.citationAt) ??
+            fail("Confirm reading at the cited location"))
+          : undefined;
+      doc.exceptions[t.signature] = {
+        role,
+        revision,
+        actor: userInfo().username,
+        ...(source ? { source } : {}),
+      };
       break;
     }
     case "manuscript.rebind": {

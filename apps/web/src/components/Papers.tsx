@@ -886,6 +886,23 @@ export function Editor({ desk: d }: { desk: any }) {
                 {ru ? "Привязать текущую версию" : "Bind current version"}
               </button>
             )}
+            {e.code === "UNBOUND_NUMBER" && v.verifiedLocators?.length > 0 && (
+              <select
+                aria-label={(ru ? "Источник числа " : "Source for ") + e.label}
+                disabled={busy}
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) act("classify", {
+                    role: "citation", at: e.at, citationAt: Number(event.target.value),
+                  });
+                }}
+              >
+                <option value="">{ru ? "Связать с цитатой…" : "Link to citation…"}</option>
+                {v.verifiedLocators.map((s: any) => (
+                  <option key={s.at} value={s.at}>@{s.key} · {s.locator} · {s.at}</option>
+                ))}
+              </select>
+            )}
             {e.code === "UNBOUND_NUMBER" &&
               ["constant", "example", "structural"].map((role, i) => (
                 <button
