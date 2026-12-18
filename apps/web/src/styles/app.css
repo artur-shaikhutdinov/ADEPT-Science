@@ -1260,6 +1260,51 @@ html[data-desktop="darwin"] .settings-topbar {
   border-bottom: 1px solid var(--border);
 }
 
+/* Keep the command and rail controls clear of the native window buttons at high zoom. */
+.topbar-right {
+  flex-shrink: 0;
+}
+.topbar-left {
+  overflow: hidden;
+}
+.drawer-header > .row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.drawer-header button {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .topbar .breadcrumb-sep,
+  .topbar .breadcrumb-item,
+  .topbar .pill.mono {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  .topbar .kbd-hint,
+  .topbar .brand span {
+    display: none;
+  }
+  .drawer-header button:not([aria-current="true"]) span,
+  .topbar [data-testid="connection-status"] span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .drawer-header button {
+    min-width: 32px;
+  }
+}
+@media (max-width: 390px) {
+  .topbar .brand {
+    display: none;
+  }
+}
+
 .drawer-header button[aria-current="true"] {
   background: var(--bg-active);
   color: var(--text-primary);

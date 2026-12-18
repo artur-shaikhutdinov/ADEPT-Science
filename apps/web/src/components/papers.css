@@ -84,6 +84,13 @@
   cursor: pointer;
   padding: 6px;
 }
+.paper-library fieldset,
+.paper-library select,
+.paper-editor details,
+.paper-editor .p-actions > * {
+  min-width: 0;
+  max-width: 100%;
+}
 .paper-library input {
   min-width: 0;
   max-width: 100%;

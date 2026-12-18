@@ -397,6 +397,10 @@ function AppInner() {
   );
 
   React.useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
     void window.adeptDesktop?.setTitleBarTheme?.(theme);
     try {

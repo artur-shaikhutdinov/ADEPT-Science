@@ -230,6 +230,28 @@ async function drive() {
         response = {};
       } else if (parsed.action === "rendererMemory") {
         response={kib:app.getAppMetrics().find(m=>m.pid===win.webContents.getOSProcessId()).memory.workingSetSize}
+      } else if (parsed.action === "layoutE") {
+        const [w,h,z,locale,theme]=parsed.payload;
+        win.setContentSize(w,h);
+        win.webContents.setZoomFactor(z);
+        await pause(380);
+        response=await win.webContents.executeJavaScript(`(()=>{
+          const e=document.querySelector('.paper-editor');
+          const root=document.documentElement;
+          const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+          const top=rect('.topbar-right');
+          const drawer=rect('.drawer-header');
+          const buttons=[...e.querySelectorAll('button')].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().right>innerWidth+1);
+          const collision=rect('[data-testid="connection-status"]').right>top.left+1 ||
+            [...document.querySelectorAll('.drawer-header button')].some(b=>{
+              const box=b.getBoundingClientRect();
+              return box.top<drawer.top-2 || box.bottom>drawer.bottom+2 || box.right>innerWidth+1;
+            });
+          return { w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
+            locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
+        })()`);
+        if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
+          await fs.writeFile(path.resolve("release/e-layout/"+[Number(w),Number(h),Number(z),locale,theme].join("-")+".png"),(await win.webContents.capturePage()).toPNG());
       } else if (parsed.action === "captureHarnesses") {
         await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
         await pause(200);
