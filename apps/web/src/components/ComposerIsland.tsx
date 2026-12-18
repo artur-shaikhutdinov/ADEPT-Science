@@ -173,7 +173,7 @@ export function ComposerIsland(props: Props) {
 
   return (
     <div className="composer-wrap">
-      <div className="composer-island" data-testid="composer-island">
+      <div className="composer-island" data-testid="composer-island" aria-busy={props.busy}>
         {props.draftStash.length > 0 && (
           <div className="draft-stash-row" data-testid="draft-stash-bar">
             <span className="muted" style={{ fontSize: 11 }}>

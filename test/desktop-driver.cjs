@@ -141,6 +141,7 @@ function controls(action, payload) {
     stats:document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0,200),
     charts:document.querySelector('.sci')?.querySelectorAll('svg[role=img]').length,
     gridRows: document.querySelectorAll('[data-testid="evidence-figure"] .sc-scroll tbody tr').length,
+    composerReady: byId("composer-island")?.getAttribute("aria-busy") === "false",
     viewportWidth: window.innerWidth,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
