@@ -45,7 +45,60 @@ function math(s: string) {
   return s;
 }
 
-export function paperTex(doc: ManuscriptDocument, warning = "") {
+type Reference = {
+  citeKey: string;
+  title: string;
+  authors: string;
+  year: string;
+  doi?: string;
+  journal?: string;
+};
+export function paperTex(
+  doc: ManuscriptDocument,
+  warning = "",
+  references: Reference[] = [],
+) {
+  const keys = new Map(
+    references.map((ref, i) => [ref.citeKey, "source" + (i + 1)]),
+  );
+  function cited(s: string) {
+    let text = "",
+      start = 0;
+    for (const match of s.matchAll(
+      /\[@([\p{L}\p{N}_.-]+)(?:,\s*([^\]\n]+))?\]/gu,
+    )) {
+      const key = keys.get(match[1]);
+      if (!key) continue;
+      text +=
+        escapeTex(s.slice(start, match.index)) +
+        "\\cite" +
+        (match[2] ? "[" + escapeTex(match[2]) + "]" : "") +
+        "{" +
+        key +
+        "}";
+      start = match.index + match[0].length;
+    }
+    return text + escapeTex(s.slice(start));
+  }
+  const bibliography = references.length
+    ? "\n\\begin{thebibliography}{" +
+      references.length +
+      "}\n" +
+      references
+        .map(
+          (ref) =>
+            "\\bibitem{" +
+            keys.get(ref.citeKey) +
+            "} " +
+            escapeTex(
+              [ref.authors, ref.title, ref.journal, ref.year, ref.doi]
+                .filter(Boolean)
+                .join(". "),
+            ),
+        )
+        .join("\n") +
+      "\n\\end{thebibliography}\n"
+    : "";
   const text = doc.text;
   // Parse math from original source so Markdown cannot remove TeX escapes.
   function render(n: any): string {
@@ -54,14 +107,14 @@ export function paperTex(doc: ManuscriptDocument, warning = "") {
       let start = 0,
         result = "";
       for (const m of raw.matchAll(/(\${1,2})([^$]+?)\1/g)) {
-        result += escapeTex(raw.slice(start, m.index));
+        result += cited(raw.slice(start, m.index));
         result +=
           m[1] === "$$"
             ? "\\[" + math(m[2]) + "\\]"
             : "\\(" + math(m[2]) + "\\)";
         start = m.index + m[0].length;
       }
-      return result + escapeTex(raw.slice(start));
+      return result + cited(raw.slice(start));
     }
     const body = n.children?.map(render).join("") ?? escapeTex(n.value ?? "");
     switch (n.type) {
@@ -121,6 +174,7 @@ export function paperTex(doc: ManuscriptDocument, warning = "") {
     "\n" +
     escapeTex(warning) +
     render(fromMarkdown(text)) +
+    bibliography +
     "\\end{document}\n"
   );
 }

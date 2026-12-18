@@ -59,6 +59,17 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if(cmd==="tex"){
+      if(args[0]==="status")return client.request("tex.status",{})
+      const [action,root,manuscriptId,destination]=args
+      if(action!=="compile"||!root||!manuscriptId||!destination)throw Error("adept tex compile PROJECT DOCUMENT NEW_PDF")
+      const {projectId}=await openProject(client,root)
+      const doc=await client.request("manuscript.document.get",{manuscriptId},{projectId})
+      const {pdf,...result}=await client.request("tex.compile",{manuscriptId,baseDigest:doc.baseDigest,expectedRevision:doc.revision,mode:"final"},{projectId,requestId:randomUUID()})
+      const fs=await import("node:fs/promises")
+      await fs.writeFile(destination,Buffer.from(pdf,"base64"),{flag:"wx"})
+      return result
+    }
     if(cmd==="zotero"){
       const [action,root,value]=args
       if(action==="status")return client.request("zotero.status",{})

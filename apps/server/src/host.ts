@@ -1,3 +1,5 @@
+import {compilePaper,texStatus} from "./texRuntime.ts";
+import {oscillatorInputs} from "../../../packages/science/src/worker.ts";
 import {Zotero} from "./zotero.ts";
 import {paperLab} from "./paperLab.ts";
 import {gallery} from "./gallery.ts";
@@ -178,6 +180,7 @@ export class HostServer {
   private readonly modelHealth: ModelHealthStore;
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
+  private readonly texRuns = new Map<string,AbortController>();
   private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
@@ -384,6 +387,7 @@ export class HostServer {
     return [...this.projects.values()].map(rt => ({
       projectId: rt.projectId,
       root: rt.root,
+      linkedManuscriptLab:rt.root===path.join(this.hostDir,"samples","linked-manuscript-lab"),
       sequence: rt.project.events.length,
       activeRuns: rt.supervisor.hasActive(),
       activeTurns: rt.harness.hasActiveTurns(),
@@ -760,6 +764,26 @@ export class HostServer {
       const {items}=await this.science.call<any>("quantity.compare",{pairs})
       if(items.some(a=>!a.unitsCompatible))return null
       return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
+    }
+    if(req.method==="tex.status") return texStatus()
+    if(req.method==="tex.compile"||req.method==="tex.cancel"){
+      const project=this.requireProject(projectId).project
+      const key=project.projectId
+      if(req.method==="tex.cancel"){
+        const run=this.texRuns.get(key)
+        run?.abort()
+        return {cancelled:Boolean(run)}
+      }
+      if(this.texRuns.has(key))throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","TeX already active")
+      const operation=new AbortController()
+      this.texRuns.set(key,operation)
+      try{
+        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode,format:"tex"})
+        const doc=getSource()
+        const result=await compilePaper(doc.content,operation.signal)
+        if(getSource().sha256!==doc.sha256)throw new ServiceError("REVIEW_CONFLICT","Document changed")
+        return {revision:doc.revision,kit:result.kit,sourceDigest:doc.sha256,digest:result.hash,pdf:result.bytes.toString("base64")}
+      }finally{this.texRuns.delete(key)}
     }
     if(req.method.startsWith("zotero.")){
       if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Trusted local connection required")
@@ -1673,6 +1697,24 @@ export class HostServer {
             });
       case "science.units.check":
         return await this.science.checkUnits(p);
+      case "science.oscillator.editStiffness": {
+        const project=this.requireProject(projectId).project
+        const {expectedTarget,stiffnessNm}=p
+        if(!requestId||!Number.isFinite(stiffnessNm)||stiffnessNm<=0||typeof expectedTarget!=="string"||!/^[a-f0-9]{64}$/.test(expectedTarget))
+          throw new ServiceError("INVALID_REQUEST","Positive stiffness, target digest and request ID required")
+        const prior=project.events.find(e=>e.requestId===requestId)
+        if(prior){
+          if(prior.type!=="TargetChanged"||prior.data.previous!==expectedTarget||prior.data.stiffnessNm!==stiffnessNm)
+            throw new ServiceError("REQUEST_ID_REUSED","Different oscillator edit")
+          return {target:prior.data.target}
+        }
+        if(project.target!==expectedTarget)throw new ServiceError("REVIEW_CONFLICT","Oscillator inputs changed")
+        const previous=JSON.parse(project.bytes(expectedTarget).toString())
+        if(!Number.isFinite(previous.stiffnessNm))throw new ServiceError("INVALID_REQUEST","Expected oscillator inputs")
+        const target=project.json(oscillatorInputs({...previous,stiffnessNm}))
+        project.commit({requestId,type:"TargetChanged",data:{target,previous:expectedTarget,stiffnessNm}})
+        return {target}
+      }
       case "science.oscillator.run": {
         const rt = this.requireProject(projectId);
         return await runOscillatorWorkflow(

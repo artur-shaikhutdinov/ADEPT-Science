@@ -106,6 +106,7 @@ function controls(action, payload) {
       action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
       textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
     })),
+    labReady:!!byId('paper-open-oscillation'),
     paperReady:!!byId('paper-create'),
     paperEditor:byId('paper-editor')?.innerText,
     wave: !!byId("oscillator-wave"),

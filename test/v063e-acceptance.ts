@@ -1,3 +1,5 @@
+import { verifyPublication } from "../apps/server/src/publication.ts";
+import { Project } from "../packages/storage/src/index.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,6 +51,146 @@ try {
     console.log("PASS editor open, save and host readback");
   } finally {
     await win.close();
+  }
+  const paper = { manuscriptId: "oscillation" };
+  const labCall = (method: string, params = {}) =>
+    hostCall(host, method, params, lab.projectId);
+  const read = () => labCall("manuscript.document.get", paper);
+  const command = async (method: string, params = {}) => {
+    const { revision, baseDigest } = await read();
+    return labCall("manuscript." + method, {
+      ...paper,
+      expectedRevision: revision,
+      baseDigest,
+      requestId: crypto.randomUUID(),
+      ...params,
+    });
+  };
+  // Reading is simulated only for the synthetic fixture inside this temporary project.
+  await labCall("citation.create", {
+    source: { citeKey: "fixture", title: "Synthetic oscillator notes" },
+    citationId: "fixture",
+    requestId: "fixture",
+    expectedRevision: 0,
+  });
+  await labCall("citation.confirmReading", {
+    citationId: "fixture",
+    requestId: "fixture-read",
+    expectedRevision: 1,
+    locator: "§5",
+  });
+  await command("revision.save", {
+    document: {
+      title: doc.title,
+      text: doc.text.replace("@gum", "@fixture"),
+      language: "ru",
+    },
+  });
+  for (const issue of (await read()).issues) {
+    assert.equal(issue.code, "UNBOUND_NUMBER");
+    await command("classify", { at: issue.at, role: "constant" });
+  }
+  const original = await read();
+  assert.ok(original.allowed);
+  assert.match(original.rendered, /3\.14159/);
+  const out1 = path.join(dir, "first"),
+    out2 = path.join(dir, "second");
+  const first = await command("export", { dest: out1 });
+  const editor = await desktop(
+    path.join(dir, "editor-profile"),
+    lab.root,
+    dir,
+    { hostDir: host, wsUrl: info.wsUrl, token: info.token },
+  );
+  try {
+    await editor.state((s) => s.cards >= 2, "lab");
+    await editor.run("click", "tab-manuscript");
+    await editor.state((s) => s.labReady, "document list");
+    await editor.run("click", "paper-open-oscillation");
+    await editor.state(
+      (s) => s.paperEditor?.includes("3.14159"),
+      "accepted R1",
+    );
+    await editor.run("click", "lab-edit");
+    await editor.state(
+      (s) => s.paperEditor?.includes("stale"),
+      "stale before calculation",
+    );
+    assert.equal((await read()).rendered, original.rendered);
+    await assert.rejects(command("export", { dest: out2 }));
+    const draft = path.join(dir, "draft");
+    await command("export", { dest: draft, mode: "draft" });
+    assert.match(
+      fs.readFileSync(path.join(draft, "manuscript.md"), "utf8"),
+      /^DRAFT/,
+    );
+    const { target } = await labCall("project.inspect");
+    await editor.run("click", "lab-run");
+    await editor.state(
+      (s) => s.paperEditor?.includes("candidate_pending"),
+      "pending R2",
+    );
+    const r2 = await labCall("graph.evidence.get", { attemptId: "R2" });
+    assert.equal(r2.manifest.attempt.inputRevision, target);
+    assert.ok(r2.verifications.every((v) => v.passed));
+    await assert.rejects(command("proposeUpdate", { key: "period" }));
+    await editor.run("click", "tab-evidence");
+    await editor.state((s) => s.canAccept, "review R2");
+    await editor.run("accept");
+    await editor.state(
+      (s) => s.paperEditor?.includes("update_available"),
+      "update available",
+    );
+    assert.equal((await read()).rendered, original.rendered);
+    await editor.run("click", "paper-propose-all");
+    await editor.state(
+      (s) =>
+        s.paperEditor?.includes("proposal_pending") &&
+        s.paperEditor.includes("2.094"),
+      "diff",
+    );
+    assert.equal((await read()).rendered, original.rendered);
+    await editor.run("click", "paper-confirm-all");
+    await editor.state(
+      (s) =>
+        s.paperEditor?.includes("2.094") &&
+        !s.paperEditor.includes("proposal_pending"),
+      "R2 applied",
+    );
+    const updated = await read();
+    assert.ok(
+      updated.allowed && updated.bindings.every((b) => b.attemptId === "R2"),
+    );
+    const second = await command("export", { dest: out2 });
+    verifyPublication(out1, first.hashes);
+    verifyPublication(out2, second.hashes);
+    console.log(
+      "PASS live R1, independent input edit, stale, draft, R2 review and author decision",
+    );
+  } finally {
+    await editor.close();
+  }
+  const transfer = path.join(dir, "transfer"),
+    restored = path.join(dir, "restored");
+  await labCall("project.exportDirectory", { dest: transfer });
+  await hostCall(host, "project.importDirectory", {
+    src: transfer,
+    dest: restored,
+  });
+  const copy = new Project(restored);
+  try {
+    copy.verify();
+    assert.equal(copy.results.has("CAL1"), true);
+    assert.ok(!copy.staleExplanation("attempt:CAL1"));
+    assert.equal(
+      copy.events.filter((e) => e.type === "PublicationExported").length,
+      3,
+    );
+    console.log(
+      "PASS restored publication history and independent calibration",
+    );
+  } finally {
+    copy.close();
   }
 } finally {
   await hostCall(host, "host.shutdown");

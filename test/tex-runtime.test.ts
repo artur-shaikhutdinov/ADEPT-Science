@@ -46,7 +46,21 @@ test(
     fs.cpSync(bundle!, path.join(dir, "bundle"), { recursive: true });
     for (const template of templates) {
       const tex = template + ".tex";
-      fs.writeFileSync(path.join(dir, tex), paperTex({ ...sample, template }));
+      fs.writeFileSync(
+        path.join(dir, tex),
+        paperTex(
+          { ...sample, template, text: sample.text + " [@fixture, p. 5]" },
+          "",
+          [
+            {
+              citeKey: "fixture",
+              authors: "A. Author",
+              title: "Test & measurement",
+              year: "2026",
+            },
+          ],
+        ),
+      );
       const result = spawnSync(
         path.resolve(engine!),
         ["--only-cached", "--untrusted", "-b", "bundle", tex],
@@ -85,3 +99,11 @@ test(
     }
   },
 );
+
+test("TeX runtime refuses unpinned resources before starting the engine", async (t) => {
+  const { verifyKit } = await import("../apps/server/src/texRuntime.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-engine-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "files.json"), "[]");
+  await assert.rejects(verifyKit(root), /manifest mismatch/);
+});

@@ -120,6 +120,17 @@ function status(project: Project, b: Binding) {
     !project.staleExplanation("attempt:" + bind.accepted)
   )
     return "update_available";
+  if (
+    bind.target !== b.inputRevision &&
+    [...project.results.values()].some(
+      (r) =>
+        r.bindingId === b.bindingId &&
+        r.attempt.inputRevision === bind.target &&
+        !bind.decisions[r.attempt.attemptId] &&
+        !project.staleExplanation("attempt:" + r.attempt.attemptId),
+    )
+  )
+    return "candidate_pending";
   return bind.accepted === b.attemptId &&
     bind.target === b.inputRevision &&
     !project.staleExplanation("attempt:" + b.attemptId)
@@ -330,8 +341,9 @@ export function paperRpc(
     return [...docs.values()].map((e) => ({
       manuscriptId: meta(e).logicalId,
       title: e.data.label,
+      authors: data(e).authors,
       revision: meta(e).revision,
-      archived: e.type === "ManuscriptArchived",
+      archived: data(e).archived,
     }));
   const byKey = new Map([...sources.values()].map((e) => [data(e).citeKey, e]));
   const id = logical.parse(p.manuscriptId);
@@ -406,7 +418,9 @@ export function paperRpc(
           issue("UNRESOLVED_BINDING");
         else {
           value =
-            (b.historical ? "[historical " + b.attemptId + "] " : "") + b.value;
+            (b.historical
+              ? "[historical " + b.attemptId + " — " + b.historical + "] "
+              : "") + b.value;
           if (!["current", "historical"].includes(b.status))
             issue(b.status.toUpperCase());
         }
@@ -486,7 +500,11 @@ export function paperRpc(
         : "";
     const content =
       format === "tex"
-        ? paperTex({ ...view, text: view.rendered }, warning)
+        ? paperTex(
+            { ...view, text: view.rendered },
+            warning,
+            references(project, view.sources),
+          )
         : format === "md"
           ? warning + "# " + view.title + "\n\n" + view.rendered
           : Object.values(view.sources)
@@ -554,7 +572,7 @@ export function paperRpc(
           ...doc,
           manuscriptId: dest,
           revision: 1,
-          title: z.string().min(1).parse(p.title),
+          title: documentInput.shape.title.parse(p.title),
           archived: false,
         },
         "ManuscriptCreated",
@@ -579,6 +597,38 @@ export function paperRpc(
         .parse(p.role);
       break;
     }
+    case "manuscript.rebind": {
+      const input = bindingInput.parse(p.binding);
+      const previous =
+        doc.bindings.find((b) => b.key === input.key) ??
+        fail("Missing binding");
+      const next = getBinding(project, input);
+      if (
+        previous.kind !== next.kind ||
+        previous.semanticId !== next.semanticId
+      )
+        fail("Incompatible artifact");
+      if (previous.kind === "quantity") {
+        const unit = (b: Binding) =>
+          project.results
+            .get(b.attemptId)
+            ?.artifacts.find(
+              (a) => a.artifactId === b.artifactId && a.kind === "quantity",
+            );
+        const a = unit(previous),
+          b = unit(next);
+        if (
+          a?.kind !== "quantity" ||
+          b?.kind !== "quantity" ||
+          a.unit !== b.unit
+        )
+          fail("Unit conversion required");
+      }
+      if (status(project, next) !== "current") conflict();
+      doc.bindings[doc.bindings.indexOf(previous)] = next;
+      doc.proposals = doc.proposals.filter((b) => b.key !== next.key);
+      break;
+    }
     case "manuscript.bind": {
       const input = bindingInput.parse(p.binding);
       if (doc.bindings.some((b) => b.key === input.key)) conflict();
@@ -601,6 +651,14 @@ export function paperRpc(
       break;
     }
     case "manuscript.binding.remove":
+      if (!doc.bindings.some((b) => b.key === p.key)) fail("Missing binding");
+      for (const t of scan(doc.text).reverse())
+        if (
+          t.key === p.key &&
+          !["number", "cite", "placeholder"].includes(t.type)
+        )
+          doc.text =
+            doc.text.slice(0, t.at) + doc.text.slice(t.at + t.raw.length);
       doc.bindings = doc.bindings.filter((b) => b.key !== p.key);
       doc.proposals = doc.proposals.filter((b) => b.key !== p.key);
       break;
@@ -691,6 +749,11 @@ function bibEntry(c: any) {
       )
       .join(",\n") +
     "\n}"
+  );
+}
+function references(project: Project, sources: Record<string, string>) {
+  return Object.values(sources).map((h) =>
+    JSON.parse(project.bytes(h).toString()),
   );
 }
 function publish(project: Project, view: any, p: any) {
@@ -784,7 +847,14 @@ function publish(project: Project, view: any, p: any) {
         markdown.slice(token.at + token.raw.length);
     }
     write("manuscript.md", prefix + "# " + view.title + "\n\n" + markdown);
-    write("manuscript.tex", paperTex({ ...view, text: view.rendered }, prefix));
+    write(
+      "manuscript.tex",
+      paperTex(
+        { ...view, text: view.rendered },
+        prefix,
+        references(project, view.sources),
+      ),
+    );
     write(
       "references.bib",
       Object.values<string>(view.sources)

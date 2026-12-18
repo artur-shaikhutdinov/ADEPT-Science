@@ -60,6 +60,45 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   accept("R2");
   run("proposeUpdate", { keys });
   assert.match(read().rendered, /3\.14159/);
+  const offered = read();
+  run("keepPrevious", { key: "period" });
+  assert.equal(read().proposals.length, 1);
+  assert.equal(read().allowed, false);
+  assert.throws(() =>
+    paperRpc(
+      p,
+      "manuscript.applyChangeSet",
+      {
+        ...id,
+        expectedRevision: offered.revision,
+        baseDigest: offered.baseDigest,
+        keys,
+      },
+      "lost-race",
+    ),
+  );
+  run("proposeUpdate", { key: "period" });
+  run("document.duplicate", {
+    newId: "historic",
+    title: "Historical comparison",
+  });
+  const historical = () =>
+    paperRpc(p, "manuscript.document.get", { manuscriptId: "historic" });
+  const old = historical();
+  paperRpc(
+    p,
+    "manuscript.markHistorical",
+    {
+      manuscriptId: "historic",
+      keys,
+      expectedRevision: old.revision,
+      baseDigest: old.baseDigest,
+      reason: "Compare runs at original stiffness",
+    },
+    "historic",
+  );
+  assert.equal(historical().allowed, true);
+  assert.match(historical().rendered, /historical R1/);
   assert.throws(() => run("applyChangeSet", { keys: ["period", "bad"] }));
   assert.equal(read().proposals.length, 2);
   run("applyChangeSet", { keys });
@@ -79,9 +118,22 @@ test("E: two linked results remain frozen until an atomic author decision, expor
     () => verifyPublication(path.join(dir, "final")),
     /Digest mismatch/,
   );
+  const historicSnapshot = historical();
   const last = read();
   p.close();
   p = new Project(path.join(dir, "project"));
   assert.deepEqual(read(), last);
+  assert.deepEqual(historical(), historicSnapshot);
+  run("revision.restore", { revision: offered.revision });
+  const pending = read();
+  const changed = p.json({ stiffnessNm: 16 });
+  p.commit({
+    type: "TargetChanged",
+    requestId: "third-target",
+    data: { target: changed },
+  });
+  assert.throws(() => run("applyChangeSet", { keys }));
+  assert.equal(read().baseDigest, pending.baseDigest);
+  assert.deepEqual(historical(), historicSnapshot);
   p.verify();
 });

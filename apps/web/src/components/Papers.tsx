@@ -53,7 +53,12 @@ export function Papers({ desk: d }: { desk: any }) {
       .catch((e) => error(e.message));
   useEffect(() => {
     void refresh();
-  }, [d.pid, d.current?.key]);
+    const stop = d.client.onEvent((ev: any) => {
+      if (ev.topic === "journal.event" && ev.payload?.projectId === d.pid)
+        void refresh();
+    });
+    return () => stop();
+  }, [d.pid, d.current?.key, d.client]);
   async function create(text?: string, filename?: string) {
     const manuscriptId = crypto.randomUUID(),
       label =
@@ -120,9 +125,91 @@ export function Papers({ desk: d }: { desk: any }) {
       </div>
       {list.map((v) => (
         <article key={v.manuscriptId}>
-          <strong>{v.title}</strong> · rev {v.revision}
+          <strong>{v.title}</strong> · rev {v.revision}{" "}
+          {v.archived && (ru ? "· В архиве" : "· Archived")}
+          <details>
+            <summary>
+              {ru ? "Управление документом" : "Manage document"}
+            </summary>
+            <form
+              className="p-actions"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const form = new FormData(e.currentTarget);
+                const action = (
+                  e.nativeEvent as SubmitEvent
+                ).submitter?.getAttribute("value");
+                if (!action) return;
+                try {
+                  const doc = await rpc("manuscript.document.get", {
+                    manuscriptId: v.manuscriptId,
+                  });
+                  if (doc.revision !== v.revision) {
+                    await refresh();
+                    throw Error(ru ? "Ревизия изменилась" : "Revision changed");
+                  }
+                  const draft = await rpc("manuscript.draft.get", {
+                    manuscriptId: v.manuscriptId,
+                  });
+                  if (
+                    draft?.baseDigest === doc.baseDigest &&
+                    draft.text !== doc.text
+                  )
+                    throw Error(
+                      ru ? "Сначала сохраните текст" : "Save edits first",
+                    );
+                  const values = {
+                    ...fields(doc),
+                    title: String(form.get("title")),
+                    authors: String(form.get("authors")),
+                  };
+                  const args =
+                    action === "duplicate"
+                      ? { newId: crypto.randomUUID(), title: values.title }
+                      : action === "update"
+                        ? { document: values }
+                        : {};
+                  await rpc("manuscript.document." + action, {
+                    ...meta(doc),
+                    ...args,
+                  });
+                  await refresh();
+                } catch (err: any) {
+                  error(err.message);
+                }
+              }}
+            >
+              <input
+                name="title"
+                required
+                defaultValue={v.title}
+                aria-label={ru ? "Название" : "Title"}
+              />
+              <input
+                name="authors"
+                defaultValue={v.authors}
+                placeholder={ru ? "Авторы" : "Authors"}
+              />
+              <button value="update">{ru ? "Сохранить" : "Save"}</button>
+              <button value="duplicate">
+                {ru ? "Дублировать" : "Duplicate"}
+              </button>
+              <button value={v.archived ? "restore" : "archive"}>
+                {v.archived
+                  ? ru
+                    ? "Восстановить"
+                    : "Restore"
+                  : ru
+                    ? "В архив"
+                    : "Archive"}
+              </button>
+            </form>
+          </details>
           <div className="p-actions">
-            <button onClick={() => openDoc(d, v.manuscriptId, v.title)}>
+            <button
+              data-testid={"paper-open-" + v.manuscriptId}
+              onClick={() => openDoc(d, v.manuscriptId, v.title)}
+            >
               {ru ? "Открыть в центре" : "Open in center"} ↗
             </button>
             {a?.attemptId && a?.artifactId && a.projectId === d.pid && (
@@ -219,6 +306,110 @@ function Preview({ source }: { source: string }) {
   }
   return <div className="p-preview">{render(fromMarkdown(source), 0)}</div>;
 }
+function PaperPdf({
+  v,
+  rpc,
+  ru,
+  dirty,
+}: {
+  v: any;
+  rpc: RPC;
+  ru: boolean;
+  dirty: boolean;
+}) {
+  const [status, setStatus] = useState<any>(),
+    [working, start] = useState(""),
+    [failure, report] = useState(""),
+    [pdf, setPdf] = useState<{ url: string; revision: number; mode: string }>();
+  useEffect(
+    () => () => {
+      if (pdf) URL.revokeObjectURL(pdf.url);
+    },
+    [pdf],
+  );
+  async function perform(mode: string) {
+    report("");
+    start(mode);
+    try {
+      if (mode === "status") {
+        setStatus(await rpc("tex.status"));
+        return;
+      }
+      const result = await rpc("tex.compile", { ...meta(v), mode });
+      const bytes = Uint8Array.from(atob(result.pdf), (x) => x.charCodeAt(0));
+      const sum = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        (n) => n.toString(16).padStart(2, "0"),
+      ).join("");
+      if (sum !== result.digest) throw Error("PDF SHA-256 mismatch");
+      setPdf({
+        url: URL.createObjectURL(
+          new Blob([bytes], { type: "application/pdf" }),
+        ),
+        revision: result.revision,
+        mode,
+      });
+    } catch (e: any) {
+      report(e.message);
+    } finally {
+      start("");
+    }
+  }
+  return (
+    <details>
+      <summary>PDF · Tectonic</summary>
+      <div className="p-actions">
+        <button disabled={!!working} onClick={() => perform("status")}>
+          {ru ? "Проверить автономную сборку" : "Check offline compilation"}
+        </button>
+        {status && (
+          <span role="status">
+            {status.available
+              ? ru
+                ? "Доступно"
+                : "Available"
+              : ru
+                ? status.reason?.includes("configuration directory")
+                  ? "AppContainer не разрешает доступ к каталогу конфигурации TeX."
+                  : "Изолированная сборка TeX недоступна."
+                : status.reason}
+          </span>
+        )}
+        {status?.available &&
+          ["draft", "final"].map((mode, i) => (
+            <button
+              key={mode}
+              disabled={!!working || dirty || (mode === "final" && !v.allowed)}
+              onClick={() => perform(mode)}
+            >
+              {ru
+                ? ["Черновик PDF", "Финальный PDF"][i]
+                : ["Draft PDF", "Final PDF"][i]}
+            </button>
+          ))}
+        {working === "status" && (
+          <span role="status">{ru ? "Проверка…" : "Checking…"}</span>
+        )}
+        {working && working !== "status" && (
+          <button
+            onClick={() => rpc("tex.cancel").catch((e) => report(e.message))}
+          >
+            {ru ? "Отменить" : "Cancel"}
+          </button>
+        )}
+        {failure && <span role="alert">{failure}</span>}
+        {pdf && (
+          <a
+            href={pdf.url}
+            download={"manuscript-r" + pdf.revision + "-" + pdf.mode + ".pdf"}
+          >
+            ↓ PDF · rev {pdf.revision} · {pdf.mode}
+          </a>
+        )}
+      </div>
+    </details>
+  );
+}
 export function Editor({ desk: d }: { desk: any }) {
   const id = d.current.left.digest,
     rpc = api(d),
@@ -250,6 +441,41 @@ export function Editor({ desk: d }: { desk: any }) {
   useEffect(() => {
     load().catch((e) => error(e.message));
   }, [id]);
+  useEffect(() => {
+    if (!v) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const stop = d.client.onEvent((ev: any) => {
+      if (ev.topic !== "journal.event" || ev.payload?.projectId !== d.pid)
+        return;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        try {
+          const snapshot = await rpc("manuscript.document.get", who);
+          if (disposed) return;
+          // Re-evaluate evidence without replacing the CodeMirror buffer or undo history.
+          if (snapshot.baseDigest === v.baseDigest) set(snapshot);
+          else if (latest.current === v.text && !dirty.current) {
+            latest.current = snapshot.text;
+            set(snapshot);
+            edit(snapshot.text);
+          } else if (!busy)
+            error(
+              ru
+                ? "Появилась новая ревизия. Ваш текст сохранён в редакторе."
+                : "New revision available. Your local text is still in the editor.",
+            );
+        } catch (e: any) {
+          if (!disposed) error(e.message);
+        }
+      }, 100);
+    });
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      stop();
+    };
+  }, [id, v?.baseDigest, d.client, d.pid]);
   function flush() {
     if (!dirty.current || !v) return;
     const s = latest.current;
@@ -402,6 +628,13 @@ export function Editor({ desk: d }: { desk: any }) {
             </option>
           ))}
         </select>
+        <PaperPdf
+          key={id}
+          v={v}
+          ru={ru}
+          rpc={rpc}
+          dirty={text !== v.text || busy}
+        />
         <details>
           <summary>{ru ? "Выгрузить исходник" : "Download source"}</summary>
           {["draft", "final"].map((group) => (
@@ -444,6 +677,80 @@ export function Editor({ desk: d }: { desk: any }) {
         ))}
       </div>
       {err && <p role="alert">{err}</p>}
+      {id === "oscillation" &&
+        d.projects.some(
+          (p: any) => p.projectId === d.pid && p.linkedManuscriptLab,
+        ) &&
+        v.bindings[0] && (
+          <div className="p-actions">
+            <strong>{ru ? "Учебный сценарий" : "Teaching example"}</strong>
+            {v.bindings[0].attemptId === "R1" &&
+              v.bindings[0].status === "current" && (
+                <button
+                  data-testid="lab-edit"
+                  disabled={busy}
+                  onClick={async () => {
+                    lock(true);
+                    try {
+                      await rpc("science.oscillator.editStiffness", {
+                        expectedTarget: v.bindings[0].inputRevision,
+                        stiffnessNm: 9,
+                      });
+                    } catch (e: any) {
+                      error(e.message);
+                    } finally {
+                      lock(false);
+                    }
+                  }}
+                >
+                  {ru ? "Изменить жёсткость" : "Change stiffness"} · 4 → 9 N/m
+                </button>
+              )}
+            {v.bindings[0].status === "stale" && (
+              <button
+                data-testid="lab-run"
+                disabled={busy}
+                onClick={async () => {
+                  lock(true);
+                  try {
+                    await rpc("science.oscillator.run", {
+                      attemptId: "R2",
+                      stiffnessNm: 9,
+                      updateTarget: false,
+                    });
+                  } catch (e: any) {
+                    error(e.message);
+                  } finally {
+                    lock(false);
+                  }
+                }}
+              >
+                {ru ? "Пересчитать" : "Recalculate"} · R2
+              </button>
+            )}
+            {v.bindings[0].status === "candidate_pending" && (
+              <span>
+                {ru
+                  ? "Проверьте R2 во вкладке «Доказательства» и примите решение."
+                  : "Review R2 in Evidence and record your decision."}
+              </span>
+            )}
+            {v.bindings[0].status === "update_available" && (
+              <span>
+                {ru
+                  ? "Сравните предложения замены под редактором."
+                  : "Review the proposed replacements below the editor."}
+              </span>
+            )}
+            {v.bindings[0].attemptId === "R2" && (
+              <span>
+                {ru
+                  ? "Рукопись обновлена. Проверьте замечания перед экспортом."
+                  : "Manuscript updated. Check remaining issues before export."}
+              </span>
+            )}
+          </div>
+        )}
       <PaperLibrary
         rpc={rpc}
         ru={ru}
@@ -471,6 +778,37 @@ export function Editor({ desk: d }: { desk: any }) {
             </button>
           ))}
       </div>
+      <div className="p-actions">
+        {v.bindings.some((b: any) => b.status === "update_available") && (
+          <button
+            disabled={busy}
+            data-testid="paper-propose-all"
+            onClick={() =>
+              act("proposeUpdate", {
+                keys: v.bindings
+                  .filter((b: any) => b.status === "update_available")
+                  .map((b: any) => b.key),
+              })
+            }
+          >
+            {ru ? "Предложить все замены" : "Propose all updates"}
+          </button>
+        )}
+        {v.proposals.length > 0 && (
+          <button
+            disabled={busy}
+            data-testid="paper-confirm-all"
+            onClick={() =>
+              act("applyChangeSet", {
+                keys: v.proposals.map((b: any) => b.key),
+              })
+            }
+          >
+            {ru ? "Подтвердить все замены" : "Confirm all updates"} (
+            {v.proposals.length})
+          </button>
+        )}
+      </div>
       {v.bindings.map((b: any) => {
         const next = v.proposals.find((x: any) => x.key === b.key);
         return (
@@ -479,7 +817,7 @@ export function Editor({ desk: d }: { desk: any }) {
             {next && (
               <>
                 {" "}
-                → {next.value}
+                → {next.attemptId} · {next.value}
                 <button onClick={() => act("acceptUpdate", { key: b.key })}>
                   {ru ? "Подтвердить" : "Confirm"}
                 </button>
@@ -487,6 +825,32 @@ export function Editor({ desk: d }: { desk: any }) {
                   {ru ? "Оставить прежнее" : "Keep previous"}
                 </button>
               </>
+            )}
+            {b.reviewEventId && !b.historical && (
+              <details>
+                <summary>
+                  {ru ? "Историческая ссылка" : "Historical reference"}
+                </summary>
+                <form
+                  className="p-actions"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act("markHistorical", {
+                      key: b.key,
+                      reason: new FormData(e.currentTarget).get("reason"),
+                    });
+                  }}
+                >
+                  <input
+                    name="reason"
+                    required
+                    placeholder={ru ? "Основание" : "Reason"}
+                  />
+                  <button disabled={busy}>
+                    {ru ? "Сохранить как историческую" : "Mark historical"}
+                  </button>
+                </form>
+              </details>
             )}
             {b.status === "update_available" && (
               <button onClick={() => act("proposeUpdate", { key: b.key })}>

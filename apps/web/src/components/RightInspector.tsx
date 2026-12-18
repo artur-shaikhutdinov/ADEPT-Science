@@ -544,8 +544,8 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.tab === "evidence" && desk?.current && (desk.current.left.kind==="manuscript"?<Papers desk={desk}/>:<ContextInspector key={desk.current.key}/>)}
-        {props.tab === "evidence" && !desk?.current && (
+        {props.tab === "evidence" && desk?.current && desk.current.left.kind!=="manuscript" && <ContextInspector key={desk.current.key}/>}
+        {props.tab === "evidence" && (!desk?.current || desk.current.left.kind==="manuscript") && (
           <>
             {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
             <input
