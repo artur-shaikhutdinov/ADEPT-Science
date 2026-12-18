@@ -1,0 +1,66 @@
+name: Isolated Tectonic engine
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/v06-3-e-linked-manuscript-zotero-provenance]
+    paths: [".github/workflows/tex-engine.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-engine:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tectonic-typesetting/tectonic
+          ref: 8c0126a9653239a2e6e0a5274af9b8510f643030
+          submodules: recursive
+          persist-credentials: false
+      - name: Use built-in defaults without consulting the Windows user profile
+        shell: python
+        run: |
+          from pathlib import Path
+          file = Path("src/bin/tectonic/main.rs")
+          code = file.read_text(encoding="utf-8")
+          start = code.index("let config = match PersistentConfig::open(false) {")
+          end = code.index("\n    };", start) + len("\n    };")
+          file.write_text(code[:start] + "let config = PersistentConfig::default();" + code[end:], encoding="utf-8")
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/vcpkg-cache
+          key: adept-tex-msvc-017-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Install native dependencies pinned by Tectonic
+        shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\target\vcpkg-cache
+        run: |
+          New-Item -Force -ItemType Directory $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          cargo install --git https://github.com/mcgoo/cargo-vcpkg --rev fb61cab7a02fdf25393181a6d445cb3c6d7749aa cargo-vcpkg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo vcpkg -v build --target x86_64-pc-windows-msvc
+      - name: Build standalone Windows x64 engine
+        shell: pwsh
+        env:
+          TECTONIC_DEP_BACKEND: vcpkg
+          VCPKG_ROOT: ${{ github.workspace }}\target\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-release
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static-release
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin tectonic
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $engine = "target/x86_64-pc-windows-msvc/release/tectonic.exe"
+          & $engine --version
+          (Get-FileHash -Algorithm SHA256 $engine).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tectonic-win64
+          path: target/x86_64-pc-windows-msvc/release/tectonic.exe
+          if-no-files-found: error
+
