@@ -189,7 +189,16 @@ export function createLoopbackWsServer(
     const server = http.createServer((req, res) => {
       if (webRoot && req.method === "GET" && fs.existsSync(webRoot)) {
         const rawPath = (req.url || "/").split("?")[0];
-        let rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+        let rel: string;
+        try {
+          // decodeURIComponent throws URIError on malformed %-sequences; an unauthenticated request
+          // must never be able to terminate the host process.
+          rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+        } catch {
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end("Bad Request");
+          return;
+        }
         if (!rel) rel = "index.html";
         const full = path.resolve(webRoot, rel);
         const inside = path.relative(webRoot, full);
@@ -200,7 +209,9 @@ export function createLoopbackWsServer(
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
           });
-          fs.createReadStream(full).pipe(res);
+          const stream = fs.createReadStream(full);
+          stream.on("error", () => res.destroy());
+          stream.pipe(res);
           return;
         }
         res.writeHead(404, { "Content-Type": "text/plain" });
