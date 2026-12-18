@@ -104,9 +104,15 @@ try {
     { hostDir: host, wsUrl: info.wsUrl, token: info.token },
   );
   try {
-    await editor.state((s) => s.cards >= 2, "lab");
-    const narrow = await editor.run("setZoom", 2);
-    if (!narrow.cards) await editor.run("click", "toggle-right-rail");
+    const initial = await editor.state((s) => s.cards >= 2, "lab");
+    await editor.run("setZoom", 2);
+    if (initial.viewportWidth >= 1000) {
+      await editor.state(
+        (s) => s.viewportWidth < 1000 && !s.cards,
+        "lab overlay closed after resize",
+      );
+      await editor.run("click", "toggle-right-rail");
+    }
     await editor.state((s) => s.cards >= 2, "lab inspector at 200%");
     await editor.run("click", "tab-manuscript");
     await editor.state((s) => s.labReady, "document list");
