@@ -776,9 +776,13 @@ export class HostServer {
       return attachmentRpc(project,req.method,p)
     }
     if(req.method==="tex.status") return texStatus()
-    if(req.method==="tex.compile"||req.method==="tex.cancel"){
+    if (req.method==="manuscript.export" && conn.transport!=="ipc") throw new ServiceError("UNAUTHORIZED","Local export only");
+    const publishPdf=req.method==="manuscript.export" && p.manuscriptId && p.includePdf===true
+    if(req.method==="tex.compile"||req.method==="tex.cancel"||publishPdf){
       const project=this.requireProject(projectId).project
       const key=project.projectId
+      if(publishPdf && (!requestId || project.events.some(e=>e.requestId===requestId)))
+        return paperRpc(project,req.method,p,requestId)
       if(req.method==="tex.cancel"){
         const run=this.texRuns.get(key)
         run?.abort()
@@ -788,10 +792,11 @@ export class HostServer {
       const operation=new AbortController()
       this.texRuns.set(key,operation)
       try{
-        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode,format:"tex"})
+        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode??"final",format:"tex"})
         const doc=getSource()
         const result=await compilePaper(doc.content,operation.signal)
         if(getSource().sha256!==doc.sha256)throw new ServiceError("REVIEW_CONFLICT","Document changed")
+        if(publishPdf)return paperRpc(project,req.method,p,requestId,{...result,sourceDigest:doc.sha256})
         return {revision:doc.revision,kit:result.kit,sourceDigest:doc.sha256,digest:result.hash,pdf:result.bytes.toString("base64")}
       }finally{this.texRuns.delete(key)}
     }
@@ -809,7 +814,6 @@ export class HostServer {
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
-    if (req.method==="manuscript.export" && conn.transport!=="ipc") throw new ServiceError("UNAUTHORIZED","Local export only");
     if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
       return paperRpc(this.requireProject(projectId).project,req.method,p,requestId)
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {

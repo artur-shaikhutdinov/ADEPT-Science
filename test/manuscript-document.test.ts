@@ -1,3 +1,4 @@
+import { digest } from "../packages/contracts/src/index.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -118,6 +119,26 @@ test("E: two linked results remain frozen until an atomic author decision, expor
     () => verifyPublication(path.join(dir, "final")),
     /Digest mismatch/,
   );
+  const withPdf = {
+    ...id, expectedRevision: read().revision, baseDigest: read().baseDigest,
+    mode: "final", includePdf: true, dest: path.join(dir, "with-pdf"),
+  };
+  const source = run("export.source", { mode: "final", format: "tex" });
+  const bytes = Buffer.from("%PDF-1.7\nfixture");
+  const compiled = {
+    bytes, hash: digest(bytes), sourceDigest: source.sha256,
+    kit: { engineHash: digest("engine"), bundleHash: digest("bundle"), files: 1 },
+  };
+  assert.throws(() => run("export", { ...withPdf, compiled }), /compiled by the host/);
+  assert.throws(() => paperRpc(p, "manuscript.export", withPdf, "mismatch", {
+    ...compiled, sourceDigest: digest("different source"),
+  }));
+  assert(!fs.existsSync(withPdf.dest));
+  const receipt = paperRpc(p, "manuscript.export", withPdf, "with-pdf", compiled);
+  assert.equal(verifyPublication(withPdf.dest, receipt.hashes).hashes["manuscript.pdf"], compiled.hash);
+  assert.deepEqual(paperRpc(p, "manuscript.export", withPdf, "with-pdf"), receipt);
+  fs.appendFileSync(path.join(withPdf.dest, "manuscript.pdf"), "!");
+  assert.throws(() => verifyPublication(withPdf.dest), /Digest mismatch/);
   const historicSnapshot = historical();
   const last = read();
   p.close();

@@ -1,9 +1,6 @@
 name: Isolated Tectonic engine
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/v06-3-e-linked-manuscript-zotero-provenance]
-    paths: [".github/workflows/tex-engine.yml"]
 
 permissions:
   contents: read

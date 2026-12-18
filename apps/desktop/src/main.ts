@@ -175,7 +175,7 @@ ipcMain.handle("desktop:library",async(event,projectId:string,action:string,para
     const pick=await dialog.showSaveDialog(win!,{defaultPath:"publication-"+params.expectedRevision})
     if(pick.canceled||!pick.filePath)return null
     if(fs.existsSync(pick.filePath))throw Error("Choose a new publication folder")
-    return withLocalHostIpc(client=>client.request("manuscript.export",{manuscriptId:params.manuscriptId,expectedRevision:params.expectedRevision,baseDigest:params.baseDigest,mode:params.mode,dest:pick.filePath},meta))
+    return withLocalHostIpc(client=>client.request("manuscript.export",{manuscriptId:params.manuscriptId,expectedRevision:params.expectedRevision,baseDigest:params.baseDigest,mode:params.mode,includePdf:params.includePdf===true,dest:pick.filePath},meta))
   }
   if(!["status","search","collections","sync.preview","sync.apply","sync.cancel"].includes(action))throw Error("Invalid library command")
   return withLocalHostIpc(client=>client.request("zotero."+action,params,meta))

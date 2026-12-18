@@ -646,13 +646,13 @@ export function Editor({ desk: d }: { desk: any }) {
                 : ru
                   ? "Финал"
                   : "Final"}
-              {(window as any).adeptDesktop?.library&&<button disabled={busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
+              {(window as any).adeptDesktop?.library&&[false,true].map(includePdf=><button key={String(includePdf)} disabled={busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
                  lock(true)
                  try{
-                   const receipt=await (window as any).adeptDesktop.library(d.pid,"publish",{...meta(v),mode:group})
+                   const receipt=await (window as any).adeptDesktop.library(d.pid,"publish",{...meta(v),mode:group,includePdf})
                    if(receipt)error((ru?"Сохранено · ":"Saved · ")+receipt.publicationId.slice(0,12))
                  }catch(e:any){error(e.message)}finally{lock(false)}
-              }}>{ru?"Каталог":"Folder"}</button>}
+              }}>{ru?"Каталог":"Folder"}{includePdf?" + PDF":""}</button>)}
               {["md", "tex", "bib"].map((format) => (
                 <button
                   key={format}

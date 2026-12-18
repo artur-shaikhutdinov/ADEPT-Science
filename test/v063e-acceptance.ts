@@ -95,7 +95,8 @@ try {
   assert.match(original.rendered, /3\.14159/);
   const out1 = path.join(dir, "first"),
     out2 = path.join(dir, "second");
-  const first = await command("export", { dest: out1 });
+  const includePdf = process.env.ADEPT_TEST_PDF === "1";
+  const first = await command("export", { dest: out1, includePdf });
   const editor = await desktop(
     path.join(dir, "editor-profile"),
     lab.root,
@@ -165,7 +166,13 @@ try {
     assert.ok(
       updated.allowed && updated.bindings.every((b) => b.attemptId === "R2"),
     );
-    const second = await command("export", { dest: out2 });
+    const second = await command("export", { dest: out2, includePdf });
+    if (includePdf) {
+      assert.match(first.hashes["manuscript.pdf"], /^[a-f0-9]{64}$/);
+      assert.match(second.hashes["manuscript.pdf"], /^[a-f0-9]{64}$/);
+      assert.notEqual(first.hashes["manuscript.pdf"], second.hashes["manuscript.pdf"]);
+      console.log("PASS linked publication PDFs for both revisions");
+    }
     verifyPublication(out1, first.hashes);
     verifyPublication(out2, second.hashes);
     console.log(

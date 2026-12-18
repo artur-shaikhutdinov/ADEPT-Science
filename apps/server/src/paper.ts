@@ -182,11 +182,19 @@ function bib(text: string) {
     }),
   );
 }
+type CompiledPaper = {
+  bytes: Buffer;
+  hash: string;
+  sourceDigest: string;
+  kit: { engineHash: string; bundleHash: string; files: number };
+};
+
 export function paperRpc(
   project: Project,
   method: string,
   p: Record<string, any>,
   requestId?: string,
+  compiled?: CompiledPaper,
 ): any {
   project.assertHealthy();
   const events = project.events.filter((e) =>
@@ -526,7 +534,9 @@ export function paperRpc(
     const mode = z.enum(["draft", "final"]).default("final").parse(p.mode);
     const view = analyze();
     const publicationId = fingerprint([project.projectId, requestId]);
-    const { hashes } = publish(project, view, p);
+    if (z.boolean().default(false).parse(p.includePdf) !== Boolean(compiled))
+      fail("PDF must be compiled by the host");
+    const { hashes } = publish(project, view, p, compiled);
     return save(
       "PublicationExported",
       "publication",
@@ -756,7 +766,7 @@ function references(project: Project, sources: Record<string, string>) {
     JSON.parse(project.bytes(h).toString()),
   );
 }
-function publish(project: Project, view: any, p: any) {
+function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) {
   if (!view.allowed && p.mode !== "draft")
     throw new ServiceError(
       "CANDIDATE_INELIGIBLE",
@@ -855,6 +865,13 @@ function publish(project: Project, view: any, p: any) {
         references(project, view.sources),
       ),
     );
+    if (compiled) {
+      if (compiled.sourceDigest !== hashes["manuscript.tex"]) conflict();
+      if (!compiled.bytes.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
+          digest(compiled.bytes) !== compiled.hash) fail("Invalid compiled PDF");
+      fs.writeFileSync(path.join(tmp, "manuscript.pdf"), compiled.bytes);
+      hashes["manuscript.pdf"] = compiled.hash;
+    }
     write(
       "references.bib",
       Object.values<string>(view.sources)
@@ -870,6 +887,7 @@ function publish(project: Project, view: any, p: any) {
           sequence: project.events.length,
           document: view,
           assets: Object.fromEntries(assets),
+          tex: compiled && { ...compiled.kit, sourceDigest: compiled.sourceDigest, pdfDigest: compiled.hash },
           hashes,
         },
         null,

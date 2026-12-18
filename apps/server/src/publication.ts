@@ -34,7 +34,7 @@ export function verifyPublication(
     const match = /^([0-9a-f]{64})  ([\w.-]+)$/.exec(line);
     if (
       !match ||
-      (!required.includes(match[2]) &&
+      (!required.includes(match[2]) && match[2] !== "manuscript.pdf" &&
         !/^asset-[a-f0-9]{64}\.(svg|png|jpg|webp|pdf|json|csv|bin)$/.test(
           match[2],
         )) ||
@@ -67,5 +67,14 @@ export function verifyPublication(
   for (const name of Object.keys(hashes))
     if (name !== "export-report.json" && report.hashes?.[name] !== hashes[name])
       throw Error("Export report mismatch: " + name);
+  if (Object.keys(report.hashes).length !== Object.keys(hashes).length - 1)
+    throw Error("Unexpected export report content");
+  const { tex } = JSON.parse(fs.readFileSync(file("provenance.json"), "utf8"));
+  if (tex || hashes["manuscript.pdf"]) {
+    if (!hashes["manuscript.pdf"] || tex?.pdfDigest !== hashes["manuscript.pdf"] ||
+        tex.sourceDigest !== hashes["manuscript.tex"] ||
+        ![tex.engineHash, tex.bundleHash].every(h => /^[a-f0-9]{64}$/.test(h)))
+      throw Error("Inconsistent PDF provenance");
+  }
   return { verified: true, hashes };
 }

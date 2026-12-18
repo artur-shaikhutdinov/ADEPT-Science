@@ -13,11 +13,12 @@ import {
 } from "../../../packages/execution/src/sandbox-win.ts";
 
 const engineHash =
-  "99ffcfdbf1ebf8bdda9e791942e3d06aedb12463fddc33f07de6f5211c8bf08d";
+  "736eab2af90cbdcac3585d62bf05213c0bbb6f44c6dc6b572ff11ebe7b8ab95a";
 const bundleHash =
   "937f5102d659b23fe264f8869c1bd6f208174d98e0e6a7a9ae4fdfbf3b28cdae";
 const home = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
+  import.meta.url.endsWith(".ts") ? "../../../dist" : ".",
   "scientific-publishing",
 );
 export async function verifyKit(root: string, copyTo?: string) {

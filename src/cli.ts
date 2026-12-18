@@ -103,7 +103,7 @@ async function runCommand(cmd: string, args: string[]) {
       if(action==="diff")return call("revision.diff",{manuscriptId,a:Number(a),b:Number(b)})
       if(action==="export"&&a){
         const doc=await call("document.get",{manuscriptId})
-        return call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b||"final"})
+        return call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b==="--pdf"?"final":b||"final",includePdf:args.slice(4).includes("--pdf")})
       }
       throw Error("Invalid manuscript action or missing arguments")
     }

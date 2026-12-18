@@ -126,8 +126,12 @@ try {
       JSON.stringify(single.strip),
     );
     console.log("PASS RU/EN tutorial layout and shared history");
-    const narrow = await win.run("setZoom", 2);
-    if (!narrow.cards) await win.run("click", "toggle-right-rail");
+    await win.run("setZoom", 2);
+    // Crossing the breakpoint closes the overlay in a React effect after resize.
+    if (single.viewportWidth >= 1000) {
+      await win.state((s) => s.viewportWidth < 1000 && !s.cards, "narrow overlay closed");
+      await win.run("click", "toggle-right-rail");
+    }
     await win.state((s) => s.cards >= 16, "narrow inspector");
     for (const [name, expected] of [
       ["GUM1", "GUM"],
