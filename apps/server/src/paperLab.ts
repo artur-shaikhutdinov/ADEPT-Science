@@ -88,7 +88,7 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
           document: {
             language: "ru",
             title: "Период колебаний · учебная рукопись",
-            text: "# Модель\n\n$$T=2\\pi\\sqrt{m/k}$$\n\n# Измерения\n\nНеопределённость измерений [@gum, §5].\n\n# Результаты\n\nПериод: ",
+            text: "# Модель\n\n$$T=2\\pi\\sqrt{m/k}$$\n\n# Измерения\n\nНеопределённость измерений [@gum, §5].\n\n# Результаты\n\nПериод: .\n\nПеремещение: .\n\nВыборка из таблицы: .",
           },
         },
         "demo/doc",
@@ -102,7 +102,13 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
             ...id,
             expectedRevision: doc.revision,
             baseDigest: doc.baseDigest,
-            binding: { key: artifactId, attemptId: "R1", artifactId },
+            at: doc.text.indexOf(": .") + 2,
+            binding: {
+              key: artifactId,
+              attemptId: "R1",
+              artifactId,
+              ...(artifactId === "period" ? { digits: 6 } : {}),
+            },
           },
           "demo/" + artifactId,
         );

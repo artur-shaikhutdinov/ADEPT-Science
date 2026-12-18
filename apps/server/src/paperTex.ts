@@ -57,6 +57,7 @@ export function paperTex(
   doc: ManuscriptDocument,
   warning = "",
   references: Reference[] = [],
+  assets = "",
 ) {
   const keys = new Map(
     references.map((ref, i) => [ref.citeKey, "source" + (i + 1)]),
@@ -170,10 +171,18 @@ export function paperTex(
     "\\usepackage{amsmath,graphicx,fontspec}\n" +
     "\\IfFileExists{PT_Serif-Web-Regular.ttf}{\\setmainfont{PT_Serif-Web-Regular.ttf}[BoldFont=PT_Serif-Web-Bold.ttf,ItalicFont=PT_Serif-Web-Italic.ttf,BoldItalicFont=PT_Serif-Web-BoldItalic.ttf]}{}\n" +
     "\\begin{document}\n" +
+    (doc.language === "ru"
+      ? "\\def\\figurename{Рисунок}\\def\\tablename{Таблица}\\def\\refname{Литература}\\def\\bibname{Литература}\n"
+      : "") +
+    (doc.template === "article" || doc.template === "report"
+      ? "\\date{}\n"
+      : "") +
     front +
     "\n" +
     escapeTex(warning) +
     render(fromMarkdown(text)) +
+    assets +
+    "\n" +
     bibliography +
     "\\end{document}\n"
   );

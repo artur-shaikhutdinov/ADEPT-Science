@@ -6,22 +6,46 @@ import { paperTex } from "../apps/server/src/paperTex.ts";
 import { compilePaper } from "../apps/server/src/texRuntime.ts";
 
 const [kit, output] = process.argv.slice(2);
-assert(kit && output, "Usage: node test/v063e-tex-acceptance.ts KIT NEW_OUTPUT");
+assert(
+  kit && output,
+  "Usage: node test/v063e-tex-acceptance.ts KIT NEW_OUTPUT",
+);
 await mkdir(output);
 const report = [];
 for (const template of templates) {
-  for (const language of ["ru","en"] as const) {
+  for (const language of ["ru", "en"] as const) {
     const title = language === "ru" ? "Период колебаний" : "Oscillation period";
-    const source = paperTex({
-      title, authors: language === "ru" ? "И. Иванов" : "I. Ivanov", language, template,
-      text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]",
-    }, "", [{ citeKey:"fixture", authors:"A. Author", title:"Test & measurement", year:"2026" }]);
+    const source = paperTex(
+      {
+        title,
+        authors: language === "ru" ? "И. Иванов" : "I. Ivanov",
+        language,
+        template,
+        text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]",
+      },
+      "",
+      [
+        {
+          citeKey: "fixture",
+          authors: "A. Author",
+          title: "Test & measurement",
+          year: "2026",
+        },
+      ],
+    );
     const start = performance.now();
-    const { bytes, hash, kit: runtime } = await compilePaper(source, new AbortController().signal, kit);
+    const {
+      bytes,
+      hash,
+      kit: runtime,
+    } = await compilePaper(source, new AbortController().signal, kit);
     const name = template + "-" + language;
-    await writeFile(path.join(output,name+".pdf"), bytes);
-    report.push({ name, hash, runtime, ms: performance.now()-start });
-    await writeFile(path.join(output,"report.json"),JSON.stringify(report,null,2));
+    await writeFile(path.join(output, name + ".pdf"), bytes);
+    report.push({ name, hash, runtime, ms: performance.now() - start });
+    await writeFile(
+      path.join(output, "report.json"),
+      JSON.stringify(report, null, 2),
+    );
     console.log("PASS", name, hash);
   }
 }

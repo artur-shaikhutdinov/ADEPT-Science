@@ -1,4 +1,5 @@
 import { verifyPublication } from "./publication.ts";
+import { paperAssets } from "./paperAssets.ts";
 import { escapeTex, paperTex } from "./paperTex.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -512,6 +513,7 @@ export function paperRpc(
             { ...view, text: view.rendered },
             warning,
             references(project, view.sources),
+            linkedAssets(project, view),
           )
         : format === "md"
           ? warning + "# " + view.title + "\n\n" + view.rendered
@@ -766,7 +768,30 @@ function references(project: Project, sources: Record<string, string>) {
     JSON.parse(project.bytes(h).toString()),
   );
 }
-function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) {
+function linkedAssets(
+  project: Project,
+  view: Doc & {
+    resolved: { key: string; type: string; value: string; raw: string }[];
+  },
+) {
+  const keys = new Set(
+    view.resolved
+      .filter((t) => t.type !== "ref" && t.raw !== t.value)
+      .map((t) => t.key),
+  );
+  return paperAssets(
+    project,
+    view.bindings.filter((b) => keys.has(b.key)),
+    view.language === "ru",
+  );
+}
+
+function publish(
+  project: Project,
+  view: any,
+  p: any,
+  compiled?: CompiledPaper,
+) {
   if (!view.allowed && p.mode !== "draft")
     throw new ServiceError(
       "CANDIDATE_INELIGIBLE",
@@ -863,12 +888,16 @@ function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) 
         { ...view, text: view.rendered },
         prefix,
         references(project, view.sources),
+        linkedAssets(project, view),
       ),
     );
     if (compiled) {
       if (compiled.sourceDigest !== hashes["manuscript.tex"]) conflict();
-      if (!compiled.bytes.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
-          digest(compiled.bytes) !== compiled.hash) fail("Invalid compiled PDF");
+      if (
+        !compiled.bytes.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
+        digest(compiled.bytes) !== compiled.hash
+      )
+        fail("Invalid compiled PDF");
       fs.writeFileSync(path.join(tmp, "manuscript.pdf"), compiled.bytes);
       hashes["manuscript.pdf"] = compiled.hash;
     }
@@ -887,7 +916,11 @@ function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) 
           sequence: project.events.length,
           document: view,
           assets: Object.fromEntries(assets),
-          tex: compiled && { ...compiled.kit, sourceDigest: compiled.sourceDigest, pdfDigest: compiled.hash },
+          tex: compiled && {
+            ...compiled.kit,
+            sourceDigest: compiled.sourceDigest,
+            pdfDigest: compiled.hash,
+          },
           hashes,
         },
         null,

@@ -170,11 +170,32 @@ try {
     if (includePdf) {
       assert.match(first.hashes["manuscript.pdf"], /^[a-f0-9]{64}$/);
       assert.match(second.hashes["manuscript.pdf"], /^[a-f0-9]{64}$/);
-      assert.notEqual(first.hashes["manuscript.pdf"], second.hashes["manuscript.pdf"]);
+      assert.notEqual(
+        first.hashes["manuscript.pdf"],
+        second.hashes["manuscript.pdf"],
+      );
       console.log("PASS linked publication PDFs for both revisions");
     }
     verifyPublication(out1, first.hashes);
     verifyPublication(out2, second.hashes);
+    const tex = fs.readFileSync(path.join(out2, "manuscript.tex"), "utf8");
+    assert.ok(tex.includes("\\qbezier") && tex.includes("\\begin{tabular}"));
+    const evidence = process.env.ADEPT_TEST_PUBLICATIONS;
+    if (evidence) {
+      fs.mkdirSync(evidence);
+      for (const [name, directory, snapshot] of [
+        ["R1", out1, first],
+        ["R2", out2, second],
+      ] as const) {
+        const destination = path.join(evidence, name);
+        fs.cpSync(directory, destination, {
+          recursive: true,
+          errorOnExist: true,
+          force: false,
+        });
+        verifyPublication(destination, snapshot.hashes);
+      }
+    }
     console.log(
       "PASS live R1, independent input edit, stale, draft, R2 review and author decision",
     );

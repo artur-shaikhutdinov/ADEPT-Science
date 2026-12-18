@@ -740,6 +740,11 @@ export class Project {
     fs.copyFileSync(this.resolveObjectFile(hash), destination, fs.constants.COPYFILE_EXCL);
   }
 
+  objectByteLength(hash: string): number {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid object digest");
+    return fs.statSync(this.resolveObjectFile(hash)).size;
+  }
+
   bytes(hash: string): Buffer {
     const file = this.resolveObjectFile(hash);
     const data = fs.readFileSync(file);
