@@ -646,6 +646,13 @@ export function Editor({ desk: d }: { desk: any }) {
                 : ru
                   ? "Финал"
                   : "Final"}
+              {(window as any).adeptDesktop?.library&&<button disabled={busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
+                 lock(true)
+                 try{
+                   const receipt=await (window as any).adeptDesktop.library(d.pid,"publish",{...meta(v),mode:group})
+                   if(receipt)error((ru?"Сохранено · ":"Saved · ")+receipt.publicationId.slice(0,12))
+                 }catch(e:any){error(e.message)}finally{lock(false)}
+              }}>{ru?"Каталог":"Folder"}</button>}
               {["md", "tex", "bib"].map((format) => (
                 <button
                   key={format}
@@ -729,11 +736,9 @@ export function Editor({ desk: d }: { desk: any }) {
               </button>
             )}
             {v.bindings[0].status === "candidate_pending" && (
-              <span>
-                {ru
-                  ? "Проверьте R2 во вкладке «Доказательства» и примите решение."
-                  : "Review R2 in Evidence and record your decision."}
-              </span>
+              <button data-testid="lab-review" onClick={()=>d.openAttempt("R2")}>
+                {ru?"Проверить R2 в инспекторе":"Review R2 in Evidence"} →
+              </button>
             )}
             {v.bindings[0].status === "update_available" && (
               <span>
@@ -752,6 +757,7 @@ export function Editor({ desk: d }: { desk: any }) {
           </div>
         )}
       <PaperLibrary
+        projectId={d.pid}
         rpc={rpc}
         ru={ru}
         refresh={() => {

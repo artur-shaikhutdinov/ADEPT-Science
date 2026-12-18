@@ -1,3 +1,4 @@
+import {attachmentRpc,importPdf} from "./libraryFiles.ts";
 import {compilePaper,texStatus} from "./texRuntime.ts";
 import {oscillatorInputs} from "../../../packages/science/src/worker.ts";
 import {Zotero} from "./zotero.ts";
@@ -764,6 +765,15 @@ export class HostServer {
       const {items}=await this.science.call<any>("quantity.compare",{pairs})
       if(items.some(a=>!a.unitsCompatible))return null
       return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
+    }
+    if(req.method.startsWith("library.attachment.")){
+      const project=this.requireProject(projectId).project
+      if(req.method==="library.attachment.import"){
+        if(conn.transport!=="ipc"||!requestId)throw new ServiceError("UNAUTHORIZED","Local PDF import requires a request ID")
+        if(typeof p.file!=="string"||!fs.lstatSync(p.file).isFile())throw Error("Expected regular file")
+        return importPdf(project,fs.createReadStream(p.file),{citationId:p.citationId,expectedRevision:p.expectedRevision},requestId)
+      }
+      return attachmentRpc(project,req.method,p)
     }
     if(req.method==="tex.status") return texStatus()
     if(req.method==="tex.compile"||req.method==="tex.cancel"){

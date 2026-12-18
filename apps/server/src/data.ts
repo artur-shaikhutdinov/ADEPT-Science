@@ -46,12 +46,12 @@ const uid = () => randomUUID();
 function invalid(msg: string): never {
   throw new ServiceError("INVALID_REQUEST", msg);
 }
-function cas(p: Project, h: string) {
+export function cas(p: Project, h: string) {
   if (!/^[a-f0-9]{64}$/.test(h)) invalid("Digest");
   return path.join(p.dir, "objects", "sha256", h.slice(0, 2), h);
 }
 // A fixed buffer bounds native allocations even if GC is delayed during multi-GiB transfers.
-async function hash(file: string, dest?: string) {
+export async function hash(file: string, dest?: string) {
   const h = createHash("sha256");
   const input = await fp.open(file, "r");
   try {
@@ -83,7 +83,7 @@ async function copy(src: string, dest: string) {
   await fp.mkdir(path.dirname(dest), { recursive: true });
   return hash(src, dest);
 }
-async function publish(p: Project, src: string, packaged = true) {
+export async function publish(p: Project, src: string, packaged = true) {
   const tmp = path.join(p.dir, uid() + ".part");
   try {
     const h = packaged ? await copy(src, tmp) : await hash(src);

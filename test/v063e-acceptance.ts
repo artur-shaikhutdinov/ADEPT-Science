@@ -104,6 +104,9 @@ try {
   );
   try {
     await editor.state((s) => s.cards >= 2, "lab");
+    const narrow = await editor.run("setZoom", 2);
+    if (!narrow.cards) await editor.run("click", "toggle-right-rail");
+    await editor.state((s) => s.cards >= 2, "lab inspector at 200%");
     await editor.run("click", "tab-manuscript");
     await editor.state((s) => s.labReady, "document list");
     await editor.run("click", "paper-open-oscillation");
@@ -134,7 +137,7 @@ try {
     assert.equal(r2.manifest.attempt.inputRevision, target);
     assert.ok(r2.verifications.every((v) => v.passed));
     await assert.rejects(command("proposeUpdate", { key: "period" }));
-    await editor.run("click", "tab-evidence");
+    await editor.run("click", "lab-review");
     await editor.state((s) => s.canAccept, "review R2");
     await editor.run("accept");
     await editor.state(
@@ -142,6 +145,7 @@ try {
       "update available",
     );
     assert.equal((await read()).rendered, original.rendered);
+    await editor.run("click", "toggle-right-rail");
     await editor.run("click", "paper-propose-all");
     await editor.state(
       (s) =>

@@ -59,6 +59,13 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if(cmd==="citation"&&args[0]==="attach"){
+      const [,root,citationId,file]=args
+      if(!file)throw Error("adept citation attach PROJECT ID FILE.pdf")
+      const {projectId}=await openProject(client,root)
+      const {revision}=await client.request("citation.get",{citationId},{projectId})
+      return client.request("library.attachment.import",{citationId,expectedRevision:revision,file:path.resolve(file)},{projectId,requestId:randomUUID()})
+    }
     if(cmd==="tex"){
       if(args[0]==="status")return client.request("tex.status",{})
       const [action,root,manuscriptId,destination]=args

@@ -230,6 +230,7 @@ function collectEventHashes(e: EventRecord): string[] {
   } else if (["DatasetRegistered","DatasetRevisionAdded"].includes(e.type)) {
     if ((d.data as any).packaged) hashes.push(String(d.digest));
   } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
+    if(e.type==="LibraryAttachmentRegistered")hashes.push(String((d.data as any).pdfDigest));
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;

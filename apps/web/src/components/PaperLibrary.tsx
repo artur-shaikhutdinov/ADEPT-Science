@@ -1,3 +1,4 @@
+import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
 type Entry = CitationRecord & {
@@ -6,12 +7,15 @@ type Entry = CitationRecord & {
   read: string[];
 };
 type Props = {
+  projectId: string;
   ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
   refresh: () => void;
 };
-export function PaperLibrary({ ru, rpc, insert, refresh }: Props) {
+export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
+  const native = (window as any).adeptDesktop?.library;
+  const [files, listFiles] = useState<Record<string, any[]>>({});
   const [records, set] = useState<Entry[]>([]),
     [incoming, preview] = useState<CitationRecord[]>([]),
     [text, edit] = useState(""),
@@ -55,6 +59,15 @@ export function PaperLibrary({ ru, rpc, insert, refresh }: Props) {
       <summary>
         {ru ? "Источники" : "References"} · {records.length}
       </summary>
+      {native && (
+        <ZoteroPanel
+          key={projectId}
+          projectId={projectId}
+          ru={ru}
+          sources={records}
+          reload={load}
+        />
+      )}
       <details>
         <summary>{ru ? "Добавить источник" : "Add reference"}</summary>
         <div className="p-actions">
@@ -151,6 +164,97 @@ export function PaperLibrary({ ru, rpc, insert, refresh }: Props) {
             <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} ·
             rev {c.revision}
             <div className="p-actions">
+              {native && (
+                <button
+                  onClick={async () => {
+                    try {
+                      const added = await native(projectId, "attach", {
+                        citationId: c.citationId,
+                        expectedRevision: c.revision,
+                      });
+                      if (added)
+                        listFiles((prev) => ({
+                          ...prev,
+                          [c.citationId]: [
+                            added,
+                            ...(prev[c.citationId] ?? []).filter(
+                              (x) => x.attachmentId !== added.attachmentId,
+                            ),
+                          ],
+                        }));
+                    } catch (e: any) {
+                      report(e.message);
+                    }
+                  }}
+                >
+                  ＋ PDF
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  try {
+                    const items = await rpc("library.attachment.list", {
+                      citationId: c.citationId,
+                    });
+                    listFiles((prev) => ({ ...prev, [c.citationId]: items }));
+                  } catch (e: any) {
+                    report(e.message);
+                  }
+                }}
+              >
+                {ru ? "Вложения" : "Attachments"}
+              </button>
+              {files[c.citationId]?.length === 0 && (
+                <span>{ru ? "Нет PDF" : "No PDFs"}</span>
+              )}
+              {files[c.citationId]?.map((file) => (
+                <button
+                  key={file.attachmentId}
+                  onClick={async () => {
+                    try {
+                      const { attachmentId, pdfDigest, size } = file;
+                      if (size > 64 * 1024 * 1024)
+                        throw Error("PDF exceeds 64 MiB viewer limit");
+                      const out = new Uint8Array(size);
+                      for (let offset = 0; offset < size; ) {
+                        const chunk = await rpc("library.attachment.open", {
+                          attachmentId,
+                          pdfDigest,
+                          offset,
+                        });
+                        out.set(
+                          Uint8Array.from(atob(chunk.bytes), (x) =>
+                            x.charCodeAt(0),
+                          ),
+                          offset,
+                        );
+                        offset = chunk.next;
+                      }
+                      if (
+                        Array.from(
+                          new Uint8Array(
+                            await crypto.subtle.digest("SHA-256", out),
+                          ),
+                          (n) => n.toString(16).padStart(2, "0"),
+                        ).join("") !== pdfDigest
+                      )
+                        throw Error("PDF SHA-256 mismatch");
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(
+                        new Blob([out], { type: "application/pdf" }),
+                      );
+                      a.download = "source-" + pdfDigest.slice(0, 12) + ".pdf";
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                    } catch (e: any) {
+                      report(e.message);
+                    }
+                  }}
+                >
+                  ↓ PDF · rev {file.citationRevision} ·{" "}
+                  {file.pdfDigest.slice(0, 8)}
+                </button>
+              ))}
               <button
                 disabled={!location || /[\]\n]/.test(location)}
                 onClick={() => insert("[@" + c.citeKey + ", " + location + "]")}
