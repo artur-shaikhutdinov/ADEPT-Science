@@ -16,6 +16,7 @@ export function tableExcerpt(
   table: ScientificTablePayload,
   title: string,
   ru: boolean,
+  template = "article",
 ) {
   const columns = table.columns.slice(0, 5);
   const rows = table.rows.slice(0, 6);
@@ -30,17 +31,28 @@ export function tableExcerpt(
     "/" +
     table.columns.length +
     (ru ? " столбцов" : " columns");
-  return [
-    "\\begin{table}[htbp]\\centering",
-    "\\caption{" + escapeTex(title) + " (" + counts + ")}",
-    "\\resizebox{\\linewidth}{!}{\\begin{tabular}{" +
-      "r".repeat(columns.length) +
-      "}",
+  const caption = "\\caption{" + escapeTex(title) + " (" + counts + ")}";
+  const grid = [
+    "\\begin{tabular}{" + "r".repeat(columns.length) + "}",
     columns.map(label).join(" & ") + "\\\\ \\hline",
     ...rows.map(
       (row) => row.slice(0, columns.length).map(cell).join(" & ") + "\\\\",
     ),
-    "\\end{tabular}}\\end{table}",
+    "\\end{tabular}",
+  ].join("\n");
+  // sn-jnl opens threeparttable for every table. Its width measurement must
+  // see the outer tabular before any graphicx scaling group is entered.
+  if (template === "springer") return [
+    "\\sbox{\\adeptTable}{" + grid + "}",
+    "\\begin{table}[htbp]",
+    caption,
+    "\\begin{tabular}{@{}c@{}}",
+    "\\resizebox{\\linewidth}{!}{\\usebox{\\adeptTable}}",
+    "\\end{tabular}\\end{table}",
+  ].join("\n");
+  return [
+    "\\begin{table}[htbp]\\centering", caption,
+    "\\resizebox{\\linewidth}{!}{" + grid + "}\\end{table}",
   ].join("\n");
 }
 
@@ -121,6 +133,7 @@ export function paperAssets(
   project: Project,
   bindings: ManuscriptBinding[],
   ru: boolean,
+  template = "article",
 ) {
   const sections: string[] = [];
   let budget = 8 * 1024 * 1024;
@@ -144,7 +157,7 @@ export function paperAssets(
       sections.push(plotExcerpt(scientificPlotSchema.parse(raw), b.value));
     else
       sections.push(
-        tableExcerpt(scientificTableSchema.parse(raw), b.value, ru),
+        tableExcerpt(scientificTableSchema.parse(raw), b.value, ru, template),
       );
   }
   return sections.join("\n");

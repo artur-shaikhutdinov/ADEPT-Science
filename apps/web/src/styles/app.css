@@ -2103,6 +2103,17 @@ html[data-desktop="darwin"] .settings-topbar {
   text-overflow: ellipsis;
 }
 
+.tabs > button .tab-compact { display: none; }
+@container right-inspector (min-width: 341px) and (max-width: 780px) {
+  .tabs > button:has(.tab-compact) .tab-label:not(.tab-compact) { display: none; }
+  .tabs > button .tab-compact { display: inline; }
+  .tabs > button { min-height: 32px; padding-inline: 5px; }
+}
+@container right-inspector (min-width: 341px) and (max-width: 495px) {
+  .tabs > button > svg { display: none; }
+  .tabs > button { flex: 1 0 auto; justify-content: center; }
+  .tabs { padding-inline: 4px; gap: 1px; }
+}
 @container right-inspector (max-width: 455px) {
   .tabs button {
     padding: 5px 5px;

@@ -4,6 +4,7 @@ import React from "react";
 import {
   Background,
   MarkerType,
+  Position,
   Controls,
   ReactFlow,
   type Edge,
@@ -301,6 +302,8 @@ export function ProvenanceGraph(props: Props) {
       return {
         id: n.id,
         position: pos,
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
         data: { label: `${n.label} (${localizeNodeKind(locale, n.kind)})`, kind: n.kind, rawLabel: n.label },
         style: {
           background: isSelected ? "var(--accent-soft)" : "var(--bg-elevated)",

@@ -170,6 +170,7 @@ export function paperTex(
     "\n" +
     "\\usepackage{amsmath,graphicx,fontspec}\n" +
     "\\IfFileExists{PT_Serif-Web-Regular.ttf}{\\setmainfont{PT_Serif-Web-Regular.ttf}[BoldFont=PT_Serif-Web-Bold.ttf,ItalicFont=PT_Serif-Web-Italic.ttf,BoldItalicFont=PT_Serif-Web-BoldItalic.ttf]}{}\n" +
+    (doc.template === "springer" ? "\\newsavebox{\\adeptTable}\n" : "") +
     "\\begin{document}\n" +
     (doc.language === "ru"
       ? "\\def\\figurename{Рисунок}\\def\\tablename{Таблица}\\def\\refname{Литература}\\def\\bibname{Литература}\n"

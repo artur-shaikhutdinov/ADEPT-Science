@@ -1,3 +1,4 @@
+import { publicationFixture } from "./tex-assets.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -59,6 +60,7 @@ test(
               year: "2026",
             },
           ],
+          publicationFixture(template, "ru"),
         ),
       );
       const result = spawnSync(

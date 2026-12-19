@@ -335,6 +335,7 @@ export function RightInspector(props: Props) {
         >
           <Eye size={13} />
           <span className="tab-label">{t("inspector.tabEvidence")}</span>
+          <span className="tab-label tab-compact">{t("inspector.tabEvidenceShort")}</span>
         </button>
         <button aria-current={props.tab==="manuscript"} title={t("paper.tab")} aria-label={t("paper.tab")} data-testid="tab-manuscript" onClick={()=>props.onSelectTab("manuscript")}>
          <BookOpenText size={13}/><span className="tab-label">{t("paper.tab")}</span>
@@ -351,6 +352,7 @@ export function RightInspector(props: Props) {
         >
           <FileDiff size={13} />
           <span className="tab-label">{t("inspector.tabDiff")}</span>
+          <span className="tab-label tab-compact">{t("inspector.tabDiffShort")}</span>
         </button>
         <button
           aria-current={props.tab === "graph"}
@@ -361,6 +363,7 @@ export function RightInspector(props: Props) {
         >
           <Network size={13} />
           <span className="tab-label">{t("inspector.tabGraph")}</span>
+          <span className="tab-label tab-compact">{t("inspector.tabGraphShort")}</span>
         </button>
         <button
           aria-current={props.tab === "notebook"}
@@ -371,6 +374,7 @@ export function RightInspector(props: Props) {
         >
           <BookOpen size={13} />
           <span className="tab-label">{t("inspector.tabNotebook")}</span>
+          <span className="tab-label tab-compact">{t("inspector.tabNotebookShort")}</span>
         </button>
       </nav>
 

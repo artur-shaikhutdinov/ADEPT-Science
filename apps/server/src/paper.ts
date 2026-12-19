@@ -860,6 +860,7 @@ function linkedAssets(
     project,
     view.bindings.filter((b) => keys.has(b.key)),
     view.language === "ru",
+    view.template,
   );
 }
 

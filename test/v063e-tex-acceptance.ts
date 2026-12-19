@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { templates } from "../packages/contracts/src/paper.ts";
+import { publicationFixture } from "./tex-assets.ts";
 import { paperTex } from "../apps/server/src/paperTex.ts";
 import { compilePaper } from "../apps/server/src/texRuntime.ts";
 
@@ -32,6 +33,7 @@ for (const template of templates) {
           year: "2026",
         },
       ],
+      publicationFixture(template, language),
     );
     const start = performance.now();
     const {
