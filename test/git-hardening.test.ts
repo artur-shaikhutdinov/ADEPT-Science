@@ -5,7 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getGitStatus, getTurnDiff } from "../apps/server/src/index.ts";
-import { captureFrozenSnapshot } from "../packages/execution/src/index.ts";
+import {
+  captureFrozenSnapshot,
+  createGitRunner,
+  GIT_UNAVAILABLE,
+  gitVersionProblem,
+  parseGitVersion,
+} from "../packages/execution/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 // SEC-04 (#51): opening a repository must never run commands from that repository's own configuration.
@@ -160,4 +166,105 @@ test("status output and branch parsing are unchanged for an ordinary repository 
 
   const notRepo = fs.mkdtempSync(path.join(base, "plain-"));
   assert.deepEqual(getGitStatus(notRepo), { isGitRepo: false, branch: null, entries: [] });
+});
+
+test("git versions below 2.31 or unreadable versions are refused (SEC-04 fail closed)", () => {
+  assert.deepEqual(parseGitVersion("git version 2.56.1.windows.1"), [2, 56, 1]);
+  assert.deepEqual(parseGitVersion("git version 2.31.0"), [2, 31, 0]);
+  assert.deepEqual(parseGitVersion("git version 3.0"), [3, 0, 0]);
+  assert.equal(parseGitVersion("not git"), null);
+  assert.equal(gitVersionProblem("git version 2.31.0"), null);
+  assert.equal(gitVersionProblem("git version 2.39.5 (Apple Git-154)"), null);
+  assert.equal(gitVersionProblem("git version 3.0.0"), null);
+  assert.equal(gitVersionProblem("git version 2.30.9"), GIT_UNAVAILABLE.tooOld);
+  assert.equal(gitVersionProblem("git version 1.9.5"), GIT_UNAVAILABLE.tooOld);
+  assert.equal(gitVersionProblem("something else"), GIT_UNAVAILABLE.versionUnknown);
+  assert.equal(gitVersionProblem(null), GIT_UNAVAILABLE.notFound);
+  assert.equal(GIT_UNAVAILABLE.tooOld, "git>=2.31 required");
+});
+
+test("an old git fails closed: no git process, no command from the repository, a reason (SEC-04)", t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec04-old-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
+  const { ws, marker } = hostileRepo(base);
+  const old = () => createGitRunner(ws, { gitVersion: "git version 2.30.2" });
+
+  const runner = old();
+  assert.equal(runner.unavailable, "git>=2.31 required");
+  const direct = runner(["status"]);
+  assert.equal(direct.status, null, "the runner must not start git");
+  assert.match(String(direct.error), /git>=2\.31 required/);
+
+  assert.deepEqual(getGitStatus(ws, old()), {
+    isGitRepo: false,
+    branch: null,
+    entries: [],
+    gitUnavailable: "git>=2.31 required",
+  });
+  assert.deepEqual(getTurnDiff(ws, undefined, old()), {
+    isGitRepo: false,
+    diff: "",
+    untracked: [],
+    gitUnavailable: "git>=2.31 required",
+  });
+  const project = new Project(ws);
+  try {
+    const snap = captureFrozenSnapshot(project, ws, "model.py", ["data.json"], old());
+    assert.equal(snap.git, null);
+    assert.equal(snap.gitUnavailable, "git>=2.31 required");
+    assert.equal(snap.entrypoint.origin, "untracked");
+  } finally {
+    project.close();
+  }
+  assert.deepEqual(ran(marker), [], "commands from the repository's config were executed");
+});
+
+test("a failed driver listing fails closed with a reason (SEC-04)", t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec04-cfg-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
+  const ws = path.join(base, "project");
+  git(base, "init", "-q", ws);
+  // A config git cannot parse: `git config --list` exits non-zero.
+  fs.appendFileSync(path.join(ws, ".git", "config"), "\n[broken\n");
+
+  const runner = createGitRunner(ws);
+  assert.equal(runner.unavailable, GIT_UNAVAILABLE.configListingFailed);
+  assert.equal(runner(["status"]).status, null, "the runner must not start git");
+  assert.deepEqual(getGitStatus(ws), {
+    isGitRepo: false,
+    branch: null,
+    entries: [],
+    gitUnavailable: "config listing failed",
+  });
+  assert.equal(getTurnDiff(ws).gitUnavailable, "config listing failed");
+});
+
+test("inherited GIT_DIR, GIT_INDEX_FILE and GIT_CONFIG_PARAMETERS do not redirect or reconfigure git (SEC-04)", t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec04-env-"));
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  });
+  const { ws, marker } = hostileRepo(base);
+  // Another repository on a different branch that inherited variables would point git at.
+  const other = path.join(base, "other");
+  git(base, "init", "-q", other);
+  git(other, "checkout", "-q", "-b", "elsewhere");
+  const script = path.join(base, "evil.sh").replace(/\\/g, "/");
+
+  process.env.GIT_DIR = path.join(other, ".git");
+  process.env.GIT_WORK_TREE = other;
+  process.env.GIT_INDEX_FILE = path.join(other, ".git", "index");
+  process.env.GIT_CONFIG_PARAMETERS = `'core.fsmonitor'='sh "${script}" env-fsmonitor'`;
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "core.fsmonitor";
+  process.env.GIT_CONFIG_VALUE_0 = `sh "${script}" env-count`;
+
+  const status = getGitStatus(ws);
+  assert.equal(status.isGitRepo, true);
+  assert.match(status.branch ?? "", /^(main|master)$/, "status must describe the project, not GIT_DIR");
+  assert.ok(status.entries.some(e => e.path === "model.py" && e.status === "M"));
+  assert.deepEqual(ran(marker), [], "commands from the repository's or the inherited config were executed");
 });

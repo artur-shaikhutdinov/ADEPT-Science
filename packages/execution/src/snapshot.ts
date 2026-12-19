@@ -21,6 +21,7 @@ function readGitMeta(git: GitRunner): {
   statusMap: Map<string, string>;
 } {
   const statusMap = new Map<string, string>();
+  if (git.unavailable) return { meta: null, statusMap };
   const top = git(["rev-parse", "--is-inside-work-tree"]);
   if (top.status !== 0 || top.stdout.trim() !== "true") {
     return { meta: null, statusMap };
@@ -95,9 +96,10 @@ export function captureFrozenSnapshot(
   workspaceRoot: string,
   entrypointPath: string,
   inputPaths: string[] = [],
+  gitRunner?: GitRunner,
 ): FrozenSnapshot {
   const realWorkspace = fs.realpathSync(path.resolve(workspaceRoot));
-  const git = createGitRunner(realWorkspace);
+  const git = gitRunner ?? createGitRunner(realWorkspace);
   const { meta, statusMap } = readGitMeta(git);
   const entrypoint = freezeOneFile(project, realWorkspace, entrypointPath, meta, statusMap, git);
   const seen = new Set<string>([entrypoint.logicalPath]);
@@ -109,7 +111,9 @@ export function captureFrozenSnapshot(
     inputs.push(freezeOneFile(project, realWorkspace, normalized, meta, statusMap, git));
   }
   inputs.sort((a, b) => (a.logicalPath < b.logicalPath ? -1 : a.logicalPath > b.logicalPath ? 1 : 0));
-  return { schema: 1, entrypoint, inputs, git: meta };
+  const snapshot: FrozenSnapshot = { schema: 1, entrypoint, inputs, git: meta };
+  if (git.unavailable) snapshot.gitUnavailable = git.unavailable;
+  return snapshot;
 }
 
 export function materializeSnapshot(

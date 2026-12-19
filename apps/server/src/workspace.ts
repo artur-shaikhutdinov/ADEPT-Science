@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { createGitRunner, type GitRunner } from "../../../packages/execution/src/git.ts";
+import { createGitRunner, type GitRunner } from "../../../packages/execution/src/index.ts";
 import {
   digest,
   ServiceError,
@@ -115,6 +115,7 @@ export function readWorkspaceFile(
 }
 
 export function getGitStatus(root: string, git: GitRunner = createGitRunner(root)): WorkspaceGitStatus {
+  if (git.unavailable) return { isGitRepo: false, branch: null, entries: [], gitUnavailable: git.unavailable };
   const res = git(["status", "--porcelain=v1", "-b"], { timeout: 5000 });
   if (res.status !== 0 || res.error) {
     return { isGitRepo: false, branch: null, entries: [] };
@@ -132,11 +133,12 @@ export function getGitStatus(root: string, git: GitRunner = createGitRunner(root
   return { isGitRepo: true, branch, entries };
 }
 
-export function getTurnDiff(root: string, relPath?: string): WorkspaceDiffResult {
-  const git = createGitRunner(root);
+export function getTurnDiff(root: string, relPath?: string, git: GitRunner = createGitRunner(root)): WorkspaceDiffResult {
   const status = getGitStatus(root, git);
   if (!status.isGitRepo) {
-    return { isGitRepo: false, diff: "", untracked: [] };
+    return status.gitUnavailable
+      ? { isGitRepo: false, diff: "", untracked: [], gitUnavailable: status.gitUnavailable }
+      : { isGitRepo: false, diff: "", untracked: [] };
   }
   const args = ["diff", "--no-color"];
   if (relPath) {
