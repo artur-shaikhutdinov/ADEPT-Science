@@ -209,6 +209,7 @@ function AppInner() {
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
+  const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
   const [deskRestore, setDeskRestore] = React.useState<{target: ScientificSelection} | null>(null);
   const [scienceEpoch,setScienceEpoch]=React.useState(0)
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
@@ -2318,7 +2319,7 @@ function AppInner() {
             </div>
           )}
 
-          <DeskProvider key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
+          <DeskProvider paperTask={paperTask} clearPaperTask={() => setPaperTask(null)} key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
           manager={selectionRef.current} restore={deskRestore} historyBack={handleNavBack} historyForward={handleNavForward}
           onHistoryChange={()=>setNavVersion(v=>v+1)} epoch={scienceEpoch}
           openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
@@ -2464,6 +2465,7 @@ function AppInner() {
                       }
                       setRightRailOpen(true);
                       setInspectorTab(targetTab);
+                      if (item.kind === "manuscript") setPaperTask(item);
                       if (item.targetAttemptId) {
                         setSelectedAttemptId(item.targetAttemptId);
                         if (targetTab === "evidence") {

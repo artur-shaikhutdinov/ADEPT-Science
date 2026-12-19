@@ -213,6 +213,7 @@ export function paperRpc(
   p: Record<string, any>,
   requestId?: string,
   compiled?: CompiledPaper,
+  inboxBatch?: { citations?: Map<string, any> },
 ): any {
   project.assertHealthy();
   const events = project.events.filter((e) =>
@@ -365,14 +366,13 @@ export function paperRpc(
         fail("Unknown publication"),
     );
   if (method === "manuscript.document.list")
-    return [...docs.values()].map((e) => ({
-      manuscriptId: meta(e).logicalId,
-      title: e.data.label,
-      authors: data(e).authors,
-      revision: meta(e).revision,
-      archived: data(e).archived,
-    }));
-  const byKey = new Map([...sources.values()].map((e) => [data(e).citeKey, e]));
+    return [...docs.values()].map((e) => {
+      const {authors, archived} = data(e);
+      return { manuscriptId: meta(e).logicalId, title: e.data.label, authors, revision: meta(e).revision, archived };
+    });
+  // A single synchronous inbox refresh shares the index across all documents.
+  const byKey = inboxBatch?.citations ?? new Map([...sources.values()].map((e) => [data(e).citeKey, e]));
+  if (inboxBatch) inboxBatch.citations = byKey;
   const id = logical.parse(p.manuscriptId);
   const history = events.filter(
     (e) => e.data.kind === "manuscript_fragment" && meta(e).logicalId === id,
@@ -501,7 +501,7 @@ export function paperRpc(
       return { ...t, value, signature };
     });
     let rendered = doc.text;
-    for (const t of [...resolved].reverse())
+    if (!inboxBatch) for (const t of [...resolved].reverse())
       rendered =
         rendered.slice(0, t.at) + t.value + rendered.slice(t.at + t.raw.length);
     return {

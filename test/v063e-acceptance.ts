@@ -1,3 +1,4 @@
+import type { InboxItem } from "../packages/contracts/src/browser.ts";
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import fs from "node:fs";
@@ -108,6 +109,10 @@ try {
     assert.equal(list.find(d=>d.manuscriptId==='snapshot-test')?.revision, 1);
     assert.equal(list.find(d=>d.manuscriptId!=='snapshot-test')?.revision, 2);
     console.log("PASS editor open, save and host readback");
+    await win.state(s => s.paperTasks.includes("citation"), "citation in other project");
+    await win.run("clickSelector", '[data-paper-group="citation"] button');
+    await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");
+    console.log("PASS cross-project manuscript inbox navigation");
   } finally {
     await win.close();
   }
@@ -162,7 +167,20 @@ try {
     dir,
     { hostDir: host, wsUrl: info.wsUrl, token: info.token },
   );
+  const {client: inboxClient} = await HostClient.connect({hostDir:host,transport:"ipc",clientKind:"test"});
   try {
+    const subscription = await inboxClient.request("host.inbox.subscribe", {});
+    const groups = (items: InboxItem[]) => items.filter(i => i.projectId === lab.projectId &&
+      i.kind === "manuscript" && i.targetObjectId === paper.manuscriptId).map(i => i.payload.group);
+    let tasks = groups(subscription.items);
+    assert.deepEqual(tasks, []);
+    inboxClient.onStream(subscription.streamId, ev => { tasks = groups((ev.payload as { items: InboxItem[] }).items); });
+    const expectTasks = async (...expected) => {
+      const deadline = Date.now() + 1000;
+      while (JSON.stringify(tasks) !== JSON.stringify(expected) && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(tasks, expected);
+    };
     const initial = await editor.state((s) => s.cards >= 2, "lab");
     await editor.run("setZoom", 2);
     if (initial.viewportWidth >= 1000) {
@@ -185,6 +203,7 @@ try {
       (s) => s.paperEditor?.includes("stale"),
       "stale before calculation",
     );
+    await expectTasks("stale");
     assert.equal((await read()).rendered, original.rendered);
     await assert.rejects(command("export", { dest: out2 }));
     const draft = path.join(dir, "draft");
@@ -210,6 +229,7 @@ try {
       (s) => s.paperEditor?.includes("update_available"),
       "update available",
     );
+    await expectTasks("replacement");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "toggle-right-rail");
     await editor.run("click", "paper-propose-all");
@@ -219,6 +239,7 @@ try {
         s.paperEditor.includes("2.094"),
       "diff",
     );
+    await expectTasks("proposal");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "paper-confirm-all");
     await editor.state(
@@ -227,6 +248,8 @@ try {
         !s.paperEditor.includes("proposal_pending"),
       "R2 applied",
     );
+    await expectTasks();
+    console.log("PASS live manuscript inbox stale, replacement, proposal and resolution");
     const updated = await read();
     assert.ok(
       updated.allowed && updated.bindings.every((b) => b.attemptId === "R2"),
@@ -275,6 +298,7 @@ try {
       "PASS live R1, independent input edit, stale, draft, R2 review and author decision",
     );
   } finally {
+    inboxClient.close();
     await editor.close();
   }
   const transfer = path.join(dir, "transfer"),

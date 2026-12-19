@@ -148,6 +148,7 @@ function controls(action, payload) {
     composerReady: byId("composer-island")?.getAttribute("aria-busy") === "false",
     viewportWidth: window.innerWidth,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
+    paperTasks: Array.from(document.querySelectorAll("[data-paper-group]"), e => e.dataset.paperGroup),
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),

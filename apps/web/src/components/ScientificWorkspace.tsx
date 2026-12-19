@@ -104,6 +104,7 @@ function readState(key: string): State {
   return { active: "", tabs: [] };
 }
 export function DeskProvider({
+  paperTask, clearPaperTask,
   pid,
   tid,
   client,
@@ -304,6 +305,12 @@ export function DeskProvider({
     navigate(key, tab ?? added);
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
   }
+  useEffect(() => {
+    if (!paperTask || paperTask.projectId !== pid || !paperTask.targetObjectId) return;
+    const id = paperTask.targetObjectId;
+    open({ projectId: pid, kind: "manuscript", digest: id, artifactId: id, label: paperTask.summary });
+    clearPaperTask();
+  }, [pid, paperTask]);
   function close(tab: Tab) {
     if (tab.key === active) {
       const i = tabs.indexOf(tab);

@@ -818,7 +818,7 @@ export type NormalizedTurnEvent =
 
 export type InboxItem = {
   id: string;
-  kind: "approval" | "review" | "objection" | "plan";
+  kind: "approval" | "review" | "objection" | "plan" | "manuscript";
   projectId: string;
   projectRoot: string;
   summary: string;
@@ -828,7 +828,7 @@ export type InboxItem = {
   createdAt?: string;
   consequenceKey?: string;
   consequenceParams?: Record<string, string | number>;
-  targetTab?: "evidence" | "graph";
+  targetTab?: "evidence" | "graph" | "manuscript";
   targetAttemptId?: string;
   targetThreadId?: string;
   targetObjectId?: string;

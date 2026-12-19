@@ -7,6 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import { Project } from "../packages/storage/src/index.ts";
 import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
+import { paperInbox } from "../apps/server/src/paperInbox.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
 test("E: two linked results remain frozen until an atomic author decision, export and replay", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-paper-"));
@@ -48,9 +49,13 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   const keys = ["period", "trajectory"];
   for (const key of keys)
     run("bind", { binding: { key, attemptId: "R1", artifactId: key } });
+  const tasks = () => paperInbox(p).filter(i => i.targetObjectId === "doc")
+    .map(i => [i.payload.group, i.payload.count]);
+  assert.deepEqual(tasks(), []);
   assert.equal(read().allowed, true);
   assert.match(read().rendered, /3\.14159/);
   await runOscillatorWorkflow(p, { attemptId: "R2", stiffnessNm: 9 });
+  assert.deepEqual(tasks(), [["stale", 2]]);
   assert.equal(read().allowed, false);
   assert.throws(() => run("export", { dest: path.join(dir, "final") }));
   assert.match(
@@ -59,7 +64,9 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   );
   assert.throws(() => run("export.source", { format: "tex", mode: "final" }));
   accept("R2");
+  assert.deepEqual(tasks(), [["replacement", 2]]);
   run("proposeUpdate", { keys });
+  assert.deepEqual(tasks(), [["proposal", 2]]);
   assert.match(read().rendered, /3\.14159/);
   const offered = read();
   run("keepPrevious", { key: "period" });
@@ -103,6 +110,7 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   assert.throws(() => run("applyChangeSet", { keys: ["period", "bad"] }));
   assert.equal(read().proposals.length, 2);
   run("applyChangeSet", { keys });
+  assert.deepEqual(tasks(), []);
   assert.match(read().rendered, /2\.094/);
   assert(read().allowed);
   run("export", { dest: path.join(dir, "final") });
@@ -157,4 +165,38 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   assert.equal(read().baseDigest, pending.baseDigest);
   assert.deepEqual(historical(), historicSnapshot);
   p.verify();
+});
+
+test("Manuscript inbox isolates unreadable revisions and removes archived tasks", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-paper-inbox-"));
+  const p = new Project(dir);
+  t.after(() => {
+    p.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  });
+  for (const manuscriptId of ["alpha", "beta"]) {
+    paperRpc(p, "manuscript.document.create", {
+      manuscriptId, expectedRevision: 0, document: {title: manuscriptId, text: "Private 42 and 57."}
+    }, manuscriptId);
+  }
+  const ref = {manuscriptId: "alpha"};
+  const read = () => paperRpc(p, "manuscript.document.get", ref);
+  const change = (action: string) => {
+    const {baseDigest, revision} = read();
+    paperRpc(p, "manuscript.document." + action, {...ref, baseDigest, expectedRevision: revision}, action);
+  };
+  const initial = paperInbox(p);
+  assert.equal(initial.length, 2);
+  assert.equal(initial[0]?.payload.count, 2);
+  assert.doesNotMatch(JSON.stringify(initial), /Private/);
+  change("archive");
+  assert.deepEqual(paperInbox(p).map(i => i.targetObjectId), ["beta"]);
+  change("restore");
+  const {baseDigest} = read();
+  const bytes = p.bytes.bind(p);
+  t.mock.method(p, "bytes", (hash: string) => {
+    if (hash === baseDigest) throw Error("corrupt");
+    return bytes(hash);
+  });
+  assert.deepEqual(paperInbox(p).map(i => i.payload.group), ["unavailable", "integrity"]);
 });

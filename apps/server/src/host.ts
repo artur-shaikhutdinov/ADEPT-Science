@@ -5,6 +5,7 @@ import {Zotero} from "./zotero.ts";
 import {paperLab} from "./paperLab.ts";
 import {gallery} from "./gallery.ts";
 import {compareTables,recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import {paperRpc} from "./paper.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
@@ -382,7 +383,7 @@ export class HostServer {
   }
 
   private inboxFor(rt: ProjectRuntime) {
-    const items = rt.project.pendingInboxItems();
+    const items = [...rt.project.pendingInboxItems(), ...paperInbox(rt.project)];
     if (rt.root !== path.join(this.hostDir, "samples", "scientific-artifact-gallery")) return items;
     return items.filter(item => item.kind !== "review" || !item.targetAttemptId ||
       rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true);
@@ -552,16 +553,9 @@ export class HostServer {
         } catch {}
       }
       if (
+        affectsPaperInbox(ev.type) ||
         ev.type === "ApprovalRequested" ||
         ev.type === "ApprovalResolved" ||
-        ev.type === "ResultCommitted" ||
-        ev.type === "Accepted" ||
-        ev.type === "Rejected" ||
-        ev.type === "TargetChanged" ||
-        ev.type === "BindingTargetChanged" ||
-        ev.type === "VerificationRecorded" ||
-        ev.type === "AdversarialReviewRecorded" ||
-        ev.type === "ObjectionDecided" ||
         ev.type === "PlanProposed" ||
         ev.type === "PlanDecided"
       ) {
