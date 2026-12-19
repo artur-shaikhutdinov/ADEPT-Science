@@ -139,6 +139,18 @@ try {
     await win.run("clickSelector", '[data-paper-group="citation"] button');
     await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");
     console.log("PASS cross-project manuscript inbox navigation");
+    await win.run("click","tab-graph");
+    await win.state(s=>s.graphMode==="overview" && !s.clippedInboxLabels,"graph overview");
+    for(const value of ["manuscript","result","hypotheses","history","impact"]) {
+      await win.run("select",{id:"graph-mode",value});
+      await win.state(s=>s.graphMode===value && s.graphNodes>0 &&
+        (value==="impact" || Boolean(s.graphRoot)), "graph view "+value);
+    }
+    await win.run("click","inspector-nav-back");
+    await win.state(s=>s.graphMode==="history" && s.graphRoot, "restore history graph");
+    await win.run("click","inspector-nav-forward");
+    await win.state(s=>s.graphMode==="impact", "restore impact graph");
+    console.log("PASS six provenance graph modes and navigation");
   } finally {
     await win.close();
   }

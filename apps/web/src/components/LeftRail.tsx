@@ -361,19 +361,19 @@ export function LeftRail(props: Props) {
                   className={item.kind === "approval" ? "inbox-card security-surface" : "inbox-card"}
                   data-testid={`inbox-item-${item.kind}`}
                 >
-                  <div className="row-between">
+                  <div className="inbox-heading">
                     <span className={`pill ${priority === "critical" ? "danger" : priority === "high" ? "warn" : "accent"}`}>
                       {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
                       <span>{item.kind === "manuscript" ? t("inbox.paper.label") : priorityLabel}</span>
                     </span>
-                    <div className="row" style={{ gap: 4 }}>
+                    {item.createdAt && (
                       <span className="muted mono" style={{ fontSize: 10.5 }} data-testid="inbox-wait-time">
                         {formatWaitTime(item.createdAt)}
                       </span>
-                      <span className="pill mono" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
-                        {projBadge}
-                      </span>
-                    </div>
+                    )}
+                    <span className="pill mono inbox-project" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
+                      {projBadge}
+                    </span>
                   </div>
                   {(item.targetAttemptId || typeof item.payload?.bindingId === "string") && (
                     <div className="row" style={{ gap: 4 }}>

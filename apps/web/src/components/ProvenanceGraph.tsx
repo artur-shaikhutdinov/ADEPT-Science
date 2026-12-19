@@ -1,3 +1,4 @@
+import { graphRoots, graphScope, type GraphMode, type GraphView } from "../lib/graphScope.ts";
 import { previewImpact } from "../../../../packages/domain/src/impact.ts";
 import { graphSvg } from "../lib/graphSvg.ts";
 import React from "react";
@@ -25,6 +26,8 @@ type Props = {
   selectedAttemptId?: string | null;
   savedViewport?: GraphViewportState;
   onViewportChange?: (vp: GraphViewportState) => void;
+  view?: GraphView;
+  onView?: (view: GraphView) => void;
   depth?: GraphDepth;
   onChangeDepth?: (d: GraphDepth) => void;
   fullscreen?: boolean;
@@ -186,7 +189,14 @@ export function ProvenanceGraph(props: Props) {
     return firstAttempt?.id ?? graph.nodes[0]?.id ?? null;
   }, [graph, focusedNodeId, selectedAttemptId]);
 
-  const [mode, setMode] = React.useState("overview");
+  const [localView, setLocalView] = React.useState<GraphView>({mode:"overview"});
+  const {mode, rootId} = props.onView ? props.view ?? {mode:"overview"} : localView;
+  const changeView = props.onView ?? setLocalView;
+  const roots = React.useMemo(() => graph && mode !== "overview" && mode !== "impact"
+    ? graphRoots(graph,mode) : [], [graph,mode]);
+  const root = roots.find(n=>n.id === rootId) ?? roots.find(n=>n.id === anchorId) ?? roots[0];
+  const scope = React.useMemo(() => graph && mode !== "overview" && mode !== "impact"
+    ? graphScope(graph,mode,root,depth) : null, [graph,mode,root,depth]);
   const impact = React.useMemo(() => mode === "impact" && graph && anchorId
     ? previewImpact(graph, anchorId).filter(s => depth === "all" || s.depth <= depth)
     : [], [graph, anchorId, mode, depth]);
@@ -197,7 +207,7 @@ export function ProvenanceGraph(props: Props) {
     ));
     const keptIds = mode === "impact" && anchorId
       ? new Set([anchorId, ...impact.map(s => s.id)])
-      : collectSubgraphIds(graph, anchorId, depth);
+      : scope?.ids ?? collectSubgraphIds(graph, anchorId, depth);
     const keptNodes = graph.nodes.filter(n => keptIds.has(n.id));
 
     // Swimlane layout grouped by attempt so full graphs spread evenly across horizontal bands
@@ -319,7 +329,7 @@ export function ProvenanceGraph(props: Props) {
       };
     });
     const rfEdges: Edge[] = graph.edges
-      .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (mode !== "impact" || impactEdges.has(e.id)))
+      .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (!scope || scope.edgeIds.has(e.id)) && (mode !== "impact" || impactEdges.has(e.id)))
       .map(e => ({
         id: e.id,
         source: impactEdges.get(e.id)?.source ?? e.from,
@@ -329,7 +339,7 @@ export function ProvenanceGraph(props: Props) {
         style: { stroke: "var(--border-strong)",strokeDasharray:["branchedFrom","supersedes"].includes(e.kind)?"5 4":undefined },
       }));
     return { nodes: rfNodes, edges: rfEdges };
-  }, [graph, anchorId, depth, selectedAttemptId, locale, mode, impact]);
+  }, [graph, anchorId, depth, selectedAttemptId, locale, mode, impact, scope]);
 
   const handleFit = React.useCallback(() => {
     const inst = rfRef.current;
@@ -341,18 +351,23 @@ export function ProvenanceGraph(props: Props) {
 
   React.useEffect(() => {
     handleFit();
-  }, [depth, fullscreen, nodes.length, handleFit]);
+  }, [depth, fullscreen, nodes.length, handleFit, mode, root?.id]);
 
   if (!graph || graph.nodes.length === 0) return null;
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
   const ru=locale==="ru"
   const labels=new Map(graph.nodes.map(n=>[n.id,n.label]));
-  const anchor=graph.nodes.find(n=>n.id===anchorId)
-  const filteredNodeList=graph.nodes.filter(n=>(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
+  const anchor=graph.nodes.find(n=>n.id===anchorId && (!scope || scope.ids.has(n.id))) ?? root
+  const filteredNodeList=graph.nodes.filter(n=>(!scope||scope.ids.has(n.id))&&(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
   function download(svg=false){
+    const scoped = scope ? {
+      projectId:graph.projectId, sequence:graph.sequence, mode, rootId:root?.id, depth,
+      nodes:graph.nodes.filter(n=>scope.ids.has(n.id)),
+      edges:graph.edges.filter(e=>scope.edgeIds.has(e.id)),
+    } : graph;
     const a=document.createElement("a")
-    a.href=URL.createObjectURL(new Blob([svg ? graphSvg(nodes,edges) : JSON.stringify(mode === "impact" ? {projectId:graph.projectId,sequence:graph.sequence,nodeId:anchorId,depth,affected:impact} : graph,null,2)],{type:svg?"image/svg+xml":"application/json"}))
+    a.href=URL.createObjectURL(new Blob([svg ? graphSvg(nodes,edges) : JSON.stringify(mode === "impact" ? {projectId:graph.projectId,sequence:graph.sequence,nodeId:anchorId,depth,affected:impact} : scoped,null,2)],{type:svg?"image/svg+xml":"application/json"}))
     a.download=svg ? "provenance-graph.svg" : mode === "impact" ? "impact.json" : "provenance-graph.json"
     a.click()
     setTimeout(()=>URL.revokeObjectURL(a.href),1000)
@@ -452,10 +467,26 @@ export function ProvenanceGraph(props: Props) {
         <input value={search} onChange={e=>find(e.target.value)} placeholder={ru?"Название, ID, тип или статус":"Name, ID, type or status"}/>
         <select aria-label={ru?"Актуальность":"Freshness"} value={fresh} onChange={e=>filter(e.target.value)}>
         {["all","current","stale","unknown"].map((x,i)=><option value={x} key={x}>{ru?["Все","Актуальные","Устаревшие","Неизвестно"][i]:x}</option>)}</select>
-        <select aria-label={ru?"Режим графа":"Graph mode"} value={mode} onChange={e=>setMode(e.target.value)}>
+        <select aria-label={ru?"Режим графа":"Graph mode"} data-testid="graph-mode" value={mode} onChange={e=>{
+          const next = e.target.value as GraphMode;
+          const options = graphRoots(graph,next);
+          const selected = options.find(n=>n.id===anchorId) ?? options[0];
+          changeView({mode:next,rootId:selected?.id});
+          if (selected) setFocusedNodeId(selected.id);
+        }}>
           <option value="overview">{ru?"Общий граф":"Overview"}</option>
+          <option value="result">{ru?"Происхождение результата":"Result provenance"}</option>
+          <option value="manuscript">{ru?"Рукопись":"Manuscript"}</option>
+          <option value="hypotheses">{ru?"Дерево гипотез":"Hypothesis tree"}</option>
+          <option value="history">{ru?"История ревизий":"Revision history"}</option>
           <option value="impact">{ru?"Влияние изменения":"Change impact"}</option>
         </select>
+        {scope && <select data-testid="graph-root" style={{maxWidth:"100%"}} disabled={!roots.length}
+          aria-label={ru?"Объект графа":"Graph root"} value={root?.id ?? ""}
+          onChange={e=>{changeView({mode,rootId:e.target.value});setFocusedNodeId(e.target.value)}}>
+          {!roots.length && <option value="">{ru?"Нет подходящих объектов":"No matching objects"}</option>}
+          {roots.map(n=><option key={n.id} value={n.id}>{n.label} · {n.data.revision ? "rev "+n.data.revision : n.id}</option>)}
+        </select>}
         <button onClick={()=>download()}>↓ JSON</button>
         <button onClick={()=>download(true)}>↓ SVG</button>
       </div>

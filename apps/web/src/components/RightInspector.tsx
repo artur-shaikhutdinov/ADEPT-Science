@@ -75,6 +75,8 @@ type Props = {scienceEpoch:number;dataProject:string;dataClient:any;importSignal
   onChangeCompareMode: (mode: "overlay" | "side-by-side") => void;
   graphViewport?: GraphViewportState;
   onGraphViewportChange?: (vp: GraphViewportState) => void;
+  graphView?: import("../lib/graphScope.ts").GraphView;
+  onGraphView?: (view: import("../lib/graphScope.ts").GraphView) => void;
   graphDepth?: GraphDepth;
   onChangeGraphDepth?: (d: GraphDepth) => void;
   graphFullscreen?: boolean;
@@ -1004,6 +1006,8 @@ export function RightInspector(props: Props) {
               selectedAttemptId={props.selectedAttemptId}
               savedViewport={props.graphViewport}
               onViewportChange={props.onGraphViewportChange}
+              view={props.graphView}
+              onView={props.onGraphView}
               depth={props.graphDepth}
               onChangeDepth={props.onChangeGraphDepth}
               fullscreen={props.graphFullscreen}

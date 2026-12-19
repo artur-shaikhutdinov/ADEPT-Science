@@ -20,7 +20,7 @@ const cases:[string,Checks][]=[
   ["P1-07",{electron:["PASS live R1, independent input edit, stale, draft, R2 review and author decision","PASS linked publication PDFs for both revisions","PASS rendered PDF pages and navigation"]}],
   ["History",{unit:["Impact respects independent evidence","Superseded manuscript revisions stay in history"]}],
   ["Citations",{unit:["BibTeX, stable source ID","DataCite checks returned DOI","arXiv Atom lookup"]}],
-  ["Epistemic graph",{unit:["multi-evidence claims, cycles, and dead_end preservation"]}],
+  ["Epistemic graph",{unit:["multi-evidence claims, cycles, and dead_end preservation","Graph views isolate shared citations","Graph hypothesis view follows branches"],electron:["PASS six provenance graph modes and navigation"]}],
   ["Plan Gate isolation",{unit:["Scenario #14: approving Plan P1"]}],
   ["Plan Gate revision",{unit:["Scenario #15: revising a plan"]}],
   ["Zotero",{desktop:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback desktop"],web:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback web"]}],

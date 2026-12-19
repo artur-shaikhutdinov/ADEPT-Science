@@ -205,6 +205,7 @@ function AppInner() {
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
   const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
   const [rightEvidence, setRightEvidence] = React.useState<any>(null);
+  const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
   const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
@@ -576,6 +577,10 @@ function AppInner() {
           );
           useAppStore.getState().setProjectStreamIds(prevPid, []);
         }
+      }
+      if (prevPid !== projectId) {
+        setGraphView(undefined);
+        setGraphFocusedNodeId(null);
       }
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
@@ -1572,7 +1577,7 @@ function AppInner() {
         inspectorTab: targetTab,
         filter,
         scrollPosition: 0,
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         compare:
@@ -1616,7 +1621,7 @@ function AppInner() {
         inspectorTab: nextTab,
         filter,
         scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         compare:
@@ -1635,7 +1640,7 @@ function AppInner() {
       // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
       selectionRef.current.updateCurrent({
         inspectorTab: "graph",
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         filter,
@@ -1656,6 +1661,7 @@ function AppInner() {
     restoreScienceViews(sel.scienceViews)
     setScienceEpoch(v=>v+1)
     if (sel.filter !== undefined) setFilter(sel.filter);
+    setGraphView(sel.graphView);
     if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
     setGraphFullscreen(Boolean(sel.graphFullscreen));
     setGraphFocusedNodeId(sel.focusedNodeId ?? null);
@@ -2845,6 +2851,19 @@ function AppInner() {
                   onGraphViewportChange={vp => {
                     if (activeProjectId) {
                       selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
+                    }
+                  }}
+                  graphView={graphView}
+                  onGraphView={view => {
+                    setGraphView(view);
+                    const navigation = selectionRef.current;
+                    const current = navigation.getCurrent();
+                    if (current && current.projectId === activeProjectId) {
+                      navigation.select({...current, inspectorTab:"graph", graphView:view,
+                        graphDepth, graphFullscreen, focusedNodeId:graphFocusedNodeId,
+                        scrollPosition:inspectorScrollRef.current?.scrollTop ?? 0});
+                      navigation.saveToStorage();
+                      setNavVersion(v => v + 1);
                     }
                   }}
                   graphDepth={graphDepth}

@@ -640,6 +640,20 @@ html[data-desktop="darwin"] .topbar {
   gap: 7px;
 }
 
+.inbox-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.inbox-heading > :first-child {
+  flex-shrink: 0;
+  margin-inline-end: auto;
+}
+.inbox-heading .inbox-project {
+  display: block;
+  white-space: nowrap;
+}
 .security-surface {
   border: 1.5px solid var(--security-border) !important;
   background: var(--security-bg) !important;

@@ -6,6 +6,8 @@ It provides a single host control plane for orchestrating AI coding/research age
 
 ## V-06.3-E · Linked manuscripts ([draft PR #48](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/48))
 
+Use the graph mode selector to inspect result provenance, a manuscript, hypothesis branches or revision history. Select a root and depth to narrow the graph before exporting SVG or JSON. Overview and change impact remain available.
+
 Opening a project with V-06.3-B fragments shows an imported manuscript at revision zero. Save it to create the first committed revision. If a second client changes the draft, choose **Compare edits**, review the base, local text and latest version, then save a merged draft. Ctrl+S commits the reviewed revision.
 
 If Zotero confirmation is interrupted, use **Check receipt** to look up the local record without resending. If the receipt is missing, inspect the remote item before retrying.
@@ -26,7 +28,7 @@ On Windows, run `node test/v063e-layout.ts` after building to capture the popula
 
 For a compatible numerical comparison, choose **Save A/B snapshot**. Open References in a document and insert the saved snapshot as historical. The publication includes the host-generated JSON with both references, parameters, checks and up to 100 tabular differences. Only snapshots of two previously accepted, checked attempts qualify for final publication. Dataset-only comparisons remain drafts. Live A/B rebinding remains open.
 
-[Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50514329771) passed for f0c0d4a. The Windows suite with legacy fragment migration passed 139 tests. The impact view retains converging paths to the same manuscript revision. Compact inspector tabs use shorter labels with full accessible names. The local suite passed 137 tests and [all three CI jobs](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50476029351) on a866ca9. Offline fixtures now include a vector plot and a table to exercise the Springer Nature table environment. To check the 18 scenario logs run `node test/v063-final-acceptance.ts LOG_DIRECTORY`. Supply `unit.log`, `electron.log`, `layout.log`, `stand.log`, `plots.log`, `gib1.log`, `gib5.log`, `desktop.log` and `web.log`. The JSON output identifies observed test markers, missing evidence and SHA-256 digests. Review the tested revisions, remaining requirements and portable acceptance separately.
+[Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50539675615) passed for b83ba0e. The Windows suite with legacy fragment migration passed 139 tests. The impact view retains converging paths to the same manuscript revision. Compact inspector tabs use shorter labels with full accessible names. The local suite passed 137 tests and [all three CI jobs](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50476029351) on a866ca9. Offline fixtures now include a vector plot and a table to exercise the Springer Nature table environment. To check the 18 scenario logs run `node test/v063-final-acceptance.ts LOG_DIRECTORY`. Supply `unit.log`, `electron.log`, `layout.log`, `stand.log`, `plots.log`, `gib1.log`, `gib5.log`, `desktop.log` and `web.log`. The JSON output identifies observed test markers, missing evidence and SHA-256 digests. Review the tested revisions, remaining requirements and portable acceptance separately.
 
 ## V-06.3-D.2 · Workspace tabs
 

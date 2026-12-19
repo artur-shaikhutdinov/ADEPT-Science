@@ -31,6 +31,7 @@ export type ScientificSelection = {
   workspaceTab?: WorkspaceTab;
   mode?:"compact"|"center"|"fullscreen";
   scienceViews?:Record<string,unknown>;
+  graphView?: import("./graphScope.ts").GraphView;
   graphDepth?: 1 | 2 | 3 | "all";
   graphFullscreen?: boolean;
   focusedNodeId?: string | null;
@@ -59,6 +60,8 @@ function sameSelection(a: ScientificSelection | null, b: ScientificSelection): b
     a.objectId === b.objectId &&
     a.inspectorTab === b.inspectorTab &&
     (a.revision ?? "") === (b.revision ?? "") &&
+    (a.graphView?.mode ?? "overview") === (b.graphView?.mode ?? "overview") &&
+    a.graphView?.rootId === b.graphView?.rootId &&
     (a.graphDepth ?? 2) === (b.graphDepth ?? 2) &&
     Boolean(a.graphFullscreen) === Boolean(b.graphFullscreen) &&
     (a.focusedNodeId ?? "") === (b.focusedNodeId ?? "") &&
