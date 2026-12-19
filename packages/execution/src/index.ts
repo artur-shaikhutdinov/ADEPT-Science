@@ -1,4 +1,5 @@
 export { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
+export { createGitRunner, runGit, type GitRunner, type GitRunOptions } from "./git.ts";
 export {
   buildScrubbedEnv,
   prepareSandboxSpawn,
