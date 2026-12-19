@@ -1,6 +1,7 @@
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
@@ -13,6 +14,17 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
 await ensureHost(host);
 try {
+  // Exercise the shipped CLI across process boundaries, including its finally/close path.
+  const cli = (...args: string[]) =>
+    JSON.parse(execFileSync(process.execPath, ["dist/cli.mjs", ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ADEPT_HOST_DIR: host, ADEPT_HOME: dir },
+      timeout: 30000,
+    }));
+  assert.equal(typeof cli("tex", "status").available, "boolean");
+  const cliRoot = path.join(dir, "cli-project");
+  const created = cli("manuscript", "create", cliRoot, "IPC");
+  assert.equal(cli("manuscript", "list", cliRoot)[0].manuscriptId, created.manuscriptId);
   const sample = await hostCall(host, "host.sample.open", { kind: "gallery" });
   const id = sample.projectId;
   const lab = await hostCall(host, "host.sample.open", { kind: "manuscript" });
@@ -23,6 +35,12 @@ try {
     { manuscriptId: "oscillation" },
     lab.projectId,
   );
+  const impact = cli("graph", "impact", lab.root, "attempt:R1");
+  assert.equal(impact.projectId, lab.projectId);
+  const affected = impact.affected.map((s: {id:string}) => s.id);
+  assert.ok(affected.includes("artifact:R1:period"));
+  assert.equal(affected.filter((id:string)=>id.startsWith("paper:manuscript_fragment:")).length,1);
+  assert.ok(!affected.some((id:string)=>id.includes("CAL1")));
   assert.equal(doc.bindings.length, 3);
   assert.ok(doc.issues.some((x) => x.code === "UNREAD_SOURCE"));
   assert.equal(

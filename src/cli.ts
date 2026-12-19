@@ -64,10 +64,10 @@ async function runCommand(cmd: string, args: string[]) {
       if(!file)throw Error("adept citation attach PROJECT ID FILE.pdf")
       const {projectId}=await openProject(client,root)
       const {revision}=await client.request("citation.get",{citationId},{projectId})
-      return client.request("library.attachment.import",{citationId,expectedRevision:revision,file:path.resolve(file)},{projectId,requestId:randomUUID()})
+      return await client.request("library.attachment.import",{citationId,expectedRevision:revision,file:path.resolve(file)},{projectId,requestId:randomUUID()})
     }
     if(cmd==="tex"){
-      if(args[0]==="status")return client.request("tex.status",{})
+      if(args[0]==="status")return await client.request("tex.status",{})
       const [action,root,manuscriptId,destination]=args
       if(action!=="compile"||!root||!manuscriptId||!destination)throw Error("adept tex compile PROJECT DOCUMENT NEW_PDF")
       const {projectId}=await openProject(client,root)
@@ -79,42 +79,42 @@ async function runCommand(cmd: string, args: string[]) {
     }
     if(cmd==="zotero"){
       const [action,root,value]=args
-      if(action==="status")return client.request("zotero.status",{})
+      if(action==="status")return await client.request("zotero.status",{})
       if(action==="connect"){
         if(process.stdin.isTTY)throw Error("Supply a Zotero Web API key via stdin")
         let key=""
         for await (const chunk of process.stdin){key+=chunk;if(key.length>256)throw Error("Invalid key")}
-        return client.request("zotero.connect",{key:key.trim()})
+        return await client.request("zotero.connect",{key:key.trim()})
       }
       const {projectId}=await openProject(client,root)
       const method=action.replace("sync-","sync.")
-      return client.request("zotero."+method,method==="sync.apply"||method==="sync.cancel"?{planId:value}:JSON.parse(value),{projectId,requestId:randomUUID()})
+      return await client.request("zotero."+method,method==="sync.apply"||method==="sync.cancel"?{planId:value}:JSON.parse(value),{projectId,requestId:randomUUID()})
     }
     if(cmd==="manuscript"){
       const [action,root,manuscriptId,a,b]=args
       if(!root)throw Error("adept manuscript ACTION PROJECT [DOCUMENT]")
       const {projectId}=await openProject(client,root)
       const call=(method:string,params:Record<string,unknown>={})=>client.request("manuscript."+method,params,{projectId,requestId:randomUUID()})
-      if(action==="list")return call("document.list")
-      if(action==="create")return call("document.create",{expectedRevision:0,manuscriptId:randomUUID(),document:{title:manuscriptId||"Manuscript",text:""}})
+      if(action==="list")return await call("document.list")
+      if(action==="create")return await call("document.create",{expectedRevision:0,manuscriptId:randomUUID(),document:{title:manuscriptId||"Manuscript",text:""}})
       if(!manuscriptId)throw Error("Missing document ID")
-      if(action==="validate")return call("validate",{manuscriptId})
-      if(action==="history")return call("revision.list",{manuscriptId})
-      if(action==="diff")return call("revision.diff",{manuscriptId,a:Number(a),b:Number(b)})
+      if(action==="validate")return await call("validate",{manuscriptId})
+      if(action==="history")return await call("revision.list",{manuscriptId})
+      if(action==="diff")return await call("revision.diff",{manuscriptId,a:Number(a),b:Number(b)})
       if(action==="export"&&a){
         const doc=await call("document.get",{manuscriptId})
-        return call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b==="--pdf"?"final":b||"final",includePdf:args.slice(4).includes("--pdf")})
+        return await call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b==="--pdf"?"final":b||"final",includePdf:args.slice(4).includes("--pdf")})
       }
       throw Error("Invalid manuscript action or missing arguments")
     }
-    if(cmd==="import-dir")return client.request("project.importDirectory",{src:path.resolve(args[0]),dest:path.resolve(args[1])})
+    if(cmd==="import-dir")return await client.request("project.importDirectory",{src:path.resolve(args[0]),dest:path.resolve(args[1])})
     if(cmd==="export-dir"){
       const {projectId}=await openProject(client,args[0])
-      return client.request("project.exportDirectory",{dest:path.resolve(args[1])},{projectId})
+      return await client.request("project.exportDirectory",{dest:path.resolve(args[1])},{projectId})
     }
     if (cmd==="data"){
       const {projectId}=await openProject(client,args[0])
-      return client.request(args[1],JSON.parse(args[2]||"{}"),{projectId,requestId:randomUUID()})
+      return await client.request(args[1],JSON.parse(args[2]||"{}"),{projectId,requestId:randomUUID()})
     }
     if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
       const [root, first, second, ...rest] = args;
@@ -271,6 +271,12 @@ async function runCommand(cmd: string, args: string[]) {
       }
 
       // --- Research Graph & Provenance ---
+      case "graph": {
+        if (args[0] !== "impact" || !args[1] || !args[2])
+          throw new ServiceError("INVALID_REQUEST", "adept graph impact PROJECT NODE_ID");
+        const {projectId} = await openProject(client, args[1]);
+        return await client.request("graph.impact", {nodeId:args[2]}, {projectId});
+      }
       case "graph-snapshot": {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept graph-snapshot PROJECT");
         const opened = await openProject(client, args[0]);
@@ -294,7 +300,7 @@ async function runCommand(cmd: string, args: string[]) {
         if(cmd==="artifact-list")return all
         const ref=all.find(a=>a.artifactId===args[2])
         if(!ref)throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
-        return client.request("graph.artifact.describe",ref,{projectId})
+        return await client.request("graph.artifact.describe",ref,{projectId})
       }
       case "compare-v2":
       case "comparison-export":{

@@ -49,6 +49,7 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
+import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { runSandboxedScriptOnce, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
@@ -1631,6 +1632,13 @@ export class HostServer {
       }
 
       // --- Research Graph & Provenance (V-04) ---
+      case "graph.impact": {
+        const {nodeId} = z.strictObject({nodeId:z.string().min(1).max(1024)}).parse(p);
+        const graph = this.requireProject(projectId).project.graphSnapshot();
+        if (!graph.nodes.some(n => n.id === nodeId))
+          throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
+        return {projectId, sequence:graph.sequence, nodeId, affected:previewImpact(graph,nodeId)};
+      }
       case "graph.snapshot": {
         const rt = this.requireProject(projectId);
         return rt.project.graphSnapshot();

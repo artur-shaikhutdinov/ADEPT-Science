@@ -1,3 +1,5 @@
+import { previewImpact } from "../../../../packages/domain/src/impact.ts";
+import { graphSvg } from "../lib/graphSvg.ts";
 import React from "react";
 import {
   Background,
@@ -182,9 +184,16 @@ export function ProvenanceGraph(props: Props) {
     return firstAttempt?.id ?? graph.nodes[0]?.id ?? null;
   }, [graph, focusedNodeId, selectedAttemptId]);
 
+  const [mode, setMode] = React.useState("overview");
+  const impact = React.useMemo(() => mode === "impact" && graph && anchorId
+    ? previewImpact(graph, anchorId).filter(s => depth === "all" || s.depth <= depth)
+    : [], [graph, anchorId, mode, depth]);
   const { nodes, edges } = React.useMemo<{ nodes: Node[]; edges: Edge[] }>(() => {
     if (!graph) return { nodes: [], edges: [] };
-    const keptIds = collectSubgraphIds(graph, anchorId, depth);
+    const impactEdges = new Set(impact.map(s => s.edgeId));
+    const keptIds = mode === "impact" && anchorId
+      ? new Set([anchorId, ...impact.map(s => s.id)])
+      : collectSubgraphIds(graph, anchorId, depth);
     const keptNodes = graph.nodes.filter(n => keptIds.has(n.id));
 
     // Swimlane layout grouped by attempt so full graphs spread evenly across horizontal bands
@@ -288,7 +297,7 @@ export function ProvenanceGraph(props: Props) {
       };
     });
     const rfEdges: Edge[] = graph.edges
-      .filter(e => keptIds.has(e.from) && keptIds.has(e.to))
+      .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (mode !== "impact" || impactEdges.has(e.id)))
       .map(e => ({
         id: e.id,
         source: e.from,
@@ -297,7 +306,7 @@ export function ProvenanceGraph(props: Props) {
         style: { stroke: "var(--border-strong)",strokeDasharray:["branchedFrom","supersedes"].includes(e.kind)?"5 4":undefined },
       }));
     return { nodes: rfNodes, edges: rfEdges };
-  }, [graph, anchorId, depth, selectedAttemptId, locale]);
+  }, [graph, anchorId, depth, selectedAttemptId, locale, mode, impact]);
 
   const handleFit = React.useCallback(() => {
     const inst = rfRef.current;
@@ -317,10 +326,10 @@ export function ProvenanceGraph(props: Props) {
   const ru=locale==="ru"
   const anchor=graph.nodes.find(n=>n.id===anchorId)
   const filteredNodeList=graph.nodes.filter(n=>(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
-  function download(){
+  function download(svg=false){
     const a=document.createElement("a")
-    a.href=URL.createObjectURL(new Blob([JSON.stringify(graph,null,2)],{type:"application/json"}))
-    a.download="provenance-graph.json"
+    a.href=URL.createObjectURL(new Blob([svg ? graphSvg(nodes,edges) : JSON.stringify(mode === "impact" ? {projectId:graph.projectId,sequence:graph.sequence,nodeId:anchorId,depth,affected:impact} : graph,null,2)],{type:svg?"image/svg+xml":"application/json"}))
+    a.download=svg ? "provenance-graph.svg" : mode === "impact" ? "impact.json" : "provenance-graph.json"
     a.click()
     setTimeout(()=>URL.revokeObjectURL(a.href),1000)
   }
@@ -419,8 +428,17 @@ export function ProvenanceGraph(props: Props) {
         <input value={search} onChange={e=>find(e.target.value)} placeholder={ru?"Название, ID, тип или статус":"Name, ID, type or status"}/>
         <select aria-label={ru?"Актуальность":"Freshness"} value={fresh} onChange={e=>filter(e.target.value)}>
         {["all","current","stale","unknown"].map((x,i)=><option value={x} key={x}>{ru?["Все","Актуальные","Устаревшие","Неизвестно"][i]:x}</option>)}</select>
-        <button onClick={download}>↓ JSON</button>
+        <select aria-label={ru?"Режим графа":"Graph mode"} value={mode} onChange={e=>setMode(e.target.value)}>
+          <option value="overview">{ru?"Общий граф":"Overview"}</option>
+          <option value="impact">{ru?"Влияние изменения":"Change impact"}</option>
+        </select>
+        <button onClick={()=>download()}>↓ JSON</button>
+        <button onClick={()=>download(true)}>↓ SVG</button>
       </div>
+      {mode === "impact" && anchor && <details open>
+        <summary>{ru?"Влияние изменения":"Change impact"} · {anchor.label} · {impact.length}</summary>
+        <ol>{impact.map(s=><li key={s.id}>{s.parent} → {s.id} ({s.kind})</li>)}</ol>
+      </details>}
       {anchor&&props.onBranch&&["dead_end","hypothesis"].includes(anchor.kind)&&<details key={anchor.id}>
       <summary>{anchor.kind==="dead_end"?(ru?"Создать новую ветвь":"New branch"):(ru?"Завершить ветвь":"Record dead end")} · {anchor.label}</summary>
       <form className="p-actions" onSubmit={async e=>{
