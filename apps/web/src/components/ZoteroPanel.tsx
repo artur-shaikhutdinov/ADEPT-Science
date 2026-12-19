@@ -1,3 +1,5 @@
+import { ZoteroBatch } from "./ZoteroBatch.tsx";
+import type {ZoteroRow} from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 type Source = {
@@ -25,7 +27,18 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
   const [collections, setCollections] = useState<Result[]>([]),
     [collection, setCollection] = useState(""),
     [name, setName] = useState("");
-  const [records, list] = useState<Result[]>([]),
+  const [batch, group] = useState(false);
+  const [offset, page] = useState(0);
+  const searchPage = (start:number) => run(async()=>{
+    select("");
+    setFiles([]);
+    pick("");
+    const data = await call("search", { connection, query, start });
+    list(data);
+    page(start);
+    notify(data.length ? (start+1)+"–"+(start+data.length) : (ru?"Нет записей":"No results"));
+  });
+  const [records, list] = useState<ZoteroRow[]>([]),
     [key, select] = useState(""),
     [query, search] = useState("");
   const [files, setFiles] = useState<(Result & { server: string })[]>([]);
@@ -40,6 +53,8 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
   const connection = { channel, library };
   function reset() {
     setFiles([]);
+    page(0);
+    pick("");
     setCollections([]);
     setCollection("");
     setName("");
@@ -92,7 +107,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           <button onClick={clearPending}>{ru ? "Закрыть предупреждение" : "Dismiss warning"}</button>
         </div>
       </section>}
-      <fieldset disabled={busy || !!plan || !!pending} className="p-actions">
+      <fieldset disabled={busy || batch || !!plan || !!pending} className="p-actions">
         <select
           aria-label="Zotero"
           value={channel}
@@ -243,21 +258,14 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
         <input
           placeholder={ru ? "Поиск Zotero" : "Search Zotero"}
           value={query}
-          onChange={(e) => search(e.target.value)}
+          onChange={(e) => { search(e.target.value);page(0);select("");list([]);setFiles([]); }}
         />
-        <button
-          onClick={() =>
-            run(async () => {
-              select("");
-              setFiles([]);
-              const data = await call("search", { connection, query });
-              list(data);
-              notify(String(data.length));
-            })
-          }
-        >
-          {ru ? "Найти" : "Search"}
-        </button>
+        <button onClick={()=>searchPage(0)}>{ru ? "Найти" : "Search"}</button>
+        {offset>0 && <button onClick={()=>searchPage(offset-50)}>{ru?"Назад":"Previous"}</button>}
+        {records.length===50 && <button onClick={()=>searchPage(offset+50)}>{ru?"Далее":"Next"}</button>}
+        {!!records.length && <button onClick={()=>group(true)}>
+          {ru?"Выбрать несколько":"Select multiple"}
+        </button>}
         <select
           aria-label="Zotero item"
           value={key}
@@ -355,6 +363,14 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           {ru ? "Просмотр отправки" : "Preview upload"}
         </button>
       </fieldset>
+      {batch && <ZoteroBatch {...{records,ru,call,connection,run,reload}}
+        blocked={!!pending}
+        pending={id=>{
+          if(id===null) clearPending();
+          else {localStorage.setItem(pendingKey,id);setPending(id);}
+        }}
+        close={()=>{group(false);select("");setFiles([]);list([]);}}
+      />}
       {plan && (
         <section>
           <strong>

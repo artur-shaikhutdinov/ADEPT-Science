@@ -372,11 +372,12 @@ export class Zotero {
         .string()
         .max(256)
         .parse(p.query ?? "");
+      const start = z.number().int().min(0).max(10000000).parse(p.start ?? 0);
       const route = method === "zotero.search" ? "/items/top" : "/collections";
       const items = await (
         await this.request(
           base,
-          connection.library + route + "?limit=50&q=" + encodeURIComponent(q),
+          connection.library + route + "?limit=50&start=" + start + "&q=" + encodeURIComponent(q),
           headers,
         )
       ).json();
@@ -384,7 +385,7 @@ export class Zotero {
         key: item.key,
         version: item.version,
         title: item.data.title || item.data.name,
-        ...(method==="zotero.search" ? {citationId:this.linked(project,connection,server,item.key).citationId} : {}),
+        ...(method==="zotero.search" ? {server,citationId:this.linked(project,connection,server,item.key).citationId} : {}),
       }));
     }
     if (method !== "zotero.sync.preview")
