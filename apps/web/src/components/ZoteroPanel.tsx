@@ -13,6 +13,12 @@ type Props = {
   reload: () => Promise<void>;
 };
 export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
+  const pendingKey = "adept.zotero.pending." + projectId;
+  const [pending, setPending] = useState(() => localStorage.getItem(pendingKey));
+  function clearPending() {
+    localStorage.removeItem(pendingKey);
+    setPending(null);
+  }
   const [channel, choose] = useState("desktop"),
     [library, scope] = useState("users/0");
   const [collections, setCollections] = useState<Result[]>([]),
@@ -66,7 +72,25 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
   return (
     <details>
       <summary>Zotero · Desktop / Web</summary>
-      <fieldset disabled={busy || !!plan} className="p-actions">
+      {pending && !busy && <section>
+        <p role="alert">{ru
+          ? "Нет подтверждения операции. Проверьте квитанцию и запись в Zotero перед повторной отправкой."
+          : "No confirmation received. Check the receipt and the Zotero record before sending again."}</p>
+        <div className="p-actions">
+          <button onClick={() => run(async () => {
+            const result = await call("sync.receipt", {planId: pending});
+            if (!result) {
+              notify(ru ? "Локальная квитанция отсутствует. Запрос не повторялся." : "No local receipt. Nothing was resent.");
+              return;
+            }
+            await reload();
+            clearPending();
+            notify((ru ? "Подтверждено · " : "Confirmed · ") + (result.key || result.citeKey));
+          })}>{ru ? "Проверить квитанцию" : "Check receipt"}</button>
+          <button onClick={clearPending}>{ru ? "Закрыть предупреждение" : "Dismiss warning"}</button>
+        </div>
+      </section>}
+      <fieldset disabled={busy || !!plan || !!pending} className="p-actions">
         <select
           aria-label="Zotero"
           value={channel}
@@ -344,9 +368,12 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
               onClick={() =>
                 run(async () => {
                   try {
+                    localStorage.setItem(pendingKey, plan.planId);
+                    setPending(plan.planId);
                     const result = await call("sync.apply", {
                       planId: plan.planId,
                     });
+                    clearPending();
                     if (plan.kind === "collection") {
                       setCollections((old) => [
                         ...old.filter((x) => x.key !== result.key),
@@ -368,6 +395,11 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
                       (ru ? "Сохранено · " : "Saved · ") +
                         (result.key || result.citeKey),
                     );
+                  } catch (e) {
+                    // A rejected precondition is definitive. A lost response is not.
+                    if (e instanceof Error && /Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed/.test(e.message))
+                      clearPending();
+                    throw e;
                   } finally {
                     show(null);
                   }

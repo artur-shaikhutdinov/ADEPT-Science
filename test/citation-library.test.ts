@@ -52,5 +52,26 @@ test("BibTeX, stable source ID, explicit reading and citation update", (t) => {
     baseDigest: old.baseDigest,
   });
   assert.equal(get().allowed, true);
+  const view = get();
+  const bib = () => call("manuscript.export.source", {
+    ...id, expectedRevision: view.revision, baseDigest: view.baseDigest, mode: "final", format: "bib"
+  }).content;
+  assert.match(bib(), /@article\{key,/i);
+  assert.equal(bib(), call("citation.exportBibTeX", {}));
+  call("citation.create", {
+    source: {citeKey:"other", title:"Uncited", journal:"Measurements", arxiv:"2401.01234"},
+    citationId:"other", expectedRevision:0
+  });
+  assert.doesNotMatch(bib(), /Uncited/);
+  assert.match(call("citation.exportBibTeX", {}), /eprint=\{2401\.01234\}/);
+  const exported = call("citation.exportBibTeX", {});
+  const imported = call("citation.import.preview", {text: exported});
+  assert.equal(imported.length, 2);
+  assert.equal(imported.find(r => r.citeKey === "other").journal, "Measurements");
+  assert.equal(imported.find(r => r.citeKey === "other").arxiv, "2401.01234");
+  const extra = imported.find(r => r.citeKey === "other");
+  call("citation.update", {citationId:"other", expectedRevision:1, source:extra});
+  const second = call("citation.exportBibTeX", {});
+  assert.equal(call("citation.import.preview", {text:second}).find(r => r.citeKey === "other").arxiv, extra.arxiv);
   p.verify();
 });

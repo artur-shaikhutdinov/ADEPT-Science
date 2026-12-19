@@ -19,6 +19,7 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
     server = "test",
     writes = 0;
   const keys = new InMemoryKeychainBackend();
+  const receipts = path.join(dir, "host-receipts.sqlite");
   const zotero = new Zotero(keys, async (input, init) => {
     const url = String(input);
     const headers = new Headers(init!.headers);
@@ -47,7 +48,7 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
       version,
       data: { itemType: "book", title: "Source" },
     });
-  });
+  }, receipts);
   await zotero.connect("b".repeat(32));
   const input = {
     connection: { channel: "desktop", library: "users/0" },
@@ -60,13 +61,21 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
     zotero.rpc(project, "zotero.sync.apply", { planId }, crypto.randomUUID());
   const incoming = await plan();
   assert.equal(project.events.length, 0);
-  await apply(incoming);
+  const imported = await zotero.rpc(project, "zotero.sync.apply", {planId: incoming.planId}, "import-request");
+  paperRpc(project, "citation.confirmReading", {
+    citationId: "source", expectedRevision: 1, locator: "p. 3",
+  }, "read");
+  const unchanged = await plan();
+  const again = await zotero.rpc(project, "zotero.sync.apply", {planId: unchanged.planId}, "repeat-import");
+  assert.equal(again.revision, 2);
+  assert.deepEqual(again.read, ["p. 3"]);
+  assert.equal(project.events.length, 2);
   paperRpc(
     project,
     "citation.update",
     {
       citationId: "source",
-      expectedRevision: 1,
+      expectedRevision: 2,
       source: { citeKey: "source", title: "Updated" },
     },
     "edit",
@@ -80,11 +89,29 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
   await assert.rejects(apply(instance), /instance/);
   const pending = await plan();
   assert.equal(writes, 0);
-  await apply(pending);
+  const replay = (service: Zotero, planId: string, id = "zotero-" + planId) =>
+    service.rpc(project, "zotero.sync.apply", {planId}, id);
+  const [sent, duplicate] = await Promise.all([replay(zotero, pending.planId), replay(zotero, pending.planId)]);
+  assert.deepEqual(duplicate, sent);
+  assert.equal(writes, 1);
+  await assert.rejects(replay(zotero, incoming.planId, "zotero-" + pending.planId), /reused/);
   await assert.rejects(apply(pending), /Expired/);
   input.connection = { channel: "web", library: "users/1" };
   await apply(await plan());
   assert.equal(writes, 2);
+  zotero.close();
+  const offline = new Zotero(keys, async () => { throw Error("Unexpected network request"); }, receipts);
+  try {
+    assert.deepEqual(await replay(offline, pending.planId), sent);
+    assert.deepEqual(await replay(offline, unchanged.planId, "repeat-import"), again);
+    assert.deepEqual(await offline.rpc(project,"zotero.sync.receipt",{planId: pending.planId}),sent);
+    assert.equal(await offline.rpc(project,"zotero.sync.receipt",{planId: crypto.randomUUID()}),null);
+    assert.deepEqual(await replay(offline, incoming.planId, "import-request"), JSON.parse(JSON.stringify(imported)));
+    assert.equal(paperRpc(project, "citation.get", {citationId:"source"}).title, "Updated");
+    assert.equal(fs.readFileSync(receipts).includes(Buffer.from("b".repeat(32))), false);
+  } finally {
+    offline.close();
+  }
 });
 test("Collection changes require a preview, explicit approval and the correct remote version", async (t) => {
   const dir = fs.mkdtempSync(

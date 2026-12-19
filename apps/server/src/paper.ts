@@ -175,6 +175,17 @@ function candidate(project: Project, b: Binding) {
 }
 function bib(text: string) {
   const originals = originalRecords(text);
+  const preprints = new Map<string, string>();
+  if (/eprint/i.test(text)) {
+    const entries = new Cite(text, {forceType:"@bibtex/text", target:"@bibtex/entries+list",
+      generateGraph:false, strict:true, maxChainLength:10}).data;
+    const entry = z.object({label:z.string(), properties:z.record(z.string(), z.unknown())});
+    for (const {label, properties} of entry.array().parse(entries)) {
+      const archive = properties?.archiveprefix ?? properties?.eprinttype;
+      if (String(archive).toLowerCase() === "arxiv" && properties.eprint)
+        preprints.set(label, String(properties.eprint));
+    }
+  }
   return new Cite(text, {
     forceType: "@bibtex/text",
     maxChainLength: 10,
@@ -193,6 +204,7 @@ function bib(text: string) {
         .join(" and "),
       year: String(x.issued?.["date-parts"]?.[0]?.[0] ?? ""),
       journal: x["container-title"],
+      arxiv: preprints.get(x.id),
       doi: x.DOI,
       url: x.URL,
       original: originals.get(x.id) ?? new Cite(x).format("bibtex"),
@@ -275,7 +287,7 @@ export function paperRpc(
     return bib(z.string().max(4000000).parse(p.text));
   if (method === "citation.exportBibTeX")
     return citations()
-      .map((c) => c.resolvedBibTeX || c.original || bibEntry(c))
+      .map(bibEntry)
       .join("\n");
   if (method === "citation.import.apply") method = "citation.create";
   if (method.startsWith("citation.")) {
@@ -822,23 +834,27 @@ export function paperRpc(
     );
   }
 }
-function bibEntry(c: any) {
-  return (
-    "@misc{" +
-    c.citeKey +
-    ",\n" +
-    ["title", "authors", "year", "doi", "url"]
-      .map(
-        (k) =>
-          "  " +
-          (k === "authors" ? "author" : k) +
-          "={" +
-          escapeTex(c[k]) +
-          "}",
-      )
-      .join(",\n") +
-    "\n}"
-  );
+function bibEntry(c: z.infer<typeof sourceInput>) {
+  // A resolved entry may carry volume, pages and a publication type absent
+  // from the compact editor. Never reuse it after a metadata or key edit.
+  if (c.resolvedBibTeX) {
+    const parsed = bib(c.resolvedBibTeX);
+    const entry = parsed[0];
+    const fields = ["citeKey", "title", "authors", "year", "journal", "doi", "url", "arxiv"] as const;
+    if (parsed.length === 1 && entry && fields.every(k => k === "arxiv" || entry[k] === c[k])) {
+      const normalized = entry.resolvedBibTeX!.trimEnd();
+      return c.arxiv ? normalized.replace(/,?\s*}\s*$/, () =>
+        ",\n  archivePrefix={arXiv},\n  eprint={" + escapeTex(c.arxiv) + "}\n}") : normalized;
+    }
+  }
+  const values = {
+    title: c.title, author: c.authors, year: c.year, journal: c.journal,
+    doi: c.doi, url: c.url, eprint: c.arxiv, archivePrefix: c.arxiv ? "arXiv" : "",
+  };
+  const fields = Object.entries(values).filter(([,v]) => v)
+    .map(([k,v]) => "  " + k + "={" + escapeTex(v) + "}");
+  return "@" + (c.journal ? "article" : "misc") + "{" + c.citeKey + ",\n" +
+    fields.join(",\n") + "\n}";
 }
 function references(project: Project, sources: Record<string, string>) {
   return Object.values(sources).map((h) =>

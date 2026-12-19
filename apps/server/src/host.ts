@@ -224,7 +224,7 @@ export class HostServer {
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
-    this.zotero=new Zotero(new OsKeychainStore(path.join(this.hostDir,"bibliography")));
+    this.zotero=new Zotero(new OsKeychainStore(path.join(this.hostDir,"bibliography")), fetch, path.join(this.hostDir,"zotero-receipts.sqlite"));
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
   }
 
@@ -2682,6 +2682,7 @@ export class HostServer {
       this.wsServer.close(() => resolve());
     });
     try {
+      this.zotero.close();
       this.lock.close();
     } catch {}
   }

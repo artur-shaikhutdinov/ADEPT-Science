@@ -165,7 +165,9 @@ ipcMain.handle("desktop:comparison",async(event,projectId:string,md:string,json:
 })
 ipcMain.handle("desktop:library",async(event,projectId:string,action:string,params:Record<string,unknown>)=>{
   assertTrustedSender(event,"library")
-  const meta={projectId,requestId:randomUUID()}
+  const requestId = action === "sync.apply" && typeof params.planId === "string"
+    ? "zotero-" + params.planId : randomUUID()
+  const meta={projectId,requestId}
   if(action==="attach"){
     const pick=await dialog.showOpenDialog(win!,{properties:["openFile"],filters:[{name:"PDF",extensions:["pdf"]}]})
     if(pick.canceled)return null
@@ -181,7 +183,7 @@ ipcMain.handle("desktop:library",async(event,projectId:string,action:string,para
     if(typeof params.key!=="string"||!/^[a-zA-Z0-9]{16,128}$/.test(params.key))throw Error("Invalid Zotero key")
     return withLocalHostIpc(client=>client.request("zotero.connect",{key:params.key},meta))
   }
-  if(!["status","search","collections","pdf.list","pdf.import","sync.preview","sync.apply","sync.cancel"].includes(action))throw Error("Invalid library command")
+  if(!["status","search","collections","pdf.list","pdf.import","sync.preview","sync.apply","sync.cancel","sync.receipt"].includes(action))throw Error("Invalid library command")
   return withLocalHostIpc(client=>client.request("zotero."+action,params,meta))
 })
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
