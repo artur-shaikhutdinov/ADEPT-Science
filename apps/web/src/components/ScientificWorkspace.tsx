@@ -1280,6 +1280,11 @@ function Report({ refs }) {
   };
   const result = describe(a, b, report.allowed);
   const exportReport = async () => {
+    // Recheck both projects without running a second table join.
+    const latest = await rpc("graph.compare.v2", { refs, confirmed });
+    if (latest.reason === "open_blocking_objections") throw Error(t("inspector.compareObjection"));
+    if (JSON.stringify(latest.statuses) !== JSON.stringify(report.statuses))
+      throw Error(t("Статус результатов изменился. Обновите сравнение.", "Results changed. Refresh the comparison."));
     const { table, ...summary } = report;
     const data = {
       ...summary,
@@ -1331,7 +1336,7 @@ function Report({ refs }) {
           {t("stand.Confirmmatchingquantities")}
         </button>
       ) : (
-        report.reason && <p>⚠ {report.reason}</p>
+        report.reason && <p role="alert">⚠ {report.reason==="open_blocking_objections" ? t("inspector.compareObjection") : report.reason}</p>
       )}
       {report.quantity && (
         <>

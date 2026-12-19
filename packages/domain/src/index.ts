@@ -1,5 +1,5 @@
 import { impactTree } from "./impact.ts";
-import {publicationEvents} from "../../contracts/src/browser.ts";
+import {comparisonBlocker, publicationEvents} from "../../contracts/src/browser.ts";
 import {
   adversarialReviewSchema, deduplicateScientificChecks,
   bindingId as defaultBindingId,
@@ -1516,9 +1516,7 @@ export function compareAttempts(
         ]);
   const la = quantities(a),
     rb = quantities(b);
-  const blocked = [left, right].some(
-    side => !side.checks.length || side.checks.some(c => c.blocking && !c.passed),
-  );
+  const blocked = comparisonBlocker([left,right]);
   for (const k of new Set([...la.map(q => key(a, q)), ...rb.map(q => key(b, q))])) {
     const ls = la.filter(q => key(a, q) === k),
       rs = rb.filter(q => key(b, q) === k);
@@ -1530,7 +1528,7 @@ export function compareAttempts(
         : !l || !r
           ? "unmatched"
           : blocked
-            ? "failed_checks"
+            ? blocked
             : l.value == null || r.value == null
               ? "missing_value"
               : undefined;

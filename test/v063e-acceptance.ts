@@ -47,6 +47,9 @@ try {
     assert.equal((await create()).snapshotId,snapshot.snapshotId);
     const {snapshotId}=snapshot;
     assert.equal((await hostCall(host,"comparison.snapshot.verify",{snapshotId},id)).integrity,"verified");
+    const checked=await hostCall(host,"comparison.snapshot.sources",{snapshotId},id);
+    assert.deepEqual(checked.sides.map(side=>side.state),["candidate_pending","candidate_pending"]);
+    assert.ok(checked.sides.every(side=>!side.ref));
     const manuscriptId="snapshot-test";
     await client.request("manuscript.document.create",{manuscriptId,expectedRevision:0,
       document:{title:"A/B",text:"{{comparison:"+snapshotId+"}}"}},{projectId:id,requestId:"snapshot-test"});
@@ -64,6 +67,23 @@ try {
       assert.deepEqual(JSON.parse(copy.bytes(snapshotId).toString()),snapshot.report);
     } finally { copy.close(); }
     console.log("PASS comparison snapshot replay, verification and directory transfer");
+    const reviewId="table-review",objectionId="table-objection";
+    await client.request("review.record",{
+      reviewId,attempt:"TABLE1",reviewerProfileId:"kimi",verdict:"request-changes",
+      summary:"Check table source",evidenceDigests:[refs[0].digest],
+      objections:[{objectionId,severity:"blocking",category:"numerical",summary:"Check keys"}],
+    },{projectId:id,requestId:"table-review"});
+    const held=await hostCall(host,"graph.compare.v2",{refs,query},id);
+    assert.equal(held.reason,"open_blocking_objections");
+    assert.equal(held.table,undefined);
+    await assert.rejects(client.request("comparison.snapshot.create",{refs,query},
+      {projectId:id,requestId:"table-held"}),/comparison|objection/i);
+    assert.equal((await create()).snapshotId,snapshotId);
+    await client.request("review.objection.decide",{
+      reviewId,objectionId,status:"addressed",reason:"Keys verified",resolvedByAttempt:"TABLE1",
+    },{projectId:id,requestId:"keys-verified"});
+    assert.equal((await hostCall(host,"graph.compare.v2",{refs},id)).allowed,true);
+    console.log("PASS objection blocks new comparisons without invalidating prior snapshots");
   } finally {client.close()}
   const lab = await hostCall(host, "host.sample.open", { kind: "manuscript" });
   assert.notEqual(lab.projectId, id);

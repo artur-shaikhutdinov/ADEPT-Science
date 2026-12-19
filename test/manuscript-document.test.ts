@@ -9,7 +9,7 @@ import { Project } from "../packages/storage/src/index.ts";
 import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
 import { researchRpc } from "../apps/server/src/manuscript.ts";
 import { paperInbox } from "../apps/server/src/paperInbox.ts";
-import { paperRpc } from "../apps/server/src/paper.ts";
+import { paperRpc, snapshotEvidence, refreshComparisonSide } from "../apps/server/src/paper.ts";
 test("E: two linked results remain frozen until an atomic author decision, export and replay", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-paper-"));
   let p = new Project(path.join(dir, "project"));
@@ -47,6 +47,8 @@ test("E: two linked results remain frozen until an atomic author decision, expor
     },
     "create",
   );
+  const originalSide = snapshotEvidence(p,{attemptId:"R1",artifactId:"period"}).binding;
+  assert.equal(refreshComparisonSide(p,originalSide).state,"current");
   const keys = ["period", "trajectory"];
   for (const key of keys)
     run("bind", { binding: { key, attemptId: "R1", artifactId: key } });
@@ -56,6 +58,7 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   assert.equal(read().allowed, true);
   assert.match(read().rendered, /3\.14159/);
   await runOscillatorWorkflow(p, { attemptId: "R2", stiffnessNm: 9 });
+  assert.equal(refreshComparisonSide(p,originalSide).ref,undefined);
   assert.deepEqual(tasks(), [["stale", 2]]);
   assert.equal(read().allowed, false);
   assert.throws(() => run("export", { dest: path.join(dir, "final") }));
@@ -65,6 +68,8 @@ test("E: two linked results remain frozen until an atomic author decision, expor
   );
   assert.throws(() => run("export.source", { format: "tex", mode: "final" }));
   accept("R2");
+  assert.equal(refreshComparisonSide(p,originalSide).ref?.attemptId,"R2");
+  assert.equal(originalSide.attemptId,"R1");
   assert.deepEqual(tasks(), [["replacement", 2]]);
   run("proposeUpdate", { keys });
   assert.deepEqual(tasks(), [["proposal", 2]]);

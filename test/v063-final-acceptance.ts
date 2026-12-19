@@ -14,7 +14,7 @@ const cases:[string,Checks][]=[
   ["Large tables",{gib1:["observations 1048576","CSV 1048576","verified","corrupt block detected"],gib5:["observations 5242880","CSV 5242880","verified","corrupt block detected"]}],
   ["Calibration",{unit:["four block models agree","CAL1 weighted SciPy","cancel import and calibration"]}],
   ["Units",{unit:["Metrology preserves absolute vs interval","mixed-unit SI normalization"]}],
-  ["Comparisons",{stand:["PASS TABLE1 TABLE2","PASS TIME1 TIME2","PASS bidirectional exact figure/table comparison","PASS mixed GUI"]}],
+  ["Comparisons",{electron:["PASS objection blocks new comparisons without invalidating prior snapshots"],stand:["PASS TABLE1 TABLE2","PASS TIME1 TIME2","PASS bidirectional exact figure/table comparison","PASS mixed GUI"]}],
   ["Workbench",{stand:["PASS fixed history and tab scrolling","PASS active and background tabs, permanent chat"]}],
   ["Editor",{electron:["PASS editor open, save and host readback","PASS concurrent draft conflict and manual merge","PASS cross-project manuscript inbox navigation","PASS live manuscript inbox stale, replacement, proposal and resolution"],layout:[]}],
   ["P1-07",{electron:["PASS live R1, independent input edit, stale, draft, R2 review and author decision","PASS linked publication PDFs for both revisions","PASS rendered PDF pages and navigation"]}],

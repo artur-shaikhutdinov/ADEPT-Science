@@ -1,3 +1,4 @@
+import { ComparisonRefresh } from "./ComparisonRefresh.tsx";
 import { PdfReader } from "./PdfReader.tsx";
 import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
@@ -12,9 +13,10 @@ type Props = {
   ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
+  replaceSnapshot:(from:string,to:string)=>number;
   refresh: () => void;
 };
-export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
+export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading,openPdf]=useState<{citationId:string;digest:string;bytes:Uint8Array}>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{snapshotId:string;sequence:number;label:string}[]>([]);
@@ -102,6 +104,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
               setTimeout(()=>URL.revokeObjectURL(a.href),1000);
             }catch(e:any){report(e.message)}
           }}>↓ JSON</button>
+          <ComparisonRefresh id={s.snapshotId} ru={ru} rpc={rpc} replace={replaceSnapshot}/>
         </div>)}
       </details>
       <button disabled={!records.length} onClick={async()=>{

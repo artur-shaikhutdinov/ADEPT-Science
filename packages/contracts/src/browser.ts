@@ -1213,6 +1213,15 @@ export type ComparisonAttemptSide = {
   openObjections: ReviewObjection[];
 };
 
+// Stale results may still be compared for diagnosis. Blocking objections and
+// failed checks apply equally to the compact inspector and cross-project reports.
+export function comparisonBlocker(sides: readonly (ComparisonAttemptSide | null)[]) {
+  if (sides.some(side => side?.openObjections.length)) return "open_blocking_objections";
+  if (sides.some(side => side && (!side.checks.length || side.checks.some(c => c.blocking && !c.passed))))
+    return "failed_checks";
+  return undefined;
+}
+
 export type ComparisonReport = {
   projectId: string;
   bindingId: string;

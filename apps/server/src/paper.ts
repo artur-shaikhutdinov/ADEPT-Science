@@ -200,6 +200,24 @@ function candidate(project: Project, b: Binding) {
   if (status(project, next) !== "current") conflict();
   return next;
 }
+// Reuse the manuscript acceptance policy and semantic match, including
+// uniqueness. A missing project must never silently resolve to the owner.
+export function refreshComparisonSide(project: Project, previous: Binding) {
+  const state = status(project, previous);
+  let binding = previous;
+  if (state !== "current") {
+    try { binding = candidate(project, previous); }
+    catch { return {state}; }
+  }
+  const artifact = project.results.get(binding.attemptId)?.artifacts.find(a => a.artifactId === binding.artifactId);
+  if (!artifact || status(project, binding) !== "current") return {state};
+  return {
+    state, ref: {
+      projectId:project.projectId, attemptId:binding.attemptId, artifactId:binding.artifactId,
+      inputRevision:binding.inputRevision, digest:binding.artifactDigest, kind:binding.kind, label:artifact.label,
+    },
+  };
+}
 function bib(text: string) {
   const originals = originalRecords(text);
   const preprints = new Map<string, string>();

@@ -50,7 +50,8 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
-import { snapshotEvidence } from "./paper.ts";
+import { comparisonBlocker } from "../../../packages/contracts/src/browser.ts";
+import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
 import { lookupSnapshot, replaySnapshot, snapshotInput, storeSnapshot } from "./comparisonSnapshot.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
@@ -735,6 +736,17 @@ export class HostServer {
         .filter(e=>e.type==="ComparisonSnapshotCreated")
         .map(e=>({snapshotId:e.data.digest,sequence:e.seq,label:e.data.label}))
     }
+    if(req.method==="comparison.snapshot.sources"){
+      const {report}=lookupSnapshot(this.requireProject(projectId).project,p)
+      const sides=report.refs.map((ref:any,index:number)=>{
+        const binding=report.evidence?.[index]?.binding
+        if(!binding) return {state:"unresolved"}
+        const rt=this.projects.get(ref.projectId)
+        if(!rt || rt.project.projectId!==ref.projectId) return {state:"missing_source"}
+        return refreshComparisonSide(rt.project,binding)
+      })
+      return {sides}
+    }
     if(req.method==="comparison.snapshot.get"||req.method==="comparison.snapshot.verify"){
       const snapshot=lookupSnapshot(this.requireProject(projectId).project,p)
       return req.method==="comparison.snapshot.get"?snapshot:{snapshotId:snapshot.snapshotId,integrity:"verified"}
@@ -771,9 +783,10 @@ export class HostServer {
         : [ref.projectId, "artifact", ref.attemptId, ref.artifactId])
       if(identity(refs[0])===identity(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
       const [a,b]:any[]=sides.map(s=>s.artifact)
-      const allowed=sides.every(s=>!s.status||(s.status.checks.length&&s.status.checks.every(c=>!c.blocking||c.passed)))
+      const blocker=comparisonBlocker(sides.map(s=>s.status))
+      const allowed=!blocker
       const report:any={schema:"adept.comparison.v2",ownerProjectId:owner.projectId,refs,sequence:projects.map(x=>x.events.length),statuses:sides.map(s=>s.status),allowed}
-      if(!allowed)report.reason="failed_checks"
+      if(blocker)report.reason=blocker
       if(a.kind===b.kind&&a.kind==="quantity"&&allowed){
         if(a.value==null||b.value==null)report.reason="missing_value"
         else if(!(a.semanticId&&a.semanticId===b.semanticId)&&!p.confirmed)report.reason="confirm_semantics"

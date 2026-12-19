@@ -75,6 +75,7 @@
   "inspector.tabGraph": "Graph & Reviews",
   "inspector.tabNotebook": "Notebook Trace",
   "inspector.filterPlaceholder": "Filter attempts…",
+  "inspector.compareObjection": "Quantitative comparison is unavailable until blocking objections are resolved.",
   "inspector.compareTitle": "Side-by-side comparison",
   "inspector.approximate": "Approximate coordinates from SVG",
   "inspector.deltaPeriod": "Δ Period",

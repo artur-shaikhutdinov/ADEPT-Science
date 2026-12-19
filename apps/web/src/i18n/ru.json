@@ -75,6 +75,7 @@
   "inspector.tabGraph": "Граф и рецензии",
   "inspector.tabNotebook": "Трасса блокнота",
   "inspector.filterPlaceholder": "Фильтр попыток…",
+  "inspector.compareObjection": "Количественное сравнение недоступно. Сначала рассмотрите блокирующие возражения.",
   "inspector.compareTitle": "Сравнение бок о бок",
   "inspector.approximate": "Приближённые координаты из SVG",
   "inspector.deltaPeriod": "Δ Период",

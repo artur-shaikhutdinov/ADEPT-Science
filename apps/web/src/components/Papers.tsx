@@ -7,6 +7,7 @@ import katex from "katex";
 import {
   templates,
   templateNames,
+  scan,
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
 import { PdfReader } from "./PdfReader.tsx";
@@ -815,6 +816,16 @@ export function Editor({ desk: d }: { desk: any }) {
           </div>
         )}
       <PaperLibrary
+        key={v.manuscriptId}
+        replaceSnapshot={(from,to)=>{
+          const editor=cm.current;
+          if(!editor || busy) throw Error(ru?"Редактор занят":"Editor busy");
+          const changes=scan(editor.state.doc.toString())
+            .filter(t=>t.type==="comparison" && t.key===from)
+            .map(t=>({from:t.at,to:t.at+t.raw.length,insert:"{{comparison:"+to+"}}"}));
+          if(changes.length) editor.dispatch({changes});
+          return changes.length;
+        }}
         projectId={d.pid}
         rpc={rpc}
         ru={ru}
