@@ -25,6 +25,12 @@ try {
   const cliRoot = path.join(dir, "cli-project");
   const created = cli("manuscript", "create", cliRoot, "IPC");
   assert.equal(cli("manuscript", "list", cliRoot)[0].manuscriptId, created.manuscriptId);
+  const bibFile=path.join(dir,"input.bib");
+  fs.writeFileSync(bibFile,"@article{testkey,title={Model {ABC}},year={2000}}");
+  assert.equal(cli("citation","import",cliRoot,bibFile,"--preview")[0].citeKey,"testkey");
+  assert.equal(cli("citation","import",cliRoot,bibFile).imported.length,1);
+  const bibPath=cli("citation","export",cliRoot,dir).file;
+  assert.match(fs.readFileSync(bibPath,"utf8"),/testkey/);
   const sample = await hostCall(host, "host.sample.open", { kind: "gallery" });
   const id = sample.projectId;
   const lab = await hostCall(host, "host.sample.open", { kind: "manuscript" });

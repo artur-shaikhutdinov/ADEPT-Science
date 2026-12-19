@@ -19,6 +19,8 @@ test("BibTeX, stable source ID, explicit reading and citation update", (t) => {
     text: "@article{key,title={Model {ABC}},author={Smith, John},year={2000},doi={10.0000/example}}",
   });
   assert.equal(source.citeKey, "key");
+  assert.equal(source.original,"@article{key,title={Model {ABC}},author={Smith, John},year={2000},doi={10.0000/example}}");
+  assert.throws(()=>call("citation.import.preview",{text:source.original+"\n"+source.original}),/Duplicate BibTeX key/);
   const citationId = "stable-id";
   call("citation.create", { source, citationId, expectedRevision: 0 });
   assert.throws(() =>

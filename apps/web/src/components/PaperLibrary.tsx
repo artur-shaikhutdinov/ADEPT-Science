@@ -26,7 +26,22 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
     [title, name] = useState(""),
     [authors, author] = useState(""),
     [year, date] = useState(""),
+    [arxiv, setArxiv] = useState(""),
     [doi, identify] = useState("");
+  const [comparison, show] = useState<{
+    citationId:string; revision:number; provider:string; id:string;
+    comparisons:{field:string;local:string;remote:string;status:string}[];
+  }>();
+  const [pending, checking] = useState("");
+  async function verify(c:Entry,provider:string){
+    checking(c.citationId);
+    report("");
+    show(undefined);
+    try {
+      show(await rpc("citation.verify",{citationId:c.citationId,expectedRevision:c.revision,provider}));
+    } catch(e:any){ report(e.message); }
+    finally { checking(""); }
+  }
   const load = async () => set(await rpc("library.search"));
   useEffect(() => {
     load().catch((e) => report(e.message));
@@ -59,6 +74,16 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
       <summary>
         {ru ? "Источники" : "References"} · {records.length}
       </summary>
+      <button disabled={!records.length} onClick={async()=>{
+        try {
+          const bib = await rpc("citation.exportBibTeX");
+          const a=document.createElement("a");
+          a.href=URL.createObjectURL(new Blob([bib],{type:"application/x-bibtex;charset=utf-8"}));
+          a.download="references.bib";
+          a.click();
+          setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+        } catch(e:any){ report(e.message); }
+      }}>{ru?"Скачать библиотеку":"Download library"} · BibTeX</button>
       {native && (
         <ZoteroPanel
           key={projectId}
@@ -96,9 +121,10 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
             placeholder="DOI"
             onChange={(e) => identify(e.target.value)}
           />
+          <input placeholder="arXiv ID" value={arxiv} onChange={e=>setArxiv(e.target.value)}/>
           <button
             disabled={!key || !title}
-            onClick={() => create({ citeKey: key, title, authors, year, doi })}
+            onClick={() => create({ citeKey: key, title, authors, year, doi, arxiv })}
           >
             {ru ? "Добавить" : "Add"}
           </button>
@@ -153,7 +179,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
       {error && <p role="alert">{error}</p>}
       {records
         .filter((c) =>
-          [c.title, c.citeKey, c.authors, c.doi]
+          [c.title, c.citeKey, c.authors, c.doi, c.arxiv]
             .join(" ")
             .toLowerCase()
             .includes(search.toLowerCase()),
@@ -163,6 +189,22 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
           <article key={c.citationId}>
             <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} ·
             rev {c.revision}
+            {(c.doi || c.arxiv) && <details>
+              <summary>{ru?"Сверить метаданные":"Compare metadata"}</summary>
+              <p>{ru?"Сервис получит только DOI или arXiv ID. Сверка не подтверждает прочтение.":"Only the DOI or arXiv ID is sent. Reading confirmation is separate."}</p>
+              <div className="p-actions">
+              {[...(c.doi?["Crossref","DataCite"]:[]),...(c.arxiv?["arXiv"]:[])].map(provider=>
+                <button key={provider} disabled={!!pending} onClick={()=>verify(c,provider)}>{provider}</button>)}
+              {pending===c.citationId && <span role="status">…</span>}
+              </div>
+              {comparison?.citationId===c.citationId && comparison.revision===c.revision && <div aria-live="polite">
+                <strong>{comparison.provider} · {comparison.id}</strong>
+                {comparison.comparisons.map(x=><p key={x.field} style={{overflowWrap:"anywhere"}}>
+                  <b>{ru?({title:"Название",year:"Год",authors:"Авторы",journal:"Издание"} as Record<string,string>)[x.field]:x.field}</b>
+                  {" · "}{x.status==="match"?"✓ "+x.local:(x.local||"—")+" → "+(x.remote||"—")}
+                </p>)}
+              </div>}
+            </details>}
             <div className="p-actions">
               {native && (
                 <button

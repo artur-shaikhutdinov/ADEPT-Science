@@ -4,7 +4,9 @@
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
 
-## V-06.3-E · Linked manuscripts (in development)
+## V-06.3-E · Linked manuscripts ([draft PR #48](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/48))
+
+Review BibTeX with `adept citation import PROJECT FILE.bib --preview`. Omit `--preview` to import records. The importer stops at the first conflict and reports how many entries were saved. Use `adept citation export PROJECT DIRECTORY` to create a new `references.bib`. Compare a source with `adept citation verify PROJECT ID [Crossref|DataCite|arXiv]` or select **Compare metadata** in References. This sends the identifier to the selected service and displays field differences. Reading confirmation remains a separate author decision.
 
 Based on [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45). The Manuscript inspector opens a versioned Markdown editor in the Scientific Workbench. Try the isolated Linked manuscript tutorial to inspect an accepted oscillator result, its trajectory and the associated table. A new scientific decision leaves quoted values unchanged until an author approves the update.
 

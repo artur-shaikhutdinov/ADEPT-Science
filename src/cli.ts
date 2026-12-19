@@ -59,6 +59,42 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if(cmd==="citation"&&(args[0]==="import"||args[0]==="export")){
+      const [action,root,target,option]=args
+      if(!target)throw Error("adept citation import PROJECT FILE.bib [--preview] | export PROJECT DIRECTORY")
+      const fs=await import("node:fs/promises")
+      const {projectId}=await openProject(client,root)
+      if(action==="export"){
+        const text=await client.request("citation.exportBibTeX",{},{projectId})
+        const file=path.resolve(target,"references.bib")
+        await fs.mkdir(path.dirname(file),{recursive:true})
+        await fs.writeFile(file,text,{flag:"wx"})
+        return {file}
+      }
+      if(option&&option!=="--preview")throw Error("Unknown import option")
+      if((await fs.stat(target)).size>4000000)throw Error("BibTeX import exceeds 4 MB")
+      const text=await fs.readFile(target,"utf8")
+      const records=await client.request("citation.import.preview",{text},{projectId})
+      if(option==="--preview")return records
+      const imported=[]
+      for(const source of records){
+        const citationId=randomUUID()
+        try{
+          await client.request("citation.import.apply",{source,citationId,expectedRevision:0},{projectId,requestId:randomUUID()})
+          imported.push({citationId,citeKey:source.citeKey})
+        }catch(error){
+          throw Error("Imported "+imported.length+" of "+records.length+" records. Stopped at "+source.citeKey+". "+String(error))
+        }
+      }
+      return {imported}
+    }
+    if(cmd==="citation"&&args[0]==="verify"){
+      const [,root,citationId,provider]=args
+      if(!citationId)throw Error("adept citation verify PROJECT ID [Crossref|DataCite|arXiv]")
+      const {projectId}=await openProject(client,root)
+      const source=await client.request("citation.get",{citationId},{projectId})
+      return await client.request("citation.verify",{citationId,expectedRevision:source.revision,provider:provider??(source.doi?"Crossref":"arXiv")},{projectId})
+    }
     if(cmd==="citation"&&args[0]==="attach"){
       const [,root,citationId,file]=args
       if(!file)throw Error("adept citation attach PROJECT ID FILE.pdf")

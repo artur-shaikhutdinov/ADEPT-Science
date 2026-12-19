@@ -49,6 +49,7 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
+import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
@@ -815,6 +816,16 @@ export class HostServer {
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
+    if (req.method === "citation.verify") {
+      const {citationId,expectedRevision,provider}=metadataRequest.parse(p);
+      const project=this.requireProject(projectId).project;
+      const read=()=>paperRpc(project,"citation.get",{citationId});
+      const source=read();
+      if(source.revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
+      const result=await checkMetadata(source,provider);
+      if(read().revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
+      return result;
+    }
     if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
       return paperRpc(this.requireProject(projectId).project,req.method,p,requestId)
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {

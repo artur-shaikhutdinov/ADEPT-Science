@@ -24,6 +24,7 @@ import {
 import type { Project } from "../../../packages/storage/src/index.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
+import { originalRecords } from "./bibRecords.ts";
 import "@citation-js/plugin-bibtex";
 type Doc = ManuscriptDocument & {
   manuscriptId: string;
@@ -169,6 +170,7 @@ function candidate(project: Project, b: Binding) {
   return next;
 }
 function bib(text: string) {
+  const originals = originalRecords(text);
   return new Cite(text, {
     forceType: "@bibtex/text",
     maxChainLength: 10,
@@ -189,7 +191,8 @@ function bib(text: string) {
       journal: x["container-title"],
       doi: x.DOI,
       url: x.URL,
-      original: new Cite(x).format("bibtex"),
+      original: originals.get(x.id) ?? new Cite(x).format("bibtex"),
+      resolvedBibTeX: new Cite(x).format("bibtex"),
     }),
   );
 }
@@ -267,8 +270,9 @@ export function paperRpc(
     return bib(z.string().max(4000000).parse(p.text));
   if (method === "citation.exportBibTeX")
     return citations()
-      .map((c) => c.original || bibEntry(c))
+      .map((c) => c.resolvedBibTeX || c.original || bibEntry(c))
       .join("\n");
+  if (method === "citation.import.apply") method = "citation.create";
   if (method.startsWith("citation.")) {
     const id = logical.parse(p.citationId),
       old = sources.get(id);

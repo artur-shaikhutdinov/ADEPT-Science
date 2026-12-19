@@ -29,6 +29,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
+      '@xmldom/xmldom':
+        specifier: 0.8.15
+        version: 0.8.15
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0

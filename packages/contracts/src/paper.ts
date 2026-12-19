@@ -39,6 +39,7 @@ export const sourceInput = z.strictObject({
   url: z.string().default(""),
   arxiv: z.string().default(""),
   original: z.string().default(""),
+  resolvedBibTeX: z.string().optional(),
 });
 export type CitationRecord = z.infer<typeof sourceInput>;
 export const bindingInput = z.strictObject({
