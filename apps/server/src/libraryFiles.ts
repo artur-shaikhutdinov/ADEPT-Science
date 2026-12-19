@@ -124,13 +124,24 @@ export async function importPdf(
 }
 export async function attachmentRpc(project: Project, method: string, p: any) {
   project.assertHealthy();
-  const records = project.events
-    .filter((e) => e.type === "LibraryAttachmentRegistered")
+  const material = method === "library.attachment.materials";
+  const matches = project.events.filter(e => {
+    if (e.type !== "LibraryAttachmentRegistered") return false;
+    const meta = e.data.data as {materialKind?:string;citationId?:string};
+    return !!meta.materialKind === material && (!material || meta.citationId === p.citationId);
+  });
+  const start = material ? z.number().int().nonnegative().parse(p.start ?? 0) : 0;
+  const records = (material ? matches.slice(start,start+5) : matches)
     .map((e) => JSON.parse(project.bytes(String(e.data.digest)).toString()));
   if (method === "library.attachment.list")
-    return records.filter((r) => r.citationId === p.citationId);
+    return records.filter((r) => r.citationId === p.citationId && r.mediaType === "application/pdf");
+  if (method === "library.attachment.materials")
+    return {
+      items:records.filter(r=>r.citationId === p.citationId && ["note","annotation"].includes(r.kind)),
+      next:start+records.length<matches.length ? start+records.length : null,
+    };
   const item = records.find(
-    (r) => r.attachmentId === p.attachmentId && r.pdfDigest === p.pdfDigest,
+    (r) => r.mediaType === "application/pdf" && r.attachmentId === p.attachmentId && r.pdfDigest === p.pdfDigest,
   );
   if (!item) throw Error("Unknown PDF attachment");
   const file = cas(project, item.pdfDigest);

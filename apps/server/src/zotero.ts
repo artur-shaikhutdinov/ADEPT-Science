@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import {materialInput, materialChange, registerMaterial} from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
 import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -19,6 +20,7 @@ const config = z.strictObject({
 });
 const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
 const preview = z.union([
+  materialInput.extend({connection:config}),
   z.strictObject({
     connection: config,
     kind: z.literal("collection"),
@@ -79,6 +81,12 @@ export class Zotero {
     if (running) return running.result;
     if (previous) {
       const receipt = JSON.parse(String(previous.receipt));
+      if (receipt.materialId) {
+        const material = project.events.find(e=>e.type==="LibraryAttachmentRegistered" &&
+          e.data.nodeId === "paper:material:"+receipt.materialId);
+        if (!material) throw Error("Missing imported material");
+        return JSON.parse(project.bytes(String(material.data.digest)).toString());
+      }
       if (!receipt.citationDigest) return receipt;
       const entry = project.events.find(e => e.data.digest === receipt.citationDigest &&
         (e.type === "CitationRevisionRecorded" || e.type === "CitationReadingConfirmed"));
@@ -93,7 +101,9 @@ export class Zotero {
     this.plans.delete(planId);
     const result = this.applyPlan(project, plan, requestId).then(value => {
       let receipt: unknown = value;
-      if (plan.input.direction === "import") {
+      if (plan.input.direction === "import" && "parent" in plan.input) {
+        receipt = {materialId:value.attachmentId};
+      } else if (plan.input.direction === "import") {
         const entry = project.events.find(e => {
           if (e.type !== "CitationRevisionRecorded" && e.type !== "CitationReadingConfirmed") return false;
           const meta = e.data.data as {logicalId:string;revision:number};
@@ -210,6 +220,18 @@ export class Zotero {
     }
     const connection = config.parse(p.connection);
     const { base, headers, server } = await this.access(connection);
+    if (method === "zotero.material.list") {
+      const parent = objectKey.parse(p.parent);
+      const kind = z.enum(["note","annotation"]).parse(p.kind);
+      const start = z.number().int().min(0).max(1000000).parse(p.start ?? 0);
+      const route = connection.library+"/items/"+parent+"/children?itemType="+kind+"&limit=50&start="+start;
+      const children = await (await this.request(base,route,headers)).json();
+      return {items:children.filter((r:any)=>r.data?.itemType===kind && !r.data.deleted &&
+        r.data.parentItem===parent && (kind==="note" || r.data.annotationType==="highlight"))
+        .map((r:any)=>({key:objectKey.parse(r.key),version:r.version,
+          summary:String(r.data.note ?? r.data.annotationText ?? "").slice(0,160)})),
+        next:children.length===50 ? start+50 : null, server};
+    }
     if (method === "zotero.pdf.list" || method === "zotero.pdf.import") {
       const parent = objectKey.parse(p.parent);
       const items = connection.library + "/items/";
@@ -333,7 +355,7 @@ export class Zotero {
       throw Error("Unsupported Zotero action");
     const input = preview.parse(p);
     const { key, direction } = input;
-    const collection = "kind" in input;
+    const collection = "kind" in input && input.kind === "collection";
     const route = collection ? "/collections/" : "/items/";
     const item = key
       ? await (
@@ -348,7 +370,18 @@ export class Zotero {
     )
       throw Error("Invalid Zotero object");
     const remote = item?.data;
-    if (collection) {
+    if ("parent" in input) {
+      if (input.key && (input.server !== server || input.expectedVersion !== item.version))
+        throw Error("Zotero material changed. Reload the list.");
+      const citation = paperRpc(project,"citation.get",{citationId:input.citationId});
+      const change = materialChange(input,remote);
+      const planId = randomUUID();
+      this.plans.set(planId,{projectId:project.projectId,input,server,revision:citation.revision,
+        version:item?.version ?? 0,change,expires:now+300000});
+      return {planId,server,version:item?.version,before:input.direction==="send" && remote
+        ? {note:remote.note} : null,change};
+    }
+    if ("kind" in input) {
       const planId = randomUUID();
       const change = { name: input.name };
       this.plans.set(planId, {
@@ -441,7 +474,7 @@ export class Zotero {
 
   private async applyPlan(project: Project, plan: Plan, requestId: string) {
     const { connection, key, direction } = plan.input;
-    const collection = "kind" in plan.input;
+    const collection = "kind" in plan.input && plan.input.kind === "collection";
     const citationId =
       "citationId" in plan.input ? plan.input.citationId : undefined;
     const { headers, server, base } = await this.access(
@@ -456,6 +489,12 @@ export class Zotero {
         await this.request(base, route + "/" + key, headers)
       ).json();
       if (remote.version !== plan.version) throw Error("Zotero conflict");
+      if ("parent" in plan.input) {
+        if (remote.key !== key || canonical(materialChange(plan.input,remote.data)) !== canonical(plan.change))
+          throw Error("Zotero material changed");
+        return registerMaterial(project,plan.input,plan.revision,plan.version,
+          digest(canonical([connection,server])),plan.change,requestId);
+      }
       if (plan.revision) {
         const current = paperRpc(project, "citation.get", {citationId});
         if (current.revision !== plan.revision) throw Error("Citation changed");

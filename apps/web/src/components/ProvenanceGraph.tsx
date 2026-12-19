@@ -328,15 +328,20 @@ export function ProvenanceGraph(props: Props) {
         },
       };
     });
+    const deadEnds = new Set(keptNodes.filter(n => n.kind === "dead_end").map(n => n.id));
     const rfEdges: Edge[] = graph.edges
       .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (!scope || scope.edgeIds.has(e.id)) && (mode !== "impact" || impactEdges.has(e.id)))
       .map(e => ({
         id: e.id,
         source: impactEdges.get(e.id)?.source ?? e.from,
         target: impactEdges.get(e.id)?.target ?? e.to,
-        markerEnd: mode==="impact" ? {type:MarkerType.ArrowClosed} : undefined,
+        markerEnd: mode==="impact" || deadEnds.has(e.from) || deadEnds.has(e.to) ? {type:MarkerType.ArrowClosed} : undefined,
         animated: String(e.kind) === "blocks" || String(e.kind) === "reviewed_by",
-        style: { stroke: "var(--border-strong)",strokeDasharray:["branchedFrom","supersedes"].includes(e.kind)?"5 4":undefined },
+        style: {
+          stroke: deadEnds.has(e.from) || deadEnds.has(e.to) ? "var(--text-secondary)" : "var(--border-strong)",
+          strokeDasharray: deadEnds.has(e.from) || deadEnds.has(e.to) ||
+            ["branchedFrom","supersedes"].includes(e.kind) ? "5 4" : undefined,
+        },
       }));
     return { nodes: rfNodes, edges: rfEdges };
   }, [graph, anchorId, depth, selectedAttemptId, locale, mode, impact, scope]);
@@ -485,8 +490,11 @@ export function ProvenanceGraph(props: Props) {
           aria-label={ru?"Объект графа":"Graph root"} value={root?.id ?? ""}
           onChange={e=>{changeView({mode,rootId:e.target.value});setFocusedNodeId(e.target.value)}}>
           {!roots.length && <option value="">{ru?"Нет подходящих объектов":"No matching objects"}</option>}
-          {roots.map(n=><option key={n.id} value={n.id}>{n.label} · {n.data.revision ? "rev "+n.data.revision : n.id}</option>)}
+          {roots.map(n=><option key={n.id} value={n.id}>{localizeNodeKind(locale,n.kind)} · {n.label} · {n.data.revision ? "rev "+n.data.revision : n.id}</option>)}
         </select>}
+        <span className="muted" role="status">
+          {ru ? "Видимые узлы" : "Visible nodes"} {nodes.length} · {ru ? "связи" : "edges"} {edges.length}
+        </span>
         <button onClick={()=>download()}>↓ JSON</button>
         <button onClick={()=>download(true)}>↓ SVG</button>
       </div>

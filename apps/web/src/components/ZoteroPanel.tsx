@@ -1,3 +1,4 @@
+import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 type Source = {
   revision: number;
@@ -292,6 +293,8 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
             </option>
           ))}
         </select>
+        {key && current && <ZoteroMaterials key={JSON.stringify([channel,library,key,current])}
+          {...{ru,call,connection,run,show}} kind="note" parent={key} citationId={current}/>}
         {key && current && (
           <details>
             <summary>{ru ? "Вложения PDF" : "PDF attachments"}</summary>
@@ -337,6 +340,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
                 >
                   {ru ? "Скопировать в проект" : "Copy into project"}
                 </button>
+                <ZoteroMaterials {...{ru,call,connection,run,show}} kind="annotation" parent={file.key} citationId={current}/>
               </div>
             ))}
           </details>
@@ -354,6 +358,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
             {plan.direction === "import" ? "Zotero → ADEPT" : "ADEPT → Zotero"}{" "}
             · {library}
           </strong>
+          {plan.parent && <p>{plan.citationId} · {plan.parent} {plan.child && " / "+plan.child}</p>}
           <div>{ru ? "До" : "Before"}</div>
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {JSON.stringify(plan.before, null, 2)}
@@ -374,6 +379,10 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
                       planId: plan.planId,
                     });
                     clearPending();
+                    if (plan.kind === "annotation" || plan.kind === "note") {
+                      notify((ru ? "Сохранено · " : "Saved · ") + result.key);
+                      return;
+                    }
                     if (plan.kind === "collection") {
                       setCollections((old) => [
                         ...old.filter((x) => x.key !== result.key),

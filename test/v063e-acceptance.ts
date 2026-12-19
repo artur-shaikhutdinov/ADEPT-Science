@@ -137,7 +137,12 @@ try {
     console.log("PASS concurrent draft conflict and manual merge");
     await win.state(s => s.paperTasks.includes("citation"), "citation in other project");
     await win.run("clickSelector", '[data-paper-group="citation"] button');
-    await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");
+    const opened = await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");
+    // Opening a central tab dismisses the overlay inspector on compact displays.
+    if (!opened.graphTabVisible) {
+      await win.run("click", "toggle-right-rail");
+      await win.state(s => s.graphTabVisible, "reopen compact inspector for graph navigation");
+    }
     console.log("PASS cross-project manuscript inbox navigation");
     await win.run("click","tab-graph");
     await win.state(s=>s.graphMode==="overview" && !s.clippedInboxLabels,"graph overview");

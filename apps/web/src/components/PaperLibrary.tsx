@@ -18,6 +18,13 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
   const [reading,openPdf]=useState<{citationId:string;digest:string;bytes:Uint8Array}>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{snapshotId:string;sequence:number;label:string}[]>([]);
+  const [materials, listMaterials] = useState<Record<string, {items:any[];next:number|null}>>({});
+  async function loadMaterials(citationId:string,start=0) {
+    try {
+      const page = await rpc("library.attachment.materials",{citationId,start});
+      listMaterials(prev=>({...prev,[citationId]:page}));
+    } catch (e:any) { report(e.message); }
+  }
   const [files, listFiles] = useState<Record<string, any[]>>({});
   const [records, set] = useState<Entry[]>([]),
     [incoming, preview] = useState<CitationRecord[]>([]),
@@ -262,6 +269,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
                       citationId: c.citationId,
                     });
                     listFiles((prev) => ({ ...prev, [c.citationId]: items }));
+                    await loadMaterials(c.citationId);
                   } catch (e: any) {
                     report(e.message);
                   }
@@ -269,6 +277,18 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
               >
                 {ru ? "Вложения" : "Attachments"}
               </button>
+              {materials[c.citationId]?.next != null && <button
+                onClick={()=>void loadMaterials(c.citationId,materials[c.citationId]!.next!)}>
+                {ru?"Далее · заметки и выделения":"Next notes and highlights"}
+              </button>}
+              {materials[c.citationId]?.items.map(material=><details key={material.attachmentId}>
+                <summary>{material.kind==="note" ? (ru?"Заметка":"Note") : (ru?"Выделение":"Highlight")} · {material.key} · rev {material.citationRevision}</summary>
+                {material.change.page && <button onClick={()=>locate("p. "+material.change.page)}>
+                  {ru?"Указать страницу":"Use page"} {material.change.page}
+                </button>}
+                <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{material.change.note ?? material.change.text}</pre>
+                {material.change.comment && <p>{material.change.comment}</p>}
+              </details>)}
               {files[c.citationId]?.length === 0 && (
                 <span>{ru ? "Нет PDF" : "No PDFs"}</span>
               )}

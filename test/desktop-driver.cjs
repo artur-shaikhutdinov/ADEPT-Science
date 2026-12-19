@@ -182,6 +182,7 @@ function controls(action, payload) {
     hasCompareStatusesTable: Boolean(byId("compare-statuses-table")),
     hasCompareChecksTable: Boolean(byId("compare-checks-table")),
     needsYouText: document.querySelector(".left-rail")?.textContent ?? "",
+    graphTabVisible:!!byId("tab-graph")?.checkVisibility(),
     graphMode:byId("graph-mode")?.value,
     graphRoot:byId("graph-root")?.value,
     graphNodes:byId("graph-node-list")?.querySelectorAll("button").length,
