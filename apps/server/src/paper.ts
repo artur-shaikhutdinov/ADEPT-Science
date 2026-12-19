@@ -1,0 +1,1026 @@
+import { verifyPublication } from "./publication.ts";
+import { paperAssets } from "./paperAssets.ts";
+import { escapeTex, paperTex } from "./paperTex.ts";
+import fs from "node:fs";
+import { userInfo } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import {
+  canonical,
+  digest,
+  ServiceError,
+  publicationEvents,
+} from "../../../packages/contracts/src/index.ts";
+import {
+  bindingInput,
+  documentInput,
+  sourceInput,
+  logical,
+  scan,
+  type ManuscriptBinding as Binding,
+  type ManuscriptDocument,
+  type ManuscriptIssue,
+} from "../../../packages/contracts/src/paper.ts";
+import type { Project } from "../../../packages/storage/src/index.ts";
+// @ts-ignore citation-js ships without declaration files
+import { Cite } from "@citation-js/core";
+import { originalRecords } from "./bibRecords.ts";
+import "@citation-js/plugin-bibtex";
+type Doc = ManuscriptDocument & {
+  manuscriptId: string;
+  revision: number;
+  archived: boolean;
+  bindings: Binding[];
+  proposals: Binding[];
+  sources: Record<string, string>;
+  exceptions: Record<
+    string,
+    | string
+    | {
+        role: "constant" | "example" | "structural" | "citation";
+        actor: string;
+        revision: number;
+        source?: { key: string; locator: string; at: number; digest: string };
+      }
+  >;
+};
+function fail(message: string): never {
+  throw new ServiceError("INVALID_REQUEST", message);
+}
+function conflict(): never {
+  throw new ServiceError("REVIEW_CONFLICT", "Document or evidence changed");
+}
+const fingerprint = (v: unknown) => digest(canonical(v));
+function getBinding(
+  project: Project,
+  input: ReturnType<typeof bindingInput.parse>,
+): Binding {
+  const m = project.results.get(input.attemptId) ?? fail("Unknown attempt");
+  const a =
+    m.artifacts.find((x) => x.artifactId === input.artifactId) ??
+    fail("Unknown artifact");
+  const receipt = project.bindings.get(m.bindingId)?.reviews[input.attemptId];
+  let value = a.label;
+  if (a.kind === "quantity") {
+    if (a.value == null) fail("Missing quantity");
+    const n = (x: number) =>
+      input.digits == null ? String(x) : x.toFixed(input.digits);
+    const u = a.uncertaintyGUM ?? a.uncertaintyMC;
+    value = n(a.value) + (u == null ? "" : " ± " + n(u)) + " " + a.unit;
+  } else if (a.kind === "proof")
+    value = a.theorem + " [" + a.status + " · " + a.toolchain + "]";
+  else if (a.kind === "metrics")
+    value = input.metric
+      ? input.metric +
+        " = " +
+        (a.scalars[input.metric] ?? fail("Unknown metric"))
+      : JSON.stringify(a.scalars);
+  else if (a.kind === "dataset_ref") value += " SHA-256 " + a.digest;
+  return {
+    ...input,
+    bindingId: m.bindingId,
+    inputRevision: m.attempt.inputRevision,
+    semanticId: a.semanticId ?? a.artifactId,
+    kind: a.kind,
+    value,
+    artifactDigest: a.digest,
+    manifestDigest: fingerprint(m),
+    ...(receipt ? { reviewEventId: receipt.eventId } : {}),
+  };
+}
+export function snapshotEvidence(project:Project,ref:{attemptId:string;artifactId:string}) {
+  const binding=getBinding(project,{key:"comparison",attemptId:ref.attemptId,artifactId:ref.artifactId});
+  return {binding,eligibility:status(project,{...binding,historical:"A/B"}),educational:project.results.get(ref.attemptId)?.metadata?.educational===true};
+}
+function status(project: Project, b: Binding) {
+  const m = project.results.get(b.attemptId),
+    bind = project.bindings.get(b.bindingId);
+  if (!m || !bind) return "missing_source";
+  const a = m.artifacts.find((x) => x.artifactId === b.artifactId);
+  if (
+    !a ||
+    a.digest !== b.artifactDigest ||
+    fingerprint(m) !== b.manifestDigest
+  )
+    return "unresolved";
+  if (
+    m.checks.some((c) => !c.passed && c.blocking !== false) ||
+    project
+      .summary()
+      .attempts.find((r) => r.id === b.attemptId)
+      ?.verifications?.some((v) => v.blocking && !v.passed) ||
+    [...project.objections.values()].some(
+      (o) =>
+        o.targetAttempt === b.attemptId &&
+        o.severity === "blocking" &&
+        o.status === "open",
+    )
+  )
+    return "failed_checks";
+  if (
+    a.kind === "proof" &&
+    (a.status !== "verified" || a.sorryCount || a.unapprovedAxioms.length)
+  )
+    return "unverified_proof";
+  if (
+    bind.decisions[b.attemptId] !== "Accepted" ||
+    !b.reviewEventId ||
+    bind.reviews[b.attemptId]?.eventId !== b.reviewEventId
+  )
+    return "candidate_pending";
+  if (b.historical) return "historical";
+  if (
+    bind.accepted !== b.attemptId &&
+    bind.accepted &&
+    project.results.get(bind.accepted)?.attempt.inputRevision === bind.target &&
+    !project.staleExplanation("attempt:" + bind.accepted)
+  )
+    return "update_available";
+  if (
+    bind.target !== b.inputRevision &&
+    [...project.results.values()].some(
+      (r) =>
+        r.bindingId === b.bindingId &&
+        r.attempt.inputRevision === bind.target &&
+        !bind.decisions[r.attempt.attemptId] &&
+        !project.staleExplanation("attempt:" + r.attempt.attemptId),
+    )
+  )
+    return "candidate_pending";
+  return bind.accepted === b.attemptId &&
+    bind.target === b.inputRevision &&
+    !project.staleExplanation("attempt:" + b.attemptId)
+    ? "current"
+    : "stale";
+}
+function candidate(project: Project, b: Binding) {
+  const attemptId = project.bindings.get(b.bindingId)?.accepted ?? conflict();
+  const matches = project.results
+    .get(attemptId)
+    ?.artifacts.filter(
+      (a) =>
+        a.kind === b.kind && (a.semanticId ?? a.artifactId) === b.semanticId,
+    );
+  if (matches?.length !== 1 || (attemptId === b.attemptId && b.reviewEventId))
+    conflict();
+  const next = getBinding(project, {
+    key: b.key,
+    attemptId,
+    artifactId: matches[0].artifactId,
+    ...(b.digits != null ? { digits: b.digits } : {}),
+    ...(b.metric ? { metric: b.metric } : {}),
+  });
+  if (status(project, next) !== "current") conflict();
+  return next;
+}
+function bib(text: string) {
+  const originals = originalRecords(text);
+  return new Cite(text, {
+    forceType: "@bibtex/text",
+    maxChainLength: 10,
+    target: "@csl/list+object",
+    generateGraph: false,
+    strict: true,
+  }).data.map((x: any) =>
+    sourceInput.parse({
+      citeKey: x.id,
+      title: x.title,
+      authors: x.author
+        ?.map(
+          (a: any) =>
+            a.literal || [a.family, a.given].filter(Boolean).join(", "),
+        )
+        .join(" and "),
+      year: String(x.issued?.["date-parts"]?.[0]?.[0] ?? ""),
+      journal: x["container-title"],
+      doi: x.DOI,
+      url: x.URL,
+      original: originals.get(x.id) ?? new Cite(x).format("bibtex"),
+      resolvedBibTeX: new Cite(x).format("bibtex"),
+    }),
+  );
+}
+type CompiledPaper = {
+  bytes: Buffer;
+  hash: string;
+  sourceDigest: string;
+  kit: { engineHash: string; bundleHash: string; files: number };
+};
+
+export function paperRpc(
+  project: Project,
+  method: string,
+  p: Record<string, any>,
+  requestId?: string,
+  compiled?: CompiledPaper,
+): any {
+  project.assertHealthy();
+  const events = project.events.filter((e) =>
+    publicationEvents.includes(e.type),
+  );
+  const data = (e: any) => JSON.parse(project.bytes(e.data.digest).toString());
+  const meta = (e: any) => e.data.data;
+  const fp = fingerprint({ method, p });
+  const replay =
+    requestId && project.events.find((e) => e.requestId === requestId);
+  if (replay) {
+    if (meta(replay)?.commandDigest !== fp)
+      throw new ServiceError("REQUEST_ID_REUSED", "Different request");
+    return data(replay);
+  }
+  function save(
+    type: string,
+    kind: string,
+    id: string,
+    obj: any,
+    edges: any[] = [],
+    prev?: any,
+  ) {
+    if (!requestId) fail("requestId required");
+    const revision = obj.revision;
+    const nodeId = "paper:" + kind + ":" + id + ":" + revision;
+    const hash = project.json(obj);
+    project.commit({
+      requestId,
+      type,
+      data: {
+        kind,
+        label: obj.title || id,
+        nodeId,
+        digest: hash,
+        data: { logicalId: id, revision, commandDigest: fp },
+        edges: prev
+          ? [...edges, { kind: "supersedes", targetId: prev.data.nodeId }]
+          : edges,
+      },
+    });
+    return obj;
+  }
+  const sources = new Map<string, any>();
+  const docs = new Map<string, any>();
+  for (const e of events) {
+    if (e.data.kind === "citation") sources.set(meta(e).logicalId, e);
+    if (e.data.kind === "manuscript_fragment") docs.set(meta(e).logicalId, e);
+  }
+  const citations = () => [...sources.values()].map(data);
+  if (method === "library.search" || method === "citation.list")
+    return citations().filter((c) =>
+      [c.title, c.citeKey, c.authors]
+        .join(" ")
+        .toLowerCase()
+        .includes(String(p.search ?? "").toLowerCase()),
+    );
+  if (method === "citation.import.preview")
+    return bib(z.string().max(4000000).parse(p.text));
+  if (method === "citation.exportBibTeX")
+    return citations()
+      .map((c) => c.resolvedBibTeX || c.original || bibEntry(c))
+      .join("\n");
+  if (method === "citation.import.apply") method = "citation.create";
+  if (method.startsWith("citation.")) {
+    const id = logical.parse(p.citationId),
+      old = sources.get(id);
+    if (method === "citation.history")
+      return events
+        .filter((e) => e.data.kind === "citation" && meta(e).logicalId === id)
+        .map(data);
+    if (method === "citation.get")
+      return old ? data(old) : fail("Missing source");
+    if ((old ? meta(old).revision : 0) !== p.expectedRevision) conflict();
+    if (
+      ![
+        "citation.create",
+        "citation.update",
+        "citation.confirmReading",
+      ].includes(method) ||
+      !!old === (method === "citation.create")
+    )
+      fail("Invalid source action");
+    const src =
+      method === "citation.confirmReading"
+        ? data(old)
+        : { ...sourceInput.parse(p.source), read: [] };
+    const doi = (value: string) =>
+      value
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\/(dx\.)?doi\.org\//, "");
+    if (
+      citations().some(
+        (c) =>
+          c.citationId !== id &&
+          (c.citeKey === src.citeKey ||
+            (src.doi && doi(src.doi) === doi(c.doi)) ||
+            (src.arxiv && src.arxiv === c.arxiv)),
+      )
+    )
+      conflict();
+    if (method === "citation.confirmReading")
+      src.read.push(z.string().trim().min(1).parse(p.locator));
+    return save(
+      method === "citation.confirmReading"
+        ? "CitationReadingConfirmed"
+        : "CitationRevisionRecorded",
+      "citation",
+      id,
+      { ...src, citationId: id, revision: p.expectedRevision + 1 },
+      [],
+      old,
+    );
+  }
+  if (method === "graph.branch.create" || method === "graph.deadEnd.record") {
+    const dead = method === "graph.deadEnd.record";
+    const id = logical.parse(p.nodeId),
+      reason = z.string().trim().min(1).parse(p.reason);
+    const nodes = project.graphSnapshot().nodes;
+    if (
+      !nodes.some(
+        (n) => n.id === p.from && n.kind === (dead ? "hypothesis" : "dead_end"),
+      ) ||
+      nodes.some(
+        (n) =>
+          n.id ===
+          "paper:" + (dead ? "dead_end" : "hypothesis") + ":" + id + ":1",
+      )
+    )
+      fail("Invalid branch");
+    return save(
+      "ResearchBranchCreated",
+      dead ? "dead_end" : "hypothesis",
+      id,
+      {
+        title: z.string().min(1).parse(p.title),
+        reason,
+        from: p.from,
+        revision: 1,
+      },
+      [{ kind: dead ? "derivedFrom" : "branchedFrom", targetId: p.from }],
+    );
+  }
+  const snapshots = events.filter((e) => e.type === "PublicationExported");
+  if (method === "publication.list") return snapshots.map(data);
+  if (method === "publication.get")
+    return data(
+      snapshots.find((e) => meta(e).logicalId === p.publicationId) ??
+        fail("Unknown publication"),
+    );
+  if (method === "manuscript.document.list")
+    return [...docs.values()].map((e) => ({
+      manuscriptId: meta(e).logicalId,
+      title: e.data.label,
+      authors: data(e).authors,
+      revision: meta(e).revision,
+      archived: data(e).archived,
+    }));
+  const byKey = new Map([...sources.values()].map((e) => [data(e).citeKey, e]));
+  const id = logical.parse(p.manuscriptId);
+  const history = events.filter(
+    (e) => e.data.kind === "manuscript_fragment" && meta(e).logicalId === id,
+  );
+  const prev = docs.get(id),
+    revision = history.length + 1;
+  const version = (i: number) =>
+    data(history[i - 1] ?? fail("Missing revision"));
+  if (method === "manuscript.revision.list")
+    return history.map((e) => ({
+      ...meta(e),
+      digest: e.data.digest,
+      action: e.type,
+      seq: e.seq,
+    }));
+  if (method === "manuscript.revision.get") return version(p.revision);
+  if (method === "manuscript.revision.diff")
+    return { before: version(p.a), after: version(p.b) };
+  const fresh = method === "manuscript.document.create";
+  if (fresh === !!prev) conflict();
+  let doc: Doc = prev
+    ? data(prev)
+    : {
+        ...documentInput.parse(p.document),
+        manuscriptId: id,
+        revision: 0,
+        bindings: [],
+        proposals: [],
+        archived: false,
+        sources: {},
+        exceptions: {},
+      };
+  const draft = path.join(project.dir, "drafts", digest(id) + ".json");
+  const readDraft = () =>
+    fs.existsSync(draft) ? JSON.parse(fs.readFileSync(draft, "utf8")) : null;
+  if (method === "manuscript.draft.get") return readDraft();
+  const analyze = () => {
+    const issues: ManuscriptIssue[] = [];
+    const bindings = doc.bindings.map((b) => ({
+      ...b,
+      status: doc.proposals.some((v) => v.key === b.key)
+        ? "proposal_pending"
+        : status(project, b),
+    }));
+    const tokens = scan(doc.text);
+    const verifiedLocators = new Map<
+      number,
+      { key: string; locator: string; at: number; digest: string }
+    >();
+    const readings = new Map<string, Set<string>>();
+    for (const t of tokens) {
+      if (t.type !== "cite" || !t.locator) continue;
+      const hash = byKey.get(t.key)?.data.digest;
+      if (!hash || hash !== doc.sources[t.key]) continue;
+      if (!readings.has(hash))
+        readings.set(hash, new Set(data(byKey.get(t.key)).read));
+      if (readings.get(hash)?.has(t.locator))
+        verifiedLocators.set(t.at, {
+          key: t.key,
+          locator: t.locator,
+          at: t.at,
+          digest: hash,
+        });
+    }
+    const resolved = tokens.map((t) => {
+      const issue = (code: string) =>
+        issues.push({ code, at: t.at, label: t.raw });
+      let value = t.raw;
+      const signature = fingerprint([
+        t.at,
+        doc.text.slice(Math.max(0, t.at - 60), t.at + t.raw.length + 60),
+      ]);
+      if (t.type === "number") {
+        const basis = doc.exceptions[signature];
+        if (!basis) issue("UNBOUND_NUMBER");
+        else if (typeof basis !== "string" && basis.role === "citation") {
+          const source = basis.source;
+          const active = source && verifiedLocators.get(source.at);
+          if (
+            !active ||
+            !source ||
+            active.digest !== source.digest ||
+            active.locator !== source.locator ||
+            active.key !== source.key
+          )
+            issue("UNBOUND_NUMBER");
+        }
+      } else if (t.type === "comparison") {
+        const event=events.find(e=>e.type==="ComparisonSnapshotCreated" && e.data.digest===t.key);
+        if(!event) issue("UNRESOLVED_BINDING");
+        else {
+          const snapshot=data(event);
+          const ru=doc.language==="ru";
+          const accepted=snapshot.evidence?.length===2 && snapshot.evidence.every(e=>e?.eligibility==="historical");
+          if(!accepted)issue("UNACCEPTED_RESULT");
+          value=(accepted?"":ru?"[Черновик] ":"[Draft] ")+
+            (snapshot.evidence?.some(e=>e?.educational)?ru?"[Учебный пример] ":"[Teaching example] ":"")+
+            (ru?"Исторический снимок A/B":"Historical A/B snapshot")+" · "+t.key.slice(0,12)+
+            (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+" "+(snapshot.quantity.deltaUnit??""):
+            (ru?" · Изменённых строк ":" · Changed rows ")+snapshot.table.counts.changedRows);
+        }
+      } else if (t.type === "placeholder") issue("PLACEHOLDER");
+      else if (t.type === "cite") {
+        const e = byKey.get(t.key);
+        if (!e) issue("UNRESOLVED_CITATION");
+        else if (doc.sources[t.key] !== e.data.digest)
+          issue("CITATION_CONFLICT");
+        else if (!t.locator) issue("MISSING_LOCATOR");
+        else if (!verifiedLocators.has(t.at)) issue("UNREAD_SOURCE");
+      } else {
+        const b = bindings.find((x) => x.key === t.key);
+        if (
+          !b ||
+          !(t.type === "result" || t.type === b.kind || t.type === "ref")
+        )
+          issue("UNRESOLVED_BINDING");
+        else {
+          value =
+            (b.historical
+              ? "[historical " + b.attemptId + " — " + b.historical + "] "
+              : "") + b.value;
+          if (!["current", "historical"].includes(b.status))
+            issue(b.status.toUpperCase());
+        }
+      }
+      return { ...t, value, signature };
+    });
+    let rendered = doc.text;
+    for (const t of [...resolved].reverse())
+      rendered =
+        rendered.slice(0, t.at) + t.value + rendered.slice(t.at + t.raw.length);
+    return {
+      ...doc,
+      bindings,
+      issues,
+      rendered,
+      verifiedLocators: [...verifiedLocators.values()],
+      resolved,
+      baseDigest: prev?.data.digest,
+      allowed: !issues.length,
+    };
+  };
+  if (
+    [
+      "manuscript.document.get",
+      "manuscript.validate",
+      "manuscript.export.preview",
+      "manuscript.impact",
+      "manuscript.binding.list",
+    ].includes(method)
+  )
+    return analyze();
+  if (
+    p.expectedRevision !== revision - 1 ||
+    (prev && p.baseDigest !== prev.data.digest)
+  )
+    conflict();
+  if (method === "manuscript.draft.save") {
+    const current = readDraft();
+    if (current?.requestId === requestId && requestId && current.fp === fp)
+      return current;
+    if (
+      !requestId ||
+      (current?.baseDigest === p.baseDigest &&
+        current &&
+        current.fp !== p.previous)
+    )
+      conflict();
+    const next = {
+      text: z.string().max(2000000).parse(p.text),
+      baseDigest: p.baseDigest,
+      requestId,
+      fp,
+    };
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(draft + ".tmp", JSON.stringify(next), { mode: 0o600 });
+    fs.renameSync(draft + ".tmp", draft);
+    return next;
+  }
+  if (method === "manuscript.draft.discard") {
+    if (readDraft()?.fp !== p.previous) conflict();
+    fs.rmSync(draft, { force: true });
+    return true;
+  }
+  if (method === "manuscript.export.source") {
+    const view = analyze();
+    const mode = z.enum(["draft", "final"]).parse(p.mode);
+    const format = z.enum(["tex", "md", "bib"]).parse(p.format);
+    if (mode === "final" && !view.allowed)
+      throw new ServiceError(
+        "CANDIDATE_INELIGIBLE",
+        "Unresolved issues",
+        view.issues,
+      );
+    project.verify();
+    const warning =
+      mode === "draft"
+        ? "DRAFT — " + view.issues.length + " unresolved\n\n"
+        : "";
+    const content =
+      format === "tex"
+        ? paperTex(
+            { ...view, text: view.rendered },
+            warning,
+            references(project, view.sources),
+            linkedAssets(project, view),
+          )
+        : format === "md"
+          ? warning + "# " + view.title + "\n\n" + view.rendered
+          : Object.values(view.sources)
+              .map((hash) =>
+                bibEntry(JSON.parse(project.bytes(hash).toString())),
+              )
+              .join("\n");
+    if (Buffer.byteLength(content) > 1024 * 1024)
+      throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Use directory export");
+    return {
+      content,
+      sha256: digest(content),
+      format,
+      revision: view.revision,
+    };
+  }
+  if (method === "manuscript.export") {
+    if (!requestId) fail("requestId required");
+    const mode = z.enum(["draft", "final"]).default("final").parse(p.mode);
+    const view = analyze();
+    const publicationId = fingerprint([project.projectId, requestId]);
+    if (z.boolean().default(false).parse(p.includePdf) !== Boolean(compiled))
+      fail("PDF must be compiled by the host");
+    const { hashes } = publish(project, view, p, compiled);
+    return save(
+      "PublicationExported",
+      "publication",
+      publicationId,
+      {
+        publicationId,
+        revision: 1,
+        manuscriptId: id,
+        documentRevision: doc.revision,
+        baseDigest: view.baseDigest,
+        mode,
+        hashes,
+      },
+      [{ kind: "derivedFrom", targetId: prev.data.nodeId }],
+    );
+  }
+
+  let event = "ManuscriptRevisionCommitted";
+  switch (method) {
+    case "manuscript.document.create":
+      event = "ManuscriptCreated";
+      break;
+    case "manuscript.document.update":
+    case "manuscript.revision.save":
+      Object.assign(doc, documentInput.parse(p.document));
+      break;
+    case "manuscript.document.archive":
+      doc.archived = true;
+      event = "ManuscriptArchived";
+      break;
+    case "manuscript.document.restore":
+      doc.archived = false;
+      event = "ManuscriptRestored";
+      break;
+    case "manuscript.revision.restore":
+      doc = version(p.revision);
+      break;
+    case "manuscript.document.duplicate": {
+      const dest = logical.parse(p.newId);
+      if (docs.has(dest)) conflict();
+      return commit(
+        {
+          ...doc,
+          manuscriptId: dest,
+          revision: 1,
+          title: documentInput.shape.title.parse(p.title),
+          archived: false,
+        },
+        "ManuscriptCreated",
+        undefined,
+      );
+    }
+    case "manuscript.citation.refresh": {
+      const t =
+        scan(doc.text).find((t) => t.at === p.at && t.type === "cite") ??
+        fail("Missing citation");
+      doc.sources[t.key] = (
+        byKey.get(t.key) ?? fail("Missing source")
+      ).data.digest;
+      break;
+    }
+    case "manuscript.classify": {
+      const view = analyze();
+      const t =
+        view.resolved.find((t) => t.at === p.at && t.type === "number") ??
+        fail("Select a number");
+      const role = z
+        .enum(["constant", "example", "structural", "citation"])
+        .parse(p.role);
+      const source =
+        role === "citation"
+          ? (view.verifiedLocators.find((s) => s.at === p.citationAt) ??
+            fail("Confirm reading at the cited location"))
+          : undefined;
+      doc.exceptions[t.signature] = {
+        role,
+        revision,
+        actor: userInfo().username,
+        ...(source ? { source } : {}),
+      };
+      break;
+    }
+    case "manuscript.rebind": {
+      const input = bindingInput.parse(p.binding);
+      const previous =
+        doc.bindings.find((b) => b.key === input.key) ??
+        fail("Missing binding");
+      const next = getBinding(project, input);
+      if (
+        previous.kind !== next.kind ||
+        previous.semanticId !== next.semanticId
+      )
+        fail("Incompatible artifact");
+      if (previous.kind === "quantity") {
+        const unit = (b: Binding) =>
+          project.results
+            .get(b.attemptId)
+            ?.artifacts.find(
+              (a) => a.artifactId === b.artifactId && a.kind === "quantity",
+            );
+        const a = unit(previous),
+          b = unit(next);
+        if (
+          a?.kind !== "quantity" ||
+          b?.kind !== "quantity" ||
+          a.unit !== b.unit
+        )
+          fail("Unit conversion required");
+      }
+      if (status(project, next) !== "current") conflict();
+      doc.bindings[doc.bindings.indexOf(previous)] = next;
+      doc.proposals = doc.proposals.filter((b) => b.key !== next.key);
+      break;
+    }
+    case "manuscript.bind": {
+      const input = bindingInput.parse(p.binding);
+      if (doc.bindings.some((b) => b.key === input.key)) conflict();
+      const b = getBinding(project, input);
+      doc.bindings.push(b);
+      const at = z
+        .number()
+        .int()
+        .min(0)
+        .max(doc.text.length)
+        .parse(p.at ?? doc.text.length);
+      doc.text =
+        doc.text.slice(0, at) +
+        "{{" +
+        (b.kind === "quantity" ? "result" : b.kind) +
+        ":" +
+        b.key +
+        "}}" +
+        doc.text.slice(at);
+      break;
+    }
+    case "manuscript.binding.remove":
+      if (!doc.bindings.some((b) => b.key === p.key)) fail("Missing binding");
+      for (const t of scan(doc.text).reverse())
+        if (
+          t.key === p.key &&
+          !["number", "cite", "placeholder"].includes(t.type)
+        )
+          doc.text =
+            doc.text.slice(0, t.at) + doc.text.slice(t.at + t.raw.length);
+      doc.bindings = doc.bindings.filter((b) => b.key !== p.key);
+      doc.proposals = doc.proposals.filter((b) => b.key !== p.key);
+      break;
+    case "manuscript.proposeUpdate":
+    case "manuscript.acceptUpdate":
+    case "manuscript.applyChangeSet":
+    case "manuscript.keepPrevious":
+    case "manuscript.markHistorical": {
+      const keys = z
+        .array(logical)
+        .nonempty()
+        .parse(p.keys ?? [p.key]);
+      for (const key of new Set(keys)) {
+        const b =
+          doc.bindings.find((b) => b.key === key) ?? fail("Missing binding");
+        const next = doc.proposals.find((x) => x.key === key);
+        doc.proposals = doc.proposals.filter((x) => x.key !== key);
+        event = "ManuscriptUpdateDecided";
+        if (method === "manuscript.proposeUpdate") {
+          event = "ManuscriptUpdateProposed";
+          doc.proposals.push(candidate(project, b));
+        } else if (method === "manuscript.markHistorical") {
+          b.historical = z.string().trim().min(1).parse(p.reason);
+          if (status(project, b) !== "historical") conflict();
+        } else if (method !== "manuscript.keepPrevious") {
+          if (!next || fingerprint(candidate(project, b)) !== fingerprint(next))
+            conflict();
+          doc.bindings[doc.bindings.indexOf(b)] = next;
+        } else if (!next) conflict();
+      }
+      break;
+    }
+    default:
+      fail("Unknown manuscript action");
+  }
+  const refs = scan(doc.text).filter((t) => t.type === "cite");
+  doc.sources = Object.fromEntries(
+    refs
+      .filter((t) => t.type === "cite" && byKey.has(t.key))
+      .map((t) => [t.key, doc.sources[t.key] ?? byKey.get(t.key).data.digest]),
+  );
+  return commit({ ...doc, revision }, event, prev);
+  function commit(obj: Doc, action: string, last: any) {
+    const edges: any[] = [];
+    for (const t of scan(obj.text)) {
+      if (t.type === "cite") {
+        const ref = events.find(
+          (e) =>
+            e.data.kind === "citation" && e.data.digest === obj.sources[t.key],
+        );
+        if (ref) edges.push({ kind: "cites", targetId: ref.data.nodeId });
+      } else if (!["number", "placeholder"].includes(t.type)) {
+        const b = obj.bindings.find((v) => v.key === t.key);
+        if (b && !b.historical)
+          edges.push({
+            kind: "binds_manuscript",
+            targetId:
+              "artifact:" +
+              encodeURIComponent(b.attemptId) +
+              ":" +
+              encodeURIComponent(b.artifactId),
+          });
+      }
+    }
+    return save(
+      action,
+      "manuscript_fragment",
+      obj.manuscriptId,
+      obj,
+      edges,
+      last,
+    );
+  }
+}
+function bibEntry(c: any) {
+  return (
+    "@misc{" +
+    c.citeKey +
+    ",\n" +
+    ["title", "authors", "year", "doi", "url"]
+      .map(
+        (k) =>
+          "  " +
+          (k === "authors" ? "author" : k) +
+          "={" +
+          escapeTex(c[k]) +
+          "}",
+      )
+      .join(",\n") +
+    "\n}"
+  );
+}
+function references(project: Project, sources: Record<string, string>) {
+  return Object.values(sources).map((h) =>
+    JSON.parse(project.bytes(h).toString()),
+  );
+}
+function linkedAssets(
+  project: Project,
+  view: Doc & {
+    resolved: { key: string; type: string; value: string; raw: string }[];
+  },
+) {
+  const keys = new Set(
+    view.resolved
+      .filter((t) => t.type !== "ref" && t.raw !== t.value)
+      .map((t) => t.key),
+  );
+  return paperAssets(
+    project,
+    view.bindings.filter((b) => keys.has(b.key)),
+    view.language === "ru",
+    view.template,
+  );
+}
+
+function publish(
+  project: Project,
+  view: any,
+  p: any,
+  compiled?: CompiledPaper,
+) {
+  if (!view.allowed && p.mode !== "draft")
+    throw new ServiceError(
+      "CANDIDATE_INELIGIBLE",
+      "Unresolved issues",
+      view.issues,
+    );
+  const dest = path.resolve(z.string().min(1).parse(p.dest));
+  const rel = path.relative(
+    fs.realpathSync(project.dir),
+    path.join(fs.realpathSync(path.dirname(dest)), path.basename(dest)),
+  );
+  if (
+    fs.existsSync(dest) ||
+    !(path.isAbsolute(rel) || rel.startsWith(".." + path.sep))
+  )
+    fail("Choose a new directory outside project storage");
+  project.verify();
+  const tmp = fs.mkdtempSync(path.join(path.dirname(dest), ".paper-"));
+  const hashes: Record<string, string> = {};
+  function write(name: string, s: string) {
+    fs.writeFileSync(path.join(tmp, name), s);
+    hashes[name] = digest(s);
+  }
+  try {
+    const prefix =
+      p.mode === "draft"
+        ? "DRAFT — " + view.issues.length + " unresolved\n\n"
+        : "";
+    const assets = new Map<string, string>();
+    function asset(hash: string, extension: string) {
+      const name = "asset-" + hash + "." + extension;
+      if (!hashes[name]) {
+        project.copyObject(hash, path.join(tmp, name));
+        hashes[name] = hash;
+      }
+      return name;
+    }
+    for(const token of view.resolved){
+      if(token.type==="comparison" && token.value!==token.raw){
+        assets.set(token.key,asset(token.key,"json"));
+      }
+    }
+    for (const b of view.bindings as Binding[]) {
+      if (!view.resolved.some((r: any) => r.key === b.key && r.value !== r.raw))
+        continue;
+      const a = project.results
+        .get(b.attemptId)
+        ?.artifacts.find((x) => x.artifactId === b.artifactId);
+      if (!a || a.digest !== b.artifactDigest) continue;
+      if (a.kind === "figure") {
+        assets.set(
+          b.key,
+          asset(
+            a.digest,
+            a.mediaType === "image/svg+xml"
+              ? "svg"
+              : a.mediaType === "image/png"
+                ? "png"
+                : a.mediaType === "image/jpeg"
+                  ? "jpg"
+                  : "webp",
+          ),
+        );
+        if (a.seriesDigest) asset(a.seriesDigest, "json");
+      }
+      if (a.kind === "table") {
+        assets.set(
+          b.key,
+          asset(
+            a.digest,
+            a.blocks ? "json" : a.format === "csv" ? "csv" : "json",
+          ),
+        );
+        for (const block of a.blocks ?? []) asset(block.digest, "csv");
+      }
+    }
+    let markdown = view.text;
+    for (const token of [...view.resolved].reverse()) {
+      const name = assets.get(token.key);
+      const label = String(token.value).replace(/[\[\]]/g, "");
+      const value =
+        name && token.value !== token.raw
+          ? (token.type === "figure" ? "!" : "") +
+            "[" +
+            label +
+            "](" +
+            name +
+            ")"
+          : token.value;
+      markdown =
+        markdown.slice(0, token.at) +
+        value +
+        markdown.slice(token.at + token.raw.length);
+    }
+    write("manuscript.md", prefix + "# " + view.title + "\n\n" + markdown);
+    write(
+      "manuscript.tex",
+      paperTex(
+        { ...view, text: view.rendered },
+        prefix,
+        references(project, view.sources),
+        linkedAssets(project, view),
+      ),
+    );
+    if (compiled) {
+      if (compiled.sourceDigest !== hashes["manuscript.tex"]) conflict();
+      if (
+        !compiled.bytes.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
+        digest(compiled.bytes) !== compiled.hash
+      )
+        fail("Invalid compiled PDF");
+      fs.writeFileSync(path.join(tmp, "manuscript.pdf"), compiled.bytes);
+      hashes["manuscript.pdf"] = compiled.hash;
+    }
+    write(
+      "references.bib",
+      Object.values<string>(view.sources)
+        .map((h) => bibEntry(JSON.parse(project.bytes(h).toString())))
+        .join("\n"),
+    );
+    write("integrity-report.json", JSON.stringify(view.issues, null, 2));
+    write(
+      "provenance.json",
+      JSON.stringify(
+        {
+          projectId: project.projectId,
+          sequence: project.events.length,
+          document: view,
+          assets: Object.fromEntries(assets),
+          tex: compiled && {
+            ...compiled.kit,
+            sourceDigest: compiled.sourceDigest,
+            pdfDigest: compiled.hash,
+          },
+          hashes,
+        },
+        null,
+        2,
+      ),
+    );
+    write("export-report.json", JSON.stringify({ hashes }, null, 2));
+    fs.writeFileSync(
+      path.join(tmp, "checksums.sha256"),
+      Object.entries(hashes)
+        .map(([name, h]) => h + "  " + name)
+        .join("\n"),
+    );
+    verifyPublication(tmp, hashes);
+    fs.renameSync(tmp, dest);
+    return { dest, hashes };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}

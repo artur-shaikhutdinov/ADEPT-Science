@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, type IpcMainInvokeEvent } from "electron";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -162,6 +162,27 @@ ipcMain.handle("desktop:comparison",async(event,projectId:string,md:string,json:
   if(token)await withLocalHostIpc(client=>client.request("comparison.export",{token,dest:base+".csv"},{projectId}))
   return "✓"
  }catch(e){await Promise.all(created.map(f=>fs.promises.rm(f,{force:true})));throw e}
+})
+ipcMain.handle("desktop:library",async(event,projectId:string,action:string,params:Record<string,unknown>)=>{
+  assertTrustedSender(event,"library")
+  const meta={projectId,requestId:randomUUID()}
+  if(action==="attach"){
+    const pick=await dialog.showOpenDialog(win!,{properties:["openFile"],filters:[{name:"PDF",extensions:["pdf"]}]})
+    if(pick.canceled)return null
+    return withLocalHostIpc(client=>client.request("library.attachment.import",{citationId:params.citationId,expectedRevision:params.expectedRevision,file:pick.filePaths[0]},meta))
+  }
+  if(action==="publish"){
+    const pick=await dialog.showSaveDialog(win!,{defaultPath:"publication-"+params.expectedRevision})
+    if(pick.canceled||!pick.filePath)return null
+    if(fs.existsSync(pick.filePath))throw Error("Choose a new publication folder")
+    return withLocalHostIpc(client=>client.request("manuscript.export",{manuscriptId:params.manuscriptId,expectedRevision:params.expectedRevision,baseDigest:params.baseDigest,mode:params.mode,includePdf:params.includePdf===true,dest:pick.filePath},meta))
+  }
+  if(action==="connect"){
+    if(typeof params.key!=="string"||!/^[a-zA-Z0-9]{16,128}$/.test(params.key))throw Error("Invalid Zotero key")
+    return withLocalHostIpc(client=>client.request("zotero.connect",{key:params.key},meta))
+  }
+  if(!["status","search","collections","pdf.list","pdf.import","sync.preview","sync.apply","sync.cancel"].includes(action))throw Error("Invalid library command")
+  return withLocalHostIpc(client=>client.request("zotero."+action,params,meta))
 })
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
  assertTrustedSender(event,"picker")

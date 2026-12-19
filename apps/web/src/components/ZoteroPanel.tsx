@@ -1,0 +1,404 @@
+import React, { useState } from "react";
+type Source = {
+  revision: number;
+  citationId: string;
+  title: string;
+  citeKey: string;
+};
+type Result = { key: string; title: string; version: number };
+type Props = {
+  projectId: string;
+  ru: boolean;
+  sources: Source[];
+  reload: () => Promise<void>;
+};
+export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
+  const [channel, choose] = useState("desktop"),
+    [library, scope] = useState("users/0");
+  const [collections, setCollections] = useState<Result[]>([]),
+    [collection, setCollection] = useState(""),
+    [name, setName] = useState("");
+  const [records, list] = useState<Result[]>([]),
+    [key, select] = useState(""),
+    [query, search] = useState("");
+  const [files, setFiles] = useState<(Result & { server: string })[]>([]);
+  const [current, pick] = useState(""),
+    [plan, show] = useState<any>(),
+    [error, fail] = useState(""),
+    [busy, lock] = useState(false),
+    [notice, notify] = useState("");
+  const call = (method: string, params = {}) =>
+    (window as any).adeptDesktop.library(projectId, method, params);
+  const connection = { channel, library };
+  function reset() {
+    setFiles([]);
+    setCollections([]);
+    setCollection("");
+    setName("");
+    select("");
+    list([]);
+    notify("");
+    fail("");
+  }
+  async function run(fn: () => Promise<void>) {
+    lock(true);
+    fail("");
+    notify("");
+    try {
+      await fn();
+    } catch (e: any) {
+      fail(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  const preview = async (direction: "import" | "send") => {
+    const citationId = current || "z-" + crypto.randomUUID();
+    const result = await call("sync.preview", {
+      connection,
+      ...(key ? { key } : {}),
+      ...(direction === "send" && collection && !key ? { collection } : {}),
+      citationId,
+      direction,
+    });
+    show({ ...result, direction });
+  };
+  return (
+    <details>
+      <summary>Zotero · Desktop / Web</summary>
+      <fieldset disabled={busy || !!plan} className="p-actions">
+        <select
+          aria-label="Zotero"
+          value={channel}
+          onChange={(e) => {
+            reset();
+            choose(e.target.value);
+            scope(e.target.value === "desktop" ? "users/0" : "");
+          }}
+        >
+          <option value="desktop">Desktop</option>
+          <option value="web">Web</option>
+        </select>
+        <input
+          value={library}
+          onChange={(e) => {
+            reset();
+            scope(e.target.value);
+          }}
+          aria-label={ru ? "Библиотека" : "Library"}
+          placeholder="users/… · groups/…"
+        />
+        {channel === "web" && (
+          <form
+            className="p-actions"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const input = e.currentTarget.elements.namedItem(
+                "apiKey",
+              ) as HTMLInputElement;
+              const key = input.value.trim();
+              input.value = "";
+              void run(async () => {
+                const result = await call("connect", { key });
+                reset();
+                scope("users/" + result.userID);
+                notify(
+                  result.access?.user?.write
+                    ? ru
+                      ? "Доступна запись"
+                      : "Write access"
+                    : ru
+                      ? "Проверьте права записи"
+                      : "Check write permissions",
+                );
+              });
+            }}
+          >
+            <input
+              name="apiKey"
+              type="password"
+              autoComplete="off"
+              required
+              placeholder="Zotero Web API key"
+              aria-label="Zotero Web API key"
+            />
+            <button type="submit">
+              {ru
+                ? "Подключить через системное хранилище"
+                : "Connect via OS Keychain"}
+            </button>
+          </form>
+        )}
+        {channel === "desktop" && (
+          <button
+            onClick={() =>
+              run(async () => {
+                const status = await call("status");
+                notify(
+                  status.available
+                    ? "Zotero API v" + status.version
+                    : "API unavailable",
+                );
+              })
+            }
+          >
+            {ru ? "Проверить соединение" : "Check connection"}
+          </button>
+        )}
+        <details>
+          <summary>{ru ? "Коллекции Zotero" : "Zotero collections"}</summary>
+          <div className="p-actions">
+            <button
+              onClick={() =>
+                run(async () => {
+                  const result = await call("collections", {
+                    connection,
+                    query: "",
+                  });
+                  setCollections(result);
+                  setCollection("");
+                  setName("");
+                })
+              }
+            >
+              {ru ? "Загрузить коллекции" : "Load collections"}
+            </button>
+            <select
+              aria-label={
+                ru ? "Коллекция новой записи" : "Collection for new items"
+              }
+              value={collection}
+              onChange={(e) => {
+                setCollection(e.target.value);
+                setName(
+                  collections.find((x) => x.key === e.target.value)?.title ??
+                    "",
+                );
+              }}
+            >
+              <option value="">{ru ? "Без коллекции" : "No collection"}</option>
+              {collections.map((x) => (
+                <option key={x.key} value={x.key}>
+                  {x.title}
+                </option>
+              ))}
+            </select>
+            <input
+              placeholder={ru ? "Название коллекции" : "Collection name"}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <button
+              disabled={!name.trim()}
+              onClick={() =>
+                run(async () => {
+                  const result = await call("sync.preview", {
+                    connection,
+                    kind: "collection",
+                    direction: "send",
+                    name,
+                    ...(collection ? { key: collection } : {}),
+                  });
+                  show({ ...result, direction: "send", kind: "collection" });
+                })
+              }
+            >
+              {collection
+                ? ru
+                  ? "Просмотр переименования"
+                  : "Preview rename"
+                : ru
+                  ? "Просмотр создания"
+                  : "Preview creation"}
+            </button>
+          </div>
+        </details>
+        <input
+          placeholder={ru ? "Поиск Zotero" : "Search Zotero"}
+          value={query}
+          onChange={(e) => search(e.target.value)}
+        />
+        <button
+          onClick={() =>
+            run(async () => {
+              select("");
+              setFiles([]);
+              const data = await call("search", { connection, query });
+              list(data);
+              notify(String(data.length));
+            })
+          }
+        >
+          {ru ? "Найти" : "Search"}
+        </button>
+        <select
+          aria-label="Zotero item"
+          value={key}
+          style={{ maxWidth: "100%" }}
+          onChange={(e) => {
+            select(e.target.value);
+            setFiles([]);
+          }}
+        >
+          <option value="">
+            {ru ? "Новая запись Zotero" : "New Zotero record"}
+          </option>
+          {records.map((r) => (
+            <option key={r.key} value={r.key}>
+              {r.key} · {r.title}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="ADEPT"
+          value={current}
+          style={{ maxWidth: "100%" }}
+          onChange={(e) => {
+            pick(e.target.value);
+            setFiles([]);
+          }}
+        >
+          <option value="">
+            {ru ? "Новый источник ADEPT" : "New ADEPT source"}
+          </option>
+          {sources.map((r) => (
+            <option key={r.citationId} value={r.citationId}>
+              {r.citeKey} · {r.title}
+            </option>
+          ))}
+        </select>
+        {key && current && (
+          <details>
+            <summary>{ru ? "Вложения PDF" : "PDF attachments"}</summary>
+            <button
+              onClick={() =>
+                run(async () => {
+                  const items = await call("pdf.list", {
+                    connection,
+                    parent: key,
+                  });
+                  setFiles(items);
+                  notify(String(items.length) + " PDF");
+                })
+              }
+            >
+              {ru ? "Показать PDF" : "List PDFs"}
+            </button>
+            {files.map((file) => (
+              <div key={file.key} className="p-actions">
+                <span>
+                  {file.title} · {file.key}
+                </span>
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      const source = sources.find(
+                        (x) => x.citationId === current,
+                      );
+                      if (!source) throw Error("Select citation");
+                      const result = await call("pdf.import", {
+                        connection,
+                        parent: key,
+                        key: file.key,
+                        server: file.server,
+                        version: file.version,
+                        citationId: current,
+                        expectedRevision: source.revision,
+                      });
+                      await reload();
+                      notify("PDF · SHA-256 " + result.pdfDigest.slice(0, 12));
+                    })
+                  }
+                >
+                  {ru ? "Скопировать в проект" : "Copy into project"}
+                </button>
+              </div>
+            ))}
+          </details>
+        )}
+        <button disabled={!key} onClick={() => run(() => preview("import"))}>
+          {ru ? "Просмотр импорта" : "Preview import"}
+        </button>
+        <button disabled={!current} onClick={() => run(() => preview("send"))}>
+          {ru ? "Просмотр отправки" : "Preview upload"}
+        </button>
+      </fieldset>
+      {plan && (
+        <section>
+          <strong>
+            {plan.direction === "import" ? "Zotero → ADEPT" : "ADEPT → Zotero"}{" "}
+            · {library}
+          </strong>
+          <div>{ru ? "До" : "Before"}</div>
+          <pre style={{ whiteSpace: "pre-wrap" }}>
+            {JSON.stringify(plan.before, null, 2)}
+          </pre>
+          <div>{ru ? "Предложенные поля" : "Proposed fields"}</div>
+          <pre style={{ whiteSpace: "pre-wrap" }}>
+            {JSON.stringify(plan.change, null, 2)}
+          </pre>
+          <div className="p-actions">
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  try {
+                    const result = await call("sync.apply", {
+                      planId: plan.planId,
+                    });
+                    if (plan.kind === "collection") {
+                      setCollections((old) => [
+                        ...old.filter((x) => x.key !== result.key),
+                        {
+                          key: result.key,
+                          title: plan.change.name,
+                          version: result.version,
+                        },
+                      ]);
+                      setCollection(result.key);
+                      setName(plan.change.name);
+                    } else if (plan.direction === "send") {
+                      setCollection("");
+                      select("");
+                      list([]);
+                    }
+                    await reload();
+                    notify(
+                      (ru ? "Сохранено · " : "Saved · ") +
+                        (result.key || result.citeKey),
+                    );
+                  } finally {
+                    show(null);
+                  }
+                })
+              }
+            >
+              {plan.direction === "import"
+                ? ru
+                  ? "Записать в ADEPT"
+                  : "Apply to ADEPT"
+                : ru
+                  ? "Записать в Zotero"
+                  : "Write to Zotero"}
+            </button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  show(null);
+                  await call("sync.cancel", { planId: plan.planId });
+                })
+              }
+            >
+              {ru ? "Отмена" : "Cancel"}
+            </button>
+          </div>
+        </section>
+      )}
+      {busy && <span role="status">…</span>}
+      {notice && <span role="status">{notice}</span>}
+      {error && <span role="alert">{error}</span>}
+    </details>
+  );
+}

@@ -1260,6 +1260,51 @@ html[data-desktop="darwin"] .settings-topbar {
   border-bottom: 1px solid var(--border);
 }
 
+/* Keep the command and rail controls clear of the native window buttons at high zoom. */
+.topbar-right {
+  flex-shrink: 0;
+}
+.topbar-left {
+  overflow: hidden;
+}
+.drawer-header > .row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.drawer-header button {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .topbar .breadcrumb-sep,
+  .topbar .breadcrumb-item,
+  .topbar .pill.mono {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  .topbar .kbd-hint,
+  .topbar .brand span {
+    display: none;
+  }
+  .drawer-header button:not([aria-current="true"]) span,
+  .topbar [data-testid="connection-status"] span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .drawer-header button {
+    min-width: 32px;
+  }
+}
+@media (max-width: 390px) {
+  .topbar .brand {
+    display: none;
+  }
+}
+
 .drawer-header button[aria-current="true"] {
   background: var(--bg-active);
   color: var(--text-primary);
@@ -2058,6 +2103,17 @@ html[data-desktop="darwin"] .settings-topbar {
   text-overflow: ellipsis;
 }
 
+.tabs > button .tab-compact { display: none; }
+@container right-inspector (min-width: 341px) and (max-width: 780px) {
+  .tabs > button:has(.tab-compact) .tab-label:not(.tab-compact) { display: none; }
+  .tabs > button .tab-compact { display: inline; }
+  .tabs > button { min-height: 32px; padding-inline: 5px; }
+}
+@container right-inspector (min-width: 341px) and (max-width: 495px) {
+  .tabs > button > svg { display: none; }
+  .tabs > button { flex: 1 0 auto; justify-content: center; }
+  .tabs { padding-inline: 4px; gap: 1px; }
+}
 @container right-inspector (max-width: 455px) {
   .tabs button {
     padding: 5px 5px;

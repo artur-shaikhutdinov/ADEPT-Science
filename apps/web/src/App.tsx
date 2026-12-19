@@ -397,6 +397,10 @@ function AppInner() {
   );
 
   React.useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
     void window.adeptDesktop?.setTitleBarTheme?.(theme);
     try {
@@ -2319,7 +2323,7 @@ function AppInner() {
           onHistoryChange={()=>setNavVersion(v=>v+1)} epoch={scienceEpoch}
           openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
           back={tid=>{const th=projectThreads.find(x=>x.threadId===tid);if(th&&tid!==activeThreadId){useAppStore.getState().setActiveThreadId(activeProjectId,tid);setStreamItems(th.items)}}}
-          openGallery={async()=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind:"gallery"});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
+          openGallery={async(kind="gallery")=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
           <div className="workspace-body">
             {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
               <div

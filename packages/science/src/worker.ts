@@ -300,6 +300,18 @@ export type OscillatorWorkflowInput = {
   updateTarget?: boolean;
 };
 
+export function oscillatorInputs(input: Omit<OscillatorWorkflowInput,"attemptId">) {
+  return {
+    massKg: input.massKg ?? 1,
+    stiffnessNm: input.stiffnessNm,
+    displacementM: input.displacementM ?? 1,
+    velocityMs: input.velocityMs ?? 0,
+    toleranceM: input.toleranceM ?? 1e-6,
+    seedUnitError: Boolean(input.seedUnitError),
+  };
+
+}
+
 export async function runOscillatorWorkflow(
   project: Project,
   input: OscillatorWorkflowInput,
@@ -342,15 +354,7 @@ export async function runOscillatorWorkflow(
     return existing;
   }
 
-  const caseData = {
-    massKg: input.massKg ?? 1,
-    stiffnessNm: input.stiffnessNm,
-    displacementM: input.displacementM ?? 1,
-    velocityMs: input.velocityMs ?? 0,
-    toleranceM: input.toleranceM ?? 1e-6,
-    seedUnitError: Boolean(input.seedUnitError),
-  };
-
+  const caseData = oscillatorInputs(input);
   const sourceBytes = fs.readFileSync(worker.workerPath);
   const sourceHash = project.put(sourceBytes);
   const targetHash = project.json(caseData);

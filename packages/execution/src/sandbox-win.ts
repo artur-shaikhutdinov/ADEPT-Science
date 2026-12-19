@@ -280,7 +280,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
 }
 
 export function buildWindowsSpawn(opts: {
-  runtime: "python" | "node";
+  runtime: "python" | "node" | "tectonic";
   runtimeExe: string;
   runtimeArgs: string[];
   entrypointLogical: string;

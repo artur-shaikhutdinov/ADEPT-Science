@@ -59,6 +59,10 @@
   "center.waitingForResponse": "Промпт отправлен — ожидание ответа от харнеса…",
   "center.workedFor": "Готово за {sec} с",
   "center.reviewDispatching": "Запуск слепой кросс-харнесс рецензии…",
+  "inspector.tabEvidenceShort": "Итоги",
+  "inspector.tabGraphShort": "Граф",
+  "inspector.tabDiffShort": "Diff",
+  "inspector.tabNotebookShort": "Трасса",
   "inspector.tabEvidence": "Доказательства и рецензия",
   "inspector.tabDiff": "Diff и файлы",
   "inspector.tabGraph": "Граф и рецензии",
@@ -592,5 +596,8 @@
   "stand.forward": "Вперёд",
   "stand.resetMapping": "Изменить сопоставление",
   "stand.scrollLeft": "Прокрутить вкладки влево",
-  "stand.scrollRight": "Прокрутить вкладки вправо"
+  "stand.scrollRight": "Прокрутить вкладки вправо",
+  "paper.tab": "Рукопись",
+  "welcome.paperTitle": "Связанная рукопись",
+  "welcome.paperDesc": "Период колебаний, рисунок и таблица. Откройте «Рукопись», чтобы проверить привязки и выбрать шаблон LaTeX."
 }

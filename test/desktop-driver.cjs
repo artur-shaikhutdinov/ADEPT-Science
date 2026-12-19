@@ -106,6 +106,9 @@ function controls(action, payload) {
       action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
       textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
     })),
+    labReady:!!byId('paper-open-oscillation'),
+    paperReady:!!byId('paper-create'),
+    paperEditor:byId('paper-editor')?.innerText,
     wave: !!byId("oscillator-wave"),
     strip: (() => {
       const el = document.querySelector(".desk-viewport");
@@ -138,6 +141,8 @@ function controls(action, payload) {
     stats:document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0,200),
     charts:document.querySelector('.sci')?.querySelectorAll('svg[role=img]').length,
     gridRows: document.querySelectorAll('[data-testid="evidence-figure"] .sc-scroll tbody tr').length,
+    composerReady: byId("composer-island")?.getAttribute("aria-busy") === "false",
+    viewportWidth: window.innerWidth,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
@@ -225,6 +230,28 @@ async function drive() {
         response = {};
       } else if (parsed.action === "rendererMemory") {
         response={kib:app.getAppMetrics().find(m=>m.pid===win.webContents.getOSProcessId()).memory.workingSetSize}
+      } else if (parsed.action === "layoutE") {
+        const [w,h,z,locale,theme]=parsed.payload;
+        win.setContentSize(w,h);
+        win.webContents.setZoomFactor(z);
+        await pause(380);
+        response=await win.webContents.executeJavaScript(`(()=>{
+          const e=document.querySelector('.paper-editor');
+          const root=document.documentElement;
+          const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+          const top=rect('.topbar-right');
+          const drawer=rect('.drawer-header');
+          const buttons=[...e.querySelectorAll('button')].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().right>innerWidth+1);
+          const collision=rect('[data-testid="connection-status"]').right>top.left+1 ||
+            [...document.querySelectorAll('.drawer-header button')].some(b=>{
+              const box=b.getBoundingClientRect();
+              return box.top<drawer.top-2 || box.bottom>drawer.bottom+2 || box.right>innerWidth+1;
+            });
+          return { w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
+            locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
+        })()`);
+        if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
+          await fs.writeFile(path.resolve("release/e-layout/"+[Number(w),Number(h),Number(z),locale,theme].join("-")+".png"),(await win.webContents.capturePage()).toPNG());
       } else if (parsed.action === "captureHarnesses") {
         await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
         await pause(200);

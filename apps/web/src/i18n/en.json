@@ -59,6 +59,10 @@
   "center.waitingForResponse": "Prompt sent — waiting for response from harness…",
   "center.workedFor": "Worked for {sec}s",
   "center.reviewDispatching": "Dispatching blind cross-harness review…",
+  "inspector.tabEvidenceShort": "Results",
+  "inspector.tabGraphShort": "Graph",
+  "inspector.tabDiffShort": "Diff",
+  "inspector.tabNotebookShort": "Trace",
   "inspector.tabEvidence": "Evidence & Review",
   "inspector.tabDiff": "Diff & Files",
   "inspector.tabGraph": "Graph & Reviews",
@@ -592,5 +596,8 @@
   "stand.forward": "Forward",
   "stand.resetMapping": "Edit mapping",
   "stand.scrollLeft": "Scroll tabs left",
-  "stand.scrollRight": "Scroll tabs right"
+  "stand.scrollRight": "Scroll tabs right",
+  "paper.tab": "Manuscript",
+  "welcome.paperTitle": "Linked manuscript",
+  "welcome.paperDesc": "Period, figure and table. Open Manuscript to inspect bindings and choose a LaTeX template."
 }

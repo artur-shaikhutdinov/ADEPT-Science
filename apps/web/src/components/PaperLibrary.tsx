@@ -1,0 +1,345 @@
+import { ZoteroPanel } from "./ZoteroPanel.tsx";
+import React, { useEffect, useState } from "react";
+import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
+type Entry = CitationRecord & {
+  citationId: string;
+  revision: number;
+  read: string[];
+};
+type Props = {
+  projectId: string;
+  ru: boolean;
+  rpc: (method: string, p?: any) => Promise<any>;
+  insert: (text: string) => void;
+  refresh: () => void;
+};
+export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
+  const native = (window as any).adeptDesktop?.library;
+  const [snapshots, listSnapshots] = useState<{snapshotId:string;sequence:number;label:string}[]>([]);
+  const [files, listFiles] = useState<Record<string, any[]>>({});
+  const [records, set] = useState<Entry[]>([]),
+    [incoming, preview] = useState<CitationRecord[]>([]),
+    [text, edit] = useState(""),
+    [search, filter] = useState(""),
+    [locator, locate] = useState(""),
+    [error, report] = useState("");
+  const [key, setKey] = useState(""),
+    [title, name] = useState(""),
+    [authors, author] = useState(""),
+    [year, date] = useState(""),
+    [arxiv, setArxiv] = useState(""),
+    [doi, identify] = useState("");
+  const [comparison, show] = useState<{
+    citationId:string; revision:number; provider:string; id:string;
+    comparisons:{field:string;local:string;remote:string;status:string}[];
+  }>();
+  const [pending, checking] = useState("");
+  async function verify(c:Entry,provider:string){
+    checking(c.citationId);
+    report("");
+    show(undefined);
+    try {
+      show(await rpc("citation.verify",{citationId:c.citationId,expectedRevision:c.revision,provider}));
+    } catch(e:any){ report(e.message); }
+    finally { checking(""); }
+  }
+  const load = async () => set(await rpc("library.search"));
+  useEffect(() => {
+    load().catch((e) => report(e.message));
+  }, []);
+  const action = async (method: string, p: object) => {
+    try {
+      report("");
+      const res = await rpc("citation." + method, p);
+      if (method === "import.preview") {
+        preview(res);
+        return;
+      }
+      await load();
+      if (method === "create")
+        preview((old) => old.filter((x) => x.citeKey !== res.citeKey));
+      refresh();
+    } catch (e: any) {
+      report(e.message);
+    }
+  };
+  const create = (source: Partial<CitationRecord>) =>
+    action("create", {
+      citationId: crypto.randomUUID(),
+      expectedRevision: 0,
+      source,
+    });
+  const location = locator.trim();
+  return (
+    <details className="paper-library">
+      <summary>
+        {ru ? "Источники" : "References"} · {records.length}
+      </summary>
+      <details onToggle={e=>{
+        if(e.currentTarget.open)rpc("comparison.snapshot.list").then(listSnapshots).catch(e=>report(e.message));
+      }}>
+        <summary>{ru?"Исторические снимки A/B":"Historical A/B snapshots"}</summary>
+        <p>{ru?"Снимок фиксирует состояние при сравнении. Для финальной публикации обе попытки должны быть приняты до создания снимка.":"Snapshots preserve the comparison at capture time. Both attempts require prior acceptance for final publication."}</p>
+        {snapshots.map(s=><div className="p-actions" key={s.snapshotId}>
+          <span title={s.snapshotId}>{s.label} · #{s.sequence}</span>
+          <button onClick={()=>insert("{{comparison:"+s.snapshotId+"}}")}>{ru?"Вставить как исторический":"Insert as historical"}</button>
+          <button onClick={async()=>{
+            try {
+              const {report:stored}=await rpc("comparison.snapshot.get",{snapshotId:s.snapshotId});
+              const a=document.createElement("a");
+              a.download="comparison-"+s.snapshotId+".json";
+              a.href=URL.createObjectURL(new Blob([JSON.stringify(stored,null,2)],{type:"application/json"}));
+              a.click();
+              setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+            }catch(e:any){report(e.message)}
+          }}>↓ JSON</button>
+        </div>)}
+      </details>
+      <button disabled={!records.length} onClick={async()=>{
+        try {
+          const bib = await rpc("citation.exportBibTeX");
+          const a=document.createElement("a");
+          a.href=URL.createObjectURL(new Blob([bib],{type:"application/x-bibtex;charset=utf-8"}));
+          a.download="references.bib";
+          a.click();
+          setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+        } catch(e:any){ report(e.message); }
+      }}>{ru?"Скачать библиотеку":"Download library"} · BibTeX</button>
+      {native && (
+        <ZoteroPanel
+          key={projectId}
+          projectId={projectId}
+          ru={ru}
+          sources={records}
+          reload={load}
+        />
+      )}
+      <details>
+        <summary>{ru ? "Добавить источник" : "Add reference"}</summary>
+        <div className="p-actions">
+          <input
+            value={key}
+            placeholder="citeKey"
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <input
+            value={title}
+            placeholder={ru ? "Название" : "Title"}
+            onChange={(e) => name(e.target.value)}
+          />
+          <input
+            value={authors}
+            placeholder={ru ? "Авторы" : "Authors"}
+            onChange={(e) => author(e.target.value)}
+          />
+          <input
+            value={year}
+            placeholder={ru ? "Год" : "Year"}
+            onChange={(e) => date(e.target.value)}
+          />
+          <input
+            value={doi}
+            placeholder="DOI"
+            onChange={(e) => identify(e.target.value)}
+          />
+          <input placeholder="arXiv ID" value={arxiv} onChange={e=>setArxiv(e.target.value)}/>
+          <button
+            disabled={!key || !title}
+            onClick={() => create({ citeKey: key, title, authors, year, doi, arxiv })}
+          >
+            {ru ? "Добавить" : "Add"}
+          </button>
+        </div>
+        <textarea
+          placeholder="BibTeX"
+          value={text}
+          onChange={(e) => edit(e.target.value)}
+        />
+        <div className="p-actions">
+          <input
+            type="file"
+            accept=".bib"
+            multiple
+            onChange={async (e) =>
+              edit(
+                (
+                  await Promise.all(
+                    Array.from(e.target.files ?? []).map((f) => f.text()),
+                  )
+                ).join("\n"),
+              )
+            }
+          />
+          <button onClick={() => action("import.preview", { text })}>
+            {ru ? "Разобрать BibTeX" : "Preview BibTeX"}
+          </button>
+        </div>
+        {incoming.map((c, i) => (
+          <p key={i}>
+            {c.citeKey} · {c.title} · {c.authors} ({c.year}){" "}
+            <button onClick={() => create(c)}>
+              ＋ {ru ? "Импорт" : "Import"}
+            </button>
+          </p>
+        ))}
+      </details>
+      <div className="p-actions">
+        <input
+          placeholder={ru ? "Поиск" : "Search"}
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
+        <input
+          placeholder={
+            ru ? "Место в источнике, например §5" : "Locator, e.g. §5"
+          }
+          value={locator}
+          onChange={(e) => locate(e.target.value)}
+        />
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {records
+        .filter((c) =>
+          [c.title, c.citeKey, c.authors, c.doi, c.arxiv]
+            .join(" ")
+            .toLowerCase()
+            .includes(search.toLowerCase()),
+        )
+        .slice(0, 100)
+        .map((c) => (
+          <article key={c.citationId}>
+            <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} ·
+            rev {c.revision}
+            {(c.doi || c.arxiv) && <details>
+              <summary>{ru?"Сверить метаданные":"Compare metadata"}</summary>
+              <p>{ru?"Сервис получит только DOI или arXiv ID. Сверка не подтверждает прочтение.":"Only the DOI or arXiv ID is sent. Reading confirmation is separate."}</p>
+              <div className="p-actions">
+              {[...(c.doi?["Crossref","DataCite"]:[]),...(c.arxiv?["arXiv"]:[])].map(provider=>
+                <button key={provider} disabled={!!pending} onClick={()=>verify(c,provider)}>{provider}</button>)}
+              {pending===c.citationId && <span role="status">…</span>}
+              </div>
+              {comparison?.citationId===c.citationId && comparison.revision===c.revision && <div aria-live="polite">
+                <strong>{comparison.provider} · {comparison.id}</strong>
+                {comparison.comparisons.map(x=><p key={x.field} style={{overflowWrap:"anywhere"}}>
+                  <b>{ru?({title:"Название",year:"Год",authors:"Авторы",journal:"Издание"} as Record<string,string>)[x.field]:x.field}</b>
+                  {" · "}{x.status==="match"?"✓ "+x.local:(x.local||"—")+" → "+(x.remote||"—")}
+                </p>)}
+              </div>}
+            </details>}
+            <div className="p-actions">
+              {native && (
+                <button
+                  onClick={async () => {
+                    try {
+                      const added = await native(projectId, "attach", {
+                        citationId: c.citationId,
+                        expectedRevision: c.revision,
+                      });
+                      if (added)
+                        listFiles((prev) => ({
+                          ...prev,
+                          [c.citationId]: [
+                            added,
+                            ...(prev[c.citationId] ?? []).filter(
+                              (x) => x.attachmentId !== added.attachmentId,
+                            ),
+                          ],
+                        }));
+                    } catch (e: any) {
+                      report(e.message);
+                    }
+                  }}
+                >
+                  ＋ PDF
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  try {
+                    const items = await rpc("library.attachment.list", {
+                      citationId: c.citationId,
+                    });
+                    listFiles((prev) => ({ ...prev, [c.citationId]: items }));
+                  } catch (e: any) {
+                    report(e.message);
+                  }
+                }}
+              >
+                {ru ? "Вложения" : "Attachments"}
+              </button>
+              {files[c.citationId]?.length === 0 && (
+                <span>{ru ? "Нет PDF" : "No PDFs"}</span>
+              )}
+              {files[c.citationId]?.map((file) => (
+                <button
+                  key={file.attachmentId}
+                  onClick={async () => {
+                    try {
+                      const { attachmentId, pdfDigest, size } = file;
+                      if (size > 64 * 1024 * 1024)
+                        throw Error("PDF exceeds 64 MiB viewer limit");
+                      const out = new Uint8Array(size);
+                      for (let offset = 0; offset < size; ) {
+                        const chunk = await rpc("library.attachment.open", {
+                          attachmentId,
+                          pdfDigest,
+                          offset,
+                        });
+                        out.set(
+                          Uint8Array.from(atob(chunk.bytes), (x) =>
+                            x.charCodeAt(0),
+                          ),
+                          offset,
+                        );
+                        offset = chunk.next;
+                      }
+                      if (
+                        Array.from(
+                          new Uint8Array(
+                            await crypto.subtle.digest("SHA-256", out),
+                          ),
+                          (n) => n.toString(16).padStart(2, "0"),
+                        ).join("") !== pdfDigest
+                      )
+                        throw Error("PDF SHA-256 mismatch");
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(
+                        new Blob([out], { type: "application/pdf" }),
+                      );
+                      a.download = "source-" + pdfDigest.slice(0, 12) + ".pdf";
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                    } catch (e: any) {
+                      report(e.message);
+                    }
+                  }}
+                >
+                  ↓ PDF · rev {file.citationRevision} ·{" "}
+                  {file.pdfDigest.slice(0, 8)}
+                </button>
+              ))}
+              <button
+                disabled={!location || /[\]\n]/.test(location)}
+                onClick={() => insert("[@" + c.citeKey + ", " + location + "]")}
+              >
+                {ru ? "Вставить ссылку" : "Insert citation"}
+              </button>
+              <button
+                disabled={!location || c.read.includes(location)}
+                onClick={() =>
+                  action("confirmReading", {
+                    citationId: c.citationId,
+                    expectedRevision: c.revision,
+                    locator: location,
+                  })
+                }
+              >
+                {ru ? "Подтверждаю прочтение" : "I have read this passage"}{" "}
+                {location}
+              </button>
+            </div>
+          </article>
+        ))}
+    </details>
+  );
+}

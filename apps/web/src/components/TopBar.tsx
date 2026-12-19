@@ -83,6 +83,7 @@ export function TopBar(props: Props) {
           type="button"
           className="topbar-cmd-btn"
           onClick={props.onOpenPalette}
+          aria-label={t("topbar.commandPalette")}
           data-testid="cmd-palette-open"
           title={`${t("topbar.commandPalette")} (${mod}K)`}
         >

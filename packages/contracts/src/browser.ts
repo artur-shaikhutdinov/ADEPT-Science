@@ -990,7 +990,7 @@ export type GraphEdgeKind =
   | "dependsOn"
   | "cites"
   | "reviews"
-  | "binds_manuscript";
+  | "branchedFrom" | "binds_manuscript";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -1008,7 +1008,7 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "dependsOn",
   "cites",
   "reviews",
-  "binds_manuscript",
+  "branchedFrom", "binds_manuscript",
 ];
 
 export type StaleExplanation = {
@@ -1801,7 +1801,7 @@ export const epistemicNodeRecordSchema = z.object({
           "dependsOn",
           "cites",
           "reviews",
-          "binds_manuscript",
+          "branchedFrom", "binds_manuscript",
         ]),
         targetId: z.string().trim().min(1).max(256),
         direction: z.enum(["outgoing", "incoming"]).default("outgoing"),
@@ -1980,3 +1980,5 @@ export type CalibrationSpec=PlotSpecification & {model:"linear"|"quadratic"|"pow
 export type CalibrationReport={parameters:number[];covariance:number[][];n:number;rmse:number;chi2:number|null;reducedChi2:number|null;selectionDigest:string}
 export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"pdf"|"csv";width:number;height:number;dpi:number}
 export type DataOperation={id:string;state:string;rows:number}
+
+export const publicationEvents = ["ManuscriptCreated", "ManuscriptRevisionCommitted", "ManuscriptArchived", "ManuscriptRestored", "ManuscriptUpdateProposed", "ManuscriptUpdateDecided", "CitationRevisionRecorded", "CitationReadingConfirmed", "PublicationExported", "ComparisonSnapshotCreated", "ResearchBranchCreated", "LibraryAttachmentRegistered"];

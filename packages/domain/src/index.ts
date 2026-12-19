@@ -1,3 +1,5 @@
+import { impactTree } from "./impact.ts";
+import {publicationEvents} from "../../contracts/src/browser.ts";
 import {
   adversarialReviewSchema, deduplicateScientificChecks,
   bindingId as defaultBindingId,
@@ -473,6 +475,18 @@ export function validateDomainEvent(
     }
     case "DatasetRegistered":
     case "DatasetRevisionAdded":
+    case "ManuscriptCreated":
+    case "ManuscriptRevisionCommitted":
+    case "ManuscriptArchived":
+    case "ManuscriptRestored":
+    case "ManuscriptUpdateProposed":
+    case "ManuscriptUpdateDecided":
+    case "CitationRevisionRecorded":
+    case "CitationReadingConfirmed":
+    case "ComparisonSnapshotCreated":
+    case "PublicationExported":
+    case "ResearchBranchCreated":
+    case "LibraryAttachmentRegistered":
     case "EpistemicNodeRecorded": {
       const parsed = epistemicNodeRecordSchema.safeParse(d);
       if (!parsed.success) {
@@ -753,111 +767,22 @@ export function propagateStaleFrom(
   reason: string,
 ): string[] {
   const marked: string[] = [];
-  const visited = new Set<string>([rootNodeId]);
-  type QueueEntry = {
-    nodeId: string;
-    edgePath: Array<{ from: string; to: string; kind: GraphEdgeKind }>;
-  };
-  const queue: QueueEntry[] = [{ nodeId: rootNodeId, edgePath: [] }];
-
-  const markNodeStale = (
-    targetId: string,
-    edgePath: Array<{ from: string; to: string; kind: GraphEdgeKind }>,
-  ) => {
-    const node = state.nodes.get(targetId);
-    if (!node) return;
-    if (node.kind === "dead_end" || (node.kind === "manuscript_fragment" && node.data?.historical === true)) return;
+  for (const {id, parent, edge} of impactTree(state.nodes, state.edges.values(), rootNodeId)) {
+    const node = state.nodes.get(id)!;
     node.freshness = "stale";
     node.updatedSeq = seq;
-    state.staleReasons.set(targetId, {
-      nodeId: targetId,
+    const path = parent === rootNodeId ? [] : state.staleReasons.get(parent)!.edgePath;
+    const {from, to, kind} = edge;
+    state.staleReasons.set(id, {
+      nodeId: id,
       reason,
       rootCauseNodeId: rootNodeId,
       rootCauseSeq: seq,
-      edgePath,
+      edgePath: [...path, {from, to, kind}],
       markedAtSeq: seq,
     });
-    marked.push(targetId);
-    queue.push({ nodeId: targetId, edgePath });
-  };
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    const u = current.nodeId;
-
-    for (const edge of state.edges.values()) {
-      // 1. derivedFrom / dependsOn / consumed / cites / reviews / binds_manuscript: v --kind--> u
-      if (
-        edge.to === u &&
-        (edge.kind === "derivedFrom" ||
-          edge.kind === "dependsOn" ||
-          edge.kind === "consumed" ||
-          edge.kind === "cites" ||
-          edge.kind === "reviews" ||
-          edge.kind === "binds_manuscript")
-      ) {
-        const v = edge.from;
-        if (!visited.has(v)) {
-          visited.add(v);
-          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
-        }
-        continue;
-      }
-
-      // 2. produced (u -> v) or producedBy (v -> u)
-      if (edge.kind === "produced" && edge.from === u) {
-        const v = edge.to;
-        if (!visited.has(v)) {
-          visited.add(v);
-          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
-        }
-        continue;
-      }
-      if (edge.kind === "producedBy" && edge.to === u) {
-        const v = edge.from;
-        if (!visited.has(v)) {
-          visited.add(v);
-          markNodeStale(v, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
-        }
-        continue;
-      }
-
-      // 3. verifies (review v -> u): reviews verifying a stale attempt/artifact become stale
-      if (edge.kind === "verifies" && edge.to === u) {
-        const vNode = state.nodes.get(edge.from);
-        if (vNode && vNode.kind === "review" && !visited.has(edge.from)) {
-          visited.add(edge.from);
-          markNodeStale(edge.from, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
-        }
-        continue;
-      }
-
-      // 4. supports (u -> claim): multi-evidence claim support recalculation
-      if (edge.kind === "supports" && edge.from === u) {
-        const claimId = edge.to;
-        if (visited.has(claimId)) continue;
-        // Check if any OTHER supporting node for claimId is still current/non-stale
-        let hasActiveSupport = false;
-        for (const e2 of state.edges.values()) {
-          if (e2.kind === "supports" && e2.to === claimId && e2.from !== u) {
-            const supporter = state.nodes.get(e2.from);
-            if (supporter && supporter.kind !== "dead_end" && supporter.freshness !== "stale") {
-              hasActiveSupport = true;
-              break;
-            }
-          }
-        }
-        if (!hasActiveSupport) {
-          visited.add(claimId);
-          markNodeStale(claimId, [...current.edgePath, { from: edge.from, to: edge.to, kind: edge.kind }]);
-        }
-        continue;
-      }
-
-      // 5. supersedes: intentionally does NOT propagate stale across independent branches.
-    }
+    marked.push(id);
   }
-
   return marked;
 }
 
@@ -1065,7 +990,7 @@ export function applyDomainEvent(
       });
       addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
     }
-  } else if (["DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
+  } else if ([...publicationEvents,"DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
     const parsed = epistemicNodeRecordSchema.parse(d);
     const prev = state.nodes.get(parsed.nodeId);
     const digestChanged = Boolean(prev?.digest && parsed.digest && prev.digest !== parsed.digest);
@@ -1087,7 +1012,7 @@ export function applyDomainEvent(
       }
     }
     for (const edge of parsed.edges) {
-      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
+      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("paper:") || parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
         const old = state.nodes.get(edge.targetId);
         if (old && old.kind !== "dead_end") {
           old.freshness = "stale";
