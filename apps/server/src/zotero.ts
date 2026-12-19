@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import {mergeCitation, type SyncBase} from "./zoteroMerge.ts";
 import {materialInput, materialChange, registerMaterial} from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
 import { createReadStream } from "node:fs";
@@ -18,6 +19,10 @@ const config = z.strictObject({
   channel: z.enum(["desktop", "web"]),
   library: z.string().regex(/^(users|groups)\/[0-9]+$/),
 });
+
+function linkId(projectId:string,connection:Connection,server:string,citationId:string,key:string) {
+  return digest(canonical([projectId,connection,server,citationId,key]));
+}
 const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
 const preview = z.union([
   materialInput.extend({connection:config}),
@@ -45,6 +50,8 @@ type Plan = {
   revision: number;
   change: Record<string, unknown>;
   expires: number;
+  baseline?: SyncBase;
+  conflicts?: string[];
 };
 const local = "http://localhost:23119/api/";
 const cloud = "https://api.zotero.org/";
@@ -61,6 +68,12 @@ export class Zotero {
     this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_receipts (
       operation TEXT PRIMARY KEY, planId TEXT NOT NULL, receipt TEXT NOT NULL
     )`);
+    this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_bases (
+      link TEXT PRIMARY KEY, remoteVersion INTEGER, fields TEXT NOT NULL
+    )`);
+    this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_targets (
+      remote TEXT PRIMARY KEY, citationId TEXT NOT NULL
+    )`);
     this.keys = keys;
     this.http = http;
   }
@@ -68,9 +81,15 @@ export class Zotero {
     this.receipts.close();
   }
 
+  private linked(project:Project, connection:Connection, server:string, key:string) {
+    const remote = digest(canonical([project.projectId,connection,server,key]));
+    const target = this.receipts.prepare("SELECT citationId FROM sync_targets WHERE remote=?").get(remote);
+    return {remote, citationId:target?.citationId};
+  }
+
   // Keep only a remote key/version or a reference to a committed citation.
   // The host database stays outside the portable project and contains no API keys.
-  private async applyOnce(project: Project, planId: string, requestId: string, lookupOnly = false) {
+  private async applyOnce(project: Project, planId: string, requestId: string, lookupOnly = false, resolveConflicts = false) {
     const operation = digest(canonical([project.projectId, requestId]));
     const running = this.running.get(operation);
     const previous = this.receipts.prepare(
@@ -98,6 +117,7 @@ export class Zotero {
     if (!plan || plan.projectId !== project.projectId) throw Error("Expired Zotero plan");
     if (project.events.some(e => e.requestId === requestId))
       throw Error("Zotero request ID already committed");
+    if (plan.conflicts?.length && !resolveConflicts) throw Error("Review Zotero field conflicts");
     this.plans.delete(planId);
     const result = this.applyPlan(project, plan, requestId).then(value => {
       let receipt: unknown = value;
@@ -112,9 +132,24 @@ export class Zotero {
         if (!entry) throw Error("Missing imported citation revision");
         receipt = {citationDigest: entry.data.digest};
       }
-      this.receipts.prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)").run(
-        operation, planId, JSON.stringify(receipt)
-      );
+      this.receipts.exec("BEGIN IMMEDIATE");
+      try {
+        if (plan.baseline && !("kind" in plan.input)) {
+          const {key,connection,citationId,direction} = plan.input;
+          const link = linkId(project.projectId,connection,plan.server,citationId,key ?? value.key);
+          const target = this.linked(project,connection,plan.server,key ?? value.key);
+          this.receipts.prepare("INSERT OR REPLACE INTO sync_targets VALUES (?, ?)").run(target.remote,citationId);
+          this.receipts.prepare("INSERT OR REPLACE INTO sync_bases VALUES (?, ?, ?)").run(
+            link, direction==="import" ? plan.version : value.version ?? null, JSON.stringify(plan.baseline));
+        }
+        this.receipts.prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)").run(
+          operation, planId, JSON.stringify(receipt)
+        );
+        this.receipts.exec("COMMIT");
+      } catch (error) {
+        this.receipts.exec("ROLLBACK");
+        throw error;
+      }
       return value;
     });
     this.running.set(operation, {planId, result});
@@ -213,7 +248,7 @@ export class Zotero {
     if (method === "zotero.sync.cancel" || method === "zotero.sync.apply") {
       const planId = z.string().uuid().parse(p.planId);
       if (!requestId) throw Error("Missing Zotero request ID");
-      if (method === "zotero.sync.apply") return this.applyOnce(project, planId, requestId);
+      if (method === "zotero.sync.apply") return this.applyOnce(project, planId, requestId, false, p.resolveConflicts === true);
       if (this.plans.get(planId)?.projectId !== project.projectId) throw Error("Expired Zotero plan");
       this.plans.delete(planId);
       return true;
@@ -349,6 +384,7 @@ export class Zotero {
         key: item.key,
         version: item.version,
         title: item.data.title || item.data.name,
+        ...(method==="zotero.search" ? {citationId:this.linked(project,connection,server,item.key).citationId} : {}),
       }));
     }
     if (method !== "zotero.sync.preview")
@@ -410,11 +446,22 @@ export class Zotero {
     const current = paperRpc(project, "citation.list", {}).find(
       (x: any) => x.citationId === citationId,
     );
+    if (key && direction==="import" && !current) {
+      const linked = this.linked(project,connection,server,key).citationId;
+      if (linked && paperRpc(project,"citation.list",{}).some((c:any)=>c.citationId===linked))
+        throw Error("Already linked. Select the existing ADEPT source: "+linked);
+    }
+    const row = key && this.receipts.prepare("SELECT fields, remoteVersion FROM sync_bases WHERE link=?")
+      .get(linkId(project.projectId,connection,server,citationId,key));
+    const baseFields = row ? JSON.parse(String(row.fields)) : {};
     let change: Record<string, unknown>;
     if (direction === "import") {
       if (!remote) throw Error("Select a Zotero record");
       change = sourceInput.parse({
         citeKey: current?.citeKey || citationId,
+        arxiv: current?.arxiv,
+        original: current?.original,
+        resolvedBibTeX: current?.resolvedBibTeX,
         title: remote.title,
         year: remote.date?.match(/\d{4}/)?.[0],
         doi: remote.DOI,
@@ -448,11 +495,16 @@ export class Zotero {
               .map((name: string) => ({ creatorType: "author", name })),
           };
     }
+    const merge = mergeCitation(baseFields, current, direction==="import" ? change : {title:remote?.title},
+      direction, Boolean(key));
+    if (direction==="import") change = {...change,...merge.values};
     const planId = randomUUID();
     this.plans.set(planId, {
       projectId: project.projectId,
       input,
       server,
+      baseline: merge.next,
+      conflicts: merge.conflicts,
       revision: current?.revision ?? 0,
       version: item?.version ?? 0,
       change,
@@ -462,6 +514,9 @@ export class Zotero {
       planId,
       server,
       version: item?.version,
+      baseVersion: row ? row.remoteVersion : undefined,
+      conflicts: merge.conflicts,
+      retained: merge.retained,
       before:
         direction === "import"
           ? current
@@ -494,6 +549,11 @@ export class Zotero {
           throw Error("Zotero material changed");
         return registerMaterial(project,plan.input,plan.revision,plan.version,
           digest(canonical([connection,server])),plan.change,requestId);
+      }
+      if (!plan.revision && key) {
+        const linked = this.linked(project,connection,server,key).citationId;
+        if (linked && paperRpc(project,"citation.list",{}).some((c:any)=>c.citationId===linked))
+          throw Error("Already linked. Refresh Zotero search");
       }
       if (plan.revision) {
         const current = paperRpc(project, "citation.get", {citationId});

@@ -23,7 +23,7 @@ const cases:[string,Checks][]=[
   ["Epistemic graph",{unit:["multi-evidence claims, cycles, and dead_end preservation","Graph views isolate shared citations","Graph hypothesis view follows branches"],electron:["PASS six provenance graph modes and navigation"]}],
   ["Plan Gate isolation",{unit:["Scenario #14: approving Plan P1"]}],
   ["Plan Gate revision",{unit:["Scenario #15: revising a plan"]}],
-  ["Zotero",{unit:["Zotero selected notes and highlights survive transfer"],desktop:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback desktop"],web:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback web"]}],
+  ["Zotero",{unit:["Zotero selected notes and highlights survive transfer","Zotero remembers agreed fields across restarts"],desktop:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback desktop"],web:["PASS collection created","PASS item created","PASS import","PASS version conflict and updated record readback web"]}],
   ["Offline TeX",{unit:["Eight template fixtures compile","TeX runtime refuses unpinned resources"]}],
   ["Publication",{electron:["PASS comparison snapshot replay, verification and directory transfer","PASS restored publication history and independent calibration"],unit:["Number scan distinguishes formulas"]}],
 ];

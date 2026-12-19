@@ -266,3 +266,46 @@ test("Zotero PDF import rechecks item version and never forwards library credent
   );
   project.verify();
 });
+test("Zotero remembers agreed fields across restarts and requires a reviewed conflict", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),"adept-zotero-base-"));
+  const db = path.join(dir,"receipts.sqlite");
+  const project = new Project(dir);
+  let title = "First", date = "2001", version = 2, server = "one";
+  const open = () => new Zotero(new InMemoryKeychainBackend(), async url =>
+    String(url).endsWith("/api/") ? new Response("", {headers:{
+      "Zotero-API-Version":"3","Zotero-Server-ID":server
+    }}) : Response.json({key:"ABCDEFGH",version,data:{itemType:"book",title,date}}),db);
+  let service = open();
+  t.after(()=>{ service.close();project.close();fs.rmSync(dir,{recursive:true,force:true}); });
+  const citationId = "source";
+  const preview = () => service.rpc(project,"zotero.sync.preview",{
+    connection:{channel:"desktop",library:"users/0"},citationId,key:"ABCDEFGH",direction:"import",
+  });
+  const apply = (plan:any,resolveConflicts=false) => service.rpc(project,"zotero.sync.apply",
+    {planId:plan.planId,resolveConflicts},crypto.randomUUID());
+  await apply(await preview());
+  paperRpc(project,"citation.update",{citationId,expectedRevision:1,
+    source:{citeKey:citationId,title:"Local",year:date,arxiv:"2401.12345"}},"local");
+  service.close();
+  service = open();
+  await assert.rejects(service.rpc(project,"zotero.sync.preview",{
+    connection:{channel:"desktop",library:"users/0"},citationId:"duplicate",key:"ABCDEFGH",direction:"import",
+  }),/Already linked/);
+  date = "2002"; version++;
+  const independent = await preview();
+  assert.equal(independent.baseVersion,2);
+  assert.deepEqual(independent.retained,["title"]);
+  const merged = await apply(independent);
+  assert.equal(merged.title,"Local");
+  assert.equal(merged.year,date);
+  assert.equal(merged.arxiv,"2401.12345");
+  title = "Changed"; version++;
+  const conflict = await preview();
+  assert.deepEqual(conflict.conflicts,["title"]);
+  await assert.rejects(apply(conflict),/Review Zotero/);
+  assert.equal(paperRpc(project,"citation.get",{citationId}).title,"Local");
+  assert.equal((await apply(conflict,true)).title,title);
+  assert.deepEqual((await preview()).conflicts,[]);
+  server = "two";
+  assert.equal((await preview()).baseVersion,undefined);
+});

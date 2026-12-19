@@ -22,7 +22,8 @@ const service = new Zotero(
   new OsKeychainStore(path.join(resolveHostDir(), "bibliography")),
 );
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-zotero-"));
-const project = new Project(root);
+const project = new Project(path.join(root,"author"));
+const reader = new Project(path.join(root,"reader"));
 const id = randomUUID().slice(0, 8);
 const name = "ADEPT Science QA " + id;
 const source = {
@@ -32,12 +33,15 @@ const source = {
   citeKey: "qa" + id,
 };
 const citationId = "test" + id;
-const preview = (input: Record<string, unknown>) =>
-  service.rpc(project, "zotero.sync.preview", { connection, ...input });
+const preview = async (input: Record<string, unknown>) => {
+  const target = input.direction === "import" ? reader : project;
+  const plan = await service.rpc(target, "zotero.sync.preview", { connection, ...input });
+  return {...plan, target};
+};
 const apply = async (plan: any) => {
   console.log("Reviewed synthetic operation", Object.keys(plan.change));
   return service.rpc(
-    project,
+    plan.target,
     "zotero.sync.apply",
     { planId: plan.planId },
     randomUUID(),
@@ -95,9 +99,14 @@ try {
   });
   assert.equal(fresh.change.title, updated.title);
   await apply(fresh);
+  assert.equal(paperRpc(reader,"citation.get",{citationId:"readback"}).title,updated.title);
+  await assert.rejects(preview({direction:"import",key,citationId:"duplicate"}),/Already linked/);
   project.verify();
+  reader.verify();
   console.log("PASS version conflict and updated record readback", channel);
 } finally {
+  service.close();
+  reader.close();
   project.close();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }

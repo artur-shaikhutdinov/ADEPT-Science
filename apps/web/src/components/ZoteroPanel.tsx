@@ -6,7 +6,7 @@ type Source = {
   title: string;
   citeKey: string;
 };
-type Result = { key: string; title: string; version: number };
+type Result = { citationId?: string; key: string; title: string; version: number };
 type Props = {
   projectId: string;
   ru: boolean;
@@ -29,6 +29,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
     [key, select] = useState(""),
     [query, search] = useState("");
   const [files, setFiles] = useState<(Result & { server: string })[]>([]);
+  const [resolved, resolve] = useState("");
   const [current, pick] = useState(""),
     [plan, show] = useState<any>(),
     [error, fail] = useState(""),
@@ -263,6 +264,8 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           style={{ maxWidth: "100%" }}
           onChange={(e) => {
             select(e.target.value);
+            const linked = records.find(r=>r.key===e.target.value)?.citationId;
+            if (e.target.value) pick(sources.find(s=>s.citationId===linked)?.citationId ?? "");
             setFiles([]);
           }}
         >
@@ -271,7 +274,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           </option>
           {records.map((r) => (
             <option key={r.key} value={r.key}>
-              {r.key} · {r.title}
+              {r.key} · {r.title}{r.citationId ? " ↔ "+r.citationId : ""}
             </option>
           ))}
         </select>
@@ -367,16 +370,25 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {JSON.stringify(plan.change, null, 2)}
           </pre>
+          {plan.baseVersion != null && <p>{ru?"Базовая версия":"Base version"} · {plan.baseVersion}</p>}
+          {!!plan.retained?.length && <p>{ru?"Сохранены локальные правки":"Local edits retained"} · {plan.retained.join(", ")}</p>}
+          {!!plan.conflicts?.length && <div role="alert">
+            <strong>{ru?"Конфликт полей":"Field conflict"} · {plan.conflicts.join(", ")}</strong>
+            <label><input type="checkbox" checked={resolved===plan.planId}
+              onChange={e=>resolve(e.target.checked?plan.planId:"")}/>
+              {ru?"Заменить конфликтующие значения предложенными":"Replace conflicting values with proposed fields"}
+            </label>
+          </div>}
           <div className="p-actions">
             <button
-              disabled={busy}
+              disabled={busy || (!!plan.conflicts?.length && resolved!==plan.planId)}
               onClick={() =>
                 run(async () => {
                   try {
                     localStorage.setItem(pendingKey, plan.planId);
                     setPending(plan.planId);
                     const result = await call("sync.apply", {
-                      planId: plan.planId,
+                      planId: plan.planId, resolveConflicts: resolved===plan.planId,
                     });
                     clearPending();
                     if (plan.kind === "annotation" || plan.kind === "note") {
