@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { createGitRunner, type GitRunner } from "../../../packages/execution/src/index.ts";
 import {
   digest,
   ServiceError,
@@ -114,12 +114,9 @@ export function readWorkspaceFile(
   };
 }
 
-export function getGitStatus(root: string): WorkspaceGitStatus {
-  const res = spawnSync("git", ["-C", root, "status", "--porcelain=v1", "-b"], {
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-  });
+export function getGitStatus(root: string, git: GitRunner = createGitRunner(root)): WorkspaceGitStatus {
+  if (git.unavailable) return { isGitRepo: false, branch: null, entries: [], gitUnavailable: git.unavailable };
+  const res = git(["status", "--porcelain=v1", "-b"], { timeout: 5000 });
   if (res.status !== 0 || res.error) {
     return { isGitRepo: false, branch: null, entries: [] };
   }
@@ -136,22 +133,19 @@ export function getGitStatus(root: string): WorkspaceGitStatus {
   return { isGitRepo: true, branch, entries };
 }
 
-export function getTurnDiff(root: string, relPath?: string): WorkspaceDiffResult {
-  const status = getGitStatus(root);
+export function getTurnDiff(root: string, relPath?: string, git: GitRunner = createGitRunner(root)): WorkspaceDiffResult {
+  const status = getGitStatus(root, git);
   if (!status.isGitRepo) {
-    return { isGitRepo: false, diff: "", untracked: [] };
+    return status.gitUnavailable
+      ? { isGitRepo: false, diff: "", untracked: [], gitUnavailable: status.gitUnavailable }
+      : { isGitRepo: false, diff: "", untracked: [] };
   }
-  const args = ["-C", root, "diff", "--no-color"];
+  const args = ["diff", "--no-color"];
   if (relPath) {
     safeResolveInProject(root, relPath);
     args.push("--", relPath);
   }
-  const res = spawnSync("git", args, {
-    encoding: "utf8",
-    timeout: 8000,
-    maxBuffer: 2 * 1024 * 1024,
-    windowsHide: true,
-  });
+  const res = git(args, { timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
   const untracked = status.entries.filter(e => e.status === "??").map(e => e.path);
   return {
     isGitRepo: true,

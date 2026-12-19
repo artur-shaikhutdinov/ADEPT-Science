@@ -427,6 +427,8 @@ export type FrozenSnapshot = {
   entrypoint: FrozenFileEntry;
   inputs: FrozenFileEntry[];
   git: GitSnapshotMeta | null;
+  /** Set when git was not run for this snapshot because its hardening could not be guaranteed (#51). */
+  gitUnavailable?: string;
 };
 
 export type SandboxNetworkPolicy = "deny" | "loopback";
@@ -1293,12 +1295,16 @@ export type WorkspaceGitStatus = {
   isGitRepo: boolean;
   branch: string | null;
   entries: Array<{ status: string; path: string }>;
+  /** Set when git was not run because its hardening could not be guaranteed (#51), e.g. "git>=2.31 required". */
+  gitUnavailable?: string;
 };
 
 export type WorkspaceDiffResult = {
   isGitRepo: boolean;
   diff: string;
   untracked: string[];
+  /** See {@link WorkspaceGitStatus.gitUnavailable}. */
+  gitUnavailable?: string;
 };
 
 export type TerminalSessionInfo = {

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { createGitRunner, type GitRunner } from "./git.ts";
 import {
   normalizeLogicalPath,
   ServiceError,
@@ -16,28 +16,19 @@ function isWithin(root: string, candidate: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function readGitMeta(workspaceRoot: string): {
+function readGitMeta(git: GitRunner): {
   meta: GitSnapshotMeta | null;
   statusMap: Map<string, string>;
 } {
   const statusMap = new Map<string, string>();
-  const top = spawnSync("git", ["-C", workspaceRoot, "rev-parse", "--is-inside-work-tree"], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
+  if (git.unavailable) return { meta: null, statusMap };
+  const top = git(["rev-parse", "--is-inside-work-tree"]);
   if (top.status !== 0 || top.stdout.trim() !== "true") {
     return { meta: null, statusMap };
   }
-  const headRes = spawnSync("git", ["-C", workspaceRoot, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
+  const headRes = git(["rev-parse", "HEAD"]);
   const head = headRes.status === 0 ? headRes.stdout.trim() : null;
-  const porcelain = spawnSync(
-    "git",
-    ["-C", workspaceRoot, "status", "--porcelain", "--untracked-files=all"],
-    { encoding: "utf8", windowsHide: true },
-  );
+  const porcelain = git(["status", "--porcelain", "--untracked-files=all"]);
   let dirty = false;
   if (porcelain.status === 0) {
     for (const rawLine of porcelain.stdout.split(/\r?\n/)) {
@@ -57,7 +48,7 @@ function readGitMeta(workspaceRoot: string): {
 }
 
 function classifyOrigin(
-  workspaceRoot: string,
+  git: GitRunner,
   logicalPath: string,
   gitMeta: GitSnapshotMeta | null,
   statusMap: Map<string, string>,
@@ -66,10 +57,7 @@ function classifyOrigin(
   const status = statusMap.get(logicalPath);
   if (status === "??") return "untracked";
   if (status) return "tracked-dirty";
-  const tracked = spawnSync("git", ["-C", workspaceRoot, "ls-files", "--error-unmatch", "--", logicalPath], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
+  const tracked = git(["ls-files", "--error-unmatch", "--", logicalPath]);
   return tracked.status === 0 ? "tracked-clean" : "untracked";
 }
 
@@ -79,6 +67,7 @@ function freezeOneFile(
   rawPath: string,
   gitMeta: GitSnapshotMeta | null,
   statusMap: Map<string, string>,
+  git: GitRunner,
 ): FrozenFileEntry {
   const logicalPath = normalizeLogicalPath(rawPath);
   const fullPath = path.resolve(realWorkspace, logicalPath);
@@ -98,7 +87,7 @@ function freezeOneFile(
   }
   const bytes = fs.readFileSync(realFile);
   const digest = project.put(bytes);
-  const origin = classifyOrigin(realWorkspace, logicalPath, gitMeta, statusMap);
+  const origin = classifyOrigin(git, logicalPath, gitMeta, statusMap);
   return { logicalPath, digest, size: bytes.length, origin };
 }
 
@@ -107,20 +96,24 @@ export function captureFrozenSnapshot(
   workspaceRoot: string,
   entrypointPath: string,
   inputPaths: string[] = [],
+  gitRunner?: GitRunner,
 ): FrozenSnapshot {
   const realWorkspace = fs.realpathSync(path.resolve(workspaceRoot));
-  const { meta, statusMap } = readGitMeta(realWorkspace);
-  const entrypoint = freezeOneFile(project, realWorkspace, entrypointPath, meta, statusMap);
+  const git = gitRunner ?? createGitRunner(realWorkspace);
+  const { meta, statusMap } = readGitMeta(git);
+  const entrypoint = freezeOneFile(project, realWorkspace, entrypointPath, meta, statusMap, git);
   const seen = new Set<string>([entrypoint.logicalPath]);
   const inputs: FrozenFileEntry[] = [];
   for (const raw of inputPaths) {
     const normalized = normalizeLogicalPath(raw);
     if (seen.has(normalized)) continue;
     seen.add(normalized);
-    inputs.push(freezeOneFile(project, realWorkspace, normalized, meta, statusMap));
+    inputs.push(freezeOneFile(project, realWorkspace, normalized, meta, statusMap, git));
   }
   inputs.sort((a, b) => (a.logicalPath < b.logicalPath ? -1 : a.logicalPath > b.logicalPath ? 1 : 0));
-  return { schema: 1, entrypoint, inputs, git: meta };
+  const snapshot: FrozenSnapshot = { schema: 1, entrypoint, inputs, git: meta };
+  if (git.unavailable) snapshot.gitUnavailable = git.unavailable;
+  return snapshot;
 }
 
 export function materializeSnapshot(
