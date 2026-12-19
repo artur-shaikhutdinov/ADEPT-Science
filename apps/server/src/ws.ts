@@ -5,7 +5,14 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+/** Largest WebSocket message accepted from an authenticated client. */
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+/** Largest WebSocket message accepted before `host.hello` succeeds. */
+export const PRE_AUTH_MAX_FRAME_BYTES = 64 * 1024;
+/** Origin of the desktop renderer once it is served from the privileged `adept://` scheme. */
+export const DESKTOP_ORIGIN = "adept://app";
+// TODO(#49): remove after adept://app — the desktop still loads from file:// until the desktop PR lands.
+const LEGACY_DESKTOP_ORIGIN = "file://";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -20,18 +27,66 @@ const MIME_TYPES: Record<string, string> = {
   ".ttf": "font/ttf",
 };
 
-export function isAllowedOrigin(origin: string | undefined): boolean {
-  if (!origin || origin === "null") return true;
-  if (origin.startsWith("file://") || origin.startsWith("adept://")) return true;
-  try {
-    const u = new URL(origin);
-    return (
-      (u.protocol === "http:" || u.protocol === "https:") &&
-      (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1")
-    );
-  } catch {
-    return false;
-  }
+/**
+ * Origin allow-list for the WebSocket `/rpc` upgrade (exact match, see #49 and protocol doc §5.1).
+ *
+ * - The UI served by this host on its own port: `http://127.0.0.1:<port>`, `http://localhost:<port>`.
+ * - The desktop renderer: `adept://app`.
+ * - No Origin header at all: browsers always send Origin on a WebSocket handshake, so this is a local
+ *   non-browser process (HostClient, scripts); it still has to present the token in `host.hello`.
+ *
+ * Everything else is rejected: `"null"`, other `adept://` hosts, other loopback ports, any other origin.
+ */
+export function isAllowedOrigin(origin: string | undefined, port: number): boolean {
+  if (origin === undefined) return true;
+  return (
+    origin === `http://127.0.0.1:${port}` ||
+    origin === `http://localhost:${port}` ||
+    origin === DESKTOP_ORIGIN ||
+    origin === LEGACY_DESKTOP_ORIGIN
+  );
+}
+
+/**
+ * Host header allow-list for the WebSocket upgrade and for static HTTP (DNS-rebinding defence).
+ * The host binds 127.0.0.1 only, so `[::1]` is not needed.
+ */
+export function isAllowedHost(host: string | undefined, port: number): boolean {
+  if (typeof host !== "string") return false;
+  const h = host.toLowerCase();
+  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
+}
+
+/**
+ * Content-Security-Policy sent as a header with every static response: the policy of the `<meta>` in
+ * `apps/web/index.html`, with `connect-src` narrowed to this host's own port and `frame-ancestors 'none'`
+ * (which a `<meta>` CSP cannot express). Browsers enforce both policies, so the stricter one wins.
+ */
+export function contentSecurityPolicy(port: number): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self' data:",
+    `connect-src ws://127.0.0.1:${port} ws://localhost:${port} http://127.0.0.1:${port} http://localhost:${port}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+/** Security headers for static HTTP responses. */
+export function staticSecurityHeaders(port: number): Record<string, string> {
+  return {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": contentSecurityPolicy(port),
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  };
 }
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
@@ -59,6 +114,8 @@ export class WsPeer {
   private readonly socket: Duplex;
   private buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
+  private fragmentBytes = 0;
+  private maxMessageBytes = MAX_FRAME_BYTES;
   private closed = false;
   private onMessageCb: ((text: string) => void) | null = null;
   private onCloseCb: (() => void) | null = null;
@@ -77,6 +134,18 @@ export class WsPeer {
 
   onClose(cb: () => void) {
     this.onCloseCb = cb;
+  }
+
+  /**
+   * Limit for a single frame and for a whole (fragmented) message; larger input closes the socket with 1009.
+   * The host keeps it at {@link PRE_AUTH_MAX_FRAME_BYTES} until `host.hello` succeeds.
+   */
+  setMaxMessageBytes(bytes: number) {
+    this.maxMessageBytes = Math.min(bytes, MAX_FRAME_BYTES);
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   sendText(text: string) {
@@ -106,6 +175,7 @@ export class WsPeer {
   }
 
   private onData(chunk: Buffer) {
+    if (this.closed) return;
     this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : (chunk as Buffer<ArrayBuffer>);
     while (this.buffer.length >= 2) {
       const b0 = this.buffer[0];
@@ -123,7 +193,7 @@ export class WsPeer {
       } else if (payloadLen === 127) {
         if (this.buffer.length < 10) return;
         const big = this.buffer.readBigUInt64BE(2);
-        if (big > BigInt(MAX_FRAME_BYTES)) {
+        if (big > BigInt(this.maxMessageBytes)) {
           this.close(1009);
           return;
         }
@@ -131,7 +201,13 @@ export class WsPeer {
         offset = 10;
       }
 
-      if (payloadLen > MAX_FRAME_BYTES) {
+      if (payloadLen > this.maxMessageBytes) {
+        this.close(1009);
+        return;
+      }
+      const isData = opcode === 0x1 || opcode === 0x0;
+      if (isData && this.fragmentBytes + payloadLen > this.maxMessageBytes) {
+        // Fragmented messages must respect the same limit as a single frame.
         this.close(1009);
         return;
       }
@@ -168,12 +244,16 @@ export class WsPeer {
       }
       if (opcode === 0xA) continue;
 
-      if (opcode === 0x1 || opcode === 0x0) {
+      if (isData) {
         this.fragments.push(payload);
+        this.fragmentBytes += payloadLen;
         if (fin) {
           const full = this.fragments.length === 1 ? this.fragments[0] : Buffer.concat(this.fragments);
           this.fragments = [];
+          this.fragmentBytes = 0;
           this.onMessageCb?.(full.toString("utf8"));
+          // The callback may have closed the socket (e.g. a rejected pre-auth request).
+          if (this.closed) return;
         }
       }
     }
@@ -186,28 +266,43 @@ export function createLoopbackWsServer(
 ): Promise<{ server: http.Server; port: number; url: string; httpUrl: string }> {
   return new Promise((resolve, reject) => {
     const webRoot = opts.staticWebDir ? path.resolve(opts.staticWebDir) : null;
+    // Set in the listen() callback; no request can arrive before the socket is bound.
+    let port = 0;
     const server = http.createServer((req, res) => {
+      const headers = staticSecurityHeaders(port);
+      if (!isAllowedHost(req.headers.host, port)) {
+        res.writeHead(403, { ...headers, "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
       if (webRoot && req.method === "GET" && fs.existsSync(webRoot)) {
         const rawPath = (req.url || "/").split("?")[0];
-        let rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+        let rel: string;
+        try {
+          // decodeURIComponent throws URIError on malformed %-sequences; an unauthenticated request
+          // must never be able to terminate the host process.
+          rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+        } catch {
+          res.writeHead(400, { ...headers, "Content-Type": "text/plain" });
+          res.end("Bad Request");
+          return;
+        }
         if (!rel) rel = "index.html";
         const full = path.resolve(webRoot, rel);
         const inside = path.relative(webRoot, full);
         if (!inside.startsWith("..") && !path.isAbsolute(inside) && fs.existsSync(full) && fs.statSync(full).isFile()) {
           const ext = path.extname(full).toLowerCase();
-          res.writeHead(200, {
-            "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-          });
-          fs.createReadStream(full).pipe(res);
+          res.writeHead(200, { ...headers, "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
+          const stream = fs.createReadStream(full);
+          stream.on("error", () => res.destroy());
+          stream.pipe(res);
           return;
         }
-        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.writeHead(404, { ...headers, "Content-Type": "text/plain" });
         res.end("Not Found");
         return;
       }
-      res.writeHead(426, { "Content-Type": "text/plain" });
+      res.writeHead(426, { ...headers, "Content-Type": "text/plain" });
       res.end("Upgrade Required");
     });
 
@@ -218,7 +313,7 @@ export function createLoopbackWsServer(
         socket.destroy();
         return;
       }
-      if (!isAllowedOrigin(req.headers.origin)) {
+      if (!isAllowedHost(req.headers.host, port) || !isAllowedOrigin(req.headers.origin, port)) {
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         socket.destroy();
         return;
@@ -247,11 +342,12 @@ export function createLoopbackWsServer(
         reject(Error("Failed to bind loopback WebSocket server"));
         return;
       }
+      port = addr.port;
       resolve({
         server,
-        port: addr.port,
-        url: `ws://127.0.0.1:${addr.port}/rpc`,
-        httpUrl: `http://127.0.0.1:${addr.port}`,
+        port,
+        url: `ws://127.0.0.1:${port}/rpc`,
+        httpUrl: `http://127.0.0.1:${port}`,
       });
     });
   });

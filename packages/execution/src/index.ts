@@ -1,5 +1,16 @@
 export { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 export {
+  createGitRunner,
+  GIT_UNAVAILABLE,
+  gitVersionProblem,
+  MIN_GIT_VERSION,
+  parseGitVersion,
+  runGit,
+  type GitRunner,
+  type GitRunnerOptions,
+  type GitRunOptions,
+} from "./git.ts";
+export {
   buildScrubbedEnv,
   prepareSandboxSpawn,
   probeSandbox,

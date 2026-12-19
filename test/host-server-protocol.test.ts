@@ -21,21 +21,24 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function httpUpgradeStatus(wsUrl: string, origin: string): Promise<number> {
+/** Raw WebSocket upgrade; `origin: undefined` sends no Origin header, `host` overrides the Host header. */
+function httpUpgradeStatus(wsUrl: string, origin: string | undefined, host?: string): Promise<number> {
   const url = new URL(wsUrl);
   return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {
+      Connection: "Upgrade",
+      Upgrade: "websocket",
+      "Sec-WebSocket-Version": "13",
+      "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+    };
+    if (origin !== undefined) headers.Origin = origin;
+    if (host !== undefined) headers.Host = host;
     const req = http.request({
       hostname: url.hostname,
       port: Number(url.port),
       path: url.pathname,
       method: "GET",
-      headers: {
-        Connection: "Upgrade",
-        Upgrade: "websocket",
-        "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
-        Origin: origin,
-      },
+      headers,
     });
     req.on("response", res => {
       res.resume();
@@ -79,6 +82,23 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     // 1. Security: reject external Origin on WebSocket upgrade with 403.
     const evilStatus = await httpUpgradeStatus(server.wsUrl, "https://evil.example");
     assert.equal(evilStatus, 403, "External Origin must be rejected with HTTP 403");
+    // Exact Origin/Host allow-list (#49).
+    const port = server.wsPort;
+    assert.equal(await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port}`), 101, "own origin");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, `http://localhost:${port}`), 101, "own origin via localhost");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, "adept://app"), 101, "desktop origin");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, undefined), 101, "no Origin: local non-browser client");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port === 65535 ? 1 : port + 1}`), 403, "other loopback port");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, "null"), 403, "null origin");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, "adept://x"), 403, "other adept:// host");
+    // TODO(#49): expect 403 for file:// once the desktop loads from adept://app.
+    assert.equal(await httpUpgradeStatus(server.wsUrl, "file://"), 101, "legacy desktop origin (temporary)");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, undefined, `evil.example:${port}`), 403, "bad Host");
+    assert.equal(
+      await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port}`, `evil.example:${port}`),
+      403,
+      "bad Host with an allowed Origin",
+    );
 
     // 2. Security: reject bad token on host.hello with UNAUTHORIZED.
     await assert.rejects(
