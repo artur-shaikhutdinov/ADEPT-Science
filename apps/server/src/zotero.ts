@@ -1,3 +1,9 @@
+import { importPdf } from "./libraryFiles.ts";
+import { createReadStream } from "node:fs";
+import { realpath } from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { KeychainBackend } from "../../../packages/harness/src/keychain.ts";
@@ -10,15 +16,23 @@ const config = z.strictObject({
   channel: z.enum(["desktop", "web"]),
   library: z.string().regex(/^(users|groups)\/[0-9]+$/),
 });
-const preview = z.strictObject({
-  connection: config,
-  key: z
-    .string()
-    .regex(/^[A-Z0-9]{8}$/)
-    .optional(),
-  citationId: logical,
-  direction: z.enum(["import", "send"]),
-});
+const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
+const preview = z.union([
+  z.strictObject({
+    connection: config,
+    kind: z.literal("collection"),
+    direction: z.literal("send"),
+    key: objectKey.optional(),
+    name: z.string().trim().min(1).max(256),
+  }),
+  z.strictObject({
+    connection: config,
+    key: objectKey.optional(),
+    collection: objectKey.optional(),
+    citationId: logical,
+    direction: z.enum(["import", "send"]),
+  }),
+]);
 type Connection = z.infer<typeof config>;
 type Plan = {
   input: z.infer<typeof preview>;
@@ -67,6 +81,11 @@ export class Zotero {
         (res.status === 429 ? 60 : 0),
     );
     if (delay > 0) this.backoff.set(base, Date.now() + delay * 1000);
+    if (res.status === 401 && base === local && headers["Zotero-API-Key"]) {
+      const ref = "DESKTOP_" + digest(headers["Zotero-Server-ID"]);
+      if (this.keys.get(ref) === headers["Zotero-API-Key"])
+        this.keys.delete(ref);
+    }
     if (!res.ok) throw Error("Zotero HTTP " + res.status);
     return res;
   }
@@ -126,13 +145,17 @@ export class Zotero {
         throw Error("Expired Zotero plan");
       this.plans.delete(p.planId);
       if (method === "zotero.sync.cancel") return true;
-      const { connection, key, citationId, direction } = plan.input;
+      const { connection, key, direction } = plan.input;
+      const collection = "kind" in plan.input;
+      const citationId =
+        "citationId" in plan.input ? plan.input.citationId : undefined;
       const { headers, server, base } = await this.access(
         connection,
         direction === "send",
       );
       if (server !== plan.server) throw Error("Zotero instance changed");
-      const route = connection.library + "/items";
+      const route =
+        connection.library + (collection ? "/collections" : "/items");
       if (direction === "import") {
         const remote = await (
           await this.request(base, route + "/" + key, headers)
@@ -145,8 +168,10 @@ export class Zotero {
           requestId,
         );
       }
-      const current = paperRpc(project, "citation.get", { citationId });
-      if (current.revision !== plan.revision) throw Error("Citation changed");
+      if (!collection) {
+        const current = paperRpc(project, "citation.get", { citationId });
+        if (current.revision !== plan.revision) throw Error("Citation changed");
+      }
       if (key) {
         const res = await this.request(
           base,
@@ -178,6 +203,106 @@ export class Zotero {
     }
     const connection = config.parse(p.connection);
     const { base, headers, server } = await this.access(connection);
+    if (method === "zotero.pdf.list" || method === "zotero.pdf.import") {
+      const parent = objectKey.parse(p.parent);
+      const items = connection.library + "/items/";
+      const isPdf = (a: any) =>
+        a.data?.parentItem === parent &&
+        a.data.itemType === "attachment" &&
+        a.data.contentType === "application/pdf" &&
+        ["imported_file", "imported_url"].includes(a.data.linkMode);
+      if (method === "zotero.pdf.list") {
+        const children = await (
+          await this.request(
+            base,
+            items + parent + "/children?itemType=attachment&limit=100",
+            headers,
+          )
+        ).json();
+        return children
+          .filter(isPdf)
+          .map((a: any) => ({
+            key: a.key,
+            version: a.version,
+            title: a.data.title || "PDF",
+            server,
+          }));
+      }
+      if (!requestId || server !== p.server)
+        throw Error("Expired attachment selection");
+      const key = objectKey.parse(p.key);
+      const ref = {
+        citationId: logical.parse(p.citationId),
+        expectedRevision: z.number().int().positive().parse(p.expectedRevision),
+      };
+      if (
+        paperRpc(project, "citation.get", { citationId: ref.citationId })
+          .revision !== ref.expectedRevision
+      )
+        throw Error("Citation changed");
+      const verify = async () => {
+        const item = await (
+          await this.request(base, items + key, headers)
+        ).json();
+        if (
+          !isPdf(item) ||
+          item.key !== key ||
+          item.version !== p.version ||
+          !Number.isSafeInteger(item.version)
+        )
+          throw Error("Zotero attachment changed");
+      };
+      await verify();
+      let stream: AsyncIterable<Uint8Array>;
+      if (base === local) {
+        const location = new URL(
+          (
+            await (
+              await this.request(base, items + key + "/file/view/url", headers)
+            ).text()
+          ).trim(),
+        );
+        if (location.protocol !== "file:" || location.host)
+          throw Error("Local Zotero PDF required");
+        const file = fileURLToPath(location);
+        const storage = path.join(os.homedir(), "Zotero", "storage", key);
+        if (
+          path.dirname(file) !== storage ||
+          path.extname(file).toLowerCase() !== ".pdf" ||
+          (await realpath(file)) !== file
+        )
+          throw Error("Use the file picker for external Zotero PDFs");
+        stream = createReadStream(file);
+      } else {
+        const signal = AbortSignal.timeout(180000);
+        let response = await this.http(base + items + key + "/file", {
+          headers: { ...headers, "Zotero-API-Version": "3" },
+          redirect: "manual",
+          signal,
+        });
+        if ([302, 303, 307].includes(response.status)) {
+          const target = new URL(response.headers.get("Location") || "");
+          if (
+            target.protocol !== "https:" ||
+            target.username ||
+            target.password ||
+            target.port ||
+            !/^(?:[a-z0-9-]+\.)*(?:amazonaws\.com|zotero\.org)$/.test(
+              target.hostname,
+            )
+          )
+            throw Error("Unexpected Zotero download host");
+          response = await this.http(target, { redirect: "error", signal });
+        }
+        if (!response.ok || !response.body) throw Error("PDF download failed");
+        stream = response.body as unknown as AsyncIterable<Uint8Array>;
+      }
+      async function* checked() {
+        yield* stream;
+        await verify();
+      }
+      return importPdf(project, checked(), ref, requestId);
+    }
     if (method === "zotero.search" || method === "zotero.collections") {
       const q = z
         .string()
@@ -200,17 +325,43 @@ export class Zotero {
     if (method !== "zotero.sync.preview")
       throw Error("Unsupported Zotero action");
     const input = preview.parse(p);
-    const { key, citationId, direction } = input;
+    const { key, direction } = input;
+    const collection = "kind" in input;
+    const route = collection ? "/collections/" : "/items/";
     const item = key
       ? await (
-          await this.request(
-            base,
-            connection.library + "/items/" + key,
-            headers,
-          )
+          await this.request(base, connection.library + route + key, headers)
         ).json()
       : null;
+    if (
+      key &&
+      (!item?.data ||
+        !Number.isSafeInteger(item.version) ||
+        (item.key && item.key !== key))
+    )
+      throw Error("Invalid Zotero object");
     const remote = item?.data;
+    if (collection) {
+      const planId = randomUUID();
+      const change = { name: input.name };
+      this.plans.set(planId, {
+        projectId: project.projectId,
+        input,
+        server,
+        version: item?.version ?? 0,
+        revision: 0,
+        change,
+        expires: now + 300000,
+      });
+      return {
+        planId,
+        server,
+        version: item?.version,
+        before: remote ? { name: remote.name } : null,
+        change,
+      };
+    }
+    const { citationId } = input;
     if (
       remote &&
       ["note", "attachment", "annotation"].includes(remote.itemType)
@@ -239,10 +390,13 @@ export class Zotero {
       });
     } else {
       if (!current) throw Error("Select a project citation");
+      if (remote && input.collection)
+        throw Error("Select a collection only for new items");
       change = remote
         ? { title: current.title }
         : {
             itemType: "journalArticle",
+            ...(input.collection ? { collections: [input.collection] } : {}),
             title: current.title,
             date: current.year,
             DOI: current.doi,

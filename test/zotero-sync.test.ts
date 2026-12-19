@@ -86,3 +86,156 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
   await apply(await plan());
   assert.equal(writes, 2);
 });
+test("Collection changes require a preview, explicit approval and the correct remote version", async (t) => {
+  const dir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "adept-zotero-collections-"),
+  );
+  const project = new Project(dir);
+  t.after(() => {
+    project.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const connection = { channel: "web", library: "users/1" };
+  let writes = 0;
+  const zotero = new Zotero(
+    new InMemoryKeychainBackend(),
+    async (url, init) => {
+      if (String(url).endsWith("keys/current"))
+        return Response.json({ userID: 1, access: {} });
+      if (init?.method === "GET")
+        return Response.json({
+          key: "ABCDEFGH",
+          version: 6,
+          data: { name: "Old" },
+        });
+      writes++;
+      if (init?.method === "PATCH") {
+        assert.equal(
+          new Headers(init.headers).get("If-Unmodified-Since-Version"),
+          "6",
+        );
+        assert.deepEqual(JSON.parse(String(init.body)), { name: "New" });
+        return new Response(null, { status: 204 });
+      }
+      assert.ok(String(url).endsWith("/users/1/collections"));
+      assert.deepEqual(JSON.parse(String(init?.body)), [{ name: "New" }]);
+      return Response.json({
+        successful: { 0: { key: "ABCDEFGH", version: 6 } },
+      });
+    },
+  );
+  await zotero.connect("a".repeat(32));
+  const plan = (key?: string) =>
+    zotero.rpc(project, "zotero.sync.preview", {
+      connection,
+      key,
+      kind: "collection",
+      direction: "send",
+      name: "New",
+    });
+  const apply = (planId: string) =>
+    zotero.rpc(project, "zotero.sync.apply", { planId }, crypto.randomUUID());
+  const cancelled = await plan();
+  await zotero.rpc(
+    project,
+    "zotero.sync.cancel",
+    { planId: cancelled.planId },
+    "cancel-plan",
+  );
+  await assert.rejects(apply(cancelled.planId), /Expired/);
+  const first = await plan();
+  assert.equal(writes, 0);
+  const collection = await apply(first.planId);
+  assert.equal(collection.key, "ABCDEFGH");
+  const rename = await plan(collection.key);
+  assert.deepEqual(rename.before, { name: "Old" });
+  await apply(rename.planId);
+  assert.equal(writes, 2);
+});
+test("Zotero PDF import rechecks item version and never forwards library credentials to file storage", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-zot-pdf-"));
+  const project = new Project(root);
+  t.after(() => {
+    project.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const parent = "ABCDEFGH",
+    key = "JKLMNPQR";
+  const connection = { channel: "web", library: "users/1" };
+  const citationId = "ref";
+  paperRpc(
+    project,
+    "citation.create",
+    {
+      citationId,
+      expectedRevision: 0,
+      source: { title: "Test", citeKey: "sample" },
+    },
+    "create",
+  );
+  let version = 7;
+  let mutate = true;
+  const file = "https://bucket.s3.amazonaws.com/doc.pdf";
+  const service = new Zotero(
+    new InMemoryKeychainBackend(),
+    async (input, options) => {
+      const url = String(input);
+      if (url === file) {
+        assert.equal(
+          new Headers(options?.headers).has("Zotero-API-Key"),
+          false,
+        );
+        if (mutate) version++;
+        return new Response("%PDF-1.7\nsynthetic\n%%EOF");
+      }
+      if (url.endsWith("/keys/current"))
+        return Response.json({ userID: 1, access: {} });
+      if (url.endsWith("/file")) return Response.redirect(file, 302);
+      const item = {
+        key,
+        version,
+        data: {
+          itemType: "attachment",
+          parentItem: parent,
+          contentType: "application/pdf",
+          linkMode: "imported_file",
+        },
+      };
+      return Response.json(
+        url.includes("/children?")
+          ? [item, { data: { itemType: "note" } }]
+          : item,
+      );
+    },
+  );
+  await service.connect("x".repeat(32));
+  const list = await service.rpc(project, "zotero.pdf.list", {
+    connection,
+    parent,
+  });
+  assert.equal(list.length, 1);
+  const save = () =>
+    service.rpc(
+      project,
+      "zotero.pdf.import",
+      {
+        connection,
+        parent,
+        key,
+        version,
+        server: "web",
+        citationId,
+        expectedRevision: 1,
+      },
+      "pdf",
+    );
+  await assert.rejects(save(), /attachment changed/);
+  assert.equal(project.events.length, 1);
+  mutate = false;
+  const result = await save();
+  assert.equal(
+    project.bytes(result.pdfDigest).toString(),
+    "%PDF-1.7\nsynthetic\n%%EOF",
+  );
+  project.verify();
+});

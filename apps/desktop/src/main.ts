@@ -177,7 +177,11 @@ ipcMain.handle("desktop:library",async(event,projectId:string,action:string,para
     if(fs.existsSync(pick.filePath))throw Error("Choose a new publication folder")
     return withLocalHostIpc(client=>client.request("manuscript.export",{manuscriptId:params.manuscriptId,expectedRevision:params.expectedRevision,baseDigest:params.baseDigest,mode:params.mode,includePdf:params.includePdf===true,dest:pick.filePath},meta))
   }
-  if(!["status","search","collections","sync.preview","sync.apply","sync.cancel"].includes(action))throw Error("Invalid library command")
+  if(action==="connect"){
+    if(typeof params.key!=="string"||!/^[a-zA-Z0-9]{16,128}$/.test(params.key))throw Error("Invalid Zotero key")
+    return withLocalHostIpc(client=>client.request("zotero.connect",{key:params.key},meta))
+  }
+  if(!["status","search","collections","pdf.list","pdf.import","sync.preview","sync.apply","sync.cancel"].includes(action))throw Error("Invalid library command")
   return withLocalHostIpc(client=>client.request("zotero."+action,params,meta))
 })
 ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
