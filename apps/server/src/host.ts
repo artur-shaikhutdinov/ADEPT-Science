@@ -49,6 +49,8 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
+import { snapshotEvidence } from "./paper.ts";
+import { lookupSnapshot, replaySnapshot, snapshotInput, storeSnapshot } from "./comparisonSnapshot.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
@@ -702,9 +704,23 @@ export class HostServer {
     }
     if(["comparison.page","comparison.export","comparison.release"].includes(req.method))
       return compareTables(this.requireProject(projectId).project,[],req.method,p,conn.transport==="ipc")
-    if(["graph.compare.v2","comparison.prepare","comparison.resolve"].includes(req.method)){
+    if(req.method==="comparison.snapshot.list"){
+      return this.requireProject(projectId).project.events
+        .filter(e=>e.type==="ComparisonSnapshotCreated")
+        .map(e=>({snapshotId:e.data.digest,sequence:e.seq,label:e.data.label}))
+    }
+    if(req.method==="comparison.snapshot.get"||req.method==="comparison.snapshot.verify"){
+      const snapshot=lookupSnapshot(this.requireProject(projectId).project,p)
+      return req.method==="comparison.snapshot.get"?snapshot:{snapshotId:snapshot.snapshotId,integrity:"verified"}
+    }
+    if(["graph.compare.v2","comparison.prepare","comparison.resolve","comparison.snapshot.create"].includes(req.method)){
       const owner=this.requireProject(projectId).project
-      const refs=p.refs
+      const input=req.method==="comparison.snapshot.create"?snapshotInput.parse(p):null
+      if(input){
+        const prior=replaySnapshot(owner,requestId,input)
+        if(prior)return prior
+      }
+      const refs=input?.refs??p.refs
       if(!Array.isArray(refs)||refs.length!==2)throw new ServiceError("INVALID_REQUEST","Select two resources")
       const projects=refs.map(ref=>{
         const project=this.requireProject(ref.projectId).project
@@ -759,6 +775,16 @@ export class HostServer {
         report.columns=[a.columns,b.columns]
         report.query=p.query
         report.table=await compareTables(owner,projects,req.method,p)
+      }
+      if(input){
+        try{
+          if(projects.some((project,i)=>project.events.length!==report.sequence[i]))
+            throw Error("Source changed during comparison")
+          report.evidence=input.refs.map((ref:any,i)=>ref.attemptId?snapshotEvidence(projects[i],ref):null)
+          return storeSnapshot(owner,requestId!,input,report)
+        }finally{
+          if(report.table?.token)await compareTables(owner,[],"comparison.release",{token:report.table.token})
+        }
       }
       return report
     }

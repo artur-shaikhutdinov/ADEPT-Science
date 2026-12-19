@@ -15,6 +15,7 @@ type Props = {
 };
 export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
   const native = (window as any).adeptDesktop?.library;
+  const [snapshots, listSnapshots] = useState<{snapshotId:string;sequence:number;label:string}[]>([]);
   const [files, listFiles] = useState<Record<string, any[]>>({});
   const [records, set] = useState<Entry[]>([]),
     [incoming, preview] = useState<CitationRecord[]>([]),
@@ -74,6 +75,26 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
       <summary>
         {ru ? "Источники" : "References"} · {records.length}
       </summary>
+      <details onToggle={e=>{
+        if(e.currentTarget.open)rpc("comparison.snapshot.list").then(listSnapshots).catch(e=>report(e.message));
+      }}>
+        <summary>{ru?"Исторические снимки A/B":"Historical A/B snapshots"}</summary>
+        <p>{ru?"Снимок фиксирует состояние при сравнении. Для финальной публикации обе попытки должны быть приняты до создания снимка.":"Snapshots preserve the comparison at capture time. Both attempts require prior acceptance for final publication."}</p>
+        {snapshots.map(s=><div className="p-actions" key={s.snapshotId}>
+          <span title={s.snapshotId}>{s.label} · #{s.sequence}</span>
+          <button onClick={()=>insert("{{comparison:"+s.snapshotId+"}}")}>{ru?"Вставить как исторический":"Insert as historical"}</button>
+          <button onClick={async()=>{
+            try {
+              const {report:stored}=await rpc("comparison.snapshot.get",{snapshotId:s.snapshotId});
+              const a=document.createElement("a");
+              a.download="comparison-"+s.snapshotId+".json";
+              a.href=URL.createObjectURL(new Blob([JSON.stringify(stored,null,2)],{type:"application/json"}));
+              a.click();
+              setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+            }catch(e:any){report(e.message)}
+          }}>↓ JSON</button>
+        </div>)}
+      </details>
       <button disabled={!records.length} onClick={async()=>{
         try {
           const bib = await rpc("citation.exportBibTeX");

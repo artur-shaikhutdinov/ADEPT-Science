@@ -88,6 +88,10 @@ function getBinding(
     ...(receipt ? { reviewEventId: receipt.eventId } : {}),
   };
 }
+export function snapshotEvidence(project:Project,ref:{attemptId:string;artifactId:string}) {
+  const binding=getBinding(project,{key:"comparison",attemptId:ref.attemptId,artifactId:ref.artifactId});
+  return {binding,eligibility:status(project,{...binding,historical:"A/B"}),educational:project.results.get(ref.attemptId)?.metadata?.educational===true};
+}
 function status(project: Project, b: Binding) {
   const m = project.results.get(b.attemptId),
     bind = project.bindings.get(b.bindingId);
@@ -455,6 +459,20 @@ export function paperRpc(
             active.key !== source.key
           )
             issue("UNBOUND_NUMBER");
+        }
+      } else if (t.type === "comparison") {
+        const event=events.find(e=>e.type==="ComparisonSnapshotCreated" && e.data.digest===t.key);
+        if(!event) issue("UNRESOLVED_BINDING");
+        else {
+          const snapshot=data(event);
+          const ru=doc.language==="ru";
+          const accepted=snapshot.evidence?.length===2 && snapshot.evidence.every(e=>e?.eligibility==="historical");
+          if(!accepted)issue("UNACCEPTED_RESULT");
+          value=(accepted?"":ru?"[Черновик] ":"[Draft] ")+
+            (snapshot.evidence?.some(e=>e?.educational)?ru?"[Учебный пример] ":"[Teaching example] ":"")+
+            (ru?"Исторический снимок A/B":"Historical A/B snapshot")+" · "+t.key.slice(0,12)+
+            (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+" "+(snapshot.quantity.deltaUnit??""):
+            (ru?" · Изменённых строк ":" · Changed rows ")+snapshot.table.counts.changedRows);
         }
       } else if (t.type === "placeholder") issue("PLACEHOLDER");
       else if (t.type === "cite") {
@@ -887,6 +905,11 @@ function publish(
         hashes[name] = hash;
       }
       return name;
+    }
+    for(const token of view.resolved){
+      if(token.type==="comparison" && token.value!==token.raw){
+        assets.set(token.key,asset(token.key,"json"));
+      }
     }
     for (const b of view.bindings as Binding[]) {
       if (!view.resolved.some((r: any) => r.key === b.key && r.value !== r.raw))

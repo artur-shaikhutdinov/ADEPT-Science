@@ -483,6 +483,7 @@ export function validateDomainEvent(
     case "ManuscriptUpdateDecided":
     case "CitationRevisionRecorded":
     case "CitationReadingConfirmed":
+    case "ComparisonSnapshotCreated":
     case "PublicationExported":
     case "ResearchBranchCreated":
     case "LibraryAttachmentRegistered":

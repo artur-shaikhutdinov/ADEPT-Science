@@ -1309,6 +1309,12 @@ function Report({ refs }) {
         >
           {t("stand.Report")} · MD + JSON
         </button>
+        {(report.table || report.quantity?.unitsCompatible) && <button onClick={async()=>{
+          try {
+            const snapshot=await rpc("comparison.snapshot.create",{refs,query:params,confirmed});
+            setNotice((locale==="ru"?"Снимок A/B сохранён · ":"A/B snapshot saved · ")+snapshot.snapshotId.slice(0,12));
+          } catch(e){setNotice(e.message)}
+        }}>{locale==="ru"?"Сохранить снимок A/B":"Save A/B snapshot"}</button>}
         <button onClick={() => refresh((n) => n + 1)}>
           {t("stand.Refresh")}
         </button>

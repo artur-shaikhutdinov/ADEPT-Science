@@ -14,6 +14,8 @@ LaTeX export includes ADEPT Article and Report, IEEE Journal and Conference, REV
 
 On Windows, run `node test/v063e-layout.ts` after building to capture the populated manuscript editor at five window sizes, three zoom levels, two languages and both themes. The 60 combinations passed locally. Run `node test/v063d-benchmark.ts 1048576 --time` to exercise time matching between two independently indexed tables with a 0.1 s tolerance. The [branch CI history](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/workflows/ci.yml?query=branch%3Afeat%2Fv06-3-e-linked-manuscript-zotero-provenance) is separate from release acceptance.
 
+For a compatible numerical comparison, choose **Save A/B snapshot**. Open References in a document and insert the saved snapshot as historical. The publication includes the host-generated JSON with both references, parameters, checks and up to 100 tabular differences. Only snapshots of two previously accepted, checked attempts qualify for final publication. Dataset-only comparisons remain drafts. Live A/B rebinding remains open.
+
 ## V-06.3-D.2 · Workspace tabs
 
 [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45) follows [#44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49815620776)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45/checks).

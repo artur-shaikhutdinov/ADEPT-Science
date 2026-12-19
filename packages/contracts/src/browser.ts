@@ -1981,4 +1981,4 @@ export type CalibrationReport={parameters:number[];covariance:number[][];n:numbe
 export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"pdf"|"csv";width:number;height:number;dpi:number}
 export type DataOperation={id:string;state:string;rows:number}
 
-export const publicationEvents = ["ManuscriptCreated", "ManuscriptRevisionCommitted", "ManuscriptArchived", "ManuscriptRestored", "ManuscriptUpdateProposed", "ManuscriptUpdateDecided", "CitationRevisionRecorded", "CitationReadingConfirmed", "PublicationExported", "ResearchBranchCreated", "LibraryAttachmentRegistered"];
+export const publicationEvents = ["ManuscriptCreated", "ManuscriptRevisionCommitted", "ManuscriptArchived", "ManuscriptRestored", "ManuscriptUpdateProposed", "ManuscriptUpdateDecided", "CitationRevisionRecorded", "CitationReadingConfirmed", "PublicationExported", "ComparisonSnapshotCreated", "ResearchBranchCreated", "LibraryAttachmentRegistered"];

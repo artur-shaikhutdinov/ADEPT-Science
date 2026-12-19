@@ -7,6 +7,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { desktop, hostCall } from "./desktop-fixture.ts";
 import {
+  HostClient,
   ensureHost,
   readHostConnectionInfo,
 } from "../apps/server/src/index.ts";
@@ -33,6 +34,36 @@ try {
   assert.match(fs.readFileSync(bibPath,"utf8"),/testkey/);
   const sample = await hostCall(host, "host.sample.open", { kind: "gallery" });
   const id = sample.projectId;
+  const {client}=await HostClient.connect({hostDir:host,transport:"ipc",clientKind:"test"});
+  try {
+    const {items}=await hostCall(host,"graph.artifacts.list",{},id);
+    const refs=["TABLE1","TABLE2"].map(name=>items.find(item=>item.attemptId===name));
+    const query={keys:[["id","id"]]};
+    const create=()=>client.request("comparison.snapshot.create",{refs,query},{projectId:id,requestId:"comparison-e2e"});
+    const snapshot=await create();
+    assert.equal(snapshot.report.table.counts.changedRows,1);
+    assert.equal(snapshot.report.table.token,undefined);
+    assert.equal((await create()).snapshotId,snapshot.snapshotId);
+    const {snapshotId}=snapshot;
+    assert.equal((await hostCall(host,"comparison.snapshot.verify",{snapshotId},id)).integrity,"verified");
+    const manuscriptId="snapshot-test";
+    await client.request("manuscript.document.create",{manuscriptId,expectedRevision:0,
+      document:{title:"A/B",text:"{{comparison:"+snapshotId+"}}"}},{projectId:id,requestId:"snapshot-test"});
+    const view=await hostCall(host,"manuscript.document.get",{manuscriptId},id);
+    assert.match(view.rendered,/Historical A.B snapshot/);
+    assert.equal(view.allowed,false);
+    assert.ok(view.issues.some(i=>i.code==="UNACCEPTED_RESULT"));
+    const src=path.join(dir,"comparison-transfer"),dest=path.join(dir,"comparison-copy");
+    await hostCall(host,"project.exportDirectory",{dest:src},id);
+    await hostCall(host,"project.importDirectory",{src,dest});
+    const copy=new Project(dest);
+    try {
+      copy.verify();
+      assert.equal(copy.events.filter(e=>e.type==="ComparisonSnapshotCreated").length,1);
+      assert.deepEqual(JSON.parse(copy.bytes(snapshotId).toString()),snapshot.report);
+    } finally { copy.close(); }
+    console.log("PASS comparison snapshot replay, verification and directory transfer");
+  } finally {client.close()}
   const lab = await hostCall(host, "host.sample.open", { kind: "manuscript" });
   assert.notEqual(lab.projectId, id);
   const doc = await hostCall(
@@ -70,8 +101,9 @@ try {
     await win.run("click", "paper-save");
     await win.state((s) => s.paperEditor?.includes("rev 2"), "save");
     const list = await rpc("manuscript.document.list");
-    assert.equal(list.length, 1);
-    assert.equal(list[0].revision, 2);
+    assert.equal(list.length, 2);
+    assert.equal(list.find(d=>d.manuscriptId==='snapshot-test')?.revision, 1);
+    assert.equal(list.find(d=>d.manuscriptId!=='snapshot-test')?.revision, 2);
     console.log("PASS editor open, save and host readback");
   } finally {
     await win.close();
