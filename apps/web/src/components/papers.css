@@ -95,3 +95,15 @@
   min-width: 0;
   max-width: 100%;
 }
+
+.paper-editor .paper-pdf[open] {
+  flex: 0 0 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.paper-editor [data-testid="paper-reader"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}

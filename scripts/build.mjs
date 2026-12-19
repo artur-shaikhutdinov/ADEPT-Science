@@ -102,6 +102,9 @@ await Promise.all([
     assetNames: "fonts/[name]",
   }),
   copyFile("apps/web/index.html", "dist/web/index.html"),
+  copyFile("node_modules/pdfjs-dist/build/pdf.mjs", "dist/web/pdf.mjs"),
+  copyFile("node_modules/pdfjs-dist/build/pdf.worker.mjs", "dist/web/pdf.worker.mjs"),
+  copyFile("node_modules/pdfjs-dist/LICENSE", "dist/web/pdfjs-LICENSE"),
 ]);
 
 const winSandboxExe = "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe";

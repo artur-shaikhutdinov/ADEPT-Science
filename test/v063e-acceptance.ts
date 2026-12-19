@@ -240,6 +240,16 @@ try {
         second.hashes["manuscript.pdf"],
       );
       console.log("PASS linked publication PDFs for both revisions");
+      await editor.run("click","paper-pdf-toggle");
+      await editor.run("click","paper-pdf-status");
+      await editor.state(s=>s.pdfReady,"PDF resources");
+      await editor.run("click","paper-pdf-final");
+      await editor.state(s=>s.pdfPages>=2 && s.pdfPage===1,"first rendered PDF page");
+      await editor.run("click","pdf-next");
+      const previousPdf=await editor.state(s=>s.pdfPage===2 && !!s.pdfObject,"second rendered PDF page");
+      await editor.run("click","paper-pdf-final");
+      await editor.state(s=>s.pdfPage===2 && s.pdfReady && !!s.pdfObject && s.pdfObject!==previousPdf.pdfObject,"PDF reader position");
+      console.log("PASS rendered PDF pages and navigation");
     }
     verifyPublication(out1, first.hashes);
     verifyPublication(out2, second.hashes);

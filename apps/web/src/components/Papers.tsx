@@ -9,6 +9,7 @@ import {
   templateNames,
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
+import { PdfReader } from "./PdfReader.tsx";
 import { PaperLibrary } from "./PaperLibrary.tsx";
 
 type RPC = (method: string, p?: any) => Promise<any>;
@@ -307,6 +308,7 @@ function Preview({ source }: { source: string }) {
   return <div className="p-preview">{render(fromMarkdown(source), 0)}</div>;
 }
 function PaperPdf({
+  projectId,
   v,
   rpc,
   ru,
@@ -316,11 +318,12 @@ function PaperPdf({
   rpc: RPC;
   ru: boolean;
   dirty: boolean;
+  projectId: string;
 }) {
   const [status, setStatus] = useState<any>(),
     [working, start] = useState(""),
     [failure, report] = useState(""),
-    [pdf, setPdf] = useState<{ url: string; revision: number; mode: string }>();
+    [pdf, setPdf] = useState<{ url: string; bytes:Uint8Array; revision: number; mode: string }>();
   useEffect(
     () => () => {
       if (pdf) URL.revokeObjectURL(pdf.url);
@@ -343,6 +346,7 @@ function PaperPdf({
       ).join("");
       if (sum !== result.digest) throw Error("PDF SHA-256 mismatch");
       setPdf({
+        bytes,
         url: URL.createObjectURL(
           new Blob([bytes], { type: "application/pdf" }),
         ),
@@ -356,10 +360,10 @@ function PaperPdf({
     }
   }
   return (
-    <details>
-      <summary>PDF · Tectonic</summary>
+    <details className="paper-pdf">
+      <summary data-testid="paper-pdf-toggle">PDF · Tectonic</summary>
       <div className="p-actions">
-        <button disabled={!!working} onClick={() => perform("status")}>
+        <button data-testid="paper-pdf-status" disabled={!!working} onClick={() => perform("status")}>
           {ru ? "Проверить автономную сборку" : "Check offline compilation"}
         </button>
         {status && (
@@ -379,6 +383,7 @@ function PaperPdf({
           ["draft", "final"].map((mode, i) => (
             <button
               key={mode}
+              data-testid={"paper-pdf-"+mode}
               disabled={!!working || dirty || (mode === "final" && !v.allowed)}
               onClick={() => perform(mode)}
             >
@@ -407,6 +412,7 @@ function PaperPdf({
           </a>
         )}
       </div>
+      {pdf&&<PdfReader key={pdf.url} positionKey={JSON.stringify([projectId,v.manuscriptId,pdf.revision,pdf.mode])} bytes={pdf.bytes} ru={ru}/>}
     </details>
   );
 }
@@ -629,6 +635,7 @@ export function Editor({ desk: d }: { desk: any }) {
           ))}
         </select>
         <PaperPdf
+          projectId={d.pid}
           key={id}
           v={v}
           ru={ru}

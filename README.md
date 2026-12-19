@@ -6,6 +6,8 @@ It provides a single host control plane for orchestrating AI coding/research age
 
 ## V-06.3-E · Linked manuscripts ([draft PR #48](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/48))
 
+Open **PDF · Tectonic** in the editor to compile and inspect a document. The built-in PDF.js reader supports page navigation, zoom, and text search. In References, open a copied PDF (up to 64 MiB) and choose **Use page** to fill the citation locator. This action leaves reading confirmation to the author. The reader stores page and zoom locally for each source or manuscript revision. [CI on Windows, Linux and macOS](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50476980827) passed for 5b38473 before the reader update.
+
 Review BibTeX with `adept citation import PROJECT FILE.bib --preview`. Omit `--preview` to import records. The importer stops at the first conflict and reports how many entries were saved. Use `adept citation export PROJECT DIRECTORY` to create a new `references.bib`. Compare a source with `adept citation verify PROJECT ID [Crossref|DataCite|arXiv]` or select **Compare metadata** in References. This sends the identifier to the selected service and displays field differences. Reading confirmation remains a separate author decision.
 
 Based on [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45). The Manuscript inspector opens a versioned Markdown editor in the Scientific Workbench. Try the isolated Linked manuscript tutorial to inspect an accepted oscillator result, its trajectory and the associated table. A new scientific decision leaves quoted values unchanged until an author approves the update.

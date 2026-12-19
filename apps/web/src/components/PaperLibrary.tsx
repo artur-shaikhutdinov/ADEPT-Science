@@ -1,3 +1,4 @@
+import { PdfReader } from "./PdfReader.tsx";
 import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
@@ -14,6 +15,7 @@ type Props = {
   refresh: () => void;
 };
 export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
+  const [reading,openPdf]=useState<{citationId:string;digest:string;bytes:Uint8Array}>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{snapshotId:string;sequence:number;label:string}[]>([]);
   const [files, listFiles] = useState<Record<string, any[]>>({});
@@ -285,6 +287,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
                           pdfDigest,
                           offset,
                         });
+                        if(chunk.next<=offset || chunk.next>size)throw Error("Invalid PDF range");
                         out.set(
                           Uint8Array.from(atob(chunk.bytes), (x) =>
                             x.charCodeAt(0),
@@ -302,19 +305,13 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
                         ).join("") !== pdfDigest
                       )
                         throw Error("PDF SHA-256 mismatch");
-                      const a = document.createElement("a");
-                      a.href = URL.createObjectURL(
-                        new Blob([out], { type: "application/pdf" }),
-                      );
-                      a.download = "source-" + pdfDigest.slice(0, 12) + ".pdf";
-                      a.click();
-                      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                      openPdf({citationId:c.citationId,digest:pdfDigest,bytes:out});
                     } catch (e: any) {
                       report(e.message);
                     }
                   }}
                 >
-                  ↓ PDF · rev {file.citationRevision} ·{" "}
+                  {ru?"Открыть":"Open"} PDF · rev {file.citationRevision} ·{" "}
                   {file.pdfDigest.slice(0, 8)}
                 </button>
               ))}
@@ -338,6 +335,20 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh }: Props) {
                 {location}
               </button>
             </div>
+            {reading?.citationId===c.citationId&&<>
+              <div className="p-actions">
+                <button onClick={()=>openPdf(undefined)}>{ru?"Закрыть PDF":"Close PDF"}</button>
+                <button onClick={()=>{
+                  const a=document.createElement("a");
+                  a.href=URL.createObjectURL(new Blob([reading.bytes.slice()],{type:"application/pdf"}));
+                  a.download="source-"+reading.digest.slice(0,12)+".pdf";
+                  a.click();
+                  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+                }}>↓ PDF</button>
+              </div>
+              <PdfReader key={reading.digest} positionKey={JSON.stringify([projectId,reading.digest])} bytes={reading.bytes} ru={ru}
+                onLocate={n=>locate((ru?"с. ":"p. ")+n)}/>
+            </>}
           </article>
         ))}
     </details>
