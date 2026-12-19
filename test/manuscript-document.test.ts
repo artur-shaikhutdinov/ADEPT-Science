@@ -7,6 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import { Project } from "../packages/storage/src/index.ts";
 import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
+import { researchRpc } from "../apps/server/src/manuscript.ts";
 import { paperInbox } from "../apps/server/src/paperInbox.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
 test("E: two linked results remain frozen until an atomic author decision, export and replay", async (t) => {
@@ -199,4 +200,47 @@ test("Manuscript inbox isolates unreadable revisions and removes archived tasks"
     return bytes(hash);
   });
   assert.deepEqual(paperInbox(p).map(i => i.payload.group), ["unavailable", "integrity"]);
+});
+
+test("Legacy fragments open without writing and migrate atomically with their original IDs", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-paper-legacy-"));
+  let p = new Project(dir);
+  t.after(() => {
+    p.close();
+    fs.rmSync(dir, { recursive:true, force:true, maxRetries:10 });
+  });
+  await runOscillatorWorkflow(p, {attemptId:"R1",stiffnessNm:4});
+  p.commit({type:"Accepted", requestId:"accept", data:{attempt:"R1", expectedTarget:p.target, expectedAccepted:p.accepted}});
+  const bind = (fragmentId:string, artifactId:string) => researchRpc(p,"manuscript.bind",
+    {fragmentId,artifactId,attemptId:"R1",template:"Период {{result}}."},fragmentId);
+  bind("old-period","period");
+  const n = p.events.length;
+  const list = () => paperRpc(p,"manuscript.document.list",{});
+  const [{manuscriptId,revision}] = list();
+  const read = () => paperRpc(p,"manuscript.document.get",{manuscriptId});
+  const first = read();
+  assert.equal(revision,0);
+  assert.equal(first.title,"Импортированная рукопись");
+  assert.match(first.rendered,/3\.14159/);
+  assert.equal(p.events.length,n);
+  bind("old-figure","trajectory");
+  const save = (doc:any) => paperRpc(p,"manuscript.revision.save",{
+    manuscriptId,expectedRevision:0,baseDigest:doc.baseDigest,
+    document:{title:doc.title,language:doc.language,text:doc.text}
+  },"save");
+  assert.throws(() => save(first),/changed/);
+  const both = read();
+  const before = JSON.stringify(p.events);
+  save(both);
+  assert.equal(p.events.at(-1)?.type,"ManuscriptCreated");
+  assert.equal(JSON.stringify(p.events.slice(0,-1)),before);
+  p.close();
+  p = new Project(dir);
+  assert.equal(list().length,1);
+  const saved = read();
+  assert.equal(saved.revision,1);
+  assert.equal(saved.rendered,both.rendered);
+  assert.deepEqual(saved.importedFragments.map(f=>f.fragmentId),["old-period","old-figure"]);
+  assert.equal(saved.allowed,true);
+  p.verify();
 });

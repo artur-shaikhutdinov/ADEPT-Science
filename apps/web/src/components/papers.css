@@ -107,3 +107,20 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
+
+.paper-conflict, .paper-conflict label {
+  display:grid;
+  min-width:0;
+  gap:6px;
+}
+.paper-versions {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));
+  gap:8px;
+}
+.paper-conflict textarea {
+  width:100%;
+  min-width:0;
+  resize:vertical;
+  font:inherit;
+}

@@ -109,6 +109,32 @@ try {
     assert.equal(list.find(d=>d.manuscriptId==='snapshot-test')?.revision, 1);
     assert.equal(list.find(d=>d.manuscriptId!=='snapshot-test')?.revision, 2);
     console.log("PASS editor open, save and host readback");
+    const target = list.find(d=>d.manuscriptId!=="snapshot-test");
+    const manuscriptId = target.manuscriptId;
+    const base = await rpc("manuscript.document.get",{manuscriptId});
+    const draft = await rpc("manuscript.draft.get",{manuscriptId});
+    await rpc("manuscript.draft.save", {manuscriptId, expectedRevision:base.revision,
+      baseDigest:base.baseDigest, previous:draft?.fp, text:"Peer draft",requestId:"peer-draft"});
+    await win.run("click","paper-save");
+    await win.state(s=>s.compareEdits,"detect concurrent draft before commit");
+    await win.run("click","paper-compare-edits");
+    await win.state(s=>s.mergeEdits,"review base, local and remote");
+    await win.run("type",{id:"paper-merged",value:"Reviewed merged text"});
+    const peer = await rpc("manuscript.draft.get",{manuscriptId});
+    await rpc("manuscript.draft.save", {manuscriptId, expectedRevision:base.revision,
+      baseDigest:base.baseDigest, previous:peer.fp, text:"Later peer draft", requestId:"peer-draft-again"});
+    await win.run("click","paper-resolve");
+    await win.state(s=>s.mergeEdits && !s.mergeBusy,"prevent overwriting a second concurrent change");
+    assert.equal((await rpc("manuscript.draft.get",{manuscriptId})).text,"Later peer draft");
+    await win.run("click","paper-compare-edits");
+    await win.state(s=>s.mergePeer==="Later peer draft" && s.mergeText==="Reviewed merged text","refresh without losing edits");
+    await win.run("click","paper-resolve");
+    await win.state(s=>!s.mergeEdits && s.paperEditor?.includes("Reviewed merged text"),"merged draft");
+    assert.equal((await rpc("manuscript.document.get",{manuscriptId})).revision,2);
+    await win.run("click","paper-save");
+    await win.state(s=>s.paperEditor?.includes("rev 3"),"commit reviewed draft");
+    assert.equal((await rpc("manuscript.document.get",{manuscriptId})).text,"Reviewed merged text");
+    console.log("PASS concurrent draft conflict and manual merge");
     await win.state(s => s.paperTasks.includes("citation"), "citation in other project");
     await win.run("clickSelector", '[data-paper-group="citation"] button');
     await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");

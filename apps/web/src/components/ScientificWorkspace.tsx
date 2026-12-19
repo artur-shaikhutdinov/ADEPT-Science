@@ -814,7 +814,7 @@ export function Desk({ children }) {
               }
             }}
           >
-            {current.left.kind==="manuscript"?<Editor desk={paperDesk}/>:current.compare ? (
+            {current.left.kind==="manuscript"?<Editor key={current.left.digest} desk={paperDesk}/>:current.compare ? (
               <Comparison />
             ) : (
               <Resource item={current.left} />

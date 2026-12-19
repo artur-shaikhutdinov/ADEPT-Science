@@ -10,6 +10,7 @@ import {
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
 import { PdfReader } from "./PdfReader.tsx";
+import { PaperConflict } from "./PaperConflict.tsx";
 import { PaperLibrary } from "./PaperLibrary.tsx";
 
 type RPC = (method: string, p?: any) => Promise<any>;
@@ -427,6 +428,8 @@ export function Editor({ desk: d }: { desk: any }) {
     [err, error] = useState(""),
     [busy, lock] = useState(false),
     [history, versions] = useState<any[]>([]);
+  const [merge, compare] = useState<React.ComponentProps<typeof PaperConflict>["snapshot"]>();
+  const [generation, resetEditor] = useState(0);
   const el = useRef<HTMLDivElement>(null),
     cm = useRef<EditorView | null>(null),
     fp = useRef<string | undefined>(undefined),
@@ -550,13 +553,13 @@ export function Editor({ desk: d }: { desk: any }) {
       window.removeEventListener("keydown", key);
       editor.destroy();
     };
-  }, [v?.baseDigest]);
+  }, [v?.baseDigest, generation]);
   useEffect(() => {
     const timer = setTimeout(flush, 750);
     return () => clearTimeout(timer);
   }, [text, v]);
   async function act(method: string, params: any = {}) {
-    if (!v || busy) return;
+    if (!v || busy || merge) return;
     lock(true);
     error("");
     try {
@@ -567,7 +570,9 @@ export function Editor({ desk: d }: { desk: any }) {
       const s = latest.current;
       if (method !== "revision.save" && s !== v.text)
         throw Error(ru ? "Сначала сохраните текст" : "Save edits first");
-      const res = await rpc("manuscript." + method, { ...meta(v), ...params });
+      const res = await rpc("manuscript." + method, {
+        ...meta(v), ...params, ...(method === "revision.save" ? {expectedDraft: fp.current ?? null} : {}),
+      });
       if (method === "export.source") {
         const link = document.createElement("a");
         link.href = URL.createObjectURL(
@@ -597,6 +602,37 @@ export function Editor({ desk: d }: { desk: any }) {
       lock(false);
     }
   }
+  async function reconcile(merged?: string) {
+    lock(true);
+    try {
+      await queue.current;
+      if (merged === undefined) {
+        const remote = await rpc("manuscript.document.get", who);
+        const draft = await rpc("manuscript.draft.get", who);
+        compare({base: v.text, local: latest.current, remote, draft});
+        return;
+      }
+      if (!merge || merge.local !== latest.current)
+        throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      const saved = await rpc("manuscript.draft.save", {
+        ...meta(merge.remote), text: merged, previous: merge.draft?.fp,
+      });
+      if (merge.local !== latest.current)
+        throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      fp.current = saved.fp;
+      dirty.current = false;
+      latest.current = merged;
+      edit(merged);
+      set(merge.remote);
+      resetEditor(n => n + 1);
+      compare(undefined);
+      error("");
+    } catch (e: any) {
+      error(e.message);
+    } finally {
+      lock(false);
+    }
+  }
   save.current = () =>
     void act("revision.save", {
       document: { ...fields(v), text: latest.current },
@@ -611,7 +647,7 @@ export function Editor({ desk: d }: { desk: any }) {
       <div className="p-actions">
         <strong>{v.title}</strong>
         <small>
-          rev {v.revision} {text !== v.text ? "●" : "✓"}
+          {v.revision === 0 ? (ru ? "Импорт · сохраните первую версию" : "Imported · save first revision") : "rev " + v.revision} {text !== v.text ? "●" : "✓"}
         </small>
         <button
           disabled={busy}
@@ -640,7 +676,7 @@ export function Editor({ desk: d }: { desk: any }) {
           v={v}
           ru={ru}
           rpc={rpc}
-          dirty={text !== v.text || busy}
+          dirty={v.revision === 0 || text !== v.text || busy}
         />
         <details>
           <summary>{ru ? "Выгрузить исходник" : "Download source"}</summary>
@@ -653,7 +689,7 @@ export function Editor({ desk: d }: { desk: any }) {
                 : ru
                   ? "Финал"
                   : "Final"}
-              {(window as any).adeptDesktop?.library&&[false,true].map(includePdf=><button key={String(includePdf)} disabled={busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
+              {(window as any).adeptDesktop?.library&&[false,true].map(includePdf=><button key={String(includePdf)} disabled={!v.revision||busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
                  lock(true)
                  try{
                    const receipt=await (window as any).adeptDesktop.library(d.pid,"publish",{...meta(v),mode:group,includePdf})
@@ -664,7 +700,7 @@ export function Editor({ desk: d }: { desk: any }) {
                 <button
                   key={format}
                   disabled={
-                    busy || text !== v.text || (group === "final" && !v.allowed)
+                    !v.revision || busy || text !== v.text || (group === "final" && !v.allowed)
                   }
                   onClick={() => act("export.source", { format, mode: group })}
                 >
@@ -690,7 +726,22 @@ export function Editor({ desk: d }: { desk: any }) {
           </button>
         ))}
       </div>
-      {err && <p role="alert">{err}</p>}
+      {err && <div role="alert">{err}
+        <div className="p-actions">
+          <button data-testid="paper-compare-edits" disabled={busy} onClick={() => void reconcile()}>
+            {merge ? (ru ? "Обновить сравнение" : "Refresh comparison") : (ru ? "Сравнить правки" : "Compare edits")}
+          </button>
+          <button onClick={() => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([latest.current], {type:"text/markdown;charset=utf-8"}));
+            link.download = "local-draft.md";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href),1000);
+          }}>{ru ? "Скачать локальный текст" : "Download local text"}</button>
+        </div>
+      </div>}
+      {merge && <PaperConflict ru={ru} snapshot={merge} busy={busy}
+        apply={value => void reconcile(value)} cancel={() => compare(undefined)}/>}
       {id === "oscillation" &&
         d.projects.some(
           (p: any) => p.projectId === d.pid && p.linkedManuscriptLab,

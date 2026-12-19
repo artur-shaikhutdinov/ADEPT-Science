@@ -1,3 +1,4 @@
+import { currentFragments } from "./manuscript.ts";
 import { verifyPublication } from "./publication.ts";
 import { paperAssets } from "./paperAssets.ts";
 import { escapeTex, paperTex } from "./paperTex.ts";
@@ -27,6 +28,7 @@ import { Cite } from "@citation-js/core";
 import { originalRecords } from "./bibRecords.ts";
 import "@citation-js/plugin-bibtex";
 type Doc = ManuscriptDocument & {
+  importedFragments?: {fragmentId:string;revision:number;nodeId:string;key:string;seq:number}[];
   manuscriptId: string;
   revision: number;
   archived: boolean;
@@ -88,6 +90,31 @@ function getBinding(
     ...(receipt ? { reviewEventId: receipt.eventId } : {}),
   };
 }
+// V-06.3-B fragments remain journal records. Until the first save, the document
+// is a projection and has no CAS object, sequence number or publication identity.
+function legacyDocument(project: Project, manuscriptId: string): Doc | undefined {
+  const heads = currentFragments(project);
+  if (!heads.length) return;
+  const bindings: Binding[] = [];
+  const importedFragments: NonNullable<Doc["importedFragments"]> = [];
+  const paragraphs = heads.map(f => {
+    const key = "b-" + digest(f.fragmentId);
+    const b = getBinding(project, {key, attemptId:f.attemptId, artifactId:f.artifactId});
+    if (f.manifestDigest !== b.manifestDigest || f.artifactDigest !== b.artifactDigest ||
+        f.bindingId !== b.bindingId) fail("Legacy fragment digest mismatch");
+    if (f.historical) b.historical = f.nodeId;
+    if (b.kind !== "quantity") b.value += " [" + b.artifactDigest.slice(0,12) + "]";
+    bindings.push(b);
+    importedFragments.push({fragmentId:f.fragmentId,revision:f.revision,nodeId:f.nodeId,key,seq:f.seq});
+    return f.template.replace("{{result}}", () => "{{" + (b.kind === "quantity" ? "result" : b.kind) + ":" + key + "}}");
+  });
+  const text = paragraphs.join("\n\n");
+  const language = /[А-Яа-яЁё]/.test(text) ? "ru" : "en";
+  return {manuscriptId, revision:0, archived:false, bindings, importedFragments,
+    title:language === "ru" ? "Импортированная рукопись" : "Imported manuscript",
+    text, language, authors:"", template:"article", proposals:[], sources:{}, exceptions:{}};
+}
+
 export function snapshotEvidence(project:Project,ref:{attemptId:string;artifactId:string}) {
   const binding=getBinding(project,{key:"comparison",attemptId:ref.attemptId,artifactId:ref.artifactId});
   return {binding,eligibility:status(project,{...binding,historical:"A/B"}),educational:project.results.get(ref.attemptId)?.metadata?.educational===true};
@@ -377,11 +404,18 @@ export function paperRpc(
       snapshots.find((e) => meta(e).logicalId === p.publicationId) ??
         fail("Unknown publication"),
     );
-  if (method === "manuscript.document.list")
-    return [...docs.values()].map((e) => {
+  const legacyId = "legacy-" + digest(project.projectId);
+  const legacy = !docs.has(legacyId) && (method === "manuscript.document.list" || p.manuscriptId === legacyId) &&
+    project.events.some(e => e.type === "EpistemicNodeRecorded" && e.data.kind === "manuscript_fragment")
+    ? legacyDocument(project, legacyId) : undefined;
+  if (method === "manuscript.document.list") {
+    const list = [...docs.values()].map((e) => {
       const {authors, archived} = data(e);
       return { manuscriptId: meta(e).logicalId, title: e.data.label, authors, revision: meta(e).revision, archived };
     });
+    if (legacy) list.push({manuscriptId:legacyId, title:legacy.title, authors:"", revision:0, archived:false});
+    return list;
+  }
   // A single synchronous inbox refresh shares the index across all documents.
   const byKey = inboxBatch?.citations ?? new Map([...sources.values()].map((e) => [data(e).citeKey, e]));
   if (inboxBatch) inboxBatch.citations = byKey;
@@ -404,10 +438,11 @@ export function paperRpc(
   if (method === "manuscript.revision.diff")
     return { before: version(p.a), after: version(p.b) };
   const fresh = method === "manuscript.document.create";
-  if (fresh === !!prev) conflict();
+  if (fresh === !!(prev || legacy)) conflict();
+  const baseDigest = legacy ? fingerprint(legacy) : prev?.data.digest;
   let doc: Doc = prev
     ? data(prev)
-    : {
+    : legacy ?? {
         ...documentInput.parse(p.document),
         manuscriptId: id,
         revision: 0,
@@ -523,7 +558,7 @@ export function paperRpc(
       rendered,
       verifiedLocators: [...verifiedLocators.values()],
       resolved,
-      baseDigest: prev?.data.digest,
+      baseDigest,
       allowed: !issues.length,
     };
   };
@@ -539,20 +574,16 @@ export function paperRpc(
     return analyze();
   if (
     p.expectedRevision !== revision - 1 ||
-    (prev && p.baseDigest !== prev.data.digest)
+    ((prev || legacy) && p.baseDigest !== baseDigest)
   )
     conflict();
+  if (method === "manuscript.revision.save" && "expectedDraft" in p &&
+      (readDraft()?.fp ?? null) !== p.expectedDraft) conflict();
   if (method === "manuscript.draft.save") {
     const current = readDraft();
     if (current?.requestId === requestId && requestId && current.fp === fp)
       return current;
-    if (
-      !requestId ||
-      (current?.baseDigest === p.baseDigest &&
-        current &&
-        current.fp !== p.previous)
-    )
-      conflict();
+    if (!requestId || current?.fp !== p.previous) conflict();
     const next = {
       text: z.string().max(2000000).parse(p.text),
       baseDigest: p.baseDigest,
@@ -569,6 +600,8 @@ export function paperRpc(
     fs.rmSync(draft, { force: true });
     return true;
   }
+  if (legacy && method.startsWith("manuscript.export"))
+    fail("Save the imported manuscript before exporting");
   if (method === "manuscript.export.source") {
     const view = analyze();
     const mode = z.enum(["draft", "final"]).parse(p.mode);
@@ -801,9 +834,11 @@ export function paperRpc(
       .filter((t) => t.type === "cite" && byKey.has(t.key))
       .map((t) => [t.key, doc.sources[t.key] ?? byKey.get(t.key).data.digest]),
   );
-  return commit({ ...doc, revision }, event, prev);
+  return commit({ ...doc, revision }, legacy ? "ManuscriptCreated" : event, prev);
   function commit(obj: Doc, action: string, last: any) {
     const edges: any[] = [];
+    if (legacy && !last) for (const f of legacy.importedFragments ?? [])
+      edges.push({kind:"branchedFrom",targetId:f.nodeId});
     for (const t of scan(obj.text)) {
       if (t.type === "cite") {
         const ref = events.find(
