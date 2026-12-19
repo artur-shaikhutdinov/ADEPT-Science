@@ -70,7 +70,8 @@ import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
-import { createLoopbackWsServer, type WsPeer } from "./ws.ts";
+import { createLoopbackWsServer, MAX_FRAME_BYTES, PRE_AUTH_MAX_FRAME_BYTES, type WsPeer } from "./ws.ts";
+import { sessionTokenMatches } from "./session-token.ts";
 
 const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
 
@@ -98,7 +99,11 @@ export type HostServerOptions = {
   staticWebDir?: string;
   daemonEntry?: string;
   keychain?: KeychainBackend;
+  /** WebSocket clients that have not completed `host.hello` within this time are disconnected (#49). */
+  preAuthTimeoutMs?: number;
 };
+
+const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
 
 function resolveAppAsset(relPath: string): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -158,6 +163,7 @@ type ClientConn = {
   send: (frame: RpcFrame) => void;
   close: () => void;
   cleanups: Map<string, () => void>;
+  onAuthenticated?: () => void;
 };
 
 export class HostServer {
@@ -293,6 +299,12 @@ export class HostServer {
   }
 
   private attachWsClient(peer: WsPeer) {
+    // Pre-authentication window (#49): small frames only, `host.hello` only, and a deadline.
+    peer.setMaxMessageBytes(PRE_AUTH_MAX_FRAME_BYTES);
+    const helloDeadline = setTimeout(() => {
+      if (!conn.authenticated) peer.close(1008);
+    }, this.options.preAuthTimeoutMs ?? DEFAULT_PRE_AUTH_TIMEOUT_MS);
+    helloDeadline.unref?.();
     const conn: ClientConn = {
       clientId: randomUUID(),
       transport: "ws",
@@ -300,10 +312,17 @@ export class HostServer {
       send: frame => peer.sendText(JSON.stringify(frame)),
       close: () => peer.close(1000),
       cleanups: new Map(),
+      onAuthenticated: () => {
+        clearTimeout(helloDeadline);
+        peer.setMaxMessageBytes(MAX_FRAME_BYTES);
+      },
     };
     this.clients.add(conn);
     peer.onMessage(text => void this.handleRawFrame(conn, text));
-    peer.onClose(() => this.detachClient(conn));
+    peer.onClose(() => {
+      clearTimeout(helloDeadline);
+      this.detachClient(conn);
+    });
   }
 
   private detachClient(conn: ClientConn) {
@@ -332,6 +351,16 @@ export class HostServer {
       conn.close();
       return;
     }
+    // Before a successful host.hello a WebSocket client may send nothing but host.hello (#49).
+    const preAuthWs = conn.transport === "ws" && !conn.authenticated;
+    if (preAuthWs && (frame.kind !== "req" || frame.method !== "host.hello" || typeof frame.id !== "string")) {
+      if (frame.kind === "req" && typeof frame.id === "string") {
+        const failure = failureOf(new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first"));
+        conn.send({ kind: "res", id: frame.id, ok: false, failure });
+      }
+      conn.close();
+      return;
+    }
     if (frame.kind === "ping") {
       conn.send({ kind: "pong", ts: frame.ts });
       return;
@@ -346,6 +375,8 @@ export class HostServer {
     } catch (err) {
       const res: RpcResFrame = { kind: "res", id: frame.id, ok: false, failure: failureOf(err) };
       conn.send(res);
+      // A failed host.hello (wrong token or protocol) ends an unauthenticated WebSocket connection.
+      if (preAuthWs && !conn.authenticated) conn.close();
     }
   }
 
@@ -646,10 +677,11 @@ export class HostServer {
           { supported: [PROTOCOL_VERSION] },
         );
       }
-      if (p.token !== this.token) {
+      if (!sessionTokenMatches(p.token, this.token)) {
         throw new ServiceError("UNAUTHORIZED", "Invalid host session token");
       }
       conn.authenticated = true;
+      conn.onAuthenticated?.();
       return {
         protocolVersion: PROTOCOL_VERSION,
         hostId: this.hostId,

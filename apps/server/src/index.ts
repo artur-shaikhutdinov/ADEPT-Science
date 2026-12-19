@@ -7,6 +7,7 @@ export {
   type HostConnectionInfo,
   type HostTransportMode,
 } from "./client.ts";
-export { createLoopbackWsServer, isAllowedOrigin, WsPeer } from "./ws.ts";
+export { createLoopbackWsServer, isAllowedHost, isAllowedOrigin, staticSecurityHeaders, WsPeer } from "./ws.ts";
+export { sessionTokenMatches } from "./session-token.ts";
 export { TerminalManager } from "./terminal.ts";
 export { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
