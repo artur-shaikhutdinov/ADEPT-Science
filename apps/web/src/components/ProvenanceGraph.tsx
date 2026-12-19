@@ -3,6 +3,7 @@ import { graphSvg } from "../lib/graphSvg.ts";
 import React from "react";
 import {
   Background,
+  MarkerType,
   Controls,
   ReactFlow,
   type Edge,
@@ -190,7 +191,9 @@ export function ProvenanceGraph(props: Props) {
     : [], [graph, anchorId, mode, depth]);
   const { nodes, edges } = React.useMemo<{ nodes: Node[]; edges: Edge[] }>(() => {
     if (!graph) return { nodes: [], edges: [] };
-    const impactEdges = new Set(impact.map(s => s.edgeId));
+    const impactEdges = new Map(impact.flatMap(s =>
+      [s,...(s.additional ?? [])].map(link=>[link.edgeId,{source:link.parent,target:s.id}] as const)
+    ));
     const keptIds = mode === "impact" && anchorId
       ? new Set([anchorId, ...impact.map(s => s.id)])
       : collectSubgraphIds(graph, anchorId, depth);
@@ -275,6 +278,22 @@ export function ProvenanceGraph(props: Props) {
       orphanY += list.length * ROW_H + 16;
     }
 
+    if(mode==="impact" && anchorId) {
+      const counts=new Map<number,number>();
+      const depths=new Map(impact.map(s=>[s.id,s.depth]));
+      const rows=new Map<number,number>();
+      for(const n of keptNodes){
+        const d=depths.get(n.id)??0;
+        counts.set(d,(counts.get(d)??0)+1);
+      }
+      const maxRows=Math.max(1,...counts.values());
+      for(const n of keptNodes){
+        const d=depths.get(n.id)??0;
+        const row=rows.get(d)??0;
+        posById.set(n.id,{x:20+d*220,y:20+86*(row+(maxRows-counts.get(d)!)/2)});
+        rows.set(d,row+1);
+      }
+    }
     const rfNodes: Node[] = keptNodes.map(n => {
       const accent = COLOR_BY_KIND[n.kind] ?? "#64748b";
       const isSelected = n.id === anchorId || (selectedAttemptId && n.id === `attempt:${selectedAttemptId}`);
@@ -300,8 +319,9 @@ export function ProvenanceGraph(props: Props) {
       .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (mode !== "impact" || impactEdges.has(e.id)))
       .map(e => ({
         id: e.id,
-        source: e.from,
-        target: e.to,
+        source: impactEdges.get(e.id)?.source ?? e.from,
+        target: impactEdges.get(e.id)?.target ?? e.to,
+        markerEnd: mode==="impact" ? {type:MarkerType.ArrowClosed} : undefined,
         animated: String(e.kind) === "blocks" || String(e.kind) === "reviewed_by",
         style: { stroke: "var(--border-strong)",strokeDasharray:["branchedFrom","supersedes"].includes(e.kind)?"5 4":undefined },
       }));
@@ -324,6 +344,7 @@ export function ProvenanceGraph(props: Props) {
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
   const ru=locale==="ru"
+  const labels=new Map(graph.nodes.map(n=>[n.id,n.label]));
   const anchor=graph.nodes.find(n=>n.id===anchorId)
   const filteredNodeList=graph.nodes.filter(n=>(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
   function download(svg=false){
@@ -437,7 +458,12 @@ export function ProvenanceGraph(props: Props) {
       </div>
       {mode === "impact" && anchor && <details open>
         <summary>{ru?"Влияние изменения":"Change impact"} · {anchor.label} · {impact.length}</summary>
-        <ol>{impact.map(s=><li key={s.id}>{s.parent} → {s.id} ({s.kind})</li>)}</ol>
+        <ol style={{overflowWrap:"anywhere"}}>{impact.map(s=>{
+          const parents=[...new Set([s.parent,...(s.additional??[]).map(x=>x.parent)])];
+          return <li key={s.id} title={parents.join(", ")+" → "+s.id}>
+            {parents.map(id=>labels.get(id)??id).join(", ")} → <strong>{labels.get(s.id)??s.id}</strong>
+          </li>
+        })}</ol>
       </details>}
       {anchor&&props.onBranch&&["dead_end","hypothesis"].includes(anchor.kind)&&<details key={anchor.id}>
       <summary>{anchor.kind==="dead_end"?(ru?"Создать новую ветвь":"New branch"):(ru?"Завершить ветвь":"Record dead end")} · {anchor.label}</summary>

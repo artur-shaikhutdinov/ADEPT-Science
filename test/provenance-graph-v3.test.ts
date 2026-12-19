@@ -43,3 +43,13 @@ test("Superseded manuscript revisions stay in history outside active impact",()=
   const edges=[edge("v1","a","binds_manuscript"),edge("v2","v1","supersedes")];
   assert.deepEqual(impactTree(nodes,edges,"a"),[]);
 });
+test("Three bindings retain all paths to a single impacted document",()=>{
+  const nodes=new Map(["R1","value","plot","table","paper"].map(id=>[id,node(id)]));
+  const edges=["value","plot","table"].flatMap(id=>[
+    edge(id,"R1","producedBy"),edge("paper",id,"binds_manuscript"),
+  ]);
+  const steps=impactTree(nodes,edges,"R1");
+  assert.equal(steps.length,4);
+  const paper=steps.find(s=>s.id==="paper")!;
+  assert.deepEqual([paper.parent,...paper.additional!.map(e=>e.parent)],["value","plot","table"]);
+});

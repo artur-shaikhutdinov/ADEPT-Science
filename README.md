@@ -16,6 +16,8 @@ On Windows, run `node test/v063e-layout.ts` after building to capture the popula
 
 For a compatible numerical comparison, choose **Save A/B snapshot**. Open References in a document and insert the saved snapshot as historical. The publication includes the host-generated JSON with both references, parameters, checks and up to 100 tabular differences. Only snapshots of two previously accepted, checked attempts qualify for final publication. Dataset-only comparisons remain drafts. Live A/B rebinding remains open.
 
+[Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50450251721) passed for a61fd87. The impact view now retains converging paths to the same manuscript revision. To check the 18 scenario logs run `node test/v063-final-acceptance.ts LOG_DIRECTORY`. Supply `unit.log`, `electron.log`, `layout.log`, `stand.log`, `plots.log`, `gib1.log`, `gib5.log`, `desktop.log` and `web.log`. The JSON output identifies observed test markers, missing evidence and SHA-256 digests. Review the tested revisions, remaining requirements and portable acceptance separately.
+
 ## V-06.3-D.2 · Workspace tabs
 
 [PR #45](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45) follows [#44](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/44) ([green CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/49815620776)). [Three-platform checks](https://github.com/artur-shaikhutdinov/ADEPT-Science/pull/45/checks).

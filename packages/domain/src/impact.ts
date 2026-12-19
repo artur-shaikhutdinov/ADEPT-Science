@@ -5,6 +5,7 @@ export type ImpactStep = {
   parent: string;
   edge: GraphEdge;
   depth: number;
+  additional?: {parent:string;edgeId:string;kind:GraphEdge["kind"]}[];
 };
 
 // Keep the predecessor tree compact even for long dependency chains.
@@ -45,12 +46,21 @@ export function impactTree(nodes: Map<string, GraphNode>, edges: Iterable<GraphE
   }
   const seen = new Set([root]);
   const steps: ImpactStep[] = [];
+  const byId = new Map<string,ImpactStep>();
   const queue = [{id: root, depth: 0}];
   for (let i = 0; i < queue.length; i++) {
     const {id: parent, depth} = queue[i];
     for (const edge of outgoing.get(parent) ?? []) {
       const id = edge.from === parent ? edge.to : edge.from;
-      if (seen.has(id) || previous.has(id)) continue;
+      if (previous.has(id)) continue;
+      if (seen.has(id)) {
+        // Several artifacts may bind the same revision. Retain every forward
+        // dependency without revisiting a node or following a cycle backwards.
+        const target=byId.get(id);
+        if (target && target.depth > depth && edge.id !== target.edge.id)
+          (target.additional ??= []).push({parent,edgeId:edge.id,kind:edge.kind});
+        continue;
+      }
       if (edge.kind === "supports") {
         const group = remaining.get(id);
         group?.delete(parent);
@@ -61,6 +71,7 @@ export function impactTree(nodes: Map<string, GraphNode>, edges: Iterable<GraphE
         (node.kind === "manuscript_fragment" && node.data?.historical === true)) continue;
       seen.add(id);
       const step = {id, parent, edge, depth: depth + 1};
+      byId.set(id,step);
       steps.push(step);
       queue.push(step);
     }
@@ -70,5 +81,5 @@ export function impactTree(nodes: Map<string, GraphNode>, edges: Iterable<GraphE
 
 export function previewImpact(graph: GraphSnapshot, root: string) {
   return impactTree(new Map(graph.nodes.map(n => [n.id, n])), graph.edges, root)
-    .map(({id,parent,depth,edge}) => ({id,parent,depth,edgeId:edge.id,kind:edge.kind}));
+    .map(({id,parent,depth,edge,additional}) => ({id,parent,depth,edgeId:edge.id,kind:edge.kind,additional}));
 }

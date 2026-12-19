@@ -77,6 +77,9 @@ try {
   const affected = impact.affected.map((s: {id:string}) => s.id);
   assert.ok(affected.includes("artifact:R1:period"));
   assert.equal(affected.filter((id:string)=>id.startsWith("paper:manuscript_fragment:")).length,1);
+  const affectedPaper=impact.affected.find(s=>s.id.startsWith("paper:manuscript_fragment:"));
+  assert.deepEqual([affectedPaper.parent,...affectedPaper.additional.map(e=>e.parent)].sort(),
+    ["artifact:R1:period","artifact:R1:trajectory","artifact:R1:trajectory_samples"]);
   assert.ok(!affected.some((id:string)=>id.includes("CAL1")));
   assert.equal(doc.bindings.length, 3);
   assert.ok(doc.issues.some((x) => x.code === "UNREAD_SOURCE"));
