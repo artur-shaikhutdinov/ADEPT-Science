@@ -143,7 +143,9 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string, ru = fal
       const c = x.map(prev.x),
         d = y.map(prev.y);
       lines.push(
-        "\\qbezier" + pair(c, d) + pair((a + c) / 2, (b + d) / 2) + pair(a, b),
+        // The 2021 LaTeX picture implementation can choose zero steps for
+        // sub-point segments and then divide by zero. Set a positive count.
+        "\\qbezier[" + Math.max(1,Math.ceil(Math.hypot(a-c,b-d)*5)) + "]" + pair(c, d) + pair((a + c) / 2, (b + d) / 2) + pair(a, b),
       );
     } else if (points[i + 1]?.run !== p.run) {
       lines.push("\\put" + pair(a, b) + "{\\circle*{2}}");

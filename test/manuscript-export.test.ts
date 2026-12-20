@@ -40,6 +40,9 @@ test("Long PDF series retain a single spike and never draw across a missing valu
   assert.ok(count > 0 && count <= 4000);
   assert.equal(tex.match(/\\qbezier/g)?.length, count-2);
   assert.ok(tex.includes("(16.002,110.000)"));
+  // Automatic step selection in the packaged picture macros can divide by zero.
+  assert.equal(tex.match(/\\qbezier\[[1-9]\d*\]/g)?.length, count-2);
+  assert.ok(tex.includes("\\qbezier[1]"));
 });
 
 test("Table excerpt bounds rows and escapes all user-controlled fields", () => {
