@@ -440,7 +440,7 @@ export function Editor({ desk: d }: { desk: any }) {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const stop = d.client.onEvent((ev: any) => {
-      if (ev.topic !== "journal.event" || ev.payload?.projectId !== d.pid)
+      if (ev.topic !== "journal.event" || (ev.payload?.projectId !== d.pid && !v.text.includes("{{comparison-current:")))
         return;
       clearTimeout(timer);
       timer = setTimeout(async () => {

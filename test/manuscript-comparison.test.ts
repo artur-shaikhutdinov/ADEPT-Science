@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import {impactTree} from "../packages/domain/src/impact.ts";
 import {Project} from "../packages/storage/src/index.ts";
 import {runOscillatorWorkflow} from "../packages/science/src/worker.ts";
 import {paperRpc,snapshotEvidence} from "../apps/server/src/paper.ts";
@@ -11,7 +12,7 @@ import {storeSnapshot,snapshotInput} from "../apps/server/src/comparisonSnapshot
 
 test("Linked comparisons require open, current sources while historical reports stay frozen",async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-linked-ab-"));
-  const owner=new Project(path.join(root,"a"));
+  let owner=new Project(path.join(root,"a"));
   const peer=new Project(path.join(root,"b"));
   t.after(()=>{owner.close();peer.close();fs.rmSync(root,{recursive:true,force:true});});
   const projects=[owner,peer];
@@ -32,6 +33,21 @@ test("Linked comparisons require open, current sources while historical reports 
       document:{title:"A/B",text:"{{"+mode+":"+snapshotId+"}}",language:"en"}},mode);
     assert.equal(view(mode).allowed,true);
   }
+  const graphCheck=(stale:boolean)=>{
+    const graph=owner.graphSnapshot();
+    const nodes=new Map(graph.nodes.map(node=>[node.id,node] as const));
+    const current="paper:manuscript_fragment:comparison-current:1";
+    const frozen="paper:manuscript_fragment:comparison:1";
+    const source="comparison:"+snapshotId;
+    assert.ok(graph.edges.some(e=>e.from===current && e.to===source && e.kind==="binds_manuscript"));
+    assert.ok(graph.edges.some(e=>e.from===frozen && e.to===source && e.kind==="historicalReference"));
+    assert.equal(nodes.get(current)?.freshness,stale?"stale":"current");
+    assert.equal(nodes.get(frozen)?.freshness,"current");
+    const affected=impactTree(nodes,graph.edges,"artifact:R1:period").map(s=>s.id);
+    assert.ok(affected.includes(current));
+    assert.ok(!affected.includes(frozen));
+  };
+  graphCheck(false);
   const live=()=>view("comparison-current");
   const history=()=>view("comparison");
   const exportCurrent=()=>paperRpc(owner,"manuscript.export.source",{manuscriptId:"comparison-current",
@@ -52,6 +68,11 @@ test("Linked comparisons require open, current sources while historical reports 
   assert.throws(exportCurrent,/Unresolved/);
   peer.commit({type:"Accepted",requestId:"next",data:{attempt:"R2",expectedTarget:peer.target,expectedAccepted:peer.accepted}});
   assert.equal(live().issues[0].code,"UPDATE_AVAILABLE");
+  await runOscillatorWorkflow(owner,{attemptId:"R2",stiffnessNm:25});
+  graphCheck(true);
+  owner.close();
+  owner=new Project(path.join(root,"a"));
+  graphCheck(true);
   assert.equal(history().rendered,frozen);
   assert.equal(history().allowed,true);
 });

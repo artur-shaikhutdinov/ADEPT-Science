@@ -992,7 +992,7 @@ export type GraphEdgeKind =
   | "dependsOn"
   | "cites"
   | "reviews"
-  | "branchedFrom" | "binds_manuscript";
+  | "branchedFrom" | "historicalReference" | "binds_manuscript";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -1010,7 +1010,7 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "dependsOn",
   "cites",
   "reviews",
-  "branchedFrom", "binds_manuscript",
+  "branchedFrom", "historicalReference", "binds_manuscript",
 ];
 
 export type StaleExplanation = {
@@ -1816,7 +1816,7 @@ export const epistemicNodeRecordSchema = z.object({
           "dependsOn",
           "cites",
           "reviews",
-          "branchedFrom", "binds_manuscript",
+          "branchedFrom", "historicalReference", "binds_manuscript",
         ]),
         targetId: z.string().trim().min(1).max(256),
         direction: z.enum(["outgoing", "incoming"]).default("outgoing"),

@@ -41,8 +41,10 @@ export function storeSnapshot(project:Project,requestId:string,input:z.infer<typ
   const snapshotId=project.json(report);
   if(project.events.some(e=>e.type==="ComparisonSnapshotCreated"&&e.data.digest===snapshotId))
     return lookupSnapshot(project,{snapshotId});
-  const edges=input.refs.flatMap((ref:z.infer<typeof source>)=>ref.projectId===project.projectId&&"attemptId" in ref
-    ?[{kind:"derivedFrom",targetId:"artifact:"+encodeURIComponent(ref.attemptId)+":"+encodeURIComponent(ref.artifactId)}]:[]);
+  const edges=input.refs.flatMap((ref:z.infer<typeof source>)=>ref.projectId===project.projectId
+    ?[{kind:"derivedFrom",targetId:"attemptId" in ref
+      ? "artifact:"+encodeURIComponent(ref.attemptId)+":"+encodeURIComponent(ref.artifactId)
+      : "ep:dataset:"+ref.datasetId+":"+ref.revision}]:[]);
   project.commit({requestId,type:"ComparisonSnapshotCreated",data:{
     kind:"evidence",nodeId:"comparison:"+snapshotId,label:input.refs.map((ref:any)=>ref.attemptId||ref.datasetId).join(" ↔ ").slice(0,450)+" · "+snapshotId.slice(0,12),
     digest:snapshotId,data:{commandDigest:digest(canonical(input))},edges,

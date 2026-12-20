@@ -8,7 +8,7 @@ export function graphRoots(graph: GraphSnapshot, mode: GraphMode) {
   const revisions = new Set<string>();
   const replaced = new Set<string>();
   for (const edge of graph.edges) {
-    if (edge.kind === "supersedes" || edge.kind === "branchedFrom") {
+    if (edge.kind === "supersedes" || edge.kind === "branchedFrom" || edge.kind === "historicalReference") {
       revisions.add(edge.from);
       revisions.add(edge.to);
       if (edge.kind === "supersedes") replaced.add(edge.to);
@@ -42,7 +42,7 @@ export function graphScope(graph: GraphSnapshot, mode: Scope, root: GraphNode | 
   for (const e of graph.edges) {
     const a = nodes.get(e.from), b = nodes.get(e.to);
     if (!a || !b) continue;
-    const historic = e.kind === "supersedes" || e.kind === "branchedFrom";
+    const historic = e.kind === "supersedes" || e.kind === "branchedFrom" || e.kind === "historicalReference";
     if (mode === "history") {
       if (historic) {
         link(a.id,b.id,e.id);

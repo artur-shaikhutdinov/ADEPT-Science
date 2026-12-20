@@ -340,7 +340,7 @@ export function ProvenanceGraph(props: Props) {
         style: {
           stroke: deadEnds.has(e.from) || deadEnds.has(e.to) ? "var(--text-secondary)" : "var(--border-strong)",
           strokeDasharray: deadEnds.has(e.from) || deadEnds.has(e.to) ||
-            ["branchedFrom","supersedes"].includes(e.kind) ? "5 4" : undefined,
+            ["branchedFrom","supersedes","historicalReference"].includes(e.kind) ? "5 4" : undefined,
         },
       }));
     return { nodes: rfNodes, edges: rfEdges };

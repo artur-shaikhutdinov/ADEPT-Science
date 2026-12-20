@@ -1,6 +1,9 @@
 name: Isolated Tectonic engine
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/v06-3-e-linked-manuscript-zotero-provenance]
+    paths: [.github/workflows/tex-engine.yml]
 
 permissions:
   contents: read
@@ -55,6 +58,38 @@ jobs:
           $engine = "target/x86_64-pc-windows-msvc/release/tectonic.exe"
           & $engine --version
           (Get-FileHash -Algorithm SHA256 $engine).Hash
+      - name: Collect engine source and dependency notices for review
+        shell: pwsh
+        run: |
+          $review = "target/engine-review"
+          New-Item -ItemType Directory -Path "$review/native" -Force | Out-Null
+          git rev-parse HEAD | Set-Content "$review/revision.txt"
+          git submodule status --recursive | Set-Content "$review/submodules.txt"
+          git diff --output="$review/adept.patch"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git archive --format=zip -o "$review/tectonic.zip" HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo tree --locked --target x86_64-pc-windows-msvc --edges normal --prefix none --format "{p} {l}" | Set-Content "$review/crates.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo vendor --locked --versioned-dirs "$review/vendor" > "$review/vendor-config.toml"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $share = "target/vcpkg/installed/x64-windows-static-release/share"
+          Get-ChildItem -Path $share -Directory -ErrorAction Stop | ForEach-Object {
+            $notice = Join-Path $_.FullName copyright
+            if (Test-Path -LiteralPath $notice -PathType Leaf) {
+              Copy-Item -LiteralPath $notice -Destination "$review/native/$($_.Name).txt"
+            }
+          }
+          if (!(Get-ChildItem "$review/native" -File)) { throw "Missing vcpkg notices" }
+          Copy-Item target/vcpkg/installed/vcpkg/status "$review/native-packages.txt" -ErrorAction Stop
+          Get-FileHash target/x86_64-pc-windows-msvc/release/tectonic.exe | Select-Object -ExpandProperty Hash | Set-Content "$review/engine.sha256"
+          tar -czf target/engine-review.tar.gz -C target engine-review
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tectonic-engine-review
+          path: target/engine-review.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: tectonic-win64

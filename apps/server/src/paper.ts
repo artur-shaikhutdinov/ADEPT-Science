@@ -875,11 +875,15 @@ export function paperRpc(
             e.data.kind === "citation" && e.data.digest === obj.sources[t.key],
         );
         if (ref) edges.push({ kind: "cites", targetId: ref.data.nodeId });
+      } else if (t.type === "comparison" || t.type === "comparison-current") {
+        const targetId = "comparison:" + t.key;
+        if (events.some(e => e.type === "ComparisonSnapshotCreated" && e.data.nodeId === targetId))
+          edges.push({ kind: t.type === "comparison-current" ? "binds_manuscript" : "historicalReference", targetId });
       } else if (!["number", "placeholder"].includes(t.type)) {
         const b = obj.bindings.find((v) => v.key === t.key);
-        if (b && !b.historical)
+        if (b)
           edges.push({
-            kind: "binds_manuscript",
+            kind: b.historical ? "historicalReference" : "binds_manuscript",
             targetId:
               "artifact:" +
               encodeURIComponent(b.attemptId) +
