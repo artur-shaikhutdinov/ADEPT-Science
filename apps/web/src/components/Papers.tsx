@@ -2,10 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { autocompletion } from "@codemirror/autocomplete";
-import { fromMarkdown } from "mdast-util-from-markdown";
+
 import katex from "katex";
 import {
-  templates,
+  templates, manuscriptTree, displayFormula, previewSource, manuscriptOutline,
   templateNames,
   scan,
 } from "../../../../packages/contracts/src/paper.ts";
@@ -258,37 +258,20 @@ export function Papers({ desk: d }: { desk: any }) {
     </section>
   );
 }
-function Preview({ source }: { source: string }) {
+const Preview=React.memo(function Preview({ source }: { source: string }) {
   function render(n: any, i: number): React.ReactNode {
-    const children = n.children?.map(render);
-    if (n.type === "text")
-      return (
-        <React.Fragment key={i}>
-          {n.value
-            .split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g)
-            .map((s: string, k: number) =>
-              k % 2 ? (
-                <span
-                  key={k}
-                  dangerouslySetInnerHTML={{
-                    __html: katex.renderToString(
-                      s.replace(/^\${1,2}|\${1,2}$/g, ""),
-                      {
-                        trust: false,
-                        throwOnError: false,
-                        displayMode: s.startsWith("$$"),
-                        maxExpand: 300,
-                        maxSize: 10,
-                      },
-                    ),
-                  }}
-                />
-              ) : (
-                s
-              ),
-            )}
-        </React.Fragment>
-      );
+    const children = n.type==="table"?null:n.children?.map(render);
+    if(n.type==="math" || n.type==="inlineMath") return <span key={i}
+      dangerouslySetInnerHTML={{__html:katex.renderToString(n.value,{
+        trust:false,throwOnError:false,displayMode:displayFormula(source,n),maxExpand:300,maxSize:10,
+      })}}/>;
+    if(n.type==="table") {
+      const cells=(r:any,header:boolean)=>n.align.map((align:any,j:number)=>
+        React.createElement(header?"th":"td",{key:j,scope:header?"col":undefined,
+          style:{textAlign:align??"left"}},r.children[j]?.children.map(render)));
+      return <table key={i}><thead><tr>{cells(n.children[0],true)}</tr></thead>
+        <tbody>{n.children.slice(1).map((r:any,k:number)=><tr key={k}>{cells(r,false)}</tr>)}</tbody></table>;
+    }
     const tag =
       (
         {
@@ -307,8 +290,8 @@ function Preview({ source }: { source: string }) {
       )[n.type] || "span";
     return React.createElement(tag, { key: i }, children ?? n.value ?? n.alt);
   }
-  return <div className="p-preview">{render(fromMarkdown(source), 0)}</div>;
-}
+  return <div className="p-preview">{render(manuscriptTree(source), 0)}</div>;
+});
 function PaperPdf({
   projectId,
   v,
@@ -431,6 +414,7 @@ export function Editor({ desk: d }: { desk: any }) {
     [history, versions] = useState<any[]>([]);
   const [merge, compare] = useState<React.ComponentProps<typeof PaperConflict>["snapshot"]>();
   const [generation, resetEditor] = useState(0);
+  const layout=useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null),
     cm = useRef<EditorView | null>(null),
     fp = useRef<string | undefined>(undefined),
@@ -516,6 +500,12 @@ export function Editor({ desk: d }: { desk: any }) {
         autocompletion({
           override: [
             (ctx) => {
+              const ref=ctx.matchBefore(/\[@[\p{L}\p{N}_.-]*/u);
+              if(ref) return rpc("library.search",{search:ref.text.slice(2),limit:25})
+                .then(({items})=>ctx.aborted?null:{
+                  from:ref.from,to:ctx.pos+(ctx.state.sliceDoc(ctx.pos,ctx.pos+1)==="]"?1:0),filter:false,
+                  options:items.map((s:any)=>({label:"[@"+s.citeKey+"]",detail:s.title,type:"reference"}))
+                }).catch(()=>null);
               const w = ctx.matchBefore(/\{\{[\w:-]*/);
               return w
                 ? {
@@ -555,6 +545,30 @@ export function Editor({ desk: d }: { desk: any }) {
       editor.destroy();
     };
   }, [v?.baseDigest, generation]);
+  useEffect(() => {
+    if(mode!=="both") return;
+    const source=cm.current?.scrollDOM;
+    const preview=layout.current?.querySelector<HTMLElement>(".p-preview");
+    if(!source || !preview) return;
+    const pending=new WeakMap<HTMLElement,number>();
+    const sync=(from:HTMLElement,to:HTMLElement)=>()=>{
+      const last=pending.get(from);
+      pending.delete(from);
+      if(last!==undefined && Math.abs(last-from.scrollTop)<1) return;
+      const range=from.scrollHeight-from.clientHeight;
+      if(!range || !to.clientHeight) return;
+      to.scrollTop=(to.scrollHeight-to.clientHeight)*from.scrollTop/range;
+      pending.set(to,to.scrollTop);
+    };
+    const left=sync(source,preview),right=sync(preview,source);
+    source.addEventListener("scroll",left);
+    preview.addEventListener("scroll",right);
+    left();
+    return ()=>{
+      source.removeEventListener("scroll",left);
+      preview.removeEventListener("scroll",right);
+    };
+  },[v?.baseDigest,generation,mode]);
   useEffect(() => {
     const timer = setTimeout(flush, 750);
     return () => clearTimeout(timer);
@@ -638,11 +652,10 @@ export function Editor({ desk: d }: { desk: any }) {
     void act("revision.save", {
       document: { ...fields(v), text: latest.current },
     });
+  const deferredText=React.useDeferredValue(text);
+  const outline=React.useMemo(()=>manuscriptOutline(deferredText),[deferredText]);
   if (!v) return <p>{err || "…"}</p>;
-  let preview = text;
-  for (const token of [...v.resolved].reverse())
-    if (token.value !== token.raw)
-      preview = preview.replaceAll(token.raw, () => token.value);
+  const preview = mode==="preview" || mode==="both" ? previewSource(deferredText,v.resolved,outline.tokens) : "";
   return (
     <section className="paper-editor" data-testid="paper-editor">
       <div className="p-actions">
@@ -713,6 +726,18 @@ export function Editor({ desk: d }: { desk: any }) {
         </details>
       </div>
       <div className="p-actions">
+        {outline.headings.length>0 && <select value="" aria-label={ru?"Оглавление":"Contents"}
+          disabled={deferredText!==text} style={{maxWidth:"min(14rem,100%)"}}
+          onChange={event=>{
+            const anchor=Number(event.target.value);
+            if(!event.target.value)return;
+            show("source");
+            cm.current?.dispatch({selection:{anchor},scrollIntoView:true});
+            cm.current?.focus();
+          }}>
+          <option value="">{ru?"Оглавление":"Contents"} · {outline.headings.length}</option>
+          {outline.headings.map(h=><option value={h.at} key={h.at}>{"· ".repeat(h.depth-1)+h.label}</option>)}
+        </select>}
         {["source", "both", "preview", "history"].map((k, i) => (
           <button
             key={k}
@@ -840,7 +865,7 @@ export function Editor({ desk: d }: { desk: any }) {
           }
         }}
       />
-      <div className="p-layout" data-mode={mode}>
+      <div ref={layout} className="p-layout" data-mode={mode}>
         <div ref={el} hidden={mode === "preview" || mode === "history"} />
         {["preview", "both"].includes(mode) && <Preview source={preview} />}
         {mode === "history" &&
@@ -853,6 +878,10 @@ export function Editor({ desk: d }: { desk: any }) {
             </button>
           ))}
       </div>
+      <small className="paper-counts">
+        {ru?"Слов":"Words"} {outline.words} · {ru?"Рисунков":"Figures"} {outline.figures} · {ru?"Таблиц":"Tables"} {outline.tables} · {ru?"Цитирований":"Citations"} {outline.citations}
+        {text===v.text && " · "+(ru?"Замечаний ":"Issues ")+v.issues.length}
+      </small>
       <div className="p-actions">
         {v.bindings.some((b: any) => b.status === "update_available") && (
           <button
@@ -937,7 +966,7 @@ export function Editor({ desk: d }: { desk: any }) {
       })}
       {text === v.text &&
         v.issues.map((e: any) => (
-          <div className="p-actions" key={e.at}>
+          <div className="p-actions" key={e.at+":"+e.code}>
             <button
               onClick={() => {
                 show("source");

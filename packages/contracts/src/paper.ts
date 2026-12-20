@@ -1,5 +1,19 @@
 import { z } from "zod";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import {gfmTable} from "micromark-extension-gfm-table";
+import {gfmTableFromMarkdown} from "mdast-util-gfm-table";
+import {math} from "micromark-extension-math";
+import {mathFromMarkdown} from "mdast-util-math";
+
+export function manuscriptTree(source:string) {
+  return fromMarkdown(source,{
+    extensions:[gfmTable(),math()],
+    mdastExtensions:[gfmTableFromMarkdown(),mathFromMarkdown()],
+  });
+}
+export function displayFormula(source:string,node:{type:string;position?:{start:{offset?:number}}}) {
+  return node.type==="math" || source.startsWith("$$",node.position?.start.offset);
+}
 export const logical = z.string().regex(/^[\p{L}\p{N}_.-]{1,80}$/u);
 export const templates = [
   "article",
@@ -61,14 +75,14 @@ export type ManuscriptBinding = z.infer<typeof bindingInput> & {
   inputRevision: string;
 };
 export type ManuscriptIssue = { code: string; at: number; label: string };
-export function scan(text: string) {
+export function scan(text: string, tree=manuscriptTree(text)) {
   const ignore: [number, number][] = [];
   function walk(n: any) {
     if (["inlineCode", "code"].includes(n.type))
       ignore.push([n.position.start.offset, n.position.end.offset]);
     else n.children?.forEach(walk);
   }
-  walk(fromMarkdown(text));
+  walk(tree);
   const re =
     /\{\{([\w-]+):([^{}\n]+)\}\}|\[@([\p{L}\p{N}_.-]+)(?:,\s*([^\]\n]+))?\]|\b(?:TODO|TBD|FIXME|XXX|NaN)\b|\?\?\?|[+\-−]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+\-−]?\d+)?%?/gu;
   return Array.from(text.matchAll(re))
@@ -81,4 +95,40 @@ export function scan(text: string) {
       key: m[2] || m[3] || m[0],
       locator: m[4]?.trim() || "",
     }));
+}
+
+// Resolve tokens by source offset so a literal code example stays literal.
+export function previewSource(text:string,resolved:ReadonlyArray<{raw:string;value:string}>,tokens?:ReturnType<typeof scan>) {
+  const values=new Map(resolved.filter(t=>t.value!==t.raw).map(t=>[t.raw,t.value]));
+  if(!values.size) return text;
+  const parts:string[]=[];
+  let from=0;
+  for(const t of tokens??scan(text)){
+    const value=values.get(t.raw);
+    if(value===undefined)continue;
+    parts.push(text.slice(from,t.at),value);
+    from=t.at+t.raw.length;
+  }
+  return parts.join("")+text.slice(from);
+}
+
+export function manuscriptOutline(text:string) {
+  const tree=manuscriptTree(text);
+  const tokens=scan(text,tree);
+  let words=0,tables=0;
+  const headings:{at:number;depth:number;label:string}[]=[];
+  function read(node:any):string {
+    if(node.type==="table")tables++;
+    if(node.type==="text")words+=node.value.replace(/\{\{[^{}\n]+\}\}|\[@[^\]\n]+\]/gu," ").match(/[\p{L}][\p{L}\p{M}\p{N}'’-]*/gu)?.length??0;
+    if(node.type==="heading"){
+      const label=node.children.map(read).join("");
+      headings.push({at:node.position.start.offset,depth:node.depth,label});
+      return label;
+    }
+    if(node.children) return node.children.map(read).join("");
+    return node.value??"";
+  }
+  read(tree);
+  const count=(kind:string)=>tokens.filter(t=>t.type===kind).length;
+  return {tokens,headings,words,tables:tables+count("table"),figures:count("figure"),citations:count("cite")};
 }

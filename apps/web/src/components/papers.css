@@ -50,6 +50,19 @@
   line-height: 1.6;
   background: var(--bg-surface);
 }
+.p-preview table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.p-preview th, .p-preview td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.p-preview th {
+  background: var(--bg-elevated);
+}
 .paper-editor .cm-gutters,
 .paper-editor .cm-tooltip {
   background: var(--bg-elevated);

@@ -1,4 +1,4 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { manuscriptTree, displayFormula } from "../../../packages/contracts/src/paper.ts";
 import type { ManuscriptDocument } from "../../../packages/contracts/src/paper.ts";
 
 export const escapeTex = (s: string) =>
@@ -103,19 +103,19 @@ export function paperTex(
   const text = doc.text;
   // Parse math from original source so Markdown cannot remove TeX escapes.
   function render(n: any): string {
-    const raw = text.slice(n.position.start.offset, n.position.end.offset);
-    if (n.type === "text") {
-      let start = 0,
-        result = "";
-      for (const m of raw.matchAll(/(\${1,2})([^$]+?)\1/g)) {
-        result += cited(raw.slice(start, m.index));
-        result +=
-          m[1] === "$$"
-            ? "\\[" + math(m[2]) + "\\]"
-            : "\\(" + math(m[2]) + "\\)";
-        start = m.index + m[0].length;
-      }
-      return result + cited(raw.slice(start));
+    if(n.type==="text") return cited(n.value);
+    if(n.type==="math" || n.type==="inlineMath")
+      return displayFormula(text,n) ? "\\["+math(n.value)+"\\]" : "\\("+math(n.value)+"\\)";
+    if(n.type==="table"){
+      const layout=n.align.map((a:string|null)=>a==="right"?"r":a==="center"?"c":"l").join("");
+      const rows=n.children.map((row:any,i:number)=>n.align.map((_:unknown,j:number)=>{
+        const cell=row.children[j] ? render(row.children[j]) : "";
+        return i===0 ? "\\textbf{"+cell+"}" : cell;
+      }).join(" & ")+" \\\\"+(i===0?" \\hline":"")).join("\n");
+      const grid="\\begin{tabular}{"+layout+"}\n"+rows+"\n\\end{tabular}";
+      return "\\par\\smallskip\\noindent\\sbox{\\adeptMarkdownTable}{"+grid+"}"+
+        "\\ifdim\\wd\\adeptMarkdownTable>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox{\\adeptMarkdownTable}}"+
+        "\\else\\usebox{\\adeptMarkdownTable}\\fi\\par\\smallskip\n";
     }
     const body = n.children?.map(render).join("") ?? escapeTex(n.value ?? "");
     switch (n.type) {
@@ -170,6 +170,7 @@ export function paperTex(
     "\n" +
     "\\usepackage{amsmath,graphicx,fontspec}\n" +
     "\\IfFileExists{PT_Serif-Web-Regular.ttf}{\\setmainfont{PT_Serif-Web-Regular.ttf}[BoldFont=PT_Serif-Web-Bold.ttf,ItalicFont=PT_Serif-Web-Italic.ttf,BoldItalicFont=PT_Serif-Web-BoldItalic.ttf]}{}\n" +
+    "\\newsavebox{\\adeptMarkdownTable}\n" +
     (doc.template === "springer" ? "\\newsavebox{\\adeptTable}\n" : "") +
     "\\begin{document}\n" +
     (doc.language === "ru"
@@ -181,7 +182,7 @@ export function paperTex(
     front +
     "\n" +
     escapeTex(warning) +
-    render(fromMarkdown(text)) +
+    render(manuscriptTree(text)) +
     assets +
     "\n" +
     bibliography +

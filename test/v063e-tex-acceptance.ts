@@ -22,7 +22,7 @@ for (const template of templates) {
         authors: language === "ru" ? "И. Иванов" : "I. Ivanov",
         language,
         template,
-        text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]",
+        text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]\n\n| Phase | Value |\n|:---|---:|\n| **A** | $\\alpha_1$ |",
       },
       "",
       [
