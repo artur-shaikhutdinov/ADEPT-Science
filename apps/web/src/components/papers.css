@@ -129,3 +129,30 @@
   resize:vertical;
   font:inherit;
 }
+
+.zotero-batch .batch-actions {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.zotero-batch article {
+  border-top: 1px solid var(--border);
+  padding-block: 8px;
+}
+.zotero-batch dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 4px 8px;
+}
+.zotero-batch dt { color: var(--text-secondary); }
+.zotero-batch dd { margin: 0; }
+.zotero-batch label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}

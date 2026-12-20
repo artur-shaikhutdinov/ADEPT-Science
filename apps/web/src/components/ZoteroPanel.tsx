@@ -107,7 +107,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           <button onClick={clearPending}>{ru ? "Закрыть предупреждение" : "Dismiss warning"}</button>
         </div>
       </section>}
-      <fieldset disabled={busy || batch || !!plan || !!pending} className="p-actions">
+      <fieldset style={batch?{display:"none"}:undefined} disabled={busy || batch || !!plan || !!pending} className="p-actions">
         <select
           aria-label="Zotero"
           value={channel}

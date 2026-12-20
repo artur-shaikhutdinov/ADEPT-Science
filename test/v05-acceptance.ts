@@ -229,6 +229,10 @@ try {
     await win.run("click", "btn-cross-review");
     await win.state(s => s.hasReviewModal, "ReviewDispatchModal opened with frozen EvidencePacket preview");
     await win.run("select", { id: "review-modal-harness-select", value: "acp:mock-reviewer" });
+    await win.state(
+      s => s.reviewCanConfirm && s.reviewHarness === "acp:mock-reviewer",
+      "evidence preview ready and mock reviewer selected",
+    );
     await win.run("click", "btn-confirm-cross-review");
     await win.run("click", "tab-graph");
     const reviewState = await win.state(

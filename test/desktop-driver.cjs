@@ -169,6 +169,8 @@ function controls(action, payload) {
     graphText: byId("graph-panel")?.textContent ?? "",
     bodyText: document.body.innerText.slice(0, 600),
     hasReviewModal: Boolean(byId("review-dispatch-modal")),
+    reviewCanConfirm: byId("btn-confirm-cross-review")?.disabled === false,
+    reviewHarness: byId("review-modal-harness-select")?.value,
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),

@@ -28,10 +28,34 @@ export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,relo
     } finally {start(false);}
   });
   const count=rows.filter(x=>x.decision).length;
-  return <section className="paper-materials">
+  const fields=(plan:any)=>Object.entries(plan.change).filter(([field,value])=>{
+    const before=plan.before?.[field];
+    return before!==value && Boolean(before || value);
+  });
+  const panel=useRef<HTMLElement>(null);
+  useEffect(()=>{
+    const library=panel.current?.closest(".paper-library");
+    if(library && panel.current) {
+      library.scrollTop+=panel.current.getBoundingClientRect().top-library.getBoundingClientRect().top;
+    }
+  },[stage]);
+  return <section className="zotero-batch" ref={panel}>
+    <div className="p-actions batch-actions">
+      {active ? <button onClick={()=>controller.current?.abort()}>{ru?"Остановить после записи":"Stop after current item"}</button> : <>
+        <button disabled={blocked || !(stage?count:rows.length)} onClick={()=>execute(stage)}>
+          {stage?(ru?"Применить выбранное":"Apply selected"):(ru?"Предпросмотр":"Preview")} · {stage?count:rows.length}
+        </button>
+        <button onClick={()=>{
+          for(const row of rows) if(row.plan && !row.applied && !row.uncertain)
+            void call("sync.cancel",{planId:row.plan.planId}).catch(()=>{});
+          close();
+        }}>{ru?"Закрыть":"Close"}</button>
+      </>}
+    </div>
+
     <strong>{ru?"Выбранные записи":"Selected records"} · {connection.library}</strong>
     <p>{ru?"В Zotero можно отправить только заголовки связанных записей. Перед записью отметьте каждое изменение.":"Only linked titles can be sent to Zotero. Review and select each change before applying."}</p>
-    <div style={{maxHeight:"44vh",overflow:"auto",overflowWrap:"anywhere"}}>
+    <div>
       {!stage && records.map(source=>{
         const row=rows.find(x=>x.source.key===source.key);
         return <div key={source.key}>
@@ -50,27 +74,24 @@ export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,relo
         <strong>{row.source.key} · {row.direction==="send"?"ADEPT → Zotero":"Zotero → ADEPT"}</strong>
         {row.applied ? <p>✓ {row.applied}</p> : row.error ? <p role="alert">{row.error}</p> :
           !row.plan ? <p>{ru?"Не проверено":"Not reviewed"}</p> : <>
-          <pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify(row.plan.before ?? null,null,2)}{"\n→\n"}{JSON.stringify(row.plan.change,null,2)}</pre>
+          <div>{row.source.title}</div>
+          {!!row.plan.retained?.length && <p>{ru?"Сохранены локальные правки":"Retained local changes"} · {row.plan.retained.join(", ")}</p>}
+          {!fields(row.plan).length && <p>{ru?"Нет изменений":"No changes"}</p>}
+          <dl>{fields(row.plan).map(([field,value])=>{
+            const before=row.plan.before?.[field];
+            return <React.Fragment key={field}>
+              <dt>{field}</dt>
+              <dd>{before && <><del>{String(before)}</del> → </>}<ins>{String(value || "—")}</ins></dd>
+            </React.Fragment>;
+          })}</dl>
           {!!row.plan.conflicts?.length && <p role="alert">{ru?"Конфликт":"Conflict"} · {row.plan.conflicts.join(", ")}</p>}
-          <label><input type="checkbox" disabled={active || blocked} checked={!!row.decision}
+          <label><input type="checkbox" disabled={active || blocked || !fields(row.plan).length} checked={!!row.decision}
             onChange={e=>update({...row,decision:e.target.checked})}/>
             {row.plan.conflicts?.length ? (ru?"Заменить конфликтующие поля":"Overwrite conflicting fields") :
               (ru?"Применить изменение":"Apply change")}
           </label>
         </>}
       </article>)}
-    </div>
-    <div className="p-actions">
-      {active ? <button onClick={()=>controller.current?.abort()}>{ru?"Остановить после записи":"Stop after current item"}</button> : <>
-        <button disabled={blocked || !(stage?count:rows.length)} onClick={()=>execute(stage)}>
-          {stage?(ru?"Применить выбранное":"Apply selected"):(ru?"Предпросмотр":"Preview")} · {stage?count:rows.length}
-        </button>
-        <button onClick={()=>{
-          for(const row of rows) if(row.plan && !row.applied && !row.uncertain)
-            void call("sync.cancel",{planId:row.plan.planId}).catch(()=>{});
-          close();
-        }}>{ru?"Закрыть":"Close"}</button>
-      </>}
     </div>
   </section>;
 }

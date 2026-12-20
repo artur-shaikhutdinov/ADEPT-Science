@@ -30,6 +30,8 @@ For a compatible numerical comparison, choose **Save A/B snapshot**. Open Refere
 
 [Windows, Linux and macOS CI](https://github.com/artur-shaikhutdinov/ADEPT-Science/actions/runs/50548279707) passed for 1bf31cd after integrating main through #56. The local Windows suite passed 162 tests including three-way citation updates. Zotero notes and PDF highlights are selected per source. Review the full note replacement before sending plain text. Highlights are import-only. Imported materials retain the citation revision, upstream version and CAS digest. Synthetic tests cover note changes, conflict rejection and highlight import. Live checks covered bibliographic records and collections only.
 
+The Windows run on fac3dc6 matched 5,242,880 timestamp pairs from two 5 GiB inputs in 129.515 seconds and exported all 524,288 differences. The Windows CI review test raced the evidence preview. It now waits for both the selected reviewer and the enabled confirmation control.
+
 Use Select multiple on a Zotero search page to preview up to 50 records. Choose import or, for linked records, title upload. No change is checked by default. Review conflicts before selecting a change. A failed precondition affects that record only. An uncertain acknowledgement stops the batch and leaves the in-flight receipt ID for recovery. Cancellation stops before the next record.
 
 ADEPT stores a hash for each agreed bibliographic field in the local host database. The link separates projects, channels, server instances, libraries, Zotero keys and citation IDs. Import retains independent local edits. Conflicting edits require explicit confirmation after preview. Updates to existing Zotero records currently send the title only. The restart and conflict test uses synthetic records.
