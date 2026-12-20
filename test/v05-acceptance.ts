@@ -206,6 +206,11 @@ try {
     );
     record("oscillator-and-checks", { cards: checkState.cards, userProjectIsolated: true, realWaitTime: true });
 
+    // FUN-01 (#57): the review outbox must be durable (IndexedDB) in the desktop app, never the in-memory fallback.
+    const outboxState = await win.run("read");
+    assert.equal(outboxState.outboxMemoryWarning, "", "the outbox fell back to memory: IndexedDB is unavailable");
+    record("outbox-storage", { mode: "indexeddb" });
+
     // 5. Record a blocking adversarial review objection in the isolated sample project, verify R2 accept is blocked, resolve it via UI, then cross-review.
     const sampleDir = path.join(hostDir, "samples", "oscillator");
     const opened = await hostCall(hostDir, "host.projects.open", { root: sampleDir });
