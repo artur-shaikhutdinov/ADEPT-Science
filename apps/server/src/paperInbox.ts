@@ -19,15 +19,15 @@ function reason(code: string) {
   }
 }
 
-const previous = new WeakMap<Project, { sequence: number; items: InboxItem[] }>();
+const previous = new WeakMap<Project, { sequence: number; peers:string; items: InboxItem[] }>();
 
 // Only committed revisions generate tasks. Never put source text or issue excerpts into the inbox.
-export function paperInbox(project: Project): InboxItem[] {
+export function paperInbox(project: Project, resolveProject?:(id:string)=>Project|undefined, peers=""): InboxItem[] {
   const events = project.events;
   let sequence = events.length;
   while (sequence && !affectsPaperInbox(events[sequence - 1]!.type)) sequence--;
   const cached = previous.get(project);
-  if (cached?.sequence === sequence) return cached.items;
+  if (cached?.sequence === sequence && cached.peers===peers) return cached.items;
   const items: InboxItem[] = [];
   if (sequence && events.some(e => e.type === "ManuscriptCreated")) {
     const batch = {};
@@ -43,7 +43,7 @@ export function paperInbox(project: Project): InboxItem[] {
       const counts = new Map<string, number>();
       let view;
       try {
-        view = paperRpc(project, "manuscript.validate", { manuscriptId }, undefined, undefined, batch);
+        view = paperRpc(project, "manuscript.validate", { manuscriptId }, undefined, undefined, batch, resolveProject);
       } catch {
         // A damaged document must not interrupt approval notifications for other projects.
         view = {issues: [{code: "VALIDATION_FAILED"}]};
@@ -62,6 +62,6 @@ export function paperInbox(project: Project): InboxItem[] {
       });
     }
   }
-  previous.set(project, { sequence, items });
+  previous.set(project, { sequence, peers, items });
   return items;
 }

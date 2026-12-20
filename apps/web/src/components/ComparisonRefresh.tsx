@@ -4,7 +4,7 @@ type Snapshot = {snapshotId:string;report:any};
 type Side = {state:string;ref?:{attemptId:string;artifactId:string;digest:string}};
 type Props = {
   id:string;ru:boolean;rpc:(method:string,p:any)=>Promise<any>;
-  replace:(from:string,to:string)=>number;
+  replace:(from:string,to:string,mode:"comparison"|"comparison-current",freeze?:boolean)=>number;
 };
 function statusText(state:string,ru:boolean) {
   const labels:Record<string,[string,string]>={
@@ -61,16 +61,21 @@ export function ComparisonRefresh({id,ru,rpc,replace}:Props) {
             {JSON.stringify(s.report,null,2)}
           </pre>)}
         </details>
-        <button disabled={busy} onClick={()=>run(async()=>{
+        {(["comparison-current","comparison"] as const).map(mode=><button key={mode} disabled={busy} onClick={()=>run(async()=>{
           const next=check.next!;
           if((await sources(next.snapshotId)).some(s=>s.state!=="current"))
             throw Error(ru?"Состояние источников изменилось":"Sources changed");
-          const count=replace(id,next.snapshotId);
+          const count=replace(id,next.snapshotId,mode);
           if(!count) throw Error(ru?"В черновике нет ссылок на этот снимок":"No references to this snapshot in the draft");
           notify((ru?"Заменено ссылок в черновике · ":"Draft references replaced · ")+count);
           show(undefined);
-        })}>{ru?"Заменить все ссылки на этот снимок в черновике":"Replace all references to this snapshot in draft"}</button>
+        })}>{mode==="comparison-current" ? (ru?"Обновить связанные сравнения в черновике":"Update linked comparisons in draft") :
+          (ru?"Заменить исторические снимки в черновике":"Replace historical snapshots in draft")}</button>)}
       </>}
+      <button disabled={busy} onClick={()=>run(async()=>{
+        const count=replace(id,id,"comparison-current",true);
+        notify((ru?"Переведено в исторические ссылки в черновике · ":"Draft references marked historical · ")+count);
+      })}>{ru?"Сохранить связанные ссылки как исторические":"Mark linked references as historical"}</button>
       <button disabled={busy} onClick={()=>show(undefined)}>{ru?"Закрыть":"Close"}</button>
     </>}
     {message && <p role="status">{message}</p>}

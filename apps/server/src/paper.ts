@@ -272,12 +272,14 @@ export function paperRpc(
   requestId?: string,
   compiled?: CompiledPaper,
   inboxBatch?: { citations?: Map<string, any> },
+  resolveProject?: (id:string)=>Project|undefined,
 ): any {
   project.assertHealthy();
   const events = project.events.filter((e) =>
     publicationEvents.includes(e.type),
   );
   const data = (e: any) => JSON.parse(project.bytes(e.data.digest).toString());
+  const verifiedPeers = new Set<Project>();
   const meta = (e: any) => e.data.data;
   const fp = fingerprint({ method, p });
   const replay =
@@ -508,7 +510,8 @@ export function paperRpc(
           )
             issue("UNBOUND_NUMBER");
         }
-      } else if (t.type === "comparison") {
+      } else if (t.type === "comparison" || t.type === "comparison-current") {
+        const live=t.type==="comparison-current";
         const event=events.find(e=>e.type==="ComparisonSnapshotCreated" && e.data.digest===t.key);
         if(!event) issue("UNRESOLVED_BINDING");
         else {
@@ -516,9 +519,34 @@ export function paperRpc(
           const ru=doc.language==="ru";
           const accepted=snapshot.evidence?.length===2 && snapshot.evidence.every(e=>e?.eligibility==="historical");
           if(!accepted)issue("UNACCEPTED_RESULT");
+          if(live && accepted) {
+            const failures=new Set<string>();
+            for(const [index,side] of snapshot.evidence.entries()){
+              const ref=snapshot.refs?.[index];
+              const b=side.binding as Binding;
+              if(!ref || !b || b.attemptId!==ref.attemptId || b.artifactId!==ref.artifactId ||
+                  b.artifactDigest!==ref.digest || b.inputRevision!==ref.inputRevision) {
+                failures.add("UNRESOLVED_BINDING");
+                continue;
+              }
+              const peer=ref.projectId===project.projectId ? project : resolveProject?.(ref.projectId);
+              if(!peer || peer.projectId!==ref.projectId){
+                failures.add("MISSING_SOURCE");
+                continue;
+              }
+              peer.assertHealthy();
+              const state=status(peer,{...b,historical:undefined});
+              if(state!=="current") failures.add(state.toUpperCase());
+              if(peer!==project && method.startsWith("manuscript.export") && !verifiedPeers.has(peer)) {
+                peer.verify();
+                verifiedPeers.add(peer);
+              }
+            }
+            for(const code of failures) issue(code);
+          }
           value=(accepted?"":ru?"[Черновик] ":"[Draft] ")+
             (snapshot.evidence?.some(e=>e?.educational)?ru?"[Учебный пример] ":"[Teaching example] ":"")+
-            (ru?"Исторический снимок A/B":"Historical A/B snapshot")+" · "+t.key.slice(0,12)+
+            (live ? (ru?"Связанное сравнение A/B":"Linked A/B comparison") : (ru?"Исторический снимок A/B":"Historical A/B snapshot"))+" · "+t.key.slice(0,12)+
             (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+" "+(snapshot.quantity.deltaUnit??""):
             (ru?" · Изменённых строк ":" · Changed rows ")+snapshot.table.counts.changedRows);
         }
@@ -960,7 +988,7 @@ function publish(
       return name;
     }
     for(const token of view.resolved){
-      if(token.type==="comparison" && token.value!==token.raw){
+      if((token.type==="comparison" || token.type==="comparison-current") && token.value!==token.raw){
         assets.set(token.key,asset(token.key,"json"));
       }
     }

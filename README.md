@@ -34,6 +34,8 @@ The Windows run on fac3dc6 matched 5,242,880 timestamp pairs from two 5 GiB inpu
 
 References now pages through the whole library in groups of 25. Search matches titles, keys, authors, dates, journals, DOI and arXiv identifiers. The in-memory index stores search fields by immutable revision. Selected records are reread and verified before returning a page. Run `node test/v063e-library-benchmark.ts` for the host query benchmark over 10,000 synthetic events and real CAS objects.
 
+Insert **A/B comparisons** with live checks when the publication depends on current evidence. Both projects must remain available for final export. Historical snapshots stay pinned to the reviewed result. Replacing linked and historical references requires separate choices in the editor.
+
 Choose **Zotero changes** for new and modified bibliographic records. Desktop and Web keep independent download positions for each project, library and server instance. Previews, cancellations and failed imports leave items pending. Use **Full rescan** to check for missing linked items. This check preserves the local sources. Notes, PDFs and collections remain separate actions.
 
 Use Select multiple on a Zotero search page to preview up to 50 records. Choose import or, for linked records, a metadata update. No change is checked by default. Review conflicts before selecting a change. A failed precondition affects that record only. An uncertain acknowledgement stops the batch and leaves the in-flight receipt ID for recovery. Cancellation stops before the next record.

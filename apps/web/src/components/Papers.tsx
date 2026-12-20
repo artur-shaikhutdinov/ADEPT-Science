@@ -817,12 +817,12 @@ export function Editor({ desk: d }: { desk: any }) {
         )}
       <PaperLibrary
         key={v.manuscriptId}
-        replaceSnapshot={(from,to)=>{
+        replaceSnapshot={(from,to,mode,freeze)=>{
           const editor=cm.current;
           if(!editor || busy) throw Error(ru?"Редактор занят":"Editor busy");
           const changes=scan(editor.state.doc.toString())
-            .filter(t=>t.type==="comparison" && t.key===from)
-            .map(t=>({from:t.at,to:t.at+t.raw.length,insert:"{{comparison:"+to+"}}"}));
+            .filter(t=>t.type===mode && t.key===from)
+            .map(t=>({from:t.at,to:t.at+t.raw.length,insert:"{{"+(freeze?"comparison":t.type)+":"+to+"}}"}));
           if(changes.length) editor.dispatch({changes});
           return changes.length;
         }}

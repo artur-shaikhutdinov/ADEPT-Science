@@ -415,8 +415,11 @@ export class HostServer {
     throw new ServiceError("PROJECT_NOT_OPEN", "Project is not open in host: " + projectIdOrRoot);
   }
 
+  private readonly paperProject = (id:string) => this.projects.get(id)?.project;
+
   private inboxFor(rt: ProjectRuntime) {
-    const items = [...rt.project.pendingInboxItems(), ...paperInbox(rt.project)];
+    const items = [...rt.project.pendingInboxItems(), ...paperInbox(rt.project,this.paperProject,
+      JSON.stringify([...this.projects.values()].map(x=>[x.projectId,x.project.events.length])))];
     if (rt.root !== path.join(this.hostDir, "samples", "scientific-artifact-gallery")) return items;
     return items.filter(item => item.kind !== "review" || !item.targetAttemptId ||
       rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true);
@@ -850,7 +853,7 @@ export class HostServer {
       const project=this.requireProject(projectId).project
       const key=project.projectId
       if(publishPdf && (!requestId || project.events.some(e=>e.requestId===requestId)))
-        return paperRpc(project,req.method,p,requestId)
+        return paperRpc(project,req.method,p,requestId,undefined,undefined,this.paperProject)
       if(req.method==="tex.cancel"){
         const run=this.texRuns.get(key)
         run?.abort()
@@ -860,11 +863,11 @@ export class HostServer {
       const operation=new AbortController()
       this.texRuns.set(key,operation)
       try{
-        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode??"final",format:"tex"})
+        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode??"final",format:"tex"},undefined,undefined,undefined,this.paperProject)
         const doc=getSource()
         const result=await compilePaper(doc.content,operation.signal)
         if(getSource().sha256!==doc.sha256)throw new ServiceError("REVIEW_CONFLICT","Document changed")
-        if(publishPdf)return paperRpc(project,req.method,p,requestId,{...result,sourceDigest:doc.sha256})
+        if(publishPdf)return paperRpc(project,req.method,p,requestId,{...result,sourceDigest:doc.sha256},undefined,this.paperProject)
         return {revision:doc.revision,kit:result.kit,sourceDigest:doc.sha256,digest:result.hash,pdf:result.bytes.toString("base64")}
       }finally{this.texRuns.delete(key)}
     }
@@ -899,7 +902,7 @@ export class HostServer {
       return result;
     }
     if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
-      return paperRpc(this.requireProject(projectId).project,req.method,p,requestId)
+      return paperRpc(this.requireProject(projectId).project,req.method,p,requestId,undefined,undefined,this.paperProject)
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
       return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
     }

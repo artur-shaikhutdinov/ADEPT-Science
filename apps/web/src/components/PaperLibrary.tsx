@@ -13,7 +13,7 @@ type Props = {
   ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
-  replaceSnapshot:(from:string,to:string)=>number;
+  replaceSnapshot:(from:string,to:string,mode:"comparison"|"comparison-current",freeze?:boolean)=>number;
   refresh: () => void;
 };
 export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
@@ -105,10 +105,12 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
       <details onToggle={e=>{
         if(e.currentTarget.open)rpc("comparison.snapshot.list").then(listSnapshots).catch(e=>report(e.message));
       }}>
-        <summary>{ru?"Исторические снимки A/B":"Historical A/B snapshots"}</summary>
+        <summary>{ru?"Сравнения A/B":"A/B comparisons"}</summary>
         <p>{ru?"Снимок фиксирует состояние при сравнении. Для финальной публикации обе попытки должны быть приняты до создания снимка.":"Snapshots preserve the comparison at capture time. Both attempts require prior acceptance for final publication."}</p>
+        <p>{ru?"Для проверки актуальности откройте оба проекта. Исторический снимок сохраняет состояние на дату сравнения.":"Keep both projects open for live checks. Historical snapshots retain the captured state."}</p>
         {snapshots.map(s=><div className="p-actions" key={s.snapshotId}>
           <span title={s.snapshotId}>{s.label} · #{s.sequence}</span>
+          <button onClick={()=>insert("{{comparison-current:"+s.snapshotId+"}}")}>{ru?"Вставить с проверкой актуальности":"Insert with live checks"}</button>
           <button onClick={()=>insert("{{comparison:"+s.snapshotId+"}}")}>{ru?"Вставить как исторический":"Insert as historical"}</button>
           <button onClick={async()=>{
             try {
