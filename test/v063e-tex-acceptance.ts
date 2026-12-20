@@ -22,7 +22,8 @@ for (const template of templates) {
         authors: language === "ru" ? "И. Иванов" : "I. Ivanov",
         language,
         template,
-        text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]\n\n| Phase | Value |\n|:---|---:|\n| **A** | $\\alpha_1$ |",
+        text: "# " + title + "\n\n**T** $T=2\\pi\\sqrt{m/k}$ [@fixture, p. 5]\n\n| Phase | Value |\n|:---|---:|\n| **A** | $\\alpha_1$ |\n\n$$a=b \\tag{1}$$\n\n| Sample | Observation |\n|---|---:|\n"+
+          Array.from({length:96},(_,i)=>"| Record | "+(i===95?"endmarker":i)+" |").join("\n"),
       },
       "",
       [

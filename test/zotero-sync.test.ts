@@ -142,7 +142,7 @@ test("Collection changes require a preview, explicit approval and the correct re
         return Response.json({ userID: 1, access: {} });
       if (init?.method === "GET")
         return Response.json({
-          key: "ABCDEFGH",
+          key: String(url).split("/").pop(),
           version: 6,
           data: { name: "Old" },
         });
@@ -156,9 +156,12 @@ test("Collection changes require a preview, explicit approval and the correct re
         return new Response(null, { status: 204 });
       }
       assert.ok(String(url).endsWith("/users/1/collections"));
-      assert.deepEqual(JSON.parse(String(init?.body)), [{ name: "New" }]);
+      const [{key,version,...fields}]=JSON.parse(String(init?.body));
+      assert.match(key,/^[A-Z0-9]{8}$/);
+      assert.equal(version,0);
+      assert.deepEqual(fields,{name:"New"});
       return Response.json({
-        successful: { 0: { key: "ABCDEFGH", version: 6 } },
+        successful: { 0: { key, version: 6 } },
       });
     },
   );
@@ -184,7 +187,7 @@ test("Collection changes require a preview, explicit approval and the correct re
   const first = await plan();
   assert.equal(writes, 0);
   const collection = await apply(first.planId);
-  assert.equal(collection.key, "ABCDEFGH");
+  assert.match(collection.key,/^[A-Z0-9]{8}$/);
   const rename = await plan(collection.key);
   assert.deepEqual(rename.before, { name: "Old" });
   await apply(rename.planId);
@@ -408,5 +411,41 @@ test("Zotero recovers a lost PATCH response after restart by exact readback with
   assert.deepEqual(await check(),expected);
   assert.deepEqual(await apply(),expected);
   assert.equal(reads,count);
+  assert.equal(writes,1);
+});
+
+test("Lost create receipt recovers by client key, never posts twice or dispatches to another channel",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"adept-create-"));
+  const p=new Project(path.join(dir,"project"));
+  const db=path.join(dir,"host.sqlite");
+  const keys=new InMemoryKeychainBackend();
+  keys.set("WEB","x".repeat(32));
+  let writes=0, item:any;
+  const mock:typeof fetch=async(url,init)=>{
+    if(init?.method==="POST"){
+      writes++;
+      [item]=JSON.parse(String(init.body));
+      assert.equal(item.version,0);
+      assert.match(item.key,/^[A-Z0-9]{8}$/);
+      throw Error("response lost");
+    }
+    assert.ok(String(url).endsWith("/items/"+item.key));
+    return Response.json({key:item.key,version:22,data:item});
+  };
+  let z=new Zotero(keys,mock,db);
+  t.after(()=>{z.close();p.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const citationId="new";
+  paperRpc(p,"citation.create",{citationId,expectedRevision:0,source:{citeKey:"new",title:"Synthetic",authors:"QA"}},"init");
+  const input={citationId,connection:{channel:"web",library:"users/1"},direction:"send"};
+  const preview=()=>z.rpc(p,"zotero.sync.preview",input);
+  const {planId}=await preview();
+  const apply=()=>z.rpc(p,"zotero.sync.apply",{planId},"zotero-"+planId);
+  await assert.rejects(apply(),/response lost/);
+  z.close();z=new Zotero(keys,mock,db);
+  await assert.rejects(preview(),/awaiting reconciliation/);
+  const result=await z.rpc(p,"zotero.sync.receipt",{planId});
+  assert.deepEqual(result,{key:item.key,version:22,reconciled:true});
+  assert.deepEqual(await apply(),result);
+  await assert.rejects(preview(),/already sent/);
   assert.equal(writes,1);
 });

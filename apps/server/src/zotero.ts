@@ -9,7 +9,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { KeychainBackend } from "../../../packages/harness/src/keychain.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
@@ -24,6 +24,10 @@ const config = z.strictObject({
 
 function linkId(projectId:string,connection:Connection,server:string,citationId:string,key:string) {
   return digest(canonical([projectId,connection,server,citationId,key]));
+}
+function newObjectKey() {
+  const alphabet = "23456789BCDFGHJKLMNPQRSTVWXYZ";
+  return Array.from({length:8},()=>alphabet[randomInt(alphabet.length)]).join("");
 }
 const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
 const preview = z.union([
@@ -105,6 +109,8 @@ export class Zotero {
   private sending = new Set<string>();
   private checkDispatch(dispatch:NonNullable<Plan["dispatch"]>, channel:Connection["channel"]) {
     if (this.sending.has(dispatch.scope)) throw Error("Zotero citation send in progress");
+    if (this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE json_extract(probe,'$.dispatch.scope')=?")
+      .get(dispatch.scope)) throw Error("Zotero write awaiting reconciliation. Check receipt first.");
     if (this.receipts.prepare(
       "SELECT 1 FROM sync_dispatches WHERE scope=? AND (channel<>? OR destination=?)"
     ).get(dispatch.scope, channel, dispatch.destination))
@@ -113,7 +119,7 @@ export class Zotero {
 
   // A lost response can be reconciled by reading an existing object. This
   // confirms its state, not who edited it. Never infer identity from a title.
-  private async checkPatch(operation:string,planId:string) {
+  private async checkWrite(project:Project,operation:string,planId:string) {
     const row=this.receipts.prepare("SELECT planId,probe FROM sync_patch_checks WHERE operation=?").get(operation);
     if(!row) return null;
     if(row.planId!==planId) throw Error("Zotero request ID reused for a different preview");
@@ -132,6 +138,14 @@ export class Zotero {
     const receipt={key,version:remote.version,reconciled:true};
     this.receipts.exec("BEGIN IMMEDIATE");
     try {
+      if(probe.citationId && probe.baseline) {
+        const target=this.linked(project,connection,server,key);
+        if(target.citationId && target.citationId!==probe.citationId)throw Error("Zotero target changed");
+        const link=linkId(project.projectId,connection,server,probe.citationId,key);
+        this.receipts.prepare("INSERT OR IGNORE INTO sync_targets VALUES (?, ?)").run(target.remote,probe.citationId);
+        this.receipts.prepare("INSERT INTO sync_bases VALUES (?, ?, ?) ON CONFLICT(link) DO UPDATE SET remoteVersion=excluded.remoteVersion, fields=excluded.fields WHERE sync_bases.remoteVersion IS NULL OR sync_bases.remoteVersion<=excluded.remoteVersion")
+          .run(link,remote.version,JSON.stringify(probe.baseline));
+      }
       if(probe.dispatch) this.receipts.prepare("INSERT OR IGNORE INTO sync_dispatches VALUES (?, ?, ?)").run(
         probe.dispatch.scope,probe.dispatch.destination,connection.channel);
       this.receipts.prepare("INSERT OR IGNORE INTO sync_receipts VALUES (?, ?, ?)").run(operation,planId,JSON.stringify(receipt));
@@ -169,7 +183,7 @@ export class Zotero {
       if (!entry) throw Error("Missing imported citation revision");
       return JSON.parse(project.bytes(receipt.citationDigest).toString());
     }
-    if (lookupOnly) return this.checkPatch(operation,planId);
+    if (lookupOnly) return this.checkWrite(project,operation,planId);
     if(this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE operation=?").get(operation))
       throw Error("Zotero patch awaiting reconciliation");
     const plan = this.plans.get(planId);
@@ -665,21 +679,26 @@ export class Zotero {
       const current = paperRpc(project, "citation.get", { citationId });
       if (current.revision !== plan.revision) throw Error("Citation changed");
     }
+    // Persist the exact wire shape before transmission. Version zero on a
+    // client-assigned key makes the POST create-only, even after a restart.
+    const remoteKey=key??newObjectKey();
+    const wire=JSON.parse(JSON.stringify(plan.change));
+    this.receipts.prepare("INSERT INTO sync_patch_checks VALUES (?, ?, ?)").run(operation,planId,
+      JSON.stringify({connection,server,key:remoteKey,collection,version:plan.version,dispatch:plan.dispatch,
+        citationId,baseline:plan.baseline,fields:Object.keys(wire),expected:digest(canonical(wire))}));
+    const rejectWrite=(error:Error):never=>{
+      if(/^Zotero (HTTP (400|401|403|412|429)|Backoff)$/.test(error.message))
+        this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
+      throw error;
+    };
     if (key) {
-      this.receipts.prepare("INSERT INTO sync_patch_checks VALUES (?, ?, ?)").run(operation,planId,
-        JSON.stringify({connection,server,key,collection,version:plan.version,dispatch:plan.dispatch,
-          fields:Object.keys(plan.change),expected:digest(canonical(plan.change))}));
       const res = await this.request(
         base,
         route + "/" + key,
         { ...headers, "If-Unmodified-Since-Version": String(plan.version) },
         "PATCH",
         plan.change,
-      ).catch(error=>{
-        if(/^Zotero (HTTP (401|403|412|429)|Backoff)$/.test(error.message))
-          this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
-        throw error;
-      });
+      ).catch(rejectWrite);
       const version = res.headers.get("Last-Modified-Version");
       return { key, version: version === null ? null : z.string().regex(/^\d+$/).parse(version) };
     }
@@ -695,11 +714,15 @@ export class Zotero {
           ),
         },
         "POST",
-        [plan.change],
-      )
+        [{...wire,key:remoteKey,version:0}],
+      ).catch(rejectWrite)
     ).json();
     const created = result.successful?.[0];
-    if (!created) throw Error("Zotero did not confirm creation");
+    if(result.failed?.[0]) {
+      this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
+      throw Error("Zotero rejected creation");
+    }
+    if (!created || created.key!==remoteKey) throw Error("Zotero did not confirm creation");
     return {
       key: objectKey.parse(created.key),
       version: z.number().int().nonnegative().parse(created.version),

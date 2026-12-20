@@ -104,3 +104,26 @@ test("Number scan distinguishes formulas, citations, ranges and literal code", (
     ["−3,4e−2%", ".05", "1", "2", "1.5"],
   );
 });
+
+test("Display math labels resolve in document order and fail closed on duplicate or broken references", t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-equations-"));
+  const project=new Project(root);
+  t.after(()=>{project.close();fs.rmSync(root,{force:true,recursive:true});});
+  function create(manuscriptId:string,text:string){
+    paperRpc(project,"manuscript.document.create",{manuscriptId,expectedRevision:0,
+      document:{title:"Equations",text,language:"en"}},manuscriptId);
+    return paperRpc(project,"manuscript.validate",{manuscriptId});
+  }
+  const first="$$a=b {{equation:a}}$$",second="$$\nx=y {{equation:b}}\n$$";
+  const body="See {{eqref:b}} and {{eqref:a}}.\n\n"+first+"\n\n"+second+"\n\n"+'`{{equation:a}}`';
+  const doc=create("valid",body);
+  assert.deepEqual(doc.issues,[]);
+  assert.match(doc.rendered,/See \(2\) and \(1\)/);
+  const tex=paperRpc(project,"manuscript.export.source",{manuscriptId:"valid",expectedRevision:1,baseDigest:doc.baseDigest,mode:"final",format:"tex"});
+  assert.match(tex.content,/\\tag\{2\}/);
+  for(const [id,source] of Object.entries({duplicate:first+"\n\n"+first,missing:"{{eqref:x}}",inline:"$x {{equation:a}}$",orphan:"{{equation:a}}",ref:"{{ref:missing}}"})){
+    const invalid=create(id,source);
+    assert.equal(invalid.allowed,false);
+    assert.equal(invalid.issues[0].code,"BROKEN_REFERENCE");
+  }
+});

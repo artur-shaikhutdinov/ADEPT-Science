@@ -17,6 +17,8 @@ import {
   documentInput,
   sourceInput,
   logical,
+  equationLabels,
+  manuscriptTree,
   scan,
   type ManuscriptBinding as Binding,
   type ManuscriptDocument,
@@ -467,7 +469,17 @@ export function paperRpc(
         ? "proposal_pending"
         : status(project, b),
     }));
-    const tokens = scan(doc.text);
+    const tree = manuscriptTree(doc.text);
+    const tokens = scan(doc.text,tree);
+    const equations = equationLabels(doc.text,tokens,tree);
+    const captions = new Map<string,string>();
+    const counters = { figure:0, table:0 };
+    for (const t of tokens) {
+      if ((t.type!=="figure" && t.type!=="table") || captions.has(t.key)) continue;
+      const label = t.type==="figure" ? (doc.language==="ru"?"Рисунок":"Figure")
+        : (doc.language==="ru"?"Таблица":"Table");
+      captions.set(t.key,label+" "+(++counters[t.type]));
+    }
     const verifiedLocators = new Map<
       number,
       { key: string; locator: string; at: number; digest: string }
@@ -550,6 +562,10 @@ export function paperRpc(
             (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+(snapshot.quantity.deltaUnit ? "\u00a0"+snapshot.quantity.deltaUnit : ""):
             (ru?" · Изменённых строк ":" · Changed rows ")+snapshot.table.counts.changedRows);
         }
+      } else if (t.type==="equation" || t.type==="eqref") {
+        const number=equations.get(t.key);
+        if(!number)issue("BROKEN_REFERENCE");
+        else value=t.type==="equation"?"\\tag{"+number+"}":"("+number+")";
       } else if (t.type === "placeholder") issue("PLACEHOLDER");
       else if (t.type === "cite") {
         const e = byKey.get(t.key);
@@ -564,12 +580,14 @@ export function paperRpc(
           !b ||
           !(t.type === "result" || t.type === b.kind || t.type === "ref")
         )
-          issue("UNRESOLVED_BINDING");
+          issue(t.type==="ref"?"BROKEN_REFERENCE":"UNRESOLVED_BINDING");
+        else if(t.type==="ref" && !captions.has(t.key)) issue("BROKEN_REFERENCE");
         else {
           value =
             (b.historical
               ? "[historical " + b.attemptId + " — " + b.historical + "] "
-              : "") + b.value;
+              : "") + (t.type==="ref" ? captions.get(t.key)! :
+              (t.type==="figure" || t.type==="table" ? captions.get(t.key)+" · " : "") + b.value);
           if (!["current", "historical"].includes(b.status))
             issue(b.status.toUpperCase());
         }
@@ -879,7 +897,7 @@ export function paperRpc(
         const targetId = "comparison:" + t.key;
         if (events.some(e => e.type === "ComparisonSnapshotCreated" && e.data.nodeId === targetId))
           edges.push({ kind: t.type === "comparison-current" ? "binds_manuscript" : "historicalReference", targetId });
-      } else if (!["number", "placeholder"].includes(t.type)) {
+      } else if (!["number", "placeholder","equation","eqref"].includes(t.type)) {
         const b = obj.bindings.find((v) => v.key === t.key);
         if (b)
           edges.push({
@@ -937,12 +955,13 @@ function linkedAssets(
 ) {
   const keys = new Set(
     view.resolved
-      .filter((t) => t.type !== "ref" && t.raw !== t.value)
+      .filter((t) => ["figure","table","result"].includes(t.type) && t.raw !== t.value)
       .map((t) => t.key),
   );
+  const order = new Map(Array.from(keys,(key,i)=>[key,i] as const));
   return paperAssets(
     project,
-    view.bindings.filter((b) => keys.has(b.key)),
+    view.bindings.filter((b) => keys.has(b.key)).sort((a,b)=>order.get(a.key)!-order.get(b.key)!),
     view.language === "ru",
     view.template,
   );
@@ -1032,7 +1051,7 @@ function publish(
     }
     let markdown = view.text;
     for (const token of [...view.resolved].reverse()) {
-      const name = assets.get(token.key);
+      const name = ["equation","eqref","number","cite","placeholder"].includes(token.type) ? undefined : assets.get(token.key);
       const label = String(token.value).replace(/[\[\]]/g, "");
       const value =
         name && token.value !== token.raw

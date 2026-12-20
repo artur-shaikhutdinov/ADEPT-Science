@@ -36,3 +36,11 @@ test("Outline positions point to source headings and skip literal citations",()=
   assert.deepEqual(view.headings,[{label:"First section",at:0,depth:1},{label:"Итоги",depth:2,at:text.indexOf("## Итоги")}]);
   assert.deepEqual([view.words,view.figures,view.citations,view.tables],[3,1,1,1]);
 });
+
+test("Long Markdown tables repeat headers, preserve order and avoid a single unbreakable box",()=>{
+  const text="| Signal | Trial |\n|---|---|\n"+Array.from({length:96},(_,i)=>"| Sample | "+i+" |").join("\n");
+  const tex=paperTex({...sample,text});
+  assert.equal(tex.match(/\\begin\{tabular\}/g)?.length,6);
+  assert.equal(tex.match(/\\textbf\{Trial\}/g)?.length,6);
+  assert.deepEqual(Array.from(tex.matchAll(/Sample & (\d+)/g),m=>Number(m[1])),Array.from({length:96},(_,i)=>i));
+});

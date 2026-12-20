@@ -506,13 +506,18 @@ export function Editor({ desk: d }: { desk: any }) {
                   from:ref.from,to:ctx.pos+(ctx.state.sliceDoc(ctx.pos,ctx.pos+1)==="]"?1:0),filter:false,
                   options:items.map((s:any)=>({label:"[@"+s.citeKey+"]",detail:s.title,type:"reference"}))
                 }).catch(()=>null);
-              const w = ctx.matchBefore(/\{\{[\w:-]*/);
+              const w = ctx.matchBefore(/\{\{[\p{L}\p{N}_.:-]*/u);
               return w
                 ? {
                     from: w.from,
-                    options: v.bindings.map((b: any) => ({
-                      label: "{{result:" + b.key + "}}",
-                    })),
+                    options: [
+                      ...v.bindings.flatMap((b:any)=>["figure","table"].includes(b.kind)
+                        ? [{label:"{{"+b.kind+":"+b.key+"}}"},{label:"{{ref:"+b.key+"}}"}]
+                        : [{label:"{{result:"+b.key+"}}"}]),
+                      {label:"{{equation:key}}",detail:ru?"В конце формулы $$…$$":"At the end of $$…$$"},
+                      ...scan(ctx.state.doc.toString()).filter(t=>t.type==="equation")
+                        .map(t=>({label:"{{eqref:"+t.key+"}}"})),
+                    ],
                   }
                 : null;
             },

@@ -27,7 +27,7 @@ test("Zotero selected notes and highlights survive transfer without reading appr
         assert.equal(new Headers(init.headers).get("If-Unmodified-Since-Version"),"3");
         return new Response(null,{status:204,headers:{"Last-Modified-Version":"4"}});
       }
-      return Response.json({successful:{0:{key:"CREATED1",version:1}}});
+      return Response.json({successful:{0:{key:writes.at(-1)[0].key,version:1}}});
     }
     if(url.includes("/children?"))return Response.json([note,highlight]);
     return Response.json(url.endsWith(note.key) ? note : highlight);
@@ -60,7 +60,9 @@ test("Zotero selected notes and highlights survive transfer without reading appr
   assert.equal(writes.length,0);
   await apply(update);
   await apply(await preview({...outgoing,key:undefined}));
-  assert.deepEqual(writes,[{note:"<p>A &lt; B &amp; C</p>"},[{note:"<p>A &lt; B &amp; C</p>",itemType:"note",parentItem:"ITEMTEST"}]]);
+  const key=writes[1][0].key;
+  assert.match(key,/^[A-Z0-9]{8}$/);
+  assert.deepEqual(writes,[{note:"<p>A &lt; B &amp; C</p>"},[{key,version:0,note:"<p>A &lt; B &amp; C</p>",itemType:"note",parentItem:"ITEMTEST"}]]);
   assert.deepEqual(paperRpc(p,"citation.get",{citationId}).read,[]);
   assert.deepEqual(await attachmentRpc(p,"library.attachment.list",{citationId}),[]);
   const snapshot=path.join(dir,"copy");

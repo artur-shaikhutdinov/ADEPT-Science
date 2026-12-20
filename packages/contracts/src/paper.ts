@@ -97,13 +97,46 @@ export function scan(text: string, tree=manuscriptTree(text)) {
     }));
 }
 
+// Only a unique label at the end of a display formula owns a number.
+// Heading text, code examples and inline mathematics cannot create targets.
+export function equationLabels(source:string,tokens:ReturnType<typeof scan>,tree=manuscriptTree(source)) {
+  const positions=new Set<number>();
+  const labels=new Map<string,number>();
+  if (!tokens.some(t=>t.type==="equation")) return labels;
+  function visit(node:any) {
+    if ((node.type==="math" || node.type==="inlineMath") && displayFormula(source,node)) {
+      const start=node.position.start.offset;
+      const raw=source.slice(start,node.position.end.offset);
+      const match=/\{\{equation:([^{}\n]+)\}\}\s*\${2,}\s*$/u.exec(raw);
+      if(match && logical.safeParse(match[1]).success && node.value.trim()!==match[0].split("}}")[0]+"}}")
+        positions.add(start+match.index);
+    }
+    node.children?.forEach(visit);
+  }
+  visit(tree);
+  let order=0;
+  for(const t of tokens) if(t.type==="equation") {
+    if(labels.has(t.key)||!positions.has(t.at))labels.set(t.key,0);
+    else labels.set(t.key,++order);
+  }
+  return labels;
+}
+
 // Resolve tokens by source offset so a literal code example stays literal.
 export function previewSource(text:string,resolved:ReadonlyArray<{raw:string;value:string}>,tokens?:ReturnType<typeof scan>) {
   const values=new Map(resolved.filter(t=>t.value!==t.raw).map(t=>[t.raw,t.value]));
+  const current=tokens??scan(text);
+  if(current.some(t=>t.type==="equation" || t.type==="eqref")) {
+    const labels=equationLabels(text,current);
+    for(const t of current) if(t.type==="equation" || t.type==="eqref"){
+      const number=labels.get(t.key);
+      values.set(t.raw,!number?t.raw:t.type==="equation"?"\\tag{"+number+"}":"("+number+")");
+    }
+  }
   if(!values.size) return text;
   const parts:string[]=[];
   let from=0;
-  for(const t of tokens??scan(text)){
+  for(const t of current){
     const value=values.get(t.raw);
     if(value===undefined)continue;
     parts.push(text.slice(from,t.at),value);

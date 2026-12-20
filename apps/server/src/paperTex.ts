@@ -104,18 +104,29 @@ export function paperTex(
   // Parse math from original source so Markdown cannot remove TeX escapes.
   function render(n: any): string {
     if(n.type==="text") return cited(n.value);
-    if(n.type==="math" || n.type==="inlineMath")
-      return displayFormula(text,n) ? "\\["+math(n.value)+"\\]" : "\\("+math(n.value)+"\\)";
+    if(n.type==="math" || n.type==="inlineMath") {
+      if(!displayFormula(text,n)) return "\\("+math(n.value)+"\\)";
+      const tag=/\\tag\{([1-9]\d{0,6})\}\s*$/.exec(n.value);
+      const expression=tag?math(n.value.slice(0,tag.index)):math(n.value);
+      return "\\["+expression+(tag?"\\tag{"+tag[1]+"}":"")+"\\]";
+    }
     if(n.type==="table"){
       const layout=n.align.map((a:string|null)=>a==="right"?"r":a==="center"?"c":"l").join("");
       const rows=n.children.map((row:any,i:number)=>n.align.map((_:unknown,j:number)=>{
         const cell=row.children[j] ? render(row.children[j]) : "";
         return i===0 ? "\\textbf{"+cell+"}" : cell;
-      }).join(" & ")+" \\\\"+(i===0?" \\hline":"")).join("\n");
-      const grid="\\begin{tabular}{"+layout+"}\n"+rows+"\n\\end{tabular}";
+      }).join(" & ")+" \\\\"+(i===0?" \\hline":""));
+      // A tabular is unbreakable. Keep short groups together, repeat headings
+      // and allow TeX to choose a column/page break between groups.
+      const count=Math.max(1,Math.ceil((rows.length-1)/16));
+      const stride=Math.ceil((rows.length-1)/count);
+      return Array.from({length:count},(_,i)=>{
+      const body=[rows[0],...rows.slice(1+i*stride,1+(i+1)*stride)].join("\n");
+      const grid="\\begin{tabular}{"+layout+"}\n"+body+"\n\\end{tabular}";
       return "\\par\\smallskip\\noindent\\sbox{\\adeptMarkdownTable}{"+grid+"}"+
         "\\ifdim\\wd\\adeptMarkdownTable>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox{\\adeptMarkdownTable}}"+
         "\\else\\usebox{\\adeptMarkdownTable}\\fi\\par\\smallskip\n";
+      }).join("\\allowbreak\n");
     }
     const body = n.children?.map(render).join("") ?? escapeTex(n.value ?? "");
     switch (n.type) {

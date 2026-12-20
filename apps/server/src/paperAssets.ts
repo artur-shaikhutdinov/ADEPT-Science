@@ -17,6 +17,7 @@ export function tableExcerpt(
   title: string,
   ru: boolean,
   template = "article",
+  totalRows = table.rows.length,
 ) {
   const columns = table.columns.slice(0, 5);
   const rows = table.rows.slice(0, 6);
@@ -25,7 +26,7 @@ export function tableExcerpt(
   const counts =
     rows.length +
     "/" +
-    table.rows.length +
+    totalRows +
     (ru ? " строк, " : " rows, ") +
     columns.length +
     "/" +
@@ -56,45 +57,43 @@ export function tableExcerpt(
   ].join("\n");
 }
 
-// A single explicitly named linear series. Never draw a line across missing observations.
+// Render a named data series and its vertical uncertainty. Never bridge missing observations.
 export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
   const series = plot.series.find((s) => s.role === "data") ?? plot.series[0];
-  if (
-    series.x.length > 4000 ||
-    series.yErr ||
-    series.yLow ||
-    plot.xAxis.scale === "log" ||
-    plot.yAxis.scale === "log"
-  )
-    return "";
-  const points = series.y.flatMap((y, i) =>
-    y == null ? [] : [{ x: series.x[i], y, i }],
-  );
+  if (series.x.length > 4000) return "";
+  const logX=plot.xAxis.scale==="log", logY=plot.yAxis.scale==="log";
+  const valid=(v:number,log:boolean)=>Number.isFinite(v) && (!log || v>0);
+  let excluded=0, omittedBars=0;
+  const points = series.y.flatMap((y, i) => {
+    if(y==null) return [];
+    const x=series.x[i];
+    if(!valid(x,logX)||!valid(y,logY)){excluded++;return [];}
+    const err=series.yErr?.[i];
+    const low=err==null?series.yLow?.[i]:y-err;
+    const high=err==null?series.yHigh?.[i]:y+err;
+    let bounds:number[]=[];
+    if(low!=null && high!=null){
+      if(valid(low,logY)&&valid(high,logY)) bounds=[low,high];
+      else omittedBars++;
+    }
+    return [{x,y,i,bounds}];
+  });
   if (!points.length) return "";
-  function axis(values: number[], extent: number) {
-    let lo = Math.min(...values),
-      hi = Math.max(...values);
+  function axis(values: number[], extent: number, log:boolean) {
+    let lo = Math.min(...values), hi = Math.max(...values);
     if (lo === hi) {
-      const pad = Math.abs(lo) * 0.05 || 1;
+      const pad = Math.abs(lo) * 0.05 || (log?0:1);
       lo -= pad;
       hi += pad;
     }
-    if (!Number.isFinite(hi - lo) || hi <= lo)
+    const transform=(v:number)=>log?Math.log10(v):v;
+    const origin=transform(lo), span=transform(hi)-origin;
+    if (!Number.isFinite(span) || span <= 0)
       throw Error("Unsupported plot range");
-    return {
-      lo: display(lo),
-      hi: display(hi),
-      map: (n: number) => extent * ((n - lo) / (hi - lo)),
-    };
+    return {lo:display(lo), hi:display(hi), map:(n:number)=>extent*((transform(n)-origin)/span)};
   }
-  const x = axis(
-      points.map((p) => p.x),
-      240,
-    ),
-    y = axis(
-      points.map((p) => p.y),
-      110,
-    );
+  const x=axis(points.map(p=>p.x),240,logX);
+  const y=axis(points.flatMap(p=>[p.y,...p.bounds]),110,logY);
   const pair = (a: number, b: number) =>
     "(" + a.toFixed(3) + "," + b.toFixed(3) + ")";
   const lines = [
@@ -112,6 +111,11 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
     const a = x.map(p.x),
       b = y.map(p.y),
       prev = points[i - 1];
+    if(p.bounds.length) {
+      const lo=y.map(p.bounds[0]), hi=y.map(p.bounds[1]);
+      if(hi>lo) lines.push("\\put"+pair(a,lo)+"{\\line(0,1){"+(hi-lo).toFixed(3)+"}}");
+      for(const bound of [lo,hi]) lines.push("\\put"+pair(a-1,bound)+"{\\line(1,0){2}}");
+    }
     if (prev && prev.i + 1 === p.i) {
       const c = x.map(prev.x),
         d = y.map(prev.y);
@@ -124,7 +128,9 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
   }
   lines.push(
     "\\end{picture}}",
-    "\\caption{" + escapeTex(title + " — " + series.label) + "}\\end{figure}",
+    "\\caption{" + escapeTex(title + " — " + series.label +
+      (logX?" · log X":"")+(logY?" · log Y":"")+
+      (excluded?" · excluded: "+excluded:"")+(omittedBars?" · omitted intervals: "+omittedBars:"")) + "}\\end{figure}",
   );
   return lines.join("\n");
 }
@@ -142,6 +148,27 @@ export function paperAssets(
       .get(b.attemptId)
       ?.artifacts.find((item) => item.artifactId === b.artifactId);
     if (!a || a.digest !== b.artifactDigest) continue;
+    // Calibration CSV is a fixed, unquoted numeric worker format. Read
+    // the verified first block only. It starts with the actual CSV header.
+    if(a.kind==="table" && a.format==="csv" && a.artifactId==="observations" &&
+       a.columns.map(c=>c.id).join(",")==="id,x,y,sigma,fit,residual"){
+      const first=a.blocks?.[0]?.digest??a.digest;
+      const size=project.objectByteLength(first);
+      if(size<=budget){
+        budget-=size;
+        const [header,...records]=project.bytes(first).toString("utf8").split(/\r?\n/,7);
+        if(header!=="id,x,y,sigma,fit,residual") throw Error("Unexpected observation header");
+        const rows=records.filter(Boolean).map(line=>line.split(",").map(v=>{
+          if(v==="")return null;
+          if(!/^[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(v))throw Error("Invalid numeric observation");
+          return Number(v);
+        }));
+        if(rows.length!==Math.min(6,a.rowCount))throw Error("Incomplete observation preview");
+        const sample=scientificTableSchema.parse({schema:"adept.table.v1",columns:a.columns,rows});
+        sections.push(tableExcerpt(sample,b.value,ru,template,a.rowCount));
+        continue;
+      }
+    }
     const hash =
       a.kind === "figure"
         ? a.seriesDigest
@@ -154,7 +181,14 @@ export function paperAssets(
     budget -= size;
     const raw = JSON.parse(project.bytes(hash).toString("utf8"));
     if (a.kind === "figure")
-      sections.push(plotExcerpt(scientificPlotSchema.parse(raw), b.value));
+      {
+        const plot=scientificPlotSchema.parse(raw);
+        const total=a.metadata?.total;
+        const shown=(plot.series.find(s=>s.role==="data")??plot.series[0]).x.length;
+        const caption=typeof total==="number" && total>shown
+          ? b.value+(ru?" · прорежено ":" · sampled ")+shown+"/"+total : b.value;
+        sections.push(plotExcerpt(plot,caption));
+      }
     else
       sections.push(
         tableExcerpt(scientificTableSchema.parse(raw), b.value, ru, template),
