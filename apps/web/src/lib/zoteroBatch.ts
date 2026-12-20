@@ -43,7 +43,7 @@ export async function applyBatch(call:LibraryCall,rows:BatchItem[],pending:(id:s
       changed({...row,decision:false,applied:result.citeKey || result.key});
     } catch(e) {
       const error=message(e);
-      const definitive=/Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed|Expired Zotero plan|Already linked/.test(error);
+      const definitive=/Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed|Zotero citation revision already sent|Zotero citation send in progress|Expired Zotero plan|Already linked/.test(error);
       if(definitive) pending(null);
       changed({...row,decision:false,error,uncertain:!definitive});
       if(!definitive || /Zotero HTTP (401|403|429)\b/.test(error)) break;

@@ -30,10 +30,22 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
     [name, setName] = useState("");
   const [batch, group] = useState(false);
   const [offset, page] = useState(0);
-  const searchPage = (start:number) => run(async()=>{
+  const [changes,delta]=useState<{count:number;unavailable:string[]}|null>(null);
+  const searchPage = (start:number,incremental=false,rescan=false) => run(async()=>{
+    delta(null);
+    list([]);
+    page(0);
     select("");
     setFiles([]);
     pick("");
+    if(incremental){
+      search("");
+      const result=await call("changes",{connection,start,rescan});
+      list(result.items);
+      page(result.offset);
+      delta({count:result.count,unavailable:result.unavailable});
+      return;
+    }
     const data = await call("search", { connection, query, start });
     list(data);
     page(start);
@@ -53,6 +65,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
     (window as any).adeptDesktop.library(projectId, method, params);
   const connection = { channel, library };
   function reset() {
+    delta(null);
     setFiles([]);
     page(0);
     pick("");
@@ -259,11 +272,20 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
         <input
           placeholder={ru ? "Поиск Zotero" : "Search Zotero"}
           value={query}
-          onChange={(e) => { search(e.target.value);page(0);select("");list([]);setFiles([]); }}
+          onChange={(e) => { search(e.target.value);delta(null);page(0);select("");list([]);setFiles([]); }}
         />
         <button onClick={()=>searchPage(0)}>{ru ? "Найти" : "Search"}</button>
-        {offset>0 && <button onClick={()=>searchPage(offset-50)}>{ru?"Назад":"Previous"}</button>}
-        {records.length===50 && <button onClick={()=>searchPage(offset+50)}>{ru?"Далее":"Next"}</button>}
+        <button onClick={()=>searchPage(0,true)}>{ru?"Изменения Zotero":"Zotero changes"}</button>
+        <button onClick={()=>searchPage(0,true,true)}>{ru?"Полная сверка":"Full rescan"}</button>
+        {changes && <div role="status">
+          {ru?"Ожидают решения":"Awaiting review"} · {changes.count}
+          {changes.count>0 && <> · {offset+1}–{offset+records.length}</>}
+          {changes.unavailable.length>0 && <p role="alert">{ru
+            ?"Не найдены в Zotero. Локальные записи сохранены"
+            :"Missing in Zotero. Local records retained"} · {changes.unavailable.join(", ")}</p>}
+        </div>}
+        {offset>0 && <button onClick={()=>searchPage(offset-50,!!changes)}>{ru?"Назад":"Previous"}</button>}
+        {(changes?changes.count>offset+50:records.length===50) && <button onClick={()=>searchPage(offset+50,!!changes)}>{ru?"Далее":"Next"}</button>}
         {!!records.length && <button onClick={()=>group(true)}>
           {ru?"Выбрать несколько":"Select multiple"}
         </button>}
@@ -365,13 +387,13 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           {ru ? "Просмотр отправки" : "Preview upload"}
         </button>
       </fieldset>
-      {batch && <ZoteroBatch {...{records,ru,call,connection,run,reload}}
+      {batch && <ZoteroBatch reviewingChanges={!!changes} {...{records,ru,call,connection,run,reload}}
         blocked={!!pending}
         pending={id=>{
           if(id===null) clearPending();
           else {localStorage.setItem(pendingKey,id);setPending(id);}
         }}
-        close={()=>{group(false);select("");setFiles([]);list([]);}}
+        close={()=>{group(false);select("");setFiles([]);list([]);if(changes) void searchPage(0,true);}}
       />}
       {plan && (
         <section>
@@ -431,13 +453,14 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                       list([]);
                     }
                     await reload();
+                    if (changes && !plan.kind) await searchPage(0,true);
                     notify(
                       (ru ? "Сохранено · " : "Saved · ") +
                         (result.key || result.citeKey),
                     );
                   } catch (e) {
                     // A rejected precondition is definitive. A lost response is not.
-                    if (e instanceof Error && /Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed/.test(e.message))
+                    if (e instanceof Error && /Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed|Zotero citation revision already sent|Zotero citation send in progress/.test(e.message))
                       clearPending();
                     throw e;
                   } finally {

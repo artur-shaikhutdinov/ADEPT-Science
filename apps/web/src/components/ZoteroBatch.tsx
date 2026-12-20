@@ -2,11 +2,11 @@ import React,{useEffect,useRef,useState} from "react";
 import {previewBatch,applyBatch,type BatchItem,type ZoteroRow,type LibraryCall} from "../lib/zoteroBatch.ts";
 
 type Props={
-  records:ZoteroRow[];ru:boolean;call:LibraryCall;connection:{channel:string;library:string};
+  reviewingChanges?:boolean;records:ZoteroRow[];ru:boolean;call:LibraryCall;connection:{channel:string;library:string};
   pending:(id:string|null)=>void;blocked:boolean;run:(fn:()=>Promise<void>)=>Promise<void>;
   reload:()=>Promise<void>;close:()=>void;
 };
-export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,reload,close}:Props){
+export function ZoteroBatch({reviewingChanges,records,ru,call,connection,pending,blocked,run,reload,close}:Props){
   const [rows,set]=useState<BatchItem[]>([]);
   const [stage,review]=useState(false);
   const [active,start]=useState(false);
@@ -86,9 +86,10 @@ export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,relo
             </React.Fragment>;
           })}</dl>
           {!!row.plan.conflicts?.length && <p role="alert">{ru?"Конфликт":"Conflict"} · {row.plan.conflicts.join(", ")}</p>}
-          <label><input type="checkbox" disabled={active || blocked || !fields(row.plan).length} checked={!!row.decision}
+          <label><input type="checkbox" disabled={active || blocked || (!fields(row.plan).length && !(reviewingChanges && row.direction==="import"))} checked={!!row.decision}
             onChange={e=>update({...row,decision:e.target.checked})}/>
-            {row.plan.conflicts?.length ? (ru?"Заменить конфликтующие поля":"Overwrite conflicting fields") :
+            {reviewingChanges && !fields(row.plan).length && row.direction==="import" ?
+              (ru?"Подтвердить сверку":"Acknowledge reviewed version") : row.plan.conflicts?.length ? (ru?"Заменить конфликтующие поля":"Overwrite conflicting fields") :
               (ru?"Применить изменение":"Apply change")}
           </label>
         </>}

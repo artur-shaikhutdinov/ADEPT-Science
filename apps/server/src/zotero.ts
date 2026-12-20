@@ -1,3 +1,4 @@
+import {ZoteroChanges,syncScope} from "./zoteroChanges.ts";
 import { DatabaseSync } from "node:sqlite";
 import {findCitation} from "./librarySearch.ts";
 import {citationPatch, mergeCitation, type SyncBase} from "./zoteroMerge.ts";
@@ -63,10 +64,12 @@ export class Zotero {
   private keys: KeychainBackend;
   private http: typeof fetch;
   private backoff = new Map<string, number>();
+  private changes: ZoteroChanges;
   private receipts: DatabaseSync;
   private running = new Map<string, { planId: string; result: Promise<any> }>();
   constructor(keys: KeychainBackend, http: typeof fetch = fetch, database = ":memory:") {
     this.receipts = new DatabaseSync(database);
+    this.changes = new ZoteroChanges(this.receipts);
     this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_receipts (
       operation TEXT PRIMARY KEY, planId TEXT NOT NULL, receipt TEXT NOT NULL
     )`);
@@ -160,6 +163,11 @@ export class Zotero {
       try {
         if (plan.baseline && !("kind" in plan.input)) {
           const {key,connection,citationId,direction} = plan.input;
+          // A successful PATCH need not include remote-only changes. It cannot
+          // acknowledge a pending inbound revision on the author's behalf.
+          const confirmed=direction==="import" ? plan.version : key ? null : value.version;
+          if(confirmed!=null) this.changes.acknowledge(syncScope(project.projectId,connection,plan.server),
+            key ?? value.key,Number(confirmed));
           const link = linkId(project.projectId,connection,plan.server,citationId,key ?? value.key);
           const target = this.linked(project,connection,plan.server,key ?? value.key);
           this.receipts.prepare("INSERT OR REPLACE INTO sync_targets VALUES (?, ?)").run(target.remote,citationId);
@@ -395,6 +403,13 @@ export class Zotero {
         await verify();
       }
       return importPdf(project, checked(), ref, requestId);
+    }
+    if (method === "zotero.changes") {
+      const result=await this.changes.scan(syncScope(project.projectId,connection,server),
+        {start:p.start,rescan:p.rescan},
+        route=>this.request(base,connection.library+route,headers),
+        key=>this.linked(project,connection,server,key).citationId);
+      return {...result,items:result.items.map(item=>({...item,server}))};
     }
     if (method === "zotero.search" || method === "zotero.collections") {
       const q = z
