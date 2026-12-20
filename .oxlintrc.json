@@ -14,6 +14,12 @@
       "rules": {
         "typescript/no-floating-promises": "error"
       }
+    },
+    {
+      "files": ["packages/contracts/**/*.ts", "packages/domain/**/*.ts", "packages/harness-conformance/**/*.ts"],
+      "rules": {
+        "no-empty": "error"
+      }
     }
   ],
   "ignorePatterns": ["dist/**", "release/**", "comparison/**", ".tools/**", "fixtures/**"]
