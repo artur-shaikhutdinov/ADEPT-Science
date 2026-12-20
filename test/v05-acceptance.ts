@@ -164,7 +164,7 @@ try {
     await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
-    await win.state(s => s.cards === 4 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
+    await win.state(s => s.composerReady && s.cards === 4 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
@@ -176,7 +176,7 @@ try {
     const reopenState = await win.state(
       s => {
         const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
-        return s.cards === 4 && matches.length === 1;
+        return s.composerReady && s.cards === 4 && matches.length === 1;
       },
       "re-opening oscillator sample does not duplicate summary card",
     );
@@ -229,6 +229,10 @@ try {
     await win.run("click", "btn-cross-review");
     await win.state(s => s.hasReviewModal, "ReviewDispatchModal opened with frozen EvidencePacket preview");
     await win.run("select", { id: "review-modal-harness-select", value: "acp:mock-reviewer" });
+    await win.state(
+      s => s.reviewCanConfirm && s.reviewHarness === "acp:mock-reviewer",
+      "evidence preview ready and mock reviewer selected",
+    );
     await win.run("click", "btn-confirm-cross-review");
     await win.run("click", "tab-graph");
     const reviewState = await win.state(

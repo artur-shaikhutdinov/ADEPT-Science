@@ -457,7 +457,10 @@ def comparison(p):
         ki=[pos(i,k[i]) for k in keys]
         ti=pos(i,time[i]) if time else None
         if time and cols[i][ti]['type']!='datetime':
-            scales[side]=factor('s',cols[i][ti]['unit'])[0]
+            column=cols[i][ti]
+            if column['type'] not in ('number','integer') or not column.get('unit'):
+                raise ValueError('Numeric time column requires a time unit: '+column['id'])
+            scales[side]=factor('s',column['unit'])[0]
         fields=ki+([ti] if time else [])
         def entries():
             for row in con.execute('select rowid,'+','.join('c'+str(j) for j in fields)+' from src'+side+'.t'):

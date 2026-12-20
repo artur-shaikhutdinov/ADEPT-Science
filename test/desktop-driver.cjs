@@ -106,6 +106,18 @@ function controls(action, payload) {
       action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
       textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
     })),
+    labReady:!!byId('paper-open-oscillation'),
+    paperReady:!!byId('paper-create'),
+    compareEdits:!!byId("paper-compare-edits"),
+    mergeEdits:!!byId("paper-resolve"),
+    mergeBusy:byId("paper-resolve")?.disabled,
+    mergePeer:byId("paper-conflict")?.querySelector(".paper-versions label:last-child textarea")?.value,
+    mergeText:byId("paper-merged")?.value,
+    paperEditor:byId('paper-editor')?.innerText,
+    pdfReady:byId('paper-pdf-final')?.disabled===false,
+    pdfObject:byId("paper-editor")?.querySelector(".paper-pdf a[download]")?.href,
+    pdfPage:Number(byId('paper-reader')?.dataset.page||0),
+    pdfPages:Number(byId('paper-reader')?.dataset.pages||0),
     wave: !!byId("oscillator-wave"),
     strip: (() => {
       const el = document.querySelector(".desk-viewport");
@@ -138,7 +150,10 @@ function controls(action, payload) {
     stats:document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0,200),
     charts:document.querySelector('.sci')?.querySelectorAll('svg[role=img]').length,
     gridRows: document.querySelectorAll('[data-testid="evidence-figure"] .sc-scroll tbody tr').length,
+    composerReady: byId("composer-island")?.getAttribute("aria-busy") === "false",
+    viewportWidth: window.innerWidth,
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
+    paperTasks: Array.from(document.querySelectorAll("[data-paper-group]"), e => e.dataset.paperGroup),
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
@@ -154,6 +169,8 @@ function controls(action, payload) {
     graphText: byId("graph-panel")?.textContent ?? "",
     bodyText: document.body.innerText.slice(0, 600),
     hasReviewModal: Boolean(byId("review-dispatch-modal")),
+    reviewCanConfirm: byId("btn-confirm-cross-review")?.disabled === false,
+    reviewHarness: byId("review-modal-harness-select")?.value,
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
@@ -167,6 +184,11 @@ function controls(action, payload) {
     hasCompareStatusesTable: Boolean(byId("compare-statuses-table")),
     hasCompareChecksTable: Boolean(byId("compare-checks-table")),
     needsYouText: document.querySelector(".left-rail")?.textContent ?? "",
+    graphTabVisible:!!byId("tab-graph")?.checkVisibility(),
+    graphMode:byId("graph-mode")?.value,
+    graphRoot:byId("graph-root")?.value,
+    graphNodes:byId("graph-node-list")?.querySelectorAll("button").length,
+    clippedInboxLabels:Array.from(document.querySelectorAll(".inbox-heading > .pill:first-child")).some(el=>el.scrollWidth>el.clientWidth+1),
     activeTabGraph: byId("tab-graph")?.getAttribute("aria-current") === "true",
     reviewerSelectValue: byId("settings-reviewer-harness-select")?.value ?? "",
     hasAcpModalError: Boolean(byId("acp-modal-error")),
@@ -225,6 +247,28 @@ async function drive() {
         response = {};
       } else if (parsed.action === "rendererMemory") {
         response={kib:app.getAppMetrics().find(m=>m.pid===win.webContents.getOSProcessId()).memory.workingSetSize}
+      } else if (parsed.action === "layoutE") {
+        const [w,h,z,locale,theme]=parsed.payload;
+        win.setContentSize(w,h);
+        win.webContents.setZoomFactor(z);
+        await pause(380);
+        response=await win.webContents.executeJavaScript(`(()=>{
+          const e=document.querySelector('.paper-editor');
+          const root=document.documentElement;
+          const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+          const top=rect('.topbar-right');
+          const drawer=rect('.drawer-header');
+          const buttons=[...e.querySelectorAll('button')].filter(b=>b.checkVisibility()&&b.getBoundingClientRect().right>innerWidth+1);
+          const collision=rect('[data-testid="connection-status"]').right>top.left+1 ||
+            [...document.querySelectorAll('.drawer-header button')].some(b=>{
+              const box=b.getBoundingClientRect();
+              return box.top<drawer.top-2 || box.bottom>drawer.bottom+2 || box.right>innerWidth+1;
+            });
+          return { w:innerWidth,h:innerHeight,page:root.scrollWidth-innerWidth,theme:root.dataset.theme,
+            locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
+        })()`);
+        if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
+          await fs.writeFile(path.resolve("release/e-layout/"+[Number(w),Number(h),Number(z),locale,theme].join("-")+".png"),(await win.webContents.capturePage()).toPNG());
       } else if (parsed.action === "captureHarnesses") {
         await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
         await pause(200);

@@ -201,7 +201,9 @@ export function ComparisonPanel(props: Props) {
         </div>
       )}
 
-      {!bothDistinctValid ? (
+      {report && (report.left.openObjections.length || report.right.openObjections.length) ? (
+        <p role="alert">{t("inspector.compareObjection")}</p>
+      ) : !bothDistinctValid ? (
         <div className="muted" style={{ fontSize: 12 }}>
           {t("inspector.compareNeedTwo")}
         </div>

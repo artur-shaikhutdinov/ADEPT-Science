@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { Project } from "../packages/storage/src/index.ts";
 import { compareTables, dataRpc } from "../apps/server/src/data.ts";
 
-const n = Number(process.argv[2] ?? 10000);
+const timing = process.argv.includes("--time");
+const n = Number(process.argv.slice(2).find(arg => arg !== "--time") ?? 10000);
 assert(Number.isSafeInteger(n) && n > 0 && n <= 5242880);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-d-"));
 const projects = [
@@ -47,6 +48,7 @@ try {
         columns: ["id", "y", "pad"].map((id) => ({
           id,
           label: id,
+          ...(timing && id === "id" ? { unit: "s" } : {}),
           type: id === "pad" ? "string" : "integer",
           nullable: false,
         })),
@@ -60,9 +62,10 @@ try {
   }
   const o = projects[0],
     before = Date.now();
+  const query = timing ? { time: ["id", "id"], seconds: 0.1 } : { keys: [["id", "id"]] };
   const result = await compareTables(o, projects, "comparison.prepare", {
     refs,
-    query: { keys: [["id", "id"]] },
+    query,
   });
   console.log(result.counts, "ms", Date.now() - before);
   assert.equal(result.counts.matched, n);

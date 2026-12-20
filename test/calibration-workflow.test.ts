@@ -1,4 +1,6 @@
 import test from "node:test";
+import {paperAssets} from "../apps/server/src/paperAssets.ts";
+import {snapshotEvidence} from "../apps/server/src/paper.ts";
 import assert from "node:assert/strict";
 import { Project } from "../packages/storage/src/index.ts";
 import { dataRpc, sampleCalibration, rerunCalibration, moveSnapshot } from "../apps/server/src/data.ts";
@@ -27,6 +29,10 @@ test("CAL1 weighted SciPy, QR, repeat, version invalidation", async (t) => {
   await sampleCalibration(p);
   const source = (await call("dataset.list"))[0];
   const spec = { source, x: "V", y: "K", sigma: "sigma", model: "quadratic", block: true };
+  const assets=paperAssets(p,["observations","fit"].map(artifactId=>
+    snapshotEvidence(p,{attemptId:"CAL1",artifactId}).binding),false);
+  assert.match(assets,/6\/101 rows/);
+  assert.match(assets,/\\line\(1,0\)\{2\}/);
   const a: any = p.results.get("CAL1").metadata.report;
   const b = (await call("science.calibration.run", spec)).report;
   assert.equal(a.n, 101);

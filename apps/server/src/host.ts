@@ -1,5 +1,12 @@
+import {attachmentRpc,importPdf} from "./libraryFiles.ts";
+import {compilePaper,texStatus} from "./texRuntime.ts";
+import {oscillatorInputs} from "../../../packages/science/src/worker.ts";
+import {Zotero} from "./zotero.ts";
+import {paperLab} from "./paperLab.ts";
 import {gallery} from "./gallery.ts";
 import {compareTables,recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
+import {paperRpc} from "./paper.ts";
 import {researchRpc} from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -43,6 +50,12 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
+import { comparisonBlocker } from "../../../packages/contracts/src/browser.ts";
+import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
+import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
+import { lookupSnapshot, replaySnapshot, snapshotInput, storeSnapshot } from "./comparisonSnapshot.ts";
+import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
+import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { runSandboxedScriptOnce, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
@@ -181,6 +194,8 @@ export class HostServer {
   private readonly modelHealth: ModelHealthStore;
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
+  private readonly texRuns = new Map<string,AbortController>();
+  private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
@@ -217,6 +232,7 @@ export class HostServer {
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
+    this.zotero=new Zotero(new OsKeychainStore(path.join(this.hostDir,"bibliography")), fetch, path.join(this.hostDir,"zotero-receipts.sqlite"));
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
   }
 
@@ -399,8 +415,11 @@ export class HostServer {
     throw new ServiceError("PROJECT_NOT_OPEN", "Project is not open in host: " + projectIdOrRoot);
   }
 
+  private readonly paperProject = (id:string) => this.projects.get(id)?.project;
+
   private inboxFor(rt: ProjectRuntime) {
-    const items = rt.project.pendingInboxItems();
+    const items = [...rt.project.pendingInboxItems(), ...paperInbox(rt.project,this.paperProject,
+      JSON.stringify([...this.projects.values()].map(x=>[x.projectId,x.project.events.length])))];
     if (rt.root !== path.join(this.hostDir, "samples", "scientific-artifact-gallery")) return items;
     return items.filter(item => item.kind !== "review" || !item.targetAttemptId ||
       rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true);
@@ -410,6 +429,7 @@ export class HostServer {
     return [...this.projects.values()].map(rt => ({
       projectId: rt.projectId,
       root: rt.root,
+      linkedManuscriptLab:rt.root===path.join(this.hostDir,"samples","linked-manuscript-lab"),
       sequence: rt.project.events.length,
       activeRuns: rt.supervisor.hasActive(),
       activeTurns: rt.harness.hasActiveTurns(),
@@ -569,16 +589,9 @@ export class HostServer {
         } catch {}
       }
       if (
+        affectsPaperInbox(ev.type) ||
         ev.type === "ApprovalRequested" ||
         ev.type === "ApprovalResolved" ||
-        ev.type === "ResultCommitted" ||
-        ev.type === "Accepted" ||
-        ev.type === "Rejected" ||
-        ev.type === "TargetChanged" ||
-        ev.type === "BindingTargetChanged" ||
-        ev.type === "VerificationRecorded" ||
-        ev.type === "AdversarialReviewRecorded" ||
-        ev.type === "ObjectionDecided" ||
         ev.type === "PlanProposed" ||
         ev.type === "PlanDecided"
       ) {
@@ -722,9 +735,34 @@ export class HostServer {
     }
     if(["comparison.page","comparison.export","comparison.release"].includes(req.method))
       return compareTables(this.requireProject(projectId).project,[],req.method,p,conn.transport==="ipc")
-    if(["graph.compare.v2","comparison.prepare","comparison.resolve"].includes(req.method)){
+    if(req.method==="comparison.snapshot.list"){
+      return this.requireProject(projectId).project.events
+        .filter(e=>e.type==="ComparisonSnapshotCreated")
+        .map(e=>({snapshotId:e.data.digest,sequence:e.seq,label:e.data.label}))
+    }
+    if(req.method==="comparison.snapshot.sources"){
+      const {report}=lookupSnapshot(this.requireProject(projectId).project,p)
+      const sides=report.refs.map((ref:any,index:number)=>{
+        const binding=report.evidence?.[index]?.binding
+        if(!binding) return {state:"unresolved"}
+        const rt=this.projects.get(ref.projectId)
+        if(!rt || rt.project.projectId!==ref.projectId) return {state:"missing_source"}
+        return refreshComparisonSide(rt.project,binding)
+      })
+      return {sides}
+    }
+    if(req.method==="comparison.snapshot.get"||req.method==="comparison.snapshot.verify"){
+      const snapshot=lookupSnapshot(this.requireProject(projectId).project,p)
+      return req.method==="comparison.snapshot.get"?snapshot:{snapshotId:snapshot.snapshotId,integrity:"verified"}
+    }
+    if(["graph.compare.v2","comparison.prepare","comparison.resolve","comparison.snapshot.create"].includes(req.method)){
       const owner=this.requireProject(projectId).project
-      const refs=p.refs
+      const input=req.method==="comparison.snapshot.create"?snapshotInput.parse(p):null
+      if(input){
+        const prior=replaySnapshot(owner,requestId,input)
+        if(prior)return prior
+      }
+      const refs=input?.refs??p.refs
       if(!Array.isArray(refs)||refs.length!==2)throw new ServiceError("INVALID_REQUEST","Select two resources")
       const projects=refs.map(ref=>{
         const project=this.requireProject(ref.projectId).project
@@ -749,9 +787,10 @@ export class HostServer {
         : [ref.projectId, "artifact", ref.attemptId, ref.artifactId])
       if(identity(refs[0])===identity(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
       const [a,b]:any[]=sides.map(s=>s.artifact)
-      const allowed=sides.every(s=>!s.status||(s.status.checks.length&&s.status.checks.every(c=>!c.blocking||c.passed)))
+      const blocker=comparisonBlocker(sides.map(s=>s.status))
+      const allowed=!blocker
       const report:any={schema:"adept.comparison.v2",ownerProjectId:owner.projectId,refs,sequence:projects.map(x=>x.events.length),statuses:sides.map(s=>s.status),allowed}
-      if(!allowed)report.reason="failed_checks"
+      if(blocker)report.reason=blocker
       if(a.kind===b.kind&&a.kind==="quantity"&&allowed){
         if(a.value==null||b.value==null)report.reason="missing_value"
         else if(!(a.semanticId&&a.semanticId===b.semanticId)&&!p.confirmed)report.reason="confirm_semantics"
@@ -780,6 +819,16 @@ export class HostServer {
         report.query=p.query
         report.table=await compareTables(owner,projects,req.method,p)
       }
+      if(input){
+        try{
+          if(projects.some((project,i)=>project.events.length!==report.sequence[i]))
+            throw Error("Source changed during comparison")
+          report.evidence=input.refs.map((ref:any,i)=>ref.attemptId?snapshotEvidence(projects[i],ref):null)
+          return storeSnapshot(owner,requestId!,input,report)
+        }finally{
+          if(report.table?.token)await compareTables(owner,[],"comparison.release",{token:report.table.token})
+        }
+      }
       return report
     }
     if(req.method==="plot.convertAxes"){
@@ -787,6 +836,46 @@ export class HostServer {
       const {items}=await this.science.call<any>("quantity.compare",{pairs})
       if(items.some(a=>!a.unitsCompatible))return null
       return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
+    }
+    if(req.method.startsWith("library.attachment.")){
+      const project=this.requireProject(projectId).project
+      if(req.method==="library.attachment.import"){
+        if(conn.transport!=="ipc"||!requestId)throw new ServiceError("UNAUTHORIZED","Local PDF import requires a request ID")
+        if(typeof p.file!=="string"||!fs.lstatSync(p.file).isFile())throw Error("Expected regular file")
+        return importPdf(project,fs.createReadStream(p.file),{citationId:p.citationId,expectedRevision:p.expectedRevision},requestId)
+      }
+      return attachmentRpc(project,req.method,p)
+    }
+    if(req.method==="tex.status") return texStatus()
+    if (req.method==="manuscript.export" && conn.transport!=="ipc") throw new ServiceError("UNAUTHORIZED","Local export only");
+    const publishPdf=req.method==="manuscript.export" && p.manuscriptId && p.includePdf===true
+    if(req.method==="tex.compile"||req.method==="tex.cancel"||publishPdf){
+      const project=this.requireProject(projectId).project
+      const key=project.projectId
+      if(publishPdf && (!requestId || project.events.some(e=>e.requestId===requestId)))
+        return paperRpc(project,req.method,p,requestId,undefined,undefined,this.paperProject)
+      if(req.method==="tex.cancel"){
+        const run=this.texRuns.get(key)
+        run?.abort()
+        return {cancelled:Boolean(run)}
+      }
+      if(this.texRuns.has(key))throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","TeX already active")
+      const operation=new AbortController()
+      this.texRuns.set(key,operation)
+      try{
+        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode??"final",format:"tex"},undefined,undefined,undefined,this.paperProject)
+        const doc=getSource()
+        const result=await compilePaper(doc.content,operation.signal)
+        if(getSource().sha256!==doc.sha256)throw new ServiceError("REVIEW_CONFLICT","Document changed")
+        if(publishPdf)return paperRpc(project,req.method,p,requestId,{...result,sourceDigest:doc.sha256},undefined,this.paperProject)
+        return {revision:doc.revision,kit:result.kit,sourceDigest:doc.sha256,digest:result.hash,pdf:result.bytes.toString("base64")}
+      }finally{this.texRuns.delete(key)}
+    }
+    if(req.method.startsWith("zotero.")){
+      if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Trusted local connection required")
+      if(req.method==="zotero.status")return this.zotero.status()
+      if(req.method==="zotero.connect")return this.zotero.connect(p.key)
+      return this.zotero.rpc(this.requireProject(projectId).project,req.method,p,requestId)
     }
     if(req.method==="project.exportDirectory"||req.method==="project.importDirectory"){
       if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Local only")
@@ -796,6 +885,24 @@ export class HostServer {
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
+    if (req.method === "library.search" && p.limit !== undefined) {
+      const input=pageInput.parse(p);
+      const project=this.requireProject(projectId).project;
+      if(input.search.trim()) await prepareLibrarySearch(project);
+      return paperRpc(project,req.method,input);
+    }
+    if (req.method === "citation.verify") {
+      const {citationId,expectedRevision,provider}=metadataRequest.parse(p);
+      const project=this.requireProject(projectId).project;
+      const read=()=>paperRpc(project,"citation.get",{citationId});
+      const source=read();
+      if(source.revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
+      const result=await checkMetadata(source,provider);
+      if(read().revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
+      return result;
+    }
+    if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
+      return paperRpc(this.requireProject(projectId).project,req.method,p,requestId,undefined,undefined,this.paperProject)
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
       return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
@@ -917,6 +1024,12 @@ export class HostServer {
         return { projects: this.listProjectsSummary() };
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
+        if(kind==="manuscript"){
+          const root=path.join(this.hostDir,"samples","linked-manuscript-lab")
+          await paperLab(root,this.science)
+          const rt=this.openProject(root)
+          return {projectId:rt.projectId,root}
+        }
         if(kind==="gallery"){
           const root=path.join(this.hostDir,"samples","scientific-artifact-gallery")
           await gallery(root,this.science)
@@ -1605,6 +1718,13 @@ export class HostServer {
       }
 
       // --- Research Graph & Provenance (V-04) ---
+      case "graph.impact": {
+        const {nodeId} = z.strictObject({nodeId:z.string().min(1).max(1024)}).parse(p);
+        const graph = this.requireProject(projectId).project.graphSnapshot();
+        if (!graph.nodes.some(n => n.id === nodeId))
+          throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
+        return {projectId, sequence:graph.sequence, nodeId, affected:previewImpact(graph,nodeId)};
+      }
       case "graph.snapshot": {
         const rt = this.requireProject(projectId);
         return rt.project.graphSnapshot();
@@ -1685,6 +1805,24 @@ export class HostServer {
             });
       case "science.units.check":
         return await this.science.checkUnits(p);
+      case "science.oscillator.editStiffness": {
+        const project=this.requireProject(projectId).project
+        const {expectedTarget,stiffnessNm}=p
+        if(!requestId||!Number.isFinite(stiffnessNm)||stiffnessNm<=0||typeof expectedTarget!=="string"||!/^[a-f0-9]{64}$/.test(expectedTarget))
+          throw new ServiceError("INVALID_REQUEST","Positive stiffness, target digest and request ID required")
+        const prior=project.events.find(e=>e.requestId===requestId)
+        if(prior){
+          if(prior.type!=="TargetChanged"||prior.data.previous!==expectedTarget||prior.data.stiffnessNm!==stiffnessNm)
+            throw new ServiceError("REQUEST_ID_REUSED","Different oscillator edit")
+          return {target:prior.data.target}
+        }
+        if(project.target!==expectedTarget)throw new ServiceError("REVIEW_CONFLICT","Oscillator inputs changed")
+        const previous=JSON.parse(project.bytes(expectedTarget).toString())
+        if(!Number.isFinite(previous.stiffnessNm))throw new ServiceError("INVALID_REQUEST","Expected oscillator inputs")
+        const target=project.json(oscillatorInputs({...previous,stiffnessNm}))
+        project.commit({requestId,type:"TargetChanged",data:{target,previous:expectedTarget,stiffnessNm}})
+        return {target}
+      }
       case "science.oscillator.run": {
         const rt = this.requireProject(projectId);
         return await runOscillatorWorkflow(
@@ -2599,6 +2737,7 @@ export class HostServer {
       this.wsServer.close(() => resolve());
     });
     try {
+      this.zotero.close();
       this.lock.close();
     } catch {}
   }

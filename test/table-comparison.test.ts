@@ -79,6 +79,10 @@ test("D: composite identity, permutations, conversion and declared tolerance", a
   const dup = await run({ keys: [["id", "id"]] });
   assert.equal(dup.counts.conflictA, 2);
 });
+test("D: numeric timestamps require declared units before pairing", async (t) => {
+  const run = await pair(t, ["a,1,1"], ["a,1,1"], [undefined, undefined]);
+  await assert.rejects(run({ time: ["x", "x"], seconds: 0.1 }), /requires a time unit/);
+});
 test("D: timestamp ties stay unresolved until explicitly paired", async (t) => {
   const run = await pair(t, ["a,1,1"], ["a,0.9,1", "a,1.1,2"]);
   const q = { time: ["t", "t"], seconds: 0.1 };

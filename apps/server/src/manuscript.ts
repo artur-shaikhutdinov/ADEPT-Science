@@ -96,7 +96,7 @@ function status(project: Project, f: Fragment) {
   if (binding.accepted !== f.attemptId) return "update_available";
   return current ? "current" : "stale";
 }
-function currentFragments(project: Project) {
+export function currentFragments(project: Project) {
   const heads = new Map(fragmentHistory(project).map(f => [f.fragmentId, f]));
   return [...heads.values()].map(f => ({ ...f, status: status(project, f) }));
 }

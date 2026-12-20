@@ -1,3 +1,4 @@
+import {Editor} from "./Papers.tsx";
 import {
   ChevronLeft,
   ChevronRight,
@@ -32,6 +33,7 @@ type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
 function displayName(item?: Ref) {
   if (!item) return "";
+  if(item.kind==="manuscript")return item.label;
   const id = item.attemptId ?? "rev " + item.revision;
   return id === item.label ? id : id + " · " + item.label;
 }
@@ -102,6 +104,7 @@ function readState(key: string): State {
   return { active: "", tabs: [] };
 }
 export function DeskProvider({
+  paperTask, clearPaperTask,
   pid,
   tid,
   client,
@@ -164,8 +167,8 @@ export function DeskProvider({
     manager.select({
       projectId: pid,
       threadId: current.thread ?? tid,
-      objectKind: current.compare ? "compare" : "artifact",
-      objectId: current.left.attemptId ?? current.left.datasetId,
+      objectKind: current.left.kind==="manuscript"?"manuscript_fragment":current.compare ? "compare" : "artifact",
+      objectId: current.left.attemptId ?? current.left.datasetId ?? current.left.digest,
       artifactId: current.left.artifactId,
       inspectorTab: "evidence",
       mode: "center",
@@ -203,8 +206,8 @@ export function DeskProvider({
           ? {
               ...compact,
               mode: "center",
-              objectKind: next.compare ? "compare" : "artifact",
-              objectId: next.left.attemptId ?? next.left.datasetId,
+              objectKind: next.left.kind==="manuscript"?"manuscript_fragment":next.compare ? "compare" : "artifact",
+              objectId: next.left.attemptId ?? next.left.datasetId ?? next.left.digest,
               artifactId: next.left.artifactId,
               workspaceTabId: key,
               workspaceTab: next,
@@ -302,6 +305,12 @@ export function DeskProvider({
     navigate(key, tab ?? added);
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
   }
+  useEffect(() => {
+    if (!paperTask || paperTask.projectId !== pid || !paperTask.targetObjectId) return;
+    const id = paperTask.targetObjectId;
+    open({ projectId: pid, kind: "manuscript", digest: id, artifactId: id, label: paperTask.summary });
+    clearPaperTask();
+  }, [pid, paperTask]);
   function close(tab: Tab) {
     if (tab.key === active) {
       const i = tabs.indexOf(tab);
@@ -387,13 +396,13 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled }) {
+export function GalleryButton({ disabled, kind="gallery" }) {
   const { openGallery, t } = useContext(Context);
   return (
     <button
-      data-testid="open-gallery"
+      data-testid={"open-"+kind}
       disabled={disabled}
-      onClick={openGallery}
+      onClick={()=>openGallery(kind)}
     >
       {t("welcome.openSampleBtn")} →
     </button>
@@ -636,7 +645,8 @@ export function Desk({ children }) {
     history,
   } = useContext(Context);
   const { tabs } = state;
-  const { inspect } = useContext(Context);
+  const paperDesk=useContext(Context);
+  const { inspect } = paperDesk;
   const inspectCell = (cell, row) =>
     inspect({
       row: row?.cells[0]?.innerText,
@@ -753,7 +763,7 @@ export function Desk({ children }) {
         <section className="desk sci d-body">
           <div className="sc-row">
             <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
-            {!current.compare && (
+            {!current.compare && current.left.kind!=="manuscript" && (
               <button onClick={() => open(current.left, true)}>
                 {t("stand.Compare")}
               </button>
@@ -795,7 +805,7 @@ export function Desk({ children }) {
           )}
           <div
             className="d-scroll"
-            key={current.key + epoch}
+            key={current.left.kind==="manuscript"?current.key:current.key + epoch}
             onClick={(e) => {
               const cell = (e.target as HTMLElement).closest("td");
               if (cell) {
@@ -804,7 +814,7 @@ export function Desk({ children }) {
               }
             }}
           >
-            {current.compare ? (
+            {current.left.kind==="manuscript"?<Editor key={current.left.digest} desk={paperDesk}/>:current.compare ? (
               <Comparison />
             ) : (
               <Resource item={current.left} />
@@ -1270,6 +1280,11 @@ function Report({ refs }) {
   };
   const result = describe(a, b, report.allowed);
   const exportReport = async () => {
+    // Recheck both projects without running a second table join.
+    const latest = await rpc("graph.compare.v2", { refs, confirmed });
+    if (latest.reason === "open_blocking_objections") throw Error(t("inspector.compareObjection"));
+    if (JSON.stringify(latest.statuses) !== JSON.stringify(report.statuses))
+      throw Error(t("Статус результатов изменился. Обновите сравнение.", "Results changed. Refresh the comparison."));
     const { table, ...summary } = report;
     const data = {
       ...summary,
@@ -1306,6 +1321,12 @@ function Report({ refs }) {
         >
           {t("stand.Report")} · MD + JSON
         </button>
+        {(report.table || report.quantity?.unitsCompatible) && <button onClick={async()=>{
+          try {
+            const snapshot=await rpc("comparison.snapshot.create",{refs,query:params,confirmed});
+            setNotice((locale==="ru"?"Снимок A/B сохранён · ":"A/B snapshot saved · ")+snapshot.snapshotId.slice(0,12));
+          } catch(e){setNotice(e.message)}
+        }}>{locale==="ru"?"Сохранить снимок A/B":"Save A/B snapshot"}</button>}
         <button onClick={() => refresh((n) => n + 1)}>
           {t("stand.Refresh")}
         </button>
@@ -1315,7 +1336,7 @@ function Report({ refs }) {
           {t("stand.Confirmmatchingquantities")}
         </button>
       ) : (
-        report.reason && <p>⚠ {report.reason}</p>
+        report.reason && <p role="alert">⚠ {report.reason==="open_blocking_objections" ? t("inspector.compareObjection") : report.reason}</p>
       )}
       {report.quantity && (
         <>

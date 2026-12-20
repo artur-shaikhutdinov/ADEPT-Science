@@ -1,6 +1,11 @@
+import { graphRoots, graphScope, type GraphMode, type GraphView } from "../lib/graphScope.ts";
+import { previewImpact } from "../../../../packages/domain/src/impact.ts";
+import { graphSvg } from "../lib/graphSvg.ts";
 import React from "react";
 import {
   Background,
+  MarkerType,
+  Position,
   Controls,
   ReactFlow,
   type Edge,
@@ -21,12 +26,15 @@ type Props = {
   selectedAttemptId?: string | null;
   savedViewport?: GraphViewportState;
   onViewportChange?: (vp: GraphViewportState) => void;
+  view?: GraphView;
+  onView?: (view: GraphView) => void;
   depth?: GraphDepth;
   onChangeDepth?: (d: GraphDepth) => void;
   fullscreen?: boolean;
   onChangeFullscreen?: (fs: boolean) => void;
   focusedNodeId?: string | null;
   onChangeFocusedNodeId?: (id: string | null) => void;
+  onBranch?:(method:string,params:Record<string,string>)=>Promise<unknown>;
   onSelectAttempt: (attemptId: string) => void;
 };
 
@@ -40,12 +48,27 @@ function localizeNodeKind(locale: Locale, kind: string): string {
     review: "graph.kindReview",
     objection: "graph.kindObjection",
   };
+  const scientific: Record<string,string>={"question": "Вопрос", "hypothesis": "Гипотеза", "evidence": "Основание", "claim": "Утверждение", "experiment": "Эксперимент", "derivation": "Вывод", "run": "Запуск", "citation": "Источник", "manuscript_fragment": "Фрагмент", "publication": "Публикация", "dataset": "Данные", "dead_end": "Тупик"};
+  if(scientific[kind])return locale==="ru"?scientific[kind]:kind.replaceAll("_"," ");
   const key = map[kind];
   return key ? translate(locale, key) : kind;
 }
 
 const COLUMN_BY_KIND: Record<string, number> = {
   project: 0,
+  question: 0,
+  hypothesis: 1,
+  evidence: 4,
+  claim: 5,
+  experiment: 2,
+  derivation: 3,
+  run: 2,
+  citation: 4,
+  manuscript_fragment: 6,
+  publication: 7,
+  dataset: 1,
+  dead_end: 2,
+
   binding: 1,
   attempt: 2,
   artifact: 3,
@@ -56,6 +79,9 @@ const COLUMN_BY_KIND: Record<string, number> = {
 
 const COLOR_BY_KIND: Record<string, string> = {
   project: "#475569",
+  question:"#0284c7", hypothesis:"#8b5cf6", evidence:"#22c55e", claim:"#0d9488",
+  experiment:"#0369a1", derivation:"#a855f7", run:"#6264cf", citation:"#ca8a04",
+  manuscript_fragment:"#2563eb", publication:"#059669", dataset:"#0891b2", dead_end:"#e11d48",
   binding: "#3b82f6",
   attempt: "#6366f1",
   artifact: "#0ea5e9",
@@ -105,6 +131,9 @@ export function ProvenanceGraph(props: Props) {
 
   const [localDepth, setLocalDepth] = React.useState<GraphDepth>(2);
   const [localFullscreen, setLocalFullscreen] = React.useState(false);
+  const [search,find]=React.useState("")
+  const [fresh,filter]=React.useState("all")
+  const [reason,explain]=React.useState(""),[title,name]=React.useState(""),[message,notify]=React.useState("")
   const [kindFilter, setKindFilter] = React.useState<string>("all");
   const [localFocusedNodeId, setLocalFocusedNodeId] = React.useState<string | null>(null);
   const rfRef = React.useRef<ReactFlowInstance | null>(null);
@@ -160,9 +189,25 @@ export function ProvenanceGraph(props: Props) {
     return firstAttempt?.id ?? graph.nodes[0]?.id ?? null;
   }, [graph, focusedNodeId, selectedAttemptId]);
 
+  const [localView, setLocalView] = React.useState<GraphView>({mode:"overview"});
+  const {mode, rootId} = props.onView ? props.view ?? {mode:"overview"} : localView;
+  const changeView = props.onView ?? setLocalView;
+  const roots = React.useMemo(() => graph && mode !== "overview" && mode !== "impact"
+    ? graphRoots(graph,mode) : [], [graph,mode]);
+  const root = roots.find(n=>n.id === rootId) ?? roots.find(n=>n.id === anchorId) ?? roots[0];
+  const scope = React.useMemo(() => graph && mode !== "overview" && mode !== "impact"
+    ? graphScope(graph,mode,root,depth) : null, [graph,mode,root,depth]);
+  const impact = React.useMemo(() => mode === "impact" && graph && anchorId
+    ? previewImpact(graph, anchorId).filter(s => depth === "all" || s.depth <= depth)
+    : [], [graph, anchorId, mode, depth]);
   const { nodes, edges } = React.useMemo<{ nodes: Node[]; edges: Edge[] }>(() => {
     if (!graph) return { nodes: [], edges: [] };
-    const keptIds = collectSubgraphIds(graph, anchorId, depth);
+    const impactEdges = new Map(impact.flatMap(s =>
+      [s,...(s.additional ?? [])].map(link=>[link.edgeId,{source:link.parent,target:s.id}] as const)
+    ));
+    const keptIds = mode === "impact" && anchorId
+      ? new Set([anchorId, ...impact.map(s => s.id)])
+      : scope?.ids ?? collectSubgraphIds(graph, anchorId, depth);
     const keptNodes = graph.nodes.filter(n => keptIds.has(n.id));
 
     // Swimlane layout grouped by attempt so full graphs spread evenly across horizontal bands
@@ -244,6 +289,22 @@ export function ProvenanceGraph(props: Props) {
       orphanY += list.length * ROW_H + 16;
     }
 
+    if(mode==="impact" && anchorId) {
+      const counts=new Map<number,number>();
+      const depths=new Map(impact.map(s=>[s.id,s.depth]));
+      const rows=new Map<number,number>();
+      for(const n of keptNodes){
+        const d=depths.get(n.id)??0;
+        counts.set(d,(counts.get(d)??0)+1);
+      }
+      const maxRows=Math.max(1,...counts.values());
+      for(const n of keptNodes){
+        const d=depths.get(n.id)??0;
+        const row=rows.get(d)??0;
+        posById.set(n.id,{x:20+d*220,y:20+86*(row+(maxRows-counts.get(d)!)/2)});
+        rows.set(d,row+1);
+      }
+    }
     const rfNodes: Node[] = keptNodes.map(n => {
       const accent = COLOR_BY_KIND[n.kind] ?? "#64748b";
       const isSelected = n.id === anchorId || (selectedAttemptId && n.id === `attempt:${selectedAttemptId}`);
@@ -251,6 +312,8 @@ export function ProvenanceGraph(props: Props) {
       return {
         id: n.id,
         position: pos,
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
         data: { label: `${n.label} (${localizeNodeKind(locale, n.kind)})`, kind: n.kind, rawLabel: n.label },
         style: {
           background: isSelected ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -265,17 +328,23 @@ export function ProvenanceGraph(props: Props) {
         },
       };
     });
+    const deadEnds = new Set(keptNodes.filter(n => n.kind === "dead_end").map(n => n.id));
     const rfEdges: Edge[] = graph.edges
-      .filter(e => keptIds.has(e.from) && keptIds.has(e.to))
+      .filter(e => keptIds.has(e.from) && keptIds.has(e.to) && (!scope || scope.edgeIds.has(e.id)) && (mode !== "impact" || impactEdges.has(e.id)))
       .map(e => ({
         id: e.id,
-        source: e.from,
-        target: e.to,
+        source: impactEdges.get(e.id)?.source ?? e.from,
+        target: impactEdges.get(e.id)?.target ?? e.to,
+        markerEnd: mode==="impact" || deadEnds.has(e.from) || deadEnds.has(e.to) ? {type:MarkerType.ArrowClosed} : undefined,
         animated: String(e.kind) === "blocks" || String(e.kind) === "reviewed_by",
-        style: { stroke: "var(--border-strong)" },
+        style: {
+          stroke: deadEnds.has(e.from) || deadEnds.has(e.to) ? "var(--text-secondary)" : "var(--border-strong)",
+          strokeDasharray: deadEnds.has(e.from) || deadEnds.has(e.to) ||
+            ["branchedFrom","supersedes","historicalReference"].includes(e.kind) ? "5 4" : undefined,
+        },
       }));
     return { nodes: rfNodes, edges: rfEdges };
-  }, [graph, anchorId, depth, selectedAttemptId, locale]);
+  }, [graph, anchorId, depth, selectedAttemptId, locale, mode, impact, scope]);
 
   const handleFit = React.useCallback(() => {
     const inst = rfRef.current;
@@ -287,13 +356,27 @@ export function ProvenanceGraph(props: Props) {
 
   React.useEffect(() => {
     handleFit();
-  }, [depth, fullscreen, nodes.length, handleFit]);
+  }, [depth, fullscreen, nodes.length, handleFit, mode, root?.id]);
 
   if (!graph || graph.nodes.length === 0) return null;
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
-  const filteredNodeList =
-    kindFilter === "all" ? graph.nodes : graph.nodes.filter(n => n.kind === kindFilter);
+  const ru=locale==="ru"
+  const labels=new Map(graph.nodes.map(n=>[n.id,n.label]));
+  const anchor=graph.nodes.find(n=>n.id===anchorId && (!scope || scope.ids.has(n.id))) ?? root
+  const filteredNodeList=graph.nodes.filter(n=>(!scope||scope.ids.has(n.id))&&(kindFilter==="all"||n.kind===kindFilter)&&(fresh==="all"||n.freshness===fresh)&&[n.id,n.label,n.kind,n.status,localizeNodeKind(locale,n.kind)].join(" ").toLowerCase().includes(search.toLowerCase()))
+  function download(svg=false){
+    const scoped = scope ? {
+      projectId:graph.projectId, sequence:graph.sequence, mode, rootId:root?.id, depth,
+      nodes:graph.nodes.filter(n=>scope.ids.has(n.id)),
+      edges:graph.edges.filter(e=>scope.edgeIds.has(e.id)),
+    } : graph;
+    const a=document.createElement("a")
+    a.href=URL.createObjectURL(new Blob([svg ? graphSvg(nodes,edges) : JSON.stringify(mode === "impact" ? {projectId:graph.projectId,sequence:graph.sequence,nodeId:anchorId,depth,affected:impact} : scoped,null,2)],{type:svg?"image/svg+xml":"application/json"}))
+    a.download=svg ? "provenance-graph.svg" : mode === "impact" ? "impact.json" : "provenance-graph.json"
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+  }
 
   const renderCanvas = (isFull: boolean) => (
     <div className={isFull ? "xyflow-canvas-fullscreen" : "xyflow-canvas"}>
@@ -385,6 +468,58 @@ export function ProvenanceGraph(props: Props) {
         </>
       )}
 
+      <div className="p-actions">
+        <input value={search} onChange={e=>find(e.target.value)} placeholder={ru?"Название, ID, тип или статус":"Name, ID, type or status"}/>
+        <select aria-label={ru?"Актуальность":"Freshness"} value={fresh} onChange={e=>filter(e.target.value)}>
+        {["all","current","stale","unknown"].map((x,i)=><option value={x} key={x}>{ru?["Все","Актуальные","Устаревшие","Неизвестно"][i]:x}</option>)}</select>
+        <select aria-label={ru?"Режим графа":"Graph mode"} data-testid="graph-mode" value={mode} onChange={e=>{
+          const next = e.target.value as GraphMode;
+          const options = graphRoots(graph,next);
+          const selected = options.find(n=>n.id===anchorId) ?? options[0];
+          changeView({mode:next,rootId:selected?.id});
+          if (selected) setFocusedNodeId(selected.id);
+        }}>
+          <option value="overview">{ru?"Общий граф":"Overview"}</option>
+          <option value="result">{ru?"Происхождение результата":"Result provenance"}</option>
+          <option value="manuscript">{ru?"Рукопись":"Manuscript"}</option>
+          <option value="hypotheses">{ru?"Дерево гипотез":"Hypothesis tree"}</option>
+          <option value="history">{ru?"История ревизий":"Revision history"}</option>
+          <option value="impact">{ru?"Влияние изменения":"Change impact"}</option>
+        </select>
+        {scope && <select data-testid="graph-root" style={{maxWidth:"100%"}} disabled={!roots.length}
+          aria-label={ru?"Объект графа":"Graph root"} value={root?.id ?? ""}
+          onChange={e=>{changeView({mode,rootId:e.target.value});setFocusedNodeId(e.target.value)}}>
+          {!roots.length && <option value="">{ru?"Нет подходящих объектов":"No matching objects"}</option>}
+          {roots.map(n=><option key={n.id} value={n.id}>{localizeNodeKind(locale,n.kind)} · {n.label} · {n.data.revision ? "rev "+n.data.revision : n.id}</option>)}
+        </select>}
+        <span className="muted" role="status">
+          {ru ? "Видимые узлы" : "Visible nodes"} {nodes.length} · {ru ? "связи" : "edges"} {edges.length}
+        </span>
+        <button onClick={()=>download()}>↓ JSON</button>
+        <button onClick={()=>download(true)}>↓ SVG</button>
+      </div>
+      {mode === "impact" && anchor && <details open>
+        <summary>{ru?"Влияние изменения":"Change impact"} · {anchor.label} · {impact.length}</summary>
+        <ol style={{overflowWrap:"anywhere"}}>{impact.map(s=>{
+          const parents=[...new Set([s.parent,...(s.additional??[]).map(x=>x.parent)])];
+          return <li key={s.id} title={parents.join(", ")+" → "+s.id}>
+            {parents.map(id=>labels.get(id)??id).join(", ")} → <strong>{labels.get(s.id)??s.id}</strong>
+          </li>
+        })}</ol>
+      </details>}
+      {anchor&&props.onBranch&&["dead_end","hypothesis"].includes(anchor.kind)&&<details key={anchor.id}>
+      <summary>{anchor.kind==="dead_end"?(ru?"Создать новую ветвь":"New branch"):(ru?"Завершить ветвь":"Record dead end")} · {anchor.label}</summary>
+      <form className="p-actions" onSubmit={async e=>{
+        e.preventDefault()
+        try{
+        await props.onBranch?.(anchor.kind==="dead_end"?"graph.branch.create":"graph.deadEnd.record",{from:anchor.id,nodeId:crypto.randomUUID(),title,reason})
+        explain("");name("");notify(ru?"Сохранено":"Saved")
+        }catch(e){notify(String(e))}
+      }}>
+      <input required placeholder={ru?"Название":"Title"} value={title} onChange={e=>name(e.target.value)}/>
+      <input required placeholder={ru?"Основание":"Reason"} value={reason} onChange={e=>explain(e.target.value)}/>
+      <button>{ru?"Сохранить":"Save"}</button><span role="status">{message}</span>
+      </form></details>}
       <div className="row-between" style={{ marginTop: 10 }}>
         <div className="section-header" style={{ marginBottom: 0 }}>
           {t("graph.nodeListTitle", { count: filteredNodeList.length })}

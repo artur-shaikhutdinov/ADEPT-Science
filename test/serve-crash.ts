@@ -12,3 +12,4 @@ const server = new HostServer(hostDir, {}, {
 });
 await server.listen();
 server.openProject(root);
+process.send?.("ready");

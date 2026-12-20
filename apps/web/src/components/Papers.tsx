@@ -1,0 +1,1022 @@
+import React, { useEffect, useRef, useState } from "react";
+import { EditorView, basicSetup } from "codemirror";
+import { markdown } from "@codemirror/lang-markdown";
+import { autocompletion } from "@codemirror/autocomplete";
+
+import katex from "katex";
+import {
+  templates, manuscriptTree, displayFormula, previewSource, manuscriptOutline,
+  templateNames,
+  scan,
+} from "../../../../packages/contracts/src/paper.ts";
+import "./papers.css";
+import { PdfReader } from "./PdfReader.tsx";
+import { PaperConflict } from "./PaperConflict.tsx";
+import { PaperLibrary } from "./PaperLibrary.tsx";
+
+type RPC = (method: string, p?: any) => Promise<any>;
+function api(d: any): RPC {
+  return (method, p = {}) =>
+    d.client.request(method, p, {
+      projectId: d.pid,
+      requestId: crypto.randomUUID(),
+    });
+}
+function openDoc(d: any, id: string, title: string) {
+  d.open({
+    projectId: d.pid,
+    kind: "manuscript",
+    digest: id,
+    artifactId: id,
+    label: title,
+  });
+}
+const meta = (v: any) => ({
+  expectedRevision: v.revision,
+  baseDigest: v.baseDigest,
+  manuscriptId: v.manuscriptId,
+});
+const fields = ({ title, authors, template, language, text }: any) => ({
+  title,
+  authors,
+  template,
+  language,
+  text,
+});
+export function Papers({ desk: d }: { desk: any }) {
+  const rpc = api(d),
+    ru = d.locale === "ru";
+  const [list, set] = useState<any[]>([]),
+    [title, name] = useState(""),
+    [err, error] = useState(""),
+    [imrad, outline] = useState(false);
+  const refresh = () =>
+    rpc("manuscript.document.list")
+      .then(set)
+      .catch((e) => error(e.message));
+  useEffect(() => {
+    void refresh();
+    const stop = d.client.onEvent((ev: any) => {
+      if (ev.topic === "journal.event" && ev.payload?.projectId === d.pid)
+        void refresh();
+    });
+    return () => stop();
+  }, [d.pid, d.current?.key, d.client]);
+  async function create(text?: string, filename?: string) {
+    const manuscriptId = crypto.randomUUID(),
+      label =
+        title.trim() || filename || (ru ? "Новая рукопись" : "New manuscript");
+    try {
+      await rpc("manuscript.document.create", {
+        manuscriptId,
+        expectedRevision: 0,
+        document: {
+          title: label,
+          language: d.locale,
+          text:
+            text ??
+            (imrad
+              ? (ru
+                  ? ["Введение", "Методы", "Результаты", "Обсуждение"]
+                  : ["Introduction", "Methods", "Results", "Discussion"]
+                )
+                  .map((s) => "# " + s + "\n\n")
+                  .join("")
+              : ""),
+        },
+      });
+      name("");
+      await refresh();
+      openDoc(d, manuscriptId, label);
+    } catch (e: any) {
+      error(e.message);
+    }
+  }
+  const a = d.current?.left;
+  return (
+    <section className="papers" data-testid="papers">
+      <h3>{ru ? "Рукописи" : "Manuscripts"}</h3>
+      <input
+        placeholder={ru ? "Название" : "Title"}
+        value={title}
+        onChange={(e) => name(e.target.value)}
+      />
+      <div className="p-actions">
+        <button data-testid="paper-create" onClick={() => create()}>
+          ＋ {ru ? "Создать" : "Create"}
+        </button>
+        <label>
+          <input
+            type="checkbox"
+            checked={imrad}
+            onChange={(e) => outline(e.target.checked)}
+          />{" "}
+          IMRaD
+        </label>
+        <label className="p-file">
+          ↑ Markdown
+          <input
+            type="file"
+            hidden
+            accept=".md"
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (f) await create(await f.text(), f.name);
+            }}
+          />
+        </label>
+      </div>
+      {list.map((v) => (
+        <article key={v.manuscriptId}>
+          <strong>{v.title}</strong> · rev {v.revision}{" "}
+          {v.archived && (ru ? "· В архиве" : "· Archived")}
+          <details>
+            <summary>
+              {ru ? "Управление документом" : "Manage document"}
+            </summary>
+            <form
+              className="p-actions"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const form = new FormData(e.currentTarget);
+                const action = (
+                  e.nativeEvent as SubmitEvent
+                ).submitter?.getAttribute("value");
+                if (!action) return;
+                try {
+                  const doc = await rpc("manuscript.document.get", {
+                    manuscriptId: v.manuscriptId,
+                  });
+                  if (doc.revision !== v.revision) {
+                    await refresh();
+                    throw Error(ru ? "Ревизия изменилась" : "Revision changed");
+                  }
+                  const draft = await rpc("manuscript.draft.get", {
+                    manuscriptId: v.manuscriptId,
+                  });
+                  if (
+                    draft?.baseDigest === doc.baseDigest &&
+                    draft.text !== doc.text
+                  )
+                    throw Error(
+                      ru ? "Сначала сохраните текст" : "Save edits first",
+                    );
+                  const values = {
+                    ...fields(doc),
+                    title: String(form.get("title")),
+                    authors: String(form.get("authors")),
+                  };
+                  const args =
+                    action === "duplicate"
+                      ? { newId: crypto.randomUUID(), title: values.title }
+                      : action === "update"
+                        ? { document: values }
+                        : {};
+                  await rpc("manuscript.document." + action, {
+                    ...meta(doc),
+                    ...args,
+                  });
+                  await refresh();
+                } catch (err: any) {
+                  error(err.message);
+                }
+              }}
+            >
+              <input
+                name="title"
+                required
+                defaultValue={v.title}
+                aria-label={ru ? "Название" : "Title"}
+              />
+              <input
+                name="authors"
+                defaultValue={v.authors}
+                placeholder={ru ? "Авторы" : "Authors"}
+              />
+              <button value="update">{ru ? "Сохранить" : "Save"}</button>
+              <button value="duplicate">
+                {ru ? "Дублировать" : "Duplicate"}
+              </button>
+              <button value={v.archived ? "restore" : "archive"}>
+                {v.archived
+                  ? ru
+                    ? "Восстановить"
+                    : "Restore"
+                  : ru
+                    ? "В архив"
+                    : "Archive"}
+              </button>
+            </form>
+          </details>
+          <div className="p-actions">
+            <button
+              data-testid={"paper-open-" + v.manuscriptId}
+              onClick={() => openDoc(d, v.manuscriptId, v.title)}
+            >
+              {ru ? "Открыть в центре" : "Open in center"} ↗
+            </button>
+            {a?.attemptId && a?.artifactId && a.projectId === d.pid && (
+              <button
+                onClick={async () => {
+                  try {
+                    const doc = await rpc("manuscript.document.get", {
+                      manuscriptId: v.manuscriptId,
+                    });
+                    const draft = await rpc("manuscript.draft.get", {
+                      manuscriptId: v.manuscriptId,
+                    });
+                    if (
+                      draft?.baseDigest === doc.baseDigest &&
+                      draft.text !== doc.text
+                    )
+                      throw Error(
+                        ru
+                          ? "Сначала сохраните черновик"
+                          : "Save the draft first",
+                      );
+                    await rpc("manuscript.bind", {
+                      ...meta(doc),
+                      binding: {
+                        key: "r-" + crypto.randomUUID().slice(0, 8),
+                        attemptId: a.attemptId,
+                        artifactId: a.artifactId,
+                      },
+                    });
+                    openDoc(d, v.manuscriptId, v.title);
+                  } catch (e: any) {
+                    error(e.message);
+                  }
+                }}
+              >
+                ＋ {a.label}
+              </button>
+            )}
+          </div>
+        </article>
+      ))}
+      {err && <p role="alert">{err}</p>}
+    </section>
+  );
+}
+const Preview=React.memo(function Preview({ source }: { source: string }) {
+  function render(n: any, i: number): React.ReactNode {
+    const children = n.type==="table"?null:n.children?.map(render);
+    if(n.type==="math" || n.type==="inlineMath") return <span key={i}
+      dangerouslySetInnerHTML={{__html:katex.renderToString(n.value,{
+        trust:false,throwOnError:false,displayMode:displayFormula(source,n),maxExpand:300,maxSize:10,
+      })}}/>;
+    if(n.type==="table") {
+      const cells=(r:any,header:boolean)=>n.align.map((align:any,j:number)=>
+        React.createElement(header?"th":"td",{key:j,scope:header?"col":undefined,
+          style:{textAlign:align??"left"}},r.children[j]?.children.map(render)));
+      return <table key={i}><thead><tr>{cells(n.children[0],true)}</tr></thead>
+        <tbody>{n.children.slice(1).map((r:any,k:number)=><tr key={k}>{cells(r,false)}</tr>)}</tbody></table>;
+    }
+    const tag =
+      (
+        {
+          root: "div",
+          paragraph: "p",
+          heading: "h" + n.depth,
+          emphasis: "em",
+          strong: "strong",
+          list: n.ordered ? "ol" : "ul",
+          listItem: "li",
+          blockquote: "blockquote",
+          code: "pre",
+          inlineCode: "code",
+          break: "br",
+        } as Record<string, string>
+      )[n.type] || "span";
+    return React.createElement(tag, { key: i }, children ?? n.value ?? n.alt);
+  }
+  return <div className="p-preview">{render(manuscriptTree(source), 0)}</div>;
+});
+function PaperPdf({
+  projectId,
+  v,
+  rpc,
+  ru,
+  dirty,
+}: {
+  v: any;
+  rpc: RPC;
+  ru: boolean;
+  dirty: boolean;
+  projectId: string;
+}) {
+  const [status, setStatus] = useState<any>(),
+    [working, start] = useState(""),
+    [failure, report] = useState(""),
+    [pdf, setPdf] = useState<{ url: string; bytes:Uint8Array; revision: number; mode: string }>();
+  useEffect(
+    () => () => {
+      if (pdf) URL.revokeObjectURL(pdf.url);
+    },
+    [pdf],
+  );
+  async function perform(mode: string) {
+    report("");
+    start(mode);
+    try {
+      if (mode === "status") {
+        setStatus(await rpc("tex.status"));
+        return;
+      }
+      const result = await rpc("tex.compile", { ...meta(v), mode });
+      const bytes = Uint8Array.from(atob(result.pdf), (x) => x.charCodeAt(0));
+      const sum = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+        (n) => n.toString(16).padStart(2, "0"),
+      ).join("");
+      if (sum !== result.digest) throw Error("PDF SHA-256 mismatch");
+      setPdf({
+        bytes,
+        url: URL.createObjectURL(
+          new Blob([bytes], { type: "application/pdf" }),
+        ),
+        revision: result.revision,
+        mode,
+      });
+    } catch (e: any) {
+      report(e.message);
+    } finally {
+      start("");
+    }
+  }
+  return (
+    <details className="paper-pdf">
+      <summary data-testid="paper-pdf-toggle">PDF · Tectonic</summary>
+      <div className="p-actions">
+        <button data-testid="paper-pdf-status" disabled={!!working} onClick={() => perform("status")}>
+          {ru ? "Проверить автономную сборку" : "Check offline compilation"}
+        </button>
+        {status && (
+          <span role="status">
+            {status.available
+              ? ru
+                ? "Доступно"
+                : "Available"
+              : ru
+                ? status.reason?.includes("configuration directory")
+                  ? "AppContainer не разрешает доступ к каталогу конфигурации TeX."
+                  : "Изолированная сборка TeX недоступна."
+                : status.reason}
+          </span>
+        )}
+        {status?.available &&
+          ["draft", "final"].map((mode, i) => (
+            <button
+              key={mode}
+              data-testid={"paper-pdf-"+mode}
+              disabled={!!working || dirty || (mode === "final" && !v.allowed)}
+              onClick={() => perform(mode)}
+            >
+              {ru
+                ? ["Черновик PDF", "Финальный PDF"][i]
+                : ["Draft PDF", "Final PDF"][i]}
+            </button>
+          ))}
+        {working === "status" && (
+          <span role="status">{ru ? "Проверка…" : "Checking…"}</span>
+        )}
+        {working && working !== "status" && (
+          <button
+            onClick={() => rpc("tex.cancel").catch((e) => report(e.message))}
+          >
+            {ru ? "Отменить" : "Cancel"}
+          </button>
+        )}
+        {failure && <span role="alert">{failure}</span>}
+        {pdf && (
+          <a
+            href={pdf.url}
+            download={"manuscript-r" + pdf.revision + "-" + pdf.mode + ".pdf"}
+          >
+            ↓ PDF · rev {pdf.revision} · {pdf.mode}
+          </a>
+        )}
+      </div>
+      {pdf&&<PdfReader key={pdf.url} positionKey={JSON.stringify([projectId,v.manuscriptId,pdf.revision,pdf.mode])} bytes={pdf.bytes} ru={ru}/>}
+    </details>
+  );
+}
+export function Editor({ desk: d }: { desk: any }) {
+  const id = d.current.left.digest,
+    rpc = api(d),
+    ru = d.locale === "ru",
+    who = { manuscriptId: id };
+  const [v, set] = useState<any>(),
+    [text, edit] = useState(""),
+    [mode, show] = useState("both"),
+    [err, error] = useState(""),
+    [busy, lock] = useState(false),
+    [history, versions] = useState<any[]>([]);
+  const [merge, compare] = useState<React.ComponentProps<typeof PaperConflict>["snapshot"]>();
+  const [generation, resetEditor] = useState(0);
+  const layout=useRef<HTMLDivElement>(null);
+  const el = useRef<HTMLDivElement>(null),
+    cm = useRef<EditorView | null>(null),
+    fp = useRef<string | undefined>(undefined),
+    queue = useRef(Promise.resolve()),
+    latest = useRef(""),
+    dirty = useRef(false),
+    save = useRef<() => void>(() => {});
+  const load = async () => {
+    const doc = await rpc("manuscript.document.get", who),
+      draft = await rpc("manuscript.draft.get", who);
+    const s = draft?.baseDigest === doc.baseDigest ? draft.text : doc.text;
+    fp.current = draft?.fp;
+    latest.current = s;
+    dirty.current = false;
+    set(doc);
+    edit(s);
+  };
+  useEffect(() => {
+    load().catch((e) => error(e.message));
+  }, [id]);
+  useEffect(() => {
+    if (!v) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const stop = d.client.onEvent((ev: any) => {
+      if (ev.topic !== "journal.event" || (ev.payload?.projectId !== d.pid && !v.text.includes("{{comparison-current:")))
+        return;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        try {
+          const snapshot = await rpc("manuscript.document.get", who);
+          if (disposed) return;
+          // Re-evaluate evidence without replacing the CodeMirror buffer or undo history.
+          if (snapshot.baseDigest === v.baseDigest) set(snapshot);
+          else if (latest.current === v.text && !dirty.current) {
+            latest.current = snapshot.text;
+            set(snapshot);
+            edit(snapshot.text);
+          } else if (!busy)
+            error(
+              ru
+                ? "Появилась новая ревизия. Ваш текст сохранён в редакторе."
+                : "New revision available. Your local text is still in the editor.",
+            );
+        } catch (e: any) {
+          if (!disposed) error(e.message);
+        }
+      }, 100);
+    });
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      stop();
+    };
+  }, [id, v?.baseDigest, d.client, d.pid]);
+  function flush() {
+    if (!dirty.current || !v) return;
+    const s = latest.current;
+    dirty.current = false;
+    queue.current = queue.current
+      .then(async () => {
+        const draft = await rpc("manuscript.draft.save", {
+          ...meta(v),
+          text: s,
+          previous: fp.current,
+        });
+        fp.current = draft.fp;
+      })
+      .catch((e) => {
+        dirty.current = true;
+        error(e.message);
+      });
+  }
+  useEffect(() => {
+    if (!v || !el.current) return;
+    const editor = new EditorView({
+      parent: el.current,
+      doc: latest.current,
+      extensions: [
+        basicSetup,
+        markdown(),
+        EditorView.lineWrapping,
+        autocompletion({
+          override: [
+            (ctx) => {
+              const ref=ctx.matchBefore(/\[@[\p{L}\p{N}_.-]*/u);
+              if(ref) return rpc("library.search",{search:ref.text.slice(2),limit:25})
+                .then(({items})=>ctx.aborted?null:{
+                  from:ref.from,to:ctx.pos+(ctx.state.sliceDoc(ctx.pos,ctx.pos+1)==="]"?1:0),filter:false,
+                  options:items.map((s:any)=>({label:"[@"+s.citeKey+"]",detail:s.title,type:"reference"}))
+                }).catch(()=>null);
+              const w = ctx.matchBefore(/\{\{[\p{L}\p{N}_.:-]*/u);
+              return w
+                ? {
+                    from: w.from,
+                    options: [
+                      ...v.bindings.flatMap((b:any)=>["figure","table"].includes(b.kind)
+                        ? [{label:"{{"+b.kind+":"+b.key+"}}"},{label:"{{ref:"+b.key+"}}"}]
+                        : [{label:"{{result:"+b.key+"}}"}]),
+                      {label:"{{equation:key}}",detail:ru?"В конце формулы $$…$$":"At the end of $$…$$"},
+                      ...scan(ctx.state.doc.toString()).filter(t=>t.type==="equation")
+                        .map(t=>({label:"{{eqref:"+t.key+"}}"})),
+                    ],
+                  }
+                : null;
+            },
+          ],
+        }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            dirty.current = true;
+            latest.current = update.state.doc.toString();
+            edit(latest.current);
+          }
+        }),
+      ],
+    });
+    cm.current = editor;
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        save.current();
+      }
+    };
+    window.addEventListener("keydown", key);
+    const checkpoint = setInterval(() => {
+      if (latest.current !== v.text) save.current();
+    }, 60000);
+    return () => {
+      flush();
+      clearInterval(checkpoint);
+      window.removeEventListener("keydown", key);
+      editor.destroy();
+    };
+  }, [v?.baseDigest, generation]);
+  useEffect(() => {
+    if(mode!=="both") return;
+    const source=cm.current?.scrollDOM;
+    const preview=layout.current?.querySelector<HTMLElement>(".p-preview");
+    if(!source || !preview) return;
+    const pending=new WeakMap<HTMLElement,number>();
+    const sync=(from:HTMLElement,to:HTMLElement)=>()=>{
+      const last=pending.get(from);
+      pending.delete(from);
+      if(last!==undefined && Math.abs(last-from.scrollTop)<1) return;
+      const range=from.scrollHeight-from.clientHeight;
+      if(!range || !to.clientHeight) return;
+      to.scrollTop=(to.scrollHeight-to.clientHeight)*from.scrollTop/range;
+      pending.set(to,to.scrollTop);
+    };
+    const left=sync(source,preview),right=sync(preview,source);
+    source.addEventListener("scroll",left);
+    preview.addEventListener("scroll",right);
+    left();
+    return ()=>{
+      source.removeEventListener("scroll",left);
+      preview.removeEventListener("scroll",right);
+    };
+  },[v?.baseDigest,generation,mode]);
+  useEffect(() => {
+    const timer = setTimeout(flush, 750);
+    return () => clearTimeout(timer);
+  }, [text, v]);
+  async function act(method: string, params: any = {}) {
+    if (!v || busy || merge) return;
+    lock(true);
+    error("");
+    try {
+      flush();
+      await queue.current;
+      if (dirty.current)
+        throw Error(ru ? "Конфликт сохранения" : "Save conflict");
+      const s = latest.current;
+      if (method !== "revision.save" && s !== v.text)
+        throw Error(ru ? "Сначала сохраните текст" : "Save edits first");
+      const res = await rpc("manuscript." + method, {
+        ...meta(v), ...params, ...(method === "revision.save" ? {expectedDraft: fp.current ?? null} : {}),
+      });
+      if (method === "export.source") {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(
+          new Blob([res.content], { type: "text/plain;charset=utf-8" }),
+        );
+        link.download =
+          "manuscript-r" + res.revision + "-" + params.mode + "." + res.format;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        return;
+      }
+      if (method === "revision.list") {
+        versions(res);
+        show("history");
+        return;
+      }
+      if (latest.current !== s)
+        throw Error(
+          ru
+            ? "Текст изменился во время сохранения"
+            : "Edits changed during save",
+        );
+      await load();
+    } catch (e: any) {
+      error(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  async function reconcile(merged?: string) {
+    lock(true);
+    try {
+      await queue.current;
+      if (merged === undefined) {
+        const remote = await rpc("manuscript.document.get", who);
+        const draft = await rpc("manuscript.draft.get", who);
+        compare({base: v.text, local: latest.current, remote, draft});
+        return;
+      }
+      if (!merge || merge.local !== latest.current)
+        throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      const saved = await rpc("manuscript.draft.save", {
+        ...meta(merge.remote), text: merged, previous: merge.draft?.fp,
+      });
+      if (merge.local !== latest.current)
+        throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      fp.current = saved.fp;
+      dirty.current = false;
+      latest.current = merged;
+      edit(merged);
+      set(merge.remote);
+      resetEditor(n => n + 1);
+      compare(undefined);
+      error("");
+    } catch (e: any) {
+      error(e.message);
+    } finally {
+      lock(false);
+    }
+  }
+  save.current = () =>
+    void act("revision.save", {
+      document: { ...fields(v), text: latest.current },
+    });
+  const deferredText=React.useDeferredValue(text);
+  const outline=React.useMemo(()=>manuscriptOutline(deferredText),[deferredText]);
+  if (!v) return <p>{err || "…"}</p>;
+  const preview = mode==="preview" || mode==="both" ? previewSource(deferredText,v.resolved,outline.tokens) : "";
+  return (
+    <section className="paper-editor" data-testid="paper-editor">
+      <div className="p-actions">
+        <strong>{v.title}</strong>
+        <small>
+          {v.revision === 0 ? (ru ? "Импорт · сохраните первую версию" : "Imported · save first revision") : "rev " + v.revision} {text !== v.text ? "●" : "✓"}
+        </small>
+        <button
+          disabled={busy}
+          data-testid="paper-save"
+          onClick={() => save.current()}
+        >
+          {ru ? "Сохранить" : "Save"}
+        </button>
+        <select
+          value={v.template}
+          onChange={(e) =>
+            act("document.update", {
+              document: { ...fields(v), template: e.target.value },
+            })
+          }
+        >
+          {templates.map((x) => (
+            <option key={x} value={x}>
+              {templateNames[x]}
+            </option>
+          ))}
+        </select>
+        <PaperPdf
+          projectId={d.pid}
+          key={id}
+          v={v}
+          ru={ru}
+          rpc={rpc}
+          dirty={v.revision === 0 || text !== v.text || busy}
+        />
+        <details>
+          <summary>{ru ? "Выгрузить исходник" : "Download source"}</summary>
+          {["draft", "final"].map((group) => (
+            <div key={group} className="p-actions">
+              {group === "draft"
+                ? ru
+                  ? "Черновик"
+                  : "Draft"
+                : ru
+                  ? "Финал"
+                  : "Final"}
+              {(window as any).adeptDesktop?.library&&[false,true].map(includePdf=><button key={String(includePdf)} disabled={!v.revision||busy||text!==v.text||(group==="final"&&!v.allowed)} onClick={async()=>{
+                 lock(true)
+                 try{
+                   const receipt=await (window as any).adeptDesktop.library(d.pid,"publish",{...meta(v),mode:group,includePdf})
+                   if(receipt)error((ru?"Сохранено · ":"Saved · ")+receipt.publicationId.slice(0,12))
+                 }catch(e:any){error(e.message)}finally{lock(false)}
+              }}>{ru?"Каталог":"Folder"}{includePdf?" + PDF":""}</button>)}
+              {["md", "tex", "bib"].map((format) => (
+                <button
+                  key={format}
+                  disabled={
+                    !v.revision || busy || text !== v.text || (group === "final" && !v.allowed)
+                  }
+                  onClick={() => act("export.source", { format, mode: group })}
+                >
+                  ↓ .{format}
+                </button>
+              ))}
+            </div>
+          ))}
+        </details>
+      </div>
+      <div className="p-actions">
+        {outline.headings.length>0 && <select value="" aria-label={ru?"Оглавление":"Contents"}
+          disabled={deferredText!==text} style={{maxWidth:"min(14rem,100%)"}}
+          onChange={event=>{
+            const anchor=Number(event.target.value);
+            if(!event.target.value)return;
+            show("source");
+            cm.current?.dispatch({selection:{anchor},scrollIntoView:true});
+            cm.current?.focus();
+          }}>
+          <option value="">{ru?"Оглавление":"Contents"} · {outline.headings.length}</option>
+          {outline.headings.map(h=><option value={h.at} key={h.at}>{"· ".repeat(h.depth-1)+h.label}</option>)}
+        </select>}
+        {["source", "both", "preview", "history"].map((k, i) => (
+          <button
+            key={k}
+            aria-pressed={mode === k}
+            onClick={() => (k === "history" ? act("revision.list") : show(k))}
+          >
+            {
+              (ru
+                ? ["Исходник", "Вместе", "Просмотр", "История"]
+                : ["Source", "Split", "Preview", "History"])[i]
+            }
+          </button>
+        ))}
+      </div>
+      {err && <div role="alert">{err}
+        <div className="p-actions">
+          <button data-testid="paper-compare-edits" disabled={busy} onClick={() => void reconcile()}>
+            {merge ? (ru ? "Обновить сравнение" : "Refresh comparison") : (ru ? "Сравнить правки" : "Compare edits")}
+          </button>
+          <button onClick={() => {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(new Blob([latest.current], {type:"text/markdown;charset=utf-8"}));
+            link.download = "local-draft.md";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href),1000);
+          }}>{ru ? "Скачать локальный текст" : "Download local text"}</button>
+        </div>
+      </div>}
+      {merge && <PaperConflict ru={ru} snapshot={merge} busy={busy}
+        apply={value => void reconcile(value)} cancel={() => compare(undefined)}/>}
+      {id === "oscillation" &&
+        d.projects.some(
+          (p: any) => p.projectId === d.pid && p.linkedManuscriptLab,
+        ) &&
+        v.bindings[0] && (
+          <div className="p-actions">
+            <strong>{ru ? "Учебный сценарий" : "Teaching example"}</strong>
+            {v.bindings[0].attemptId === "R1" &&
+              v.bindings[0].status === "current" && (
+                <button
+                  data-testid="lab-edit"
+                  disabled={busy}
+                  onClick={async () => {
+                    lock(true);
+                    try {
+                      await rpc("science.oscillator.editStiffness", {
+                        expectedTarget: v.bindings[0].inputRevision,
+                        stiffnessNm: 9,
+                      });
+                    } catch (e: any) {
+                      error(e.message);
+                    } finally {
+                      lock(false);
+                    }
+                  }}
+                >
+                  {ru ? "Изменить жёсткость" : "Change stiffness"} · 4 → 9 N/m
+                </button>
+              )}
+            {v.bindings[0].status === "stale" && (
+              <button
+                data-testid="lab-run"
+                disabled={busy}
+                onClick={async () => {
+                  lock(true);
+                  try {
+                    await rpc("science.oscillator.run", {
+                      attemptId: "R2",
+                      stiffnessNm: 9,
+                      updateTarget: false,
+                    });
+                  } catch (e: any) {
+                    error(e.message);
+                  } finally {
+                    lock(false);
+                  }
+                }}
+              >
+                {ru ? "Пересчитать" : "Recalculate"} · R2
+              </button>
+            )}
+            {v.bindings[0].status === "candidate_pending" && (
+              <button data-testid="lab-review" onClick={()=>d.openAttempt("R2")}>
+                {ru?"Проверить R2 в инспекторе":"Review R2 in Evidence"} →
+              </button>
+            )}
+            {v.bindings[0].status === "update_available" && (
+              <span>
+                {ru
+                  ? "Сравните предложения замены под редактором."
+                  : "Review the proposed replacements below the editor."}
+              </span>
+            )}
+            {v.bindings[0].attemptId === "R2" && (
+              <span>
+                {ru
+                  ? "Рукопись обновлена. Проверьте замечания перед экспортом."
+                  : "Manuscript updated. Check remaining issues before export."}
+              </span>
+            )}
+          </div>
+        )}
+      <PaperLibrary
+        key={v.manuscriptId}
+        replaceSnapshot={(from,to,mode,freeze)=>{
+          const editor=cm.current;
+          if(!editor || busy) throw Error(ru?"Редактор занят":"Editor busy");
+          const changes=scan(editor.state.doc.toString())
+            .filter(t=>t.type===mode && t.key===from)
+            .map(t=>({from:t.at,to:t.at+t.raw.length,insert:"{{"+(freeze?"comparison":t.type)+":"+to+"}}"}));
+          if(changes.length) editor.dispatch({changes});
+          return changes.length;
+        }}
+        projectId={d.pid}
+        rpc={rpc}
+        ru={ru}
+        refresh={() => {
+          if (latest.current === v.text) void load();
+        }}
+        insert={(s) => {
+          const editor = cm.current;
+          if (editor) {
+            editor.dispatch(editor.state.replaceSelection(s));
+            editor.focus();
+          }
+        }}
+      />
+      <div ref={layout} className="p-layout" data-mode={mode}>
+        <div ref={el} hidden={mode === "preview" || mode === "history"} />
+        {["preview", "both"].includes(mode) && <Preview source={preview} />}
+        {mode === "history" &&
+          history.map((h) => (
+            <button
+              key={h.revision}
+              onClick={() => act("revision.restore", { revision: h.revision })}
+            >
+              {ru ? "Восстановить" : "Restore"} rev {h.revision} · {h.action}
+            </button>
+          ))}
+      </div>
+      <small className="paper-counts">
+        {ru?"Слов":"Words"} {outline.words} · {ru?"Рисунков":"Figures"} {outline.figures} · {ru?"Таблиц":"Tables"} {outline.tables} · {ru?"Цитирований":"Citations"} {outline.citations}
+        {text===v.text && " · "+(ru?"Замечаний ":"Issues ")+v.issues.length}
+      </small>
+      <div className="p-actions">
+        {v.bindings.some((b: any) => b.status === "update_available") && (
+          <button
+            disabled={busy}
+            data-testid="paper-propose-all"
+            onClick={() =>
+              act("proposeUpdate", {
+                keys: v.bindings
+                  .filter((b: any) => b.status === "update_available")
+                  .map((b: any) => b.key),
+              })
+            }
+          >
+            {ru ? "Предложить все замены" : "Propose all updates"}
+          </button>
+        )}
+        {v.proposals.length > 0 && (
+          <button
+            disabled={busy}
+            data-testid="paper-confirm-all"
+            onClick={() =>
+              act("applyChangeSet", {
+                keys: v.proposals.map((b: any) => b.key),
+              })
+            }
+          >
+            {ru ? "Подтвердить все замены" : "Confirm all updates"} (
+            {v.proposals.length})
+          </button>
+        )}
+      </div>
+      {v.bindings.map((b: any) => {
+        const next = v.proposals.find((x: any) => x.key === b.key);
+        return (
+          <div className="p-actions" key={b.key}>
+            {b.attemptId} · {b.value} · {b.status}
+            {next && (
+              <>
+                {" "}
+                → {next.attemptId} · {next.value}
+                <button onClick={() => act("acceptUpdate", { key: b.key })}>
+                  {ru ? "Подтвердить" : "Confirm"}
+                </button>
+                <button onClick={() => act("keepPrevious", { key: b.key })}>
+                  {ru ? "Оставить прежнее" : "Keep previous"}
+                </button>
+              </>
+            )}
+            {b.reviewEventId && !b.historical && (
+              <details>
+                <summary>
+                  {ru ? "Историческая ссылка" : "Historical reference"}
+                </summary>
+                <form
+                  className="p-actions"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act("markHistorical", {
+                      key: b.key,
+                      reason: new FormData(e.currentTarget).get("reason"),
+                    });
+                  }}
+                >
+                  <input
+                    name="reason"
+                    required
+                    placeholder={ru ? "Основание" : "Reason"}
+                  />
+                  <button disabled={busy}>
+                    {ru ? "Сохранить как историческую" : "Mark historical"}
+                  </button>
+                </form>
+              </details>
+            )}
+            {b.status === "update_available" && (
+              <button onClick={() => act("proposeUpdate", { key: b.key })}>
+                {ru ? "Предложить замену" : "Propose update"}
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {text === v.text &&
+        v.issues.map((e: any) => (
+          <div className="p-actions" key={e.at+":"+e.code}>
+            <button
+              onClick={() => {
+                show("source");
+                cm.current?.dispatch({
+                  selection: { anchor: e.at },
+                  scrollIntoView: true,
+                });
+                cm.current?.focus();
+              }}
+            >
+              ⚠ {e.code} · {e.label}
+            </button>
+            {e.code === "CITATION_CONFLICT" && (
+              <button onClick={() => act("citation.refresh", { at: e.at })}>
+                {ru ? "Привязать текущую версию" : "Bind current version"}
+              </button>
+            )}
+            {e.code === "UNBOUND_NUMBER" && v.verifiedLocators?.length > 0 && (
+              <select
+                aria-label={(ru ? "Источник числа " : "Source for ") + e.label}
+                disabled={busy}
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) act("classify", {
+                    role: "citation", at: e.at, citationAt: Number(event.target.value),
+                  });
+                }}
+              >
+                <option value="">{ru ? "Связать с цитатой…" : "Link to citation…"}</option>
+                {v.verifiedLocators.map((s: any) => (
+                  <option key={s.at} value={s.at}>@{s.key} · {s.locator} · {s.at}</option>
+                ))}
+              </select>
+            )}
+            {e.code === "UNBOUND_NUMBER" &&
+              ["constant", "example", "structural"].map((role, i) => (
+                <button
+                  key={role}
+                  onClick={() => act("classify", { role, at: e.at })}
+                >
+                  {ru ? ["Константа", "Пример", "Служебное"][i] : role}
+                </button>
+              ))}
+          </div>
+        ))}
+    </section>
+  );
+}

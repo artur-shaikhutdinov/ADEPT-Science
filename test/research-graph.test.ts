@@ -230,7 +230,10 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
     assert.equal(cmp.left.freshness, "stale");
     assert.equal(cmp.right.published, false);
     assert.equal(cmp.right.freshness, "current");
-    assert.ok(Math.abs((cmp.primaryRatio ?? 0) - 2 / 3) < 1e-12);
+    assert.equal(cmp.primaryRatio, null);
+    assert.equal(cmp.primaryDelta, null);
+    assert.equal(cmp.primaryComparison?.reason, "open_blocking_objections");
+    assert.equal(p.compare("R2","R1").primaryComparison?.reason, "open_blocking_objections");
     assert.deepEqual(cmp.inputDiff, [{ key: "stiffnessNm", left: 4, right: 9 }]);
 
     // Resolve blocking objection -> R2 becomes eligible and can be accepted!
@@ -241,6 +244,8 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       reason: "Confirmed rtol=1e-10 error < 1e-9 m",
       resolvedByAttempt: "R2",
     });
+    const resolved = p.compare("R1","R2");
+    assert.ok(Math.abs((resolved.primaryRatio ?? 0) - 2 / 3) < 1e-12);
     // Conflicting second decision on same objection -> REVIEW_CONFLICT
     assert.throws(
       () =>

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   saveFigure: (format: string, bytes: Uint8Array, metadata: unknown) =>
     ipcRenderer.invoke("desktop:save-figure", format, bytes, metadata),
   plotPdf:(svg:string,width:number,height:number)=>ipcRenderer.invoke("desktop:plot-pdf",svg,width,height),
+  library:(pid:string,action:string,params:Record<string,unknown>)=>ipcRenderer.invoke("desktop:library",pid,action,params),
   pickDataset:(pid:string)=>ipcRenderer.invoke("desktop:dataset",pid),
   saveComparison:(pid:string,md:string,json:string,token?:string)=>ipcRenderer.invoke("desktop:comparison",pid,md,json,token),
   saveDataset:(pid:string,q:unknown)=>ipcRenderer.invoke("desktop:dataset",pid,q),

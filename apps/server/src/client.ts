@@ -286,7 +286,10 @@ export async function ensureHost(hostDir?: string): Promise<string> {
   child.unref();
   child.channel?.unref();
 
-  for (let i = 0; i < 160; i++) {
+  // Startup includes loading the scientific adapters on cold machines. Allow
+  // contention with concurrent launchers, but return as soon as IPC is ready.
+  const startupDeadline = performance.now() + 30000;
+  while (performance.now() < startupDeadline) {
     if (startupError) throw Error(startupError);
     try {
       const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });

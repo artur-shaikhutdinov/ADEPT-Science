@@ -820,7 +820,7 @@ export type NormalizedTurnEvent =
 
 export type InboxItem = {
   id: string;
-  kind: "approval" | "review" | "objection" | "plan";
+  kind: "approval" | "review" | "objection" | "plan" | "manuscript";
   projectId: string;
   projectRoot: string;
   summary: string;
@@ -830,7 +830,7 @@ export type InboxItem = {
   createdAt?: string;
   consequenceKey?: string;
   consequenceParams?: Record<string, string | number>;
-  targetTab?: "evidence" | "graph";
+  targetTab?: "evidence" | "graph" | "manuscript";
   targetAttemptId?: string;
   targetThreadId?: string;
   targetObjectId?: string;
@@ -992,7 +992,7 @@ export type GraphEdgeKind =
   | "dependsOn"
   | "cites"
   | "reviews"
-  | "binds_manuscript";
+  | "branchedFrom" | "historicalReference" | "binds_manuscript";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -1010,7 +1010,7 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "dependsOn",
   "cites",
   "reviews",
-  "binds_manuscript",
+  "branchedFrom", "historicalReference", "binds_manuscript",
 ];
 
 export type StaleExplanation = {
@@ -1212,6 +1212,15 @@ export type ComparisonAttemptSide = {
   }>;
   openObjections: ReviewObjection[];
 };
+
+// Stale results may still be compared for diagnosis. Blocking objections and
+// failed checks apply equally to the compact inspector and cross-project reports.
+export function comparisonBlocker(sides: readonly (ComparisonAttemptSide | null)[]) {
+  if (sides.some(side => side?.openObjections.length)) return "open_blocking_objections";
+  if (sides.some(side => side && (!side.checks.length || side.checks.some(c => c.blocking && !c.passed))))
+    return "failed_checks";
+  return undefined;
+}
 
 export type ComparisonReport = {
   projectId: string;
@@ -1807,7 +1816,7 @@ export const epistemicNodeRecordSchema = z.object({
           "dependsOn",
           "cites",
           "reviews",
-          "binds_manuscript",
+          "branchedFrom", "historicalReference", "binds_manuscript",
         ]),
         targetId: z.string().trim().min(1).max(256),
         direction: z.enum(["outgoing", "incoming"]).default("outgoing"),
@@ -1986,3 +1995,5 @@ export type CalibrationSpec=PlotSpecification & {model:"linear"|"quadratic"|"pow
 export type CalibrationReport={parameters:number[];covariance:number[][];n:number;rmse:number;chi2:number|null;reducedChi2:number|null;selectionDigest:string}
 export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"pdf"|"csv";width:number;height:number;dpi:number}
 export type DataOperation={id:string;state:string;rows:number}
+
+export const publicationEvents = ["ManuscriptCreated", "ManuscriptRevisionCommitted", "ManuscriptArchived", "ManuscriptRestored", "ManuscriptUpdateProposed", "ManuscriptUpdateDecided", "CitationRevisionRecorded", "CitationReadingConfirmed", "PublicationExported", "ComparisonSnapshotCreated", "ResearchBranchCreated", "LibraryAttachmentRegistered"];

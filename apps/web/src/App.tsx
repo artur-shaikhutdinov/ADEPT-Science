@@ -205,10 +205,12 @@ function AppInner() {
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
   const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
   const [rightEvidence, setRightEvidence] = React.useState<any>(null);
+  const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
   const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
+  const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
   const [deskRestore, setDeskRestore] = React.useState<{target: ScientificSelection} | null>(null);
   const [scienceEpoch,setScienceEpoch]=React.useState(0)
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
@@ -397,6 +399,10 @@ function AppInner() {
   );
 
   React.useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  React.useEffect(() => {
     document.documentElement.dataset.theme = theme;
     void window.adeptDesktop?.setTitleBarTheme?.(theme);
     try {
@@ -571,6 +577,10 @@ function AppInner() {
           );
           useAppStore.getState().setProjectStreamIds(prevPid, []);
         }
+      }
+      if (prevPid !== projectId) {
+        setGraphView(undefined);
+        setGraphFocusedNodeId(null);
       }
       activeProjectRef.current = projectId;
       setActiveProjectId(projectId);
@@ -1567,7 +1577,7 @@ function AppInner() {
         inspectorTab: targetTab,
         filter,
         scrollPosition: 0,
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         compare:
@@ -1611,7 +1621,7 @@ function AppInner() {
         inspectorTab: nextTab,
         filter,
         scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         compare:
@@ -1630,7 +1640,7 @@ function AppInner() {
       // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
       selectionRef.current.updateCurrent({
         inspectorTab: "graph",
-        graphDepth,
+        graphDepth, graphView,
         graphFullscreen,
         focusedNodeId: graphFocusedNodeId,
         filter,
@@ -1651,6 +1661,7 @@ function AppInner() {
     restoreScienceViews(sel.scienceViews)
     setScienceEpoch(v=>v+1)
     if (sel.filter !== undefined) setFilter(sel.filter);
+    setGraphView(sel.graphView);
     if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
     setGraphFullscreen(Boolean(sel.graphFullscreen));
     setGraphFocusedNodeId(sel.focusedNodeId ?? null);
@@ -2314,12 +2325,12 @@ function AppInner() {
             </div>
           )}
 
-          <DeskProvider key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
+          <DeskProvider paperTask={paperTask} clearPaperTask={() => setPaperTask(null)} key={activeProjectId} pid={activeProjectId} tid={activeThreadId} locale={locale} projects={projects} client={clientRef.current}
           manager={selectionRef.current} restore={deskRestore} historyBack={handleNavBack} historyForward={handleNavForward}
           onHistoryChange={()=>setNavVersion(v=>v+1)} epoch={scienceEpoch}
           openAttempt={id=>void handleLoadEvidence(id)} railOpen={rightRailOpen} setRailOpen={setRightRailOpen}
           back={tid=>{const th=projectThreads.find(x=>x.threadId===tid);if(th&&tid!==activeThreadId){useAppStore.getState().setActiveThreadId(activeProjectId,tid);setStreamItems(th.items)}}}
-          openGallery={async()=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind:"gallery"});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
+          openGallery={async(kind="gallery")=>{try{const p=await clientRef.current.request<any>("host.sample.open",{kind});await subscribeToProject(p.projectId);await refreshProjectState(p.projectId);setRightRailOpen(true)}catch(e){setAlert(e.message)}}}>
           <div className="workspace-body">
             {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
               <div
@@ -2460,6 +2471,7 @@ function AppInner() {
                       }
                       setRightRailOpen(true);
                       setInspectorTab(targetTab);
+                      if (item.kind === "manuscript") setPaperTask(item);
                       if (item.targetAttemptId) {
                         setSelectedAttemptId(item.targetAttemptId);
                         if (targetTab === "evidence") {
@@ -2839,6 +2851,19 @@ function AppInner() {
                   onGraphViewportChange={vp => {
                     if (activeProjectId) {
                       selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
+                    }
+                  }}
+                  graphView={graphView}
+                  onGraphView={view => {
+                    setGraphView(view);
+                    const navigation = selectionRef.current;
+                    const current = navigation.getCurrent();
+                    if (current && current.projectId === activeProjectId) {
+                      navigation.select({...current, inspectorTab:"graph", graphView:view,
+                        graphDepth, graphFullscreen, focusedNodeId:graphFocusedNodeId,
+                        scrollPosition:inspectorScrollRef.current?.scrollTop ?? 0});
+                      navigation.saveToStorage();
+                      setNavVersion(v => v + 1);
                     }
                   }}
                   graphDepth={graphDepth}
