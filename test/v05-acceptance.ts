@@ -7,7 +7,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall } from "./desktop-fixture.ts";
+import { cli, desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
 const hostDir = path.join(tmp, "host");
@@ -28,6 +28,7 @@ function record(step: string, details: Record<string, unknown>) {
   console.log("PASS " + step + " " + JSON.stringify(details));
 }
 
+let failed = true;
 try {
   // Prepare a git-backed research workspace so Diff & Plan has a real diff to inspect.
   spawnSync("git", ["init", projectDir], { windowsHide: true });
@@ -527,11 +528,12 @@ try {
   } finally {
     await win.close();
   }
+  failed = false;
 } finally {
   try {
     await hostCall(hostDir, "host.shutdown");
   } catch {}
   fs.mkdirSync(path.dirname(output), { recursive: true });
   fs.writeFileSync(output, JSON.stringify(report, null, 2) + "\n");
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 25, retryDelay: 80 });
+  removeTestDir(tmp, failed);
 }

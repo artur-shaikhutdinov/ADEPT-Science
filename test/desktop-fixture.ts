@@ -124,6 +124,25 @@ export async function desktop(
   };
 }
 
+/**
+ * Remove a suite's temporary directory. When the suite failed and ADEPT_FAILED_ARTIFACTS names a directory (CI sets it),
+ * copy it there first, so the Electron profile (IndexedDB, Local Storage, logs), the host directory and the project can
+ * be inspected after the run (FUN-01, #57).
+ */
+export function removeTestDir(dir: string, failed: boolean) {
+  const keep = process.env.ADEPT_FAILED_ARTIFACTS;
+  if (failed && keep) {
+    try {
+      const target = path.join(keep, path.basename(dir));
+      fs.cpSync(dir, target, { recursive: true, force: true, verbatimSymlinks: true });
+      console.error(`Kept the failed suite's files in ${target}`);
+    } catch (err) {
+      console.error(`Could not keep the failed suite's files: ${(err as Error).message}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+}
+
 // Protocol-v1 WS + IPC relay forwarding frames to the real HostServer in hostDir.
 export async function relay(hostDir: string) {
   const hooks = {

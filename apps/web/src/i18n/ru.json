@@ -5,6 +5,7 @@
   "status.connecting": "Подключение…",
   "status.reconnecting": "Переподключение",
   "status.disconnected": "Отключено",
+  "outbox.memoryOnly": "Решения по ревью, ожидающие подтверждения, хранятся только в памяти: окну недоступна локальная база данных ({reason}). Решение будет потеряно, если закрыть окно до подтверждения хостом.",
   "topbar.eventCount": "Событие {seq}",
   "topbar.commandPalette": "Команды",
   "topbar.runOscillator": "Запустить осциллятор",

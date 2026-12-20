@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Project } from "../packages/storage/src/index.ts";
 import { demo } from "../src/science.ts";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall, relay, until } from "./desktop-fixture.ts";
+import { cli, desktop, hostCall, relay, removeTestDir, until } from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V01 проект "));
 const archive = path.join(tmp, "baseline.json");
@@ -248,6 +248,7 @@ async function loss(mode: "before" | "after" | "changed") {
   });
 }
 
+let failed = true;
 try {
   const project = new Project(path.join(tmp, "source"));
   try {
@@ -318,8 +319,9 @@ try {
     assert.equal((await cli(hostDir, projectDir, "subscribe", ["20"])).value.events.length, 0);
     record({ scenario: "reconnect", receipt: r, observedCursors: seen });
   });
+  failed = false;
 } finally {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   fs.writeFileSync(output, JSON.stringify(report, null, 2));
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  removeTestDir(tmp, failed);
 }
