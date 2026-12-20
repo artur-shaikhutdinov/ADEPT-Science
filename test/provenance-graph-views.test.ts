@@ -32,6 +32,10 @@ test("Graph views isolate shared citations, binding targets and historical evide
   link("old","cites","ref");
   link("main","cites","ref");
   link("other","cites","ref");
+  node("evidence","snapshot");
+  link("other","historicalReference","snapshot");
+  link("old","historicalReference","snapshot");
+  assert.ok(!graphRoots(graph,"history").some(n=>n.id==="snapshot"));
   link("main","binds_manuscript","value");
   link("value","producedBy","run");
   link("run","produced","value");
@@ -44,7 +48,7 @@ test("Graph views isolate shared citations, binding targets and historical evide
   const runIds = new Set(["run","check","value","target","dataset"]);
   assert.deepEqual(graphScope(graph,"result",result,"all").ids,runIds);
   assert.deepEqual(graphScope(graph,"manuscript",main,"all").ids,new Set([...runIds,"main","ref"]));
-  assert.deepEqual(graphScope(graph,"history",old,"all").ids,new Set(["old","main","ref","value"]));
+  assert.deepEqual(graphScope(graph,"history",old,"all").ids,new Set(["old","main","ref","value","snapshot"]));
 });
 
 test("Graph hypothesis view follows branches both ways and terminates on cycles",()=>{

@@ -10,7 +10,7 @@ export function graphRoots(graph: GraphSnapshot, mode: GraphMode) {
   for (const edge of graph.edges) {
     if (edge.kind === "supersedes" || edge.kind === "branchedFrom" || edge.kind === "historicalReference") {
       revisions.add(edge.from);
-      revisions.add(edge.to);
+      if (edge.kind !== "historicalReference") revisions.add(edge.to);
       if (edge.kind === "supersedes") replaced.add(edge.to);
     }
   }
@@ -44,7 +44,7 @@ export function graphScope(graph: GraphSnapshot, mode: Scope, root: GraphNode | 
     if (!a || !b) continue;
     const historic = e.kind === "supersedes" || e.kind === "branchedFrom" || e.kind === "historicalReference";
     if (mode === "history") {
-      if (historic) {
+      if (historic && e.kind !== "historicalReference") {
         link(a.id,b.id,e.id);
         link(b.id,a.id,e.id);
       }
@@ -82,7 +82,7 @@ export function graphScope(graph: GraphSnapshot, mode: Scope, root: GraphNode | 
     // One hop of evidence per revision, without following the evidence's own history.
     const revisions = new Set(ids);
     for (const e of graph.edges) {
-      if (revisions.has(e.from) && ["binds_manuscript","cites","dependsOn","derivedFrom"].includes(e.kind)
+      if (revisions.has(e.from) && ["binds_manuscript","historicalReference","cites","dependsOn","derivedFrom"].includes(e.kind)
           && nodes.has(e.to)) {
         ids.add(e.to);
         edgeIds.add(e.id);

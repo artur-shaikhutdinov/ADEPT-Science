@@ -73,7 +73,7 @@ export function verifyPublication(
   if (tex || hashes["manuscript.pdf"]) {
     if (!hashes["manuscript.pdf"] || tex?.pdfDigest !== hashes["manuscript.pdf"] ||
         tex.sourceDigest !== hashes["manuscript.tex"] ||
-        ![tex.engineHash, tex.bundleHash].every(h => /^[a-f0-9]{64}$/.test(h)))
+        ![tex.engineHash, tex.bundleHash, ...('noticesHash' in tex ? [tex.noticesHash] : [])].every(h => /^[a-f0-9]{64}$/.test(h)))
       throw Error("Inconsistent PDF provenance");
   }
   return { verified: true, hashes };

@@ -13,7 +13,8 @@ import {
 } from "../../../packages/execution/src/sandbox-win.ts";
 
 const engineHash =
-  "736eab2af90cbdcac3585d62bf05213c0bbb6f44c6dc6b572ff11ebe7b8ab95a";
+  "fb4ceddc5d95baa4088e0f6400cbae7dd0aa72c3010d002bd3d7509d15384850";
+const noticesHash = "c73ee3770f54c2554978a2a912be04eb23468461f94c7badeaff4070c0eabe35";
 const bundleHash =
   "937f5102d659b23fe264f8869c1bd6f208174d98e0e6a7a9ae4fdfbf3b28cdae";
 const home = path.join(
@@ -35,6 +36,7 @@ export async function verifyKit(root: string, copyTo?: string) {
       await fs.writeFile(path.join(copyTo, name), data, { flag: "wx" });
   }
   await check("tectonic.exe", engineHash);
+  await check("engine-notices.txt", noticesHash);
   if (copyTo) await fs.mkdir(path.join(copyTo, "bundle"));
   for (const entry of files)
     await check(path.join("bundle", entry.file), entry.sha256);
@@ -43,7 +45,7 @@ export async function verifyKit(root: string, copyTo?: string) {
       path.join(copyTo, "bundle", "SHA256SUM"),
       bundleHash + "\n",
     );
-  return { engineHash, bundleHash, files: files.length };
+  return { engineHash, noticesHash, bundleHash, files: files.length };
 }
 let currentProbe: Promise<Awaited<ReturnType<typeof probeKit>>> | undefined;
 export function texStatus(root = home) {

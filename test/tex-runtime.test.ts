@@ -109,3 +109,13 @@ test("TeX runtime refuses unpinned resources before starting the engine", async 
   fs.writeFileSync(path.join(root, "files.json"), "[]");
   await assert.rejects(verifyKit(root), /manifest mismatch/);
 });
+
+test("TeX staging checks engine notices before loading bundle files", {skip:!engine || !bundle}, async t=>{
+  const { verifyKit }=await import("../apps/server/src/texRuntime.ts");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-tex-notices-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.copyFileSync(engine!,path.join(root,"tectonic.exe"));
+  fs.copyFileSync(path.join(bundle!,"..","files.json"),path.join(root,"files.json"));
+  fs.writeFileSync(path.join(root,"engine-notices.txt"),"changed");
+  await assert.rejects(verifyKit(root),/Invalid TeX resource engine-notices/);
+});

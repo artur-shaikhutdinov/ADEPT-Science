@@ -262,7 +262,7 @@ type CompiledPaper = {
   bytes: Buffer;
   hash: string;
   sourceDigest: string;
-  kit: { engineHash: string; bundleHash: string; files: number };
+  kit: { engineHash: string; noticesHash?: string; bundleHash: string; files: number };
 };
 
 export function paperRpc(
