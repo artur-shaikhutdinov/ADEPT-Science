@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "no-empty": "warn",
+    "typescript/no-explicit-any": "warn"
+  },
+  "overrides": [
+    {
+      "files": ["apps/server/**/*.ts"],
+      "rules": {
+        "typescript/no-floating-promises": "error"
+      }
+    }
+  ],
+  "ignorePatterns": ["dist/**", "release/**", "comparison/**", ".tools/**", "fixtures/**"]
+}

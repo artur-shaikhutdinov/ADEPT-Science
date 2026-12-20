@@ -94,6 +94,9 @@ jobs:
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 
+      - name: Lint (oxlint; warnings are reported, errors fail)
+        run: pnpm lint
+
       - name: TypeScript typecheck
         run: pnpm typecheck
 
