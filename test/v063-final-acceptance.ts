@@ -19,7 +19,7 @@ const cases:[string,Checks][]=[
   ["Editor",{electron:["PASS editor open, save and host readback","PASS concurrent draft conflict and manual merge","PASS cross-project manuscript inbox navigation","PASS live manuscript inbox stale, replacement, proposal and resolution"],layout:[]}],
   ["P1-07",{electron:["PASS live R1, independent input edit, stale, draft, R2 review and author decision","PASS linked publication PDFs for both revisions","PASS rendered PDF pages and navigation"]}],
   ["History",{unit:["Impact respects independent evidence","Superseded manuscript revisions stay in history"]}],
-  ["Citations",{unit:["BibTeX, stable source ID","DataCite checks returned DOI","arXiv Atom lookup"]}],
+  ["Citations",{unit:["BibTeX, stable source ID","Paged library search reaches late sources","DataCite checks returned DOI","arXiv Atom lookup"]}],
   ["Epistemic graph",{unit:["multi-evidence claims, cycles, and dead_end preservation","Graph views isolate shared citations","Graph hypothesis view follows branches"],electron:["PASS six provenance graph modes and navigation"]}],
   ["Plan Gate isolation",{unit:["Scenario #14: approving Plan P1"]}],
   ["Plan Gate revision",{unit:["Scenario #15: revising a plan"]}],

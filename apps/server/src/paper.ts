@@ -22,6 +22,7 @@ import {
   type ManuscriptDocument,
   type ManuscriptIssue,
 } from "../../../packages/contracts/src/paper.ts";
+import { duplicateSource, searchLibrary } from "./librarySearch.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
@@ -322,12 +323,7 @@ export function paperRpc(
   }
   const citations = () => [...sources.values()].map(data);
   if (method === "library.search" || method === "citation.list")
-    return citations().filter((c) =>
-      [c.title, c.citeKey, c.authors]
-        .join(" ")
-        .toLowerCase()
-        .includes(String(p.search ?? "").toLowerCase()),
-    );
+    return searchLibrary(project,[...sources.values()],p);
   if (method === "citation.import.preview")
     return bib(z.string().max(4000000).parse(p.text));
   if (method === "citation.exportBibTeX")
@@ -358,20 +354,7 @@ export function paperRpc(
       method === "citation.confirmReading"
         ? data(old)
         : { ...sourceInput.parse(p.source), read: [] };
-    const doi = (value: string) =>
-      value
-        .trim()
-        .toLowerCase()
-        .replace(/^https?:\/\/(dx\.)?doi\.org\//, "");
-    if (
-      citations().some(
-        (c) =>
-          c.citationId !== id &&
-          (c.citeKey === src.citeKey ||
-            (src.doi && doi(src.doi) === doi(c.doi)) ||
-            (src.arxiv && src.arxiv === c.arxiv)),
-      )
-    )
+    if (duplicateSource(project,[...sources.values()],id,src))
       conflict();
     if (method === "citation.confirmReading")
       src.read.push(z.string().trim().min(1).parse(p.locator));

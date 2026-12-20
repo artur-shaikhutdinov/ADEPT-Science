@@ -54,10 +54,26 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
     } catch(e:any){ report(e.message); }
     finally { checking(""); }
   }
-  const load = async () => set(await rpc("library.search"));
+  const [offset,page]=useState(0);
+  const [total,count]=useState(0);
+  const [size,librarySize]=useState(0);
+  const generation=React.useRef(0);
+  const currentQuery=React.useRef({search,offset});
+  currentQuery.current={search,offset};
+  const limit=25;
+  const load = async () => {
+    const id=++generation.current;
+    const response=await rpc("library.search",{...currentQuery.current,limit});
+    if(id!==generation.current) return;
+    set(response.items);
+    page(response.offset);
+    count(response.total);
+    librarySize(response.librarySize);
+  };
   useEffect(() => {
-    load().catch((e) => report(e.message));
-  }, []);
+    const timer=setTimeout(()=>load().catch((e)=>report(e.message)),search?80:0);
+    return ()=>{clearTimeout(timer);generation.current++;};
+  }, [projectId,search,offset]);
   const action = async (method: string, p: object) => {
     try {
       report("");
@@ -84,7 +100,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
   return (
     <details className="paper-library">
       <summary>
-        {ru ? "Источники" : "References"} · {records.length}
+        {ru ? "Источники" : "References"} · {size}
       </summary>
       <details onToggle={e=>{
         if(e.currentTarget.open)rpc("comparison.snapshot.list").then(listSnapshots).catch(e=>report(e.message));
@@ -107,7 +123,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
           <ComparisonRefresh id={s.snapshotId} ru={ru} rpc={rpc} replace={replaceSnapshot}/>
         </div>)}
       </details>
-      <button disabled={!records.length} onClick={async()=>{
+      <button disabled={!size} onClick={async()=>{
         try {
           const bib = await rpc("citation.exportBibTeX");
           const a=document.createElement("a");
@@ -123,6 +139,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
           projectId={projectId}
           ru={ru}
           sources={records}
+          lookup={citationId=>rpc("citation.get",{citationId})}
           reload={load}
         />
       )}
@@ -199,7 +216,8 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
         <input
           placeholder={ru ? "Поиск" : "Search"}
           value={search}
-          onChange={(e) => filter(e.target.value)}
+          maxLength={512}
+          onChange={(e) => {filter(e.target.value);page(0);}}
         />
         <input
           placeholder={
@@ -210,15 +228,12 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
         />
       </div>
       {error && <p role="alert">{error}</p>}
-      {records
-        .filter((c) =>
-          [c.title, c.citeKey, c.authors, c.doi, c.arxiv]
-            .join(" ")
-            .toLowerCase()
-            .includes(search.toLowerCase()),
-        )
-        .slice(0, 100)
-        .map((c) => (
+      {(total>limit || search) && <div className="p-actions">
+        <button disabled={!offset} onClick={()=>page(Math.max(0,offset-limit))}>{ru?"Назад":"Previous"}</button>
+        <span role="status">{total?offset+1:0}–{offset+records.length} / {total}</span>
+        <button disabled={offset+limit>=total} onClick={()=>page(offset+limit)}>{ru?"Далее":"Next"}</button>
+      </div>}
+      {records.map((c) => (
           <article key={c.citationId}>
             <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} ·
             rev {c.revision}

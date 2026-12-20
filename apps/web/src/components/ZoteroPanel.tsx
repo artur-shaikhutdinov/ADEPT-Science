@@ -13,9 +13,10 @@ type Props = {
   projectId: string;
   ru: boolean;
   sources: Source[];
+  lookup:(id:string)=>Promise<Source>;
   reload: () => Promise<void>;
 };
-export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
+export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
   const pendingKey = "adept.zotero.pending." + projectId;
   const [pending, setPending] = useState(() => localStorage.getItem(pendingKey));
   function clearPending() {
@@ -273,7 +274,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           onChange={(e) => {
             select(e.target.value);
             const linked = records.find(r=>r.key===e.target.value)?.citationId;
-            if (e.target.value) pick(sources.find(s=>s.citationId===linked)?.citationId ?? "");
+            if (e.target.value) pick(linked ?? "");
             setFiles([]);
           }}
         >
@@ -298,6 +299,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
           <option value="">
             {ru ? "Новый источник ADEPT" : "New ADEPT source"}
           </option>
+          {current && !sources.some(s=>s.citationId===current) && <option value={current}>{current}</option>}
           {sources.map((r) => (
             <option key={r.citationId} value={r.citationId}>
               {r.citeKey} · {r.title}
@@ -333,7 +335,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload }: Props) {
                     run(async () => {
                       const source = sources.find(
                         (x) => x.citationId === current,
-                      );
+                      ) ?? await lookup(current);
                       if (!source) throw Error("Select citation");
                       const result = await call("pdf.import", {
                         connection,

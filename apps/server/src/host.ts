@@ -51,6 +51,7 @@ import {
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
 import { comparisonBlocker } from "../../../packages/contracts/src/browser.ts";
+import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
 import { lookupSnapshot, replaySnapshot, snapshotInput, storeSnapshot } from "./comparisonSnapshot.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
@@ -881,6 +882,12 @@ export class HostServer {
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
+    if (req.method === "library.search" && p.limit !== undefined) {
+      const input=pageInput.parse(p);
+      const project=this.requireProject(projectId).project;
+      if(input.search.trim()) await prepareLibrarySearch(project);
+      return paperRpc(project,req.method,input);
+    }
     if (req.method === "citation.verify") {
       const {citationId,expectedRevision,provider}=metadataRequest.parse(p);
       const project=this.requireProject(projectId).project;

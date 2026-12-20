@@ -75,3 +75,30 @@ test("BibTeX, stable source ID, explicit reading and citation update", (t) => {
   assert.equal(call("citation.import.preview", {text:second}).find(r => r.citeKey === "other").arxiv, extra.arxiv);
   p.verify();
 });
+
+test("Paged library search reaches late sources, refreshes revised keys and verifies returned CAS bytes",async t=>{
+  const {prepareLibrarySearch}=await import("../apps/server/src/librarySearch.ts");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"adept-bib-page-"));
+  const project=new Project(dir);
+  t.after(()=>{project.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});});
+  for(let i=0;i<3;i++){
+    paperRpc(project,"citation.create",{citationId:"id"+i,expectedRevision:0,
+      source:{citeKey:"key"+i,title:"Paper "+i,original:"original-"+i,doi:"10.0000/item"+i}},"create"+i);
+  }
+  const page=(search:string,offset=0)=>paperRpc(project,"library.search",{search,limit:1,offset});
+  await prepareLibrarySearch(project);
+  assert.equal(page("Paper",2).items[0].citationId,"id2");
+  assert.equal(page("Paper",2).items[0].original,undefined);
+  assert.equal(page("ITEM2").total,1);
+  assert.equal(page("ITEM2").librarySize,3);
+  assert.equal(page("ITEM2",100).offset,0);
+  assert.throws(()=>paperRpc(project,"library.search",{limit:101}));
+  paperRpc(project,"citation.update",{citationId:"id2",expectedRevision:1,
+    source:{citeKey:"key2",title:"Replacement"}},"replace");
+  assert.equal(page("ITEM2").total,0);
+  assert.equal(page("replacement").items[0].revision,2);
+  const latest=String(project.events.at(-1)!.data.digest);
+  const file=path.join(project.dir,"objects","sha256",latest.slice(0,2),latest);
+  fs.writeFileSync(file,"changed");
+  assert.throws(()=>page("replacement"),/Corrupt local object/);
+});

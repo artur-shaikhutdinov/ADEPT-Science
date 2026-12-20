@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import {findCitation} from "./librarySearch.ts";
 import {mergeCitation, type SyncBase} from "./zoteroMerge.ts";
 import {materialInput, materialChange, registerMaterial} from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
@@ -444,12 +445,10 @@ export class Zotero {
       ["note", "attachment", "annotation"].includes(remote.itemType)
     )
       throw Error("Expected bibliographic record");
-    const current = paperRpc(project, "citation.list", {}).find(
-      (x: any) => x.citationId === citationId,
-    );
+    const current = findCitation(project,citationId);
     if (key && direction==="import" && !current) {
       const linked = this.linked(project,connection,server,key).citationId;
-      if (linked && paperRpc(project,"citation.list",{}).some((c:any)=>c.citationId===linked))
+      if (typeof linked==="string" && findCitation(project,linked))
         throw Error("Already linked. Select the existing ADEPT source: "+linked);
     }
     const row = key && this.receipts.prepare("SELECT fields, remoteVersion FROM sync_bases WHERE link=?")
@@ -553,7 +552,7 @@ export class Zotero {
       }
       if (!plan.revision && key) {
         const linked = this.linked(project,connection,server,key).citationId;
-        if (linked && paperRpc(project,"citation.list",{}).some((c:any)=>c.citationId===linked))
+        if (typeof linked==="string" && findCitation(project,linked))
           throw Error("Already linked. Refresh Zotero search");
       }
       if (plan.revision) {
