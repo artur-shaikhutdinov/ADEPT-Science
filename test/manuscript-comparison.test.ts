@@ -55,6 +55,10 @@ test("Linked comparisons require open, current sources while historical reports 
   assert.match(exportCurrent().content,/Linked A\/B/);
   const frozen=history().rendered;
   assert.match(frozen,/Historical A\/B/);
+  assert.match(frozen,/\d\u00a0s$/);
+  const tex=paperRpc(owner,"manuscript.export.source",{manuscriptId:"comparison",
+    baseDigest:history().baseDigest,expectedRevision:1,format:"tex",mode:"final"});
+  assert.match(tex.content,/\d~s\b/);
   assert.equal(paperInbox(owner,resolve,"open").length,0);
   open=false;
   assert.equal(live().issues[0].code,"MISSING_SOURCE");

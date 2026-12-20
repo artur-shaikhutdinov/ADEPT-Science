@@ -547,7 +547,7 @@ export function paperRpc(
           value=(accepted?"":ru?"[Черновик] ":"[Draft] ")+
             (snapshot.evidence?.some(e=>e?.educational)?ru?"[Учебный пример] ":"[Teaching example] ":"")+
             (live ? (ru?"Связанное сравнение A/B":"Linked A/B comparison") : (ru?"Исторический снимок A/B":"Historical A/B snapshot"))+" · "+t.key.slice(0,12)+
-            (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+" "+(snapshot.quantity.deltaUnit??""):
+            (snapshot.quantity?" · Δ (B − A) = "+snapshot.quantity.delta+(snapshot.quantity.deltaUnit ? "\u00a0"+snapshot.quantity.deltaUnit : ""):
             (ru?" · Изменённых строк ":" · Changed rows ")+snapshot.table.counts.changedRows);
         }
       } else if (t.type === "placeholder") issue("PLACEHOLDER");

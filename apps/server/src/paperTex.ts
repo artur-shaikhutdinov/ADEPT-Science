@@ -10,7 +10,7 @@ export const escapeTex = (s: string) =>
         "~": "\\textasciitilde{}",
         "^": "\\textasciicircum{}",
       })[c] ?? "\\" + c,
-  );
+  ).replace(/\u00a0/g, "~");
 const classes = {
   article: "{article}",
   report: "{report}",
