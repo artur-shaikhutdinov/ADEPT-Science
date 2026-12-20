@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import {findCitation} from "./librarySearch.ts";
-import {mergeCitation, type SyncBase} from "./zoteroMerge.ts";
+import {citationPatch, mergeCitation, type SyncBase} from "./zoteroMerge.ts";
 import {materialInput, materialChange, registerMaterial} from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
 import { createReadStream } from "node:fs";
@@ -51,6 +51,7 @@ type Plan = {
   revision: number;
   change: Record<string, unknown>;
   expires: number;
+  dispatch?: {scope:string; destination:string};
   baseline?: SyncBase;
   conflicts?: string[];
 };
@@ -75,6 +76,10 @@ export class Zotero {
     this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_targets (
       remote TEXT PRIMARY KEY, citationId TEXT NOT NULL
     )`);
+    this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_dispatches (
+      scope TEXT NOT NULL, destination TEXT NOT NULL, channel TEXT NOT NULL,
+      PRIMARY KEY (scope, destination)
+    )`);
     this.keys = keys;
     this.http = http;
   }
@@ -86,6 +91,18 @@ export class Zotero {
     const remote = digest(canonical([project.projectId,connection,server,key]));
     const target = this.receipts.prepare("SELECT citationId FROM sync_targets WHERE remote=?").get(remote);
     return {remote, citationId:target?.citationId};
+  }
+
+  // Desktop uses users/0 even when the Web user has a numeric ID.
+  // A personal library cannot be disambiguated across channels, so fail closed.
+  // Named Web libraries and different group IDs remain independent.
+  private sending = new Set<string>();
+  private checkDispatch(dispatch:NonNullable<Plan["dispatch"]>, channel:Connection["channel"]) {
+    if (this.sending.has(dispatch.scope)) throw Error("Zotero citation send in progress");
+    if (this.receipts.prepare(
+      "SELECT 1 FROM sync_dispatches WHERE scope=? AND (channel<>? OR destination=?)"
+    ).get(dispatch.scope, channel, dispatch.destination))
+      throw Error("Zotero citation revision already sent. Refresh the linked record.");
   }
 
   // Keep only a remote key/version or a reference to a committed citation.
@@ -119,6 +136,12 @@ export class Zotero {
     if (project.events.some(e => e.requestId === requestId))
       throw Error("Zotero request ID already committed");
     if (plan.conflicts?.length && !resolveConflicts) throw Error("Review Zotero field conflicts");
+    const {dispatch} = plan;
+    if (dispatch) {
+      if (!Object.keys(plan.change).length) throw Error("No Zotero changes to send");
+      this.checkDispatch(dispatch, plan.input.connection.channel);
+      this.sending.add(dispatch.scope);
+    }
     this.plans.delete(planId);
     const result = this.applyPlan(project, plan, requestId).then(value => {
       let receipt: unknown = value;
@@ -143,6 +166,8 @@ export class Zotero {
           this.receipts.prepare("INSERT OR REPLACE INTO sync_bases VALUES (?, ?, ?)").run(
             link, direction==="import" ? plan.version : value.version ?? null, JSON.stringify(plan.baseline));
         }
+        if (dispatch) this.receipts.prepare("INSERT INTO sync_dispatches VALUES (?, ?, ?)").run(
+          dispatch.scope, dispatch.destination, plan.input.connection.channel);
         this.receipts.prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)").run(
           operation, planId, JSON.stringify(receipt)
         );
@@ -155,7 +180,10 @@ export class Zotero {
     });
     this.running.set(operation, {planId, result});
     try { return await result; }
-    finally { this.running.delete(operation); }
+    finally {
+      this.running.delete(operation);
+      if (dispatch) this.sending.delete(dispatch.scope);
+    }
   }
 
   private async request(
@@ -446,6 +474,15 @@ export class Zotero {
     )
       throw Error("Expected bibliographic record");
     const current = findCitation(project,citationId);
+    // Reading confirmations advance the document revision but do not create a new edit.
+    const edit = direction==="send" && project.events.findLast(e=>e.type==="CitationRevisionRecorded"
+      && (e.data.data as {logicalId:string}).logicalId===citationId);
+    const dispatch = edit && current ? {
+      scope:digest(canonical([project.projectId,citationId,edit.data.digest,
+        connection.library.startsWith("users/") ? "personal" : connection.library])),
+      destination:digest(canonical([connection,server])),
+    } : undefined;
+    if (dispatch) this.checkDispatch(dispatch, connection.channel);
     if (key && direction==="import" && !current) {
       const linked = this.linked(project,connection,server,key).citationId;
       if (typeof linked==="string" && findCitation(project,linked))
@@ -454,6 +491,7 @@ export class Zotero {
     const row = key && this.receipts.prepare("SELECT fields, remoteVersion FROM sync_bases WHERE link=?")
       .get(linkId(project.projectId,connection,server,citationId,key));
     const baseFields = row ? JSON.parse(String(row.fields)) : {};
+    const patch = direction==="send" && current && remote ? citationPatch(baseFields,current,remote) : undefined;
     let change: Record<string, unknown>;
     if (direction === "import") {
       if (!remote) throw Error("Select a Zotero record");
@@ -479,8 +517,8 @@ export class Zotero {
       if (!current) throw Error("Select a project citation");
       if (remote && input.collection)
         throw Error("Select a collection only for new items");
-      change = remote
-        ? { title: current.title }
+      change = patch
+        ? patch.change
         : {
             itemType: "journalArticle",
             ...(input.collection ? { collections: [input.collection] } : {}),
@@ -495,14 +533,15 @@ export class Zotero {
               .map((name: string) => ({ creatorType: "author", name })),
           };
     }
-    const merge = mergeCitation(baseFields, current, direction==="import" ? change : {title:remote?.title},
+    const merge = patch ?? mergeCitation(baseFields, current, direction==="import" ? change : {title:remote?.title},
       direction, Boolean(key));
-    if (direction==="import") change = {...change,...merge.values};
+    if ("values" in merge && direction==="import") change = {...change,...merge.values};
     const planId = randomUUID();
     this.plans.set(planId, {
       projectId: project.projectId,
       input,
       server,
+      dispatch,
       baseline: merge.next,
       conflicts: merge.conflicts,
       revision: current?.revision ?? 0,
@@ -520,9 +559,8 @@ export class Zotero {
       before:
         direction === "import"
           ? current
-          : remote
-            ? { title: remote.title }
-            : null,
+          : patch?.before ?? null,
+      skipped: patch?.skipped,
       change,
     };
   }

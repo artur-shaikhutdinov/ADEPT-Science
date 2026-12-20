@@ -88,20 +88,31 @@ test("Separate Desktop/Web authorizations, explicit preview and version conflict
   server = "another";
   await assert.rejects(apply(instance), /instance/);
   const pending = await plan();
+  const web = {...input,connection:{ channel: "web", library: "users/1" }};
+  const secondChannel = await zotero.rpc(project,"zotero.sync.preview",web);
   assert.equal(writes, 0);
   const replay = (service: Zotero, planId: string, id = "zotero-" + planId) =>
     service.rpc(project, "zotero.sync.apply", {planId}, id);
-  const [sent, duplicate] = await Promise.all([replay(zotero, pending.planId), replay(zotero, pending.planId)]);
+  const [sent, duplicate] = await Promise.all([
+    replay(zotero, pending.planId), replay(zotero, pending.planId),
+    assert.rejects(apply(secondChannel), /send in progress/),
+  ]);
   assert.deepEqual(duplicate, sent);
   assert.equal(writes, 1);
   await assert.rejects(replay(zotero, incoming.planId, "zotero-" + pending.planId), /reused/);
   await assert.rejects(apply(pending), /Expired/);
   input.connection = { channel: "web", library: "users/1" };
+  await assert.rejects(apply(secondChannel), /already sent/);
+  await assert.rejects(plan(), /already sent/);
+  assert.equal(writes, 1);
+  // A group library is a distinct destination.
+  input.connection = { channel: "web", library: "groups/1" };
   await apply(await plan());
   assert.equal(writes, 2);
   zotero.close();
   const offline = new Zotero(keys, async () => { throw Error("Unexpected network request"); }, receipts);
   try {
+    await assert.rejects(offline.rpc(project,"zotero.sync.preview",{...web,key:undefined}), /already sent/);
     assert.deepEqual(await replay(offline, pending.planId), sent);
     assert.deepEqual(await replay(offline, unchanged.planId, "repeat-import"), again);
     assert.deepEqual(await offline.rpc(project,"zotero.sync.receipt",{planId: pending.planId}),sent);
@@ -308,4 +319,53 @@ test("Zotero remembers agreed fields across restarts and requires a reviewed con
   assert.deepEqual((await preview()).conflicts,[]);
   server = "two";
   assert.equal((await preview()).baseVersion,undefined);
+});
+
+test("Zotero patches only reviewed bibliography fields and keeps precise dates and independent remote edits", async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-patch-"));
+  const project=new Project(root);
+  const keys=new InMemoryKeychainBackend();
+  keys.set("WEB","k".repeat(32));
+  const data={itemType:"journalArticle",title:"Original",publicationTitle:"Old journal",
+    date:"2020-01-31",url:"https://example.org/a",DOI:"10.1000/test",
+    creators:[{creatorType:"author",lastName:"Smith",firstName:"A"}]};
+  const patches:unknown[]=[];
+  const service=new Zotero(keys,async (_,init)=>{
+    if(init?.method==="PATCH"){
+      assert.equal(new Headers(init.headers).get("If-Unmodified-Since-Version"),"5");
+      patches.push(JSON.parse(String(init.body)));
+      return new Response(null,{status:204});
+    }
+    return Response.json({version:5,data});
+  });
+  t.after(()=>{service.close();project.close();fs.rmSync(root,{recursive:true,force:true});});
+  const input={connection:{channel:"web",library:"users/1"},key:"ABCDEFGH",citationId:"paper"};
+  const preview=(direction="send")=>service.rpc(project,"zotero.sync.preview",{...input,direction});
+  const apply=(plan:any,resolveConflicts=false)=>service.rpc(project,"zotero.sync.apply",
+    {planId:plan.planId,resolveConflicts},crypto.randomUUID());
+  await apply(await preview("import"));
+  const edit=(expectedRevision:number,url:string)=>paperRpc(project,"citation.update",{
+    citationId:"paper",expectedRevision,source:{citeKey:"paper",title:"Original",year:"2023",
+      journal:"New journal",doi:"10.1000/new",url,authors:"Other author"}},crypto.randomUUID());
+  edit(1,"");
+  data.title="Remote edit";
+  data.DOI="";
+  const first=await preview();
+  assert.deepEqual(first.change,{publicationTitle:"New journal",DOI:"10.1000/new"});
+  assert.deepEqual(first.before,{publicationTitle:"Old journal",DOI:""});
+  assert.deepEqual(first.skipped,["title","year","url"]);
+  assert.deepEqual(first.conflicts,["doi"]);
+  await assert.rejects(apply(first),/field conflicts/);
+  assert.equal(patches.length,0);
+  await apply(first,true);
+  assert.deepEqual(patches,[first.change]);
+  paperRpc(project,"citation.confirmReading",{citationId:"paper",expectedRevision:2,locator:"p. 1"},crypto.randomUUID());
+  await assert.rejects(preview(),/already sent/);
+  edit(3,"https://example.org/b");
+  Object.assign(data,first.change,{date:"2020"});
+  const second=await preview();
+  assert.deepEqual(second.change,{date:"2023",url:"https://example.org/b"});
+  assert.deepEqual(second.conflicts,[]);
+  await apply(second);
+  assert.deepEqual(patches,[first.change,second.change]);
 });

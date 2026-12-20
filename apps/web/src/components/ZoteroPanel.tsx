@@ -389,6 +389,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             {JSON.stringify(plan.change, null, 2)}
           </pre>
           {plan.baseVersion != null && <p>{ru?"Базовая версия":"Base version"} · {plan.baseVersion}</p>}
+          {!!plan.skipped?.length && <p>{ru?"Сохранены в Zotero":"Kept in Zotero"} · {plan.skipped.join(", ")}</p>}
           {!!plan.retained?.length && <p>{ru?"Сохранены локальные правки":"Local edits retained"} · {plan.retained.join(", ")}</p>}
           {!!plan.conflicts?.length && <div role="alert">
             <strong>{ru?"Конфликт полей":"Field conflict"} · {plan.conflicts.join(", ")}</strong>
@@ -399,7 +400,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           </div>}
           <div className="p-actions">
             <button
-              disabled={busy || (!!plan.conflicts?.length && resolved!==plan.planId)}
+              disabled={busy || !Object.keys(plan.change).length || (!!plan.conflicts?.length && resolved!==plan.planId)}
               onClick={() =>
                 run(async () => {
                   try {

@@ -54,7 +54,7 @@ export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,relo
     </div>
 
     <strong>{ru?"Выбранные записи":"Selected records"} · {connection.library}</strong>
-    <p>{ru?"В Zotero можно отправить только заголовки связанных записей. Перед записью отметьте каждое изменение.":"Only linked titles can be sent to Zotero. Review and select each change before applying."}</p>
+    <p>{ru?"Проверьте заголовок, год, журнал, DOI и URL. Отметьте записи для отправки.":"Review title, year, journal, DOI and URL. Select records to send."}</p>
     <div>
       {!stage && records.map(source=>{
         const row=rows.find(x=>x.source.key===source.key);
@@ -75,6 +75,7 @@ export function ZoteroBatch({records,ru,call,connection,pending,blocked,run,relo
         {row.applied ? <p>✓ {row.applied}</p> : row.error ? <p role="alert">{row.error}</p> :
           !row.plan ? <p>{ru?"Не проверено":"Not reviewed"}</p> : <>
           <div>{row.source.title}</div>
+          {!!row.plan.skipped?.length && <p>{ru?"Сохранены в Zotero":"Kept in Zotero"} · {row.plan.skipped.join(", ")}</p>}
           {!!row.plan.retained?.length && <p>{ru?"Сохранены локальные правки":"Retained local changes"} · {row.plan.retained.join(", ")}</p>}
           {!fields(row.plan).length && <p>{ru?"Нет изменений":"No changes"}</p>}
           <dl>{fields(row.plan).map(([field,value])=>{
