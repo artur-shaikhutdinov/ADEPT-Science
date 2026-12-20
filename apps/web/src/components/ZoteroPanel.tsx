@@ -116,7 +116,9 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             }
             await reload();
             clearPending();
-            notify((ru ? "Подтверждено · " : "Confirmed · ") + (result.key || result.citeKey));
+            notify(result.reconciled
+              ? (ru ? "Поля совпали при повторном чтении · " : "Fields matched on readback · ") + result.key
+              : (ru ? "Подтверждено · " : "Confirmed · ") + (result.key || result.citeKey));
           })}>{ru ? "Проверить квитанцию" : "Check receipt"}</button>
           <button onClick={clearPending}>{ru ? "Закрыть предупреждение" : "Dismiss warning"}</button>
         </div>

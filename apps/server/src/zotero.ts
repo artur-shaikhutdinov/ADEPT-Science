@@ -83,6 +83,9 @@ export class Zotero {
       scope TEXT NOT NULL, destination TEXT NOT NULL, channel TEXT NOT NULL,
       PRIMARY KEY (scope, destination)
     )`);
+    this.receipts.exec(`CREATE TABLE IF NOT EXISTS sync_patch_checks (
+      operation TEXT PRIMARY KEY, planId TEXT NOT NULL, probe TEXT NOT NULL
+    )`);
     this.keys = keys;
     this.http = http;
   }
@@ -106,6 +109,39 @@ export class Zotero {
       "SELECT 1 FROM sync_dispatches WHERE scope=? AND (channel<>? OR destination=?)"
     ).get(dispatch.scope, channel, dispatch.destination))
       throw Error("Zotero citation revision already sent. Refresh the linked record.");
+  }
+
+  // A lost response can be reconciled by reading an existing object. This
+  // confirms its state, not who edited it. Never infer identity from a title.
+  private async checkPatch(operation:string,planId:string) {
+    const row=this.receipts.prepare("SELECT planId,probe FROM sync_patch_checks WHERE operation=?").get(operation);
+    if(!row) return null;
+    if(row.planId!==planId) throw Error("Zotero request ID reused for a different preview");
+    const probe=JSON.parse(String(row.probe));
+    const connection=config.parse(probe.connection);
+    const key=objectKey.parse(probe.key);
+    const {base,headers,server}=await this.access(connection);
+    if(server!==probe.server) throw Error("Zotero instance changed");
+    const route=connection.library+(probe.collection?"/collections/":"/items/")+key;
+    const res=await this.request(base,route,headers);
+    const remote=await res.json();
+    if(remote.key!==key || !Number.isSafeInteger(remote.version) || remote.version<=probe.version ||
+       !remote.data || !probe.fields.every((k:string)=>Object.hasOwn(remote.data,k)) ||
+       digest(canonical(Object.fromEntries(probe.fields.map((k:string)=>[k,remote.data[k]]))))!==probe.expected)
+      throw Error("Zotero conflict. Review the remote record before retrying.");
+    const receipt={key,version:remote.version,reconciled:true};
+    this.receipts.exec("BEGIN IMMEDIATE");
+    try {
+      if(probe.dispatch) this.receipts.prepare("INSERT OR IGNORE INTO sync_dispatches VALUES (?, ?, ?)").run(
+        probe.dispatch.scope,probe.dispatch.destination,connection.channel);
+      this.receipts.prepare("INSERT OR IGNORE INTO sync_receipts VALUES (?, ?, ?)").run(operation,planId,JSON.stringify(receipt));
+      this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
+      this.receipts.exec("COMMIT");
+    } catch(error) {
+      this.receipts.exec("ROLLBACK");
+      throw error;
+    }
+    return receipt;
   }
 
   // Keep only a remote key/version or a reference to a committed citation.
@@ -133,7 +169,9 @@ export class Zotero {
       if (!entry) throw Error("Missing imported citation revision");
       return JSON.parse(project.bytes(receipt.citationDigest).toString());
     }
-    if (lookupOnly) return null;
+    if (lookupOnly) return this.checkPatch(operation,planId);
+    if(this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE operation=?").get(operation))
+      throw Error("Zotero patch awaiting reconciliation");
     const plan = this.plans.get(planId);
     if (!plan || plan.projectId !== project.projectId) throw Error("Expired Zotero plan");
     if (project.events.some(e => e.requestId === requestId))
@@ -146,7 +184,7 @@ export class Zotero {
       this.sending.add(dispatch.scope);
     }
     this.plans.delete(planId);
-    const result = this.applyPlan(project, plan, requestId).then(value => {
+    const result = this.applyPlan(project, plan, requestId, operation, planId).then(value => {
       let receipt: unknown = value;
       if (plan.input.direction === "import" && "parent" in plan.input) {
         receipt = {materialId:value.attachmentId};
@@ -179,6 +217,7 @@ export class Zotero {
         this.receipts.prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)").run(
           operation, planId, JSON.stringify(receipt)
         );
+        this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
         this.receipts.exec("COMMIT");
       } catch (error) {
         this.receipts.exec("ROLLBACK");
@@ -580,7 +619,7 @@ export class Zotero {
     };
   }
 
-  private async applyPlan(project: Project, plan: Plan, requestId: string) {
+  private async applyPlan(project: Project, plan: Plan, requestId: string, operation:string, planId:string) {
     const { connection, key, direction } = plan.input;
     const collection = "kind" in plan.input && plan.input.kind === "collection";
     const citationId =
@@ -627,13 +666,20 @@ export class Zotero {
       if (current.revision !== plan.revision) throw Error("Citation changed");
     }
     if (key) {
+      this.receipts.prepare("INSERT INTO sync_patch_checks VALUES (?, ?, ?)").run(operation,planId,
+        JSON.stringify({connection,server,key,collection,version:plan.version,dispatch:plan.dispatch,
+          fields:Object.keys(plan.change),expected:digest(canonical(plan.change))}));
       const res = await this.request(
         base,
         route + "/" + key,
         { ...headers, "If-Unmodified-Since-Version": String(plan.version) },
         "PATCH",
         plan.change,
-      );
+      ).catch(error=>{
+        if(/^Zotero (HTTP (401|403|412|429)|Backoff)$/.test(error.message))
+          this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
+        throw error;
+      });
       const version = res.headers.get("Last-Modified-Version");
       return { key, version: version === null ? null : z.string().regex(/^\d+$/).parse(version) };
     }

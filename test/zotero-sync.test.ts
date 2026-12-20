@@ -369,3 +369,44 @@ test("Zotero patches only reviewed bibliography fields and keeps precise dates a
   await apply(second);
   assert.deepEqual(patches,[first.change,second.change]);
 });
+
+test("Zotero recovers a lost PATCH response after restart by exact readback without resending", async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"adept-readback-"));
+  const project=new Project(path.join(root,"project"));
+  const db=path.join(root,"receipts.sqlite");
+  const keys=new InMemoryKeychainBackend();
+  keys.set("WEB","w".repeat(32));
+  const key="ABCDEFGH";
+  let writes=0, reads=0, version=5, name="Old";
+  const mock:typeof fetch=async (_,init)=>{
+    if(init?.method==="PATCH"){
+      writes++;
+      throw Error("lost response");
+    }
+    reads++;
+    return Response.json({key,version,data:{name}});
+  };
+  let service=new Zotero(keys,mock,db);
+  t.after(()=>{service.close();project.close();fs.rmSync(root,{recursive:true,force:true});});
+  const input={connection:{channel:"web",library:"users/1"},direction:"send",kind:"collection",key,name:"Revised"};
+  const {planId}=await service.rpc(project,"zotero.sync.preview",input);
+  const apply=()=>service.rpc(project,"zotero.sync.apply",{planId},"zotero-"+planId);
+  await assert.rejects(apply(),/lost response/);
+  service.close();
+  service=new Zotero(keys,mock,db);
+  const check=()=>service.rpc(project,"zotero.sync.receipt",{planId});
+  await assert.rejects(apply(),/awaiting reconciliation/);
+  name=input.name;
+  await assert.rejects(check(),/conflict/);
+  version++;
+  name="Unrelated";
+  await assert.rejects(check(),/conflict/);
+  name=input.name;
+  const expected={key,version,reconciled:true};
+  assert.deepEqual(await check(),expected);
+  const count=reads;
+  assert.deepEqual(await check(),expected);
+  assert.deepEqual(await apply(),expected);
+  assert.equal(reads,count);
+  assert.equal(writes,1);
+});
