@@ -28,6 +28,20 @@ test("Publication plot preserves missing data gaps, an isolated observation and 
   assert.doesNotMatch(log,/NaN|Infinity|qbezier/);
 });
 
+test("Long PDF series retain a single spike and never draw across a missing value", () => {
+  const x = Array.from({length: 150001}, (_,i)=>i);
+  const y = x.map(i => i===70001 ? null : i===10001 ? 99 : 1);
+  const tex = plotExcerpt({
+    schema:"adept.plot.v1", title:"Signal",
+    xAxis:{label:"Time", semanticId:"time", unit:"s"}, yAxis:{label:"Signal", semanticId:"signal", unit:"V"},
+    series:[{label:"measurement", id:"m", x, y}]
+  }, "Signal");
+  const count = Number(tex.match(/sampled (\d+)\/150000/)?.[1]);
+  assert.ok(count > 0 && count <= 4000);
+  assert.equal(tex.match(/\\qbezier/g)?.length, count-2);
+  assert.ok(tex.includes("(16.002,110.000)"));
+});
+
 test("Table excerpt bounds rows and escapes all user-controlled fields", () => {
   const tex = tableExcerpt(
     {

@@ -58,16 +58,35 @@ export function tableExcerpt(
 }
 
 // Render a named data series and its vertical uncertainty. Never bridge missing observations.
-export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
+export function plotExcerpt(plot: ScientificPlotPayload, title: string, ru = false) {
   const series = plot.series.find((s) => s.role === "data") ?? plot.series[0];
-  if (series.x.length > 4000) return "";
+  // Preserve endpoints and extrema of both axes and uncertainty bounds in
+  // source order. Track contiguous runs before sampling to preserve gaps.
+  type Point = {x:number; y:number; i:number; bounds:number[]; run:number};
+  const points: Point[] = [];
+  const stride = series.x.length > 4000 ? Math.ceil(series.x.length / 500) : 1;
+  const bucket: Point[] = [];
+  const measures = [
+    (p:Point)=>p.x, (p:Point)=>-p.x, (p:Point)=>p.y, (p:Point)=>-p.y,
+    (p:Point)=>p.bounds[0] ?? p.y, (p:Point)=>-(p.bounds[1] ?? p.y)
+  ];
+  function flush() {
+    if (!bucket.length) return;
+    const selected = new Set([bucket[0], bucket[bucket.length-1]]);
+    for (const value of measures)
+      selected.add(bucket.reduce((a,b)=>value(a)<=value(b) ? a : b));
+    points.push(...[...selected].sort((a,b)=>a.i-b.i));
+    bucket.length=0;
+  }
+  let run=0, last=-1, validCount=0;
   const logX=plot.xAxis.scale==="log", logY=plot.yAxis.scale==="log";
   const valid=(v:number,log:boolean)=>Number.isFinite(v) && (!log || v>0);
   let excluded=0, omittedBars=0;
-  const points = series.y.flatMap((y, i) => {
-    if(y==null) return [];
+  series.y.forEach((y, i) => {
+    if (stride>1 && i%stride===0) flush();
+    if(y==null) return;
     const x=series.x[i];
-    if(!valid(x,logX)||!valid(y,logY)){excluded++;return [];}
+    if(!valid(x,logX)||!valid(y,logY)){excluded++;return;}
     const err=series.yErr?.[i];
     const low=err==null?series.yLow?.[i]:y-err;
     const high=err==null?series.yHigh?.[i]:y+err;
@@ -76,8 +95,12 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
       if(valid(low,logY)&&valid(high,logY)) bounds=[low,high];
       else omittedBars++;
     }
-    return [{x,y,i,bounds}];
+    if (last+1!==i) run++;
+    last=i;
+    validCount++;
+    (stride===1 ? points : bucket).push({x,y,i,bounds,run});
   });
+  flush();
   if (!points.length) return "";
   function axis(values: number[], extent: number, log:boolean) {
     let lo = Math.min(...values), hi = Math.max(...values);
@@ -116,13 +139,13 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
       if(hi>lo) lines.push("\\put"+pair(a,lo)+"{\\line(0,1){"+(hi-lo).toFixed(3)+"}}");
       for(const bound of [lo,hi]) lines.push("\\put"+pair(a-1,bound)+"{\\line(1,0){2}}");
     }
-    if (prev && prev.i + 1 === p.i) {
+    if (prev && prev.run === p.run) {
       const c = x.map(prev.x),
         d = y.map(prev.y);
       lines.push(
         "\\qbezier" + pair(c, d) + pair((a + c) / 2, (b + d) / 2) + pair(a, b),
       );
-    } else if (points[i + 1]?.i !== p.i + 1) {
+    } else if (points[i + 1]?.run !== p.run) {
       lines.push("\\put" + pair(a, b) + "{\\circle*{2}}");
     }
   }
@@ -130,6 +153,7 @@ export function plotExcerpt(plot: ScientificPlotPayload, title: string) {
     "\\end{picture}}",
     "\\caption{" + escapeTex(title + " — " + series.label +
       (logX?" · log X":"")+(logY?" · log Y":"")+
+      (points.length<validCount ? (ru?" · прорежено ":" · sampled ")+points.length+"/"+validCount : "")+
       (excluded?" · excluded: "+excluded:"")+(omittedBars?" · omitted intervals: "+omittedBars:"")) + "}\\end{figure}",
   );
   return lines.join("\n");
@@ -187,7 +211,7 @@ export function paperAssets(
         const shown=(plot.series.find(s=>s.role==="data")??plot.series[0]).x.length;
         const caption=typeof total==="number" && total>shown
           ? b.value+(ru?" · прорежено ":" · sampled ")+shown+"/"+total : b.value;
-        sections.push(plotExcerpt(plot,caption));
+        sections.push(plotExcerpt(plot,caption,ru));
       }
     else
       sections.push(
