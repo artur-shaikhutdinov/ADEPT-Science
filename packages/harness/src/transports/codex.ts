@@ -268,11 +268,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         .requestApproval({ approvalId, toolName, summary, raw: pkt.params })
         .then(decision => {
           const mapped =
-            decision === "allow-session"
-              ? "acceptForSession"
-              : decision === "allow-once"
-                ? "accept"
-                : "decline";
+            decision === "allow-session" ? "acceptForSession" : decision === "allow-once" ? "accept" : "decline";
           this.send({ id: pkt.id, result: { decision: mapped } });
         })
         .catch(() => {

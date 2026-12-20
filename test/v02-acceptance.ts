@@ -63,15 +63,16 @@ try {
   spawnSync("git", ["-C", root, "commit", "-m", "baseline"], { windowsHide: true });
 
   // 1. Dirty tracked script + untracked input frozen at launch, mutated immediately, then restored.
-  const dirtyScript = [
-    "import json, math, os, pathlib, time",
-    "time.sleep(0.25)",
-    "inp = json.loads((pathlib.Path(os.environ['ADEPT_INPUT_DIR']) / 'case.json').read_text(encoding='utf-8'))",
-    "period = 2.0 * math.pi * math.sqrt(inp['massKg'] / inp['stiffnessNm'])",
-    "out = {'period': period, 'stiffnessNm': inp['stiffnessNm']}",
-    "(pathlib.Path(os.environ['ADEPT_OUTPUT_DIR']) / 'summary.json').write_text(json.dumps(out), encoding='utf-8')",
-    "print(f'PERIOD={period:.12f}', flush=True)",
-  ].join("\n") + "\n";
+  const dirtyScript =
+    [
+      "import json, math, os, pathlib, time",
+      "time.sleep(0.25)",
+      "inp = json.loads((pathlib.Path(os.environ['ADEPT_INPUT_DIR']) / 'case.json').read_text(encoding='utf-8'))",
+      "period = 2.0 * math.pi * math.sqrt(inp['massKg'] / inp['stiffnessNm'])",
+      "out = {'period': period, 'stiffnessNm': inp['stiffnessNm']}",
+      "(pathlib.Path(os.environ['ADEPT_OUTPUT_DIR']) / 'summary.json').write_text(json.dumps(out), encoding='utf-8')",
+      "print(f'PERIOD={period:.12f}', flush=True)",
+    ].join("\n") + "\n";
   const untrackedCase = JSON.stringify({ massKg: 1.0, stiffnessNm: 9.0 }) + "\n";
   fs.writeFileSync(path.join(root, "oscillator_run.py"), dirtyScript);
   fs.writeFileSync(path.join(root, "case.json"), untrackedCase);
@@ -153,12 +154,18 @@ try {
   assert.equal(cancelStart.status, 0);
   const hostCancelPid = Number(cancelStart.value.pid);
   const pidNamespaced = cancelStart.value.sandbox?.driver === "bwrap";
-  let pR = 0, pC = 0, pG = 0;
+  let pR = 0,
+    pC = 0,
+    pG = 0;
   for (let i = 0; i < 200; i++) {
     const txt = cli(root, "run-logs", "v02-cancel-1", "stdout", "0", "4096").value.text as string;
-    const mR = txt.match(/R=(\d+)/), mC = txt.match(/C=(\d+)/), mG = txt.match(/G=(\d+)/);
+    const mR = txt.match(/R=(\d+)/),
+      mC = txt.match(/C=(\d+)/),
+      mG = txt.match(/G=(\d+)/);
     if (mR && mC && mG) {
-      pR = Number(mR[1]); pC = Number(mC[1]); pG = Number(mG[1]);
+      pR = Number(mR[1]);
+      pC = Number(mC[1]);
+      pG = Number(mG[1]);
       break;
     }
     await pause(40);
@@ -232,7 +239,11 @@ try {
   );
   assert.equal(blockedRetry.status, 1);
   assert.equal(blockedRetry.value.code, "ATTEMPT_UNCERTAIN");
-  record({ scenario: "uncertain-attempt-no-silent-relaunch", lifecycle: unk.value.lifecycle, retryCode: blockedRetry.value.code });
+  record({
+    scenario: "uncertain-attempt-no-silent-relaunch",
+    lifecycle: unk.value.lifecycle,
+    retryCode: blockedRetry.value.code,
+  });
 
   // 4. Export, restore into clean folder, verify hashes and CAS-backed logs.
   const archive = path.join(base, "v02-export.json");

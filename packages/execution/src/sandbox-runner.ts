@@ -32,9 +32,7 @@ export type SandboxedScriptRunResult = {
   runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string };
 };
 
-export async function runSandboxedScriptOnce(
-  opts: SandboxedScriptRunOptions,
-): Promise<SandboxedScriptRunResult> {
+export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): Promise<SandboxedScriptRunResult> {
   const grant = normalizeSandboxGrant({
     network: "deny",
     timeoutMs: 30_000,

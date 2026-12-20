@@ -26,9 +26,7 @@ for (const size of process.argv.slice(2).map(Number)) {
           seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
           const x = j / 1048576;
           chunk +=
-            [x, 1 + 2 * x + (seed / 4294967296) * 0.001, 0.001, "sensor-" + j + "-"]
-              .join(",")
-              .padEnd(1023, "X") + "\n";
+            [x, 1 + 2 * x + (seed / 4294967296) * 0.001, 0.001, "sensor-" + j + "-"].join(",").padEnd(1023, "X") + "\n";
         }
         fs.writeSync(fd, chunk);
       }
@@ -42,7 +40,7 @@ for (const size of process.argv.slice(2).map(Number)) {
     const dataset = await call("dataset.import.commit", {
       ...token,
       options: { format: "csv", header: false },
-      columns: ["x", "y", "sigma", "note"].map((id) => ({
+      columns: ["x", "y", "sigma", "note"].map(id => ({
         id,
         label: id,
         type: id === "note" ? "string" : "number",
@@ -76,7 +74,7 @@ for (const size of process.argv.slice(2).map(Number)) {
     mark("fit");
     assert.ok((await rerunCalibration(p, result.attemptId, "repeat")).passed);
     mark("repeat");
-    const fig = p.results.get(result.attemptId)!.artifacts.find((a) => a.kind === "figure")!;
+    const fig = p.results.get(result.attemptId)!.artifacts.find(a => a.kind === "figure")!;
     fs.writeFileSync(path.join(dir, "result.svg"), p.bytes(fig.digest));
     await call("data.export", { ...q, dest: path.join(dir, "out.csv") });
     mark("csv");
@@ -95,7 +93,7 @@ for (const size of process.argv.slice(2).map(Number)) {
     }
     mark("corruption");
     const op = call("table.statistics", q);
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise(r => setTimeout(r, 100));
     await call("data.operation.cancel", {});
     await assert.rejects(op);
     mark("cancel");

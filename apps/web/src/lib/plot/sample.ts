@@ -36,7 +36,7 @@ export function sample(points: number[][], budget: number) {
   }
   return Array.from(indices)
     .sort((a, b) => a - b)
-    .map((i) => points[i]);
+    .map(i => points[i]);
 }
 export function extent(values: number[]) {
   let lo = Infinity,
@@ -59,6 +59,6 @@ export function save(file: string, b: Blob) {
 }
 export async function sha(blob: Blob) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())))
-    .map((x) => x.toString(16).padStart(2, "0"))
+    .map(x => x.toString(16).padStart(2, "0"))
     .join("");
 }

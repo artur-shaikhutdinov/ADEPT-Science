@@ -15,12 +15,15 @@ const live = args.includes("--live");
 const onlyIdx = args.indexOf("--only");
 const onlySet =
   onlyIdx >= 0 && args[onlyIdx + 1]
-    ? new Set(args[onlyIdx + 1].split(",").map(s => s.trim()).filter(Boolean))
+    ? new Set(
+        args[onlyIdx + 1]
+          .split(",")
+          .map(s => s.trim())
+          .filter(Boolean),
+      )
     : null;
 const outIdx = args.indexOf("--out");
-const outPath = path.resolve(
-  outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "release/v03-live-probe.json",
-);
+const outPath = path.resolve(outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "release/v03-live-probe.json");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-live-probe-"));
 const hostDir = path.join(tmp, "host");
@@ -95,7 +98,9 @@ try {
         entry.liveStreamed = res.outcome === "completed" && String(res.text || "").includes("ADEPT_V03_OK");
         entry.liveDeltaCount = deltas.length;
         entry.liveWireCount = wire.length;
-        entry.liveTextSample = String(res.text || "").trim().slice(0, 120);
+        entry.liveTextSample = String(res.text || "")
+          .trim()
+          .slice(0, 120);
         if (res.error) entry.liveError = res.error;
       } catch (err) {
         entry.liveOutcome = "failed";

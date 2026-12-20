@@ -7,15 +7,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const execFileAsync = promisify(execFile);
-import {
-  DEFAULT_PERMISSION_MODE,
-  PROTOCOL_VERSION,
-  type HarnessProfile,
-} from "../packages/contracts/src/index.ts";
-import {
-  BUILTIN_HARNESS_PROFILES,
-  probeHarnessProfile,
-} from "../packages/harness/src/index.ts";
+import { DEFAULT_PERMISSION_MODE, PROTOCOL_VERSION, type HarnessProfile } from "../packages/contracts/src/index.ts";
+import { BUILTIN_HARNESS_PROFILES, probeHarnessProfile } from "../packages/harness/src/index.ts";
 import {
   MOCK_ACP_SCRIPT,
   MOCK_CODEX_SCRIPT,
@@ -153,9 +146,7 @@ async function main() {
   const catalogMatrix = BUILTIN_HARNESS_PROFILES.map((profile: HarnessProfile) => {
     const probe = probeHarnessProfile(profile, { checkVersion: false });
     const conformancePassed =
-      profile.transport === "codex-app-server"
-        ? codexConformance.passed
-        : acpConformance.passed;
+      profile.transport === "codex-app-server" ? codexConformance.passed : acpConformance.passed;
     return {
       id: profile.id,
       name: profile.name,
@@ -185,7 +176,9 @@ async function main() {
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, "v03-harness-matrix.json");
   fs.writeFileSync(outPath, JSON.stringify(matrix, null, 2) + "\n");
-  console.log(`V-03 acceptance passed (${protocolChecks.length} protocol checks, 2 conformance suites, 10 built-in harnesses).`);
+  console.log(
+    `V-03 acceptance passed (${protocolChecks.length} protocol checks, 2 conformance suites, 10 built-in harnesses).`,
+  );
   console.log(`Matrix written to ${outPath}`);
 }
 

@@ -12,13 +12,9 @@ import {
   digest,
   normalizeResultManifest,
   resultManifestV2Schema,
-
   type ResultManifestV2,
 } from "../packages/contracts/src/index.ts";
-import {
-  createProjectState,
-  propagateStaleFrom,
-} from "../packages/domain/src/index.ts";
+import { createProjectState, propagateStaleFrom } from "../packages/domain/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { HostServer, HostClient } from "../apps/server/src/index.ts";
@@ -113,7 +109,13 @@ test("V-06.1 ResultManifest v2 validation, normalization, and generalized review
             blocking: true,
           },
         ],
-        execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: sourceHash, environmentDigest: envHash },
+        execution: {
+          engineId: "adept.script.node",
+          engineVersion: process.version,
+          entrypoint: "fixture.mjs",
+          sourceDigest: sourceHash,
+          environmentDigest: envHash,
+        },
         reproducibility: {
           criterion: "numerical",
           conditions: ["deterministic_local"],
@@ -167,7 +169,6 @@ test("V-06.1 ResultManifest v2 validation, normalization, and generalized review
     } finally {
       reopened.close();
     }
-
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -305,8 +306,24 @@ test("V-06.1 Epistemic graph typed stale propagation, multi-evidence claims, cyc
 
     // Cycle safety unit test directly on pure domain state
     const st = createProjectState("00000000-0000-0000-0000-000000000001");
-    st.nodes.set("n:a", { id: "n:a", kind: "derivation", label: "A", freshness: "current", createdSeq: 1, updatedSeq: 1, data: {} });
-    st.nodes.set("n:b", { id: "n:b", kind: "derivation", label: "B", freshness: "current", createdSeq: 1, updatedSeq: 1, data: {} });
+    st.nodes.set("n:a", {
+      id: "n:a",
+      kind: "derivation",
+      label: "A",
+      freshness: "current",
+      createdSeq: 1,
+      updatedSeq: 1,
+      data: {},
+    });
+    st.nodes.set("n:b", {
+      id: "n:b",
+      kind: "derivation",
+      label: "B",
+      freshness: "current",
+      createdSeq: 1,
+      updatedSeq: 1,
+      data: {},
+    });
     st.edges.set("e1", { id: "e1", kind: "dependsOn", from: "n:b", to: "n:a", createdSeq: 1 });
     st.edges.set("e2", { id: "e2", kind: "dependsOn", from: "n:a", to: "n:b", createdSeq: 1 });
     const marked = propagateStaleFrom(st, "n:a", 2, "cycle test");
@@ -340,11 +357,21 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         const goodSrcHash = p.put(goodSrc);
         const goodArtHash = p.put(Buffer.from('{"value":12}\n', "utf8"));
 
-        p.commit({ requestId: "t/1", type: "BindingTargetChanged", data: { bindingId: "demo.product", target: inputHash } });
+        p.commit({
+          requestId: "t/1",
+          type: "BindingTargetChanged",
+          data: { bindingId: "demo.product", target: inputHash },
+        });
         p.commit({
           requestId: "g/start",
           type: "RunRequested",
-          data: { attempt: "GOOD1", bindingId: "demo.product", target: inputHash, source: goodSrcHash, environment: envHash },
+          data: {
+            attempt: "GOOD1",
+            bindingId: "demo.product",
+            target: inputHash,
+            source: goodSrcHash,
+            environment: envHash,
+          },
         });
         p.finishV2("g/finish", {
           schema: 2,
@@ -398,7 +425,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         p.commit({
           requestId: "bit/start",
           type: "RunRequested",
-          data: { attempt: "BIT1", bindingId: "demo.product", target: inputHash, source: goodSrcHash, environment: envHash },
+          data: {
+            attempt: "BIT1",
+            bindingId: "demo.product",
+            target: inputHash,
+            source: goodSrcHash,
+            environment: envHash,
+          },
         });
         p.finishV2("bit/finish", {
           schema: 2,
@@ -448,7 +481,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         p.commit({
           requestId: "stat/start",
           type: "RunRequested",
-          data: { attempt: "STAT1", bindingId: "demo.product", target: inputHash, source: statSrcHash, environment: envHash },
+          data: {
+            attempt: "STAT1",
+            bindingId: "demo.product",
+            target: inputHash,
+            source: statSrcHash,
+            environment: envHash,
+          },
         });
         p.finishV2("stat/finish", {
           schema: 2,
@@ -498,7 +537,13 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
         p.commit({
           requestId: "b/start",
           type: "RunRequested",
-          data: { attempt: "BAD1", bindingId: "demo.product", target: inputHash, source: goodSrcHash, environment: envHash },
+          data: {
+            attempt: "BAD1",
+            bindingId: "demo.product",
+            target: inputHash,
+            source: goodSrcHash,
+            environment: envHash,
+          },
         });
         p.finishV2("b/finish", {
           schema: 2,
@@ -583,13 +628,10 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
       assert.equal(cliParsed.attemptId, "GOOD1");
 
       await assert.rejects(
-        () =>
-          client.request(
-            "project.rerunVerify",
-            { attemptId: "BAD1" },
-            { projectId: reopened.projectId },
-          ),
-        (err: any) => err?.failure?.code === "REPRODUCIBILITY_FAILED" || /REPRODUCIBILITY_FAILED|Numerical reproduction failed/.test(String(err?.message)),
+        () => client.request("project.rerunVerify", { attemptId: "BAD1" }, { projectId: reopened.projectId }),
+        (err: any) =>
+          err?.failure?.code === "REPRODUCIBILITY_FAILED" ||
+          /REPRODUCIBILITY_FAILED|Numerical reproduction failed/.test(String(err?.message)),
       );
     } finally {
       client.close();
@@ -718,9 +760,15 @@ test("V-06.1.1 P0-1: Metrology engine mixed-unit SI normalization (m/cm, kg/g, P
   const expectedUnc = Math.sqrt(0.01 ** 2 + 0.01 ** 2);
   assert.ok(Math.abs(mCmBase.value - 2.0) < 1e-9, `Expected 2.0 m, got ${mCmBase.value}`);
   assert.equal(mCmBase.unit, "meter");
-  assert.ok(Math.abs(mCmBase.uncertaintyGUM - expectedUnc) < 1e-6, `Expected GUM ${expectedUnc}, got ${mCmBase.uncertaintyGUM}`);
+  assert.ok(
+    Math.abs(mCmBase.uncertaintyGUM - expectedUnc) < 1e-6,
+    `Expected GUM ${expectedUnc}, got ${mCmBase.uncertaintyGUM}`,
+  );
   assert.ok(Math.abs(mCmBase.mcMean - 2.0) < 0.005, `Expected MC mean ~2.0, got ${mCmBase.mcMean}`);
-  assert.ok(Math.abs(mCmBase.uncertaintyMC - expectedUnc) < 0.002, `Expected MC std ~${expectedUnc}, got ${mCmBase.uncertaintyMC}`);
+  assert.ok(
+    Math.abs(mCmBase.uncertaintyMC - expectedUnc) < 0.002,
+    `Expected MC std ~${expectedUnc}, got ${mCmBase.uncertaintyMC}`,
+  );
   assert.equal(mCmBase.gumMcConsistent, true);
 
   const mCmOutCm = await worker.propagateUncertainty({
@@ -832,7 +880,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
         },
       ],
       checks: [],
-      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: "b".repeat(64), environmentDigest: "c".repeat(64) },
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: "b".repeat(64),
+        environmentDigest: "c".repeat(64),
+      },
       reproducibility: {
         criterion: "statistical",
         conditions: ["seeded_stochastic"],
@@ -854,11 +908,21 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       // P1-2: Missing inputDigests entry must be rejected BEFORE commit with structured CORRUPT_STORE
       const missingDigest = "f".repeat(64);
       const srcDummyHash = p.put(Buffer.from("console.log(JSON.stringify({ value: 1 }));\n", "utf8"));
-      p.commit({ requestId: "t/p12", type: "BindingTargetChanged", data: { bindingId: "demo.p12", target: stiffnessInputHash } });
+      p.commit({
+        requestId: "t/p12",
+        type: "BindingTargetChanged",
+        data: { bindingId: "demo.p12", target: stiffnessInputHash },
+      });
       p.commit({
         requestId: "p12/start",
         type: "RunRequested",
-        data: { attempt: "MISS_INP", bindingId: "demo.p12", target: stiffnessInputHash, source: srcDummyHash, environment: envHash },
+        data: {
+          attempt: "MISS_INP",
+          bindingId: "demo.p12",
+          target: stiffnessInputHash,
+          source: srcDummyHash,
+          environment: envHash,
+        },
       });
       assert.throws(
         () =>
@@ -888,7 +952,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
               },
             ],
             checks: [],
-            execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: srcDummyHash, environmentDigest: envHash },
+            execution: {
+              engineId: "adept.script.node",
+              engineVersion: process.version,
+              entrypoint: "fixture.mjs",
+              sourceDigest: srcDummyHash,
+              environmentDigest: envHash,
+            },
             reproducibility: {
               criterion: "numerical",
               conditions: ["deterministic_local"],
@@ -909,7 +979,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       p.commit({
         requestId: "eng/start",
         type: "RunRequested",
-        data: { attempt: "ENG_STIFF", bindingId: "demo.p12", target: stiffnessInputHash, source: engSrcHash, environment: envHash },
+        data: {
+          attempt: "ENG_STIFF",
+          bindingId: "demo.p12",
+          target: stiffnessInputHash,
+          source: engSrcHash,
+          environment: envHash,
+        },
       });
       p.finishV2("eng/finish", {
         schema: 2,
@@ -964,7 +1040,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       p.commit({
         requestId: "part/start",
         type: "RunRequested",
-        data: { attempt: "STAT_PARTIAL", bindingId: "demo.p12", target: stiffnessInputHash, source: partialSrcHash, environment: envHash },
+        data: {
+          attempt: "STAT_PARTIAL",
+          bindingId: "demo.p12",
+          target: stiffnessInputHash,
+          source: partialSrcHash,
+          environment: envHash,
+        },
       });
       p.finishV2("part/finish", {
         schema: 2,
@@ -1018,7 +1100,13 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       p.commit({
         requestId: "forg/start",
         type: "RunRequested",
-        data: { attempt: "FORGED_DIGEST", bindingId: "demo.p12", target: stiffnessInputHash, source: forgedSrcHash, environment: envHash },
+        data: {
+          attempt: "FORGED_DIGEST",
+          bindingId: "demo.p12",
+          target: stiffnessInputHash,
+          source: forgedSrcHash,
+          environment: envHash,
+        },
       });
       p.finishV2("forg/finish", {
         schema: 2,
@@ -1063,13 +1151,19 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       });
 
       // P1-3b: Mismatched environmentDigest MUST fail bitwise verification with environmentMatched=false
-      const exactSrc = Buffer.from('console.log(JSON.stringify({ value: 90 }));\n', "utf8");
+      const exactSrc = Buffer.from("console.log(JSON.stringify({ value: 90 }));\n", "utf8");
       const exactSrcHash = p.put(exactSrc);
       const exactArtHash = p.put(Buffer.from('{"value":90}\n', "utf8"));
       p.commit({
         requestId: "envm/start",
         type: "RunRequested",
-        data: { attempt: "ENV_MISMATCH", bindingId: "demo.p12", target: stiffnessInputHash, source: exactSrcHash, environment: wrongEnvHash },
+        data: {
+          attempt: "ENV_MISMATCH",
+          bindingId: "demo.p12",
+          target: stiffnessInputHash,
+          source: exactSrcHash,
+          environment: wrongEnvHash,
+        },
       });
       p.finishV2("envm/finish", {
         schema: 2,
@@ -1121,11 +1215,18 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       const opened = await client.request("host.projects.open", { root: projDir });
 
       // P1-1 + P0-3 check: returns 90 (not oscillator period, not -1 leaked secret!) & ran inside OS sandbox
-      const engRec = await client.request("project.rerunVerify", { attemptId: "ENG_STIFF" }, { projectId: opened.projectId });
+      const engRec = await client.request(
+        "project.rerunVerify",
+        { attemptId: "ENG_STIFF" },
+        { projectId: opened.projectId },
+      );
       assert.equal(engRec.passed, true);
       assert.equal(engRec.observedValue, 90);
       assert.equal(engRec.environmentMatched, true);
-      assert.ok(engRec.sandboxDriver && engRec.sandboxDriver !== "none", `Expected OS sandbox driver, got ${engRec.sandboxDriver}`);
+      assert.ok(
+        engRec.sandboxDriver && engRec.sandboxDriver !== "none",
+        `Expected OS sandbox driver, got ${engRec.sandboxDriver}`,
+      );
 
       // P0-2 check: 2 valid + 2 null MUST FAIL with REPRODUCIBILITY_FAILED and accurate counts
       await assert.rejects(
@@ -1147,8 +1248,7 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
       await assert.rejects(
         () => client.request("project.rerunVerify", { attemptId: "ENV_MISMATCH" }, { projectId: opened.projectId }),
         (err: any) =>
-          err?.failure?.code === "REPRODUCIBILITY_FAILED" &&
-          err?.failure?.details?.environmentMatched === false,
+          err?.failure?.code === "REPRODUCIBILITY_FAILED" && err?.failure?.details?.environmentMatched === false,
       );
     } finally {
       client.close();

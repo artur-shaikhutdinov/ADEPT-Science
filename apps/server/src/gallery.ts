@@ -6,11 +6,8 @@ import path from "node:path";
 export async function gallery(root: string, science: ScienceWorkerClient) {
   const marker = "scientific-artifact-gallery";
   if (fs.existsSync(root)) {
-    const m = JSON.parse(
-      fs.readFileSync(path.join(root, ".adept", "sample-project.json"), "utf8"),
-    );
-    if (m.kind !== marker || m.managedByHost !== true)
-      throw Error("Unexpected sample directory");
+    const m = JSON.parse(fs.readFileSync(path.join(root, ".adept", "sample-project.json"), "utf8"));
+    if (m.kind !== marker || m.managedByHost !== true) throw Error("Unexpected sample directory");
     return;
   }
   fs.mkdirSync(path.dirname(root), { recursive: true });
@@ -20,17 +17,11 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
     try {
       const text = (s: string) => p.put(Buffer.from(s));
       const environment = p.json({ origin: "Teaching examples", version: 1 });
-      function add(
-        id: string,
-        items: any[],
-        input: any = {},
-        source = "Imported educational material",
-        passed = true,
-      ) {
+      function add(id: string, items: any[], input: any = {}, source = "Imported educational material", passed = true) {
         const bindingId = "gallery." + id.toLowerCase(),
           target = p.json({ id, ...input }),
           src = text(source);
-        const artifacts = items.map((a) => ({
+        const artifacts = items.map(a => ({
           artifactSchemaVersion: 2,
           artifactId: a.kind,
           label: id,
@@ -298,12 +289,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
                 unit: "1",
               },
             },
-            curvesDigest: curve(
-              "validation",
-              [1, 2, 3],
-              [0.62, 0.76, 0.85 + 0.01 * i],
-              true,
-            ),
+            curvesDigest: curve("validation", [1, 2, 3], [0.62, 0.76, 0.85 + 0.01 * i], true),
           },
         ]);
         const display = ["", "markdown", "text", "json"][i];
@@ -311,13 +297,8 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
           {
             kind: "custom",
             display,
-            mediaType: ["", "text/markdown", "text/plain", "application/json"][
-              i
-            ],
-            digest:
-              i === 3
-                ? p.json({ seed: 6303 })
-                : text("# Experiment\n\n$$R=U/I$$"),
+            mediaType: ["", "text/markdown", "text/plain", "application/json"][i],
+            digest: i === 3 ? p.json({ seed: 6303 }) : text("# Experiment\n\n$$R=U/I$$"),
           },
         ]);
       }

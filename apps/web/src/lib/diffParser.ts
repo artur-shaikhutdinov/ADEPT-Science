@@ -75,7 +75,14 @@ export function parseUnifiedDiff(diffText: string): ParsedDiffLine[] {
     if (raw.startsWith("diff --git ")) {
       const m = raw.match(/^diff --git a\/(.+?) b\/(.+)$/);
       if (m) currentFile = m[2];
-      out.push({ filePath: currentFile, side: "meta", revision: "working-tree", oldLine: null, newLine: null, text: raw });
+      out.push({
+        filePath: currentFile,
+        side: "meta",
+        revision: "working-tree",
+        oldLine: null,
+        newLine: null,
+        text: raw,
+      });
       continue;
     }
     if (raw.startsWith("+++ ")) {
@@ -83,7 +90,14 @@ export function parseUnifiedDiff(diffText: string): ParsedDiffLine[] {
       if (p && p !== "/dev/null") {
         currentFile = p.startsWith("b/") ? p.slice(2) : p;
       }
-      out.push({ filePath: currentFile, side: "meta", revision: "working-tree", oldLine: null, newLine: null, text: raw });
+      out.push({
+        filePath: currentFile,
+        side: "meta",
+        revision: "working-tree",
+        oldLine: null,
+        newLine: null,
+        text: raw,
+      });
       continue;
     }
     if (raw.startsWith("--- ")) {
@@ -96,7 +110,14 @@ export function parseUnifiedDiff(diffText: string): ParsedDiffLine[] {
         oldLine = Number(m[1]);
         newLine = Number(m[2]);
       }
-      out.push({ filePath: currentFile, side: "meta", revision: "working-tree", oldLine: null, newLine: null, text: raw });
+      out.push({
+        filePath: currentFile,
+        side: "meta",
+        revision: "working-tree",
+        oldLine: null,
+        newLine: null,
+        text: raw,
+      });
       continue;
     }
     if (raw.startsWith("+")) {

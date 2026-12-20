@@ -2,15 +2,17 @@ import { manuscriptTree, displayFormula } from "../../../packages/contracts/src/
 import type { ManuscriptDocument } from "../../../packages/contracts/src/paper.ts";
 
 export const escapeTex = (s: string) =>
-  s.replace(
-    /[\\{}%$#&_~^]/g,
-    (c) =>
-      ({
-        "\\": "\\textbackslash{}",
-        "~": "\\textasciitilde{}",
-        "^": "\\textasciicircum{}",
-      })[c] ?? "\\" + c,
-  ).replace(/\u00a0/g, "~");
+  s
+    .replace(
+      /[\\{}%$#&_~^]/g,
+      c =>
+        ({
+          "\\": "\\textbackslash{}",
+          "~": "\\textasciitilde{}",
+          "^": "\\textasciicircum{}",
+        })[c] ?? "\\" + c,
+    )
+    .replace(/\u00a0/g, "~");
 const classes = {
   article: "{article}",
   report: "{report}",
@@ -33,14 +35,8 @@ function math(s: string) {
     if (c === "}") depth--;
     if (depth < 0 || depth > 32) throw Error("Unbalanced formula");
   }
-  const tail = s.replace(/\\([a-zA-Z]+)/g, (cmd, key) =>
-    commands.has(key) ? "" : cmd,
-  );
-  if (
-    s.includes("^^") ||
-    depth ||
-    !/^[\p{L}\p{N}\s.,:+*/()=<>^_{}|\[\]-]*$/u.test(tail)
-  )
+  const tail = s.replace(/\\([a-zA-Z]+)/g, (cmd, key) => (commands.has(key) ? "" : cmd));
+  if (s.includes("^^") || depth || !/^[\p{L}\p{N}\s.,:+*/()=<>^_{}|\[\]-]*$/u.test(tail))
     throw Error("Unsupported formula");
   return s;
 }
@@ -53,21 +49,12 @@ type Reference = {
   doi?: string;
   journal?: string;
 };
-export function paperTex(
-  doc: ManuscriptDocument,
-  warning = "",
-  references: Reference[] = [],
-  assets = "",
-) {
-  const keys = new Map(
-    references.map((ref, i) => [ref.citeKey, "source" + (i + 1)]),
-  );
+export function paperTex(doc: ManuscriptDocument, warning = "", references: Reference[] = [], assets = "") {
+  const keys = new Map(references.map((ref, i) => [ref.citeKey, "source" + (i + 1)]));
   function cited(s: string) {
     let text = "",
       start = 0;
-    for (const match of s.matchAll(
-      /\[@([\p{L}\p{N}_.-]+)(?:,\s*([^\]\n]+))?\]/gu,
-    )) {
+    for (const match of s.matchAll(/\[@([\p{L}\p{N}_.-]+)(?:,\s*([^\]\n]+))?\]/gu)) {
       const key = keys.get(match[1]);
       if (!key) continue;
       text +=
@@ -87,15 +74,11 @@ export function paperTex(
       "}\n" +
       references
         .map(
-          (ref) =>
+          ref =>
             "\\bibitem{" +
             keys.get(ref.citeKey) +
             "} " +
-            escapeTex(
-              [ref.authors, ref.title, ref.journal, ref.year, ref.doi]
-                .filter(Boolean)
-                .join(". "),
-            ),
+            escapeTex([ref.authors, ref.title, ref.journal, ref.year, ref.doi].filter(Boolean).join(". ")),
         )
         .join("\n") +
       "\n\\end{thebibliography}\n"
@@ -103,42 +86,47 @@ export function paperTex(
   const text = doc.text;
   // Parse math from original source so Markdown cannot remove TeX escapes.
   function render(n: any): string {
-    if(n.type==="text") return cited(n.value);
-    if(n.type==="math" || n.type==="inlineMath") {
-      if(!displayFormula(text,n)) return "\\("+math(n.value)+"\\)";
-      const tag=/\\tag\{([1-9]\d{0,6})\}\s*$/.exec(n.value);
-      const expression=tag?math(n.value.slice(0,tag.index)):math(n.value);
-      return "\\["+expression+(tag?"\\tag{"+tag[1]+"}":"")+"\\]";
+    if (n.type === "text") return cited(n.value);
+    if (n.type === "math" || n.type === "inlineMath") {
+      if (!displayFormula(text, n)) return "\\(" + math(n.value) + "\\)";
+      const tag = /\\tag\{([1-9]\d{0,6})\}\s*$/.exec(n.value);
+      const expression = tag ? math(n.value.slice(0, tag.index)) : math(n.value);
+      return "\\[" + expression + (tag ? "\\tag{" + tag[1] + "}" : "") + "\\]";
     }
-    if(n.type==="table"){
-      const layout=n.align.map((a:string|null)=>a==="right"?"r":a==="center"?"c":"l").join("");
-      const rows=n.children.map((row:any,i:number)=>n.align.map((_:unknown,j:number)=>{
-        const cell=row.children[j] ? render(row.children[j]) : "";
-        return i===0 ? "\\textbf{"+cell+"}" : cell;
-      }).join(" & ")+" \\\\"+(i===0?" \\hline":""));
+    if (n.type === "table") {
+      const layout = n.align.map((a: string | null) => (a === "right" ? "r" : a === "center" ? "c" : "l")).join("");
+      const rows = n.children.map(
+        (row: any, i: number) =>
+          n.align
+            .map((_: unknown, j: number) => {
+              const cell = row.children[j] ? render(row.children[j]) : "";
+              return i === 0 ? "\\textbf{" + cell + "}" : cell;
+            })
+            .join(" & ") +
+          " \\\\" +
+          (i === 0 ? " \\hline" : ""),
+      );
       // A tabular is unbreakable. Keep short groups together, repeat headings
       // and allow TeX to choose a column/page break between groups.
-      const count=Math.max(1,Math.ceil((rows.length-1)/16));
-      const stride=Math.ceil((rows.length-1)/count);
-      return Array.from({length:count},(_,i)=>{
-      const body=[rows[0],...rows.slice(1+i*stride,1+(i+1)*stride)].join("\n");
-      const grid="\\begin{tabular}{"+layout+"}\n"+body+"\n\\end{tabular}";
-      return "\\par\\smallskip\\noindent\\sbox{\\adeptMarkdownTable}{"+grid+"}"+
-        "\\ifdim\\wd\\adeptMarkdownTable>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox{\\adeptMarkdownTable}}"+
-        "\\else\\usebox{\\adeptMarkdownTable}\\fi\\par\\smallskip\n";
+      const count = Math.max(1, Math.ceil((rows.length - 1) / 16));
+      const stride = Math.ceil((rows.length - 1) / count);
+      return Array.from({ length: count }, (_, i) => {
+        const body = [rows[0], ...rows.slice(1 + i * stride, 1 + (i + 1) * stride)].join("\n");
+        const grid = "\\begin{tabular}{" + layout + "}\n" + body + "\n\\end{tabular}";
+        return (
+          "\\par\\smallskip\\noindent\\sbox{\\adeptMarkdownTable}{" +
+          grid +
+          "}" +
+          "\\ifdim\\wd\\adeptMarkdownTable>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox{\\adeptMarkdownTable}}" +
+          "\\else\\usebox{\\adeptMarkdownTable}\\fi\\par\\smallskip\n"
+        );
       }).join("\\allowbreak\n");
     }
     const body = n.children?.map(render).join("") ?? escapeTex(n.value ?? "");
     switch (n.type) {
       case "heading":
         return (
-          "\\" +
-          ["section", "subsection", "subsubsection", "paragraph"][
-            Math.min(n.depth - 1, 3)
-          ] +
-          "{" +
-          body +
-          "}\n"
+          "\\" + ["section", "subsection", "subsubsection", "paragraph"][Math.min(n.depth - 1, 3)] + "{" + body + "}\n"
         );
       case "paragraph":
         return body + "\n\n";
@@ -151,12 +139,7 @@ export function paperTex(
         return "\\texttt{" + body + "}";
       case "list":
       case "blockquote": {
-        const env =
-          n.type === "blockquote"
-            ? "quote"
-            : n.ordered
-              ? "enumerate"
-              : "itemize";
+        const env = n.type === "blockquote" ? "quote" : n.ordered ? "enumerate" : "itemize";
         return "\\begin{" + env + "}\n" + body + "\\end{" + env + "}\n";
       }
       case "listItem":
@@ -165,16 +148,9 @@ export function paperTex(
         return body;
     }
   }
-  const meta =
-    "\\title{" +
-    escapeTex(doc.title) +
-    "}\n\\author{" +
-    escapeTex(doc.authors) +
-    "}\n";
+  const meta = "\\title{" + escapeTex(doc.title) + "}\n\\author{" + escapeTex(doc.authors) + "}\n";
   const front =
-    doc.template === "elsevier"
-      ? "\\begin{frontmatter}\n" + meta + "\\end{frontmatter}"
-      : meta + "\\maketitle";
+    doc.template === "elsevier" ? "\\begin{frontmatter}\n" + meta + "\\end{frontmatter}" : meta + "\\maketitle";
   return (
     "\\documentclass" +
     classes[doc.template] +
@@ -187,9 +163,7 @@ export function paperTex(
     (doc.language === "ru"
       ? "\\def\\figurename{Рисунок}\\def\\tablename{Таблица}\\def\\refname{Литература}\\def\\bibname{Литература}\n"
       : "") +
-    (doc.template === "article" || doc.template === "report"
-      ? "\\date{}\n"
-      : "") +
+    (doc.template === "article" || doc.template === "report" ? "\\date{}\n" : "") +
     front +
     "\n" +
     escapeTex(warning) +

@@ -22,7 +22,7 @@ function fixture(t) {
   }
   return { call, dir, p, root, load };
 }
-test("external datasets must be re-linked by hash and WS cannot choose a path", async (t) => {
+test("external datasets must be re-linked by hash and WS cannot choose a path", async t => {
   const { p, call, load, dir } = fixture(t);
   const file = path.join(dir, "measures.csv");
   fs.writeFileSync(file, "x,y\n1,2\n");

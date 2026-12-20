@@ -45,7 +45,9 @@ export function parseOscillatorSvg(
   if (!polyMatch) return null;
 
   // Parse physical range from caption: "x [m], range ±1 · t = 0…6.283 s"
-  const rangeMatch = svg.match(/x\s*\[([^\]]+)\],\s*range\s*±([0-9eE.+-]+)\s*·\s*t\s*=\s*0[…\.]+([0-9eE.+-]+)\s*([a-zA-Z]+)/);
+  const rangeMatch = svg.match(
+    /x\s*\[([^\]]+)\],\s*range\s*±([0-9eE.+-]+)\s*·\s*t\s*=\s*0[…\.]+([0-9eE.+-]+)\s*([a-zA-Z]+)/,
+  );
   const unitX = rangeMatch?.[1]?.trim() || "m";
   const maxAbsX = rangeMatch ? Number(rangeMatch[2]) : 1;
   const maxT = rangeMatch
@@ -78,10 +80,7 @@ export function parseOscillatorSvg(
  * and shared displacement axis [-maxAbsX, +maxAbsX].
  * The shorter trajectory terminates strictly at its actual maxT without stretching or extrapolation.
  */
-export function buildOverlaySvgModel(
-  left: ParsedTrajectory | null,
-  right: ParsedTrajectory | null,
-): OverlaySvgModel {
+export function buildOverlaySvgModel(left: ParsedTrajectory | null, right: ParsedTrajectory | null): OverlaySvgModel {
   if (!left || !right) {
     return {
       compatible: false,

@@ -63,8 +63,7 @@ function fragmentHistory(project: Project) {
 function describe(project: Project, id: string, artifactId: string) {
   const m = project.results.get(id);
   const a = m?.artifacts.find(a => a.artifactId === artifactId);
-  if (!m || !a || !["quantity", "figure", "table"].includes(a.kind))
-    invalid("Unknown or unsupported artifact");
+  if (!m || !a || !["quantity", "figure", "table"].includes(a.kind)) invalid("Unknown or unsupported artifact");
   const binding = project.bindings.get(m.bindingId);
   const receipt = binding?.reviews[id];
   const accepted = binding?.decisions[id] === "Accepted";
@@ -118,14 +117,21 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
       .filter(e => !p.kind || e.kind === p.kind)
       .filter(e => !p.bindingId || e.data.bindingId === p.bindingId)
       .map(e => ({ ...e, freshness: nodes.get(e.nodeId)?.freshness }));
-    if (method === "graph.epistemic.list")
-      return list.filter(e => !p.freshness || e.freshness === p.freshness);
-    if (typeof p.nodeId === "string" && p.nodeId.includes(":") &&
-        (method === "graph.epistemic.get" || method === "graph.epistemic.history")) {
+    if (method === "graph.epistemic.list") return list.filter(e => !p.freshness || e.freshness === p.freshness);
+    if (
+      typeof p.nodeId === "string" &&
+      p.nodeId.includes(":") &&
+      (method === "graph.epistemic.get" || method === "graph.epistemic.history")
+    ) {
       const exact = list.find(e => e.nodeId === p.nodeId) ?? invalid("Unknown node");
       if (method === "graph.epistemic.get") return exact;
-      return list.filter(e => e.kind === exact.kind && (exact.data.logicalId
-        ? e.data.logicalId === exact.data.logicalId : e.data.fragmentId === exact.data.fragmentId));
+      return list.filter(
+        e =>
+          e.kind === exact.kind &&
+          (exact.data.logicalId
+            ? e.data.logicalId === exact.data.logicalId
+            : e.data.fragmentId === exact.data.fragmentId),
+      );
     }
     const id = key(p.nodeId);
     const revisions = list.filter(e => e.data.logicalId === id || e.nodeId === id);
@@ -207,10 +213,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
         const proposal = bind(target, p.artifactId ?? prev.artifactId, p.template ?? prev.template);
         const old = describe(project, prev.attemptId, prev.artifactId).a,
           newArt = describe(project, target, proposal.artifactId).a;
-        if (
-          old.kind !== newArt.kind ||
-          (old.semanticId ?? old.artifactId) !== (newArt.semanticId ?? newArt.artifactId)
-        )
+        if (old.kind !== newArt.kind || (old.semanticId ?? old.artifactId) !== (newArt.semanticId ?? newArt.artifactId))
           conflict();
         next.proposal = proposal;
         break;
@@ -242,8 +245,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
     edges: [
       {
         kind: "binds_manuscript",
-        targetId:
-          "artifact:" + encodeURIComponent(next.attemptId) + ":" + encodeURIComponent(next.artifactId),
+        targetId: "artifact:" + encodeURIComponent(next.attemptId) + ":" + encodeURIComponent(next.artifactId),
       },
       ...(prev ? [{ kind: "supersedes", targetId: prev.nodeId }] : []),
     ],
@@ -254,8 +256,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
 function tex(s: string) {
   return s.replace(
     /[\\{}%$#&_~^]/g,
-    c =>
-      ({ "\\": "\\textbackslash{}", "~": "\\textasciitilde{}", "^": "\\textasciicircum{}" })[c] ?? "\\" + c,
+    c => ({ "\\": "\\textbackslash{}", "~": "\\textasciitilde{}", "^": "\\textasciicircum{}" })[c] ?? "\\" + c,
   );
 }
 function md(s: string) {
@@ -264,12 +265,7 @@ function md(s: string) {
 function csv(v: unknown) {
   return '"' + String(v ?? "").replaceAll('"', '""') + '"';
 }
-function exportDocument(
-  project: Project,
-  heads: ReturnType<typeof currentFragments>,
-  p: Input,
-  preview: boolean,
-) {
+function exportDocument(project: Project, heads: ReturnType<typeof currentFragments>, p: Input, preview: boolean) {
   const mode = p.mode ?? "final",
     format = p.format ?? "both";
   if (!["draft", "final"].includes(mode) || !["markdown", "latex", "both"].includes(format) || !heads.length)
@@ -304,11 +300,7 @@ function exportDocument(
   }
   try {
     const markdown: string[] = [],
-      latex = [
-        "\\documentclass{article}",
-        "\\usepackage{fontspec,graphicx,svg,longtable}",
-        "\\begin{document}",
-      ];
+      latex = ["\\documentclass{article}", "\\usepackage{fontspec,graphicx,svg,longtable}", "\\begin{document}"];
     if (mode === "draft") {
       markdown.push("# DRAFT — " + issues.length + " unresolved");
       latex.push("\\section*{DRAFT — " + issues.length + " unresolved}");

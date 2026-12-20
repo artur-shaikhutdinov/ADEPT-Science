@@ -11,10 +11,10 @@ type Job = {
 const running = new AsyncLocalStorage<Job>();
 const checkCancel = () => running.getStore()?.controller.signal.throwIfAborted();
 export function hasActiveData(p: Project) {
-  return jobs.get(p)?.state === "running" || waiting.some(w=>w.projects.includes(p));
+  return jobs.get(p)?.state === "running" || waiting.some(w => w.projects.includes(p));
 }
 async function track<T>(p: Project, fn: () => Promise<T>, token?: string) {
-  if (jobs.get(p)?.state==="running") invalid("Operation running");
+  if (jobs.get(p)?.state === "running") invalid("Operation running");
   const job: Job = { id: uid(), state: "running", rows: 0, controller: new AbortController(), token };
   jobs.set(p, job);
   try {
@@ -31,12 +31,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
 import { Project } from "../../../packages/storage/src/index.ts";
-import {
-  canonical,
-  digest,
-  scientificTableSchema,
-  ServiceError,
-} from "../../../packages/contracts/src/index.ts";
+import { canonical, digest, scientificTableSchema, ServiceError } from "../../../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 
 const worker = new ScienceWorkerClient();
@@ -102,7 +97,8 @@ const jobs = new WeakMap<Project, Job>();
 // Call once after acquiring the project writer lock. A crashed browser upload
 // or an abandoned staging copy is never part of a committed dataset.
 export function recoverDataStaging(p: Project) {
-  for(const name of fs.readdirSync(p.dir)) if(/^diff-[0-9a-f-]{36}\.sqlite$/.test(name)) fs.rmSync(path.join(p.dir,name),{force:true});
+  for (const name of fs.readdirSync(p.dir))
+    if (/^diff-[0-9a-f-]{36}\.sqlite$/.test(name)) fs.rmSync(path.join(p.dir, name), { force: true });
   for (const entry of fs.readdirSync(p.dir, { withFileTypes: true })) {
     if (entry.isFile() && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(upload|part)$/.test(entry.name)) {
       fs.rmSync(path.join(p.dir, entry.name), { force: true });
@@ -132,18 +128,18 @@ function run(p: Project, args: any): Promise<any> {
   return new Promise((resolve, reject) => {
     let buf = "",
       err = "";
-    child.stdout.on("data", (b) => {
+    child.stdout.on("data", b => {
       buf += b;
       if (buf.length > 12000000) child.kill();
     });
-    child.stderr.on("data", (b) => {
+    child.stderr.on("data", b => {
       err = String(b);
       if (+err) job.rows = +err;
     });
     child.stdin.on("error", () => {});
     child.stdout.setEncoding("utf8");
     child.once("error", reject);
-    child.once("close", (code) => {
+    child.once("close", code => {
       job.child = undefined;
       if (args.db && code !== 0) fs.rmSync(args.db + ".building", { force: true });
       try {
@@ -163,20 +159,16 @@ function run(p: Project, args: any): Promise<any> {
   });
 }
 function history(p: Project): any[] {
-  return p.events
-    .filter((e) => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type))
-    .map((e) => e.data.data);
+  return p.events.filter(e => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)).map(e => e.data.data);
 }
 const link = (p: Project, h: string) => path.join(p.dir, "external-" + h + ".local");
 function source(p: Project, s: any) {
   if (s?.attemptId) {
-    const a = p.results.get(s.attemptId)?.artifacts.find((a) => a.artifactId === s.artifactId);
+    const a = p.results.get(s.attemptId)?.artifacts.find(a => a.artifactId === s.artifactId);
     if (a?.kind !== "table" || a.digest !== s.digest) invalid("Unknown table");
     return { ...a, packaged: true, options: { format: a.format } };
   }
-  const d = history(p).find(
-    (d) => d.datasetId === s?.datasetId && d.revision === s.revision && d.digest === s.digest,
-  );
+  const d = history(p).find(d => d.datasetId === s?.datasetId && d.revision === s.revision && d.digest === s.digest);
   if (!d) invalid("Unknown dataset revision");
   return d;
 }
@@ -229,9 +221,9 @@ async function register(p: Project, src: string, q: any, id: string) {
   const log = history(p);
   const datasetId = q.datasetId || uid();
   if (!/^[a-z0-9_-]{1,64}$/.test(datasetId)) invalid("Dataset ID");
-  const previous = log.filter((r) => r.datasetId === datasetId).at(-1);
+  const previous = log.filter(r => r.datasetId === datasetId).at(-1);
   const same = log.find(
-    (r) => r.digest === h && r.schemaDigest === schemaDigest && (!q.datasetId || r.datasetId === datasetId),
+    r => r.digest === h && r.schemaDigest === schemaDigest && (!q.datasetId || r.datasetId === datasetId),
   );
   if (same) return same;
   if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
@@ -260,7 +252,7 @@ async function register(p: Project, src: string, q: any, id: string) {
   checkCancel();
   if (
     history(p)
-      .filter((r) => r.datasetId === datasetId)
+      .filter(r => r.datasetId === datasetId)
       .at(-1)?.revision !== previous?.revision
   )
     invalid("Revision conflict");
@@ -278,36 +270,33 @@ async function register(p: Project, src: string, q: any, id: string) {
       label: data.label,
       digest: h,
       data,
-      edges: previous
-        ? [{ kind: "supersedes", targetId: "ep:dataset:" + datasetId + ":" + previous.revision }]
-        : [],
+      edges: previous ? [{ kind: "supersedes", targetId: "ep:dataset:" + datasetId + ":" + previous.revision }] : [],
     },
   });
   return data;
 }
-export async function dataRpc(
-  p: Project,
-  method: string,
-  q: any,
-  id: string = uid(),
-  local = false,
-): Promise<any> {
+export async function dataRpc(p: Project, method: string, q: any, id: string = uid(), local = false): Promise<any> {
   if (method.startsWith("data.operation.")) {
-    const queued=q.token&&waiting.find(w=>w.owner===p&&w.token===q.token)
-    if(queued){
-      if(method.endsWith("cancel"))queued.cancelled=true
-      return {state:queued.cancelled?"cancelled":"queued",rows:0}
+    const queued = q.token && waiting.find(w => w.owner === p && w.token === q.token);
+    if (queued) {
+      if (method.endsWith("cancel")) queued.cancelled = true;
+      return { state: queued.cancelled ? "cancelled" : "queued", rows: 0 };
     }
     const job = jobs.get(p);
     if (!job) return { state: "idle" };
-    if (method.endsWith("cancel") && job.state === "running" && (!q.id || q.id === job.id) && (!q.token||q.token===job.token)) {
+    if (
+      method.endsWith("cancel") &&
+      job.state === "running" &&
+      (!q.id || q.id === job.id) &&
+      (!q.token || q.token === job.token)
+    ) {
       job.controller.abort();
       job.child?.kill();
     }
     return { id: job.id, state: job.state, rows: job.rows };
   }
-  if (method === "dataset.list") return [...new Map(history(p).map((d) => [d.datasetId, d])).values()];
-  if (method === "dataset.history") return history(p).filter((d) => d.datasetId === q.datasetId);
+  if (method === "dataset.list") return [...new Map(history(p).map(d => [d.datasetId, d])).values()];
+  if (method === "dataset.history") return history(p).filter(d => d.datasetId === q.datasetId);
   if (method.startsWith("dataset.import.")) {
     if (method.endsWith("begin")) {
       const token = uid();
@@ -331,8 +320,7 @@ export async function dataRpc(
       return true;
     }
     if (method.endsWith("preview")) return run(p, { action: "preview", file: up.file, options: q.options });
-    if (method.endsWith("commit") && q.packaged === false && !up.local)
-      invalid("External source requires local input");
+    if (method.endsWith("commit") && q.packaged === false && !up.local) invalid("External source requires local input");
     if (!method.endsWith("cancel") && !method.endsWith("commit")) invalid("Upload action");
     if (method.endsWith("commit")) {
       try {
@@ -370,7 +358,7 @@ export async function dataRpc(
     !q.rerun &&
     d.datasetId &&
     history(p)
-      .filter((x) => x.datasetId === d.datasetId)
+      .filter(x => x.datasetId === d.datasetId)
       .at(-1)?.revision !== d.revision
   )
     invalid("Select current dataset revision");
@@ -388,14 +376,9 @@ export async function dataRpc(
   if (method === "dataset.verify") return { ok: true };
   if (method === "science.calibration.run") return calibration(p, q, d, args, id);
   if (
-    ![
-      "calibration.preview",
-      "table.query",
-      "table.statistics",
-      "plot.nearest",
-      "plot.query",
-      "data.export",
-    ].includes(method)
+    !["calibration.preview", "table.query", "table.statistics", "plot.nearest", "plot.query", "data.export"].includes(
+      method,
+    )
   )
     invalid("Dataset method");
   if (method === "data.export") {
@@ -468,8 +451,7 @@ async function storeObservations(p: Project, out: string, rowCount: number) {
     emit(data.subarray(0, end));
     tail = Buffer.from(data.subarray(end));
   }
-  if (tail.length || blocks.reduce((s, b) => s + b.rows, 0) !== rowCount)
-    invalid("Invalid observation count");
+  if (tail.length || blocks.reduce((s, b) => s + b.rows, 0) !== rowCount) invalid("Invalid observation count");
   return { blocks, digest: p.json({ schema: "adept.blocks.v1", blocks, rowCount }) };
 }
 async function calibration(p: Project, q: any, d: any, args: any, id: string) {
@@ -478,9 +460,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
   const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
   const sourceDigest = p.put(fs.readFileSync(script)),
     environmentDigest = p.json(await worker.environment());
-  const units = [q.x, q.y, q.sigma]
-    .filter(Boolean)
-    .map((k) => d.columns.find((c) => c.id === k)?.unit || "1");
+  const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
   const out = path.join(p.dir, uid() + ".csv");
   try {
     const { points, ...report } = await run(p, { ...args, action: "fit", query: { ...q, units }, out });
@@ -511,8 +491,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
       return record;
     }
     if (p.jobs.has(attemptId)) invalid("Attempt already exists");
-    const bindingId =
-      "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
+    const bindingId = "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
     const cfg = {
       source: q.source,
       x: q.x,
@@ -528,12 +507,12 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
     const stored = await storeObservations(p, out, report.n);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" };
     const axis = (id: string, unit: string) => {
-      const c = d.columns.find((c) => c.id === id);
+      const c = d.columns.find(c => c.id === id);
       return { label: c.label, semanticId: c.semanticId || id, unit };
     };
     const xAxis = axis(q.x, units[0]),
       yAxis = axis(q.y, units[1]);
-    const col = (i: number) => points.map((r) => r[i]);
+    const col = (i: number) => points.map(r => r[i]);
     const xs = col(1);
     const series = [
       { id: "data", label: "Y", role: "data", x: xs, y: col(2), ...(q.sigma ? { yErr: col(3) } : {}) },
@@ -569,7 +548,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
       nullable: j === 3,
       unit: j === 0 ? "1" : j === 1 ? units[0] : units[1],
     }));
-    const cov = names.map((k) => ({ id: k, label: k, type: "number", nullable: false }));
+    const cov = names.map(k => ({ id: k, label: k, type: "number", nullable: false }));
     const figs = ["fit", "residuals"].map((title, i) => {
       const yy = i ? col(5) : col(4),
         lo = Math.min(...yy),
@@ -577,9 +556,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         xl = Math.min(...xs),
         xh = Math.max(...xs);
       const coords = xs
-        .map((x, j) =>
-          [10 + (480 * (x - xl)) / (xh - xl || 1), 190 - (180 * (yy[j] - lo)) / (hi - lo || 1)].join(","),
-        )
+        .map((x, j) => [10 + (480 * (x - xl)) / (xh - xl || 1), 190 - (180 * (yy[j] - lo)) / (hi - lo || 1)].join(","))
         .join(" ");
       const svg =
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200"><polyline fill="none" stroke="#5287ea" points="' +
@@ -635,7 +612,9 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         artifactId: "inputs",
         label: d.label,
         digest: d.digest,
-        ...(d.datasetId?{dataset:{datasetId:d.datasetId,revision:d.revision,schemaDigest:d.schemaDigest}}:{}),
+        ...(d.datasetId
+          ? { dataset: { datasetId: d.datasetId, revision: d.revision, schemaDigest: d.schemaDigest } }
+          : {}),
         bytes: d.blocks?.reduce((n, b) => n + b.bytes, 0) ?? fs.statSync(args.file).size,
         packaged: d.packaged,
         ...(!d.packaged ? { externalUri: "adept:" + d.datasetId } : {}),
@@ -709,12 +688,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
   }
 }
 export async function rerunCalibration(p: Project, attemptId: string, id: string) {
-  return dataRpc(
-    p,
-    "science.calibration.run",
-    { ...(p.evidence(attemptId).input as any), rerun: attemptId },
-    id,
-  );
+  return dataRpc(p, "science.calibration.run", { ...(p.evidence(attemptId).input as any), rerun: attemptId }, id);
 }
 export async function sampleCalibration(p: Project) {
   if (p.results.has("CAL1")) return;
@@ -730,10 +704,7 @@ export async function sampleCalibration(p: Project) {
             s = 0.1 + x * 0.015;
           return [
             x,
-            273.15 +
-              3 * x +
-              0.12 * x * x +
-              s * Math.sqrt(-2 * Math.log(rand())) * Math.cos(2 * Math.PI * rand()),
+            273.15 + 3 * x + 0.12 * x * x + s * Math.sqrt(-2 * Math.log(rand())) * Math.cos(2 * Math.PI * rand()),
             s,
           ].join(",");
         }).join("\n"),
@@ -804,9 +775,9 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
         ...(fs.existsSync(path.join(src, "threads.json")) ? ["threads.json"] : []),
         ...fs
           .readdirSync(path.join(src, "events"))
-          .filter((n) => /^seg-\d+\.ndjson$/.test(n))
-          .map((n) => "events/" + n),
-        ...[...project.reachableHashes()].map((h) => "objects/sha256/" + h.slice(0, 2) + "/" + h),
+          .filter(n => /^seg-\d+\.ndjson$/.test(n))
+          .map(n => "events/" + n),
+        ...[...project.reachableHashes()].map(h => "objects/sha256/" + h.slice(0, 2) + "/" + h),
       ];
       for (const name of files) {
         const h = await copy(await safe(name), path.join(tmp, name));
@@ -824,8 +795,7 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
       if (meta.schema !== 2 || !meta.hashes?.["project.json"]) invalid("Invalid snapshot");
       const store = path.join(tmp, ".adept");
       for (const [name, h] of Object.entries(meta.hashes)) {
-        if ((await copy(await safe(name), path.join(store, name))) !== h)
-          throw Error("Transfer checksum mismatch");
+        if ((await copy(await safe(name), path.join(store, name))) !== h) throw Error("Transfer checksum mismatch");
       }
       const opened = new Project(tmp);
       try {
@@ -843,78 +813,102 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
   }
 }
 
-const waiting:{projects:Project[],owner:Project,token:string,cancelled:boolean}[]=[]
-const comparisons=new WeakMap<Project,Map<string,{db:string,refs:any[],query:any}>>();
-export async function compareTables(owner:Project,projects:Project[],method:string,q:any,local=false){
- const cache=comparisons.get(owner)??new Map()
- comparisons.set(owner,cache)
- const prior=cache.get(q.token)
- if(method==="comparison.release"){
-   if(prior){cache.delete(q.token);await fp.rm(prior.db,{force:true})}
-   return true
- }
- if(method==="comparison.page"||method==="comparison.export"){
-   if(!prior)invalid("Expired comparison")
-   if(method==="comparison.export"&&(!local||typeof q.dest!=="string"))invalid("Local output required")
-   const offset=q.offset??0
-   if(!Number.isSafeInteger(offset)||offset<0)invalid("Invalid page")
-   if(method==="comparison.page")return run(owner,{action:"differences",db:prior.db,query:{offset}})
-   const tmp=q.dest+"."+uid()+".part"
-   try{
-     await run(owner,{action:"differences",db:prior.db,query:{offset:0,safe:q.safe!==false},out:tmp})
-     await fp.link(tmp,q.dest)
-     return true
-   }finally{await fp.rm(tmp,{force:true})}
- }
- const refs=q.refs
- const descriptors=projects.map((p,i)=>{
-   const ref = refs[i];
-   const a = p.results.get(ref.attemptId)?.artifacts.find(x=>x.artifactId===ref.artifactId);
-   if (a?.kind==="figure" && a.digest===ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
-     return {seriesFile:cas(p,a.seriesDigest), digest:a.seriesDigest, columns:[a.xAxis,a.yAxis].map((axis,j)=>({
-       type:"number", id:j?"y":"x", unit:axis.unit || "1"
-     }))};
-   }
-   return source(p,ref)
- })
- const locked=[...new Set([owner,...projects])].sort((a,b)=>a.projectId.localeCompare(b.projectId))
- if(locked.some(hasActiveData)){
-   const req={projects:locked,owner,token:q.operationKey,cancelled:false}
-   waiting.push(req)
-   try{
-    while(locked.some(p=>jobs.get(p)?.state==="running")||waiting.slice(0,waiting.indexOf(req)).some(w=>w.projects.some(p=>locked.includes(p)))){
-      await new Promise(resolve=>setTimeout(resolve,100))
-      if(req.cancelled)invalid("Cancelled")
+const waiting: { projects: Project[]; owner: Project; token: string; cancelled: boolean }[] = [];
+const comparisons = new WeakMap<Project, Map<string, { db: string; refs: any[]; query: any }>>();
+export async function compareTables(owner: Project, projects: Project[], method: string, q: any, local = false) {
+  const cache = comparisons.get(owner) ?? new Map();
+  comparisons.set(owner, cache);
+  const prior = cache.get(q.token);
+  if (method === "comparison.release") {
+    if (prior) {
+      cache.delete(q.token);
+      await fp.rm(prior.db, { force: true });
     }
-   }finally{waiting.splice(waiting.indexOf(req),1)}
- }
- return track(owner,async()=>{
-  const job=running.getStore()!
-  locked.forEach(p=>jobs.set(p,job))
-  const token=uid(),db=path.join(owner.dir,"diff-"+token+".sqlite")
-  try{
-   const sides=[]
-   for(const [i,p] of projects.entries()){
-    const d=descriptors[i];
-    if (d.seriesFile) {
-      if (!fs.existsSync(d.seriesFile) || await hash(d.seriesFile)!==d.digest)
-        throw new ServiceError("CORRUPT_STORE","Invalid series digest");
-      sides.push(d);
-      continue;
+    return true;
+  }
+  if (method === "comparison.page" || method === "comparison.export") {
+    if (!prior) invalid("Expired comparison");
+    if (method === "comparison.export" && (!local || typeof q.dest !== "string")) invalid("Local output required");
+    const offset = q.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0) invalid("Invalid page");
+    if (method === "comparison.page") return run(owner, { action: "differences", db: prior.db, query: { offset } });
+    const tmp = q.dest + "." + uid() + ".part";
+    try {
+      await run(owner, { action: "differences", db: prior.db, query: { offset: 0, safe: q.safe !== false }, out: tmp });
+      await fp.link(tmp, q.dest);
+      return true;
+    } finally {
+      await fp.rm(tmp, { force: true });
     }
-    const opts=await indexArgs(p,d,true)
-    if(!fs.existsSync(opts.db))await run(p,{...opts,action:"index"})
-    sides.push({db:opts.db,columns:opts.columns})
-   }
-   const counts=await run(owner,{action:"compare",db,sides,query:q.query})
-   const rows=await run(owner,{action:"differences",db,query:{}})
-   if(cache.size>=20){
-     const first=cache.keys().next().value
-     await fp.rm(cache.get(first).db,{force:true})
-     cache.delete(first)
-   }
-   cache.set(token,{db,refs,query:q.query})
-   return {token,counts,rows}
-  }catch(e){await fp.rm(db,{force:true});throw e}
- },q.operationKey)
+  }
+  const refs = q.refs;
+  const descriptors = projects.map((p, i) => {
+    const ref = refs[i];
+    const a = p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId);
+    if (a?.kind === "figure" && a.digest === ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
+      return {
+        seriesFile: cas(p, a.seriesDigest),
+        digest: a.seriesDigest,
+        columns: [a.xAxis, a.yAxis].map((axis, j) => ({
+          type: "number",
+          id: j ? "y" : "x",
+          unit: axis.unit || "1",
+        })),
+      };
+    }
+    return source(p, ref);
+  });
+  const locked = [...new Set([owner, ...projects])].sort((a, b) => a.projectId.localeCompare(b.projectId));
+  if (locked.some(hasActiveData)) {
+    const req = { projects: locked, owner, token: q.operationKey, cancelled: false };
+    waiting.push(req);
+    try {
+      while (
+        locked.some(p => jobs.get(p)?.state === "running") ||
+        waiting.slice(0, waiting.indexOf(req)).some(w => w.projects.some(p => locked.includes(p)))
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (req.cancelled) invalid("Cancelled");
+      }
+    } finally {
+      waiting.splice(waiting.indexOf(req), 1);
+    }
+  }
+  return track(
+    owner,
+    async () => {
+      const job = running.getStore()!;
+      locked.forEach(p => jobs.set(p, job));
+      const token = uid(),
+        db = path.join(owner.dir, "diff-" + token + ".sqlite");
+      try {
+        const sides = [];
+        for (const [i, p] of projects.entries()) {
+          const d = descriptors[i];
+          if (d.seriesFile) {
+            if (!fs.existsSync(d.seriesFile) || (await hash(d.seriesFile)) !== d.digest)
+              throw new ServiceError("CORRUPT_STORE", "Invalid series digest");
+            sides.push(d);
+            continue;
+          }
+          const opts = await indexArgs(p, d, true);
+          if (!fs.existsSync(opts.db)) await run(p, { ...opts, action: "index" });
+          sides.push({ db: opts.db, columns: opts.columns });
+        }
+        const counts = await run(owner, { action: "compare", db, sides, query: q.query });
+        const rows = await run(owner, { action: "differences", db, query: {} });
+        if (cache.size >= 20) {
+          const first = cache.keys().next().value;
+          await fp.rm(cache.get(first).db, { force: true });
+          cache.delete(first);
+        }
+        cache.set(token, { db, refs, query: q.query });
+        return { token, counts, rows };
+      } catch (e) {
+        await fp.rm(db, { force: true });
+        throw e;
+      }
+    },
+    q.operationKey,
+  );
 }

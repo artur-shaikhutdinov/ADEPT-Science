@@ -31,18 +31,20 @@ for (const point of ["intent", "object", "event", "index", "ack"]) {
     );
     const runner = fileURLToPath(new URL("./serve-crash.ts", import.meta.url));
     const child = spawn(process.execPath, [runner, hostDir, root, point], {
-      stdio: ["ignore","ignore","ignore","ipc"],
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
       windowsHide: true,
     });
     const died = once(child, "exit");
     let recovered = false;
     try {
       const ready = await Promise.race([
-        once(child,"message",{signal:AbortSignal.timeout(30000)}).then(([message])=>message),
-        died.then(([code])=>{throw Error("Fixture exited before listen: "+code);}),
+        once(child, "message", { signal: AbortSignal.timeout(30000) }).then(([message]) => message),
+        died.then(([code]) => {
+          throw Error("Fixture exited before listen: " + code);
+        }),
       ]);
-      assert.equal(ready,"ready");
-      assert.equal((await hostCall(hostDir,"host.ping")).pid,child.pid);
+      assert.equal(ready, "ready");
+      assert.equal((await hostCall(hostDir, "host.ping")).pid, child.pid);
       await assert.rejects(hostCall(hostDir, "project.demo", {}, root));
       assert.equal((await died)[0], 73);
 

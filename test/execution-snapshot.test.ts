@@ -25,16 +25,17 @@ test("dirty tracked solver and selected untracked input are frozen at launch and
   spawnSync("git", ["-C", ws, "commit", "-m", "initial solver"], { windowsHide: true });
 
   // Edit tracked solver without committing (dirty) and create an untracked input file.
-  const dirtySolver = [
-    "import json, os, pathlib, time",
-    "time.sleep(0.35)",
-    "inp_dir = pathlib.Path(os.environ['ADEPT_INPUT_DIR'])",
-    "out_dir = pathlib.Path(os.environ['ADEPT_OUTPUT_DIR'])",
-    "data = json.loads((inp_dir / 'params.json').read_text(encoding='utf-8'))",
-    "val = data['value'] * 10",
-    "(out_dir / 'result.json').write_text(json.dumps({'computed': val}), encoding='utf-8')",
-    "print(f'FROZEN_COMPUTED={val}')",
-  ].join("\n") + "\n";
+  const dirtySolver =
+    [
+      "import json, os, pathlib, time",
+      "time.sleep(0.35)",
+      "inp_dir = pathlib.Path(os.environ['ADEPT_INPUT_DIR'])",
+      "out_dir = pathlib.Path(os.environ['ADEPT_OUTPUT_DIR'])",
+      "data = json.loads((inp_dir / 'params.json').read_text(encoding='utf-8'))",
+      "val = data['value'] * 10",
+      "(out_dir / 'result.json').write_text(json.dumps({'computed': val}), encoding='utf-8')",
+      "print(f'FROZEN_COMPUTED={val}')",
+    ].join("\n") + "\n";
   const untrackedInput = JSON.stringify({ value: 42 }) + "\n";
   fs.writeFileSync(solverPath, dirtySolver);
   fs.writeFileSync(path.join(ws, "params.json"), untrackedInput);

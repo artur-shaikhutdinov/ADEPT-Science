@@ -72,8 +72,7 @@ export class ThreadStore {
 
   create(opts: { title?: string; triage?: ThreadTriageBucket } = {}): ResearchThread {
     const now = new Date().toISOString();
-    const triage: ThreadTriageBucket =
-      opts.triage && VALID_BUCKETS.has(opts.triage) ? opts.triage : "active";
+    const triage: ThreadTriageBucket = opts.triage && VALID_BUCKETS.has(opts.triage) ? opts.triage : "active";
     const thread: ResearchThread = {
       threadId: `thread-${randomUUID().slice(0, 10)}`,
       projectId: this.projectId,

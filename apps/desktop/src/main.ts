@@ -9,9 +9,7 @@ if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
 }
 
-const initialProject = path.resolve(
-  process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"),
-);
+const initialProject = path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"));
 const page = fileURLToPath(new URL("./web/index.html", import.meta.url));
 const pageUrl = pathToFileURL(page).href;
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
@@ -97,8 +95,13 @@ ipcMain.handle("desktop:bootstrap", async event => {
 let savingFigure = false;
 ipcMain.handle("desktop:save-figure", async (event, format: string, bytes: Uint8Array, metadata) => {
   assertTrustedSender(event, "save figure");
-  if (savingFigure || !["pdf", "png", "svg", "csv"].includes(format) ||
-      !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > 160 * 1024 ** 2)
+  if (
+    savingFigure ||
+    !["pdf", "png", "svg", "csv"].includes(format) ||
+    !(bytes instanceof Uint8Array) ||
+    !bytes.byteLength ||
+    bytes.byteLength > 160 * 1024 ** 2
+  )
     throw Error("Invalid figure or busy");
   savingFigure = true;
   try {
@@ -110,15 +113,25 @@ ipcMain.handle("desktop:save-figure", async (event, format: string, bytes: Uint8
     const target = path.extname(filePath) ? filePath : filePath + "." + format;
     if (path.extname(target).toLowerCase() !== "." + format) return "extension";
     const meta = target + ".provenance.json";
-    const json = JSON.stringify({ ...metadata, file: path.basename(target),
-      sha256: createHash("sha256").update(bytes).digest("hex") }, null, 2);
+    const json = JSON.stringify(
+      { ...metadata, file: path.basename(target), sha256: createHash("sha256").update(bytes).digest("hex") },
+      null,
+      2,
+    );
     // Exclusive creation protects both existing siblings, including on a name collision.
     const created: string[] = [];
     try {
-      for (const [name, content] of [[target, bytes], [meta, json]] as const) {
+      for (const [name, content] of [
+        [target, bytes],
+        [meta, json],
+      ] as const) {
         const handle = await fs.promises.open(name, "wx");
         created.push(name);
-        try { await handle.writeFile(content); } finally { await handle.close(); }
+        try {
+          await handle.writeFile(content);
+        } finally {
+          await handle.close();
+        }
       }
     } catch (error) {
       await Promise.all(created.map(name => fs.promises.rm(name, { force: true })));
@@ -132,74 +145,153 @@ ipcMain.handle("desktop:save-figure", async (event, format: string, bytes: Uint8
 });
 
 // A fresh, sandboxed print surface renders the chart without loading any project code.
-let printing=false;
-ipcMain.handle("desktop:plot-pdf", async (event,svg:string,width:number,height:number)=>{
- assertTrustedSender(event,"plot PDF")
- if(printing||typeof svg!=="string"||svg.length>16*1024*1024||![width,height].every(v=>Number.isFinite(v)&&v>=5&&v<=1200))throw Error("Invalid PDF dimensions or busy")
- const paper=new BrowserWindow({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}})
- printing=true
- try{
- const html=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>@page{size:${width}mm ${height}mm;margin:0}*{margin:0;padding:0}img{display:block;width:100vw;height:100vh;print-color-adjust:exact}</style><img>`
- await paper.loadURL("data:text/html;charset=utf-8,"+encodeURIComponent(html))
- const src="data:image/svg+xml;base64,"+Buffer.from(svg).toString("base64")
- await paper.webContents.executeJavaScript(`(async()=>{const img=document.images[0];img.src=${JSON.stringify(src)};await img.decode();await document.fonts.ready;return true})()`)
- return await paper.webContents.printToPDF({printBackground:true,preferCSSPageSize:true,displayHeaderFooter:false,margins:{top:0,bottom:0,left:0,right:0}})
- }finally{printing=false;paper.destroy()}
-})
-ipcMain.handle("desktop:comparison",async(event,projectId:string,md:string,json:string,token?:string)=>{
- assertTrustedSender(event,"comparison")
- if(typeof md!=="string"||typeof json!=="string"||md.length+json.length>16*1024*1024) throw Error("Invalid report")
- const {filePath,canceled}=await dialog.showSaveDialog(win!,{defaultPath:"comparison.md",filters:[{name:"Markdown",extensions:["md"]}]})
- if(canceled||!filePath)return ""
- const base=filePath.replace(/\.md$/i,"")
- const created:string[]=[]
- try{
-  for(const [ext,content] of [[".md",md],[".json",json]]){
-   const file=await fs.promises.open(base+ext,"wx")
-   created.push(base+ext)
-   try{await file.writeFile(content)}finally{await file.close()}
+let printing = false;
+ipcMain.handle("desktop:plot-pdf", async (event, svg: string, width: number, height: number) => {
+  assertTrustedSender(event, "plot PDF");
+  if (
+    printing ||
+    typeof svg !== "string" ||
+    svg.length > 16 * 1024 * 1024 ||
+    ![width, height].every(v => Number.isFinite(v) && v >= 5 && v <= 1200)
+  )
+    throw Error("Invalid PDF dimensions or busy");
+  const paper = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
+  });
+  printing = true;
+  try {
+    const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>@page{size:${width}mm ${height}mm;margin:0}*{margin:0;padding:0}img{display:block;width:100vw;height:100vh;print-color-adjust:exact}</style><img>`;
+    await paper.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+    const src = "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+    await paper.webContents.executeJavaScript(
+      `(async()=>{const img=document.images[0];img.src=${JSON.stringify(src)};await img.decode();await document.fonts.ready;return true})()`,
+    );
+    return await paper.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: false,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+    });
+  } finally {
+    printing = false;
+    paper.destroy();
   }
-  if(token)await withLocalHostIpc(client=>client.request("comparison.export",{token,dest:base+".csv"},{projectId}))
-  return "✓"
- }catch(e){await Promise.all(created.map(f=>fs.promises.rm(f,{force:true})));throw e}
-})
-ipcMain.handle("desktop:library",async(event,projectId:string,action:string,params:Record<string,unknown>)=>{
-  assertTrustedSender(event,"library")
-  const requestId = action === "sync.apply" && typeof params.planId === "string"
-    ? "zotero-" + params.planId : randomUUID()
-  const meta={projectId,requestId}
-  if(action==="attach"){
-    const pick=await dialog.showOpenDialog(win!,{properties:["openFile"],filters:[{name:"PDF",extensions:["pdf"]}]})
-    if(pick.canceled)return null
-    return withLocalHostIpc(client=>client.request("library.attachment.import",{citationId:params.citationId,expectedRevision:params.expectedRevision,file:pick.filePaths[0]},meta))
+});
+ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string, json: string, token?: string) => {
+  assertTrustedSender(event, "comparison");
+  if (typeof md !== "string" || typeof json !== "string" || md.length + json.length > 16 * 1024 * 1024)
+    throw Error("Invalid report");
+  const { filePath, canceled } = await dialog.showSaveDialog(win!, {
+    defaultPath: "comparison.md",
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  if (canceled || !filePath) return "";
+  const base = filePath.replace(/\.md$/i, "");
+  const created: string[] = [];
+  try {
+    for (const [ext, content] of [
+      [".md", md],
+      [".json", json],
+    ]) {
+      const file = await fs.promises.open(base + ext, "wx");
+      created.push(base + ext);
+      try {
+        await file.writeFile(content);
+      } finally {
+        await file.close();
+      }
+    }
+    if (token)
+      await withLocalHostIpc(client =>
+        client.request("comparison.export", { token, dest: base + ".csv" }, { projectId }),
+      );
+    return "✓";
+  } catch (e) {
+    await Promise.all(created.map(f => fs.promises.rm(f, { force: true })));
+    throw e;
   }
-  if(action==="publish"){
-    const pick=await dialog.showSaveDialog(win!,{defaultPath:"publication-"+params.expectedRevision})
-    if(pick.canceled||!pick.filePath)return null
-    if(fs.existsSync(pick.filePath))throw Error("Choose a new publication folder")
-    return withLocalHostIpc(client=>client.request("manuscript.export",{manuscriptId:params.manuscriptId,expectedRevision:params.expectedRevision,baseDigest:params.baseDigest,mode:params.mode,includePdf:params.includePdf===true,dest:pick.filePath},meta))
+});
+ipcMain.handle("desktop:library", async (event, projectId: string, action: string, params: Record<string, unknown>) => {
+  assertTrustedSender(event, "library");
+  const requestId =
+    action === "sync.apply" && typeof params.planId === "string" ? "zotero-" + params.planId : randomUUID();
+  const meta = { projectId, requestId };
+  if (action === "attach") {
+    const pick = await dialog.showOpenDialog(win!, {
+      properties: ["openFile"],
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (pick.canceled) return null;
+    return withLocalHostIpc(client =>
+      client.request(
+        "library.attachment.import",
+        { citationId: params.citationId, expectedRevision: params.expectedRevision, file: pick.filePaths[0] },
+        meta,
+      ),
+    );
   }
-  if(action==="connect"){
-    if(typeof params.key!=="string"||!/^[a-zA-Z0-9]{16,128}$/.test(params.key))throw Error("Invalid Zotero key")
-    return withLocalHostIpc(client=>client.request("zotero.connect",{key:params.key},meta))
+  if (action === "publish") {
+    const pick = await dialog.showSaveDialog(win!, { defaultPath: "publication-" + params.expectedRevision });
+    if (pick.canceled || !pick.filePath) return null;
+    if (fs.existsSync(pick.filePath)) throw Error("Choose a new publication folder");
+    return withLocalHostIpc(client =>
+      client.request(
+        "manuscript.export",
+        {
+          manuscriptId: params.manuscriptId,
+          expectedRevision: params.expectedRevision,
+          baseDigest: params.baseDigest,
+          mode: params.mode,
+          includePdf: params.includePdf === true,
+          dest: pick.filePath,
+        },
+        meta,
+      ),
+    );
   }
-  if(!["status","search","changes","collections","material.list","pdf.list","pdf.import","sync.preview","sync.apply","sync.cancel","sync.receipt"].includes(action))throw Error("Invalid library command")
-  return withLocalHostIpc(client=>client.request("zotero."+action,params,meta))
-})
-ipcMain.handle("desktop:dataset",async(event,projectId:string,q?:Record<string,unknown>)=>{
- assertTrustedSender(event,"picker")
- if(q&&!q.relink){
- const {filePath,canceled}=await dialog.showSaveDialog(win!,{defaultPath:"observations.csv"})
- if(canceled||!filePath)return null
- return withLocalHostIpc(client=>client.request("data.export",{...q,dest:filePath},{projectId}))
- }
- const pick=await dialog.showOpenDialog(win!,{properties:["openFile"],filters:[{name:"Data",extensions:["csv","tsv","json"]}]})
- if(pick.canceled)return null
- const file=pick.filePaths[0]
- if(q?.relink)return withLocalHostIpc(client=>client.request("dataset.relink",{source:q.source,file},{projectId}))
- const result=await withLocalHostIpc(client=>client.request<{token:string}>("dataset.import.begin",{file},{projectId}))
- return {...result,name:path.basename(file)}
-})
+  if (action === "connect") {
+    if (typeof params.key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(params.key)) throw Error("Invalid Zotero key");
+    return withLocalHostIpc(client => client.request("zotero.connect", { key: params.key }, meta));
+  }
+  if (
+    ![
+      "status",
+      "search",
+      "changes",
+      "collections",
+      "material.list",
+      "pdf.list",
+      "pdf.import",
+      "sync.preview",
+      "sync.apply",
+      "sync.cancel",
+      "sync.receipt",
+    ].includes(action)
+  )
+    throw Error("Invalid library command");
+  return withLocalHostIpc(client => client.request("zotero." + action, params, meta));
+});
+ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: Record<string, unknown>) => {
+  assertTrustedSender(event, "picker");
+  if (q && !q.relink) {
+    const { filePath, canceled } = await dialog.showSaveDialog(win!, { defaultPath: "observations.csv" });
+    if (canceled || !filePath) return null;
+    return withLocalHostIpc(client => client.request("data.export", { ...q, dest: filePath }, { projectId }));
+  }
+  const pick = await dialog.showOpenDialog(win!, {
+    properties: ["openFile"],
+    filters: [{ name: "Data", extensions: ["csv", "tsv", "json"] }],
+  });
+  if (pick.canceled) return null;
+  const file = pick.filePaths[0];
+  if (q?.relink)
+    return withLocalHostIpc(client => client.request("dataset.relink", { source: q.source, file }, { projectId }));
+  const result = await withLocalHostIpc(client =>
+    client.request<{ token: string }>("dataset.import.begin", { file }, { projectId }),
+  );
+  return { ...result, name: path.basename(file) };
+});
 ipcMain.handle("desktop:pick-project", async event => {
   assertTrustedSender(event, "picker");
   const res = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });
@@ -223,9 +315,7 @@ ipcMain.handle("desktop:secret-set", async (event, envRef: unknown, value: unkno
   if (typeof envRef !== "string" || typeof value !== "string") {
     throw new Error("Invalid secret-set arguments");
   }
-  return await withLocalHostIpc(client =>
-    client.request("keychain.setLocal", { envRef, value }),
-  );
+  return await withLocalHostIpc(client => client.request("keychain.setLocal", { envRef, value }));
 });
 
 ipcMain.handle("desktop:secret-delete", async (event, envRef: unknown) => {
@@ -233,9 +323,7 @@ ipcMain.handle("desktop:secret-delete", async (event, envRef: unknown) => {
   if (typeof envRef !== "string") {
     throw new Error("Invalid secret-delete arguments");
   }
-  return await withLocalHostIpc(client =>
-    client.request("keychain.deleteLocal", { envRef }),
-  );
+  return await withLocalHostIpc(client => client.request("keychain.deleteLocal", { envRef }));
 });
 
 ipcMain.handle("desktop:update-security-policy", async (event, patch: unknown, expectedRevision?: unknown) => {

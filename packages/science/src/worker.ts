@@ -1,4 +1,4 @@
-import {scientificPlotSchema, scientificTableSchema} from "../../contracts/src/browser.ts";
+import { scientificPlotSchema, scientificTableSchema } from "../../contracts/src/browser.ts";
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -74,17 +74,10 @@ export class ScienceWorkerClient {
   }
 
   environment() {
-    return this.call<{ python: string; sympy: string; scipy: string; numpy: string; pint: string }>(
-      "environment",
-    );
+    return this.call<{ python: string; sympy: string; scipy: string; numpy: string; pint: string }>("environment");
   }
 
-  verifyOscillatorCas(params: {
-    massKg?: number;
-    stiffnessNm?: number;
-    displacementM?: number;
-    velocityMs?: number;
-  }) {
+  verifyOscillatorCas(params: { massKg?: number; stiffnessNm?: number; displacementM?: number; velocityMs?: number }) {
     return this.call<{
       passed: boolean;
       residual: number;
@@ -128,7 +121,7 @@ export class ScienceWorkerClient {
     return this.call<{
       period: number;
       analyticalPeriod: number;
-      samples:Record<"t"|"x"|"v"|"reference"|"residual",number[]>;
+      samples: Record<"t" | "x" | "v" | "reference" | "residual", number[]>;
       formulaLatex: string;
       svg: string;
       checks: Array<{
@@ -300,7 +293,7 @@ export type OscillatorWorkflowInput = {
   updateTarget?: boolean;
 };
 
-export function oscillatorInputs(input: Omit<OscillatorWorkflowInput,"attemptId">) {
+export function oscillatorInputs(input: Omit<OscillatorWorkflowInput, "attemptId">) {
   return {
     massKg: input.massKg ?? 1,
     stiffnessNm: input.stiffnessNm,
@@ -309,7 +302,6 @@ export function oscillatorInputs(input: Omit<OscillatorWorkflowInput,"attemptId"
     toleranceM: input.toleranceM ?? 1e-6,
     seedUnitError: Boolean(input.seedUnitError),
   };
-
 }
 
 export async function runOscillatorWorkflow(
@@ -391,10 +383,7 @@ export async function runOscillatorWorkflow(
   });
 
   if (!fresh) {
-    throw new ServiceError(
-      "ATTEMPT_UNCERTAIN",
-      "Interrupted attempt. Inspect it and use a new attempt ID to rerun.",
-    );
+    throw new ServiceError("ATTEMPT_UNCERTAIN", "Interrupted attempt. Inspect it and use a new attempt ID to rerun.");
   }
 
   const out = await worker.solveOscillator(caseData);
@@ -430,9 +419,7 @@ export async function runOscillatorWorkflow(
     ].map(a => ({ ...a, id: a.semanticId, type: "number", nullable: false })),
     rows: t
       .map((time, i) => [time, x[i], v[i], reference[i], caseData.seedUnitError ? null : residual[i]])
-      .map(row =>
-        caseData.seedUnitError ? [...row.slice(0, 4), Number(row[1]) / 1000 - Number(row[3])] : row,
-      ),
+      .map(row => (caseData.seedUnitError ? [...row.slice(0, 4), Number(row[1]) / 1000 - Number(row[3])] : row)),
   });
   const base = { artifactSchemaVersion: 2 as const, packaged: true as const };
   project.finishV2(input.attemptId + "/finish", {

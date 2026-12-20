@@ -138,7 +138,10 @@ createInterface({ input: process.stdin }).on("line", line => {
     }
 
     if (prompt.includes("[PLAN_GATE:")) {
-      sendChunk(sessionId, "# Oscillator Verification Plan\n1. Verify symbolic period in SymPy\n2. Check SI units with Pint\n");
+      sendChunk(
+        sessionId,
+        "# Oscillator Verification Plan\n1. Verify symbolic period in SymPy\n2. Check SI units with Pint\n",
+      );
       activePromptRpcId = null;
       send({ id: msg.id, result: { stopReason: "end_turn" } });
       return;
@@ -175,7 +178,10 @@ createInterface({ input: process.stdin }).on("line", line => {
           sendChunk(sessionId, "DENIED_BY_CLIENT");
         }
         activePromptRpcId = null;
-        send({ id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } } });
+        send({
+          id: msg.id,
+          result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 } },
+        });
       });
       return;
     }

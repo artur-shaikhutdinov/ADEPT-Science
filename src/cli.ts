@@ -1,5 +1,5 @@
-import {verifyPublication} from "../apps/server/src/publication.ts";
-import {randomUUID} from "node:crypto";
+import { verifyPublication } from "../apps/server/src/publication.ts";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
@@ -22,7 +22,7 @@ async function openProject(client: HostClient, root: string): Promise<{ projectI
 }
 
 async function runCommand(cmd: string, args: string[]) {
-  if (cmd==="publication" && args[0]==="verify" && args[1])return verifyPublication(args[1])
+  if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
     const [root, archive] = args;
     if (!root || !archive) throw new ServiceError("INVALID_REQUEST", "adept restore PROJECT ARCHIVE");
@@ -59,98 +59,148 @@ async function runCommand(cmd: string, args: string[]) {
 
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
-    if(cmd==="citation"&&(args[0]==="import"||args[0]==="export")){
-      const [action,root,target,option]=args
-      if(!target)throw Error("adept citation import PROJECT FILE.bib [--preview] | export PROJECT DIRECTORY")
-      const fs=await import("node:fs/promises")
-      const {projectId}=await openProject(client,root)
-      if(action==="export"){
-        const text=await client.request("citation.exportBibTeX",{},{projectId})
-        const file=path.resolve(target,"references.bib")
-        await fs.mkdir(path.dirname(file),{recursive:true})
-        await fs.writeFile(file,text,{flag:"wx"})
-        return {file}
+    if (cmd === "citation" && (args[0] === "import" || args[0] === "export")) {
+      const [action, root, target, option] = args;
+      if (!target) throw Error("adept citation import PROJECT FILE.bib [--preview] | export PROJECT DIRECTORY");
+      const fs = await import("node:fs/promises");
+      const { projectId } = await openProject(client, root);
+      if (action === "export") {
+        const text = await client.request("citation.exportBibTeX", {}, { projectId });
+        const file = path.resolve(target, "references.bib");
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, text, { flag: "wx" });
+        return { file };
       }
-      if(option&&option!=="--preview")throw Error("Unknown import option")
-      if((await fs.stat(target)).size>4000000)throw Error("BibTeX import exceeds 4 MB")
-      const text=await fs.readFile(target,"utf8")
-      const records=await client.request("citation.import.preview",{text},{projectId})
-      if(option==="--preview")return records
-      const imported=[]
-      for(const source of records){
-        const citationId=randomUUID()
-        try{
-          await client.request("citation.import.apply",{source,citationId,expectedRevision:0},{projectId,requestId:randomUUID()})
-          imported.push({citationId,citeKey:source.citeKey})
-        }catch(error){
-          throw Error("Imported "+imported.length+" of "+records.length+" records. Stopped at "+source.citeKey+". "+String(error))
+      if (option && option !== "--preview") throw Error("Unknown import option");
+      if ((await fs.stat(target)).size > 4000000) throw Error("BibTeX import exceeds 4 MB");
+      const text = await fs.readFile(target, "utf8");
+      const records = await client.request("citation.import.preview", { text }, { projectId });
+      if (option === "--preview") return records;
+      const imported = [];
+      for (const source of records) {
+        const citationId = randomUUID();
+        try {
+          await client.request(
+            "citation.import.apply",
+            { source, citationId, expectedRevision: 0 },
+            { projectId, requestId: randomUUID() },
+          );
+          imported.push({ citationId, citeKey: source.citeKey });
+        } catch (error) {
+          throw Error(
+            "Imported " +
+              imported.length +
+              " of " +
+              records.length +
+              " records. Stopped at " +
+              source.citeKey +
+              ". " +
+              String(error),
+          );
         }
       }
-      return {imported}
+      return { imported };
     }
-    if(cmd==="citation"&&args[0]==="verify"){
-      const [,root,citationId,provider]=args
-      if(!citationId)throw Error("adept citation verify PROJECT ID [Crossref|DataCite|arXiv]")
-      const {projectId}=await openProject(client,root)
-      const source=await client.request("citation.get",{citationId},{projectId})
-      return await client.request("citation.verify",{citationId,expectedRevision:source.revision,provider:provider??(source.doi?"Crossref":"arXiv")},{projectId})
+    if (cmd === "citation" && args[0] === "verify") {
+      const [, root, citationId, provider] = args;
+      if (!citationId) throw Error("adept citation verify PROJECT ID [Crossref|DataCite|arXiv]");
+      const { projectId } = await openProject(client, root);
+      const source = await client.request("citation.get", { citationId }, { projectId });
+      return await client.request(
+        "citation.verify",
+        { citationId, expectedRevision: source.revision, provider: provider ?? (source.doi ? "Crossref" : "arXiv") },
+        { projectId },
+      );
     }
-    if(cmd==="citation"&&args[0]==="attach"){
-      const [,root,citationId,file]=args
-      if(!file)throw Error("adept citation attach PROJECT ID FILE.pdf")
-      const {projectId}=await openProject(client,root)
-      const {revision}=await client.request("citation.get",{citationId},{projectId})
-      return await client.request("library.attachment.import",{citationId,expectedRevision:revision,file:path.resolve(file)},{projectId,requestId:randomUUID()})
+    if (cmd === "citation" && args[0] === "attach") {
+      const [, root, citationId, file] = args;
+      if (!file) throw Error("adept citation attach PROJECT ID FILE.pdf");
+      const { projectId } = await openProject(client, root);
+      const { revision } = await client.request("citation.get", { citationId }, { projectId });
+      return await client.request(
+        "library.attachment.import",
+        { citationId, expectedRevision: revision, file: path.resolve(file) },
+        { projectId, requestId: randomUUID() },
+      );
     }
-    if(cmd==="tex"){
-      if(args[0]==="status")return await client.request("tex.status",{})
-      const [action,root,manuscriptId,destination]=args
-      if(action!=="compile"||!root||!manuscriptId||!destination)throw Error("adept tex compile PROJECT DOCUMENT NEW_PDF")
-      const {projectId}=await openProject(client,root)
-      const doc=await client.request("manuscript.document.get",{manuscriptId},{projectId})
-      const {pdf,...result}=await client.request("tex.compile",{manuscriptId,baseDigest:doc.baseDigest,expectedRevision:doc.revision,mode:"final"},{projectId,requestId:randomUUID()})
-      const fs=await import("node:fs/promises")
-      await fs.writeFile(destination,Buffer.from(pdf,"base64"),{flag:"wx"})
-      return result
+    if (cmd === "tex") {
+      if (args[0] === "status") return await client.request("tex.status", {});
+      const [action, root, manuscriptId, destination] = args;
+      if (action !== "compile" || !root || !manuscriptId || !destination)
+        throw Error("adept tex compile PROJECT DOCUMENT NEW_PDF");
+      const { projectId } = await openProject(client, root);
+      const doc = await client.request("manuscript.document.get", { manuscriptId }, { projectId });
+      const { pdf, ...result } = await client.request(
+        "tex.compile",
+        { manuscriptId, baseDigest: doc.baseDigest, expectedRevision: doc.revision, mode: "final" },
+        { projectId, requestId: randomUUID() },
+      );
+      const fs = await import("node:fs/promises");
+      await fs.writeFile(destination, Buffer.from(pdf, "base64"), { flag: "wx" });
+      return result;
     }
-    if(cmd==="zotero"){
-      const [action,root,value]=args
-      if(action==="status")return await client.request("zotero.status",{})
-      if(action==="connect"){
-        if(process.stdin.isTTY)throw Error("Supply a Zotero Web API key via stdin")
-        let key=""
-        for await (const chunk of process.stdin){key+=chunk;if(key.length>256)throw Error("Invalid key")}
-        return await client.request("zotero.connect",{key:key.trim()})
+    if (cmd === "zotero") {
+      const [action, root, value] = args;
+      if (action === "status") return await client.request("zotero.status", {});
+      if (action === "connect") {
+        if (process.stdin.isTTY) throw Error("Supply a Zotero Web API key via stdin");
+        let key = "";
+        for await (const chunk of process.stdin) {
+          key += chunk;
+          if (key.length > 256) throw Error("Invalid key");
+        }
+        return await client.request("zotero.connect", { key: key.trim() });
       }
-      const {projectId}=await openProject(client,root)
-      const method=action.replace("sync-","sync.")
-      return await client.request("zotero."+method,method==="sync.apply"||method==="sync.cancel"?{planId:value}:JSON.parse(value),{projectId,requestId:randomUUID()})
+      const { projectId } = await openProject(client, root);
+      const method = action.replace("sync-", "sync.");
+      return await client.request(
+        "zotero." + method,
+        method === "sync.apply" || method === "sync.cancel" ? { planId: value } : JSON.parse(value),
+        { projectId, requestId: randomUUID() },
+      );
     }
-    if(cmd==="manuscript"){
-      const [action,root,manuscriptId,a,b]=args
-      if(!root)throw Error("adept manuscript ACTION PROJECT [DOCUMENT]")
-      const {projectId}=await openProject(client,root)
-      const call=(method:string,params:Record<string,unknown>={})=>client.request("manuscript."+method,params,{projectId,requestId:randomUUID()})
-      if(action==="list")return await call("document.list")
-      if(action==="create")return await call("document.create",{expectedRevision:0,manuscriptId:randomUUID(),document:{title:manuscriptId||"Manuscript",text:""}})
-      if(!manuscriptId)throw Error("Missing document ID")
-      if(action==="validate")return await call("validate",{manuscriptId})
-      if(action==="history")return await call("revision.list",{manuscriptId})
-      if(action==="diff")return await call("revision.diff",{manuscriptId,a:Number(a),b:Number(b)})
-      if(action==="export"&&a){
-        const doc=await call("document.get",{manuscriptId})
-        return await call("export",{manuscriptId,expectedRevision:doc.revision,baseDigest:doc.baseDigest,dest:path.resolve(a),mode:b==="--pdf"?"final":b||"final",includePdf:args.slice(4).includes("--pdf")})
+    if (cmd === "manuscript") {
+      const [action, root, manuscriptId, a, b] = args;
+      if (!root) throw Error("adept manuscript ACTION PROJECT [DOCUMENT]");
+      const { projectId } = await openProject(client, root);
+      const call = (method: string, params: Record<string, unknown> = {}) =>
+        client.request("manuscript." + method, params, { projectId, requestId: randomUUID() });
+      if (action === "list") return await call("document.list");
+      if (action === "create")
+        return await call("document.create", {
+          expectedRevision: 0,
+          manuscriptId: randomUUID(),
+          document: { title: manuscriptId || "Manuscript", text: "" },
+        });
+      if (!manuscriptId) throw Error("Missing document ID");
+      if (action === "validate") return await call("validate", { manuscriptId });
+      if (action === "history") return await call("revision.list", { manuscriptId });
+      if (action === "diff") return await call("revision.diff", { manuscriptId, a: Number(a), b: Number(b) });
+      if (action === "export" && a) {
+        const doc = await call("document.get", { manuscriptId });
+        return await call("export", {
+          manuscriptId,
+          expectedRevision: doc.revision,
+          baseDigest: doc.baseDigest,
+          dest: path.resolve(a),
+          mode: b === "--pdf" ? "final" : b || "final",
+          includePdf: args.slice(4).includes("--pdf"),
+        });
       }
-      throw Error("Invalid manuscript action or missing arguments")
+      throw Error("Invalid manuscript action or missing arguments");
     }
-    if(cmd==="import-dir")return await client.request("project.importDirectory",{src:path.resolve(args[0]),dest:path.resolve(args[1])})
-    if(cmd==="export-dir"){
-      const {projectId}=await openProject(client,args[0])
-      return await client.request("project.exportDirectory",{dest:path.resolve(args[1])},{projectId})
+    if (cmd === "import-dir")
+      return await client.request("project.importDirectory", {
+        src: path.resolve(args[0]),
+        dest: path.resolve(args[1]),
+      });
+    if (cmd === "export-dir") {
+      const { projectId } = await openProject(client, args[0]);
+      return await client.request("project.exportDirectory", { dest: path.resolve(args[1]) }, { projectId });
     }
-    if (cmd==="data"){
-      const {projectId}=await openProject(client,args[0])
-      return await client.request(args[1],JSON.parse(args[2]||"{}"),{projectId,requestId:randomUUID()})
+    if (cmd === "data") {
+      const { projectId } = await openProject(client, args[0]);
+      return await client.request(args[1], JSON.parse(args[2] || "{}"), { projectId, requestId: randomUUID() });
     }
     if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
       const [root, first, second, ...rest] = args;
@@ -310,8 +360,8 @@ async function runCommand(cmd: string, args: string[]) {
       case "graph": {
         if (args[0] !== "impact" || !args[1] || !args[2])
           throw new ServiceError("INVALID_REQUEST", "adept graph impact PROJECT NODE_ID");
-        const {projectId} = await openProject(client, args[1]);
-        return await client.request("graph.impact", {nodeId:args[2]}, {projectId});
+        const { projectId } = await openProject(client, args[1]);
+        return await client.request("graph.impact", { nodeId: args[2] }, { projectId });
       }
       case "graph-snapshot": {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept graph-snapshot PROJECT");
@@ -325,38 +375,53 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("graph.lineage.get", { nodeId }, { projectId: opened.projectId });
       }
       case "artifact-list":
-      case "artifact-describe":{
-        const {projectId}=await openProject(client,args[0])
-        const all=[]
-        for(;;){
-          const page:any=await client.request("graph.artifacts.list",{attemptId:args[1],offset:all.length},{projectId})
-          all.push(...page.items)
-          if(all.length>=page.total)break
+      case "artifact-describe": {
+        const { projectId } = await openProject(client, args[0]);
+        const all = [];
+        for (;;) {
+          const page: any = await client.request(
+            "graph.artifacts.list",
+            { attemptId: args[1], offset: all.length },
+            { projectId },
+          );
+          all.push(...page.items);
+          if (all.length >= page.total) break;
         }
-        if(cmd==="artifact-list")return all
-        const ref=all.find(a=>a.artifactId===args[2])
-        if(!ref)throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
-        return await client.request("graph.artifact.describe",ref,{projectId})
+        if (cmd === "artifact-list") return all;
+        const ref = all.find(a => a.artifactId === args[2]);
+        if (!ref) throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact");
+        return await client.request("graph.artifact.describe", ref, { projectId });
       }
       case "compare-v2":
-      case "comparison-export":{
-        const fs=await import("node:fs/promises")
-        const spec=JSON.parse(await fs.readFile(args[0],"utf8"))
-        const projectId=spec.ownerProjectId
-        const report:any=await client.request("graph.compare.v2",spec,{projectId})
-        const token=report.table?.token
-        try{
-          if(token) delete report.table.token
-          if(cmd==="comparison-export"){
-            const dest=path.resolve(args[1])
-            await fs.mkdir(dest)
-            const json=JSON.stringify(report,null,2)
-            await fs.writeFile(path.join(dest,"comparison.json"),json,{flag:"wx"})
-            await fs.writeFile(path.join(dest,"comparison.md"),(await import("../packages/contracts/src/comparison-report.ts")).comparisonMarkdown(report),{flag:"wx"})
-            if(token)await client.request("comparison.export",{token,dest:path.join(dest,"differences.csv")},{projectId})
+      case "comparison-export": {
+        const fs = await import("node:fs/promises");
+        const spec = JSON.parse(await fs.readFile(args[0], "utf8"));
+        const projectId = spec.ownerProjectId;
+        const report: any = await client.request("graph.compare.v2", spec, { projectId });
+        const token = report.table?.token;
+        try {
+          if (token) delete report.table.token;
+          if (cmd === "comparison-export") {
+            const dest = path.resolve(args[1]);
+            await fs.mkdir(dest);
+            const json = JSON.stringify(report, null, 2);
+            await fs.writeFile(path.join(dest, "comparison.json"), json, { flag: "wx" });
+            await fs.writeFile(
+              path.join(dest, "comparison.md"),
+              (await import("../packages/contracts/src/comparison-report.ts")).comparisonMarkdown(report),
+              { flag: "wx" },
+            );
+            if (token)
+              await client.request(
+                "comparison.export",
+                { token, dest: path.join(dest, "differences.csv") },
+                { projectId },
+              );
           }
-          return report
-        }finally{if(token)await client.request("comparison.release",{token},{projectId})}
+          return report;
+        } finally {
+          if (token) await client.request("comparison.release", { token }, { projectId });
+        }
       }
       case "graph-compare": {
         const [root, leftId, rightId] = args;
@@ -413,11 +478,7 @@ async function runCommand(cmd: string, args: string[]) {
           throw new ServiceError("INVALID_REQUEST", "adept rerun-verify [PROJECT] ATTEMPT_ID");
         }
         const opened = await openProject(client, root);
-        return await client.request(
-          "project.rerunVerify",
-          { attemptId },
-          { projectId: opened.projectId },
-        );
+        return await client.request("project.rerunVerify", { attemptId }, { projectId: opened.projectId });
       }
       case "notebook": {
         return await client.request("project.notebook");
@@ -431,7 +492,8 @@ async function runCommand(cmd: string, args: string[]) {
       case "accept":
       case "reject": {
         const [root, candidate, expectedTarget, expectedAccepted, requestId, reason] = args;
-        if (!root) throw new ServiceError("INVALID_REQUEST", `adept ${cmd} PROJECT CANDIDATE TARGET ACCEPTED REQ_ID [REASON]`);
+        if (!root)
+          throw new ServiceError("INVALID_REQUEST", `adept ${cmd} PROJECT CANDIDATE TARGET ACCEPTED REQ_ID [REASON]`);
         const opened = await openProject(client, root);
         return await client.request(
           "review.submit",
@@ -511,7 +573,8 @@ async function runCommand(cmd: string, args: string[]) {
       }
       case "run": {
         const [root, specArg, workspaceRoot] = args;
-        if (!root || !specArg) throw new ServiceError("INVALID_REQUEST", "adept run PROJECT SPEC_JSON [WORKSPACE_ROOT]");
+        if (!root || !specArg)
+          throw new ServiceError("INVALID_REQUEST", "adept run PROJECT SPEC_JSON [WORKSPACE_ROOT]");
         let spec: any;
         try {
           spec = JSON.parse(specArg);
@@ -533,7 +596,8 @@ async function runCommand(cmd: string, args: string[]) {
       }
       case "run-logs": {
         const [root, attemptId, stream, byteOffset, maxBytes] = args;
-        if (!root || !attemptId) throw new ServiceError("INVALID_REQUEST", "adept run-logs PROJECT ATTEMPT_ID [STREAM] [OFFSET] [MAX]");
+        if (!root || !attemptId)
+          throw new ServiceError("INVALID_REQUEST", "adept run-logs PROJECT ATTEMPT_ID [STREAM] [OFFSET] [MAX]");
         const opened = await openProject(client, root);
         return await client.request(
           "exec.run.logs",
@@ -641,7 +705,9 @@ async function readSecretFromStdin(envRef: string): Promise<string> {
     for await (const chunk of process.stdin) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-    return Buffer.concat(chunks).toString("utf8").replace(/[\r\n]+$/, "");
+    return Buffer.concat(chunks)
+      .toString("utf8")
+      .replace(/[\r\n]+$/, "");
   }
   return await new Promise<string>((resolve, reject) => {
     process.stderr.write(`Enter secret value for ${envRef} (input hidden): `);

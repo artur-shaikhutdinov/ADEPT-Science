@@ -238,11 +238,11 @@ export class WsPeer {
       }
       if (opcode === 0x9) {
         try {
-          this.socket.write(encodeWsFrame(0xA, payload));
+          this.socket.write(encodeWsFrame(0xa, payload));
         } catch {}
         continue;
       }
-      if (opcode === 0xA) continue;
+      if (opcode === 0xa) continue;
 
       if (isData) {
         this.fragments.push(payload);
@@ -324,7 +324,9 @@ export function createLoopbackWsServer(
         socket.destroy();
         return;
       }
-      const accept = createHash("sha1").update(key.trim() + WS_GUID).digest("base64");
+      const accept = createHash("sha1")
+        .update(key.trim() + WS_GUID)
+        .digest("base64");
       socket.write(
         "HTTP/1.1 101 Switching Protocols\r\n" +
           "Upgrade: websocket\r\n" +

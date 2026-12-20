@@ -1,4 +1,4 @@
-import {GalleryButton} from "./ScientificWorkspace.tsx";
+import { GalleryButton } from "./ScientificWorkspace.tsx";
 import React from "react";
 import {
   AlertTriangle,
@@ -90,7 +90,7 @@ type Props = {
   onApprovePlan: (planId: string) => void;
   onRejectPlan: (planId: string) => void;
   onRevisePlan: (planId: string, steps: Array<{ id: string; description: string }>, summary?: string) => void;
-  openImport:()=>void;
+  openImport: () => void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -104,8 +104,7 @@ function baseName(p: string): string {
 }
 
 export function CenterStage(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const streamRef = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -293,33 +292,62 @@ export function CenterStage(props: Props) {
                 <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
                 <div className="tutorial-grid">
                   <article className="tutorial" data-testid="tutorial-oscillator">
-                    <svg className="accent-icon" data-testid="oscillator-wave" aria-hidden="true"
-                      width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round">
+                    <svg
+                      className="accent-icon"
+                      data-testid="oscillator-wave"
+                      aria-hidden="true"
+                      width="22"
+                      height="22"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                    >
                       <path d="M2 12H22" strokeDasharray="2 3" opacity=".5" />
-                      <path d="M2 12C3.67 4.67 5.33 4.67 7 12S10.33 19.33 12 12S15.33 4.67 17 12S20.33 19.33 22 12" strokeWidth="1.9" />
+                      <path
+                        d="M2 12C3.67 4.67 5.33 4.67 7 12S10.33 19.33 12 12S15.33 4.67 17 12S20.33 19.33 22 12"
+                        strokeWidth="1.9"
+                      />
                     </svg>
                     <strong>{t("welcome.sampleOscillatorTitle")}</strong>
                     <p>{t("welcome.sampleOscillatorDesc")}</p>
-                    <button disabled={props.busy || !props.connected} onClick={props.onOpenSampleProject}
-                      data-testid="btn-open-sample-project">{t("welcome.openSampleBtn")} →</button>
+                    <button
+                      disabled={props.busy || !props.connected}
+                      onClick={props.onOpenSampleProject}
+                      data-testid="btn-open-sample-project"
+                    >
+                      {t("welcome.openSampleBtn")} →
+                    </button>
                   </article>
                   <article className="tutorial" data-testid="tutorial-gallery">
-                    <span className="accent-icon" aria-hidden="true">Σ</span>
+                    <span className="accent-icon" aria-hidden="true">
+                      Σ
+                    </span>
                     <strong>{t("stand.ScientificWorkbench")}</strong>
                     <p>{t("welcome.galleryDesc")}</p>
-                    <GalleryButton disabled={props.busy || !props.connected}/>
+                    <GalleryButton disabled={props.busy || !props.connected} />
                   </article>
                   <article className="tutorial" data-testid="tutorial-manuscript">
-                    <span className="accent-icon" aria-hidden="true">▤</span>
+                    <span className="accent-icon" aria-hidden="true">
+                      ▤
+                    </span>
                     <strong>{t("welcome.paperTitle")}</strong>
                     <p>{t("welcome.paperDesc")}</p>
-                    <GalleryButton kind="manuscript" disabled={props.busy || !props.connected}/>
+                    <GalleryButton kind="manuscript" disabled={props.busy || !props.connected} />
                   </article>
                 </div>
                 <div className="project-tools">
-                  <button onClick={props.openImport}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}</button>
-                  <button type="button" className="ghost" disabled={props.busy || !props.connected} onClick={props.onVerifyStore}>
-                    <ShieldCheck size={13}/>{t("topbar.verify")}
+                  <button onClick={props.openImport}>
+                    ＋ {props.locale === "ru" ? "Импортировать данные" : "Import data"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={props.busy || !props.connected}
+                    onClick={props.onVerifyStore}
+                  >
+                    <ShieldCheck size={13} />
+                    {t("topbar.verify")}
                   </button>
                 </div>
               </div>
@@ -338,7 +366,8 @@ export function CenterStage(props: Props) {
                     : null;
               return (
                 <article
-                  key={item.id} data-msg={item.id}
+                  key={item.id}
+                  data-msg={item.id}
                   className={`turn-card ${item.kind} ${item.passed === false || item.status === "error" ? "check-fail" : ""} ${isWorking ? "working" : ""}`}
                   data-testid={
                     item.kind === "plan"
@@ -410,9 +439,7 @@ export function CenterStage(props: Props) {
                           className={`pill ${item.modelProvenance.verified ? "ok" : "warn"}`}
                           title={
                             item.modelProvenance.warning ||
-                            (item.modelProvenance.verified
-                              ? t("center.modelVerified")
-                              : t("center.modelUnverified"))
+                            (item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified"))
                           }
                           data-testid="model-provenance-badge"
                         >
@@ -426,14 +453,11 @@ export function CenterStage(props: Props) {
                     <details className="provenance-details" data-testid="model-provenance-details">
                       <summary>
                         {t("center.modelProvenanceDetails")}:{" "}
-                        {item.modelProvenance.verified
-                          ? t("center.modelVerified")
-                          : t("center.modelUnverified")}
+                        {item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified")}
                       </summary>
                       <div className="mono" style={{ paddingTop: 3 }}>
-                        {t("center.provenanceRequested")}:{" "}
-                        {item.modelProvenance.requestedModel || t("picker.default")} ·{" "}
-                        {t("center.provenanceResolved")}: {item.modelProvenance.resolvedModel || "—"}
+                        {t("center.provenanceRequested")}: {item.modelProvenance.requestedModel || t("picker.default")}{" "}
+                        · {t("center.provenanceResolved")}: {item.modelProvenance.resolvedModel || "—"}
                         {item.modelProvenance.warning ? ` · ${item.modelProvenance.warning}` : ""}
                       </div>
                     </details>
@@ -451,14 +475,25 @@ export function CenterStage(props: Props) {
                         </div>
                       )}
                       <div className="row" style={{ gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-                        <span className="pill mono" style={{ fontSize: 10.5 }} data-testid={`plan-rev-${item.plan.planId}`}>
+                        <span
+                          className="pill mono"
+                          style={{ fontSize: 10.5 }}
+                          data-testid={`plan-rev-${item.plan.planId}`}
+                        >
                           {t("plan.revision", { rev: item.plan.revision ?? 1 })}
                         </span>
                         {(item.plan.approvalScope?.approvedBy || item.plan.decidedBy) && item.plan.decidedAt && (
-                          <span className="muted mono" style={{ fontSize: 10.5 }} data-testid={`plan-decided-meta-${item.plan.planId}`}>
+                          <span
+                            className="muted mono"
+                            style={{ fontSize: 10.5 }}
+                            data-testid={`plan-decided-meta-${item.plan.planId}`}
+                          >
                             {t("plan.decidedMeta", {
                               actor: item.plan.approvalScope?.approvedBy || item.plan.decidedBy || "",
-                              time: new Date(item.plan.decidedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                              time: new Date(item.plan.decidedAt).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              }),
                             })}
                           </span>
                         )}
@@ -516,61 +551,63 @@ export function CenterStage(props: Props) {
                         </ol>
                       )}
 
-                      {item.plan.revisions && item.plan.revisions.length > 1 && (() => {
-                        const prevRev = item.plan!.revisions![item.plan!.revisions!.length - 2];
-                        const currSteps = item.plan!.steps.map(s => s.description);
-                        const prevSteps = prevRev.steps.map(s => s.description);
-                        const prevSet = new Set(prevSteps);
-                        const currSet = new Set(currSteps);
-                        return (
-                          <details
-                            style={{ marginBottom: 8, fontSize: 11.5 }}
-                            data-testid={`plan-revision-diff-${item.plan!.planId}`}
-                          >
-                            <summary className="muted" style={{ cursor: "pointer" }}>
-                              {t("plan.compareRevision", { rev: prevRev.revision })}
-                            </summary>
-                            <div
-                              className="mono"
-                              style={{
-                                marginTop: 4,
-                                padding: "6px 8px",
-                                borderRadius: 6,
-                                background: "var(--bg-elevated)",
-                                display: "flex",
-                                flexDirection: "column",
-                                gap: 2,
-                                fontSize: 11,
-                              }}
+                      {item.plan.revisions &&
+                        item.plan.revisions.length > 1 &&
+                        (() => {
+                          const prevRev = item.plan!.revisions![item.plan!.revisions!.length - 2];
+                          const currSteps = item.plan!.steps.map(s => s.description);
+                          const prevSteps = prevRev.steps.map(s => s.description);
+                          const prevSet = new Set(prevSteps);
+                          const currSet = new Set(currSteps);
+                          return (
+                            <details
+                              style={{ marginBottom: 8, fontSize: 11.5 }}
+                              data-testid={`plan-revision-diff-${item.plan!.planId}`}
                             >
-                              <div className="muted" style={{ marginBottom: 2 }}>
-                                {t("plan.previousRevision", { rev: prevRev.revision })}
+                              <summary className="muted" style={{ cursor: "pointer" }}>
+                                {t("plan.compareRevision", { rev: prevRev.revision })}
+                              </summary>
+                              <div
+                                className="mono"
+                                style={{
+                                  marginTop: 4,
+                                  padding: "6px 8px",
+                                  borderRadius: 6,
+                                  background: "var(--bg-elevated)",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 2,
+                                  fontSize: 11,
+                                }}
+                              >
+                                <div className="muted" style={{ marginBottom: 2 }}>
+                                  {t("plan.previousRevision", { rev: prevRev.revision })}
+                                </div>
+                                {prevSteps
+                                  .filter(s => !currSet.has(s))
+                                  .map((s, i) => (
+                                    <div key={`rm-${i}`} style={{ color: "var(--danger)" }}>
+                                      - {s}
+                                    </div>
+                                  ))}
+                                {currSteps
+                                  .filter(s => !prevSet.has(s))
+                                  .map((s, i) => (
+                                    <div key={`add-${i}`} style={{ color: "var(--ok, #3fb950)" }}>
+                                      + {s}
+                                    </div>
+                                  ))}
+                                {currSteps
+                                  .filter(s => prevSet.has(s))
+                                  .map((s, i) => (
+                                    <div key={`eq-${i}`} className="muted">
+                                      = {s}
+                                    </div>
+                                  ))}
                               </div>
-                              {prevSteps
-                                .filter(s => !currSet.has(s))
-                                .map((s, i) => (
-                                  <div key={`rm-${i}`} style={{ color: "var(--danger)" }}>
-                                    - {s}
-                                  </div>
-                                ))}
-                              {currSteps
-                                .filter(s => !prevSet.has(s))
-                                .map((s, i) => (
-                                  <div key={`add-${i}`} style={{ color: "var(--ok, #3fb950)" }}>
-                                    + {s}
-                                  </div>
-                                ))}
-                              {currSteps
-                                .filter(s => prevSet.has(s))
-                                .map((s, i) => (
-                                  <div key={`eq-${i}`} className="muted">
-                                    = {s}
-                                  </div>
-                                ))}
-                            </div>
-                          </details>
-                        );
-                      })()}
+                            </details>
+                          );
+                        })()}
 
                       {displayBody && (
                         <details
@@ -658,11 +695,7 @@ export function CenterStage(props: Props) {
                                 <span>{t("center.retryTurn")}</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={props.onSwitchModel}
-                              data-testid="turn-switch-model-btn"
-                            >
+                            <button type="button" onClick={props.onSwitchModel} data-testid="turn-switch-model-btn">
                               <Sparkles size={12} />
                               <span>{t("center.switchModel")}</span>
                             </button>
@@ -764,7 +797,8 @@ export function CenterStage(props: Props) {
         </div>
       )}
 
-      <ComposerIsland openImport={props.openImport}
+      <ComposerIsland
+        openImport={props.openImport}
         locale={props.locale}
         textareaRef={textareaRef}
         harnesses={props.harnesses}

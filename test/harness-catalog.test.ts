@@ -31,10 +31,7 @@ const EXPECTED_BUILTIN_IDS = [
 function createStubExecutable(dir: string, name: string): string {
   const filename = process.platform === "win32" ? `${name}.cmd` : name;
   const full = path.join(dir, filename);
-  const content =
-    process.platform === "win32"
-      ? "@echo off\r\necho stub 1.2.3\r\n"
-      : "#!/bin/sh\necho stub 1.2.3\n";
+  const content = process.platform === "win32" ? "@echo off\r\necho stub 1.2.3\r\n" : "#!/bin/sh\necho stub 1.2.3\n";
   fs.writeFileSync(full, content, { mode: 0o755 });
   return full;
 }
@@ -203,11 +200,7 @@ test("discoverHarnessModels reads live Codex models_cache.json and reports not_i
       }),
     );
 
-    const res = await discoverHarnessModels(
-      codex,
-      { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome },
-      tmp,
-    );
+    const res = await discoverHarnessModels(codex, { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome }, tmp);
     assert.equal(res.status, "cache");
     assert.equal(res.models.length, 2);
     assert.equal(res.models[0].isDefault, true);

@@ -1,12 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import type {
-  SandboxControl,
-  SandboxDegradedControl,
-  SandboxGrant,
-  SandboxReport,
-} from "../../contracts/src/index.ts";
+import type { SandboxControl, SandboxDegradedControl, SandboxGrant, SandboxReport } from "../../contracts/src/index.ts";
 
 export type SandboxSpawnSpec = {
   command: string;
@@ -54,11 +49,10 @@ function systemRoDirs(): string[] {
 export function probeLinuxSandbox(): SandboxReport {
   const sysBinds: string[] = [];
   for (const dir of systemRoDirs()) sysBinds.push("--ro-bind", dir, dir);
-  const check = spawnSync(
-    "bwrap",
-    ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"],
-    { encoding: "utf8", timeout: 5000 },
-  );
+  const check = spawnSync("bwrap", ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
   if (check.status === 0) {
     const hasPrlimit = spawnSync("prlimit", ["--version"], { encoding: "utf8" }).status === 0;
     const enforced: SandboxControl[] = [
@@ -86,8 +80,7 @@ export function probeLinuxSandbox(): SandboxReport {
     ];
     return { platform: "linux", driver: "bwrap", enforcedControls: enforced, degradedControls: degraded };
   }
-  const reason =
-    (check.error?.message || check.stderr?.trim() || "bwrap check exited " + check.status).slice(0, 300);
+  const reason = (check.error?.message || check.stderr?.trim() || "bwrap check exited " + check.status).slice(0, 300);
   return {
     platform: "linux",
     driver: "none",
@@ -114,7 +107,18 @@ export function buildLinuxSpawn(opts: {
   env: Record<string, string>;
   probe: SandboxReport;
 }): SandboxSpawnSpec {
-  const { runtimeExe, runtimeArgs, entrypointLogical, scriptArgs, attemptIn, attemptOut, attemptTmp, grant, env, probe } = opts;
+  const {
+    runtimeExe,
+    runtimeArgs,
+    entrypointLogical,
+    scriptArgs,
+    attemptIn,
+    attemptOut,
+    attemptTmp,
+    grant,
+    env,
+    probe,
+  } = opts;
   const bwrapArgs: string[] = [
     "--unshare-user-try",
     "--unshare-ipc",
@@ -137,13 +141,23 @@ export function buildLinuxSpawn(opts: {
   for (const rt of runtimeRoots(runtimeExe)) addRo(rt);
 
   bwrapArgs.push(
-    "--proc", "/proc",
-    "--dev", "/dev",
-    "--tmpfs", "/tmp",
-    "--ro-bind", attemptIn, "/work/in",
-    "--bind", attemptOut, "/work/out",
-    "--bind", attemptTmp, "/work/tmp",
-    "--chdir", "/work/out",
+    "--proc",
+    "/proc",
+    "--dev",
+    "/dev",
+    "--tmpfs",
+    "/tmp",
+    "--ro-bind",
+    attemptIn,
+    "/work/in",
+    "--bind",
+    attemptOut,
+    "/work/out",
+    "--bind",
+    attemptTmp,
+    "/work/tmp",
+    "--chdir",
+    "/work/out",
   );
 
   const innerEnv: Record<string, string> = {
@@ -166,14 +180,7 @@ export function buildLinuxSpawn(opts: {
   if (usePrlimit) {
     const cpuSec = String(Math.max(2, Math.ceil(grant.timeoutMs / 1000) + 2));
     const fsizeBytes = String(Math.max(64 * 1024 * 1024, grant.maxOutputBytes * 4));
-    bwrapArgs.push(
-      "--",
-      "prlimit",
-      "--cpu=" + cpuSec,
-      "--fsize=" + fsizeBytes,
-      "--",
-      ...targetCmd,
-    );
+    bwrapArgs.push("--", "prlimit", "--cpu=" + cpuSec, "--fsize=" + fsizeBytes, "--", ...targetCmd);
   } else {
     bwrapArgs.push("--", ...targetCmd);
   }
@@ -181,9 +188,7 @@ export function buildLinuxSpawn(opts: {
   const report: SandboxReport = {
     ...probe,
     enforcedControls:
-      grant.network === "deny"
-        ? probe.enforcedControls
-        : probe.enforcedControls.filter(c => c !== "net-deny"),
+      grant.network === "deny" ? probe.enforcedControls : probe.enforcedControls.filter(c => c !== "net-deny"),
   };
 
   return {

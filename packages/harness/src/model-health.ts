@@ -26,13 +26,7 @@ export function resolveCodexAccountKey(homeDir: string): string {
     if (fs.existsSync(authPath)) {
       const raw = JSON.parse(fs.readFileSync(authPath, "utf8")) as Record<string, any>;
       const mode = String(raw?.auth_mode || raw?.authMode || "default");
-      const sub = String(
-        raw?.tokens?.account_id ||
-          raw?.account_id ||
-          raw?.user?.email ||
-          raw?.email ||
-          mode,
-      );
+      const sub = String(raw?.tokens?.account_id || raw?.account_id || raw?.user?.email || raw?.email || mode);
       const digest = createHash("sha256").update(`${mode}:${sub}`).digest("hex").slice(0, 12);
       return `${mode}:${digest}`;
     }
@@ -143,9 +137,7 @@ export class ModelHealthStore {
     const unavailSet = new Set(unavailableModels.map(u => u.id));
     const verifiedModels = b.verifiedModels.filter(m => !unavailSet.has(m));
     const lastVerifiedModel =
-      b.lastVerifiedModel && !unavailSet.has(b.lastVerifiedModel)
-        ? b.lastVerifiedModel
-        : verifiedModels[0] ?? null;
+      b.lastVerifiedModel && !unavailSet.has(b.lastVerifiedModel) ? b.lastVerifiedModel : (verifiedModels[0] ?? null);
     return { lastVerifiedModel, verifiedModels, unavailableModels };
   }
 

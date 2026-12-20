@@ -64,8 +64,7 @@ export function migrate(root: string, mode = "--check") {
   const base = path.resolve(root),
     source = path.join(base, ".adept");
   const info = JSON.parse(fs.readFileSync(path.join(source, "project.json"), "utf8"));
-  if (!["--check", "--apply", "--rollback"].includes(mode))
-    throw Error("Expected --check, --apply or --rollback");
+  if (!["--check", "--apply", "--rollback"].includes(mode)) throw Error("Expected --check, --apply or --rollback");
   if (info.schema === 2 && mode !== "--rollback") return { alreadyV2: true, ...verify(base) };
   const backup = path.join(base, ".adept-before-v2"),
     stage = path.join(base, ".adept-v2-stage"),
@@ -95,12 +94,12 @@ export function migrate(root: string, mode = "--check") {
       path.dirname(f) !== source ||
       !/^(?:index\.sqlite.*|writer\.sqlite.*|snapshot-head.json|events)$/.test(path.basename(f)),
   });
-  const objects=path.join(output,"objects","sha256");
-  for(const name of fs.readdirSync(objects)){
-    if(!/^[a-f0-9]{64}$/.test(name))continue;
-    const sub=path.join(objects,name.slice(0,2));
-    fs.mkdirSync(sub,{recursive:true});
-    fs.renameSync(path.join(objects,name),path.join(sub,name));
+  const objects = path.join(output, "objects", "sha256");
+  for (const name of fs.readdirSync(objects)) {
+    if (!/^[a-f0-9]{64}$/.test(name)) continue;
+    const sub = path.join(objects, name.slice(0, 2));
+    fs.mkdirSync(sub, { recursive: true });
+    fs.renameSync(path.join(objects, name), path.join(sub, name));
   }
   const eventDir = path.join(source, "events");
   const events = fs
@@ -207,10 +206,7 @@ export function migrate(root: string, mode = "--check") {
     return { ...e, checksum: digest(canonical(e)) };
   });
   fs.mkdirSync(path.join(output, "events"));
-  fs.writeFileSync(
-    path.join(output, "events", "seg-000001.ndjson"),
-    next.map(e => JSON.stringify(e) + "\n").join(""),
-  );
+  fs.writeFileSync(path.join(output, "events", "seg-000001.ndjson"), next.map(e => JSON.stringify(e) + "\n").join(""));
   fs.writeFileSync(
     path.join(output, "project.json"),
     JSON.stringify({ ...info, schema: 2, journalFormat: "segmented" }),

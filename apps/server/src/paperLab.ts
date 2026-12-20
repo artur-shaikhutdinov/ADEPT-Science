@@ -1,10 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { Project } from "../../../packages/storage/src/index.ts";
-import {
-  runOscillatorWorkflow,
-  type ScienceWorkerClient,
-} from "../../../packages/science/src/index.ts";
+import { runOscillatorWorkflow, type ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { paperRpc } from "./paper.ts";
 import { sampleCalibration } from "./data.ts";
 
@@ -12,11 +9,8 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
   const kind = "linked-manuscript-lab";
   const marker = "sample-project.json";
   if (fs.existsSync(root)) {
-    const info = JSON.parse(
-      fs.readFileSync(path.join(root, ".adept", marker), "utf8"),
-    );
-    if (info.kind !== kind || info.managedByHost !== true)
-      throw Error("Unmanaged directory");
+    const info = JSON.parse(fs.readFileSync(path.join(root, ".adept", marker), "utf8"));
+    if (info.kind !== kind || info.managedByHost !== true) throw Error("Unmanaged directory");
     return;
   }
   fs.mkdirSync(path.dirname(root), { recursive: true });
@@ -24,11 +18,7 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
   try {
     const p = new Project(tmp);
     try {
-      await runOscillatorWorkflow(
-        p,
-        { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
-        science,
-      );
+      await runOscillatorWorkflow(p, { attemptId: "R1", stiffnessNm: 4, updateTarget: true }, science);
       p.commit({
         type: "Accepted",
         requestId: "demo/accept-R1",
@@ -69,8 +59,7 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
           expectedRevision: 0,
           source: {
             citeKey: "gum",
-            title:
-              "Evaluation of measurement data — Guide to the expression of uncertainty in measurement",
+            title: "Evaluation of measurement data — Guide to the expression of uncertainty in measurement",
             authors: "JCGM",
             year: "2008",
             doi: "10.59161/JCGM100-2008E",
@@ -114,10 +103,7 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
         );
       }
       p.verify();
-      fs.writeFileSync(
-        path.join(p.dir, marker),
-        JSON.stringify({ kind, managedByHost: true, schema: 1 }),
-      );
+      fs.writeFileSync(path.join(p.dir, marker), JSON.stringify({ kind, managedByHost: true, schema: 1 }));
     } finally {
       p.close();
     }

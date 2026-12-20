@@ -9,9 +9,7 @@ const args = process.argv.slice(2);
 const harnessIdx = args.indexOf("--harness");
 const harnessId = harnessIdx >= 0 && args[harnessIdx + 1] ? args[harnessIdx + 1] : "codex";
 const outIdx = args.indexOf("--out");
-const outPath = path.resolve(
-  outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "release/v04-live-cross-review.json",
-);
+const outPath = path.resolve(outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "release/v04-live-cross-review.json");
 
 function extractJsonObject(text: string): any {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -66,11 +64,7 @@ async function main() {
     );
     await client.request("science.oscillator.run", { attemptId: "R2", stiffnessNm: 9 }, { projectId: pid });
 
-    const comparison = await client.request(
-      "graph.compare",
-      { leftId: "R1", rightId: "R2" },
-      { projectId: pid },
-    );
+    const comparison = await client.request("graph.compare", { leftId: "R1", rightId: "R2" }, { projectId: pid });
     const evR2 = await client.request("graph.evidence.get", { attemptId: "R2" }, { projectId: pid });
 
     // 2. Dispatch a genuine blind cross-harness review via HostServer review.dispatch (fail-closed).

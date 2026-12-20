@@ -75,7 +75,11 @@ export interface HarnessTransportHandle {
  * (e.g. "kimi-code/kimi-for-coding" vs "k2.8-preview") as a match.
  */
 export function canonicalModelMatches(requested: string, reported: string): boolean {
-  const norm = (s: string) => s.trim().toLowerCase().replace(/^models\//, "");
+  const norm = (s: string) =>
+    s
+      .trim()
+      .toLowerCase()
+      .replace(/^models\//, "");
   const req = norm(requested);
   const rep = norm(reported);
   if (!req || !rep) return false;
@@ -92,8 +96,7 @@ export function spawnHarnessProcess(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): ChildProcess {
-  const isNodeScript =
-    executable.endsWith(".mjs") || executable.endsWith(".js") || executable.endsWith(".ts");
+  const isNodeScript = executable.endsWith(".mjs") || executable.endsWith(".js") || executable.endsWith(".ts");
   if (isNodeScript) {
     return spawn(process.execPath, [executable, ...args], {
       cwd,

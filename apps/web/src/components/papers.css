@@ -55,7 +55,8 @@
   width: 100%;
   font-variant-numeric: tabular-nums;
 }
-.p-preview th, .p-preview td {
+.p-preview th,
+.p-preview td {
   border-bottom: 1px solid var(--border);
   padding: 6px 10px;
   overflow-wrap: anywhere;
@@ -121,26 +122,27 @@
   gap: 6px;
 }
 
-.paper-conflict, .paper-conflict label {
-  display:grid;
-  min-width:0;
-  gap:6px;
+.paper-conflict,
+.paper-conflict label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
 }
 .paper-versions {
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));
-  gap:8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 8px;
 }
 @container (min-width: 368px) and (max-width: 743px) {
   .paper-versions:has(> label:nth-child(4)) {
-    grid-template-columns: repeat(2, minmax(0,1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 .paper-conflict textarea {
-  width:100%;
-  min-width:0;
-  resize:vertical;
-  font:inherit;
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  font: inherit;
 }
 
 .zotero-batch .batch-actions {
@@ -161,8 +163,12 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
   gap: 4px 8px;
 }
-.zotero-batch dt { color: var(--text-secondary); }
-.zotero-batch dd { margin: 0; }
+.zotero-batch dt {
+  color: var(--text-secondary);
+}
+.zotero-batch dd {
+  margin: 0;
+}
 .zotero-batch label {
   display: inline-flex;
   align-items: center;

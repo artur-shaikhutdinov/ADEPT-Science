@@ -41,13 +41,7 @@ import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
 export type SettingsTab =
-  | "harnesses"
-  | "credentials"
-  | "science"
-  | "permissions"
-  | "languages"
-  | "appearance"
-  | "shortcuts";
+  "harnesses" | "credentials" | "science" | "permissions" | "languages" | "appearance" | "shortcuts";
 
 export type HarnessProbeSummary = {
   cliStatus: string;
@@ -130,8 +124,7 @@ function formatShortTime(iso?: string | null): string {
 }
 
 export function SettingsView(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   useLayer({
     id: "settings-view",
@@ -268,12 +261,7 @@ export function SettingsView(props: Props) {
     <div className="settings-shell" data-testid="settings-view">
       <header className="settings-topbar">
         <div className="row-nowrap">
-          <button
-            type="button"
-            className="ghost"
-            onClick={props.onBack}
-            data-testid="settings-back-btn"
-          >
+          <button type="button" className="ghost" onClick={props.onBack} data-testid="settings-back-btn">
             <ArrowLeft size={14} />
             <span>{t("settings.backToWorkspace")}</span>
           </button>
@@ -319,11 +307,7 @@ export function SettingsView(props: Props) {
                     </p>
                   </div>
                   <div className="row">
-                    <button
-                      type="button"
-                      onClick={props.onProbeHarnesses}
-                      data-testid="btn-probe-harnesses"
-                    >
+                    <button type="button" onClick={props.onProbeHarnesses} data-testid="btn-probe-harnesses">
                       <RefreshCw size={13} />
                       <span>{t("settings.probeCli")}</span>
                     </button>
@@ -407,9 +391,18 @@ export function SettingsView(props: Props) {
                               {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                             </button>
                             <div className="settings-row-meta">
-                              <span className="settings-row-title" style={{ opacity: enabled ? 1 : 0.55 }}>{h.name}</span>
-                              {diag?.stale && <span className="pill warn" title={diag.staleReason || ""}>{t("settings.diagStale")}</span>}
-                              <span className="settings-row-desc mono">{h.id}{pr?.cliVersion ? ` · v${pr.cliVersion}` : ""}</span>
+                              <span className="settings-row-title" style={{ opacity: enabled ? 1 : 0.55 }}>
+                                {h.name}
+                              </span>
+                              {diag?.stale && (
+                                <span className="pill warn" title={diag.staleReason || ""}>
+                                  {t("settings.diagStale")}
+                                </span>
+                              )}
+                              <span className="settings-row-desc mono">
+                                {h.id}
+                                {pr?.cliVersion ? ` · v${pr.cliVersion}` : ""}
+                              </span>
                             </div>
                           </div>
 
@@ -435,8 +428,11 @@ export function SettingsView(props: Props) {
                             <span className={`pill ${pr ? (cliOk ? "ok" : "warn") : ""}`}>
                               {t("settings.statusCli")}: {localizeCliStatus(props.locale, pr?.cliStatus)}
                             </span>
-                            <span className={`pill ${pr ? (authOk ? "ok" : pr.authStatus === "needs-login" ? "warn" : "") : ""}`}>
-                              {t("settings.statusAuth")}: {localizeAuthStatus(props.locale, pr?.authStatus, pr?.activeSource)}
+                            <span
+                              className={`pill ${pr ? (authOk ? "ok" : pr.authStatus === "needs-login" ? "warn" : "") : ""}`}
+                            >
+                              {t("settings.statusAuth")}:{" "}
+                              {localizeAuthStatus(props.locale, pr?.authStatus, pr?.activeSource)}
                             </span>
                             {(() => {
                               const checks = diag?.conformanceChecks ?? [];
@@ -490,10 +486,7 @@ export function SettingsView(props: Props) {
                                   </span>
                                 )}
                                 {diag?.lastLiveTurnAt && (
-                                  <span
-                                    className="muted"
-                                    data-testid={`diag-last-turn-${h.id}`}
-                                  >
+                                  <span className="muted" data-testid={`diag-last-turn-${h.id}`}>
                                     {t("settings.lastLiveTurn")}:{" "}
                                     {diag.lastLiveTurnModel ? `${diag.lastLiveTurnModel} · ` : ""}
                                     {formatShortTime(diag.lastLiveTurnAt)}
@@ -612,7 +605,11 @@ export function SettingsView(props: Props) {
                             </div>
 
                             {props.conformanceErrorByProfile?.[h.id] && (
-                              <div className="banner warn" style={{ fontSize: 11 }} data-testid={`conformance-error-${h.id}`}>
+                              <div
+                                className="banner warn"
+                                style={{ fontSize: 11 }}
+                                data-testid={`conformance-error-${h.id}`}
+                              >
                                 <AlertTriangle size={12} />
                                 <span>{props.conformanceErrorByProfile[h.id]}</span>
                               </div>
@@ -629,7 +626,16 @@ export function SettingsView(props: Props) {
                                 }}
                                 data-testid={`conformance-details-${h.id}`}
                               >
-                                <summary style={{ cursor: "pointer", fontWeight: 500, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                                <summary
+                                  style={{
+                                    cursor: "pointer",
+                                    fontWeight: 500,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                  }}
+                                >
                                   <span>
                                     {t("settings.conformanceDetails", {
                                       passed: diag.conformanceChecks.filter(c => c.passed).length,
@@ -638,7 +644,9 @@ export function SettingsView(props: Props) {
                                   </span>
                                   {diag.conformanceAt && (
                                     <span className="muted mono" style={{ fontSize: 10.5 }}>
-                                      {t("settings.conformanceCheckedAt", { time: formatShortTime(diag.conformanceAt) })}
+                                      {t("settings.conformanceCheckedAt", {
+                                        time: formatShortTime(diag.conformanceAt),
+                                      })}
                                     </span>
                                   )}
                                 </summary>
@@ -647,24 +655,46 @@ export function SettingsView(props: Props) {
                                     <div
                                       key={`${ck.check}-${idx}`}
                                       className="row-between"
-                                      style={{ gap: 8, padding: "2px 0", borderTop: idx > 0 ? "1px solid var(--border-subtle, var(--border))" : undefined }}
+                                      style={{
+                                        gap: 8,
+                                        padding: "2px 0",
+                                        borderTop:
+                                          idx > 0 ? "1px solid var(--border-subtle, var(--border))" : undefined,
+                                      }}
                                       data-testid={`conformance-check-${h.id}-${idx}`}
                                     >
-                                      <span className="mono" style={{ fontSize: 11 }}>{ck.check}</span>
+                                      <span className="mono" style={{ fontSize: 11 }}>
+                                        {ck.check}
+                                      </span>
                                       <div className="row" style={{ gap: 6, minWidth: 0 }}>
                                         {ck.detail && (
-                                          <span className="muted" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 }} title={ck.detail}>
+                                          <span
+                                            className="muted"
+                                            style={{
+                                              fontSize: 10.5,
+                                              overflow: "hidden",
+                                              textOverflow: "ellipsis",
+                                              whiteSpace: "nowrap",
+                                              maxWidth: 260,
+                                            }}
+                                            title={ck.detail}
+                                          >
                                             {ck.detail}
                                           </span>
                                         )}
                                         <span className={`pill ${ck.passed ? "ok" : "err"}`} style={{ fontSize: 10 }}>
-                                          {ck.passed ? t("settings.conformanceCheckPass") : t("settings.conformanceCheckFail")}
+                                          {ck.passed
+                                            ? t("settings.conformanceCheckPass")
+                                            : t("settings.conformanceCheckFail")}
                                         </span>
                                       </div>
                                     </div>
                                   ))}
                                   {diag.liveError && (
-                                    <div className="muted mono" style={{ fontSize: 10.5, color: "var(--danger)", marginTop: 4 }}>
+                                    <div
+                                      className="muted mono"
+                                      style={{ fontSize: 10.5, color: "var(--danger)", marginTop: 4 }}
+                                    >
                                       {diag.liveError}
                                     </div>
                                   )}
@@ -745,7 +775,10 @@ export function SettingsView(props: Props) {
                       <span className="settings-row-title">{t("settings.keychainBackend")}</span>
                       <span className="settings-row-desc mono">{props.keychainStatus?.backend ?? "—"}</span>
                     </div>
-                    <span className={`pill ${props.keychainStatus?.available ? "ok" : "warn"}`} data-testid="keychain-backend-status">
+                    <span
+                      className={`pill ${props.keychainStatus?.available ? "ok" : "warn"}`}
+                      data-testid="keychain-backend-status"
+                    >
                       {props.keychainStatus?.available
                         ? t("settings.keychainAvailable")
                         : t("settings.keychainUnavailable")}
@@ -760,7 +793,11 @@ export function SettingsView(props: Props) {
                 </div>
 
                 {secretFeedback && (
-                  <div className={`banner ${secretFeedback.kind === "warn" ? "warn" : "status"}`} style={{ fontSize: 12 }} data-testid="keychain-feedback">
+                  <div
+                    className={`banner ${secretFeedback.kind === "warn" ? "warn" : "status"}`}
+                    style={{ fontSize: 12 }}
+                    data-testid="keychain-feedback"
+                  >
                     <span>{secretFeedback.text}</span>
                   </div>
                 )}
@@ -770,7 +807,12 @@ export function SettingsView(props: Props) {
                     const cliCmd = `adept secret set ${ref.envRef}`;
                     const isEditing = editingSecretRef === ref.envRef;
                     return (
-                      <div key={ref.envRef} className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }} data-testid={`secret-row-${ref.envRef}`}>
+                      <div
+                        key={ref.envRef}
+                        className="settings-row"
+                        style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
+                        data-testid={`secret-row-${ref.envRef}`}
+                      >
                         <div className="row-between" style={{ flexWrap: "wrap", gap: 8 }}>
                           <div className="settings-row-meta">
                             <span className="settings-row-title mono">{ref.envRef}</span>
@@ -779,7 +821,9 @@ export function SettingsView(props: Props) {
                             </span>
                           </div>
                           <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                            <span className={`pill ${ref.activeSource === "keychain" ? "ok" : ref.activeSource === "env" ? "warn" : ""}`}>
+                            <span
+                              className={`pill ${ref.activeSource === "keychain" ? "ok" : ref.activeSource === "env" ? "warn" : ""}`}
+                            >
                               {ref.activeSource === "keychain"
                                 ? t("settings.authSourceKeychain")
                                 : ref.activeSource === "env"
@@ -850,7 +894,12 @@ export function SettingsView(props: Props) {
                               style={{ flex: 1, minWidth: 200 }}
                               data-testid={`input-secret-${ref.envRef}`}
                             />
-                            <button type="submit" className="primary" disabled={secretBusy || !secretInput.trim()} data-testid={`btn-secret-submit-${ref.envRef}`}>
+                            <button
+                              type="submit"
+                              className="primary"
+                              disabled={secretBusy || !secretInput.trim()}
+                              data-testid={`btn-secret-submit-${ref.envRef}`}
+                            >
                               {t("settings.secretSave")}
                             </button>
                             <button
@@ -1014,7 +1063,11 @@ export function SettingsView(props: Props) {
                         ? localizeCliStatus(props.locale, "missing")
                         : localizeAuthStatus(props.locale, "needs-login");
                     return (
-                      <div className="banner warn" style={{ margin: "0 12px 10px", fontSize: 12 }} data-testid="reviewer-unavailable-warn">
+                      <div
+                        className="banner warn"
+                        style={{ margin: "0 12px 10px", fontSize: 12 }}
+                        data-testid="reviewer-unavailable-warn"
+                      >
                         <AlertTriangle size={13} />
                         <span>
                           {t("settings.reviewerUnavailableWarn", {
@@ -1064,9 +1117,9 @@ export function SettingsView(props: Props) {
                       onChange={e => {
                         setPolicyError("");
                         const next = e.target.value as "supervised" | "auto-edit" | "auto";
-                        void Promise.resolve(
-                          props.onUpdateHostConfig?.({ defaultPermissionMode: next }),
-                        ).catch(err => setPolicyError((err as Error).message));
+                        void Promise.resolve(props.onUpdateHostConfig?.({ defaultPermissionMode: next })).catch(err =>
+                          setPolicyError((err as Error).message),
+                        );
                       }}
                       data-testid="settings-default-permission-select"
                     >
@@ -1115,7 +1168,10 @@ export function SettingsView(props: Props) {
                     <div className="settings-row">
                       <span className="muted" style={{ fontSize: 11 }}>
                         {t("settings.ceilingBrowserHint")}{" "}
-                        <code className="mono">adept config set &apos;&#123;&quot;maxPermissionCeiling&quot;:&quot;auto-edit&quot;&#125;&apos;</code>
+                        <code className="mono">
+                          adept config set
+                          &apos;&#123;&quot;maxPermissionCeiling&quot;:&quot;auto-edit&quot;&#125;&apos;
+                        </code>
                       </span>
                     </div>
                   )}
@@ -1128,9 +1184,7 @@ export function SettingsView(props: Props) {
                     <input
                       type="checkbox"
                       checked={props.hostConfig?.requirePlanGateForMutating !== false}
-                      onChange={e =>
-                        void props.onUpdateHostConfig?.({ requirePlanGateForMutating: e.target.checked })
-                      }
+                      onChange={e => void props.onUpdateHostConfig?.({ requirePlanGateForMutating: e.target.checked })}
                       data-testid="settings-plan-gate-toggle"
                     />
                   </div>

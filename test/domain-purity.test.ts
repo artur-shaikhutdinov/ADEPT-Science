@@ -30,7 +30,11 @@ test("packages/domain has zero Node I/O imports and respects ADR-001 dependency 
   assert.ok(domainFiles.length > 0);
   for (const { file, source } of domainFiles) {
     assert.doesNotMatch(source, /from\s+["']node:/, `${file} must not import node:* modules`);
-    assert.doesNotMatch(source, /packages\/(storage|execution)|src\/(storage|service)/, `${file} must only depend on contracts`);
+    assert.doesNotMatch(
+      source,
+      /packages\/(storage|execution)|src\/(storage|service)/,
+      `${file} must only depend on contracts`,
+    );
     assert.doesNotMatch(source, /\bDate\.now\s*\(|\bnew\s+Date\s*\(/, `${file} must not read wall clock`);
   }
 
@@ -49,15 +53,38 @@ test("domain reducers are pure and deterministic across identical event replays"
   const projectId = "11111111-2222-3333-4444-555555555555";
   const makeEvent = (seq: number, requestId: string, type: string, data: Record<string, unknown>): EventRecord => {
     const fingerprint = digest(canonical({ type, data }));
-    const base = { schema: 2 as const, projectId, eventId: `evt-${seq}`, actor: "researcher", seq, requestId, type, data, fingerprint };
+    const base = {
+      schema: 2 as const,
+      projectId,
+      eventId: `evt-${seq}`,
+      actor: "researcher",
+      seq,
+      requestId,
+      type,
+      data,
+      fingerprint,
+    };
     return { ...base, checksum: digest(canonical(base)) };
   };
   const h = digest("sample");
   const events: EventRecord[] = [
     makeEvent(1, "req-1", "TargetChanged", { target: h }),
     makeEvent(2, "req-2", "RunRequested", { attempt: "A1", target: h, source: h, environment: h }),
-    makeEvent(3, "req-3", "AttemptChunkCommitted", { attempt: "A1", stream: "stdout", chunkIndex: 0, byteOffset: 0, byteLength: 5, digest: h }),
-    makeEvent(4, "req-4", "AttemptTerminal", { attempt: "A1", outcome: "completed", exitCode: 0, signal: null, reason: "ok" }),
+    makeEvent(3, "req-3", "AttemptChunkCommitted", {
+      attempt: "A1",
+      stream: "stdout",
+      chunkIndex: 0,
+      byteOffset: 0,
+      byteLength: 5,
+      digest: h,
+    }),
+    makeEvent(4, "req-4", "AttemptTerminal", {
+      attempt: "A1",
+      outcome: "completed",
+      exitCode: 0,
+      signal: null,
+      reason: "ok",
+    }),
   ];
 
   const runOnce = () => {

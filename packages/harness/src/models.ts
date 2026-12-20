@@ -3,12 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import type {
-  DiscoveredModel,
-  HarnessModelsResult,
-  HarnessProfile,
-  HostConfig,
-} from "../../contracts/src/index.ts";
+import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig } from "../../contracts/src/index.ts";
 import type { KeychainBackend } from "./keychain.ts";
 import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
@@ -36,7 +31,11 @@ export function readCodexConfiguredDefault(homeDir: string): string | null {
   }
 }
 
-function defaultOnly(profile: HarnessProfile, status: HarnessModelsResult["status"], message?: string): HarnessModelsResult {
+function defaultOnly(
+  profile: HarnessProfile,
+  status: HarnessModelsResult["status"],
+  message?: string,
+): HarnessModelsResult {
   return {
     profileId: profile.id,
     status,
@@ -70,20 +69,15 @@ function readCodexModelsCache(homeDir: string): DiscoveredModel[] | null {
       { id: "", label: "Codex Default", isDefault: true },
       ...visible.map((m: any) => {
         const efforts = Array.isArray(m.supported_reasoning_levels)
-          ? m.supported_reasoning_levels
-              .map((r: any) => String(r?.effort || r || "").trim())
-              .filter(Boolean)
+          ? m.supported_reasoning_levels.map((r: any) => String(r?.effort || r || "").trim()).filter(Boolean)
           : undefined;
         return {
           id: String(m.slug),
           label: String(m.display_name || m.slug),
           ...(typeof m.description === "string" ? { description: m.description } : {}),
           ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-          ...(typeof m.default_reasoning_level === "string"
-            ? { defaultReasoning: m.default_reasoning_level }
-            : {}),
-          supportsFast:
-            Array.isArray(m.additional_speed_tiers) && m.additional_speed_tiers.includes("fast"),
+          ...(typeof m.default_reasoning_level === "string" ? { defaultReasoning: m.default_reasoning_level } : {}),
+          supportsFast: Array.isArray(m.additional_speed_tiers) && m.additional_speed_tiers.includes("fast"),
         };
       }),
     ];
@@ -93,7 +87,11 @@ function readCodexModelsCache(homeDir: string): DiscoveredModel[] | null {
   }
 }
 
-async function queryCodexAppServerModels(executable: string, cwd: string, env: NodeJS.ProcessEnv): Promise<DiscoveredModel[] | null> {
+async function queryCodexAppServerModels(
+  executable: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<DiscoveredModel[] | null> {
   const child = spawnHarnessProcess(executable, ["app-server"], cwd, env);
   const rl = createInterface({ input: child.stdout! });
   child.stderr?.resume();
@@ -167,10 +165,7 @@ function queryOpenCodeModels(executable: string, env: NodeJS.ProcessEnv): Discov
     .filter(l => l && !l.startsWith("#") && /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l));
   if (lines.length === 0) return null;
   const unique = [...new Set(lines)].slice(0, 80);
-  return [
-    { id: "", label: "OpenCode Default", isDefault: true },
-    ...unique.map(id => ({ id, label: id })),
-  ];
+  return [{ id: "", label: "OpenCode Default", isDefault: true }, ...unique.map(id => ({ id, label: id }))];
 }
 
 function extractContextWindow(m: any): number | undefined {
@@ -187,10 +182,7 @@ function extractContextWindow(m: any): number | undefined {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 }
 
-export function parseAcpSessionModels(
-  profile: HarnessProfile,
-  sessionResult: unknown,
-): HarnessModelsResult {
+export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: unknown): HarnessModelsResult {
   const result = (sessionResult && typeof sessionResult === "object" ? sessionResult : {}) as any;
   const models: DiscoveredModel[] = [{ id: "", label: `${profile.name} Default`, isDefault: true }];
   const seen = new Set<string>([""]);
@@ -313,13 +305,7 @@ async function queryAcpModels(
       finish(defaultOnly(profile, "default_only", `Failed to launch ${profile.name}: ${err.message}`)),
     );
     child.on("close", () =>
-      finish(
-        defaultOnly(
-          profile,
-          "default_only",
-          stderrBuf.trim() ? stderrBuf.trim().slice(0, 240) : undefined,
-        ),
-      ),
+      finish(defaultOnly(profile, "default_only", stderrBuf.trim() ? stderrBuf.trim().slice(0, 240) : undefined)),
     );
 
     rl.on("line", line => {
@@ -328,9 +314,7 @@ async function queryAcpModels(
         if (msg.id === 1) {
           if (msg.error) {
             const em = String(msg.error.message || "");
-            return finish(
-              defaultOnly(profile, /auth|login|unauth/i.test(em) ? "auth_required" : "default_only", em),
-            );
+            return finish(defaultOnly(profile, /auth|login|unauth/i.test(em) ? "auth_required" : "default_only", em));
           }
           send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
         } else if (msg.id === 2) {

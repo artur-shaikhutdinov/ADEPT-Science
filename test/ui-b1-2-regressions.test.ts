@@ -5,10 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient } from "../apps/server/src/index.ts";
-import {
-  ThreadSessionRegistry,
-  makeSessionKey,
-} from "../apps/web/src/lib/sessionRegistry.ts";
+import { ThreadSessionRegistry, makeSessionKey } from "../apps/web/src/lib/sessionRegistry.ts";
 
 test("PR-B1.2 P0: ThreadSessionRegistry isolates sessions and active turns per projectId + threadId + harness + model + permissionMode", () => {
   const reg = new ThreadSessionRegistry();
@@ -69,9 +66,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
   fs.mkdirSync(proj2Dir, { recursive: true });
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  const mockAcp = fileURLToPath(
-    new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url),
-  );
+  const mockAcp = fileURLToPath(new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url));
   try {
     await client.request("harness.profile.register", {
       profile: {

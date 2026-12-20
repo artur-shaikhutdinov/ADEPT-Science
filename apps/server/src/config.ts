@@ -79,10 +79,7 @@ export class HostConfigStore {
     patch: HostConfigPatch,
     opts: { expectedRevision?: number; trustedLocal?: boolean } = {},
   ): { config: HostConfig; ceilingLowered: boolean; previousCeiling: PermissionMode } {
-    if (
-      opts.expectedRevision !== undefined &&
-      opts.expectedRevision !== this.config.meta.revision
-    ) {
+    if (opts.expectedRevision !== undefined && opts.expectedRevision !== this.config.meta.revision) {
       throw new ServiceError(
         "CONFIG_CONFLICT",
         `Config revision conflict: expected ${opts.expectedRevision}, current is ${this.config.meta.revision}`,
@@ -209,9 +206,7 @@ export class HostConfigStore {
         ? {
             languages: {
               ...this.config.languages,
-              ...(payload.languages.ui === "en" || payload.languages.ui === "ru"
-                ? { ui: payload.languages.ui }
-                : {}),
+              ...(payload.languages.ui === "en" || payload.languages.ui === "ru" ? { ui: payload.languages.ui } : {}),
               ...(payload.languages.agent === "en" || payload.languages.agent === "ru"
                 ? { agent: payload.languages.agent }
                 : {}),

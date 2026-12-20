@@ -65,9 +65,7 @@ test("B: typed refs, invalid series and typed table cells", () => {
     series: [{ id: "x", label: "x", x: grid, y: grid }],
   };
   assert.deepEqual(scientificPlotSchema.parse(plot).series[0].x, grid);
-  assert.throws(() =>
-    scientificPlotSchema.parse({ ...plot, series: [{ id: "x", label: "x", x: [1], y: [1, 2] }] }),
-  );
+  assert.throws(() => scientificPlotSchema.parse({ ...plot, series: [{ id: "x", label: "x", x: [1], y: [1, 2] }] }));
 });
 test("B: Pint conversions, affine uncertainty, incompatible units and zero", async () => {
   const pairs = [
@@ -102,16 +100,14 @@ test("B: numerical arrays, manuscript lifecycle, export and restore", async t =>
   const root = path.join(dir, "project");
   let p = new Project(root);
   try {
-    const run = (attemptId: string, stiffnessNm: number) =>
-      runOscillatorWorkflow(p, { attemptId, stiffnessNm });
+    const run = (attemptId: string, stiffnessNm: number) => runOscillatorWorkflow(p, { attemptId, stiffnessNm });
     const approve = (attempt: string) =>
       p.commit({
         requestId: "accept-" + attempt,
         type: "Accepted",
         data: { attempt, expectedTarget: p.target, expectedAccepted: p.accepted },
       });
-    const rpc = (method: string, args = {}, id = method) =>
-      researchRpc(p, "manuscript." + method, args, id) as any;
+    const rpc = (method: string, args = {}, id = method) => researchRpc(p, "manuscript." + method, args, id) as any;
     const f = { fragmentId: "duration" };
     const first = await run("A", 4);
     const m = first.manifest;

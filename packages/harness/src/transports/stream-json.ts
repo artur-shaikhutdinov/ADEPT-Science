@@ -108,13 +108,7 @@ export class StreamJsonTransport implements HarnessTransportHandle {
 
     const [code] = (await once(child, "close")) as [number | null];
     this.activeChild = null;
-    const outcome = mismatchError
-      ? "failed"
-      : this.cancelled
-        ? "cancelled"
-        : code === 0
-          ? "completed"
-          : "failed";
+    const outcome = mismatchError ? "failed" : this.cancelled ? "cancelled" : code === 0 ? "completed" : "failed";
     const error = mismatchError
       ? mismatchError
       : outcome === "failed"

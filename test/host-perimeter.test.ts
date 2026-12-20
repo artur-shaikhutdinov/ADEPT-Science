@@ -113,7 +113,12 @@ test("only host.hello is accepted before authentication, within a deadline and a
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 60 });
   });
   const hello = (token: unknown) =>
-    JSON.stringify({ kind: "req", id: "h1", method: "host.hello", params: { protocolVersion: PROTOCOL_VERSION, token } });
+    JSON.stringify({
+      kind: "req",
+      id: "h1",
+      method: "host.hello",
+      params: { protocolVersion: PROTOCOL_VERSION, token },
+    });
 
   await t.test("silence past the deadline closes the socket", async () => {
     const p = openWs(server.wsUrl);
@@ -181,7 +186,10 @@ test("only host.hello is accepted before authentication, within a deadline and a
     );
     await new Promise(resolve => setTimeout(resolve, 800)); // twice the pre-auth deadline
     assert.equal(p.ws.readyState, WebSocket.OPEN, "authenticated socket must stay open");
-    assert.ok(p.messages.some(m => m.id === "big" && m.ok === true), "large request answered");
+    assert.ok(
+      p.messages.some(m => m.id === "big" && m.ok === true),
+      "large request answered",
+    );
     p.ws.close();
     await p.closed;
   });
@@ -247,7 +255,11 @@ test("static HTTP checks the Host header and sends security headers (SEC-02)", a
     assert.match(csp, /frame-ancestors 'none'/, target);
     assert.match(csp, /default-src 'self'/, target);
     assert.match(csp, /object-src 'none'/, target);
-    const connect = csp.split(";").map(s => s.trim()).find(s => s.startsWith("connect-src")) ?? "";
+    const connect =
+      csp
+        .split(";")
+        .map(s => s.trim())
+        .find(s => s.startsWith("connect-src")) ?? "";
     assert.equal(
       connect,
       `connect-src ws://127.0.0.1:${port} ws://localhost:${port} http://127.0.0.1:${port} http://localhost:${port}`,

@@ -1,10 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import {
-  ServiceError,
-  validateCustomAcpProfile,
-  type HarnessProfile,
-} from "../../contracts/src/index.ts";
+import { ServiceError, validateCustomAcpProfile, type HarnessProfile } from "../../contracts/src/index.ts";
 
 export const BUILTIN_HARNESS_PROFILES: readonly HarnessProfile[] = [
   {
@@ -45,18 +41,8 @@ export const BUILTIN_HARNESS_PROFILES: readonly HarnessProfile[] = [
     fallbackTransport: "acp",
     fallbackExecutable: "opencode-cli",
     fallbackArguments: ["acp"],
-    envRefs: [
-      "ANTHROPIC_API_KEY",
-      "OPENAI_API_KEY",
-      "OPENROUTER_API_KEY",
-      "GEMINI_API_KEY",
-      "DEEPSEEK_API_KEY",
-    ],
-    searchSubdirs: [
-      ".opencode/bin",
-      "AppData/Local/Programs/ai.opencode.desktop/resources",
-      ".local/bin",
-    ],
+    envRefs: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY"],
+    searchSubdirs: [".opencode/bin", "AppData/Local/Programs/ai.opencode.desktop/resources", ".local/bin"],
     setupUrl: "https://opencode.ai",
     tier: "tier-1",
   },
@@ -185,11 +171,9 @@ export class ProfileStore {
   private save() {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = this.filePath + ".tmp";
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify({ schema: 1, profiles: [...this.custom.values()] }, null, 2) + "\n",
-      { mode: 0o600 },
-    );
+    fs.writeFileSync(tmp, JSON.stringify({ schema: 1, profiles: [...this.custom.values()] }, null, 2) + "\n", {
+      mode: 0o600,
+    });
     fs.renameSync(tmp, this.filePath);
   }
 

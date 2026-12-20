@@ -278,19 +278,18 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     });
     await ws.request("host.config.subscribe");
 
-    const migrated1 = await ws.request<{ migrated: boolean; config: HostConfig }>(
-      "host.config.migrateLocalStorage",
-      { reviewerHarness: "antigravity", reviewerModelPin: "gemini-2.5-pro" },
-    );
+    const migrated1 = await ws.request<{ migrated: boolean; config: HostConfig }>("host.config.migrateLocalStorage", {
+      reviewerHarness: "antigravity",
+      reviewerModelPin: "gemini-2.5-pro",
+    });
     assert.equal(migrated1.migrated, true);
     assert.equal(migrated1.config.reviewerHarness, "antigravity");
     assert.equal(migrated1.config.reviewerModelPin, "gemini-2.5-pro");
 
     // Second migration is idempotent no-op
-    const migrated2 = await ws.request<{ migrated: boolean; config: HostConfig }>(
-      "host.config.migrateLocalStorage",
-      { reviewerHarness: "claude-code" },
-    );
+    const migrated2 = await ws.request<{ migrated: boolean; config: HostConfig }>("host.config.migrateLocalStorage", {
+      reviewerHarness: "claude-code",
+    });
     assert.equal(migrated2.migrated, false);
     assert.equal(migrated2.config.reviewerHarness, "antigravity");
 
@@ -381,19 +380,13 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     // 8. CLI commands against running host (async execFile!)
     const cliEntry = path.resolve("src/cli.ts");
     const envWithHost = { ...process.env, ADEPT_HOST_DIR: hostDir };
-    const { stdout: cfgOut } = await execFileAsync(
-      process.execPath,
-      [cliEntry, "config", "get"],
-      { env: envWithHost },
-    );
+    const { stdout: cfgOut } = await execFileAsync(process.execPath, [cliEntry, "config", "get"], { env: envWithHost });
     const cliCfg = JSON.parse(cfgOut);
     assert.equal(cliCfg.reviewerHarness, "antigravity");
 
-    const { stdout: statusOut } = await execFileAsync(
-      process.execPath,
-      [cliEntry, "secret", "status"],
-      { env: envWithHost },
-    );
+    const { stdout: statusOut } = await execFileAsync(process.execPath, [cliEntry, "secret", "status"], {
+      env: envWithHost,
+    });
     assert.equal(JSON.parse(statusOut).available, true);
   } finally {
     ws.close();
@@ -553,11 +546,7 @@ rl.on("line", line => {
   );
 
   const keychain = new InMemoryKeychainBackend();
-  const server = new HostServer(
-    hostDir,
-    { env: { ...process.env, MOCK_HARNESS_DELAY_MS: "500" } },
-    { keychain },
-  );
+  const server = new HostServer(hostDir, { env: { ...process.env, MOCK_HARNESS_DELAY_MS: "500" } }, { keychain });
   const info = await server.listen();
   const { client: ipc } = await HostClient.connect({
     hostDir,
@@ -608,7 +597,10 @@ rl.on("line", line => {
       timeoutMs: 250,
     });
     assert.equal(preserved.status, "timeout");
-    assert.ok(preserved.models.some((m: any) => m.id === "vendor/M4"), "Previous live models must be preserved on refresh timeout");
+    assert.ok(
+      preserved.models.some((m: any) => m.id === "vendor/M4"),
+      "Previous live models must be preserved on refresh timeout",
+    );
 
     // 4. Live ACP session harvests availableModels directly into HostServer model cache
     await ipc.request("harness.profile.register", {
@@ -758,7 +750,11 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
     // 2. Also verify lastLiveTurnAt & lastLiveTurnModel recorded independently of liveVerified
     const diags = await ipc.request<{ diagnostics: Record<string, any> }>("harness.diagnostics.list", {});
     assert.ok(diags.diagnostics["acp:mock-pg"]?.lastLiveTurnAt, "lastLiveTurnAt must be recorded on completed turn");
-    assert.equal(diags.diagnostics["acp:mock-pg"]?.liveVerified, undefined, "liveVerified must remain separate from regular turns");
+    assert.equal(
+      diags.diagnostics["acp:mock-pg"]?.liveVerified,
+      undefined,
+      "liveVerified must remain separate from regular turns",
+    );
 
     // 3. With requirePlanGateForMutating=true and NO approved plan, [APPROVAL] mutating tool is NOT auto-approved even in "full" mode
     await ipc.request("harness.events.subscribe", {}, { projectId: opened.projectId });
@@ -782,7 +778,11 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
       { projectId: opened.projectId },
     );
     assert.equal(tApprovalBlocked.outcome, "completed");
-    assert.equal(planGateApprovalSeen, true, "Plan Gate must block auto-approval on mutating tools when requirePlanGateForMutating=true");
+    assert.equal(
+      planGateApprovalSeen,
+      true,
+      "Plan Gate must block auto-approval on mutating tools when requirePlanGateForMutating=true",
+    );
 
     // 4. Switch requirePlanGateForMutating=false -> mutating turn does NOT force Plan Gate
     await ipc.request("host.config.update", {

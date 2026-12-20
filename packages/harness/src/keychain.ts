@@ -3,11 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import {
-  digest,
-  ServiceError,
-  type KeychainBackendKind,
-} from "../../contracts/src/index.ts";
+import { digest, ServiceError, type KeychainBackendKind } from "../../contracts/src/index.ts";
 
 const ENV_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
@@ -287,10 +283,7 @@ export class OsKeychainStore implements KeychainBackend {
         timeout: 10_000,
       });
       if (res.status !== 0) {
-        throw new ServiceError(
-          "KEYCHAIN_UNAVAILABLE",
-          "Failed to store credential in Windows Credential Manager",
-        );
+        throw new ServiceError("KEYCHAIN_UNAVAILABLE", "Failed to store credential in Windows Credential Manager");
       }
       return;
     }
@@ -354,11 +347,11 @@ export class OsKeychainStore implements KeychainBackend {
 
     if (info.backend === "macos-keychain") {
       const service = this.servicePrefix.slice(0, -1);
-      const res = spawnSync(
-        "/usr/bin/security",
-        ["find-generic-password", "-s", service, "-a", ref, "-w"],
-        { encoding: "utf8", timeout: 8000, env: this.runtimeEnv },
-      );
+      const res = spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-a", ref, "-w"], {
+        encoding: "utf8",
+        timeout: 8000,
+        env: this.runtimeEnv,
+      });
       if (res.status !== 0) return null;
       return (res.stdout || "").replace(/\r?\n$/, "") || null;
     }
