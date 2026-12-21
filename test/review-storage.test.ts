@@ -188,3 +188,47 @@ test("FUN-02: ingress refuses a rejection without a reason; older reason-less Re
     p.close();
   }
 });
+
+test("FUN-02: receipts restored from a snapshot written before Receipt.at get their time from the journal", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-receipt-at-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);
+  let p = new Project(root);
+  let expected = "";
+  try {
+    const receipt = p.review({
+      projectId: p.projectId,
+      requestId: "reject-R1",
+      bindingId,
+      candidate: "R1",
+      decision: "Rejected",
+      expectedAccepted: null,
+      expectedTarget: p.target,
+      reason: "NaN",
+    });
+    assert.ok(receipt.at);
+    expected = receipt.at;
+  } finally {
+    p.close();
+  }
+  // Rewrite the snapshot as an older build would have written it: the same state, but receipts without `at`.
+  const snapshotPath = path.join(root, ".adept", "snapshot-head.json");
+  const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  const strip = (r: any) => {
+    delete r.at;
+  };
+  for (const [, r] of snap.state.reviews) strip(r);
+  for (const [, b] of snap.state.bindings) Object.values(b.reviews).forEach(strip);
+  assert.ok(!JSON.stringify(snap.state.reviews).includes(expected));
+  fs.writeFileSync(snapshotPath, JSON.stringify(snap));
+
+  p = new Project(root);
+  try {
+    assert.equal((p as any).warmStartMethod, "snapshot-delta", "the old snapshot was used, not a full replay");
+    const r1 = p.summary().attempts.find((a: any) => a.id === "R1");
+    assert.equal(r1?.receipt?.at, expected);
+    assert.equal(r1?.receipt?.reason, "NaN");
+  } finally {
+    p.close();
+  }
+});

@@ -254,6 +254,23 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
   };
 }
 
+/**
+ * FUN-02 (#79): receipts restored from a projection snapshot written before `Receipt.at` existed have no time. Fill it
+ * from the journal event the receipt points at (same seq and eventId), so the projection does not depend on whether a
+ * snapshot cache was used. Receipts that already have a time, or whose event has none, are left as they are.
+ */
+export function backfillReceiptTimes(state: ProjectState): void {
+  const fill = (r: Receipt): Receipt => {
+    if (!r || r.at) return r;
+    const e = state.events[r.seq - 1];
+    return e && e.eventId === r.eventId && typeof e.ts === "string" && e.ts ? { ...r, at: e.ts } : r;
+  };
+  for (const [attempt, r] of state.reviews) state.reviews.set(attempt, fill(r));
+  for (const binding of state.bindings.values()) {
+    for (const attempt of Object.keys(binding.reviews)) binding.reviews[attempt] = fill(binding.reviews[attempt]);
+  }
+}
+
 export function combinedChecksForAttempt(state: ProjectState, attemptId: string) {
   const result = state.results.get(attemptId);
   const manifestChecks = (result?.checks ?? []).map(c => ({
