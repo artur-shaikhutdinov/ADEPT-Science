@@ -25,6 +25,7 @@ import type {
   ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { inboxApprovalId } from "../lib/approvals.ts";
 import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 
 export type ProjectSummaryItem = {
@@ -58,6 +59,8 @@ type Props = {
   onSetThreadTriage: (threadId: string, triage: ThreadTriageBucket) => void;
   onArchiveThread: (threadId: string) => void;
   onUndoArchive: () => void;
+  /** Approvals being decided, `projectId::approvalId`; shared with the chat card. */
+  approvalBusy: ReadonlySet<string>;
   onDecideApproval: (projectId: string, approvalId: string, decision: ApprovalDecision) => void;
   onInspectInboxItem: (item: InboxItem) => void;
   onOpenSettings: () => void;
@@ -68,7 +71,6 @@ type Props = {
 
 export function LeftRail(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
-  const [pendingApprovals, setPendingApprovals] = React.useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const inboxSectionRef = React.useRef<HTMLElement>(null);
 
@@ -327,14 +329,9 @@ export function LeftRail(props: Props) {
             </p>
           ) : (
             props.inbox.map((item, idx) => {
-              const rawApprovalId =
-                item.kind === "approval"
-                  ? String(
-                      item.payload?.approvalId || item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, ""),
-                    )
-                  : "";
+              const rawApprovalId = item.kind === "approval" ? inboxApprovalId(item) : "";
               const approvalKey = rawApprovalId ? `${item.projectId}::${rawApprovalId}` : "";
-              const busyApproval = approvalKey ? Boolean(pendingApprovals[approvalKey]) : false;
+              const busyApproval = approvalKey ? props.approvalBusy.has(approvalKey) : false;
               const focusNextCard = () => {
                 setTimeout(() => {
                   const cards = inboxSectionRef.current?.querySelectorAll<HTMLElement>("[data-inbox-card]");
@@ -344,7 +341,6 @@ export function LeftRail(props: Props) {
               };
               const triggerApproval = (decision: ApprovalDecision) => {
                 if (!rawApprovalId || !approvalKey || busyApproval) return;
-                setPendingApprovals(prev => ({ ...prev, [approvalKey]: true }));
                 props.onDecideApproval(item.projectId, rawApprovalId, decision);
                 focusNextCard();
               };

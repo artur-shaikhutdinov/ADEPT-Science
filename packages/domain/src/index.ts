@@ -84,8 +84,14 @@ export type ApprovalRecord = {
   toolName: string;
   summary: string;
   permissionMode: PermissionMode;
+  /** Research thread of the turn that asked, when the client sent one (UX-02). */
+  threadId?: string;
+  requestedAt?: string;
   decision?: ApprovalDecision;
   reason?: string;
+  /** Journal actor and time of the ApprovalResolved event. */
+  decidedBy?: string;
+  decidedAt?: string;
 };
 
 export function enforcePermissionCeiling(parentMode: PermissionMode, requestedMode: PermissionMode): PermissionMode {
@@ -1247,12 +1253,16 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       toolName: String(d.toolName ?? "tool"),
       summary: String(d.summary ?? ""),
       permissionMode: validatePermissionMode(d.permissionMode),
+      ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
+      ...(e.ts ? { requestedAt: e.ts } : {}),
     });
   } else if (e.type === "ApprovalResolved") {
     const existing = state.approvals.get(String(d.approvalId));
     if (existing) {
       existing.decision = d.decision as ApprovalDecision;
       if (typeof d.reason === "string") existing.reason = d.reason;
+      if (e.actor) existing.decidedBy = e.actor;
+      if (e.ts) existing.decidedAt = e.ts;
     }
   } else if (e.type === "TurnCompleted") {
     const existing = state.turns.get(String(d.turnId));
@@ -1600,6 +1610,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
         consequenceParams: { tool: a.toolName, mode: a.permissionMode },
         targetTab: "evidence",
         targetObjectId: a.approvalId,
+        ...(a.threadId ? { targetThreadId: a.threadId } : {}),
         summary: `${a.toolName}: ${a.summary}`,
         summaryKey: "inbox.approvalSummary",
         summaryParams: { tool: a.toolName, detail: a.summary },
@@ -1610,6 +1621,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           toolName: a.toolName,
           scopeSummary: a.summary,
           permissionMode: a.permissionMode,
+          ...(a.threadId ? { threadId: a.threadId } : {}),
         },
       });
     }

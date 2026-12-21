@@ -4,6 +4,7 @@ import React from "react";
 import {
   PERMISSION_RANK,
   type ApprovalDecision,
+  type ApprovalHistoryItem,
   type ClientOutboxEntry,
   type ComparisonReport,
   type Decision,
@@ -54,6 +55,7 @@ import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerSt
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
+import { threadApprovals } from "./lib/approvals.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -174,6 +176,14 @@ function AppInner() {
   const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
   const [inbox, setInbox] = React.useState<InboxItem[]>([]);
+  // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
+  const [approvalHistory, setApprovalHistory] = React.useState<{
+    projectId: string;
+    threadId: string;
+    items: ApprovalHistoryItem[];
+  } | null>(null);
+  const approvalBusyRef = React.useRef(new Set<string>());
+  const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
   const [outbox, setOutbox] = React.useState<ClientOutboxEntry[]>([]);
 
   const [harnesses, setHarnesses] = React.useState<HarnessProfile[]>([]);
@@ -525,6 +535,63 @@ function AppInner() {
     } catch {}
   }, []);
 
+  const refreshApprovals = React.useCallback(async (projectId: string) => {
+    const client = clientRef.current;
+    if (!client) return;
+    const threadId = useAppStore.getState().getSlice(projectId).activeThreadId;
+    if (!threadId) return;
+    try {
+      const res = await client.request<{ approvals: ApprovalHistoryItem[] }>(
+        "harness.approval.list",
+        { threadId },
+        { projectId },
+      );
+      if (activeProjectRef.current !== projectId) return;
+      if (useAppStore.getState().getSlice(projectId).activeThreadId !== threadId) return;
+      setApprovalHistory({ projectId, threadId, items: res?.approvals ?? [] });
+    } catch {
+      // Keep the last history: the chat still shows pending approvals from Needs You, the next refresh retries.
+    }
+  }, []);
+
+  // One handler for Needs You and the chat card, so both act on the same host approval and are busy together.
+  const decideApproval = React.useCallback(
+    (projectId: string, approvalId: string, decision: ApprovalDecision) => {
+      const client = clientRef.current;
+      const key = `${projectId}::${approvalId}`;
+      if (!client || approvalBusyRef.current.has(key)) return;
+      approvalBusyRef.current.add(key);
+      setApprovalBusy(new Set(approvalBusyRef.current));
+      void client
+        .request("harness.approval.decide", { approvalId, decision }, { projectId })
+        .catch(err => setAlert((err as Error).message, projectId))
+        .finally(async () => {
+          await Promise.all([refreshInbox(), refreshApprovals(projectId)]);
+          approvalBusyRef.current.delete(key);
+          setApprovalBusy(new Set(approvalBusyRef.current));
+        });
+    },
+    [refreshApprovals, refreshInbox, setAlert],
+  );
+
+  React.useEffect(() => {
+    if (activeProjectId && activeThreadId && connection === "connected") void refreshApprovals(activeProjectId);
+  }, [activeProjectId, activeThreadId, connection, refreshApprovals]);
+
+  const activeThreadApprovals = React.useMemo(() => {
+    if (!activeProjectId || !activeThreadId) return [];
+    const history =
+      approvalHistory?.projectId === activeProjectId && approvalHistory.threadId === activeThreadId
+        ? approvalHistory.items
+        : [];
+    return threadApprovals(history, inbox, activeProjectId, activeThreadId);
+  }, [approvalHistory, inbox, activeProjectId, activeThreadId]);
+  const activeApprovalBusy = React.useMemo(() => {
+    const prefix = `${activeProjectId}::`;
+    return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
+  }, [approvalBusy, activeProjectId]);
+  const pendingApprovalCount = React.useMemo(() => inbox.filter(i => i.kind === "approval").length, [inbox]);
+
   const persistThreadItems = React.useCallback(
     (
       originProjectId: string,
@@ -836,10 +903,24 @@ function AppInner() {
               seqByProjectRef.current.set(pid, ev.seq ?? payload.seq ?? 0);
               void refreshProjectState(pid);
               void reconcileOutbox(pid);
+              void refreshApprovals(pid);
             }
           } else if (ev.topic === "harness.event") {
             const p = payload;
-            if (p?.type === "text.delta" && typeof p.text === "string") {
+            if (p?.type === "approval.requested" && typeof p.turnId === "string" && typeof p.sessionId === "string") {
+              // UX-02: the running card learns its host turn, so the chat shows this turn's approvals with it.
+              const origin = sessionRegistryRef.current.findActiveTurnBySession(p.sessionId);
+              if (!origin) return;
+              const next = useAppStore
+                .getState()
+                .updateThreadItemsById(origin.projectId, origin.threadId, prev =>
+                  prev.map(x => (x.id === origin.cardId && !x.turnId ? { ...x, turnId: p.turnId } : x)),
+                );
+              const curSlice = useAppStore.getState().getSlice(origin.projectId);
+              if (activeProjectRef.current === origin.projectId && curSlice.activeThreadId === origin.threadId) {
+                setStreamItems(next);
+              }
+            } else if (p?.type === "text.delta" && typeof p.text === "string") {
               const sid = typeof p.sessionId === "string" ? p.sessionId : "";
               const origin = sid ? sessionRegistryRef.current.findActiveTurnBySession(sid) : undefined;
               if (!origin) return;
@@ -1500,6 +1581,7 @@ function AppInner() {
             body: rawBody,
             status: finalStatus,
             elapsedMs,
+            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
             ...(modelProvenance ? { modelProvenance } : {}),
             plan: turn.proposedPlan,
             retryContext,
@@ -1520,6 +1602,7 @@ function AppInner() {
             body: rawBody,
             status: finalStatus,
             elapsedMs,
+            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
             ...(modelProvenance ? { modelProvenance } : {}),
             ...(errorMessage ? { errorMessage } : {}),
             ...(errorCode ? { errorCode } : {}),
@@ -1536,6 +1619,7 @@ function AppInner() {
             body: turn?.text || "",
             status: finalStatus,
             elapsedMs,
+            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
             ...(modelProvenance ? { modelProvenance } : {}),
             ...(errorMessage ? { errorMessage } : {}),
             ...(errorCode ? { errorCode } : {}),
@@ -2349,6 +2433,7 @@ function AppInner() {
             leftRailOpen={leftRailOpen}
             rightRailOpen={rightRailOpen}
             compactMode={isNarrow}
+            pendingApprovalCount={pendingApprovalCount}
             onToggleLeftRail={() => {
               setLeftRailOpen(v => {
                 const next = !v;
@@ -2555,12 +2640,8 @@ function AppInner() {
                         })
                         .catch(() => {});
                     }}
-                    onDecideApproval={(pid, approvalId, decision: ApprovalDecision) => {
-                      void clientRef.current
-                        ?.request("harness.approval.decide", { approvalId, decision }, { projectId: pid })
-                        .then(() => refreshInbox())
-                        .catch(err => setAlert((err as Error).message, pid));
-                    }}
+                    approvalBusy={approvalBusy}
+                    onDecideApproval={decideApproval}
                     onInspectInboxItem={item => {
                       const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
                       const go = async () => {
@@ -2666,6 +2747,11 @@ function AppInner() {
                   connected={connection === "connected"}
                   openModelPickerSeq={openModelPickerSeq}
                   items={streamItems}
+                  approvals={activeThreadApprovals}
+                  approvalBusy={activeApprovalBusy}
+                  onDecideApproval={(approvalId, decision) => {
+                    if (activeProjectId) decideApproval(activeProjectId, approvalId, decision);
+                  }}
                   onSelectProject={pid => void subscribeToProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
                   onCreateThread={handleCreateThread}

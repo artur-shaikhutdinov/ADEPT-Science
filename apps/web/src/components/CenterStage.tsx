@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  ApprovalDecision,
   HarnessModelsResult,
   HarnessProfile,
   PermissionMode,
@@ -25,7 +26,9 @@ import type {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
+import { InlineApprovals } from "./InlineApproval.tsx";
 import type { ProjectSummaryItem } from "./LeftRail.tsx";
 import { MathBlock } from "./MathBlock.tsx";
 import type { ReasoningEffort, SpeedMode } from "./ModelPicker.tsx";
@@ -65,6 +68,10 @@ type Props = {
   connected: boolean;
   openModelPickerSeq?: number;
   items: WorkbenchItem[];
+  /** Approvals of the active thread (UX-02): pending ones with actions, decided ones as records. */
+  approvals: ApprovalView[];
+  approvalBusy: ReadonlySet<string>;
+  onDecideApproval: (approvalId: string, decision: ApprovalDecision) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
   onCreateThread: () => void;
@@ -118,6 +125,19 @@ export function CenterStage(props: Props) {
   const prevItemCountRef = React.useRef(props.items.length);
 
   const hasActiveTurn = props.items.some(i => i.status === "thinking" || i.status === "streaming");
+  const placedApprovals = React.useMemo(
+    () => placeApprovals(props.items, props.approvals),
+    [props.items, props.approvals],
+  );
+  const renderApprovals = (approvals: ApprovalView[]) => (
+    <InlineApprovals
+      locale={props.locale}
+      approvals={approvals}
+      busy={props.approvalBusy}
+      connected={props.connected}
+      onDecide={props.onDecideApproval}
+    />
+  );
 
   // 2-step Escape ladder for ThreadFindBar via LayerStack: clear query first, then close bar.
   useLayer({
@@ -358,6 +378,8 @@ export function CenterStage(props: Props) {
               const displayBody = resolveBody(item);
               const displayMeta = resolveMeta(item);
               const isWorking = item.status === "thinking" || item.status === "streaming";
+              const attachedApprovals = placedApprovals.byCard.get(item.id) ?? [];
+              const waitingForApproval = isWorking && attachedApprovals.some(a => a.pending);
               const elapsedSec =
                 isWorking && item.startedAt
                   ? Math.max(0.5, (now - item.startedAt) / 1000).toFixed(1)
@@ -412,8 +434,15 @@ export function CenterStage(props: Props) {
                         </span>
                       )}
                       {isWorking && (
-                        <span className="pill accent mono">
-                          {item.status === "thinking" ? t("center.thinking") : t("center.streaming")}
+                        <span
+                          className={`pill ${waitingForApproval ? "warn" : "accent"} mono`}
+                          data-testid={waitingForApproval ? "turn-waiting-approval" : undefined}
+                        >
+                          {waitingForApproval
+                            ? t("center.waitingForApproval")
+                            : item.status === "thinking"
+                              ? t("center.thinking")
+                              : t("center.streaming")}
                           {elapsedSec ? ` · ${elapsedSec}s` : ""}
                         </span>
                       )}
@@ -658,9 +687,11 @@ export function CenterStage(props: Props) {
                       )}
                     </div>
                   ) : item.status === "thinking" && !displayBody ? (
-                    <div className="muted" style={{ fontStyle: "italic" }}>
-                      {t("center.waitingForResponse")}
-                    </div>
+                    waitingForApproval ? null : (
+                      <div className="muted" style={{ fontStyle: "italic" }}>
+                        {t("center.waitingForResponse")}
+                      </div>
+                    )
                   ) : item.kind === "user" ? (
                     <div style={{ whiteSpace: "pre-wrap" }}>{displayBody}</div>
                   ) : (
@@ -740,9 +771,15 @@ export function CenterStage(props: Props) {
                       </div>
                     </div>
                   )}
+                  {attachedApprovals.length > 0 && renderApprovals(attachedApprovals)}
                 </article>
               );
             })
+          )}
+          {placedApprovals.unplaced.length > 0 && (
+            <div className="turn-card approvals-unplaced" data-testid="approvals-unplaced">
+              {renderApprovals(placedApprovals.unplaced)}
+            </div>
           )}
           {unreadCount > 0 && (
             <button

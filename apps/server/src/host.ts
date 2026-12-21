@@ -2408,6 +2408,15 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
       }
+      case "harness.approval.list": {
+        const rt = this.requireProject(projectId);
+        return {
+          approvals: rt.harness.listApprovals({
+            ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
+            ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
+          }),
+        };
+      }
       case "harness.approval.decide": {
         const rt = this.requireProject(projectId);
         return rt.harness.decideApproval({

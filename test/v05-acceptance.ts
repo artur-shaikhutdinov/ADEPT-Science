@@ -153,13 +153,70 @@ try {
     // 2b. Verify Needs You approval card buttons actually work end-to-end (Allow once -> APPROVED:allow_once).
     await win.run("type", { id: "composer-input", value: "[APPROVAL] Verify Needs You Allow once button" });
     await win.run("click", "composer-send");
-    await win.state(s => s.approvalCount === 1, "Needs You approval card appeared");
+    // UX-02 (#58): the same host approval is shown in Needs You and in the chat, with the turn waiting for it.
+    const askedState = await win.state(
+      s => s.approvalCount === 1 && s.inlineApprovalIds.length === 1 && s.waitingApproval,
+      "approval in Needs You and in the chat",
+    );
+    assert.deepEqual(askedState.inlineApprovalIds, askedState.railApprovalIds);
+    const railApprovalId = askedState.railApprovalIds[0];
     await win.run("clickSelector", '[data-testid^="approval-allow-once-"]');
     const approvedState = await win.state(
-      s => s.approvalCount === 0 && s.streamText.includes("APPROVED:allow_once") && !s.alert,
-      "Needs You Allow once resolved approval cleanly",
+      s =>
+        s.approvalCount === 0 &&
+        s.inlineApprovalIds.length === 0 &&
+        s.approvalRecords.includes(`${railApprovalId}:allow-once`) &&
+        s.streamText.includes("APPROVED:allow_once") &&
+        !s.alert,
+      "Needs You Allow once resolved approval cleanly, and the chat keeps a record",
     );
     record("needs-you-approval-click", { approvalResolved: approvedState.approvalCount === 0 });
+
+    // 2c. UX-02 (#58) at 960 px: the sidebar is closed, the approval is in the chat and badged on the sidebar
+    // toggle, and Deny from the chat card reaches the agent like Deny from Needs You.
+    const wide = await win.run("read");
+    await win.run("setContentSize", [960, 860]);
+    // Crossing the breakpoint closes the rails in a React effect after resize.
+    await win.state(s => s.viewportWidth === 960 && !s.leftRailVisible, "sidebar closed at 960 px");
+    await win.run("type", { id: "composer-input", value: "[APPROVAL] Deny from the chat card" });
+    await win.run("click", "composer-send");
+    const narrowAsk = await win.state(
+      s => s.inlineApprovalIds.length === 1 && s.waitingApproval && s.railApprovalBadge === "1",
+      "approval card in the chat and a badge on the closed sidebar toggle",
+    );
+    assert.match(narrowAsk.leftRailToggleLabel, /Approvals waiting for you: 1/);
+    const inlineId = narrowAsk.inlineApprovalIds[0];
+    await win.run("click", `inline-approval-deny-${inlineId}`);
+    const deniedState = await win.state(
+      s =>
+        s.inlineApprovalIds.length === 0 &&
+        s.railApprovalBadge === "" &&
+        s.approvalRecords.includes(`${inlineId}:deny`) &&
+        s.streamText.includes("DENIED_BY_CLIENT") &&
+        s.hasSendButton &&
+        !s.alert,
+      "Deny from the chat card reached the agent",
+    );
+    await win.run("click", "toggle-left-rail");
+    await win.state(s => s.leftRailVisible && s.approvalCount === 0, "Needs You agrees: nothing pending");
+    record("inline-approval-960", {
+      viewportWidth: deniedState.viewportWidth,
+      badge: narrowAsk.railApprovalBadge,
+      denied: deniedState.streamText.includes("DENIED_BY_CLIENT"),
+    });
+    await win.run("setContentSize", [wide.viewportWidth, 860]);
+    await win.state(s => s.viewportWidth === wide.viewportWidth, "window back to its width");
+    for (const [visible, toggle, key] of [
+      [wide.leftRailVisible, "toggle-left-rail", "leftRailVisible"],
+      [wide.rightRailVisible, "toggle-right-rail", "rightRailVisible"],
+    ] as const) {
+      const now = await win.run("read");
+      if (now[key] !== visible) await win.run("click", toggle);
+    }
+    await win.state(
+      s => s.leftRailVisible === wide.leftRailVisible && s.rightRailVisible === wide.rightRailVisible,
+      "rails restored",
+    );
 
     // 3. Inspect Diff & Plan tab + interactive Terminal in Bottom Drawer.
     await win.run("click", "tab-diff");

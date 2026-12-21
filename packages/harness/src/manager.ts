@@ -10,6 +10,7 @@ import {
   ServiceError,
   validatePermissionMode,
   type ApprovalDecision,
+  type ApprovalHistoryItem,
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
@@ -828,6 +829,7 @@ export class HarnessManager {
 
     live.activeTurnId = turnId;
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
+    const turnThreadId = input.threadId ?? live.threadId;
 
     const requestApproval = async (req: { approvalId: string; toolName: string; summary: string }) => {
       const currentPolicy = this.getPolicy ? this.getPolicy() : null;
@@ -844,6 +846,7 @@ export class HarnessManager {
           toolName: req.toolName,
           summary: effectiveSummary,
           permissionMode: live.permissionMode,
+          ...(turnThreadId ? { threadId: turnThreadId } : {}),
         },
       });
       if (!blockedByPlanGate && (live.permissionMode === "full" || live.allowSessionApproved)) {
@@ -1297,6 +1300,18 @@ export class HarnessManager {
       live.steering = false;
       this.drainQueue(live);
     }
+  }
+
+  /** Approvals in journal order, optionally only those of one thread or session. */
+  listApprovals(filter: { threadId?: string; sessionId?: string } = {}): ApprovalHistoryItem[] {
+    this.project.assertHealthy();
+    const out: ApprovalHistoryItem[] = [];
+    for (const a of this.project.approvals.values()) {
+      if (filter.threadId && a.threadId !== filter.threadId) continue;
+      if (filter.sessionId && a.sessionId !== filter.sessionId) continue;
+      out.push({ ...a });
+    }
+    return out;
   }
 
   listPlans(sessionId?: string, threadId?: string): ProposedPlan[] {

@@ -1,0 +1,126 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ApprovalHistoryItem, InboxItem, ThreadMessageItem } from "../packages/contracts/src/browser.ts";
+import { inboxApprovalId, placeApprovals, threadApprovals } from "../apps/web/src/lib/approvals.ts";
+
+const history = (over: Partial<ApprovalHistoryItem> & { approvalId: string }): ApprovalHistoryItem => ({
+  sessionId: "s1",
+  turnId: "t1",
+  threadId: "th1",
+  toolName: "Write",
+  summary: "artifact.txt",
+  permissionMode: "supervised",
+  requestedAt: "2026-12-21T10:00:00.000Z",
+  ...over,
+});
+
+const inboxApproval = (approvalId: string, over: Partial<InboxItem> = {}, payload: Record<string, unknown> = {}) =>
+  ({
+    id: `p1::approval:${approvalId}`,
+    kind: "approval",
+    projectId: "p1",
+    projectRoot: "/p1",
+    summary: "Write: artifact.txt",
+    createdAt: "2026-12-21T10:00:00.000Z",
+    payload: {
+      approvalId,
+      sessionId: "s1",
+      turnId: "t1",
+      toolName: "Write",
+      scopeSummary: "artifact.txt",
+      permissionMode: "supervised",
+      threadId: "th1",
+      ...payload,
+    },
+    ...over,
+  }) as InboxItem;
+
+test("UX-02: Needs You decides what is pending; the journal gives the decided records", () => {
+  const views = threadApprovals(
+    [
+      history({ approvalId: "a1", decision: "deny", decidedBy: "alice", decidedAt: "2026-12-21T10:01:00.000Z" }),
+      history({ approvalId: "a2" }), // pending in the journal and in Needs You
+      history({ approvalId: "a3" }), // pending in the journal, already gone from Needs You
+    ],
+    [
+      inboxApproval("a2"),
+      inboxApproval("a4", {}, { turnId: "t2" }), // not in the history yet
+      inboxApproval("x1", { projectId: "p2" }), // another project
+      inboxApproval("x2", {}, { threadId: "th2" }), // another thread
+      { ...inboxApproval("x3"), kind: "objection" } as InboxItem,
+    ],
+    "p1",
+    "th1",
+  );
+  assert.deepEqual(
+    views.map(v => [v.approvalId, v.pending, v.decision ?? null]),
+    [
+      ["a1", false, "deny"],
+      ["a2", true, null],
+      ["a4", true, null],
+    ],
+  );
+  assert.equal(views[0].decidedBy, "alice");
+  assert.equal(views[2].turnId, "t2");
+  assert.equal(views[2].summary, "artifact.txt");
+  assert.equal(views[2].toolName, "Write");
+});
+
+test("UX-02: a decided approval wins over a stale Needs You entry", () => {
+  const views = threadApprovals(
+    [history({ approvalId: "a1", decision: "allow-once" })],
+    [inboxApproval("a1")],
+    "p1",
+    "th1",
+  );
+  assert.deepEqual(
+    views.map(v => [v.approvalId, v.pending]),
+    [["a1", false]],
+  );
+});
+
+test("UX-02: inboxApprovalId falls back to the item id", () => {
+  assert.equal(inboxApprovalId(inboxApproval("a9")), "a9");
+  const bare = { ...inboxApproval("a9"), payload: {} } as InboxItem;
+  assert.equal(inboxApprovalId(bare), "a9");
+});
+
+test("UX-02: approvals go to the card of their turn, else to the running card, else after the last card", () => {
+  const items: ThreadMessageItem[] = [
+    { id: "u1", kind: "user", title: "", body: "first" },
+    { id: "c1", kind: "assistant", title: "", body: "", status: "done", turnId: "t1" },
+    { id: "u2", kind: "user", title: "", body: "second" },
+    { id: "c2", kind: "assistant", title: "", body: "", status: "thinking" },
+  ];
+  const { byCard, unplaced } = placeApprovals(items, [
+    { approvalId: "a1", turnId: "t1", toolName: "Write", summary: "", pending: false, decision: "deny" },
+    { approvalId: "a2", turnId: "t2", toolName: "Write", summary: "", pending: true },
+    { approvalId: "a3", turnId: "t0", toolName: "Write", summary: "", pending: false, decision: "allow-once" },
+  ]);
+  assert.deepEqual(
+    byCard.get("c1")?.map(a => a.approvalId),
+    ["a1"],
+  );
+  assert.deepEqual(
+    byCard.get("c2")?.map(a => a.approvalId),
+    ["a2"],
+  );
+  assert.deepEqual(
+    unplaced.map(a => a.approvalId),
+    ["a3"],
+  );
+
+  // The running card already belongs to another host turn: a pending approval of an unknown turn stays visible
+  // after the last card instead of being attached to the wrong turn.
+  const running: ThreadMessageItem[] = [
+    { id: "c3", kind: "assistant", title: "", body: "", status: "streaming", turnId: "t3" },
+  ];
+  const placed = placeApprovals(running, [
+    { approvalId: "a4", turnId: "t9", toolName: "Write", summary: "", pending: true },
+  ]);
+  assert.equal(placed.byCard.size, 0);
+  assert.deepEqual(
+    placed.unplaced.map(a => a.approvalId),
+    ["a4"],
+  );
+});
