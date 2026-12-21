@@ -343,8 +343,22 @@ try {
     for (const key of Object.keys(roots) as (keyof typeof roots)[]) {
       ids[key] = (await hostCall(hostDir, "host.projects.open", { root: roots[key] })).projectId;
     }
-    // Selecting the active project refreshes the rail, then the "Close project" action closes one row.
+    // Run at 1024 px, the window size of the Windows CI runner. Below 1280 px with the inspector open the
+    // Projects panel is an overlay that closes when a project is selected, so open it before reading rows.
+    const medium = async () => {
+      const layout = await screen().run("setContentSize", [1024, 740]);
+      assert.ok(layout.viewportWidth < 1280, "the Projects panel is an overlay at this width");
+    };
+    const showRail = async () => {
+      if (!(await screen().state(() => true, "layout")).leftRailVisible)
+        await screen().run("click", "toggle-left-rail");
+      await screen().state(s => s.leftRailVisible, "Projects panel shown");
+    };
+    await medium();
+    // Selecting the active project refreshes the project list, then the "Close project" action closes one row.
+    await showRail();
     await screen().run("click", `project-select-${main}`);
+    await showRail();
     await screen().state(s => s.projectRows.includes(ids.closed), "opened projects listed in the rail");
     await screen().run("click", `project-close-${ids.closed}`);
     await screen().state(
@@ -370,6 +384,8 @@ try {
     fs.rmSync(roots.gone, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
     await ensureHost(hostDir);
     await reopen();
+    await medium();
+    await showRail();
 
     const restored = await screen().state(
       s =>
@@ -385,6 +401,7 @@ try {
     assert.match(restored.restoreNotice, /gone/);
     assert.match(restored.restoreNotice, /not found/);
 
+    await showRail();
     await screen().run("click", "btn-new-thread");
     const welcome = await screen().state(s => s.recentProjects.length >= 4, "welcome recents");
     const recent = Object.fromEntries(welcome.recentProjects.map((r: any) => [r.id, r]));
@@ -396,6 +413,7 @@ try {
 
     // A closed recent reopens on click; the notice can be dismissed.
     await screen().run("click", `recent-project-${ids.closed}`);
+    await showRail();
     await screen().state(s => s.projectRows.includes(ids.closed), "closed recent reopened");
     await screen().run("click", "restore-notice-dismiss");
     await screen().state(s => s.restoreNotice === null, "restore notice dismissed");
