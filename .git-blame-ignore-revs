@@ -1,3 +1,6 @@
 # Formatting-only commits, skipped by `git blame` once you run:
 #   git config blame.ignoreRevsFile .git-blame-ignore-revs
 # GitHub's blame view reads this file automatically. Add the full SHA of each such commit as it lands on `main`.
+
+# R0 part 2: repository-wide Prettier formatting (#68)
+82cf26911d72f03b7d152b58539fe53d6cf06868
