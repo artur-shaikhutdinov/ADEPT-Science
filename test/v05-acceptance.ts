@@ -440,6 +440,20 @@ try {
     });
 
     // 7. Accept R2 in Desktop, close Desktop, verify CLI and reconnected Desktop agree on sampleDir (and thread history persists).
+    // FUN-02 (#79): before anything is held or sent, Accept shows the binding, the value it replaces and the new value.
+    const beforeAccept = (await cli(hostDir, sampleDir, "inspect")).value;
+    const valueOf = (id: string) => {
+      const a = beforeAccept.attempts.find((x: any) => x.id === id);
+      return `${a.primaryValue.toFixed(6)} ${a.primaryUnit ?? ""}`.trim();
+    };
+    assert.equal(beforeAccept.accepted, "R1");
+    await win.run("click", "review-accept-R2");
+    const confirm = await win.state(s => s.decisionConfirm === "Accepted" && s.acceptPreview, "Accept confirm step");
+    assert.match(confirm.acceptPreview, /oscillator\.period/);
+    assert.ok(confirm.acceptPreview.includes(`R1 · ${valueOf("R1")}`), confirm.acceptPreview);
+    assert.ok(confirm.acceptPreview.includes(`R2 · ${valueOf("R2")}`), confirm.acceptPreview);
+    assert.equal(confirm.sequence, `Event ${beforeAccept.sequence}`, "opening the confirm step sends nothing");
+    record("fun-02-accept-preview", { preview: confirm.acceptPreview });
     await win.run("accept");
     await win.state(s => s.card.includes("Published"), "R2 accepted in Desktop");
     await win.close();

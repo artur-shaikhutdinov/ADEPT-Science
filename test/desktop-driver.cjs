@@ -58,15 +58,7 @@ function controls(action, payload) {
     el.value = [...el.options].find(o => o.textContent.includes(payload.label)).value;
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
-  if (action === "accept") {
-    const btn = byId("review-accept-R2");
-    if (!btn || btn.disabled) throw Error("Control unavailable: review-accept-R2");
-    btn.click();
-  } else if (action === "reject") {
-    const btn = byId("review-reject-R2");
-    if (!btn || btn.disabled) throw Error("Control unavailable: review-reject-R2");
-    btn.click();
-  } else if (action === "retry") {
+  if (action === "retry") {
     const btn = byId("outbox-retry");
     if (!btn || btn.disabled) throw Error("Control unavailable: outbox-retry");
     btn.click();
@@ -189,6 +181,11 @@ function controls(action, payload) {
     pageOrigin: location.origin,
     desktopBridge: typeof window.adeptDesktop?.bootstrap === "function",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
+    // FUN-02 (#79): the confirm step and the 10 s hold of a review decision.
+    decisionConfirm: byId("decision-confirm")?.dataset.decision ?? null,
+    confirmEnabled: byId("decision-confirm-submit") ? !byId("decision-confirm-submit").disabled : null,
+    acceptPreview: byId("decision-accept-preview")?.innerText ?? null,
+    decisionHold: byId("decision-hold-text")?.textContent ?? null,
     hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
     hasFigure: Boolean(byId("evidence-figure")),
     sourceOpen: Boolean(byId("evidence-source")?.hasAttribute("open")),
@@ -281,6 +278,44 @@ function controls(action, payload) {
   };
 }
 
+const inPage = (win, action, payload) =>
+  win.webContents.executeJavaScript(
+    `(${controls.toString()})(${JSON.stringify(action)}, ${JSON.stringify(payload ?? null)})`,
+  );
+
+async function waitInPage(win, expression, label, ms = 15000) {
+  const end = Date.now() + ms;
+  while (!(await win.webContents.executeJavaScript(expression))) {
+    if (Date.now() > end) throw Error("Timed out waiting for " + label);
+    await pause(25);
+  }
+}
+
+/**
+ * FUN-02 (#79): decide on R2 the way a user does. Open the confirm step (unless it is already open), type the reason
+ * for a rejection, confirm, and then either click Send now or leave the decision in its 10 s hold.
+ */
+async function decide(win, decision, payload, sendNow) {
+  const label = decision === "Accepted" ? "accept" : "reject";
+  const open = `document.querySelector('[data-testid="decision-confirm"][data-candidate="R2"][data-decision="${decision}"]')`;
+  if (!(await win.webContents.executeJavaScript(`Boolean(${open})`))) {
+    await inPage(win, "click", `review-${label}-R2`);
+    await waitInPage(win, `Boolean(${open})`, "confirm step");
+  }
+  if (decision === "Rejected") {
+    await inPage(win, "type", { id: "decision-reason", value: payload?.reason ?? "rejected by the desktop driver" });
+  }
+  const submit = "document.querySelector('[data-testid=\"decision-confirm-submit\"]')";
+  await waitInPage(win, `${submit} && !${submit}.disabled`, "enabled confirm");
+  await inPage(win, "click", "decision-confirm-submit");
+  await waitInPage(win, "Boolean(document.querySelector('[data-testid=\"decision-hold\"]'))", "undo bar");
+  if (sendNow) {
+    await inPage(win, "click", "decision-hold-send-now");
+    await waitInPage(win, "!document.querySelector('[data-testid=\"decision-hold\"]')", "hold released");
+  }
+  return await inPage(win, "state", null);
+}
+
 async function drive() {
   for (let n = 1; ; n++) {
     const command = path.join(folder, n + ".json");
@@ -298,6 +333,13 @@ async function drive() {
       const win = BrowserWindow.getAllWindows()[0];
       if (parsed.action === "close") {
         response = {};
+      } else if (["accept", "reject", "acceptHold", "rejectHold"].includes(parsed.action)) {
+        response = await decide(
+          win,
+          parsed.action.startsWith("accept") ? "Accepted" : "Rejected",
+          parsed.payload,
+          !parsed.action.endsWith("Hold"),
+        );
       } else if (parsed.action === "rendererMemory") {
         response = {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,

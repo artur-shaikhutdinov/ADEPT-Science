@@ -116,7 +116,7 @@ test("failed index write fences the writer until replay; receipt survives replay
     p.commit({ requestId: "change", type: "TargetChanged", data: { target: p.json({ k: 9 }) } });
     assert.deepEqual(p.review(cmd), receipt);
     assert.throws(
-      () => p.review({ ...cmd, decision: "Rejected" }),
+      () => p.review({ ...cmd, decision: "Rejected", reason: "changed my mind" }),
       (err: any) => err.failure?.code === "REQUEST_ID_REUSED",
     );
     assert.throws(
@@ -134,4 +134,57 @@ test("failed index write fences the writer until replay; receipt survives replay
   lines[3] = JSON.stringify({ ...record, actor: "changed" });
   fs.writeFileSync(segFile, lines.join("\n") + "\n");
   assert.throws(() => new Project(root), /seg-000001\.ndjson:4.*checksum/);
+});
+
+test("FUN-02: ingress refuses a rejection without a reason; older reason-less Rejected events still replay", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-reason-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);
+  let p = new Project(root);
+  const cmd = {
+    projectId: p.projectId,
+    requestId: "reject-R1",
+    bindingId,
+    candidate: "R1",
+    decision: "Rejected",
+    expectedAccepted: null,
+    expectedTarget: p.target,
+  };
+  try {
+    const sequence = p.summary().sequence;
+    for (const reason of [undefined, "", "   "]) {
+      const c = reason === undefined ? cmd : { ...cmd, reason };
+      assert.throws(
+        () => p.reviewBinding(c),
+        (err: any) => err.failure?.code === "INVALID_REQUEST",
+      );
+      assert.throws(
+        () => p.review(c),
+        (err: any) => err.failure?.code === "INVALID_REQUEST",
+      );
+    }
+    assert.equal(p.summary().sequence, sequence, "a refused rejection appends nothing");
+    assert.equal(p.receipt(p.projectId, "reject-R1"), null);
+    // A journal written before FUN-02 can hold a Rejected event without a reason: commit one below the ingress check.
+    const legacy = p.commit({
+      requestId: "legacy-reject",
+      type: "Rejected",
+      data: { attempt: "R1", expectedTarget: p.target, expectedAccepted: null },
+    });
+    assert.equal(legacy.seq, sequence + 1);
+  } finally {
+    p.close();
+  }
+  p = new Project(root);
+  try {
+    const receipt = p.receipt(p.projectId, "legacy-reject");
+    assert.equal(receipt?.decision, "Rejected");
+    assert.equal(receipt?.reason, undefined);
+    assert.ok(receipt?.at && Number.isFinite(Date.parse(receipt.at)), "the receipt carries the commit time");
+    const summary = p.summary();
+    assert.equal(summary.attempts.find((a: any) => a.id === "R1")?.review, "Rejected");
+    assert.equal(p.verify().ok, true);
+  } finally {
+    p.close();
+  }
 });

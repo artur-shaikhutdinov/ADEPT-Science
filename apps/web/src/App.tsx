@@ -64,6 +64,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
+import { buildDecisionEntry, DecisionHold, isLegacyReasonlessReject, type HeldDecision } from "./lib/reviewDecision.ts";
 
 const TERMINAL_CONFLICT_CODES = new Set([
   "REVIEW_CONFLICT",
@@ -305,6 +306,22 @@ function AppInner() {
 
   const [filter, setFilter] = React.useState("");
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
+  // FUN-02 (#79): a confirmed decision waits here for 10 s (Undo / Send now) before it reaches the outbox.
+  const [heldDecision, setHeldDecision] = React.useState<HeldDecision | null>(null);
+  const submitReviewRef = React.useRef<(entry: ClientOutboxEntry, isRetry?: boolean) => Promise<void>>(async () => {});
+  const decisionHoldRef = React.useRef<DecisionHold | null>(null);
+  decisionHoldRef.current ??= new DecisionHold(entry => void submitReviewRef.current(entry, false));
+  // Reviews that became ready while another one was being sent; sent in order afterwards instead of being dropped.
+  const reviewQueueRef = React.useRef<Array<{ entry: ClientOutboxEntry; isRetry: boolean }>>([]);
+  React.useEffect(() => {
+    const hold = decisionHoldRef.current!;
+    const off = hold.subscribe(setHeldDecision);
+    // Closing the window during the hold sends nothing: the held decision only ever lived in memory.
+    return () => {
+      off();
+      hold.dispose();
+    };
+  }, []);
   const [workspaceFiles, setWorkspaceFiles] = React.useState<WorkspaceFileEntry[]>([]);
   const [selectedFile, setSelectedFile] = React.useState<{ path: string; content: string; digest: string } | null>(
     null,
@@ -431,6 +448,8 @@ function AppInner() {
   const activeProjectRef = React.useRef<string | null>(null);
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
+  const localeRef = React.useRef(locale);
+  localeRef.current = locale;
   const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
   const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
@@ -702,6 +721,14 @@ function AppInner() {
       setCompareRightId("");
       setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
+      // FUN-02: a decision still in its hold belongs to the project it was made in. Drop it (fail closed) and say so.
+      const dropped = decisionHoldRef.current?.dropUnlessProject(projectId);
+      if (dropped) {
+        setNoticeBanner({
+          projectId,
+          text: translate(localeRef.current, "decision.droppedOnSwitch", { candidate: dropped.candidate }),
+        });
+      }
       setWireRecords([]);
       if (terminalSubIdRef.current && prevPid) {
         void client
@@ -1099,7 +1126,14 @@ function AppInner() {
 
   const submitReview = async (entry: ClientOutboxEntry, isRetry = false) => {
     const client = clientRef.current;
-    if (!client || sendingReviewRef.current) return;
+    if (!client) return;
+    if (sendingReviewRef.current) {
+      // FUN-02: a held decision can expire while another review is in flight. Queue it rather than lose it.
+      if (!reviewQueueRef.current.some(q => q.entry.requestId === entry.requestId)) {
+        reviewQueueRef.current.push({ entry, isRetry });
+      }
+      return;
+    }
     sendingReviewRef.current = true;
     setBusy(true);
     setAlert("");
@@ -1133,6 +1167,23 @@ function AppInner() {
         await clearOutboxEntry(entry.projectId, entry.requestId);
         setOutbox(await listOutboxEntries(entry.projectId));
         const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
+        if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {
+          // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
+          // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
+          const committed = await client
+            .request<Receipt | null>("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
+            .catch(() => null);
+          if (committed) {
+            setNotice(formatReceiptNotice(locale, committed), entry.projectId);
+            await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
+          } else {
+            setAlert(
+              t("decision.legacyRejectCleared", { candidate: entry.candidate, requestId: entry.requestId }),
+              entry.projectId,
+            );
+          }
+          return;
+        }
         if (code === "REVIEW_CONFLICT") {
           setReviewConflict({
             candidate: entry.candidate,
@@ -1151,24 +1202,23 @@ function AppInner() {
     } finally {
       sendingReviewRef.current = false;
       setBusy(false);
+      const next = reviewQueueRef.current.shift();
+      if (next) void submitReviewRef.current(next.entry, next.isRetry);
     }
   };
+  submitReviewRef.current = submitReview;
 
-  const handleDecideReview = (candidate: string, decision: Decision) => {
-    if (!summary) return;
-    const attempt = summary.attempts.find(row => row.id === candidate) as any;
-    const entry: ClientOutboxEntry = {
-      projectId: summary.projectId,
-      bindingId: attempt?.bindingId ?? summary.bindingId,
-      candidate,
-      decision,
-      requestId: crypto.randomUUID(),
-      expectedAccepted: attempt?.bindingTarget ? attempt.bindingAccepted : summary.accepted,
-      expectedTarget: attempt?.bindingTarget ?? summary.target,
-      ...(decision === "Rejected" && reasons[candidate] ? { reason: reasons[candidate] } : {}),
-      createdAt: new Date().toISOString(),
-    };
-    void submitReview(entry, false);
+  /** FUN-02: the user confirmed a decision. Hold it for 10 s; returns false if nothing was held. */
+  const handleDecideReview = (candidate: string, decision: Decision): boolean => {
+    if (!summary || summary.projectId !== activeProjectRef.current) return false;
+    const entry = buildDecisionEntry(summary, candidate, decision, reasons[candidate], crypto.randomUUID(), new Date());
+    if (!entry) return false;
+    return decisionHoldRef.current!.hold(entry);
+  };
+
+  const handleUndoDecision = () => {
+    const undone = decisionHoldRef.current?.undo();
+    if (undone) setNotice(t("decision.undone", { candidate: undone.candidate }), undone.projectId);
   };
 
   const handleRunChecks = async () => {
@@ -3284,6 +3334,9 @@ function AppInner() {
                     connected={connection === "connected"}
                     outbox={outbox}
                     onDecideReview={handleDecideReview}
+                    heldDecision={heldDecision}
+                    onUndoDecision={handleUndoDecision}
+                    onSendDecisionNow={() => void decisionHoldRef.current?.sendNow()}
                     onRetryOutbox={entry => void submitReview(entry, true)}
                     onLoadEvidence={id => void handleLoadEvidence(id)}
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>

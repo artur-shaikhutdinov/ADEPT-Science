@@ -218,7 +218,10 @@ async function loss(mode: "before" | "after" | "changed") {
 
     const state = (await cli(hostDir, projectDir, "inspect")).value;
     if (mode === "changed") {
-      assert.equal((await cli(hostDir, projectDir, "reject", ["R2", state.target, "R1", "other-decision"])).status, 0);
+      assert.equal(
+        (await cli(hostDir, projectDir, "reject", ["R2", state.target, "R1", "other-decision", "superseded"])).status,
+        0,
+      );
     }
     await reopen();
     if (mode === "after") {
@@ -268,6 +271,49 @@ try {
   }
   for (const order of ["ui-first", "cli-first", "simultaneous"]) await race(order);
   for (const mode of ["before", "after", "changed"] as const) await loss(mode);
+
+  // FUN-02 (#79): Reject needs a reason, and a confirmed decision waits 10 s in memory before anything is sent.
+  await scenario("undo", async ({ hostDir, projectDir, wire, screen }) => {
+    let submits = 0;
+    wire.hooks.before = async (r, src) => {
+      if (src === "ws" && r.method === "review.submit") submits++;
+      return true;
+    };
+    await screen().run("click", "review-reject-R2");
+    let s = await screen().state(s => s.decisionConfirm === "Rejected", "reject confirm step");
+    assert.equal(s.confirmEnabled, false, "Confirm is disabled while the reason is empty");
+    await screen().run("type", { id: "decision-reason", value: "   " });
+    s = await screen().state(s => s.decisionConfirm === "Rejected", "blank reason typed");
+    assert.equal(s.confirmEnabled, false, "a whitespace-only reason is not a reason");
+    await screen().run("click", "decision-cancel");
+    await screen().state(s => s.decisionConfirm === null && s.canAccept, "confirm step closed");
+
+    const reason = "sampling interval too coarse";
+    s = await screen().run("rejectHold", { reason });
+    assert.match(s.decisionHold, /R2 will be rejected in \d+ s/);
+    assert.equal(s.canAccept, false, "no other decision while one is held");
+    await screen().run("click", "decision-hold-undo");
+    await screen().state(s => s.decisionHold === null && s.canAccept, "decision undone");
+    // Past the end of the hold, nothing was sent and the journal did not move.
+    await new Promise(resolve => setTimeout(resolve, 11_000));
+    assert.equal(submits, 0, "Undo sends nothing");
+    assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, 19);
+    assert.equal((await screen().run("read")).sequence, "Event 19");
+
+    const done = await screen().run("reject", { reason });
+    assert.equal(done.decisionHold, null);
+    const end = await screen().state(
+      s => s.sequence === "Event 20" && s.card.includes(reason),
+      "rejection committed with its reason",
+    );
+    assert.equal(submits, 1);
+    const r = (await cli(hostDir, projectDir, "inspect")).value.attempts.find((a: any) => a.id === "R2").receipt;
+    assert.equal(r.decision, "Rejected");
+    assert.equal(r.reason, reason);
+    assert.ok(r.actor && end.card.includes(r.actor), "the card names who decided");
+    assert.ok(r.at && Number.isFinite(Date.parse(r.at)), "the receipt records when");
+    record({ scenario: "undo", sendsBeforeUndo: 0, sends: submits, receipt: r });
+  });
 
   await scenario("writer-crash", async ({ hostDir, projectDir, screen, exited, reopen }) => {
     await screen().run("accept");
@@ -320,7 +366,8 @@ try {
       (await cli(hostDir, projectDir, "accept", ["unit-error", h.target, "R1", "invalid"])).value.code,
       "CANDIDATE_INELIGIBLE",
     );
-    const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision"])).value;
+    const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision", "offline review"]))
+      .value;
 
     offline = false;
     await screen().state(s => s.sequence === "Event 20" && s.card.includes("Rejected"), "missed decision replayed");

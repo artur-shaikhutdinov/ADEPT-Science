@@ -30,6 +30,14 @@ test("CLI preserves review and transport outcomes as JSON", async t => {
 
   const state = cli("inspect").value;
   try {
+    // FUN-02 (#79): the host refuses a rejection without a reason (or a blank one) and appends nothing.
+    for (const reason of [[], ["   "]]) {
+      const refused = cli("reject", "R1", state.target, "null", "review-0", ...reason);
+      assert.equal(refused.status, 1);
+      assert.equal(refused.value.code, "INVALID_REQUEST");
+    }
+    assert.equal(cli("inspect").value.sequence, state.sequence);
+    assert.equal(cli("receipt", "review-0").value, null);
     const receipt = cli("reject", "R1", state.target, "null", "review-1", "calibration").value;
     assert.equal(receipt.seq, 4);
     assert.equal(receipt.reason, "calibration");

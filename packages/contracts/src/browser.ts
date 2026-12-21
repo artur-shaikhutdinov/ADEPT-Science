@@ -293,6 +293,8 @@ export type Receipt = {
   eventId: string;
   seq: number;
   actor: string | null;
+  /** When the decision was committed (ISO 8601, the journal event's `ts`). Absent for events written without one. */
+  at?: string;
 };
 
 export type FailureCode =
@@ -366,6 +368,17 @@ export function identifier(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && value.length <= 512;
 }
 
+export const REVIEW_REASON_MAX = 2048;
+
+/**
+ * FUN-02 (#79): a Rejected decision must say why. The reason must be non-empty after trimming and at most
+ * REVIEW_REASON_MAX characters, with no minimum length ("OOM" and "NaN" are valid reasons). This is checked at
+ * ingress only: journal replay still accepts older Rejected events that have no reason.
+ */
+export function isRejectionReason(value: unknown): value is string {
+  return typeof value === "string" && value.length <= REVIEW_REASON_MAX && value.trim().length > 0;
+}
+
 export function reviewCommand(value: unknown): Review {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ServiceError("INVALID_REQUEST", "Expected a review command");
@@ -390,7 +403,7 @@ export function reviewCommand(value: unknown): Review {
     !identifier(r.expectedTarget) ||
     !(r.expectedAccepted === null || identifier(r.expectedAccepted)) ||
     !(r.decision === "Accepted" || r.decision === "Rejected") ||
-    !(r.reason === undefined || (r.decision === "Rejected" && typeof r.reason === "string" && r.reason.length <= 2048))
+    !(r.decision === "Rejected" ? isRejectionReason(r.reason) : r.reason === undefined)
   ) {
     throw new ServiceError("INVALID_REQUEST", "Invalid review fields");
   }
@@ -921,11 +934,15 @@ export const bindingReviewCommandSchema = z
     decision: z.enum(["Accepted", "Rejected"]),
     expectedAccepted: z.string().trim().min(1).max(512).nullable(),
     expectedTarget: z.string().trim().min(1).max(512),
-    reason: z.string().max(2048).optional(),
+    reason: z.string().max(REVIEW_REASON_MAX).optional(),
   })
   .strict()
   .refine(v => v.reason === undefined || v.decision === "Rejected", {
     message: "reason is only allowed for Rejected decisions",
+  })
+  .refine(v => v.decision !== "Rejected" || isRejectionReason(v.reason), {
+    message: "reason is required for Rejected decisions",
+    path: ["reason"],
   });
 
 export type BindingReviewCommand = z.infer<typeof bindingReviewCommandSchema>;

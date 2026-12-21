@@ -2199,6 +2199,28 @@ html[data-desktop="darwin"] .settings-topbar {
   gap: 6px;
 }
 
+/* FUN-02 (#79): the confirm step and the 10 s hold of a review decision */
+.decision-confirm {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.decision-confirm textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  font: inherit;
+}
+
+.decision-hold {
+  flex-wrap: wrap;
+}
+
 .compare-table {
   width: 100%;
   table-layout: fixed;

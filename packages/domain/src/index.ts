@@ -250,6 +250,7 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
     decision: e.type,
     candidate: String(e.data.attempt),
     ...(typeof e.data.reason === "string" ? { reason: e.data.reason } : {}),
+    ...(typeof e.ts === "string" && e.ts ? { at: e.ts } : {}),
   };
 }
 
