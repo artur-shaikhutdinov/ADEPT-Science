@@ -22,8 +22,7 @@ test("Origin and Host allow-lists are exact matches (SEC-02 decision table)", ()
     [`http://localhost:${port}`, true],
     ["adept://app", true],
     [undefined, true], // no Origin: a local non-browser process, still has to present the token
-    // TODO(#49): `file://` becomes false once the desktop loads from adept://app.
-    ["file://", true],
+    ["file://", false], // the desktop loads from adept://app since #49
     ["null", false],
     ["", false],
     ["adept://x", false],
@@ -132,7 +131,8 @@ test("only host.hello is accepted before authentication, within a deadline and a
     const p = openWs(server.wsUrl);
     await p.opened;
     p.ws.send(JSON.stringify({ kind: "req", id: "r1", method: "host.projects.list", params: {} }));
-    await withTimeout(p.closed, 2000, "close after non-hello");
+    const closed = await withTimeout(p.closed, 2000, "close after non-hello");
+    assert.equal(closed.code, 1008, "pre-auth rejection is a policy violation");
     assert.equal(p.messages.length, 1);
     assert.equal(p.messages[0].id, "r1");
     assert.equal(p.messages[0].ok, false);
@@ -143,7 +143,17 @@ test("only host.hello is accepted before authentication, within a deadline and a
     const p = openWs(server.wsUrl);
     await p.opened;
     p.ws.send(JSON.stringify({ kind: "ping", ts: 1 }));
-    await withTimeout(p.closed, 2000, "close after pre-auth ping");
+    const closed = await withTimeout(p.closed, 2000, "close after pre-auth ping");
+    assert.equal(closed.code, 1008);
+    assert.deepEqual(p.messages, []);
+  });
+
+  await t.test("a frame that is not JSON before host.hello closes the socket with 1008", async () => {
+    const p = openWs(server.wsUrl);
+    await p.opened;
+    p.ws.send("not json");
+    const closed = await withTimeout(p.closed, 2000, "close after pre-auth garbage");
+    assert.equal(closed.code, 1008);
     assert.deepEqual(p.messages, []);
   });
 
@@ -152,7 +162,8 @@ test("only host.hello is accepted before authentication, within a deadline and a
       const p = openWs(server.wsUrl);
       await p.opened;
       p.ws.send(hello(token));
-      await withTimeout(p.closed, 2000, `close after bad token ${String(token)}`);
+      const closed = await withTimeout(p.closed, 2000, `close after bad token ${String(token)}`);
+      assert.equal(closed.code, 1008);
       assert.equal(p.messages.length, 1);
       assert.equal(p.messages[0].failure.code, "UNAUTHORIZED");
     }

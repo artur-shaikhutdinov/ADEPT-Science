@@ -95,8 +95,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     );
     assert.equal(await httpUpgradeStatus(server.wsUrl, "null"), 403, "null origin");
     assert.equal(await httpUpgradeStatus(server.wsUrl, "adept://x"), 403, "other adept:// host");
-    // TODO(#49): expect 403 for file:// once the desktop loads from adept://app.
-    assert.equal(await httpUpgradeStatus(server.wsUrl, "file://"), 101, "legacy desktop origin (temporary)");
+    assert.equal(await httpUpgradeStatus(server.wsUrl, "file://"), 403, "file:// (the desktop uses adept://app)");
     assert.equal(await httpUpgradeStatus(server.wsUrl, undefined, `evil.example:${port}`), 403, "bad Host");
     assert.equal(
       await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port}`, `evil.example:${port}`),

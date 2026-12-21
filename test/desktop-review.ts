@@ -88,7 +88,16 @@ async function scenario(
 
   try {
     await reopen();
-    await win!.state(s => s.sequence === "Event 19" && s.canAccept, "review visible");
+    const ready = await win!.state(s => s.sequence === "Event 19" && s.canAccept, "review visible");
+    // SEC-02 (#49): the renderer runs at adept://app (its IPC bootstrap passed assertTrustedSender, or the review
+    // would not be visible), and the host side received exactly that Origin and its own loopback Host.
+    assert.equal(ready.pageUrl, "adept://app/index.html");
+    assert.equal(ready.pageOrigin, "adept://app");
+    assert.equal(ready.desktopBridge, true);
+    assert.ok(wire.handshakes.length > 0, "the desktop opened a WebSocket");
+    for (const h of wire.handshakes) {
+      assert.deepEqual(h, { origin: "adept://app", host: `127.0.0.1:${wire.wsPort}` });
+    }
     await run({ hostDir, projectDir, wire, token: info.token, screen: () => win!, reopen, close, exited });
     console.log("PASS " + name);
   } finally {

@@ -185,6 +185,9 @@ function controls(action, payload) {
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
+    pageUrl: location.href,
+    pageOrigin: location.origin,
+    desktopBridge: typeof window.adeptDesktop?.bootstrap === "function",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
     hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
     hasFigure: Boolean(byId("evidence-figure")),
@@ -323,6 +326,23 @@ async function drive() {
           (await win.webContents.capturePage()).toPNG(),
         );
         response = {};
+      } else if (parsed.action === "legacyStorage") {
+        // What the storage migration (#49) copied: localStorage keys and outbox entries visible at this origin.
+        response = await win.webContents.executeJavaScript(`(async (keys) => {
+          const local = Object.fromEntries(keys.map(k => [k, localStorage.getItem(k)]));
+          const outbox = await new Promise((resolve, reject) => {
+            const req = indexedDB.open("adept-outbox-v2");
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+              const db = req.result;
+              if (!db.objectStoreNames.contains("outbox")) { db.close(); resolve([]); return; }
+              const all = db.transaction("outbox", "readonly").objectStore("outbox").getAll();
+              all.onsuccess = () => { db.close(); resolve(all.result); };
+              all.onerror = () => { db.close(); reject(all.error); };
+            };
+          });
+          return { origin: location.origin, local, outbox };
+        })(${JSON.stringify(parsed.payload ?? [])})`);
       } else if (parsed.action === "setContentSize") {
         const [w, h] = parsed.payload;
         win.setContentSize(Number(w), Number(h));

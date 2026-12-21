@@ -122,6 +122,8 @@ export type HostServerOptions = {
 };
 
 const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
+/** WebSocket close code for every pre-auth rejection (RFC 6455 §7.4.1: policy violation). */
+const WS_POLICY_VIOLATION = 1008;
 
 function resolveAppAsset(relPath: string): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -180,7 +182,8 @@ type ClientConn = {
   transport: "ipc" | "ws";
   authenticated: boolean;
   send: (frame: RpcFrame) => void;
-  close: () => void;
+  /** Ends the connection; a WebSocket uses `code` as its close code (default 1000). */
+  close: (code?: number) => void;
   cleanups: Map<string, () => void>;
   onAuthenticated?: () => void;
 };
@@ -328,7 +331,7 @@ export class HostServer {
     // Pre-authentication window (#49): small frames only, `host.hello` only, and a deadline.
     peer.setMaxMessageBytes(PRE_AUTH_MAX_FRAME_BYTES);
     const helloDeadline = setTimeout(() => {
-      if (!conn.authenticated) peer.close(1008);
+      if (!conn.authenticated) peer.close(WS_POLICY_VIOLATION);
     }, this.options.preAuthTimeoutMs ?? DEFAULT_PRE_AUTH_TIMEOUT_MS);
     helloDeadline.unref?.();
     const conn: ClientConn = {
@@ -336,7 +339,7 @@ export class HostServer {
       transport: "ws",
       authenticated: false,
       send: frame => peer.sendText(JSON.stringify(frame)),
-      close: () => peer.close(1000),
+      close: code => peer.close(code ?? 1000),
       cleanups: new Map(),
       onAuthenticated: () => {
         clearTimeout(helloDeadline);
@@ -370,21 +373,23 @@ export class HostServer {
   }
 
   private async handleRawFrame(conn: ClientConn, raw: string) {
+    // Before a successful host.hello a WebSocket client may send nothing but host.hello (#49). Every pre-auth
+    // rejection closes with 1008 (policy violation), so the client can tell it from a normal close; an oversized
+    // pre-auth frame keeps 1009 (message too big) from the frame parser.
+    const preAuthWs = conn.transport === "ws" && !conn.authenticated;
     let frame: RpcFrame;
     try {
       frame = JSON.parse(raw) as RpcFrame;
     } catch {
-      conn.close();
+      conn.close(preAuthWs ? WS_POLICY_VIOLATION : undefined);
       return;
     }
-    // Before a successful host.hello a WebSocket client may send nothing but host.hello (#49).
-    const preAuthWs = conn.transport === "ws" && !conn.authenticated;
     if (preAuthWs && (frame.kind !== "req" || frame.method !== "host.hello" || typeof frame.id !== "string")) {
       if (frame.kind === "req" && typeof frame.id === "string") {
         const failure = failureOf(new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first"));
         conn.send({ kind: "res", id: frame.id, ok: false, failure });
       }
-      conn.close();
+      conn.close(WS_POLICY_VIOLATION);
       return;
     }
     if (frame.kind === "ping") {
@@ -402,7 +407,7 @@ export class HostServer {
       const res: RpcResFrame = { kind: "res", id: frame.id, ok: false, failure: failureOf(err) };
       conn.send(res);
       // A failed host.hello (wrong token or protocol) ends an unauthenticated WebSocket connection.
-      if (preAuthWs && !conn.authenticated) conn.close();
+      if (preAuthWs && !conn.authenticated) conn.close(WS_POLICY_VIOLATION);
     }
   }
 
