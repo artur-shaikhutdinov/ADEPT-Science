@@ -1488,7 +1488,7 @@ export function compareAttempts(
   const key = (m: typeof a, q: ReturnType<typeof quantities>[number]) =>
     q.semanticId
       ? "s:" + q.semanticId
-      : JSON.stringify([q.bindingId ?? m.bindingId, q.artifactId === m.primaryArtifactId ? null : q.artifactId]);
+      : JSON.stringify([q.bindingId ?? m!.bindingId, q.artifactId === m!.primaryArtifactId ? null : q.artifactId]);
   const la = quantities(a),
     rb = quantities(b);
   const blocked = comparisonBlocker([left, right]);
@@ -1518,15 +1518,15 @@ export function compareAttempts(
       label: (l ?? r).label,
       leftId: l?.artifactId,
       rightId: r?.artifactId,
-      primary: !!l && !!r && l.artifactId === a.primaryArtifactId && r.artifactId === b.primaryArtifactId,
+      primary: !!l && !!r && l.artifactId === a!.primaryArtifactId && r.artifactId === b!.primaryArtifactId,
       leftValue: l?.value ?? null,
       rightValue: r?.value ?? null,
       leftUnit: l?.unit ?? null,
       rightUnit: r?.unit ?? null,
       leftTemperature: l?.temperatureSemantics,
       rightTemperature: r?.temperatureSemantics,
-      delta: simple ? r.value - l.value : null,
-      ratio: simple && l.value !== 0 ? r.value / l.value : null,
+      delta: simple ? r.value! - l.value! : null,
+      ratio: simple && l.value !== 0 ? r.value! / l.value! : null,
       unitsCompatible: simple,
       reason: reason ?? (simple ? undefined : "conversion_required"),
     });

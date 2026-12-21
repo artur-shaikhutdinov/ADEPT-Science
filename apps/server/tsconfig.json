@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // src/jobs.ts (root CLI folder) is imported by host.ts, while src/cli.ts imports the server: it is checked
+  // here, not in src/tsconfig.json, so the two projects do not reference each other.
+  "include": ["src/**/*.ts", "../../src/jobs.ts"],
+  "references": [
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/domain" },
+    { "path": "../../packages/storage" },
+    { "path": "../../packages/execution" },
+    { "path": "../../packages/harness" },
+    { "path": "../../packages/harness-conformance" },
+    { "path": "../../packages/science" }
+  ]
+}

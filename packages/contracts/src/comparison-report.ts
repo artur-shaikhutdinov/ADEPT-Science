@@ -24,7 +24,7 @@ export function comparisonMarkdown(report: Record<string, any>, locale = "en"): 
   }
   grid(
     ru ? "Источники" : "Sources",
-    report.refs.map((r, i) => ({
+    report.refs.map((r: Record<string, unknown>, i: number) => ({
       "A/B": "AB"[i],
       project: r.projectId,
       source: r.attemptId ?? r.datasetId,

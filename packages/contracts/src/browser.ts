@@ -1506,7 +1506,7 @@ export const scientificPlotSchema = z
               !!r.yLow === !!r.yHigh &&
               !(r.yErr && r.yLow) &&
               !r.yErr?.some(v => v !== null && v < 0) &&
-              !r.yLow?.some((v, i) => (v === null ? r.yHigh[i] !== null : r.yHigh[i] === null || v > r.yHigh[i])),
+              !r.yLow?.some((v, i) => (v === null ? r.yHigh![i] !== null : r.yHigh![i] === null || v > r.yHigh![i])),
             "Invalid series",
           ),
       )
