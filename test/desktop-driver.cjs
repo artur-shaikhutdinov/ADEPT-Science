@@ -85,6 +85,10 @@ function controls(action, payload) {
     if (!el) throw Error("Select unavailable: " + payload.id);
     el.value = payload.value;
     el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (action === "focus") {
+    const el = byId(payload);
+    if (!el) throw Error("Control unavailable: " + payload);
+    el.focus();
   } else if (action === "key") {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: String(payload), bubbles: true }));
   }
@@ -112,8 +116,20 @@ function controls(action, payload) {
       overflow: el.scrollWidth - el.clientWidth,
       busy: el.getAttribute("aria-busy") === "true",
       disabled: el.querySelector("button")?.disabled ?? null,
+      ariaDisabled: el.querySelector("button")?.getAttribute("aria-disabled") === "true",
+      reason: el.querySelector("button")?.title || null,
+      spinner: !!el.querySelector("button .spin"),
       stage: el.querySelector("[data-testid=sample-progress-stage]")?.textContent ?? null,
+      elapsed: el.querySelector("[data-testid=sample-progress-elapsed]")?.textContent ?? null,
     })),
+    runOscillator: byId("btn-run-oscillator")
+      ? { disabled: byId("btn-run-oscillator").disabled, reason: byId("btn-run-oscillator").title || null }
+      : null,
+    activeProject:
+      document.querySelector('[data-testid^="project-item-"].active')?.dataset.testid.slice("project-item-".length) ??
+      null,
+    projectItems: document.querySelectorAll('[data-testid^="project-item-"]').length,
+    sampleReadyNotice: !!byId("notice-open-sample"),
     projectTools: [...document.querySelectorAll(".project-tools button")].map(b => ({
       text: b.textContent.trim(),
       disabled: b.disabled,

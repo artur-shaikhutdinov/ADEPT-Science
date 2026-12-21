@@ -14,6 +14,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=3 test/*.test.ts",
     "test:v063e": "node test/v063e-acceptance.ts",
+    "test:ux01": "node test/ux01-sample-progress.ts",
     "test:review": "pnpm build && node test/desktop-review.ts",
     "test:v02": "node test/v02-acceptance.ts",
     "test:v03": "node test/v03-acceptance.ts",
