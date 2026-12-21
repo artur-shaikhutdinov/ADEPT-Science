@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { syncBuiltinESMExports } from "node:module";
+import { createRequire } from "node:module";
 import { Project } from "../packages/storage/src/index.ts";
 import { ensureHost, HostClient, HostServer } from "../apps/server/src/index.ts";
 import { ProjectRegistryStore } from "../apps/server/src/project-registry.ts";
@@ -213,6 +215,122 @@ test("FUN-03: a root whose project.json holds another projectId is skipped and l
   const l = await list(second.client);
   assert.deepEqual(l.projects, []);
   assert.equal(fs.readFileSync(identity, "utf8"), replaced, "the directory's project identity is untouched");
+
+  // The recent row is unavailable, and reopening it with its projectId does not open the other project.
+  assert.equal(recentOf(l, rootA)?.available, false);
+  await assert.rejects(
+    second.client.request("host.projects.open", { root: rootA, mustExist: true, expectedProjectId: a.projectId }),
+    (e: any) => e?.failure?.code === "PROJECT_MISMATCH",
+  );
+  assert.deepEqual((await list(second.client)).projects, []);
+  assert.equal(fs.readFileSync(identity, "utf8"), replaced);
+});
+
+/** Polls host.projects.list until `pick` returns true (recent availability is checked in the background). */
+async function untilList(client: HostClient, pick: (l: ProjectsList) => boolean, label: string) {
+  const deadline = Date.now() + 10_000;
+  let last: ProjectsList | undefined;
+  while (Date.now() < deadline) {
+    last = await list(client);
+    if (pick(last)) return last;
+    await wait(50);
+  }
+  assert.fail(label + " timed out: " + JSON.stringify(last?.recent));
+}
+
+test("FUN-03: closed recents whose folder is gone or replaced become unavailable (checked off the event loop)", async t => {
+  const { base, hostDir, defer } = makeBase(t, "adept-fun03-avail-");
+  const host = await startHost(hostDir);
+  defer(() => host.stop());
+  const rootA = path.join(base, "alpha");
+  const rootB = path.join(base, "beta");
+  const sampleRoot = path.join(hostDir, "samples", "scientific-artifact-gallery");
+  const a = await host.client.request("host.projects.open", { root: rootA });
+  const b = await host.client.request("host.projects.open", { root: rootB });
+  const g = await host.client.request("host.projects.open", { root: sampleRoot });
+  for (const id of [a.projectId, b.projectId, g.projectId]) {
+    await host.client.request("host.projects.close", { projectId: id });
+  }
+  assert.equal(recentOf(await list(host.client), sampleRoot)?.sampleKind, "gallery");
+  await untilList(host.client, l => l.recent.every(r => r.available), "closed recents available");
+
+  fs.rmSync(rootA, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  fs.rmSync(sampleRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  fs.writeFileSync(
+    path.join(rootB, ".adept", "project.json"),
+    JSON.stringify({ schema: 2, projectId: randomUUID(), journalFormat: "segmented" }),
+  );
+  // A fresh host has no cached flags: the first list offers the rows, background checks then settle them.
+  await host.stop();
+  const host2 = await startHost(hostDir);
+  defer(() => host2.stop());
+  const l = await untilList(
+    host2.client,
+    x => !recentOf(x, rootA)?.available && !recentOf(x, rootB)?.available && !recentOf(x, sampleRoot)?.available,
+    "gone, replaced and deleted-sample recents unavailable",
+  );
+  assert.equal(fs.existsSync(rootA), false);
+  assert.equal(fs.existsSync(sampleRoot), false, "listing never recreates a sample");
+  assert.equal(l.recent.length, 3);
+  await assert.rejects(
+    host2.client.request("host.projects.open", { root: rootA, mustExist: true, expectedProjectId: a.projectId }),
+    (e: any) => e?.failure?.code === "PROJECT_NOT_FOUND",
+  );
+  assert.equal(fs.existsSync(rootA), false);
+});
+
+test("FUN-03: Project with expectedProjectId creates nothing and checks the identity under the writer lock", t => {
+  const { base, defer } = makeBase(t, "adept-fun03-storage-");
+  const missing = path.join(base, "missing");
+  assert.throws(
+    () => new Project(missing, undefined, undefined, { expectedProjectId: randomUUID() }),
+    (e: any) => e?.failure?.code === "PROJECT_NOT_FOUND",
+  );
+  assert.equal(fs.existsSync(missing), false);
+
+  const bare = path.join(base, "bare");
+  fs.mkdirSync(path.join(bare, ".adept"), { recursive: true });
+  assert.throws(
+    () => new Project(bare, undefined, undefined, { expectedProjectId: randomUUID() }),
+    (e: any) => e?.failure?.code === "PROJECT_NOT_FOUND",
+  );
+  assert.equal(fs.existsSync(path.join(bare, ".adept", "project.json")), false);
+
+  const real = new Project(path.join(base, "real"));
+  const id = real.projectId;
+  real.close();
+  assert.throws(
+    () => new Project(path.join(base, "real"), undefined, undefined, { expectedProjectId: randomUUID() }),
+    (e: any) => e?.failure?.code === "PROJECT_MISMATCH",
+  );
+  const reopened = new Project(path.join(base, "real"), undefined, undefined, { expectedProjectId: id });
+  defer(() => reopened.close());
+  assert.equal(reopened.projectId, id);
+});
+
+test("FUN-03: a registry that cannot be read or moved aside is never overwritten", t => {
+  const { base, hostDir } = makeBase(t, "adept-fun03-readonly-");
+  fs.mkdirSync(hostDir, { recursive: true });
+  const file = path.join(hostDir, "projects.json");
+  fs.writeFileSync(file, "{ broken");
+  const nodeFs = createRequire(import.meta.url)("node:fs") as typeof fs;
+  const rename = nodeFs.renameSync;
+  nodeFs.renameSync = () => {
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  };
+  syncBuiltinESMExports();
+  let store: ProjectRegistryStore;
+  try {
+    store = new ProjectRegistryStore(hostDir);
+  } finally {
+    nodeFs.renameSync = rename;
+    syncBuiltinESMExports();
+  }
+  assert.match(store.error ?? "", /left unchanged/);
+  store.recordOpen(path.join(base, "alpha"), randomUUID());
+  assert.equal(fs.readFileSync(file, "utf8"), "{ broken", "the original file is kept");
+  assert.equal(store.openEntries().length, 1, "the in-memory list still works");
+  assert.match(store.error ?? "", /left unchanged/);
 });
 
 test("FUN-03: a root locked by another writer is skipped with PROJECT_LOCKED and opens once released", async t => {
@@ -251,6 +369,37 @@ test("FUN-03: a root locked by another writer is skipped with PROJECT_LOCKED and
   assert.equal(reopened.projectId, a.projectId);
   l = await list(second.client);
   assert.equal(l.projects.length, 2);
+});
+
+test("FUN-03: projects past the restore time budget are skipped and stay reopenable", async t => {
+  const { base, hostDir, defer } = makeBase(t, "adept-fun03-budget-");
+  const rootA = path.join(base, "alpha");
+  const first = await startHost(hostDir);
+  defer(() => first.stop());
+  const a = await first.client.request("host.projects.open", { root: rootA });
+  await first.stop();
+
+  const server = new HostServer(hostDir);
+  const report = server.restoreProjects({ budgetMs: 0 });
+  await server.listen();
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  defer(async () => {
+    client.close();
+    await server.close();
+  });
+  assert.deepEqual(
+    report.skipped.map(s => [s.projectId, s.code]),
+    [[a.projectId, "RESOURCE_LIMIT_EXCEEDED"]],
+  );
+  const l = await list(client);
+  assert.deepEqual(l.projects, []);
+  assert.equal(recentOf(l, rootA)?.available, true);
+  const reopened = await client.request("host.projects.open", {
+    root: rootA,
+    mustExist: true,
+    expectedProjectId: a.projectId,
+  });
+  assert.equal(reopened.projectId, a.projectId);
 });
 
 test("FUN-03: a corrupt projects.json does not stop the host and is kept as projects.json.invalid-*", async t => {
@@ -455,6 +604,7 @@ test("FUN-03: adept restore into a root the host has open fails with PROJECT_LOC
   assert.equal(run.status, 1, run.stderr);
   const failure = JSON.parse(run.stderr.trim().split("\n").pop()!);
   assert.equal(failure.code, "PROJECT_LOCKED");
+  assert.match(failure.message, /new destination/);
   assert.match(failure.message, /adept host-close/);
   assert.match(failure.message, /adept host-shutdown/);
 });

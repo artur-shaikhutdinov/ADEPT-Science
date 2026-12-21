@@ -367,7 +367,7 @@ try {
       Boolean,
       "host stopped",
     );
-    fs.rmSync(roots.gone, { recursive: true, force: true });
+    fs.rmSync(roots.gone, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
     await ensureHost(hostDir);
     await reopen();
 
