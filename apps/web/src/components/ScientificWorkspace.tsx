@@ -349,10 +349,16 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled, kind = "gallery", opening = false }) {
+export function GalleryButton({ disabled, kind = "gallery", opening = false, title = undefined }) {
   const { openGallery, t } = useContext(Context);
   return (
-    <button data-testid={"open-" + kind} disabled={disabled} onClick={() => openGallery(kind)}>
+    <button
+      data-testid={"open-" + kind}
+      disabled={disabled}
+      aria-disabled={opening || undefined}
+      title={title}
+      onClick={() => openGallery(kind)}
+    >
       {opening ? (
         <>
           <Loader2 size={13} className="spin" aria-hidden="true" />

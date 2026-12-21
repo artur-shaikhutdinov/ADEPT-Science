@@ -50,6 +50,7 @@ import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { ThreadSessionRegistry, makeSessionKey, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
+import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
 import { ReviewDispatchModal, type EvidencePacketPreview } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
@@ -173,7 +174,12 @@ function AppInner() {
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
   const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
-  const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
+  const [noticeBanner, setNoticeBanner] = React.useState<{
+    projectId: string | null;
+    text: string;
+    /** UX-01 (#80): one optional button, e.g. to open a sample that became ready in the background. */
+    action?: { label: string; testId: string; run: () => void };
+  } | null>(null);
   const [busy, setBusy] = React.useState(false);
   // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
   const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
@@ -812,6 +818,23 @@ function AppInner() {
       setStreamItems(curThread?.items ?? []);
     },
     [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState],
+  );
+
+  // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
+  // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
+  const pendingSampleLoadsRef = React.useRef(new Map<string, (projectId: string) => Promise<void>>());
+  const selectProject = React.useCallback(
+    async (projectId: string) => {
+      const pending = pendingSampleLoadsRef.current.get(projectId);
+      if (!pending) return subscribeToProject(projectId);
+      pendingSampleLoadsRef.current.delete(projectId);
+      try {
+        await pending(projectId);
+      } catch (err) {
+        setAlert((err as Error).message);
+      }
+    },
+    [subscribeToProject, setAlert],
   );
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
@@ -2350,8 +2373,9 @@ function AppInner() {
   /**
    * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
    * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
-   * unless the user opened another project or put a review decision on hold meanwhile (both stay usable while it opens):
-   * then the sample is only listed, so it neither takes the window back nor drops that decision.
+   * unless the user opened another project or has a review decision on hold by then (both stay usable while it opens):
+   * then the sample is only listed and `load` waits until the user selects it. A held decision is dropped only by the
+   * switch itself (subscribeToProject inside `load`), never by the click, since the open may end without a switch.
    */
   const openSample = async (kind: SampleKind, load: (projectId: string) => Promise<void>) => {
     const client = clientRef.current;
@@ -2360,7 +2384,6 @@ function AppInner() {
     const progressId = newProgressId();
     setSampleOpening({ kind, progress: null, loading: false, startedAt: Date.now() });
     setAlert("");
-    dropHeldDecisionForSwitch(null);
     const startedIn = activeProjectRef.current;
     const off = client.onEvent(frame => {
       const progress = parseSampleProgress(frame, progressId);
@@ -2372,11 +2395,24 @@ function AppInner() {
       off();
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
+        pendingSampleLoadsRef.current.set(opened.projectId, load);
         const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
         setProjects(list.projects ?? []);
-        setNotice(t("welcome.sampleReadyBackground"));
+        setNoticeBanner({
+          projectId: null,
+          text: t("welcome.sampleReadyBackground"),
+          action: {
+            label: t("welcome.sampleOpenNow"),
+            testId: "notice-open-sample",
+            run: () => {
+              setNotice("");
+              void selectProject(opened.projectId);
+            },
+          },
+        });
         return;
       }
+      pendingSampleLoadsRef.current.delete(opened.projectId);
       setSampleOpening(prev => (prev ? { ...prev, loading: true } : prev));
       await load(opened.projectId);
     } catch (err) {
@@ -2575,6 +2611,7 @@ function AppInner() {
         onUndo={handleUndoDecision}
         onSendNow={() => void decisionHoldRef.current?.sendNow()}
       />
+      <SampleProgressAnnounce locale={locale} opening={sampleOpening} />
       {viewMode === "settings" ? (
         <SettingsView
           locale={locale}
@@ -2752,6 +2789,11 @@ function AppInner() {
           {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
               <span>{noticeBanner.text}</span>
+              {noticeBanner.action && (
+                <button type="button" onClick={noticeBanner.action.run} data-testid={noticeBanner.action.testId}>
+                  {noticeBanner.action.label}
+                </button>
+              )}
               <button type="button" className="ghost" onClick={() => setNotice("")}>
                 ×
               </button>
@@ -2822,7 +2864,7 @@ function AppInner() {
                     lastSyncedAt={lastSyncedAt}
                     onRetryOutbox={entry => void submitReview(entry, true)}
                     onSelectProject={pid => {
-                      void subscribeToProject(pid);
+                      void selectProject(pid);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onOpenProject={() => void handleOpenProject()}
@@ -3021,7 +3063,7 @@ function AppInner() {
                   onDecideApproval={(approvalId, decision) => {
                     if (activeProjectId) decideApproval(activeProjectId, approvalId, decision);
                   }}
-                  onSelectProject={pid => void subscribeToProject(pid)}
+                  onSelectProject={pid => void selectProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
                   onOpenRecent={entry => void handleOpenRecent(entry)}
                   onCreateThread={handleCreateThread}

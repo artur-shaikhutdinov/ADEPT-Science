@@ -306,6 +306,7 @@ export function ComposerIsland(props: Props) {
                     type="button"
                     className="list-item"
                     disabled={props.busy || !props.connected || Boolean(props.sampleOpening)}
+                    title={props.sampleOpening ? t("welcome.sampleBlocked") : undefined}
                     onClick={() => {
                       setActionsOpen(false);
                       props.onQuickOscillator();

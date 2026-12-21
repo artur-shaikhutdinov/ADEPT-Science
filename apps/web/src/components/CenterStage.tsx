@@ -22,6 +22,7 @@ import type {
   HarnessProfile,
   HostRecentProject,
   PermissionMode,
+  SampleKind,
   ThreadMessageItem,
   WorkspaceFileEntry,
 } from "../../../../packages/contracts/src/browser.ts";
@@ -29,7 +30,7 @@ import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
-import { SampleOpenStatus, SampleProgressAnnounce } from "./SampleOpenStatus.tsx";
+import { SampleOpenStatus } from "./SampleOpenStatus.tsx";
 import type { SampleOpening } from "../lib/sampleProgress.ts";
 import { InlineApprovals } from "./InlineApproval.tsx";
 import type { ProjectSummaryItem } from "./LeftRail.tsx";
@@ -125,7 +126,17 @@ function baseName(p: string): string {
 export function CenterStage(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
   const openingKind = props.sampleOpening?.kind ?? null;
-  const sampleOpenDisabled = props.busy || !props.connected || openingKind !== null;
+  // UX-01 (#80): the button of the sample that is opening stays focusable (aria-disabled; App ignores a second open),
+  // the others are disabled and say why.
+  const sampleButton = (kind: SampleKind) => {
+    const opening = openingKind === kind;
+    return {
+      opening,
+      disabled: !opening && (props.busy || !props.connected || openingKind !== null),
+      title: openingKind !== null && !opening ? t("welcome.sampleBlocked") : undefined,
+    };
+  };
+  const oscillatorButton = sampleButton("oscillator");
 
   const streamRef = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -337,7 +348,6 @@ export function CenterStage(props: Props) {
 
               <div className="welcome-section">
                 <div className="welcome-section-title">{t("welcome.exploreTitle")}</div>
-                <SampleProgressAnnounce locale={props.locale} opening={props.sampleOpening ?? null} />
                 <div className="tutorial-grid">
                   <article
                     className="tutorial"
@@ -364,7 +374,9 @@ export function CenterStage(props: Props) {
                     <strong>{t("welcome.sampleOscillatorTitle")}</strong>
                     <p>{t("welcome.sampleOscillatorDesc")}</p>
                     <button
-                      disabled={sampleOpenDisabled}
+                      disabled={oscillatorButton.disabled}
+                      aria-disabled={oscillatorButton.opening || undefined}
+                      title={oscillatorButton.title}
                       onClick={props.onOpenSampleProject}
                       data-testid="btn-open-sample-project"
                     >
@@ -391,7 +403,7 @@ export function CenterStage(props: Props) {
                     </span>
                     <strong>{t("stand.ScientificWorkbench")}</strong>
                     <p>{t("welcome.galleryDesc")}</p>
-                    <GalleryButton disabled={sampleOpenDisabled} opening={openingKind === "gallery"} />
+                    <GalleryButton {...sampleButton("gallery")} />
                     {openingKind === "gallery" && props.sampleOpening && (
                       <SampleOpenStatus locale={props.locale} opening={props.sampleOpening} />
                     )}
@@ -406,11 +418,7 @@ export function CenterStage(props: Props) {
                     </span>
                     <strong>{t("welcome.paperTitle")}</strong>
                     <p>{t("welcome.paperDesc")}</p>
-                    <GalleryButton
-                      kind="manuscript"
-                      disabled={sampleOpenDisabled}
-                      opening={openingKind === "manuscript"}
-                    />
+                    <GalleryButton kind="manuscript" {...sampleButton("manuscript")} />
                     {openingKind === "manuscript" && props.sampleOpening && (
                       <SampleOpenStatus locale={props.locale} opening={props.sampleOpening} />
                     )}

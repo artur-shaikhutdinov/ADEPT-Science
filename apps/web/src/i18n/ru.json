@@ -664,5 +664,7 @@
   "welcome.sampleStageLoading": "Загрузка проекта",
   "welcome.sampleElapsed": "{seconds} с",
   "welcome.sampleBackground": "Работа продолжится, даже если вы переключитесь на другое.",
-  "welcome.sampleReadyBackground": "Учебный проект готов. Откройте его в списке «Недавние проекты»."
+  "welcome.sampleReadyBackground": "Учебный проект готов. Откройте его сейчас или позже в списке «Проекты» на левой панели.",
+  "welcome.sampleOpenNow": "Открыть пример",
+  "welcome.sampleBlocked": "Открывается другой пример. Дождитесь, пока он будет готов."
 }

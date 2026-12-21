@@ -664,5 +664,7 @@
   "welcome.sampleStageLoading": "Loading the project",
   "welcome.sampleElapsed": "{seconds} s",
   "welcome.sampleBackground": "This keeps running if you switch to something else.",
-  "welcome.sampleReadyBackground": "The sample project is ready. Open it from Recent projects."
+  "welcome.sampleReadyBackground": "The sample project is ready. Open it now, or later from Projects in the left panel.",
+  "welcome.sampleOpenNow": "Open sample",
+  "welcome.sampleBlocked": "Another sample is opening. Wait until it is ready."
 }
