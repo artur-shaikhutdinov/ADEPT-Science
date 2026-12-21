@@ -1567,7 +1567,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
   const objectionEventMap = new Map<string, { ts?: string; seq: number }>();
   const resultEventMap = new Map<string, { ts?: string; seq: number }>();
   for (const ev of state.events) {
-    const d = (ev.data ?? {}) as Record<string, any>;
+    const d = (ev.data ?? {}) as Record<string, unknown>;
     const rawTs = (ev as unknown as { ts?: unknown; at?: unknown }).ts ?? (ev as unknown as { at?: unknown }).at;
     const ts = typeof rawTs === "string" && rawTs ? rawTs : undefined;
     if (ev.type === "ApprovalRequested" && typeof d.approvalId === "string") {

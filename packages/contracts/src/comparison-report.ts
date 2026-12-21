@@ -1,5 +1,15 @@
+type Row = Record<string, unknown>;
+/** The parts of a comparison report (graph.compare.v2, or its export) that get a table; the whole report follows as JSON. */
+export type ComparisonMarkdownInput = {
+  refs: Row[];
+  reason?: unknown;
+  quantity?: Row;
+  result?: { metrics?: Row[] };
+  table?: { counts: Row; first100?: Row[]; rows?: Row[] };
+};
+
 /** Keep data from project files inert even in Markdown readers with inline HTML. */
-export function comparisonMarkdown(report: Record<string, any>, locale = "en"): string {
+export function comparisonMarkdown(report: ComparisonMarkdownInput, locale = "en"): string {
   const ru = locale === "ru";
   const lines = ["# ADEPT Science · A ↔ B", "", "Δ = B − A", ""];
   const cell = (v: unknown) =>
@@ -24,7 +34,7 @@ export function comparisonMarkdown(report: Record<string, any>, locale = "en"): 
   }
   grid(
     ru ? "Источники" : "Sources",
-    report.refs.map((r: Record<string, unknown>, i: number) => ({
+    report.refs.map((r, i) => ({
       "A/B": "AB"[i],
       project: r.projectId,
       source: r.attemptId ?? r.datasetId,
@@ -38,7 +48,7 @@ export function comparisonMarkdown(report: Record<string, any>, locale = "en"): 
   if (report.result?.metrics) grid(ru ? "Метрики" : "Metrics", report.result.metrics);
   if (report.table) {
     grid(ru ? "Сводка" : "Summary", [report.table.counts]);
-    grid(ru ? "Первые 100 различий" : "First 100 differences", report.table.first100 ?? report.table.rows);
+    grid(ru ? "Первые 100 различий" : "First 100 differences", report.table.first100 ?? report.table.rows!);
   }
   lines.push(
     ru ? "## Параметры и результаты" : "## Parameters and results",

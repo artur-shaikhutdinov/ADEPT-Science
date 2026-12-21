@@ -11,6 +11,14 @@ export function manuscriptTree(source: string) {
     mdastExtensions: [gfmTableFromMarkdown(), mathFromMarkdown()],
   });
 }
+/** The mdast fields that the tree walkers below read. A parsed tree gives every node a position with offsets. */
+type MdNode = {
+  type: string;
+  value?: string;
+  depth?: number;
+  children?: MdNode[];
+  position: { start: { offset: number }; end: { offset: number } };
+};
 export function displayFormula(source: string, node: { type: string; position?: { start: { offset?: number } } }) {
   return node.type === "math" || source.startsWith("$$", node.position?.start.offset);
 }
@@ -77,11 +85,11 @@ export type ManuscriptBinding = z.infer<typeof bindingInput> & {
 export type ManuscriptIssue = { code: string; at: number; label: string };
 export function scan(text: string, tree = manuscriptTree(text)) {
   const ignore: [number, number][] = [];
-  function walk(n: any) {
+  function walk(n: MdNode) {
     if (["inlineCode", "code"].includes(n.type)) ignore.push([n.position.start.offset, n.position.end.offset]);
     else n.children?.forEach(walk);
   }
-  walk(tree);
+  walk(tree as MdNode);
   const re =
     /\{\{([\w-]+):([^{}\n]+)\}\}|\[@([\p{L}\p{N}_.-]+)(?:,\s*([^\]\n]+))?\]|\b(?:TODO|TBD|FIXME|XXX|NaN)\b|\?\?\?|[+\-−]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+\-−]?\d+)?%?/gu;
   return Array.from(text.matchAll(re))
@@ -101,17 +109,17 @@ export function equationLabels(source: string, tokens: ReturnType<typeof scan>, 
   const positions = new Set<number>();
   const labels = new Map<string, number>();
   if (!tokens.some(t => t.type === "equation")) return labels;
-  function visit(node: any) {
+  function visit(node: MdNode) {
     if ((node.type === "math" || node.type === "inlineMath") && displayFormula(source, node)) {
       const start = node.position.start.offset;
       const raw = source.slice(start, node.position.end.offset);
       const match = /\{\{equation:([^{}\n]+)\}\}\s*\${2,}\s*$/u.exec(raw);
-      if (match && logical.safeParse(match[1]).success && node.value.trim() !== match[0].split("}}")[0] + "}}")
+      if (match && logical.safeParse(match[1]).success && node.value!.trim() !== match[0].split("}}")[0] + "}}")
         positions.add(start + match.index);
     }
     node.children?.forEach(visit);
   }
-  visit(tree);
+  visit(tree as MdNode);
   let order = 0;
   for (const t of tokens)
     if (t.type === "equation") {
@@ -155,21 +163,21 @@ export function manuscriptOutline(text: string) {
   let words = 0,
     tables = 0;
   const headings: { at: number; depth: number; label: string }[] = [];
-  function read(node: any): string {
+  function read(node: MdNode): string {
     if (node.type === "table") tables++;
     if (node.type === "text")
       words +=
-        node.value.replace(/\{\{[^{}\n]+\}\}|\[@[^\]\n]+\]/gu, " ").match(/[\p{L}][\p{L}\p{M}\p{N}'’-]*/gu)?.length ??
+        node.value!.replace(/\{\{[^{}\n]+\}\}|\[@[^\]\n]+\]/gu, " ").match(/[\p{L}][\p{L}\p{M}\p{N}'’-]*/gu)?.length ??
         0;
     if (node.type === "heading") {
-      const label = node.children.map(read).join("");
-      headings.push({ at: node.position.start.offset, depth: node.depth, label });
+      const label = node.children!.map(read).join("");
+      headings.push({ at: node.position.start.offset, depth: node.depth!, label });
       return label;
     }
     if (node.children) return node.children.map(read).join("");
     return node.value ?? "";
   }
-  read(tree);
+  read(tree as MdNode);
   const count = (kind: string) => tokens.filter(t => t.type === kind).length;
   return {
     tokens,
