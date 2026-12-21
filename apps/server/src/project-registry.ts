@@ -34,6 +34,11 @@ export class ProjectRegistryStore {
   private data: HostProjectRegistry;
   private loadError: string | null = null;
   private writeError: string | null = null;
+  /**
+   * Set when the file on disk could not be read or could not be moved aside: the store then never writes
+   * `projects.json`, so the user's registry (or the invalid copy to inspect) is not overwritten.
+   */
+  private readOnly = false;
   private readonly now: () => string;
 
   constructor(hostDir: string, now: () => string = () => new Date().toISOString()) {
@@ -104,7 +109,8 @@ export class ProjectRegistryStore {
       raw = fs.readFileSync(this.path, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyRegistry();
-      this.loadError = `Project registry could not be read: ${(error as Error).message}`;
+      this.readOnly = true;
+      this.loadError = `Project registry could not be read and is left unchanged: ${(error as Error).message}`;
       return emptyRegistry();
     }
     let reason: string;
@@ -120,12 +126,14 @@ export class ProjectRegistryStore {
       fs.renameSync(this.path, kept);
       this.loadError = `Project registry was invalid (${reason}); kept as ${path.basename(kept)}, nothing was restored`;
     } catch (error) {
-      this.loadError = `Project registry was invalid (${reason}) and could not be moved aside: ${(error as Error).message}`;
+      this.readOnly = true;
+      this.loadError = `Project registry was invalid (${reason}) and could not be moved aside, so it is left unchanged: ${(error as Error).message}`;
     }
     return emptyRegistry();
   }
 
   private save() {
+    if (this.readOnly) return;
     try {
       writeAtomicJson(this.path, this.data);
       this.writeError = null;
