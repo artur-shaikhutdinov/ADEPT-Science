@@ -668,6 +668,64 @@ html[data-desktop="darwin"] .topbar {
   box-shadow: var(--shadow-card);
 }
 
+/* UX-02/UX-05: a pending harness approval in the chat, and the record left after the decision. */
+.inline-approval {
+  margin-top: 8px;
+  border-radius: var(--radius-md);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.inline-approval-request {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.inline-approval-summary {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.approval-record {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: center;
+  font-size: 11.5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-record.allowed > svg {
+  color: var(--ok);
+}
+.approval-record.refused > svg {
+  color: var(--danger);
+}
+.rail-toggle {
+  position: relative;
+}
+.rail-toggle-badge {
+  /* Inside the button: .topbar-left clips overflow. */
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--danger);
+  color: var(--bg-app);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
 /* --- Center Stream & Research-First Welcome Screen --- */
 .stream-scroll {
   flex: 1;

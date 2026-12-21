@@ -608,5 +608,14 @@
   "stand.scrollRight": "Прокрутить вкладки вправо",
   "paper.tab": "Рукопись",
   "welcome.paperTitle": "Связанная рукопись",
-  "welcome.paperDesc": "Период колебаний, рисунок и таблица. Откройте «Рукопись», чтобы проверить привязки и выбрать шаблон LaTeX."
+  "welcome.paperDesc": "Период колебаний, рисунок и таблица. Откройте «Рукопись», чтобы проверить привязки и выбрать шаблон LaTeX.",
+  "center.waitingForApproval": "Ждёт вашего одобрения",
+  "approval.inlineTitle": "Агент просит вашего одобрения",
+  "approval.inlineHint": "Агент ждёт вашего решения. Этот же запрос есть в блоке «Требует внимания».",
+  "approval.recordAllowOnce": "Разрешено один раз",
+  "approval.recordAllowSession": "Разрешено на сессию",
+  "approval.recordDeny": "Отклонено",
+  "approval.recordRevoked": "Отозвано",
+  "approval.recordByAt": "{actor} · {time}",
+  "topbar.pendingApprovals": "Ожидают вашего одобрения: {count}"
 }

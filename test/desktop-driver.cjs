@@ -170,6 +170,20 @@ function controls(action, payload) {
     cards: document.querySelectorAll('[data-testid^="attempt-card-"]').length,
     paperTasks: Array.from(document.querySelectorAll("[data-paper-group]"), e => e.dataset.paperGroup),
     approvalCount: document.querySelectorAll('[data-testid="inbox-item-approval"]').length,
+    railApprovalIds: [...document.querySelectorAll('[data-testid^="approval-allow-once-"]')].map(el =>
+      el.dataset.testid.slice("approval-allow-once-".length),
+    ),
+    inlineApprovalIds: [...document.querySelectorAll('[data-testid="inline-approval"]')].map(
+      el => el.dataset.approvalId,
+    ),
+    approvalRecords: [...document.querySelectorAll('[data-testid="approval-record"]')].map(
+      el => `${el.dataset.approvalId}:${el.dataset.decision}`,
+    ),
+    waitingApproval: Boolean(byId("turn-waiting-approval")),
+    railApprovalBadge: byId("left-rail-approval-badge")?.textContent?.trim() ?? "",
+    leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
+    leftRailVisible: Boolean(byId("left-rail")),
+    rightRailVisible: Boolean(byId("right-inspector")),
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     canAccept: Boolean(byId("review-accept-R2") && !byId("review-accept-R2").disabled),
     hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
@@ -309,6 +323,11 @@ async function drive() {
           (await win.webContents.capturePage()).toPNG(),
         );
         response = {};
+      } else if (parsed.action === "setContentSize") {
+        const [w, h] = parsed.payload;
+        win.setContentSize(Number(w), Number(h));
+        await pause(200);
+        response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
       } else if (parsed.action === "setZoom") {
         win.webContents.setZoomFactor(Number(parsed.payload ?? 1));
         await pause(120);

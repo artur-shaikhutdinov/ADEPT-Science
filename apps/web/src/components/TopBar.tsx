@@ -12,6 +12,8 @@ type Props = {
   leftRailOpen: boolean;
   rightRailOpen: boolean;
   compactMode: boolean;
+  /** Pending harness approvals in all projects; badged on the sidebar toggle while the sidebar is closed. */
+  pendingApprovalCount: number;
   onToggleLeftRail: () => void;
   onToggleRightRail: () => void;
   onOpenPalette: () => void;
@@ -34,18 +36,28 @@ export function TopBar(props: Props) {
           ? t("status.connecting")
           : t("status.disconnected");
 
+  const approvalBadge = !props.leftRailOpen && props.pendingApprovalCount > 0;
+  const leftRailLabel = approvalBadge
+    ? `${t("topbar.toggleLeftRail")}. ${t("topbar.pendingApprovals", { count: props.pendingApprovalCount })}`
+    : t("topbar.toggleLeftRail");
+
   return (
     <header className="topbar">
       <div className="topbar-left">
         <button
           type="button"
-          className={`ghost icon-only ${props.leftRailOpen ? "active-toggle" : ""}`}
+          className={`ghost icon-only rail-toggle ${props.leftRailOpen ? "active-toggle" : ""}`}
           onClick={props.onToggleLeftRail}
-          title={t("topbar.toggleLeftRail")}
-          aria-label={t("topbar.toggleLeftRail")}
+          title={leftRailLabel}
+          aria-label={leftRailLabel}
           data-testid="toggle-left-rail"
         >
           <PanelLeft size={15} />
+          {approvalBadge && (
+            <span className="rail-toggle-badge" aria-hidden="true" data-testid="left-rail-approval-badge">
+              {props.pendingApprovalCount > 9 ? "9+" : props.pendingApprovalCount}
+            </span>
+          )}
         </button>
 
         <span className="brand">

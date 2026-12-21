@@ -608,5 +608,14 @@
   "stand.scrollRight": "Scroll tabs right",
   "paper.tab": "Manuscript",
   "welcome.paperTitle": "Linked manuscript",
-  "welcome.paperDesc": "Period, figure and table. Open Manuscript to inspect bindings and choose a LaTeX template."
+  "welcome.paperDesc": "Period, figure and table. Open Manuscript to inspect bindings and choose a LaTeX template.",
+  "center.waitingForApproval": "Waiting for your approval",
+  "approval.inlineTitle": "The agent asks for your approval",
+  "approval.inlineHint": "The agent is paused until you decide. The same request is in Needs You.",
+  "approval.recordAllowOnce": "Allowed once",
+  "approval.recordAllowSession": "Allowed for the session",
+  "approval.recordDeny": "Denied",
+  "approval.recordRevoked": "Revoked",
+  "approval.recordByAt": "{actor} · {time}",
+  "topbar.pendingApprovals": "Approvals waiting for you: {count}"
 }
