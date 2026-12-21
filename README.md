@@ -191,7 +191,11 @@ python -m pip install -r science/requirements.txt
 
 ### Build, Typecheck & Test
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass and the project rules.
+
 ```sh
+pnpm format:check       # Prettier formatting check (pnpm format rewrites)
+pnpm lint               # oxlint: no-empty, no-explicit-any, no-floating-promises (apps/server)
 pnpm typecheck          # TypeScript strict check (tsc --noEmit)
 pnpm build              # Bundle desktop, host-daemon, CLI, science-mcp, web UI, Win sandbox & node-pty
 pnpm test               # Run all unit, storage, sandbox, conformance, clean-room & i18n tests

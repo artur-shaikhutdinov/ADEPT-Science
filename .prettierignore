@@ -1,0 +1,11 @@
+# Generated, vendored or recorded content: never reformat.
+node_modules/
+dist/
+release/
+.tools/
+comparison/
+fixtures/
+pnpm-lock.yaml
+**/target/
+# Docs are edited by hand and mirrored EN/RU; README keeps its `# User Stories` section verbatim.
+*.md

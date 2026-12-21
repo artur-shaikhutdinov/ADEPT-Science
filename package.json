@@ -25,6 +25,9 @@
     "web": "node src/cli.ts web",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "desktop": "electron .",
     "package": "pnpm build && electron-builder --config apps/desktop/builder.cjs --publish never",
     "bench": "node scripts/bench.mjs"
@@ -65,6 +68,9 @@
     "electron": "45.6.1",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "prettier": "3.10.3",
     "typescript": "7.0.2"
   }
 }
