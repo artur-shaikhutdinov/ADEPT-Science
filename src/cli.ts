@@ -39,8 +39,9 @@ function assertNoProjectWriter(root: string) {
     if (/database is (locked|busy)/i.test((error as Error).message)) {
       throw new ServiceError(
         "PROJECT_LOCKED",
-        `Project is locked by another writer, most likely the ADEPT host: ${resolved}. ` +
-          `Close it with 'adept host-close "${resolved}"' or stop the host with 'adept host-shutdown', then retry.`,
+        `${resolved} is an existing project that another writer, most likely the ADEPT host, has open. ` +
+          `adept restore needs a new destination path that does not exist yet; restore into one. ` +
+          `('adept host-close "${resolved}"' or 'adept host-shutdown' only releases the lock; the folder still exists.)`,
       );
     }
   } finally {
