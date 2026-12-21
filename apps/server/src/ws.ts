@@ -9,10 +9,8 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** Largest WebSocket message accepted before `host.hello` succeeds. */
 export const PRE_AUTH_MAX_FRAME_BYTES = 64 * 1024;
-/** Origin of the desktop renderer once it is served from the privileged `adept://` scheme. */
+/** Origin of the desktop renderer, served from the privileged `adept://` scheme (apps/desktop/src/app-protocol.ts). */
 export const DESKTOP_ORIGIN = "adept://app";
-// TODO(#49): remove after adept://app — the desktop still loads from file:// until the desktop PR lands.
-const LEGACY_DESKTOP_ORIGIN = "file://";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -27,6 +25,40 @@ const MIME_TYPES: Record<string, string> = {
   ".ttf": "font/ttf",
 };
 
+/** Outcome of {@link resolveStaticFile}: a file to serve, or the status to answer with. */
+export type StaticFileLookup = { status: 200; file: string; contentType: string } | { status: 400 | 404 };
+
+/**
+ * Maps a request path to a file under `webRoot`, shared by the host's static HTTP and the desktop's `adept://app`
+ * handler (#49). `/` means `index.html`. A malformed %-sequence is 400 (decodeURIComponent throws URIError, and an
+ * unauthenticated request must never be able to terminate the process); a path that leaves `webRoot` after decoding
+ * (`..`, `%2e%2e`, `%2f`, `%5c`, an absolute or drive path), a directory or a missing file is 404.
+ */
+export function resolveStaticFile(webRoot: string, rawPath: string): StaticFileLookup {
+  let rel: string;
+  try {
+    rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
+  } catch {
+    return { status: 400 };
+  }
+  if (!rel) rel = "index.html";
+  if (rel.includes("\0")) return { status: 404 };
+  const root = path.resolve(webRoot);
+  const full = path.resolve(root, rel);
+  const inside = path.relative(root, full);
+  if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return { status: 404 };
+  try {
+    if (!fs.statSync(full).isFile()) return { status: 404 };
+  } catch {
+    return { status: 404 };
+  }
+  return {
+    status: 200,
+    file: full,
+    contentType: MIME_TYPES[path.extname(full).toLowerCase()] ?? "application/octet-stream",
+  };
+}
+
 /**
  * Origin allow-list for the WebSocket `/rpc` upgrade (exact match, see #49 and protocol doc §5.1).
  *
@@ -35,16 +67,11 @@ const MIME_TYPES: Record<string, string> = {
  * - No Origin header at all: browsers always send Origin on a WebSocket handshake, so this is a local
  *   non-browser process (HostClient, scripts); it still has to present the token in `host.hello`.
  *
- * Everything else is rejected: `"null"`, other `adept://` hosts, other loopback ports, any other origin.
+ * Everything else is rejected: `file://`, `"null"`, other `adept://` hosts, other loopback ports, any other origin.
  */
 export function isAllowedOrigin(origin: string | undefined, port: number): boolean {
   if (origin === undefined) return true;
-  return (
-    origin === `http://127.0.0.1:${port}` ||
-    origin === `http://localhost:${port}` ||
-    origin === DESKTOP_ORIGIN ||
-    origin === LEGACY_DESKTOP_ORIGIN
-  );
+  return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}` || origin === DESKTOP_ORIGIN;
 }
 
 /**
@@ -260,8 +287,11 @@ export class WsPeer {
   }
 }
 
+/** The handshake headers an accepted WebSocket upgrade passed the allow-lists with. */
+export type WsHandshake = { origin: string | undefined; host: string | undefined };
+
 export function createLoopbackWsServer(
-  onConnect: (peer: WsPeer) => void,
+  onConnect: (peer: WsPeer, handshake: WsHandshake) => void,
   opts: { staticWebDir?: string } = {},
 ): Promise<{ server: http.Server; port: number; url: string; httpUrl: string }> {
   return new Promise((resolve, reject) => {
@@ -276,30 +306,16 @@ export function createLoopbackWsServer(
         return;
       }
       if (webRoot && req.method === "GET" && fs.existsSync(webRoot)) {
-        const rawPath = (req.url || "/").split("?")[0];
-        let rel: string;
-        try {
-          // decodeURIComponent throws URIError on malformed %-sequences; an unauthenticated request
-          // must never be able to terminate the host process.
-          rel = decodeURIComponent(rawPath === "/" ? "/index.html" : rawPath).replace(/^\/+/, "");
-        } catch {
-          res.writeHead(400, { ...headers, "Content-Type": "text/plain" });
-          res.end("Bad Request");
-          return;
-        }
-        if (!rel) rel = "index.html";
-        const full = path.resolve(webRoot, rel);
-        const inside = path.relative(webRoot, full);
-        if (!inside.startsWith("..") && !path.isAbsolute(inside) && fs.existsSync(full) && fs.statSync(full).isFile()) {
-          const ext = path.extname(full).toLowerCase();
-          res.writeHead(200, { ...headers, "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
-          const stream = fs.createReadStream(full);
+        const found = resolveStaticFile(webRoot, (req.url || "/").split("?")[0]);
+        if (found.status === 200) {
+          res.writeHead(200, { ...headers, "Content-Type": found.contentType });
+          const stream = fs.createReadStream(found.file);
           stream.on("error", () => res.destroy());
           stream.pipe(res);
           return;
         }
-        res.writeHead(404, { ...headers, "Content-Type": "text/plain" });
-        res.end("Not Found");
+        res.writeHead(found.status, { ...headers, "Content-Type": "text/plain" });
+        res.end(found.status === 400 ? "Bad Request" : "Not Found");
         return;
       }
       res.writeHead(426, { ...headers, "Content-Type": "text/plain" });
@@ -334,7 +350,7 @@ export function createLoopbackWsServer(
           `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
       const peer = new WsPeer(socket, head);
-      onConnect(peer);
+      onConnect(peer, { origin: req.headers.origin, host: req.headers.host });
     });
 
     server.on("error", reject);

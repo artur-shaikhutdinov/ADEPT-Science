@@ -7,7 +7,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
+import { cli, desktop, hostCall, removeTestDir, seedLegacyStorage } from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
 const hostDir = path.join(tmp, "host");
@@ -89,10 +89,47 @@ try {
     client.close();
   }
 
+  // 0. SEC-02 (#49): the profile holds storage from a build that loaded the renderer from file://.
+  const legacyEntry = {
+    projectId: "legacy-origin-project",
+    requestId: "legacy-origin-request",
+    bindingId: "legacy.binding",
+    candidate: "R1",
+    decision: "Accepted",
+    expectedTarget: "legacy.target",
+    expectedAccepted: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  await seedLegacyStorage(profile, {
+    local: { "adept.test.legacyOrigin": "from file://", "adept.agentLang": "en" },
+    outbox: [legacyEntry],
+  });
+
   let win = await desktop(profile, projectDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
   try {
+    // 0b. The renderer runs at adept://app, the host accepted that Origin (connected), and the storage was copied.
+    const started = await win.state(
+      s => s.connection === "Connected" && s.sequence === "Event 0",
+      "EN desktop connected",
+    );
+    assert.equal(started.pageUrl, "adept://app/index.html");
+    assert.equal(started.desktopBridge, true, "IPC bootstrap passed assertTrustedSender");
+    const migrated = await win.run("legacyStorage", ["adept.test.legacyOrigin", "adept.agentLang"]);
+    assert.equal(migrated.origin, "adept://app");
+    assert.equal(migrated.local["adept.test.legacyOrigin"], "from file://");
+    assert.deepEqual(
+      migrated.outbox.filter((e: { projectId: string }) => e.projectId === legacyEntry.projectId),
+      [legacyEntry],
+      "pending outbox entry survives the origin change",
+    );
+    const marker = JSON.parse(fs.readFileSync(path.join(profile, "storage-origin-migration.json"), "utf8"));
+    assert.equal(marker.from, "file://");
+    assert.equal(marker.to, "adept://app");
+    assert.equal(marker.records, 1);
+    assert.ok(marker.keys >= 2, JSON.stringify(marker));
+    record("sec02-adept-origin-and-storage-migration", { pageUrl: started.pageUrl, ...marker, at: undefined });
+
     // 1. Verify EN UI loads and switch live to RU -> back to EN via Command Palette & toggle.
-    await win.state(s => s.connection === "Connected" && s.sequence === "Event 0", "EN desktop connected");
     await win.run("click", "lang-ru");
     const ruState = await win.state(s => s.connection === "Подключено" && s.sequence === "Событие 0", "RU live switch");
     assert.ok(

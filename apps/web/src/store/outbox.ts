@@ -1,7 +1,11 @@
 import type { ClientOutboxEntry } from "../../../../packages/contracts/src/index.ts";
 
-const DB_NAME = "adept-outbox-v2";
-const STORE_NAME = "outbox";
+// The desktop shell copies this database across the file:// -> adept://app origin change (#49, storage-migration.ts).
+export const OUTBOX_DB_NAME = "adept-outbox-v2";
+export const OUTBOX_STORE_NAME = "outbox";
+export const OUTBOX_DB_VERSION = 1;
+const DB_NAME = OUTBOX_DB_NAME;
+const STORE_NAME = OUTBOX_STORE_NAME;
 
 /**
  * Where review decisions wait until the host confirms them. Normally IndexedDB, so they survive a reload or a crash.
@@ -43,7 +47,7 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB is not available"));
       return;
     }
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, OUTBOX_DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {

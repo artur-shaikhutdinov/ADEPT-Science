@@ -21,6 +21,12 @@ export class WsTransportClient {
   private pingTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private stopped = false;
+  /**
+   * True only between a successful `host.hello` and the socket's close. The host closes a WebSocket that sends anything
+   * but `host.hello` before authenticating (#49), so `request()` refuses other calls until then: an outbox flush or a
+   * refresh racing a reconnect gets a TRANSPORT_ERROR instead of turning the reconnect into a close loop.
+   */
+  private authenticated = false;
   private state: ConnectionState = "connecting";
   private readonly wsUrl: string;
   private readonly token: string;
@@ -76,11 +82,12 @@ export class WsTransportClient {
     return await new Promise((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
+      this.authenticated = false;
       let settled = false;
 
       ws.addEventListener("open", async () => {
         try {
-          const hello = await this.request("host.hello", {
+          const hello = await this.send("host.hello", {
             protocolVersion: 1,
             token: this.token,
             clientKind: this.clientKind,
@@ -88,6 +95,7 @@ export class WsTransportClient {
             locale: this.locale,
           });
           settled = true;
+          if (this.ws === ws) this.authenticated = true;
           this.setStatus("connected");
           this.startPing();
           resolve(hello);
@@ -122,6 +130,7 @@ export class WsTransportClient {
       });
 
       ws.addEventListener("close", () => {
+        if (this.ws === ws) this.authenticated = false;
         this.clearPing();
         this.failPending(
           new ClientRpcError({
@@ -207,7 +216,29 @@ export class WsTransportClient {
     }
   }
 
+  /** Whether `host.hello` has succeeded on the current socket; only then does `request()` send. */
+  isAuthenticated(): boolean {
+    return this.authenticated && this.ws?.readyState === WebSocket.OPEN;
+  }
+
   request<T = any>(
+    method: string,
+    params: Record<string, unknown> = {},
+    meta?: { projectId?: string; requestId?: string },
+  ): Promise<T> {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.authenticated) {
+      return Promise.reject(
+        new ClientRpcError({
+          version: 1,
+          code: "TRANSPORT_ERROR",
+          message: "Host WebSocket is not authenticated yet",
+        }),
+      );
+    }
+    return this.send<T>(method, params, meta);
+  }
+
+  private send<T>(
     method: string,
     params: Record<string, unknown> = {},
     meta?: { projectId?: string; requestId?: string },
@@ -240,6 +271,7 @@ export class WsTransportClient {
       this.ws?.close();
     } catch {}
     this.ws = null;
+    this.authenticated = false;
     this.setStatus("disconnected");
   }
 }

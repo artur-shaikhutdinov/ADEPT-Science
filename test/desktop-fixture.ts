@@ -10,7 +10,13 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
-import { createLoopbackWsServer, HostClient, readHostConnectionInfo, type WsPeer } from "../apps/server/src/index.ts";
+import {
+  createLoopbackWsServer,
+  HostClient,
+  readHostConnectionInfo,
+  type WsHandshake,
+  type WsPeer,
+} from "../apps/server/src/index.ts";
 import type { RpcReqFrame, RpcResFrame } from "../packages/contracts/src/index.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -75,6 +81,28 @@ export function utf8LocaleForChromium(env: Record<string, string | undefined>): 
     `Electron suites: locale "${effective || "unset"}" is not UTF-8; starting Electron with LC_ALL=C.UTF-8`,
   );
   return { LC_ALL: "C.UTF-8" };
+}
+
+/** Runs test/seed-legacy-storage.cjs: leaves `seed` in `profile` at the old file:// origin (#49). */
+export async function seedLegacyStorage(
+  profile: string,
+  seed: { local: Record<string, string>; outbox: Record<string, unknown>[] },
+) {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ADEPT_PROFILE: profile,
+    ADEPT_LEGACY_SEED: JSON.stringify(seed),
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  Object.assign(env, utf8LocaleForChromium(env));
+  const electron = createRequire(import.meta.url)("electron");
+  const child = spawn(electron, [path.resolve("test/seed-legacy-storage.cjs")], {
+    env: env as NodeJS.ProcessEnv,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, "legacy storage seed");
 }
 
 export async function desktop(
@@ -273,7 +301,10 @@ export async function relay(hostDir: string) {
     onDownClose(teardown);
   }
 
-  const wsSrv = await createLoopbackWsServer((peer: WsPeer) => {
+  // Origin and Host of every accepted WebSocket upgrade, so suites can check what the desktop renderer sent (#49).
+  const handshakes: WsHandshake[] = [];
+  const wsSrv = await createLoopbackWsServer((peer: WsPeer, handshake: WsHandshake) => {
+    handshakes.push(handshake);
     bridgeConnection(
       "ws",
       text => peer.sendText(text),
@@ -319,6 +350,8 @@ export async function relay(hostDir: string) {
 
   return {
     hooks,
+    handshakes,
+    wsPort: wsSrv.port,
     wsUrl: wsSrv.url,
     ipcEndpoint,
     dropClients() {

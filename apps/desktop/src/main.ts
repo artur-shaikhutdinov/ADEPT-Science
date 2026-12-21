@@ -1,17 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, type IpcMainInvokeEvent } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
+import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
+import { migrateLegacyStorage } from "./storage-migration.ts";
+
+// Must run before `ready`: the renderer is served from adept://app, not file:// (SEC-02, #49).
+protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: APP_SCHEME_PRIVILEGES }]);
 
 if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
 }
 
 const initialProject = path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"));
-const page = fileURLToPath(new URL("./web/index.html", import.meta.url));
-const pageUrl = pathToFileURL(page).href;
+// The built apps/web files; only these are reachable through adept://app.
+const webRoot = fileURLToPath(new URL("./web/", import.meta.url));
+// The one document allowed to call the privileged IPC handlers.
+const pageUrl = APP_ENTRY_URL;
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 const probe = process.env.ADEPT_PROBE_FILE;
 
@@ -364,7 +371,16 @@ app
       Menu.setApplicationMenu(null);
     }
     bootstrapPromise = resolveHostBootstrap();
-    await bootstrapPromise;
+    const boot = await bootstrapPromise;
+    const wsPort = wsPortOf(boot.wsUrl);
+    protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, wsPort));
+    const migration = await migrateLegacyStorage(webRoot, app.getPath("userData"));
+    if (migration.error) {
+      console.error("Storage migration from file:// failed, retrying next start:", migration.error);
+      stage("Storage migration failed");
+    } else if (migration.result) {
+      stage("Storage migrated " + JSON.stringify(migration.result));
+    }
 
     win = new BrowserWindow({
       width: 1360,
@@ -393,7 +409,7 @@ app
     });
     win.webContents.on("render-process-gone", (_event, details) => stage("Renderer exited " + details.reason));
     win.webContents.on("preload-error", (_event, _file, error) => stage("Preload error " + error.message));
-    await win.loadFile(page);
+    await win.loadURL(APP_ENTRY_URL);
     stage("Web workbench loaded");
     if (probe) {
       win.show();
