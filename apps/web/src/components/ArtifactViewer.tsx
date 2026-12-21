@@ -2,10 +2,7 @@ import React, { useState, useEffect } from "react";
 import { artifact, Table, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { RichMessageBody } from "./RichMessageBody.tsx";
-import {
-  scientificPlotSchema,
-  type TypedArtifactRef,
-} from "../../../../packages/contracts/src/browser.ts";
+import { scientificPlotSchema, type TypedArtifactRef } from "../../../../packages/contracts/src/browser.ts";
 import { save } from "../lib/plot/sample.ts";
 import { translate } from "../i18n/index.ts";
 
@@ -18,10 +15,10 @@ export function useLoad<T>(key: string, read: () => Promise<T>) {
     Promise.resolve()
       .then(read)
       .then(
-        (value) => {
+        value => {
           if (ok) set({ key, value });
         },
-        (e) => {
+        e => {
           if (ok) set({ key, error: String(e.message || e) });
         },
       );
@@ -62,8 +59,10 @@ export function Fields({ data }: { data: Record<string, unknown> }) {
                 <summary>{Array.isArray(v) ? v.length : "JSON"}</summary>
                 <pre>{JSON.stringify(v, null, 2)}</pre>
               </details>
+            ) : typeof v === "boolean" ? (
+              label(String(v))
             ) : (
-              typeof v === "boolean" ? label(String(v)) : String(v)
+              String(v)
             )}
           </dd>
         </React.Fragment>
@@ -86,16 +85,12 @@ function TextView({ raw, display, t }: any) {
   return (
     <>
       <div className="sc-row">
-        <button onClick={() => set(!original)}>
-          {original ? t("stand.Preview") : t("stand.Original")}
-        </button>
-        <button onClick={() => save("artifact.txt", new Blob([raw]))}>
-          {t("stand.Save")}
-        </button>
+        <button onClick={() => set(!original)}>{original ? t("stand.Preview") : t("stand.Original")}</button>
+        <button onClick={() => save("artifact.txt", new Blob([raw]))}>{t("stand.Save")}</button>
         <input
           placeholder={t("stand.Find")}
           value={search}
-          onChange={(e) => {
+          onChange={e => {
             find(e.target.value);
             jump(0);
           }}
@@ -117,10 +112,7 @@ function TextView({ raw, display, t }: any) {
             ←
           </button>{" "}
           {page + 1} / {lines.length}{" "}
-          <button
-            disabled={page + 200 >= lines.length}
-            onClick={() => jump(page + 200)}
-          >
+          <button disabled={page + 200 >= lines.length} onClick={() => jump(page + 200)}>
             →
           </button>
         </>
@@ -131,42 +123,25 @@ function TextView({ raw, display, t }: any) {
 function JsonPreview({ raw }) {
   try {
     const obj = JSON.parse(raw);
-    return obj && typeof obj === "object" ? (
-      <Fields data={obj} />
-    ) : (
-      <pre>{raw}</pre>
-    );
+    return obj && typeof obj === "object" ? <Fields data={obj} /> : <pre>{raw}</pre>;
   } catch {
     return <pre>{raw}</pre>;
   }
 }
 function Part({ rpc, source, part, digest, render }: any) {
-  const { value, waiting } = useLoad(
-    JSON.stringify([source, part, digest]),
-    () => artifact(rpc, { ...source, digest }, part),
+  const { value, waiting } = useLoad(JSON.stringify([source, part, digest]), () =>
+    artifact(rpc, { ...source, digest }, part),
   );
   return value === undefined ? waiting : render(value);
 }
-export function Viewer({
-  a,
-  ev,
-  rpc,
-  pid,
-  t,
-  locale,
-  client,
-  onOpen,
-  compact = false,
-}: any) {
+export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = false }: any) {
   const source = {
     projectId: pid,
     attemptId: ev.manifest.attempt.attemptId,
     artifactId: a.artifactId,
     digest: a.digest,
   };
-  const read = (part, digest, render) => (
-    <Part {...{ part, digest, rpc, source, render }} />
-  );
+  const read = (part, digest, render) => <Part {...{ part, digest, rpc, source, render }} />;
   switch ((a as TypedArtifactRef).kind) {
     case "figure":
       return (
@@ -174,19 +149,12 @@ export function Viewer({
           <EvidenceData
             {...{ client, pid, locale, ev, onOpen }}
             selected={a.artifactId}
-            warning={
-              ev.staleExplanation || ev.manifest.checks.some((c) => !c.passed)
-                ? "⚠"
-                : ""
-            }
+            warning={ev.staleExplanation || ev.manifest.checks.some(c => !c.passed) ? "⚠" : ""}
           />
           <details>
             <summary>{t("stand.Figuregenerator")}</summary>
             {a.generator || "—"} {a.generatorVersion}
-            {a.generatorSourceDigest &&
-              read("generator", a.generatorSourceDigest, (raw) => (
-                <pre>{raw}</pre>
-              ))}
+            {a.generatorSourceDigest && read("generator", a.generatorSourceDigest, raw => <pre>{raw}</pre>)}
           </details>
         </>
       );
@@ -235,7 +203,7 @@ export function Viewer({
           {a.uncertaintyBudgetDigest && (
             <details open={!compact}>
               <summary>{t("stand.Uncertaintybudget")}</summary>
-              {read("budget", a.uncertaintyBudgetDigest, (raw) => {
+              {read("budget", a.uncertaintyBudgetDigest, raw => {
                 const b = JSON.parse(raw);
                 return (
                   <>
@@ -243,13 +211,13 @@ export function Viewer({
                       <table>
                         <thead>
                           <tr>
-                            {["x", "u(x)", "∂y/∂x", "u²", "%"].map((k) => (
+                            {["x", "u(x)", "∂y/∂x", "u²", "%"].map(k => (
                               <th key={k}>{k}</th>
                             ))}
                           </tr>
                         </thead>
                         <tbody>
-                          {b.budget?.map((v) => (
+                          {b.budget?.map(v => (
                             <tr key={v.name}>
                               <th>
                                 {v.name} · {v.value} {v.unit}
@@ -263,7 +231,7 @@ export function Viewer({
                         </tbody>
                       </table>
                     </div>
-                    {b.covarianceTerms?.map((c) => (
+                    {b.covarianceTerms?.map(c => (
                       <p key={c.left + c.right}>
                         {c.left} × {c.right} · {c.varianceContribution}
                       </p>
@@ -308,7 +276,7 @@ export function Viewer({
               dependencies: a.dependencies,
             }}
           />
-          {read("source", a.sourceDigest, (raw) => (
+          {read("source", a.sourceDigest, raw => (
             <TextView {...{ raw, t }} />
           ))}
         </>
@@ -339,15 +307,10 @@ export function Viewer({
             }}
           />
           {a.curvesDigest &&
-            read("curves", a.curvesDigest, (raw) => {
+            read("curves", a.curvesDigest, raw => {
               const plot = scientificPlotSchema.safeParse(JSON.parse(raw));
               return plot.success ? (
-                <Plot
-                  data={plot.data}
-                  t={t}
-                  source={source}
-                  identity={JSON.stringify(source)}
-                />
+                <Plot data={plot.data} t={t} source={source} identity={JSON.stringify(source)} />
               ) : (
                 <pre>{raw.slice(0, 2000)}</pre>
               );
@@ -355,21 +318,12 @@ export function Viewer({
         </>
       );
     case "dataset_ref":
-      return (
-        <DatasetRef
-          a={{ ...a, attemptId: source.attemptId }}
-          {...{ rpc, pid, t, onOpen }}
-        />
-      );
+      return <DatasetRef a={{ ...a, attemptId: source.attemptId }} {...{ rpc, pid, t, onOpen }} />;
     case "custom":
       return a.display === "download" ? (
-        <Fields
-          data={{ bytes: a.bytes, mediaType: a.mediaType, digest: a.digest }}
-        />
+        <Fields data={{ bytes: a.bytes, mediaType: a.mediaType, digest: a.digest }} />
       ) : (
-        read("content", a.digest, (raw) => (
-          <TextView {...{ raw, t, display: a.display }} />
-        ))
+        read("content", a.digest, raw => <TextView {...{ raw, t, display: a.display }} />)
       );
   }
 }
@@ -464,9 +418,7 @@ export function ReviewInfo({ ev, rpc, t }: any) {
       </details>
       <details>
         <summary>{t("stand.Provenance")}</summary>
-        <Fields
-          data={{ ...m.attempt, bindingId: m.bindingId, lineage: ev.lineage }}
-        />
+        <Fields data={{ ...m.attempt, bindingId: m.bindingId, lineage: ev.lineage }} />
       </details>
     </>
   );

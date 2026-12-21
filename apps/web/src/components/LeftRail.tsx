@@ -66,11 +66,8 @@ type Props = {
   onCloseOverlay?: () => void;
 };
 
-
-
 export function LeftRail(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
   const [pendingApprovals, setPendingApprovals] = React.useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const inboxSectionRef = React.useRef<HTMLElement>(null);
@@ -198,7 +195,11 @@ export function LeftRail(props: Props) {
             </button>
           </div>
           {props.undoArchived && (
-            <div className="banner info" style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }} data-testid="undo-archive-banner">
+            <div
+              className="banner info"
+              style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }}
+              data-testid="undo-archive-banner"
+            >
               <span>{t("threads.archivedNotice", { title: props.undoArchived.title })}</span>
               <button type="button" className="ghost" onClick={props.onUndoArchive} data-testid="btn-undo-archive">
                 <RotateCcw size={11} />
@@ -211,7 +212,9 @@ export function LeftRail(props: Props) {
             if (list.length === 0) return null;
             return (
               <div key={bucket} className="triage-group" data-testid={`triage-bucket-${bucket}`}>
-                <div className="triage-group-label">{t(`threads.bucket.${bucket}` as Parameters<typeof translate>[1])}</div>
+                <div className="triage-group-label">
+                  {t(`threads.bucket.${bucket}` as Parameters<typeof translate>[1])}
+                </div>
                 {list.map(th => (
                   <div
                     key={th.threadId}
@@ -234,7 +237,9 @@ export function LeftRail(props: Props) {
                         className="ghost icon-only"
                         title={t("threads.pin")}
                         aria-label={t("threads.pin")}
-                        onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "pinned" ? "active" : "pinned")}
+                        onClick={() =>
+                          props.onSetThreadTriage(th.threadId, th.triage === "pinned" ? "active" : "pinned")
+                        }
                       >
                         <Pin size={11} />
                       </button>
@@ -243,7 +248,9 @@ export function LeftRail(props: Props) {
                         className="ghost icon-only"
                         title={t("threads.settle")}
                         aria-label={t("threads.settle")}
-                        onClick={() => props.onSetThreadTriage(th.threadId, th.triage === "settled" ? "active" : "settled")}
+                        onClick={() =>
+                          props.onSetThreadTriage(th.threadId, th.triage === "settled" ? "active" : "settled")
+                        }
                       >
                         <CheckCircle2 size={11} />
                       </button>
@@ -275,7 +282,11 @@ export function LeftRail(props: Props) {
             </span>
           </div>
           {!props.connected && (
-            <div className="banner warn" style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }} data-testid="inbox-offline-banner">
+            <div
+              className="banner warn"
+              style={{ padding: "5px 7px", fontSize: 11, marginBottom: 4 }}
+              data-testid="inbox-offline-banner"
+            >
               <span>
                 {t("inbox.offlineLastSync", {
                   time: props.lastSyncedAt ? new Date(props.lastSyncedAt).toLocaleTimeString() : t("inbox.waitNoData"),
@@ -296,11 +307,7 @@ export function LeftRail(props: Props) {
                   requestId: entry.requestId.slice(0, 8),
                 })}
               </div>
-              <button
-                type="button"
-                disabled={!props.connected}
-                onClick={() => props.onRetryOutbox(entry)}
-              >
+              <button type="button" disabled={!props.connected} onClick={() => props.onRetryOutbox(entry)}>
                 <RotateCcw size={11} />
                 <span>{t("inspector.retryOriginal")}</span>
               </button>
@@ -322,7 +329,9 @@ export function LeftRail(props: Props) {
             props.inbox.map((item, idx) => {
               const rawApprovalId =
                 item.kind === "approval"
-                  ? String(item.payload?.approvalId || item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, ""))
+                  ? String(
+                      item.payload?.approvalId || item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, ""),
+                    )
                   : "";
               const approvalKey = rawApprovalId ? `${item.projectId}::${rawApprovalId}` : "";
               const busyApproval = approvalKey ? Boolean(pendingApprovals[approvalKey]) : false;
@@ -343,7 +352,9 @@ export function LeftRail(props: Props) {
               const projBadge = projObj
                 ? formatProjectDisplayName(projObj.root, props.projects)
                 : item.projectId.slice(0, 8);
-              const priority = item.priority ?? (item.kind === "approval" ? "critical" : item.kind === "objection" ? "high" : "normal");
+              const priority =
+                item.priority ??
+                (item.kind === "approval" ? "critical" : item.kind === "objection" ? "high" : "normal");
               const priorityLabel =
                 priority === "critical"
                   ? t("inbox.priorityCritical")
@@ -362,7 +373,9 @@ export function LeftRail(props: Props) {
                   data-testid={`inbox-item-${item.kind}`}
                 >
                   <div className="inbox-heading">
-                    <span className={`pill ${priority === "critical" ? "danger" : priority === "high" ? "warn" : "accent"}`}>
+                    <span
+                      className={`pill ${priority === "critical" ? "danger" : priority === "high" ? "warn" : "accent"}`}
+                    >
                       {item.kind === "approval" ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
                       <span>{item.kind === "manuscript" ? t("inbox.paper.label") : priorityLabel}</span>
                     </span>
@@ -371,17 +384,25 @@ export function LeftRail(props: Props) {
                         {formatWaitTime(item.createdAt)}
                       </span>
                     )}
-                    <span className="pill mono inbox-project" title={projObj?.root || item.projectId} data-testid="inbox-project-badge">
+                    <span
+                      className="pill mono inbox-project"
+                      title={projObj?.root || item.projectId}
+                      data-testid="inbox-project-badge"
+                    >
                       {projBadge}
                     </span>
                   </div>
                   {(item.targetAttemptId || typeof item.payload?.bindingId === "string") && (
                     <div className="row" style={{ gap: 4 }}>
                       {typeof item.payload?.bindingId === "string" && (
-                        <span className="pill mono" style={{ fontSize: 10 }}>{String(item.payload.bindingId)}</span>
+                        <span className="pill mono" style={{ fontSize: 10 }}>
+                          {String(item.payload.bindingId)}
+                        </span>
                       )}
                       {item.targetAttemptId && (
-                        <span className="pill accent mono" style={{ fontSize: 10 }}>{item.targetAttemptId}</span>
+                        <span className="pill accent mono" style={{ fontSize: 10 }}>
+                          {item.targetAttemptId}
+                        </span>
                       )}
                     </div>
                   )}

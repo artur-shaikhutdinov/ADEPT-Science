@@ -4,11 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { logical } from "../../../packages/contracts/src/paper.ts";
-import {
-  canonical,
-  digest,
-  ServiceError,
-} from "../../../packages/contracts/src/index.ts";
+import { canonical, digest, ServiceError } from "../../../packages/contracts/src/index.ts";
 import { cas, hash, publish } from "./data.ts";
 import { paperRpc } from "./paper.ts";
 const maxPdf = 512 * 1024 * 1024;
@@ -32,11 +28,7 @@ export async function importPdf(
     try {
       for await (const chunk of stream) {
         size += chunk.length;
-        if (size > maxPdf)
-          throw new ServiceError(
-            "RESOURCE_LIMIT_EXCEEDED",
-            "PDF exceeds 512 MiB",
-          );
+        if (size > maxPdf) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "PDF exceeds 512 MiB");
         await fd.writeFile(chunk);
       }
     } finally {
@@ -47,46 +39,27 @@ export async function importPdf(
       const header = Buffer.alloc(8),
         tail = Buffer.alloc(1024);
       await input.read(header, 0, 8, 0);
-      const { bytesRead } = await input.read(
-        tail,
-        0,
-        1024,
-        Math.max(0, size - 1024),
-      );
-      if (
-        !/^%PDF-[12]\.\d/.test(header.toString("latin1")) ||
-        !tail.subarray(0, bytesRead).includes("%%EOF")
-      )
+      const { bytesRead } = await input.read(tail, 0, 1024, Math.max(0, size - 1024));
+      if (!/^%PDF-[12]\.\d/.test(header.toString("latin1")) || !tail.subarray(0, bytesRead).includes("%%EOF"))
         throw Error("Invalid PDF envelope");
     } finally {
       await input.close();
     }
     const pdfDigest = await publish(project, file);
-    const replay = project.events.find((e) => e.requestId === requestId);
-    const commandDigest = digest(
-      canonical({ citationId, expectedRevision, pdfDigest }),
-    );
+    const replay = project.events.find(e => e.requestId === requestId);
+    const commandDigest = digest(canonical({ citationId, expectedRevision, pdfDigest }));
     if (replay) {
-      if (
-        replay.type !== "LibraryAttachmentRegistered" ||
-        (replay.data.data as any).commandDigest !== commandDigest
-      )
+      if (replay.type !== "LibraryAttachmentRegistered" || (replay.data.data as any).commandDigest !== commandDigest)
         throw new ServiceError("REQUEST_ID_REUSED", "Different attachment");
       return JSON.parse(project.bytes(String(replay.data.digest)).toString());
     }
     const ref = paperRpc(project, "citation.get", { citationId });
-    if (ref.revision !== expectedRevision)
-      throw new ServiceError("REVIEW_CONFLICT", "Source changed");
-    const attachmentId = digest(
-      canonical([citationId, expectedRevision, pdfDigest]),
-    );
+    if (ref.revision !== expectedRevision) throw new ServiceError("REVIEW_CONFLICT", "Source changed");
+    const attachmentId = digest(canonical([citationId, expectedRevision, pdfDigest]));
     const previous = project.events.find(
-      (e) =>
-        e.type === "LibraryAttachmentRegistered" &&
-        (e.data.data as any).logicalId === attachmentId,
+      e => e.type === "LibraryAttachmentRegistered" && (e.data.data as any).logicalId === attachmentId,
     );
-    if (previous)
-      return JSON.parse(project.bytes(String(previous.data.digest)).toString());
+    if (previous) return JSON.parse(project.bytes(String(previous.data.digest)).toString());
     const record = {
       attachmentId,
       citationId,
@@ -127,27 +100,32 @@ export async function attachmentRpc(project: Project, method: string, p: any) {
   const material = method === "library.attachment.materials";
   const matches = project.events.filter(e => {
     if (e.type !== "LibraryAttachmentRegistered") return false;
-    const meta = e.data.data as {materialKind?:string;citationId?:string};
+    const meta = e.data.data as { materialKind?: string; citationId?: string };
     return !!meta.materialKind === material && (!material || meta.citationId === p.citationId);
   });
-  const start = material ? z.number().int().nonnegative().parse(p.start ?? 0) : 0;
-  const records = (material ? matches.slice(start,start+5) : matches)
-    .map((e) => JSON.parse(project.bytes(String(e.data.digest)).toString()));
+  const start = material
+    ? z
+        .number()
+        .int()
+        .nonnegative()
+        .parse(p.start ?? 0)
+    : 0;
+  const records = (material ? matches.slice(start, start + 5) : matches).map(e =>
+    JSON.parse(project.bytes(String(e.data.digest)).toString()),
+  );
   if (method === "library.attachment.list")
-    return records.filter((r) => r.citationId === p.citationId && r.mediaType === "application/pdf");
+    return records.filter(r => r.citationId === p.citationId && r.mediaType === "application/pdf");
   if (method === "library.attachment.materials")
     return {
-      items:records.filter(r=>r.citationId === p.citationId && ["note","annotation"].includes(r.kind)),
-      next:start+records.length<matches.length ? start+records.length : null,
+      items: records.filter(r => r.citationId === p.citationId && ["note", "annotation"].includes(r.kind)),
+      next: start + records.length < matches.length ? start + records.length : null,
     };
   const item = records.find(
-    (r) => r.mediaType === "application/pdf" && r.attachmentId === p.attachmentId && r.pdfDigest === p.pdfDigest,
+    r => r.mediaType === "application/pdf" && r.attachmentId === p.attachmentId && r.pdfDigest === p.pdfDigest,
   );
   if (!item) throw Error("Unknown PDF attachment");
   const file = cas(project, item.pdfDigest);
-  if (
-    !["library.attachment.verify", "library.attachment.open"].includes(method)
-  )
+  if (!["library.attachment.verify", "library.attachment.open"].includes(method))
     throw Error("Unknown attachment action");
   const offset = z
     .number()
@@ -156,13 +134,9 @@ export async function attachmentRpc(project: Project, method: string, p: any) {
     .max(item.size)
     .parse(p.offset ?? 0);
   if (method === "library.attachment.verify" || offset === 0) {
-    if (
-      (await stat(file)).size !== item.size ||
-      (await hash(file)) !== item.pdfDigest
-    )
+    if ((await stat(file)).size !== item.size || (await hash(file)) !== item.pdfDigest)
       throw new ServiceError("CORRUPT_STORE", "PDF digest mismatch");
-    if (method === "library.attachment.verify")
-      return { ...item, verified: true };
+    if (method === "library.attachment.verify") return { ...item, verified: true };
   }
   const fd = await open(file, "r");
   try {

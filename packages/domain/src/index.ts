@@ -1,7 +1,8 @@
 import { impactTree } from "./impact.ts";
-import {comparisonBlocker, publicationEvents} from "../../contracts/src/browser.ts";
+import { comparisonBlocker, publicationEvents } from "../../contracts/src/browser.ts";
 import {
-  adversarialReviewSchema, deduplicateScientificChecks,
+  adversarialReviewSchema,
+  deduplicateScientificChecks,
   bindingId as defaultBindingId,
   bindingIdSchema,
   epistemicNodeRecordSchema,
@@ -87,10 +88,7 @@ export type ApprovalRecord = {
   reason?: string;
 };
 
-export function enforcePermissionCeiling(
-  parentMode: PermissionMode,
-  requestedMode: PermissionMode,
-): PermissionMode {
+export function enforcePermissionCeiling(parentMode: PermissionMode, requestedMode: PermissionMode): PermissionMode {
   if (PERMISSION_RANK[requestedMode] > PERMISSION_RANK[parentMode]) {
     throw new ServiceError(
       "SANDBOX_DENIED",
@@ -174,11 +172,7 @@ function ensureBinding(state: ProjectState, bId: string, label?: string): Bindin
   return b;
 }
 
-function upsertNode(
-  state: ProjectState,
-  seq: number,
-  node: Omit<GraphNode, "createdSeq" | "updatedSeq">,
-) {
+function upsertNode(state: ProjectState, seq: number, node: Omit<GraphNode, "createdSeq" | "updatedSeq">) {
   const prev = state.nodes.get(node.id);
   state.nodes.set(node.id, {
     ...node,
@@ -256,16 +250,16 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
 export function combinedChecksForAttempt(state: ProjectState, attemptId: string) {
   const result = state.results.get(attemptId);
   const manifestChecks = (result?.checks ?? []).map(c => ({
-    checkId:c.checkId,
+    checkId: c.checkId,
     name: c.name,
-    engine: ("engine" in c && typeof c.engine === "string" && c.engine) ? c.engine : "manifest",
+    engine: "engine" in c && typeof c.engine === "string" && c.engine ? c.engine : "manifest",
     criterion: c.criterion,
     observed: (c.observed ?? "null") as number | string,
     passed: c.passed,
     blocking: "blocking" in c && typeof c.blocking === "boolean" ? c.blocking : true,
   }));
   const recorded = (state.verifications.get(attemptId) ?? []).map(v => ({
-    checkId:v.checkId,
+    checkId: v.checkId,
     name: v.name,
     engine: v.engine,
     criterion: v.criterion,
@@ -274,7 +268,7 @@ export function combinedChecksForAttempt(state: ProjectState, attemptId: string)
     blocking: v.blocking,
     sourceDigest: v.sourceDigest,
   }));
-  return deduplicateScientificChecks<typeof manifestChecks[number]>(manifestChecks,recorded);
+  return deduplicateScientificChecks<(typeof manifestChecks)[number]>(manifestChecks, recorded);
 }
 
 export function openBlockingObjectionsForAttempt(state: ProjectState, attemptId: string): ReviewObjection[] {
@@ -305,7 +299,11 @@ export function evaluateCandidateEligibility(
   const target = binding?.target ?? state.target;
 
   const freshness: "current" | "stale" | "unknown" =
-    !result || !target ? "unknown" : result.attempt.inputRevision === target && !state.staleReasons.has("attempt:"+attemptId) ? "current" : "stale";
+    !result || !target
+      ? "unknown"
+      : result.attempt.inputRevision === target && !state.staleReasons.has("attempt:" + attemptId)
+        ? "current"
+        : "stale";
 
   const checks = combinedChecksForAttempt(state, attemptId);
   const failedChecks = checks
@@ -335,30 +333,11 @@ export function evaluateCandidateEligibility(
   };
 }
 
-const VALID_OUTCOMES: ReadonlySet<string> = new Set([
-  "completed",
-  "failed",
-  "cancelled",
-  "unknown",
-]);
-const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set([
-  "completed",
-  "cancelled",
-  "failed",
-  "stop_unconfirmed",
-]);
-const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
-  "allow-once",
-  "allow-session",
-  "deny",
-  "revoked",
-]);
+const VALID_OUTCOMES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled", "unknown"]);
+const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "cancelled", "failed", "stop_unconfirmed"]);
+const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["allow-once", "allow-session", "deny", "revoked"]);
 
-export function validateDomainEvent(
-  state: ProjectState,
-  e: EventRecord,
-  resolvedManifest?: ResultManifest,
-): void {
+export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
     case "TargetChanged":
@@ -465,10 +444,7 @@ export function validateDomainEvent(
           v2.reproducibility.environmentDigest !== job.environment ||
           (v2.execution && v2.execution.environmentDigest !== job.environment)
         ) {
-          throw new ServiceError(
-            "INVALID_REQUEST",
-            "ResultManifest v2 provenance disagrees with RunRequested event",
-          );
+          throw new ServiceError("INVALID_REQUEST", "ResultManifest v2 provenance disagrees with RunRequested event");
         }
       }
       break;
@@ -598,8 +574,7 @@ export function validateDomainEvent(
     case "Accepted":
     case "Rejected": {
       const attempt = String(d.attempt);
-      const bId =
-        typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId;
+      const bId = typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId;
       if (!bindingIdSchema.safeParse(bId).success) {
         throw new ServiceError("INVALID_REQUEST", "Invalid bindingId: " + bId);
       }
@@ -607,16 +582,9 @@ export function validateDomainEvent(
       const binding = state.bindings.get(bId);
       const currentAccepted = binding ? binding.accepted : bId === defaultBindingId ? state.accepted : null;
       const currentTarget = binding ? binding.target : bId === defaultBindingId ? state.target : "";
-      const alreadyDecided = binding
-        ? Boolean(binding.decisions[attempt])
-        : state.decisions.has(attempt);
+      const alreadyDecided = binding ? Boolean(binding.decisions[attempt]) : state.decisions.has(attempt);
 
-      if (
-        !result ||
-        d.expectedAccepted !== currentAccepted ||
-        d.expectedTarget !== currentTarget ||
-        alreadyDecided
-      ) {
+      if (!result || d.expectedAccepted !== currentAccepted || d.expectedTarget !== currentTarget || alreadyDecided) {
         throw new ServiceError("REVIEW_CONFLICT", "Review conflict", {
           projectId: state.projectId,
           bindingId: bId,
@@ -624,23 +592,27 @@ export function validateDomainEvent(
           accepted: currentAccepted,
           sequence: state.events.length,
           candidate: attempt,
-          review: (binding?.reviews[attempt] ?? state.reviews.get(attempt)) ?? (result ? "pending" : null),
+          review: binding?.reviews[attempt] ?? state.reviews.get(attempt) ?? (result ? "pending" : null),
         });
       }
       if (e.type === "Accepted") {
         const elig = evaluateCandidateEligibility(state, attempt, bId);
         if (!elig.eligible) {
-          throw new ServiceError("CANDIDATE_INELIGIBLE", "Candidate blocked from normal acceptance: " + elig.reasons.join(", "), {
-            bindingId: bId,
-            candidate: attempt,
-            reasons: elig.reasons,
-            failedChecks: elig.failedChecks,
-            openObjections: elig.openObjections.map(o => ({
-              objectionId: o.objectionId,
-              category: o.category,
-              summary: o.summary,
-            })),
-          });
+          throw new ServiceError(
+            "CANDIDATE_INELIGIBLE",
+            "Candidate blocked from normal acceptance: " + elig.reasons.join(", "),
+            {
+              bindingId: bId,
+              candidate: attempt,
+              reasons: elig.reasons,
+              failedChecks: elig.failedChecks,
+              openObjections: elig.openObjections.map(o => ({
+                objectionId: o.objectionId,
+                category: o.category,
+                summary: o.summary,
+              })),
+            },
+          );
         }
       }
       break;
@@ -760,25 +732,20 @@ export function validateDomainEvent(
  * - `supersedes` (new -> old): preserves history without propagating stale to independent branches.
  * - `dead_end` nodes: permanent negative results — never deleted and never converted to current/published.
  */
-export function propagateStaleFrom(
-  state: ProjectState,
-  rootNodeId: string,
-  seq: number,
-  reason: string,
-): string[] {
+export function propagateStaleFrom(state: ProjectState, rootNodeId: string, seq: number, reason: string): string[] {
   const marked: string[] = [];
-  for (const {id, parent, edge} of impactTree(state.nodes, state.edges.values(), rootNodeId)) {
+  for (const { id, parent, edge } of impactTree(state.nodes, state.edges.values(), rootNodeId)) {
     const node = state.nodes.get(id)!;
     node.freshness = "stale";
     node.updatedSeq = seq;
     const path = parent === rootNodeId ? [] : state.staleReasons.get(parent)!.edgePath;
-    const {from, to, kind} = edge;
+    const { from, to, kind } = edge;
     state.staleReasons.set(id, {
       nodeId: id,
       reason,
       rootCauseNodeId: rootNodeId,
       rootCauseSeq: seq,
-      edgePath: [...path, {from, to, kind}],
+      edgePath: [...path, { from, to, kind }],
       markedAtSeq: seq,
     });
     marked.push(id);
@@ -820,11 +787,7 @@ function refreshBindingGraphFreshness(state: ProjectState, bId: string, seq: num
   }
 }
 
-export function applyDomainEvent(
-  state: ProjectState,
-  e: EventRecord,
-  resolvedManifest?: ResultManifest,
-): void {
+export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   if (e.type === "TargetChanged") {
     const target = String(d.target);
@@ -927,7 +890,8 @@ export function applyDomainEvent(
     const job = state.jobs.get(attemptId);
     const bId = resolvedManifest.bindingId;
     const binding = ensureBinding(state, bId);
-    if(resolvedManifest.metadata?.datasetNode) addEdge(state,e.seq,"dependsOn","attempt:"+attemptId,String(resolvedManifest.metadata.datasetNode));
+    if (resolvedManifest.metadata?.datasetNode)
+      addEdge(state, e.seq, "dependsOn", "attempt:" + attemptId, String(resolvedManifest.metadata.datasetNode));
     const norm = normalizeResultManifest(resolvedManifest, bId);
     const freshness = resolvedManifest.attempt.inputRevision === binding.target ? "current" : "stale";
 
@@ -990,7 +954,9 @@ export function applyDomainEvent(
       });
       addEdge(state, e.seq, "verifies", checkNodeId, `attempt:${attemptId}`);
     }
-  } else if ([...publicationEvents,"DatasetRegistered","DatasetRevisionAdded","EpistemicNodeRecorded"].includes(e.type)) {
+  } else if (
+    [...publicationEvents, "DatasetRegistered", "DatasetRevisionAdded", "EpistemicNodeRecorded"].includes(e.type)
+  ) {
     const parsed = epistemicNodeRecordSchema.parse(d);
     const prev = state.nodes.get(parsed.nodeId);
     const digestChanged = Boolean(prev?.digest && parsed.digest && prev.digest !== parsed.digest);
@@ -1000,7 +966,7 @@ export function applyDomainEvent(
       kind: parsed.kind,
       label: parsed.label,
       ...(parsed.status ? { status: parsed.status } : parsed.kind === "dead_end" ? { status: "dead_end" } : {}),
-      freshness: parsed.freshness ?? (parsed.kind === "dead_end" ? "unknown" : prev?.freshness ?? "current"),
+      freshness: parsed.freshness ?? (parsed.kind === "dead_end" ? "unknown" : (prev?.freshness ?? "current")),
       ...(parsed.digest ? { digest: parsed.digest } : {}),
       data: parsed.data,
     });
@@ -1012,14 +978,22 @@ export function applyDomainEvent(
       }
     }
     for (const edge of parsed.edges) {
-      if (edge.kind === "supersedes" && (parsed.nodeId.startsWith("paper:") || parsed.nodeId.startsWith("ep:") || parsed.nodeId.startsWith("manuscript:"))) {
+      if (
+        edge.kind === "supersedes" &&
+        (parsed.nodeId.startsWith("paper:") ||
+          parsed.nodeId.startsWith("ep:") ||
+          parsed.nodeId.startsWith("manuscript:"))
+      ) {
         const old = state.nodes.get(edge.targetId);
         if (old && old.kind !== "dead_end") {
           old.freshness = "stale";
           old.updatedSeq = e.seq;
           state.staleReasons.set(old.id, {
-            nodeId: old.id, reason: "Superseded by " + parsed.nodeId,
-            rootCauseNodeId: parsed.nodeId, rootCauseSeq: e.seq, markedAtSeq: e.seq,
+            nodeId: old.id,
+            reason: "Superseded by " + parsed.nodeId,
+            rootCauseNodeId: parsed.nodeId,
+            rootCauseSeq: e.seq,
+            markedAtSeq: e.seq,
             edgePath: [{ from: parsed.nodeId, to: old.id, kind: "supersedes" }],
           });
           propagateStaleFrom(state, old.id, e.seq, "Revised " + old.id);
@@ -1030,17 +1004,25 @@ export function applyDomainEvent(
     // Replay must also handle dependencies that were already stale at insertion.
     const inserted = state.nodes.get(parsed.nodeId)!;
     if (parsed.kind !== "dead_end" && !(parsed.kind === "manuscript_fragment" && parsed.data.historical === true)) {
-      const dependency = parsed.edges.find(edge =>
-        edge.direction !== "incoming" && ["derivedFrom", "dependsOn", "cites", "binds_manuscript"].includes(edge.kind)
-        && (state.nodes.get(edge.targetId)?.freshness === "stale" ||
-          (edge.kind === "binds_manuscript" && parsed.data.attemptId !== undefined && state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId))
+      const dependency = parsed.edges.find(
+        edge =>
+          edge.direction !== "incoming" &&
+          ["derivedFrom", "dependsOn", "cites", "binds_manuscript"].includes(edge.kind) &&
+          (state.nodes.get(edge.targetId)?.freshness === "stale" ||
+            (edge.kind === "binds_manuscript" &&
+              parsed.data.attemptId !== undefined &&
+              state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId)),
       );
       if (dependency) {
         const reason = "Outdated dependency " + dependency.targetId;
         inserted.freshness = "stale";
         state.staleReasons.set(parsed.nodeId, {
-          nodeId: parsed.nodeId, reason, rootCauseNodeId: dependency.targetId, rootCauseSeq: e.seq,
-          markedAtSeq: e.seq, edgePath: [{ from: parsed.nodeId, to: dependency.targetId, kind: dependency.kind }],
+          nodeId: parsed.nodeId,
+          reason,
+          rootCauseNodeId: dependency.targetId,
+          rootCauseSeq: e.seq,
+          markedAtSeq: e.seq,
+          edgePath: [{ from: parsed.nodeId, to: dependency.targetId, kind: dependency.kind }],
         });
         propagateStaleFrom(state, parsed.nodeId, e.seq, reason);
       }
@@ -1050,9 +1032,7 @@ export function applyDomainEvent(
         state,
         parsed.nodeId,
         e.seq,
-        digestChanged
-          ? `Upstream node ${parsed.nodeId} digest changed`
-          : `Upstream node ${parsed.nodeId} marked stale`,
+        digestChanged ? `Upstream node ${parsed.nodeId} digest changed` : `Upstream node ${parsed.nodeId} marked stale`,
       );
     }
   } else if (e.type === "ReproducibilityVerified") {
@@ -1110,9 +1090,7 @@ export function applyDomainEvent(
       ...(parsed.reviewerModel !== undefined ? { reviewerModel: parsed.reviewerModel } : {}),
       ...(parsed.requestedModel !== undefined ? { requestedModel: parsed.requestedModel } : {}),
       ...(parsed.resolvedModel !== undefined ? { resolvedModel: parsed.resolvedModel } : {}),
-      ...(parsed.modelSelectionVerified !== undefined
-        ? { modelSelectionVerified: parsed.modelSelectionVerified }
-        : {}),
+      ...(parsed.modelSelectionVerified !== undefined ? { modelSelectionVerified: parsed.modelSelectionVerified } : {}),
       ...(parsed.reviewerSessionId !== undefined ? { reviewerSessionId: parsed.reviewerSessionId } : {}),
       ...(parsed.reviewerTurnId !== undefined ? { reviewerTurnId: parsed.reviewerTurnId } : {}),
       ...(parsed.evidencePacketDigest ? { evidencePacketDigest: parsed.evidencePacketDigest } : {}),
@@ -1378,13 +1356,13 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
     attemptId = binding.accepted;
     hops = attemptId ? 1 : 0;
   } else if (startIdOrDigest.startsWith("artifact:") || /^[a-f0-9]{64}$/.test(startIdOrDigest)) {
-    const digest = startIdOrDigest.startsWith("artifact:") ? startIdOrDigest.slice("artifact:".length) : startIdOrDigest;
+    const digest = startIdOrDigest.startsWith("artifact:")
+      ? startIdOrDigest.slice("artifact:".length)
+      : startIdOrDigest;
     const selected = state.nodes.get(startIdOrDigest);
     for (const [id, res] of state.results.entries()) {
       const norm = normalizeResultManifest(res, state.jobs.get(id)?.bindingId ?? defaultBindingId);
-      const matched =
-        norm.primaryArtifactDigest === digest ||
-        norm.artifacts.some(a => a.digest === digest);
+      const matched = norm.primaryArtifactDigest === digest || norm.artifacts.some(a => a.digest === digest);
       if (selected?.kind === "artifact" ? selected.data.attemptId === id : matched) {
         if (attemptId) throw new ServiceError("INVALID_REQUEST", "Ambiguous digest. Select an artifact node");
         attemptId = id;
@@ -1406,13 +1384,9 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
   const job = attemptId ? state.jobs.get(attemptId) : undefined;
   const result = attemptId ? state.results.get(attemptId) : undefined;
   const checks = attemptId ? combinedChecksForAttempt(state, attemptId) : [];
-  const reviews = attemptId
-    ? [...state.adversarialReviews.values()].filter(r => r.attempt === attemptId)
-    : [];
-  const objections = attemptId
-    ? [...state.objections.values()].filter(o => o.targetAttempt === attemptId)
-    : [];
-  const receipt = attemptId && binding ? binding.reviews[attemptId] ?? null : null;
+  const reviews = attemptId ? [...state.adversarialReviews.values()].filter(r => r.attempt === attemptId) : [];
+  const objections = attemptId ? [...state.objections.values()].filter(o => o.targetAttempt === attemptId) : [];
+  const receipt = attemptId && binding ? (binding.reviews[attemptId] ?? null) : null;
   const freshness: "current" | "stale" | "unknown" =
     !job || !binding?.target ? "unknown" : job.target === binding.target ? "current" : "stale";
 
@@ -1422,18 +1396,13 @@ export function buildLineageChain(state: ProjectState, startIdOrDigest: string):
   if (bId && state.nodes.has(`binding:${bId}`)) relatedNodeIds.add(`binding:${bId}`);
   if (attemptId && state.nodes.has(`attempt:${attemptId}`)) relatedNodeIds.add(`attempt:${attemptId}`);
   for (const edge of state.edges.values()) {
-    if (
-      attemptId &&
-      (edge.to === `attempt:${attemptId}` || edge.from === `attempt:${attemptId}`)
-    ) {
+    if (attemptId && (edge.to === `attempt:${attemptId}` || edge.from === `attempt:${attemptId}`)) {
       relatedNodeIds.add(edge.from);
       relatedNodeIds.add(edge.to);
     }
   }
   const nodes = [...relatedNodeIds].map(id => state.nodes.get(id)!).filter(Boolean);
-  const edges = [...state.edges.values()].filter(
-    ed => relatedNodeIds.has(ed.from) && relatedNodeIds.has(ed.to),
-  );
+  const edges = [...state.edges.values()].filter(ed => relatedNodeIds.has(ed.from) && relatedNodeIds.has(ed.to));
 
   return {
     projectId: state.projectId,
@@ -1475,7 +1444,6 @@ function buildComparisonSide(state: ProjectState, attemptId: string): Comparison
     blockingReasons: elig.reasons,
     ...(norm
       ? {
-
           primaryValue: norm.primaryValue,
           primaryUnit: norm.primaryUnit,
           primaryLabel: norm.primaryLabel,
@@ -1510,13 +1478,10 @@ export function compareAttempts(
   const key = (m: typeof a, q: ReturnType<typeof quantities>[number]) =>
     q.semanticId
       ? "s:" + q.semanticId
-      : JSON.stringify([
-          q.bindingId ?? m.bindingId,
-          q.artifactId === m.primaryArtifactId ? null : q.artifactId,
-        ]);
+      : JSON.stringify([q.bindingId ?? m.bindingId, q.artifactId === m.primaryArtifactId ? null : q.artifactId]);
   const la = quantities(a),
     rb = quantities(b);
-  const blocked = comparisonBlocker([left,right]);
+  const blocked = comparisonBlocker([left, right]);
   for (const k of new Set([...la.map(q => key(a, q)), ...rb.map(q => key(b, q))])) {
     const ls = la.filter(q => key(a, q) === k),
       rs = rb.filter(q => key(b, q) === k);
@@ -1775,14 +1740,16 @@ export function buildProjectSummary(state: ProjectState) {
       const accepted = binding?.accepted ?? state.accepted;
       const decision = binding?.decisions[id] ?? state.decisions.get(id);
       const receipt = binding?.reviews[id] ?? state.reviews.get(id) ?? null;
-      const execution = r ? "complete" : t?.outcome ?? "incomplete";
+      const execution = r ? "complete" : (t?.outcome ?? "incomplete");
       const extraVerifications = state.verifications.get(id);
       const norm = r ? normalizeResultManifest(r, j.bindingId) : null;
       const staleExplanation = state.staleReasons.get(`attempt:${id}`);
       const reproVerifs = state.reproducibilityVerifications.get(id);
       return {
         id,
-        bindingId: j.bindingId, bindingTarget:target, bindingAccepted:binding?.accepted??null,
+        bindingId: j.bindingId,
+        bindingTarget: target,
+        bindingAccepted: binding?.accepted ?? null,
         execution,
         freshness: j.target === target && !staleExplanation ? "current" : "stale",
         review: decision ?? (r ? "pending" : null),

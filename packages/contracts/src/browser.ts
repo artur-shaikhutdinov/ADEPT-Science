@@ -48,10 +48,7 @@ export type Check = {
 export type ReproducibilityCriterion = "bitwise" | "numerical" | "statistical" | "unavailable";
 
 export type ReproducibilityCondition =
-  | "deterministic_local"
-  | "seeded_stochastic"
-  | "hardware_dependent"
-  | "external_data_bound";
+  "deterministic_local" | "seeded_stochastic" | "hardware_dependent" | "external_data_bound";
 
 export const SUPPORTED_STATISTICAL_METHODS = ["tost_mean", "ci_equivalence"] as const;
 export type StatisticalEquivalenceMethod = (typeof SUPPORTED_STATISTICAL_METHODS)[number];
@@ -92,14 +89,7 @@ export type ReproducibilitySpec = {
   environmentDigest: string;
 };
 
-export type TypedArtifactKind =
-  | "quantity"
-  | "table"
-  | "figure"
-  | "proof"
-  | "metrics"
-  | "dataset_ref"
-  | "custom";
+export type TypedArtifactKind = "quantity" | "table" | "figure" | "proof" | "metrics" | "dataset_ref" | "custom";
 
 export type TypedArtifactRef = z.infer<typeof typedArtifactRefSchema>;
 
@@ -158,30 +148,29 @@ export function normalizeResultManifest(
   manifest: ResultManifest,
   defaultBinding = bindingId,
 ): NormalizedResultManifest {
-    const primary = manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)!;
-    const primaryDigest = primary.digest;
-    const primaryValue =
-      primary?.kind === "quantity" && typeof primary.value === "number" && Number.isFinite(primary.value)
-        ? primary.value
-        : null;
-    const primaryUnit =
-      primary?.kind === "quantity" && typeof primary.unit === "string" ? primary.unit : null;
-    return {
-      schema: 2,
-      attempt: manifest.attempt,
-      bindingId: manifest.bindingId || defaultBinding,
-      primaryArtifactDigest: primaryDigest,
-      primaryValue,
-      primaryUnit,
-      primaryLabel: primary?.label ?? manifest.bindingId,
-      artifacts: manifest.artifacts,
-      checks: manifest.checks,
-      sourceDigest: manifest.sourceDigest,
-      environmentDigest: manifest.environmentDigest,
-      inputDigests: manifest.inputDigests,
-      reproducibility: manifest.reproducibility,
-      raw: manifest,
-    };
+  const primary = manifest.artifacts.find(a => a.artifactId === manifest.primaryArtifactId)!;
+  const primaryDigest = primary.digest;
+  const primaryValue =
+    primary?.kind === "quantity" && typeof primary.value === "number" && Number.isFinite(primary.value)
+      ? primary.value
+      : null;
+  const primaryUnit = primary?.kind === "quantity" && typeof primary.unit === "string" ? primary.unit : null;
+  return {
+    schema: 2,
+    attempt: manifest.attempt,
+    bindingId: manifest.bindingId || defaultBinding,
+    primaryArtifactDigest: primaryDigest,
+    primaryValue,
+    primaryUnit,
+    primaryLabel: primary?.label ?? manifest.bindingId,
+    artifacts: manifest.artifacts,
+    checks: manifest.checks,
+    sourceDigest: manifest.sourceDigest,
+    environmentDigest: manifest.environmentDigest,
+    inputDigests: manifest.inputDigests,
+    reproducibility: manifest.reproducibility,
+    raw: manifest,
+  };
 }
 
 export type Command = {
@@ -190,9 +179,14 @@ export type Command = {
   data: Record<string, unknown>;
 };
 
-export type EventRecord = Command & { seq: number; fingerprint: string } & (
-    { schema: 2; projectId: string; eventId: string; actor: string; ts?: string; checksum: string }
-);
+export type EventRecord = Command & { seq: number; fingerprint: string } & {
+  schema: 2;
+  projectId: string;
+  eventId: string;
+  actor: string;
+  ts?: string;
+  checksum: string;
+};
 
 export type ScientificCheckIdentity = {
   checkId?: string;
@@ -395,10 +389,7 @@ export function reviewCommand(value: unknown): Review {
     !identifier(r.expectedTarget) ||
     !(r.expectedAccepted === null || identifier(r.expectedAccepted)) ||
     !(r.decision === "Accepted" || r.decision === "Rejected") ||
-    !(
-      r.reason === undefined ||
-      (r.decision === "Rejected" && typeof r.reason === "string" && r.reason.length <= 2048)
-    )
+    !(r.reason === undefined || (r.decision === "Rejected" && typeof r.reason === "string" && r.reason.length <= 2048))
   ) {
     throw new ServiceError("INVALID_REQUEST", "Invalid review fields");
   }
@@ -444,12 +435,7 @@ export type SandboxControl =
   | "timeout"
   | "output-limit";
 
-export type SandboxDriverKind =
-  | "bwrap"
-  | "seatbelt"
-  | "win-job-appcontainer"
-  | "win-job"
-  | "none";
+export type SandboxDriverKind = "bwrap" | "seatbelt" | "win-job-appcontainer" | "win-job" | "none";
 
 export type SandboxGrant = {
   network: SandboxNetworkPolicy;
@@ -475,11 +461,7 @@ export type SandboxReport = {
 
 export type AttemptOutcome = "completed" | "failed" | "cancelled" | "unknown";
 
-export type AttemptLifecycle =
-  | "requested"
-  | "running"
-  | "cancelling"
-  | AttemptOutcome;
+export type AttemptLifecycle = "requested" | "running" | "cancelling" | AttemptOutcome;
 
 export type LogStreamName = "stdout" | "stderr";
 
@@ -538,18 +520,11 @@ export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxG
     throw new ServiceError("INVALID_REQUEST", "maxProcesses must be between 1 and 512");
   }
   const maxOutputBytes = partial.maxOutputBytes ?? base.maxOutputBytes;
-  if (
-    !Number.isInteger(maxOutputBytes) ||
-    maxOutputBytes < 256 ||
-    maxOutputBytes > 64 * 1024 * 1024
-  ) {
+  if (!Number.isInteger(maxOutputBytes) || maxOutputBytes < 256 || maxOutputBytes > 64 * 1024 * 1024) {
     throw new ServiceError("INVALID_REQUEST", "maxOutputBytes out of range");
   }
   const allowEnv = partial.allowEnv ?? base.allowEnv;
-  if (
-    !Array.isArray(allowEnv) ||
-    allowEnv.some(k => typeof k !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-  ) {
+  if (!Array.isArray(allowEnv) || allowEnv.some(k => typeof k !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))) {
     throw new ServiceError("INVALID_REQUEST", "allowEnv must contain valid variable names");
   }
   const requireOsSandbox = partial.requireOsSandbox ?? base.requireOsSandbox;
@@ -628,8 +603,7 @@ export type RpcReqFrame = {
 };
 
 export type RpcResFrame =
-  | { kind: "res"; id: string; ok: true; result: unknown }
-  | { kind: "res"; id: string; ok: false; failure: Failure };
+  { kind: "res"; id: string; ok: true; result: unknown } | { kind: "res"; id: string; ok: false; failure: Failure };
 
 export type RpcEvtFrame = {
   kind: "evt";
@@ -805,7 +779,13 @@ export type ThreadLease = {
 };
 
 export type NormalizedTurnEvent =
-  | { type: "session.started"; sessionId: string; profileId: string; model: string | null; permissionMode: PermissionMode }
+  | {
+      type: "session.started";
+      sessionId: string;
+      profileId: string;
+      model: string | null;
+      permissionMode: PermissionMode;
+    }
   | { type: "turn.started"; sessionId: string; turnId: string }
   | { type: "text.delta"; sessionId: string; turnId: string; text: string }
   | { type: "tool.call"; sessionId: string; turnId: string; toolCallId: string; name: string; input?: unknown }
@@ -813,8 +793,22 @@ export type NormalizedTurnEvent =
   | { type: "diff.updated"; sessionId: string; turnId: string; diff: string; files?: string[] }
   | { type: "plan.proposed"; sessionId: string; turnId: string; plan: ProposedPlan }
   | { type: "turn.queued"; sessionId: string; queueId: string; position: number }
-  | { type: "approval.requested"; sessionId: string; turnId: string; approvalId: string; toolName: string; summary: string }
-  | { type: "approval.resolved"; sessionId: string; turnId: string; approvalId: string; decision: ApprovalDecision; reason?: string }
+  | {
+      type: "approval.requested";
+      sessionId: string;
+      turnId: string;
+      approvalId: string;
+      toolName: string;
+      summary: string;
+    }
+  | {
+      type: "approval.resolved";
+      sessionId: string;
+      turnId: string;
+      approvalId: string;
+      decision: ApprovalDecision;
+      reason?: string;
+    }
   | { type: "usage.reported"; sessionId: string; turnId: string; usage: TokenUsage }
   | { type: "turn.completed"; sessionId: string; turnId: string; outcome: TurnOutcome; text: string; error?: string };
 
@@ -865,10 +859,7 @@ export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
     throw new ServiceError("INVALID_REQUEST", "arguments must be an array of strings without NUL");
   }
   const envRefs = p.envRefs ?? [];
-  if (
-    !Array.isArray(envRefs) ||
-    envRefs.some(k => typeof k !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-  ) {
+  if (!Array.isArray(envRefs) || envRefs.some(k => typeof k !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k))) {
     throw new ServiceError("INVALID_REQUEST", "envRefs must be an array of valid environment variable names");
   }
   let nativeBinary: string | undefined;
@@ -902,9 +893,7 @@ export type JournalFormat = "segmented" | "per-file";
 
 export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/, "Expected 64-char hex SHA-256 digest");
 
-export const bindingIdSchema = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/, "Invalid bindingId format");
+export const bindingIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/, "Invalid bindingId format");
 
 export const bindingReviewCommandSchema = z
   .object({
@@ -918,10 +907,9 @@ export const bindingReviewCommandSchema = z
     reason: z.string().max(2048).optional(),
   })
   .strict()
-  .refine(
-    v => v.reason === undefined || v.decision === "Rejected",
-    { message: "reason is only allowed for Rejected decisions" },
-  );
+  .refine(v => v.reason === undefined || v.decision === "Rejected", {
+    message: "reason is only allowed for Rejected decisions",
+  });
 
 export type BindingReviewCommand = z.infer<typeof bindingReviewCommandSchema>;
 
@@ -992,7 +980,9 @@ export type GraphEdgeKind =
   | "dependsOn"
   | "cites"
   | "reviews"
-  | "branchedFrom" | "historicalReference" | "binds_manuscript";
+  | "branchedFrom"
+  | "historicalReference"
+  | "binds_manuscript";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -1010,7 +1000,9 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "dependsOn",
   "cites",
   "reviews",
-  "branchedFrom", "historicalReference", "binds_manuscript",
+  "branchedFrom",
+  "historicalReference",
+  "binds_manuscript",
 ];
 
 export type StaleExplanation = {
@@ -1448,16 +1440,9 @@ export const reproducibilityStatisticalSchema = z.object({
 
 export const reproducibilitySpecSchema = z
   .object({
-    criterion:z.enum(["bitwise","numerical","statistical","unavailable"]),
+    criterion: z.enum(["bitwise", "numerical", "statistical", "unavailable"]),
     conditions: z
-      .array(
-        z.enum([
-          "deterministic_local",
-          "seeded_stochastic",
-          "hardware_dependent",
-          "external_data_bound",
-        ]),
-      )
+      .array(z.enum(["deterministic_local", "seeded_stochastic", "hardware_dependent", "external_data_bound"]))
       .min(0),
     atol: z.number().finite().nonnegative().optional(),
     rtol: z.number().finite().nonnegative().optional(),
@@ -1466,10 +1451,9 @@ export const reproducibilitySpecSchema = z
     knownNondeterminism: z.array(z.string().max(512)).default([]),
     environmentDigest: sha256Schema,
   })
-  .refine(
-    v => v.criterion !== "statistical" || v.statistical !== undefined,
-    { message: "statistical criterion requires a statistical equivalence specification" },
-  );
+  .refine(v => v.criterion !== "statistical" || v.statistical !== undefined, {
+    message: "statistical criterion requires a statistical equivalence specification",
+  });
 
 const idText = z.string().trim().min(1).max(256);
 const axis = z.strictObject({
@@ -1504,9 +1488,7 @@ export const scientificPlotSchema = z
               !!r.yLow === !!r.yHigh &&
               !(r.yErr && r.yLow) &&
               !r.yErr?.some(v => v !== null && v < 0) &&
-              !r.yLow?.some((v, i) =>
-                v === null ? r.yHigh[i] !== null : r.yHigh[i] === null || v > r.yHigh[i],
-              ),
+              !r.yLow?.some((v, i) => (v === null ? r.yHigh[i] !== null : r.yHigh[i] === null || v > r.yHigh[i])),
             "Invalid series",
           ),
       )
@@ -1527,26 +1509,24 @@ const columns = z
   .min(1)
   .refine(c => new Set(c.map(x => x.id)).size === c.length);
 const rows = z.array(z.array(z.union([z.number(), z.boolean(), z.string(), z.null()])));
-export const scientificTableSchema = z
-  .strictObject({ schema: z.literal("adept.table.v1"), columns, rows })
-  .refine(
-    t =>
-      t.rows.every(
-        r =>
-          r.length === t.columns.length &&
-          r.every((v, i) => {
-            const c = t.columns[i];
-            return v === null
-              ? c.nullable
-              : c.type === "integer"
-                ? Number.isSafeInteger(v)
-                : c.type === "datetime"
-                  ? typeof v === "string" && Number.isFinite(Date.parse(v))
-                  : typeof v === c.type;
-          }),
-      ),
-    "Invalid table cell or width",
-  );
+export const scientificTableSchema = z.strictObject({ schema: z.literal("adept.table.v1"), columns, rows }).refine(
+  t =>
+    t.rows.every(
+      r =>
+        r.length === t.columns.length &&
+        r.every((v, i) => {
+          const c = t.columns[i];
+          return v === null
+            ? c.nullable
+            : c.type === "integer"
+              ? Number.isSafeInteger(v)
+              : c.type === "datetime"
+                ? typeof v === "string" && Number.isFinite(Date.parse(v))
+                : typeof v === c.type;
+        }),
+    ),
+  "Invalid table cell or width",
+);
 export type ScientificTablePayload = z.infer<typeof scientificTableSchema>;
 export type ScientificPlotPayload = z.infer<typeof scientificPlotSchema>;
 
@@ -1588,16 +1568,16 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
     .refine(
       q =>
         (q.value === null) === !!q.missingReason &&
-        (q.intervalLow == null
-          ? q.intervalHigh == null
-          : q.intervalHigh != null && q.intervalLow <= q.intervalHigh),
+        (q.intervalLow == null ? q.intervalHigh == null : q.intervalHigh != null && q.intervalLow <= q.intervalHigh),
     ),
   z
     .strictObject({
       ...common,
       kind: z.literal("figure"),
       mediaType: z.enum(["image/svg+xml", "image/png", "image/jpeg", "image/webp"]),
-      generator: idText.optional(), generatorVersion:idText.optional(), generatorSourceDigest:sha256Schema.optional(),
+      generator: idText.optional(),
+      generatorVersion: idText.optional(),
+      generatorSourceDigest: sha256Schema.optional(),
       seriesDigest: sha256Schema.optional(),
       xAxis: axis.optional(),
       yAxis: axis.optional(),
@@ -1611,18 +1591,28 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       format: z.enum(["json", "csv", "tsv"]),
       columns,
       rowCount: z.number().int().nonnegative(),
-      blocks:z.array(z.strictObject({digest:sha256Schema,bytes:z.number().int().positive(),rows:z.number().int().positive()})).nonempty().optional(),
+      blocks: z
+        .array(
+          z.strictObject({
+            digest: sha256Schema,
+            bytes: z.number().int().positive(),
+            rows: z.number().int().positive(),
+          }),
+        )
+        .nonempty()
+        .optional(),
       previewRows: rows.optional(),
     })
     .refine(
       a =>
-        (!a.blocks || (a.format==="csv" && a.blocks.reduce((sum,b)=>sum+b.rows,0)===a.rowCount)) && (!a.previewRows ||
-        (a.previewRows.length <= Math.min(20, a.rowCount) &&
-          scientificTableSchema.safeParse({
-            schema: "adept.table.v1",
-            columns: a.columns,
-            rows: a.previewRows,
-          }).success)),
+        (!a.blocks || (a.format === "csv" && a.blocks.reduce((sum, b) => sum + b.rows, 0) === a.rowCount)) &&
+        (!a.previewRows ||
+          (a.previewRows.length <= Math.min(20, a.rowCount) &&
+            scientificTableSchema.safeParse({
+              schema: "adept.table.v1",
+              columns: a.columns,
+              rows: a.previewRows,
+            }).success)),
     ),
   z
     .strictObject({
@@ -1632,17 +1622,16 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       toolchain: idText,
       leanVersion: idText,
       sourceDigest: sha256Schema,
-      reportDigest:sha256Schema.optional(), dependencies:z.array(idText).optional(),
-      status: z.enum(["verified", "blocked","unchecked"]),
+      reportDigest: sha256Schema.optional(),
+      dependencies: z.array(idText).optional(),
+      status: z.enum(["verified", "blocked", "unchecked"]),
       sorryCount: z.number().int().nonnegative(),
       axioms: z.array(idText),
       unapprovedAxioms: z.array(idText),
       usesNativeDecide: z.boolean(),
     })
     .refine(
-      a =>
-        a.status !== "verified" ||
-        (!a.sorryCount && !a.unapprovedAxioms.length && !a.axioms.includes("sorryAx")),
+      a => a.status !== "verified" || (!a.sorryCount && !a.unapprovedAxioms.length && !a.axioms.includes("sorryAx")),
     ),
   z.strictObject({
     ...common,
@@ -1654,8 +1643,19 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
     scalars: z.record(idText, z.number()),
     hyperparameters: z.record(idText, z.unknown()),
     splitDigest: sha256Schema,
-    parameterCount:z.number().int().nonnegative().optional(),
-    definitions:z.record(idText,z.strictObject({id:idText,split:z.enum(["train","validation","test"]),direction:z.enum(["minimize","maximize","neutral"]),unit:idText,seriesId:idText.optional()})).optional(),
+    parameterCount: z.number().int().nonnegative().optional(),
+    definitions: z
+      .record(
+        idText,
+        z.strictObject({
+          id: idText,
+          split: z.enum(["train", "validation", "test"]),
+          direction: z.enum(["minimize", "maximize", "neutral"]),
+          unit: idText,
+          seriesId: idText.optional(),
+        }),
+      )
+      .optional(),
     curvesDigest: sha256Schema.optional(),
   }),
   z
@@ -1664,7 +1664,9 @@ export const typedArtifactRefSchema = z.discriminatedUnion("kind", [
       kind: z.literal("dataset_ref"),
       bytes: z.number().int().nonnegative(),
       packaged: z.boolean(),
-      dataset:z.strictObject({datasetId:idText,revision:z.number().int().positive(),schemaDigest:sha256Schema}).optional(),
+      dataset: z
+        .strictObject({ datasetId: idText, revision: z.number().int().positive(), schemaDigest: sha256Schema })
+        .optional(),
       externalUri: z.string().min(1).optional(),
     })
     .refine(a => a.packaged || !!a.externalUri),
@@ -1683,7 +1685,10 @@ export const resultManifestV2CheckSchema = z.object({
   engine: z.string().trim().max(64).optional(),
   criterion: z.string().trim().min(1).max(1024),
   observed: z.union([z.number().finite(), z.string().max(1024)]).nullable(),
-  expected: z.union([z.number().finite(), z.string().max(1024)]).nullable().optional(),
+  expected: z
+    .union([z.number().finite(), z.string().max(1024)])
+    .nullable()
+    .optional(),
   tolerance: z.number().finite().nonnegative().optional(),
   unit: z.string().max(128).optional(),
   passed: z.boolean(),
@@ -1722,11 +1727,9 @@ export function checkManifestV2ProvenanceInvariants(m: ResultManifestV2): string
 export function assertManifestV2ProvenanceInvariants(m: ResultManifestV2): void {
   const issues = checkManifestV2ProvenanceInvariants(m);
   if (issues.length > 0) {
-    throw new ServiceError(
-      "INVALID_REQUEST",
-      "ResultManifest v2 provenance mismatch: " + issues.join("; "),
-      { issues },
-    );
+    throw new ServiceError("INVALID_REQUEST", "ResultManifest v2 provenance mismatch: " + issues.join("; "), {
+      issues,
+    });
   }
 }
 
@@ -1816,7 +1819,9 @@ export const epistemicNodeRecordSchema = z.object({
           "dependsOn",
           "cites",
           "reviews",
-          "branchedFrom", "historicalReference", "binds_manuscript",
+          "branchedFrom",
+          "historicalReference",
+          "binds_manuscript",
         ]),
         targetId: z.string().trim().min(1).max(256),
         direction: z.enum(["outgoing", "incoming"]).default("outgoing"),
@@ -1860,11 +1865,7 @@ export type ReproducibilityVerification = z.infer<typeof reproducibilityVerifica
 // --- V-06.2 OS Keychain, HostConfig, Permission Policies & Diagnostics ---
 
 export type KeychainBackendKind =
-  | "windows-credman"
-  | "macos-keychain"
-  | "linux-secret-service"
-  | "memory-test"
-  | "none";
+  "windows-credman" | "macos-keychain" | "linux-secret-service" | "memory-test" | "none";
 
 export type AuthSourceKind = "keychain" | "env" | "vendor-cli" | "none";
 
@@ -1978,22 +1979,81 @@ export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
   };
 }
 
+export type DatasetColumn = ScientificTablePayload["columns"][number];
+export type DatasetRevision = {
+  datasetId: string;
+  revision: number;
+  digest: string;
+  schemaDigest: string;
+  columns: DatasetColumn[];
+  rowCount: number;
+  bytes: number;
+  packaged: boolean;
+};
+export type DatasetDescriptor = DatasetRevision & {
+  label: string;
+  author: string;
+  source: string;
+  method: string;
+  license: string;
+  createdAt: string;
+  options: Record<string, unknown>;
+};
+export type TableSourceRef =
+  | Pick<DatasetRevision, "datasetId" | "revision" | "digest">
+  | { attemptId: string; artifactId: string; digest: string };
+export type TableQuery = {
+  source: TableSourceRef;
+  rowRange?: [number, number];
+  xRange?: [number, number];
+  offset?: number;
+  columns?: string[];
+  filters?: { id: string; op: string; value?: string | number }[];
+  sort?: { id: string; desc: boolean }[];
+  search?: string;
+};
+export type TablePage = { offset: number; total: number; rows: ScientificTablePayload["rows"] };
+export type TableStatistics = Record<string, Record<string, number | null>>;
+export type PlotSpecification = TableQuery & {
+  x: string;
+  y: string;
+  ys?: string[];
+  sigma?: string;
+  low?: string;
+  high?: string;
+};
+export type PlotViewport = { x: [number, number]; y: [number, number] };
+export type PlotQueryResult = { rows: TablePage["rows"]; fields: string[]; total: number };
+export type CalibrationSpec = PlotSpecification & { model: "linear" | "quadratic" | "power" | "exponential" };
+export type CalibrationReport = {
+  parameters: number[];
+  covariance: number[][];
+  n: number;
+  rmse: number;
+  chi2: number | null;
+  reducedChi2: number | null;
+  selectionDigest: string;
+};
+export type FigureExportSpec = {
+  profile: "view" | "publication";
+  format: "svg" | "png" | "pdf" | "csv";
+  width: number;
+  height: number;
+  dpi: number;
+};
+export type DataOperation = { id: string; state: string; rows: number };
 
-
-
-export type DatasetColumn=ScientificTablePayload["columns"][number]
-export type DatasetRevision={datasetId:string;revision:number;digest:string;schemaDigest:string;columns:DatasetColumn[];rowCount:number;bytes:number;packaged:boolean}
-export type DatasetDescriptor=DatasetRevision & {label:string;author:string;source:string;method:string;license:string;createdAt:string;options:Record<string,unknown>}
-export type TableSourceRef=Pick<DatasetRevision,"datasetId"|"revision"|"digest">|{attemptId:string;artifactId:string;digest:string}
-export type TableQuery={source:TableSourceRef;rowRange?:[number,number];xRange?:[number,number];offset?:number;columns?:string[];filters?:{id:string;op:string;value?:string|number}[];sort?:{id:string;desc:boolean}[];search?:string}
-export type TablePage={offset:number;total:number;rows:ScientificTablePayload["rows"]}
-export type TableStatistics=Record<string,Record<string,number|null>>
-export type PlotSpecification=TableQuery & {x:string;y:string;ys?:string[];sigma?:string;low?:string;high?:string}
-export type PlotViewport={x:[number,number];y:[number,number]}
-export type PlotQueryResult={rows:TablePage["rows"];fields:string[];total:number}
-export type CalibrationSpec=PlotSpecification & {model:"linear"|"quadratic"|"power"|"exponential"}
-export type CalibrationReport={parameters:number[];covariance:number[][];n:number;rmse:number;chi2:number|null;reducedChi2:number|null;selectionDigest:string}
-export type FigureExportSpec={profile:"view"|"publication";format:"svg"|"png"|"pdf"|"csv";width:number;height:number;dpi:number}
-export type DataOperation={id:string;state:string;rows:number}
-
-export const publicationEvents = ["ManuscriptCreated", "ManuscriptRevisionCommitted", "ManuscriptArchived", "ManuscriptRestored", "ManuscriptUpdateProposed", "ManuscriptUpdateDecided", "CitationRevisionRecorded", "CitationReadingConfirmed", "PublicationExported", "ComparisonSnapshotCreated", "ResearchBranchCreated", "LibraryAttachmentRegistered"];
+export const publicationEvents = [
+  "ManuscriptCreated",
+  "ManuscriptRevisionCommitted",
+  "ManuscriptArchived",
+  "ManuscriptRestored",
+  "ManuscriptUpdateProposed",
+  "ManuscriptUpdateDecided",
+  "CitationRevisionRecorded",
+  "CitationReadingConfirmed",
+  "PublicationExported",
+  "ComparisonSnapshotCreated",
+  "ResearchBranchCreated",
+  "LibraryAttachmentRegistered",
+];

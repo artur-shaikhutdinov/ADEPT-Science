@@ -128,11 +128,17 @@ test("matchShortcut uses physical e.code so EN and RU layouts work identically",
     "thread-search",
   );
   assert.equal(
-    matchShortcut({ code: "Backslash", key: "\\", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false),
+    matchShortcut(
+      { code: "Backslash", key: "\\", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false },
+      false,
+    ),
     "toggle-right-rail",
   );
   assert.equal(
-    matchShortcut({ code: "ArrowLeft", key: "ArrowLeft", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, false),
+    matchShortcut(
+      { code: "ArrowLeft", key: "ArrowLeft", ctrlKey: false, metaKey: false, altKey: true, shiftKey: false },
+      false,
+    ),
     "nav-back",
   );
 });

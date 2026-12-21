@@ -10,12 +10,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
-import {
-  createLoopbackWsServer,
-  HostClient,
-  readHostConnectionInfo,
-  type WsPeer,
-} from "../apps/server/src/index.ts";
+import { createLoopbackWsServer, HostClient, readHostConnectionInfo, type WsPeer } from "../apps/server/src/index.ts";
 import type { RpcReqFrame, RpcResFrame } from "../packages/contracts/src/index.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -51,7 +46,12 @@ export async function cli(
   }
 }
 
-export async function hostCall(hostDir: string, method: string, params: Record<string, unknown> = {}, projectId?: string) {
+export async function hostCall(
+  hostDir: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  projectId?: string,
+) {
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
     return await client.request(method, params, projectId ? { projectId } : undefined);

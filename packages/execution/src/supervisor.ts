@@ -173,8 +173,7 @@ export class ScriptSupervisor {
           outcome: "unknown",
           exitCode: null,
           signal: null,
-          reason:
-            "Service restarted before attempt completion could be verified; start a new attempt ID to rerun",
+          reason: "Service restarted before attempt completion could be verified; start a new attempt ID to rerun",
           ...(job.sandbox ? { sandbox: job.sandbox } : {}),
         },
       });
@@ -271,20 +270,14 @@ export class ScriptSupervisor {
       });
     }
     if (this.project.jobs.has(spec.attemptId)) {
-      throw new ServiceError(
-        "ATTEMPT_ACTIVE",
-        "Attempt ID already exists in project history; use a new attempt ID",
-        { attemptId: spec.attemptId, outcome: existingTerminal?.outcome ?? "incomplete" },
-      );
+      throw new ServiceError("ATTEMPT_ACTIVE", "Attempt ID already exists in project history; use a new attempt ID", {
+        attemptId: spec.attemptId,
+        outcome: existingTerminal?.outcome ?? "incomplete",
+      });
     }
 
     // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
-    const snapshot = captureFrozenSnapshot(
-      this.project,
-      wsRoot,
-      spec.entrypointPath,
-      spec.inputPaths ?? [],
-    );
+    const snapshot = captureFrozenSnapshot(this.project, wsRoot, spec.entrypointPath, spec.inputPaths ?? []);
 
     const attemptDir = path.join(this.attemptsRoot, spec.attemptId);
     const attemptIn = path.join(attemptDir, "in");
@@ -558,16 +551,10 @@ export class ScriptSupervisor {
     if (rt) this.writeStateFile(attemptId, { ...rt, state: "cancelling" });
 
     this.terminateTree(run, false);
-    const graceful = await Promise.race([
-      run.done.then(() => true),
-      delay(2500).then(() => false),
-    ]);
+    const graceful = await Promise.race([run.done.then(() => true), delay(2500).then(() => false)]);
     if (!graceful) {
       this.terminateTree(run, true);
-      const forced = await Promise.race([
-        run.done.then(() => true),
-        delay(5000).then(() => false),
-      ]);
+      const forced = await Promise.race([run.done.then(() => true), delay(5000).then(() => false)]);
       if (!forced) {
         throw new ServiceError("CANCEL_BLOCKED", "Process tree did not exit after SIGKILL", {
           attemptId,
@@ -596,12 +583,8 @@ export class ScriptSupervisor {
 
     const stdoutPath = path.join(this.attemptsRoot, attemptId, "spool.stdout");
     const stderrPath = path.join(this.attemptsRoot, attemptId, "spool.stderr");
-    const stdoutCommitted = chunks
-      .filter(c => c.stream === "stdout")
-      .reduce((s, c) => s + c.byteLength, 0);
-    const stderrCommitted = chunks
-      .filter(c => c.stream === "stderr")
-      .reduce((s, c) => s + c.byteLength, 0);
+    const stdoutCommitted = chunks.filter(c => c.stream === "stdout").reduce((s, c) => s + c.byteLength, 0);
+    const stderrCommitted = chunks.filter(c => c.stream === "stderr").reduce((s, c) => s + c.byteLength, 0);
     const stdoutBytes = fs.existsSync(stdoutPath)
       ? Math.max(fs.statSync(stdoutPath).size, stdoutCommitted)
       : stdoutCommitted;

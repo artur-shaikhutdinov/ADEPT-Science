@@ -57,7 +57,11 @@ test("independent clients replay 100,000 exact lines and cancel the worker and g
         await pause(10);
       }
       assert.equal(cursor, 100000);
-      for (let n = 0; n < 100 && (await client.request("jobs.status", {}, { projectId: opened.projectId })).state === "running"; n++) {
+      for (
+        let n = 0;
+        n < 100 && (await client.request("jobs.status", {}, { projectId: opened.projectId })).state === "running";
+        n++
+      ) {
         await pause(20);
       }
       assert.equal(cli("job").state, "completed");

@@ -22,7 +22,7 @@ function fixture(t) {
   }
   return { call, dir, p, root, load };
 }
-test("directory copy verifies all bytes and excludes local links", async (t) => {
+test("directory copy verifies all bytes and excludes local links", async t => {
   const { p, dir, load } = fixture(t);
   const file = path.join(dir, "data.csv");
   fs.writeFileSync(file, "x,y\n1,2\n");

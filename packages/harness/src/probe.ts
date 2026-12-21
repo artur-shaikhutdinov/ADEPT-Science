@@ -54,19 +54,13 @@ export function resolveExecutable(
 
   // Special project-local Kimi CLI support under .tools/node_modules
   if (nameOrPath === "kimi") {
-    const localKimi = path.resolve(
-      ".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs",
-    );
+    const localKimi = path.resolve(".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
     if (fs.existsSync(localKimi)) return localKimi;
   }
 
   const isAbs = path.isAbsolute(nameOrPath);
   const exts =
-    process.platform === "win32"
-      ? /\.[a-z0-9]+$/i.test(nameOrPath)
-        ? [""]
-        : [".exe", ".cmd", ".bat", ".mjs"]
-      : [""];
+    process.platform === "win32" ? (/\.[a-z0-9]+$/i.test(nameOrPath) ? [""] : [".exe", ".cmd", ".bat", ".mjs"]) : [""];
 
   if (isAbs) {
     for (const ext of exts) {
@@ -178,10 +172,7 @@ function detectAuth(
   }
   const authFilesById: Record<string, string[]> = {
     codex: [path.join(home, ".codex", "auth.json")],
-    "claude-code": [
-      path.join(home, ".claude", ".credentials.json"),
-      path.join(home, ".claude.json"),
-    ],
+    "claude-code": [path.join(home, ".claude", ".credentials.json"), path.join(home, ".claude.json")],
     opencode: [
       path.join(home, ".local", "share", "opencode", "auth.json"),
       path.join(home, ".local", "share", "opencode", "opencode.db"),
@@ -241,9 +232,10 @@ function detectAuth(
   };
 }
 
-export function capabilitiesForTransport(
-  transport: HarnessTransportKind | null,
-): { capabilities: HarnessCapabilities; degraded: HarnessDegradedControl[] } {
+export function capabilitiesForTransport(transport: HarnessTransportKind | null): {
+  capabilities: HarnessCapabilities;
+  degraded: HarnessDegradedControl[];
+} {
   if (transport === "acp") {
     return {
       capabilities: {
@@ -299,7 +291,11 @@ export function capabilitiesForTransport(
         rawWireInspection: true,
       },
       degraded: [
-        { control: "approvals", reason: "Native stream-json print mode has no interactive approval callback; install ACP bridge for interactive approvals" },
+        {
+          control: "approvals",
+          reason:
+            "Native stream-json print mode has no interactive approval callback; install ACP bridge for interactive approvals",
+        },
         { control: "steering", reason: "Stream-json mode does not support mid-turn steering" },
         { control: "resume", reason: "Install ACP bridge for stateful session resume" },
         { control: "subagents", reason: "Sub-agent delegation is orchestrated by ADEPT host sessions" },
@@ -323,10 +319,7 @@ export function capabilitiesForTransport(
   };
 }
 
-export function probeHarnessProfile(
-  profile: HarnessProfile,
-  opts: ProbeEnv = {},
-): HarnessProbeResult {
+export function probeHarnessProfile(profile: HarnessProfile, opts: ProbeEnv = {}): HarnessProbeResult {
   const env = opts.env ?? process.env;
   const home = opts.homeDir ?? os.homedir();
   const checkVersion = opts.checkVersion ?? true;
@@ -334,8 +327,8 @@ export function probeHarnessProfile(
 
   const primaryPath = resolveExecutable(profile.executable, profile.searchSubdirs, opts);
   const nativePath = hasSeparateBridge
-    ? resolveExecutable(profile.nativeBinary!, profile.searchSubdirs, opts) ??
-      detectNativeAppInstall(profile, home, env)
+    ? (resolveExecutable(profile.nativeBinary!, profile.searchSubdirs, opts) ??
+      detectNativeAppInstall(profile, home, env))
     : primaryPath;
   const fallbackPath = profile.fallbackExecutable
     ? resolveExecutable(profile.fallbackExecutable, profile.searchSubdirs, opts)
@@ -398,9 +391,7 @@ export function probeHarnessProfile(
   const auth = detectAuth(profile, home, env, opts.keychainRefs);
   const resolvedExecutableForDigest =
     (effectiveTransport === profile.fallbackTransport ? fallbackPath : primaryPath) ?? cliPath;
-  const executableDigest = resolvedExecutableForDigest
-    ? computeExecutableDigest(resolvedExecutableForDigest)
-    : null;
+  const executableDigest = resolvedExecutableForDigest ? computeExecutableDigest(resolvedExecutableForDigest) : null;
   const { capabilities, degraded } = capabilitiesForTransport(effectiveTransport);
   const degradedControls = [...degraded];
   if (bridgeStatus === "missing" && cliStatus === "found") {

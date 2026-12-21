@@ -1,13 +1,21 @@
-import {attachmentRpc,importPdf} from "./libraryFiles.ts";
-import {compilePaper,texStatus} from "./texRuntime.ts";
-import {oscillatorInputs} from "../../../packages/science/src/worker.ts";
-import {Zotero} from "./zotero.ts";
-import {paperLab} from "./paperLab.ts";
-import {gallery} from "./gallery.ts";
-import {compareTables,recoverDataStaging,hasActiveData,moveSnapshot,dataRpc,rerunCalibration,sampleCalibration} from "./data.ts";
+import { attachmentRpc, importPdf } from "./libraryFiles.ts";
+import { compilePaper, texStatus } from "./texRuntime.ts";
+import { oscillatorInputs } from "../../../packages/science/src/worker.ts";
+import { Zotero } from "./zotero.ts";
+import { paperLab } from "./paperLab.ts";
+import { gallery } from "./gallery.ts";
+import {
+  compareTables,
+  recoverDataStaging,
+  hasActiveData,
+  moveSnapshot,
+  dataRpc,
+  rerunCalibration,
+  sampleCalibration,
+} from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
-import {paperRpc} from "./paper.ts";
-import {researchRpc} from "./manuscript.ts";
+import { paperRpc } from "./paper.ts";
+import { researchRpc } from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -72,10 +80,7 @@ import {
   type ProbeEnv,
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
-import {
-  resolveMockAgentScript,
-  runHarnessConformance,
-} from "../../../packages/harness-conformance/src/index.ts";
+import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
@@ -140,9 +145,10 @@ export function resolveHostDir(explicit?: string): string {
 
 export function hostIpcAddress(hostDir: string): string {
   const real = fs.existsSync(hostDir) ? fs.realpathSync(hostDir) : path.resolve(hostDir);
-  const key = digest(
-    (process.platform === "win32" ? real.toLowerCase() : real) + "|" + os.userInfo().username,
-  ).slice(0, 32);
+  const key = digest((process.platform === "win32" ? real.toLowerCase() : real) + "|" + os.userInfo().username).slice(
+    0,
+    32,
+  );
   return process.platform === "win32"
     ? `\\\\.\\pipe\\adept-host-${key}`
     : path.join(os.tmpdir(), `adept-host-${key}.sock`);
@@ -194,7 +200,7 @@ export class HostServer {
   private readonly modelHealth: ModelHealthStore;
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
-  private readonly texRuns = new Map<string,AbortController>();
+  private readonly texRuns = new Map<string, AbortController>();
   private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
@@ -232,7 +238,11 @@ export class HostServer {
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
-    this.zotero=new Zotero(new OsKeychainStore(path.join(this.hostDir,"bibliography")), fetch, path.join(this.hostDir,"zotero-receipts.sqlite"));
+    this.zotero = new Zotero(
+      new OsKeychainStore(path.join(this.hostDir, "bibliography")),
+      fetch,
+      path.join(this.hostDir, "zotero-receipts.sqlite"),
+    );
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
   }
 
@@ -415,21 +425,31 @@ export class HostServer {
     throw new ServiceError("PROJECT_NOT_OPEN", "Project is not open in host: " + projectIdOrRoot);
   }
 
-  private readonly paperProject = (id:string) => this.projects.get(id)?.project;
+  private readonly paperProject = (id: string) => this.projects.get(id)?.project;
 
   private inboxFor(rt: ProjectRuntime) {
-    const items = [...rt.project.pendingInboxItems(), ...paperInbox(rt.project,this.paperProject,
-      JSON.stringify([...this.projects.values()].map(x=>[x.projectId,x.project.events.length])))];
+    const items = [
+      ...rt.project.pendingInboxItems(),
+      ...paperInbox(
+        rt.project,
+        this.paperProject,
+        JSON.stringify([...this.projects.values()].map(x => [x.projectId, x.project.events.length])),
+      ),
+    ];
     if (rt.root !== path.join(this.hostDir, "samples", "scientific-artifact-gallery")) return items;
-    return items.filter(item => item.kind !== "review" || !item.targetAttemptId ||
-      rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true);
+    return items.filter(
+      item =>
+        item.kind !== "review" ||
+        !item.targetAttemptId ||
+        rt.project.results.get(item.targetAttemptId)?.metadata?.educational !== true,
+    );
   }
 
   private listProjectsSummary() {
     return [...this.projects.values()].map(rt => ({
       projectId: rt.projectId,
       root: rt.root,
-      linkedManuscriptLab:rt.root===path.join(this.hostDir,"samples","linked-manuscript-lab"),
+      linkedManuscriptLab: rt.root === path.join(this.hostDir, "samples", "linked-manuscript-lab"),
       sequence: rt.project.events.length,
       activeRuns: rt.supervisor.hasActive(),
       activeTurns: rt.harness.hasActiveTurns(),
@@ -540,7 +560,12 @@ export class HostServer {
       project.close();
       throw new ServiceError("PROJECT_ID_CONFLICT", "Another open directory has the same project ID");
     }
-    try {recoverDataStaging(project)} catch(error){project.close();throw error}
+    try {
+      recoverDataStaging(project);
+    } catch (error) {
+      project.close();
+      throw error;
+    }
     const supervisor = new ScriptSupervisor(project, resolved);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
@@ -652,7 +677,8 @@ export class HostServer {
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
     if (
-      hasActiveData(rt.project) || rt.demoBusy ||
+      hasActiveData(rt.project) ||
+      rt.demoBusy ||
       rt.supervisor.hasActive() ||
       rt.harness.hasActiveTurns() ||
       ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
@@ -684,11 +710,9 @@ export class HostServer {
 
     if (req.method === "host.hello") {
       if (p.protocolVersion !== PROTOCOL_VERSION) {
-        throw new ServiceError(
-          "PROTOCOL_UNSUPPORTED",
-          `Unsupported protocol version: ${String(p.protocolVersion)}`,
-          { supported: [PROTOCOL_VERSION] },
-        );
+        throw new ServiceError("PROTOCOL_UNSUPPORTED", `Unsupported protocol version: ${String(p.protocolVersion)}`, {
+          supported: [PROTOCOL_VERSION],
+        });
       }
       if (!sessionTokenMatches(p.token, this.token)) {
         throw new ServiceError("UNAUTHORIZED", "Invalid host session token");
@@ -709,200 +733,301 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
-    if(req.method==="graph.artifact.lineage"){
-      const project=this.requireProject(projectId).project
-      const m=project.results.get(p.attemptId)
-      if(!m?.artifacts.some(a=>a.artifactId===p.artifactId&&a.digest===p.digest))throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
-      return project.lineage("artifact:"+encodeURIComponent(p.attemptId)+":"+encodeURIComponent(p.artifactId))
+    if (req.method === "graph.artifact.lineage") {
+      const project = this.requireProject(projectId).project;
+      const m = project.results.get(p.attemptId);
+      if (!m?.artifacts.some(a => a.artifactId === p.artifactId && a.digest === p.digest))
+        throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact");
+      return project.lineage("artifact:" + encodeURIComponent(p.attemptId) + ":" + encodeURIComponent(p.artifactId));
     }
-    if(req.method==="comparison.cancel")return dataRpc(this.requireProject(projectId).project,"data.operation.cancel",p)
-    if(req.method==="graph.artifacts.list"||req.method==="graph.artifact.describe"){
-      const project=this.requireProject(projectId).project
-      const items=[]
-      for(const [attemptId,m] of project.results){
-        if(p.attemptId&&attemptId!==p.attemptId)continue
-        for(const a of m.artifacts){
-          if(req.method==="graph.artifact.describe"){
-            if(attemptId===p.attemptId&&a.artifactId===p.artifactId&&a.digest===p.digest)return {artifact:a,lineage:project.lineage(attemptId)}
-            continue
+    if (req.method === "comparison.cancel")
+      return dataRpc(this.requireProject(projectId).project, "data.operation.cancel", p);
+    if (req.method === "graph.artifacts.list" || req.method === "graph.artifact.describe") {
+      const project = this.requireProject(projectId).project;
+      const items = [];
+      for (const [attemptId, m] of project.results) {
+        if (p.attemptId && attemptId !== p.attemptId) continue;
+        for (const a of m.artifacts) {
+          if (req.method === "graph.artifact.describe") {
+            if (attemptId === p.attemptId && a.artifactId === p.artifactId && a.digest === p.digest)
+              return { artifact: a, lineage: project.lineage(attemptId) };
+            continue;
           }
-          items.push({projectId:project.projectId,attemptId,inputRevision:m.attempt.inputRevision,artifactId:a.artifactId,digest:a.digest,label:a.label,kind:a.kind})
+          items.push({
+            projectId: project.projectId,
+            attemptId,
+            inputRevision: m.attempt.inputRevision,
+            artifactId: a.artifactId,
+            digest: a.digest,
+            label: a.label,
+            kind: a.kind,
+          });
         }
       }
-      if(req.method==="graph.artifact.describe")throw new ServiceError("ARTIFACT_NOT_FOUND","Unknown artifact")
-      const offset=Math.max(0,Number(p.offset)||0)
-      return {items:items.slice(offset,offset+200),total:items.length}
+      if (req.method === "graph.artifact.describe") throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact");
+      const offset = Math.max(0, Number(p.offset) || 0);
+      return { items: items.slice(offset, offset + 200), total: items.length };
     }
-    if(["comparison.page","comparison.export","comparison.release"].includes(req.method))
-      return compareTables(this.requireProject(projectId).project,[],req.method,p,conn.transport==="ipc")
-    if(req.method==="comparison.snapshot.list"){
-      return this.requireProject(projectId).project.events
-        .filter(e=>e.type==="ComparisonSnapshotCreated")
-        .map(e=>({snapshotId:e.data.digest,sequence:e.seq,label:e.data.label}))
+    if (["comparison.page", "comparison.export", "comparison.release"].includes(req.method))
+      return compareTables(this.requireProject(projectId).project, [], req.method, p, conn.transport === "ipc");
+    if (req.method === "comparison.snapshot.list") {
+      return this.requireProject(projectId)
+        .project.events.filter(e => e.type === "ComparisonSnapshotCreated")
+        .map(e => ({ snapshotId: e.data.digest, sequence: e.seq, label: e.data.label }));
     }
-    if(req.method==="comparison.snapshot.sources"){
-      const {report}=lookupSnapshot(this.requireProject(projectId).project,p)
-      const sides=report.refs.map((ref:any,index:number)=>{
-        const binding=report.evidence?.[index]?.binding
-        if(!binding) return {state:"unresolved"}
-        const rt=this.projects.get(ref.projectId)
-        if(!rt || rt.project.projectId!==ref.projectId) return {state:"missing_source"}
-        return refreshComparisonSide(rt.project,binding)
-      })
-      return {sides}
+    if (req.method === "comparison.snapshot.sources") {
+      const { report } = lookupSnapshot(this.requireProject(projectId).project, p);
+      const sides = report.refs.map((ref: any, index: number) => {
+        const binding = report.evidence?.[index]?.binding;
+        if (!binding) return { state: "unresolved" };
+        const rt = this.projects.get(ref.projectId);
+        if (!rt || rt.project.projectId !== ref.projectId) return { state: "missing_source" };
+        return refreshComparisonSide(rt.project, binding);
+      });
+      return { sides };
     }
-    if(req.method==="comparison.snapshot.get"||req.method==="comparison.snapshot.verify"){
-      const snapshot=lookupSnapshot(this.requireProject(projectId).project,p)
-      return req.method==="comparison.snapshot.get"?snapshot:{snapshotId:snapshot.snapshotId,integrity:"verified"}
+    if (req.method === "comparison.snapshot.get" || req.method === "comparison.snapshot.verify") {
+      const snapshot = lookupSnapshot(this.requireProject(projectId).project, p);
+      return req.method === "comparison.snapshot.get"
+        ? snapshot
+        : { snapshotId: snapshot.snapshotId, integrity: "verified" };
     }
-    if(["graph.compare.v2","comparison.prepare","comparison.resolve","comparison.snapshot.create"].includes(req.method)){
-      const owner=this.requireProject(projectId).project
-      const input=req.method==="comparison.snapshot.create"?snapshotInput.parse(p):null
-      if(input){
-        const prior=replaySnapshot(owner,requestId,input)
-        if(prior)return prior
+    if (
+      ["graph.compare.v2", "comparison.prepare", "comparison.resolve", "comparison.snapshot.create"].includes(
+        req.method,
+      )
+    ) {
+      const owner = this.requireProject(projectId).project;
+      const input = req.method === "comparison.snapshot.create" ? snapshotInput.parse(p) : null;
+      if (input) {
+        const prior = replaySnapshot(owner, requestId, input);
+        if (prior) return prior;
       }
-      const refs=input?.refs??p.refs
-      if(!Array.isArray(refs)||refs.length!==2)throw new ServiceError("INVALID_REQUEST","Select two resources")
-      const projects=refs.map(ref=>{
-        const project=this.requireProject(ref.projectId).project
-        if(project.projectId!==ref.projectId)throw new ServiceError("PROJECT_MISMATCH","Use project ID")
-        return project
-      })
-      const sides=projects.map((project,i)=>{
-        const ref=refs[i]
-        if(ref.datasetId)return null
-        const m=project.results.get(ref.attemptId)
-        const artifact=m?.artifacts.find(a=>a.artifactId===ref.artifactId&&a.digest===ref.digest)
-        if(!artifact||ref.inputRevision!==m.attempt.inputRevision) throw new ServiceError("ARTIFACT_NOT_FOUND","Resource changed")
-        return {artifact, status:project.compare(ref.attemptId,ref.attemptId).left}
-      })
-      for(const [i,side] of sides.entries())if(!side){
-        const d=await dataRpc(projects[i],"dataset.get",{source:refs[i]})
-        if(d.schemaDigest!==refs[i].schemaDigest)throw new ServiceError("INVALID_REQUEST","Dataset schema mismatch")
-        sides[i]={artifact:{...d,kind:"table"},status:null}
+      const refs = input?.refs ?? p.refs;
+      if (!Array.isArray(refs) || refs.length !== 2) throw new ServiceError("INVALID_REQUEST", "Select two resources");
+      const projects = refs.map(ref => {
+        const project = this.requireProject(ref.projectId).project;
+        if (project.projectId !== ref.projectId) throw new ServiceError("PROJECT_MISMATCH", "Use project ID");
+        return project;
+      });
+      const sides = projects.map((project, i) => {
+        const ref = refs[i];
+        if (ref.datasetId) return null;
+        const m = project.results.get(ref.attemptId);
+        const artifact = m?.artifacts.find(a => a.artifactId === ref.artifactId && a.digest === ref.digest);
+        if (!artifact || ref.inputRevision !== m.attempt.inputRevision)
+          throw new ServiceError("ARTIFACT_NOT_FOUND", "Resource changed");
+        return { artifact, status: project.compare(ref.attemptId, ref.attemptId).left };
+      });
+      for (const [i, side] of sides.entries())
+        if (!side) {
+          const d = await dataRpc(projects[i], "dataset.get", { source: refs[i] });
+          if (d.schemaDigest !== refs[i].schemaDigest)
+            throw new ServiceError("INVALID_REQUEST", "Dataset schema mismatch");
+          sides[i] = { artifact: { ...d, kind: "table" }, status: null };
+        }
+      const identity = (ref: any) =>
+        JSON.stringify(
+          ref.datasetId
+            ? [ref.projectId, "dataset", ref.datasetId, ref.revision]
+            : [ref.projectId, "artifact", ref.attemptId, ref.artifactId],
+        );
+      if (identity(refs[0]) === identity(refs[1]))
+        throw new ServiceError("INVALID_REQUEST", "Select distinct resources");
+      const [a, b]: any[] = sides.map(s => s.artifact);
+      const blocker = comparisonBlocker(sides.map(s => s.status));
+      const allowed = !blocker;
+      const report: any = {
+        schema: "adept.comparison.v2",
+        ownerProjectId: owner.projectId,
+        refs,
+        sequence: projects.map(x => x.events.length),
+        statuses: sides.map(s => s.status),
+        allowed,
+      };
+      if (blocker) report.reason = blocker;
+      if (a.kind === b.kind && a.kind === "quantity" && allowed) {
+        if (a.value == null || b.value == null) report.reason = "missing_value";
+        else if (!(a.semanticId && a.semanticId === b.semanticId) && !p.confirmed) report.reason = "confirm_semantics";
+        else report.quantity = (await this.science.call<any>("quantity.compare", { pairs: [[a, b]] })).items[0];
       }
-      const identity = (ref: any) => JSON.stringify(ref.datasetId
-        ? [ref.projectId, "dataset", ref.datasetId, ref.revision]
-        : [ref.projectId, "artifact", ref.attemptId, ref.artifactId])
-      if(identity(refs[0])===identity(refs[1]))throw new ServiceError("INVALID_REQUEST","Select distinct resources")
-      const [a,b]:any[]=sides.map(s=>s.artifact)
-      const blocker=comparisonBlocker(sides.map(s=>s.status))
-      const allowed=!blocker
-      const report:any={schema:"adept.comparison.v2",ownerProjectId:owner.projectId,refs,sequence:projects.map(x=>x.events.length),statuses:sides.map(s=>s.status),allowed}
-      if(blocker)report.reason=blocker
-      if(a.kind===b.kind&&a.kind==="quantity"&&allowed){
-        if(a.value==null||b.value==null)report.reason="missing_value"
-        else if(!(a.semanticId&&a.semanticId===b.semanticId)&&!p.confirmed)report.reason="confirm_semantics"
-        else report.quantity=(await this.science.call<any>("quantity.compare",{pairs:[[a,b]]})).items[0]
-      }
-      if (allowed && p.query && [a.kind,b.kind].includes("figure") && [a.kind,b.kind].includes("table")) {
+      if (allowed && p.query && [a.kind, b.kind].includes("figure") && [a.kind, b.kind].includes("table")) {
         const i = a.kind === "figure" ? 0 : 1;
-        const fig = i === 0 ? a : b, table = i === 0 ? b : a;
-        const {seriesId, x, y, confirmAxes} = p.query;
-        if (!fig.seriesDigest || !fig.xAxis || !fig.yAxis || !seriesId || x===y || !confirmAxes)
+        const fig = i === 0 ? a : b,
+          table = i === 0 ? b : a;
+        const { seriesId, x, y, confirmAxes } = p.query;
+        if (!fig.seriesDigest || !fig.xAxis || !fig.yAxis || !seriesId || x === y || !confirmAxes)
           throw new ServiceError("INVALID_REQUEST", "Confirm numeric axes and select a series");
-        for (const [id, axis] of [[x,fig.xAxis],[y,fig.yAxis]]) {
-          const col = table.columns.find(c=>c.id===id);
-          if (!col || !["integer","number"].includes(col.type) ||
-              (col.semanticId && axis.semanticId && col.semanticId !== axis.semanticId))
-            throw new ServiceError("INVALID_REQUEST","Incompatible axis or column");
+        for (const [id, axis] of [
+          [x, fig.xAxis],
+          [y, fig.yAxis],
+        ]) {
+          const col = table.columns.find(c => c.id === id);
+          if (
+            !col ||
+            !["integer", "number"].includes(col.type) ||
+            (col.semanticId && axis.semanticId && col.semanticId !== axis.semanticId)
+          )
+            throw new ServiceError("INVALID_REQUEST", "Incompatible axis or column");
         }
-        const pair = (name,id) => i===0 ? [name,id] : [id,name];
-        report.query = {seriesId,x,y,confirmAxes:true,keys:[pair("x",x)],columns:[pair("y",y)]};
+        const pair = (name, id) => (i === 0 ? [name, id] : [id, name]);
+        report.query = { seriesId, x, y, confirmAxes: true, keys: [pair("x", x)], columns: [pair("y", y)] };
         report.seriesDigest = fig.seriesDigest;
-        report.axes = [fig.xAxis,fig.yAxis];
-        report.table = await compareTables(owner,projects,req.method,{...p,query:report.query});
+        report.axes = [fig.xAxis, fig.yAxis];
+        report.table = await compareTables(owner, projects, req.method, { ...p, query: report.query });
       }
-      if(a.kind==="table"&&b.kind==="table"&&allowed&&p.query){
-        report.columns=[a.columns,b.columns]
-        report.query=p.query
-        report.table=await compareTables(owner,projects,req.method,p)
+      if (a.kind === "table" && b.kind === "table" && allowed && p.query) {
+        report.columns = [a.columns, b.columns];
+        report.query = p.query;
+        report.table = await compareTables(owner, projects, req.method, p);
       }
-      if(input){
-        try{
-          if(projects.some((project,i)=>project.events.length!==report.sequence[i]))
-            throw Error("Source changed during comparison")
-          report.evidence=input.refs.map((ref:any,i)=>ref.attemptId?snapshotEvidence(projects[i],ref):null)
-          return storeSnapshot(owner,requestId!,input,report)
-        }finally{
-          if(report.table?.token)await compareTables(owner,[],"comparison.release",{token:report.table.token})
+      if (input) {
+        try {
+          if (projects.some((project, i) => project.events.length !== report.sequence[i]))
+            throw Error("Source changed during comparison");
+          report.evidence = input.refs.map((ref: any, i) =>
+            ref.attemptId ? snapshotEvidence(projects[i], ref) : null,
+          );
+          return storeSnapshot(owner, requestId!, input, report);
+        } finally {
+          if (report.table?.token) await compareTables(owner, [], "comparison.release", { token: report.table.token });
         }
       }
-      return report
+      return report;
     }
-    if(req.method==="plot.convertAxes"){
-      const pairs=["xAxis","yAxis"].flatMap(k=>[0,1].map(value=>[{unit:String(p.left[k].unit),value:0},{unit:String(p.right[k].unit),value}]))
-      const {items}=await this.science.call<any>("quantity.compare",{pairs})
-      if(items.some(a=>!a.unitsCompatible))return null
-      return [0,2].map(i=>({offset:items[i].convertedRight,scale:items[i+1].convertedRight-items[i].convertedRight}))
+    if (req.method === "plot.convertAxes") {
+      const pairs = ["xAxis", "yAxis"].flatMap(k =>
+        [0, 1].map(value => [
+          { unit: String(p.left[k].unit), value: 0 },
+          { unit: String(p.right[k].unit), value },
+        ]),
+      );
+      const { items } = await this.science.call<any>("quantity.compare", { pairs });
+      if (items.some(a => !a.unitsCompatible)) return null;
+      return [0, 2].map(i => ({
+        offset: items[i].convertedRight,
+        scale: items[i + 1].convertedRight - items[i].convertedRight,
+      }));
     }
-    if(req.method.startsWith("library.attachment.")){
-      const project=this.requireProject(projectId).project
-      if(req.method==="library.attachment.import"){
-        if(conn.transport!=="ipc"||!requestId)throw new ServiceError("UNAUTHORIZED","Local PDF import requires a request ID")
-        if(typeof p.file!=="string"||!fs.lstatSync(p.file).isFile())throw Error("Expected regular file")
-        return importPdf(project,fs.createReadStream(p.file),{citationId:p.citationId,expectedRevision:p.expectedRevision},requestId)
+    if (req.method.startsWith("library.attachment.")) {
+      const project = this.requireProject(projectId).project;
+      if (req.method === "library.attachment.import") {
+        if (conn.transport !== "ipc" || !requestId)
+          throw new ServiceError("UNAUTHORIZED", "Local PDF import requires a request ID");
+        if (typeof p.file !== "string" || !fs.lstatSync(p.file).isFile()) throw Error("Expected regular file");
+        return importPdf(
+          project,
+          fs.createReadStream(p.file),
+          { citationId: p.citationId, expectedRevision: p.expectedRevision },
+          requestId,
+        );
       }
-      return attachmentRpc(project,req.method,p)
+      return attachmentRpc(project, req.method, p);
     }
-    if(req.method==="tex.status") return texStatus()
-    if (req.method==="manuscript.export" && conn.transport!=="ipc") throw new ServiceError("UNAUTHORIZED","Local export only");
-    const publishPdf=req.method==="manuscript.export" && p.manuscriptId && p.includePdf===true
-    if(req.method==="tex.compile"||req.method==="tex.cancel"||publishPdf){
-      const project=this.requireProject(projectId).project
-      const key=project.projectId
-      if(publishPdf && (!requestId || project.events.some(e=>e.requestId===requestId)))
-        return paperRpc(project,req.method,p,requestId,undefined,undefined,this.paperProject)
-      if(req.method==="tex.cancel"){
-        const run=this.texRuns.get(key)
-        run?.abort()
-        return {cancelled:Boolean(run)}
+    if (req.method === "tex.status") return texStatus();
+    if (req.method === "manuscript.export" && conn.transport !== "ipc")
+      throw new ServiceError("UNAUTHORIZED", "Local export only");
+    const publishPdf = req.method === "manuscript.export" && p.manuscriptId && p.includePdf === true;
+    if (req.method === "tex.compile" || req.method === "tex.cancel" || publishPdf) {
+      const project = this.requireProject(projectId).project;
+      const key = project.projectId;
+      if (publishPdf && (!requestId || project.events.some(e => e.requestId === requestId)))
+        return paperRpc(project, req.method, p, requestId, undefined, undefined, this.paperProject);
+      if (req.method === "tex.cancel") {
+        const run = this.texRuns.get(key);
+        run?.abort();
+        return { cancelled: Boolean(run) };
       }
-      if(this.texRuns.has(key))throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","TeX already active")
-      const operation=new AbortController()
-      this.texRuns.set(key,operation)
-      try{
-        const getSource=()=>paperRpc(project,"manuscript.export.source",{manuscriptId:p.manuscriptId,baseDigest:p.baseDigest,expectedRevision:p.expectedRevision,mode:p.mode??"final",format:"tex"},undefined,undefined,undefined,this.paperProject)
-        const doc=getSource()
-        const result=await compilePaper(doc.content,operation.signal)
-        if(getSource().sha256!==doc.sha256)throw new ServiceError("REVIEW_CONFLICT","Document changed")
-        if(publishPdf)return paperRpc(project,req.method,p,requestId,{...result,sourceDigest:doc.sha256},undefined,this.paperProject)
-        return {revision:doc.revision,kit:result.kit,sourceDigest:doc.sha256,digest:result.hash,pdf:result.bytes.toString("base64")}
-      }finally{this.texRuns.delete(key)}
+      if (this.texRuns.has(key)) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "TeX already active");
+      const operation = new AbortController();
+      this.texRuns.set(key, operation);
+      try {
+        const getSource = () =>
+          paperRpc(
+            project,
+            "manuscript.export.source",
+            {
+              manuscriptId: p.manuscriptId,
+              baseDigest: p.baseDigest,
+              expectedRevision: p.expectedRevision,
+              mode: p.mode ?? "final",
+              format: "tex",
+            },
+            undefined,
+            undefined,
+            undefined,
+            this.paperProject,
+          );
+        const doc = getSource();
+        const result = await compilePaper(doc.content, operation.signal);
+        if (getSource().sha256 !== doc.sha256) throw new ServiceError("REVIEW_CONFLICT", "Document changed");
+        if (publishPdf)
+          return paperRpc(
+            project,
+            req.method,
+            p,
+            requestId,
+            { ...result, sourceDigest: doc.sha256 },
+            undefined,
+            this.paperProject,
+          );
+        return {
+          revision: doc.revision,
+          kit: result.kit,
+          sourceDigest: doc.sha256,
+          digest: result.hash,
+          pdf: result.bytes.toString("base64"),
+        };
+      } finally {
+        this.texRuns.delete(key);
+      }
     }
-    if(req.method.startsWith("zotero.")){
-      if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Trusted local connection required")
-      if(req.method==="zotero.status")return this.zotero.status()
-      if(req.method==="zotero.connect")return this.zotero.connect(p.key)
-      return this.zotero.rpc(this.requireProject(projectId).project,req.method,p,requestId)
+    if (req.method.startsWith("zotero.")) {
+      if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Trusted local connection required");
+      if (req.method === "zotero.status") return this.zotero.status();
+      if (req.method === "zotero.connect") return this.zotero.connect(p.key);
+      return this.zotero.rpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
-    if(req.method==="project.exportDirectory"||req.method==="project.importDirectory"){
-      if(conn.transport!=="ipc")throw new ServiceError("UNAUTHORIZED","Local only")
-      if(req.method==="project.importDirectory")return moveSnapshot(p.src,p.dest)
-      const project=this.requireProject(projectId).project
-      return moveSnapshot(project.dir,p.dest,project)
+    if (req.method === "project.exportDirectory" || req.method === "project.importDirectory") {
+      if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
+      if (req.method === "project.importDirectory") return moveSnapshot(p.src, p.dest);
+      const project = this.requireProject(projectId).project;
+      return moveSnapshot(project.dir, p.dest, project);
     }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
-      return dataRpc(this.requireProject(projectId).project,req.method,p,requestId,conn.transport==="ipc");
+      return dataRpc(this.requireProject(projectId).project, req.method, p, requestId, conn.transport === "ipc");
     if (req.method === "library.search" && p.limit !== undefined) {
-      const input=pageInput.parse(p);
-      const project=this.requireProject(projectId).project;
-      if(input.search.trim()) await prepareLibrarySearch(project);
-      return paperRpc(project,req.method,input);
+      const input = pageInput.parse(p);
+      const project = this.requireProject(projectId).project;
+      if (input.search.trim()) await prepareLibrarySearch(project);
+      return paperRpc(project, req.method, input);
     }
     if (req.method === "citation.verify") {
-      const {citationId,expectedRevision,provider}=metadataRequest.parse(p);
-      const project=this.requireProject(projectId).project;
-      const read=()=>paperRpc(project,"citation.get",{citationId});
-      const source=read();
-      if(source.revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
-      const result=await checkMetadata(source,provider);
-      if(read().revision!==expectedRevision) throw new ServiceError("INVALID_REQUEST","Citation revision changed");
+      const { citationId, expectedRevision, provider } = metadataRequest.parse(p);
+      const project = this.requireProject(projectId).project;
+      const read = () => paperRpc(project, "citation.get", { citationId });
+      const source = read();
+      if (source.revision !== expectedRevision) throw new ServiceError("INVALID_REQUEST", "Citation revision changed");
+      const result = await checkMetadata(source, provider);
+      if (read().revision !== expectedRevision) throw new ServiceError("INVALID_REQUEST", "Citation revision changed");
       return result;
     }
-    if (/^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(req.method) || req.method==='manuscript.validate' || req.method.startsWith("manuscript.") && p.manuscriptId)
-      return paperRpc(this.requireProject(projectId).project,req.method,p,requestId,undefined,undefined,this.paperProject)
+    if (
+      /^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(
+        req.method,
+      ) ||
+      req.method === "manuscript.validate" ||
+      (req.method.startsWith("manuscript.") && p.manuscriptId)
+    )
+      return paperRpc(
+        this.requireProject(projectId).project,
+        req.method,
+        p,
+        requestId,
+        undefined,
+        undefined,
+        this.paperProject,
+      );
     if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
       return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
@@ -1024,17 +1149,17 @@ export class HostServer {
         return { projects: this.listProjectsSummary() };
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
-        if(kind==="manuscript"){
-          const root=path.join(this.hostDir,"samples","linked-manuscript-lab")
-          await paperLab(root,this.science)
-          const rt=this.openProject(root)
-          return {projectId:rt.projectId,root}
+        if (kind === "manuscript") {
+          const root = path.join(this.hostDir, "samples", "linked-manuscript-lab");
+          await paperLab(root, this.science);
+          const rt = this.openProject(root);
+          return { projectId: rt.projectId, root };
         }
-        if(kind==="gallery"){
-          const root=path.join(this.hostDir,"samples","scientific-artifact-gallery")
-          await gallery(root,this.science)
-          const rt=this.openProject(root)
-          return {projectId:rt.projectId,root}
+        if (kind === "gallery") {
+          const root = path.join(this.hostDir, "samples", "scientific-artifact-gallery");
+          await gallery(root, this.science);
+          const rt = this.openProject(root);
+          return { projectId: rt.projectId, root };
         }
         if (kind !== "oscillator") {
           throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
@@ -1043,22 +1168,22 @@ export class HostServer {
         const rt = this.openProject(sampleRoot);
         const markerPath = path.join(rt.project.dir, "sample-project.json");
         if (!fs.existsSync(markerPath)) {
-          fs.writeFileSync(
-            markerPath,
-            JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2),
-          );
+          fs.writeFileSync(markerPath, JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2));
         }
         rt.project.assertHealthy();
         const beforeSum = rt.project.summary();
-        const oscillatorReady = ["R1", "R2", "unit-error"].every(id =>
-          beforeSum.attempts.some(a => a.id === id),
-        );
+        const oscillatorReady = ["R1", "R2", "unit-error"].every(id => beforeSum.attempts.some(a => a.id === id));
         const alreadyInitialized = oscillatorReady && rt.project.results.has("CAL1");
         const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
-        if (!marker.managedByHost || marker.kind !== "oscillator") throw new ServiceError("INVALID_REQUEST","Unmanaged sample");
+        if (!marker.managedByHost || marker.kind !== "oscillator")
+          throw new ServiceError("INVALID_REQUEST", "Unmanaged sample");
         if (oscillatorReady && !alreadyInitialized && marker.schema === 2 && !rt.demoBusy) {
           rt.demoBusy = true;
-          try { await sampleCalibration(rt.project); } finally { rt.demoBusy = false; }
+          try {
+            await sampleCalibration(rt.project);
+          } finally {
+            rt.demoBusy = false;
+          }
         }
         if ((!oscillatorReady || Boolean(p.rerun)) && !rt.demoBusy) {
           rt.demoBusy = true;
@@ -1070,9 +1195,7 @@ export class HostServer {
             );
             const sumAfterR1 = rt.project.summary();
             const r1Attempt = sumAfterR1.attempts.find(a => a.id === "R1");
-            const r1Decided = Boolean(
-              r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined,
-            );
+            const r1Decided = Boolean(r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined);
             if (!sumAfterR1.accepted && !r1Decided) {
               rt.project.reviewBinding({
                 projectId: rt.projectId,
@@ -1094,7 +1217,7 @@ export class HostServer {
               { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
               this.science,
             );
-            await sampleCalibration(rt.project)
+            await sampleCalibration(rt.project);
           } finally {
             rt.demoBusy = false;
           }
@@ -1137,15 +1260,13 @@ export class HostServer {
       case "host.shutdown": {
         for (const rt of this.projects.values()) {
           if (
-            hasActiveData(rt.project) || rt.demoBusy ||
+            hasActiveData(rt.project) ||
+            rt.demoBusy ||
             rt.supervisor.hasActive() ||
             rt.harness.hasActiveTurns() ||
             ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
           ) {
-            throw new ServiceError(
-              "ATTEMPT_ACTIVE",
-              "Active work must finish or be cancelled before shutdown",
-            );
+            throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
           }
         }
         setImmediate(() => void this.close());
@@ -1167,8 +1288,7 @@ export class HostServer {
           try {
             const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as Record<string, unknown>;
             validSampleMarker =
-              parsed?.kind === "oscillator" &&
-              (parsed?.managedByHost === true || parsed?.testFixture === true);
+              parsed?.kind === "oscillator" && (parsed?.managedByHost === true || parsed?.testFixture === true);
           } catch {
             validSampleMarker = false;
           }
@@ -1339,10 +1459,7 @@ export class HostServer {
           conn.send({ kind: "evt", streamId: subId, topic: "stream.chunk", provisional: true, payload: ev });
         });
         conn.cleanups.set(subId, unsub);
-        const initial = rt.streams.readTail(
-          targetStream,
-          typeof p.maxChars === "number" ? p.maxChars : 64 * 1024,
-        );
+        const initial = rt.streams.readTail(targetStream, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
         return { subscriptionId: subId, ...initial };
       }
 
@@ -1490,8 +1607,7 @@ export class HostServer {
       case "review.packet.preview": {
         const rt = this.requireProject(projectId);
         const attempt = String(p.attempt || "");
-        const bId =
-          typeof p.bindingId === "string" && p.bindingId.trim() ? p.bindingId.trim() : defaultBindingId;
+        const bId = typeof p.bindingId === "string" && p.bindingId.trim() ? p.bindingId.trim() : defaultBindingId;
         if (!attempt) throw new ServiceError("INVALID_REQUEST", "attempt is required");
         const built = this.buildFrozenEvidencePacket(rt.project, attempt, bId);
         return {
@@ -1518,9 +1634,7 @@ export class HostServer {
             typeof p.reviewerProfileId === "string" && p.reviewerProfileId.trim()
               ? p.reviewerProfileId
               : cfg.reviewerHarness,
-          ...(p.reviewerModel === undefined && cfg.reviewerModelPin
-            ? { reviewerModel: cfg.reviewerModelPin }
-            : {}),
+          ...(p.reviewerModel === undefined && cfg.reviewerModelPin ? { reviewerModel: cfg.reviewerModelPin } : {}),
         };
         const parsedCmd = reviewDispatchCommandSchema.safeParse(mergedInput);
         if (!parsedCmd.success) {
@@ -1719,11 +1833,10 @@ export class HostServer {
 
       // --- Research Graph & Provenance (V-04) ---
       case "graph.impact": {
-        const {nodeId} = z.strictObject({nodeId:z.string().min(1).max(1024)}).parse(p);
+        const { nodeId } = z.strictObject({ nodeId: z.string().min(1).max(1024) }).parse(p);
         const graph = this.requireProject(projectId).project.graphSnapshot();
-        if (!graph.nodes.some(n => n.id === nodeId))
-          throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
-        return {projectId, sequence:graph.sequence, nodeId, affected:previewImpact(graph,nodeId)};
+        if (!graph.nodes.some(n => n.id === nodeId)) throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
+        return { projectId, sequence: graph.sequence, nodeId, affected: previewImpact(graph, nodeId) };
       }
       case "graph.snapshot": {
         const rt = this.requireProject(projectId);
@@ -1765,11 +1878,7 @@ export class HostServer {
           try {
             const { items } = await this.science.call<{ items: any[] }>("quantity.compare", { pairs });
             rows.forEach((r, i) =>
-              Object.assign(
-                r,
-                { reason: undefined, delta: null, ratio: null, unitsCompatible: false },
-                items[i],
-              ),
+              Object.assign(r, { reason: undefined, delta: null, ratio: null, unitsCompatible: false }, items[i]),
             );
           } catch {
             for (const r of rows)
@@ -1806,22 +1915,33 @@ export class HostServer {
       case "science.units.check":
         return await this.science.checkUnits(p);
       case "science.oscillator.editStiffness": {
-        const project=this.requireProject(projectId).project
-        const {expectedTarget,stiffnessNm}=p
-        if(!requestId||!Number.isFinite(stiffnessNm)||stiffnessNm<=0||typeof expectedTarget!=="string"||!/^[a-f0-9]{64}$/.test(expectedTarget))
-          throw new ServiceError("INVALID_REQUEST","Positive stiffness, target digest and request ID required")
-        const prior=project.events.find(e=>e.requestId===requestId)
-        if(prior){
-          if(prior.type!=="TargetChanged"||prior.data.previous!==expectedTarget||prior.data.stiffnessNm!==stiffnessNm)
-            throw new ServiceError("REQUEST_ID_REUSED","Different oscillator edit")
-          return {target:prior.data.target}
+        const project = this.requireProject(projectId).project;
+        const { expectedTarget, stiffnessNm } = p;
+        if (
+          !requestId ||
+          !Number.isFinite(stiffnessNm) ||
+          stiffnessNm <= 0 ||
+          typeof expectedTarget !== "string" ||
+          !/^[a-f0-9]{64}$/.test(expectedTarget)
+        )
+          throw new ServiceError("INVALID_REQUEST", "Positive stiffness, target digest and request ID required");
+        const prior = project.events.find(e => e.requestId === requestId);
+        if (prior) {
+          if (
+            prior.type !== "TargetChanged" ||
+            prior.data.previous !== expectedTarget ||
+            prior.data.stiffnessNm !== stiffnessNm
+          )
+            throw new ServiceError("REQUEST_ID_REUSED", "Different oscillator edit");
+          return { target: prior.data.target };
         }
-        if(project.target!==expectedTarget)throw new ServiceError("REVIEW_CONFLICT","Oscillator inputs changed")
-        const previous=JSON.parse(project.bytes(expectedTarget).toString())
-        if(!Number.isFinite(previous.stiffnessNm))throw new ServiceError("INVALID_REQUEST","Expected oscillator inputs")
-        const target=project.json(oscillatorInputs({...previous,stiffnessNm}))
-        project.commit({requestId,type:"TargetChanged",data:{target,previous:expectedTarget,stiffnessNm}})
-        return {target}
+        if (project.target !== expectedTarget) throw new ServiceError("REVIEW_CONFLICT", "Oscillator inputs changed");
+        const previous = JSON.parse(project.bytes(expectedTarget).toString());
+        if (!Number.isFinite(previous.stiffnessNm))
+          throw new ServiceError("INVALID_REQUEST", "Expected oscillator inputs");
+        const target = project.json(oscillatorInputs({ ...previous, stiffnessNm }));
+        project.commit({ requestId, type: "TargetChanged", data: { target, previous: expectedTarget, stiffnessNm } });
+        return { target };
       }
       case "science.oscillator.run": {
         const rt = this.requireProject(projectId);
@@ -1858,7 +1978,8 @@ export class HostServer {
         if (!attemptId) {
           throw new ServiceError("INVALID_REQUEST", "attemptId is required for project.rerunVerify");
         }
-        if(rt.project.results.get(attemptId)?.execution?.engineId==="adept.science.calibration")return rerunCalibration(rt.project,attemptId,requestId||randomUUID())
+        if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.science.calibration")
+          return rerunCalibration(rt.project, attemptId, requestId || randomUUID());
         return await this.rerunVerifyAttempt(rt.project, attemptId, requestId);
       }
 
@@ -1948,8 +2069,7 @@ export class HostServer {
               fallbackArguments: undefined,
               fallbackTransport: undefined,
               transport: (prof.transport === "codex-app-server" ? "codex-app-server" : "acp") as
-                | "acp"
-                | "codex-app-server",
+                "acp" | "codex-app-server",
               arguments: [resolveMockAgentScript(mockKind)],
               envRefs: ["TEST_HARNESS_SECRET"],
             };
@@ -2007,9 +2127,7 @@ export class HostServer {
             ownerClientId: conn.clientId,
             awaitCompletion: true,
           }),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000),
-          ),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000)),
         ]);
         const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
         const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
@@ -2081,9 +2199,7 @@ export class HostServer {
                     }
                   : m,
               ),
-              ...(resolvedDefault
-                ? { resolvedDefaultModel: resolvedDefault }
-                : { resolvedDefaultModel: undefined }),
+              ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
               verifiedModels: healthSnap.verifiedModels,
               unavailableModels: healthSnap.unavailableModels,
               ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
@@ -2128,9 +2244,7 @@ export class HostServer {
           cwd: p.cwd,
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
-          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId
-            ? { resumeThreadId: p.resumeThreadId }
-            : {}),
+          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
         });
       }
       case "harness.session.list": {
@@ -2141,8 +2255,7 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang =
-          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         let languageDirective: string | undefined;
         if (agentLang) {
           const msNote =
@@ -2166,12 +2279,8 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
-            ? { approvedPlanId: p.approvedPlanId }
-            : {}),
-          ...(typeof p.approvedPlanRevision === "number"
-            ? { approvedPlanRevision: p.approvedPlanRevision }
-            : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
           ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
             ? { approvedPlanDigest: p.approvedPlanDigest }
             : {}),
@@ -2184,8 +2293,7 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang =
-          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
@@ -2201,12 +2309,8 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
-            ? { approvedPlanId: p.approvedPlanId }
-            : {}),
-          ...(typeof p.approvedPlanRevision === "number"
-            ? { approvedPlanRevision: p.approvedPlanRevision }
-            : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
           ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
             ? { approvedPlanDigest: p.approvedPlanDigest }
             : {}),
@@ -2219,8 +2323,7 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         const rawPrompt = String(p.prompt || "");
         const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang =
-          p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
@@ -2236,12 +2339,8 @@ export class HostServer {
           ...(languageDirective ? { languageDirective } : {}),
           ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
           ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId
-            ? { approvedPlanId: p.approvedPlanId }
-            : {}),
-          ...(typeof p.approvedPlanRevision === "number"
-            ? { approvedPlanRevision: p.approvedPlanRevision }
-            : {}),
+          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
           ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
             ? { approvedPlanDigest: p.approvedPlanDigest }
             : {}),
@@ -2333,11 +2432,7 @@ export class HostServer {
       case "harness.wire.read": {
         const rt = this.requireProject(projectId);
         return {
-          records: rt.harness.readWire(
-            String(p.sessionId || ""),
-            Number(p.afterSeq ?? 0),
-            Number(p.limit ?? 200),
-          ),
+          records: rt.harness.readWire(String(p.sessionId || ""), Number(p.afterSeq ?? 0), Number(p.limit ?? 200)),
         };
       }
       case "harness.wire.subscribe": {
@@ -2438,8 +2533,7 @@ export class HostServer {
         ? path.basename(ev.manifest.execution.entrypoint)
         : undefined;
     const scalarRequired =
-      spec.criterion === "statistical" ||
-      (spec.criterion === "numerical" && norm.primaryValue !== null);
+      spec.criterion === "statistical" || (spec.criterion === "numerical" && norm.primaryValue !== null);
 
     const executeOnce = async (
       runIndex: number,
@@ -2473,9 +2567,7 @@ export class HostServer {
                   r.x.length === res.samples.t.length &&
                   r.y.length === r.x.length &&
                   r.x.every(
-                    (t, i) =>
-                      Math.abs(t - res.samples.t[i]) <= 1e-9 &&
-                      Math.abs(r.y[i] - res.samples[r.id][i]) <= 1e-9,
+                    (t, i) => Math.abs(t - res.samples.t[i]) <= 1e-9 && Math.abs(r.y[i] - res.samples[r.id][i]) <= 1e-9,
                   ),
               );
             }),
@@ -2571,8 +2663,7 @@ export class HostServer {
         details = `Bitwise reproduction failed: sandboxed rerun failed (${runsFailed}/${runsRequested} failed)`;
       } else {
         const digestMatch = observedDigest === originalDigest;
-        const valueMatch =
-          originalValue === null || observedValue === null ? true : observedValue === originalValue;
+        const valueMatch = originalValue === null || observedValue === null ? true : observedValue === originalValue;
         passed = digestMatch && valueMatch;
         if (originalValue !== null && observedValue !== null) {
           maxAbsDiff = Math.abs(observedValue - originalValue);
@@ -2676,10 +2767,7 @@ export class HostServer {
     const rawSource = String(ev.source || "");
     const sourceTruncated = rawSource.length > maxSourceChars;
     // Unified scientific check deduplication shared with Inspector & ComparisonPanel
-    const dedupChecks = deduplicateScientificChecks<any>(
-      ev.manifest.checks ?? [],
-      ev.verifications ?? [],
-    );
+    const dedupChecks = deduplicateScientificChecks<any>(ev.manifest.checks ?? [], ev.verifications ?? []);
     const packet = {
       schema: norm.schema,
       attemptId,

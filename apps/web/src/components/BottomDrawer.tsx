@@ -35,8 +35,7 @@ type Props = {
 };
 
 export function BottomDrawer(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   useLayer({
     id: "bottom-drawer",
@@ -135,11 +134,21 @@ export function BottomDrawer(props: Props) {
             <>
               <div className="row">
                 {!props.terminalId ? (
-                  <button type="button" className="primary" onClick={props.onOpenTerminal} data-testid="terminal-open-btn">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={props.onOpenTerminal}
+                    data-testid="terminal-open-btn"
+                  >
                     <span>{t("drawer.openTerminal")}</span>
                   </button>
                 ) : (
-                  <button type="button" className="danger" onClick={props.onCloseTerminal} data-testid="terminal-close-btn">
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={props.onCloseTerminal}
+                    data-testid="terminal-close-btn"
+                  >
                     <span>{t("drawer.closeTerminal")}</span>
                   </button>
                 )}

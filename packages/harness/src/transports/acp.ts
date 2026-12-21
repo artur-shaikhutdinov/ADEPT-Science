@@ -27,9 +27,7 @@ function extractAcpModelId(payload: any): string | null {
     return payload.model.trim();
   }
   if (Array.isArray(payload.configOptions)) {
-    const opt = payload.configOptions.find(
-      (o: any) => o?.category === "model" || o?.id === "model",
-    );
+    const opt = payload.configOptions.find((o: any) => o?.category === "model" || o?.id === "model");
     const val = opt?.currentValue ?? opt?.value;
     if (typeof val === "string" && val.trim()) return val.trim();
   }
@@ -42,10 +40,7 @@ function mapAcpPermissionOutcome(decision: ApprovalDecision, options?: any[]) {
   if (decision === "deny" || decision === "revoked") {
     return { outcome: { outcome: "cancelled" } };
   }
-  const preferredKinds =
-    decision === "allow-session"
-      ? ["allow_always", "allow_once"]
-      : ["allow_once", "allow_always"];
+  const preferredKinds = decision === "allow-session" ? ["allow_always", "allow_once"] : ["allow_once", "allow_always"];
   if (Array.isArray(options) && options.length > 0) {
     for (const kind of preferredKinds) {
       const match = options.find(o => o?.kind === kind && typeof o?.optionId === "string");
@@ -200,8 +195,7 @@ export class AcpTransport implements HarnessTransportHandle {
         resolvedModel = initialReported && canonicalModelMatches(model, initialReported) ? initialReported : null;
         modelSelectionVerified = Boolean(resolvedModel);
         if (!modelSelectionVerified) {
-          modelVerificationReason =
-            "ACP agent accepted session/set_config_option without confirming active model ID";
+          modelVerificationReason = "ACP agent accepted session/set_config_option without confirming active model ID";
         }
       }
     }

@@ -1,7 +1,7 @@
 import type { GraphSnapshot, GraphNode } from "../../../../packages/contracts/src/browser.ts";
 
 export type GraphMode = "overview" | "result" | "manuscript" | "hypotheses" | "history" | "impact";
-export type GraphView = {mode: GraphMode; rootId?: string};
+export type GraphView = { mode: GraphMode; rootId?: string };
 type Scope = Exclude<GraphMode, "overview" | "impact">;
 
 export function graphRoots(graph: GraphSnapshot, mode: GraphMode) {
@@ -14,80 +14,90 @@ export function graphRoots(graph: GraphSnapshot, mode: GraphMode) {
       if (edge.kind === "supersedes") replaced.add(edge.to);
     }
   }
-  return graph.nodes.filter(n => {
-    switch (mode) {
-      case "result": return n.kind === "attempt";
-      case "manuscript": return n.kind === "manuscript_fragment" && !replaced.has(n.id);
-      case "hypotheses": return ["question","hypothesis","dead_end"].includes(n.kind);
-      case "history": return revisions.has(n.id);
-      default: return false;
-    }
-  }).sort((a,b) => b.createdSeq - a.createdSeq);
+  return graph.nodes
+    .filter(n => {
+      switch (mode) {
+        case "result":
+          return n.kind === "attempt";
+        case "manuscript":
+          return n.kind === "manuscript_fragment" && !replaced.has(n.id);
+        case "hypotheses":
+          return ["question", "hypothesis", "dead_end"].includes(n.kind);
+        case "history":
+          return revisions.has(n.id);
+        default:
+          return false;
+      }
+    })
+    .sort((a, b) => b.createdSeq - a.createdSeq);
 }
 
 // Walk dependencies from one selected root. Shared dataset, binding and citation
 // nodes must never drag unrelated studies into a manuscript or result view.
-export function graphScope(graph: GraphSnapshot, mode: Scope, root: GraphNode | undefined,
-  depth: 1 | 2 | 3 | "all") {
+export function graphScope(graph: GraphSnapshot, mode: Scope, root: GraphNode | undefined, depth: 1 | 2 | 3 | "all") {
   const ids = new Set<string>();
   const edgeIds = new Set<string>();
   if (!root) return { ids, edgeIds };
-  const nodes = new Map(graph.nodes.map(n => [n.id,n]));
-  const next = new Map<string, {to:string; edge:string}[]>();
-  const link = (from:string,to:string,edge:string) => {
+  const nodes = new Map(graph.nodes.map(n => [n.id, n]));
+  const next = new Map<string, { to: string; edge: string }[]>();
+  const link = (from: string, to: string, edge: string) => {
     const links = next.get(from) ?? [];
-    links.push({to,edge});
-    next.set(from,links);
+    links.push({ to, edge });
+    next.set(from, links);
   };
   for (const e of graph.edges) {
-    const a = nodes.get(e.from), b = nodes.get(e.to);
+    const a = nodes.get(e.from),
+      b = nodes.get(e.to);
     if (!a || !b) continue;
     const historic = e.kind === "supersedes" || e.kind === "branchedFrom" || e.kind === "historicalReference";
     if (mode === "history") {
       if (historic && e.kind !== "historicalReference") {
-        link(a.id,b.id,e.id);
-        link(b.id,a.id,e.id);
+        link(a.id, b.id, e.id);
+        link(b.id, a.id, e.id);
       }
       continue;
     }
     if (mode === "hypotheses") {
       if (e.kind === "supersedes") continue;
-      const branch = (node: GraphNode) => ["hypothesis","dead_end","question","claim"].includes(node.kind);
-      if (branch(a)) link(a.id,b.id,e.id);
-      if (branch(b)) link(b.id,a.id,e.id);
+      const branch = (node: GraphNode) => ["hypothesis", "dead_end", "question", "claim"].includes(node.kind);
+      if (branch(a)) link(a.id, b.id, e.id);
+      if (branch(b)) link(b.id, a.id, e.id);
       continue;
     }
     if (historic) continue;
     if (mode === "manuscript" && a.kind === "publication" && b.kind === "manuscript_fragment") {
-      link(b.id,a.id,e.id);
-    } else if (["verifies","reviews","contradicts","binds","supports"].includes(e.kind)) {
-      link(b.id,a.id,e.id);
+      link(b.id, a.id, e.id);
+    } else if (["verifies", "reviews", "contradicts", "binds", "supports"].includes(e.kind)) {
+      link(b.id, a.id, e.id);
     } else if (e.kind !== "resolvedBy") {
-      link(a.id,b.id,e.id);
+      link(a.id, b.id, e.id);
     }
   }
   ids.add(root.id);
-  const queue = [{id:root.id,d:0}];
-  for (let i=0; i<queue.length; i++) {
-    const {id,d} = queue[i]!;
+  const queue = [{ id: root.id, d: 0 }];
+  for (let i = 0; i < queue.length; i++) {
+    const { id, d } = queue[i]!;
     if (depth !== "all" && d >= depth) continue;
     for (const n of next.get(id) ?? []) {
       edgeIds.add(n.edge);
       if (ids.has(n.to)) continue;
       ids.add(n.to);
-      queue.push({id:n.to,d:d+1});
+      queue.push({ id: n.to, d: d + 1 });
     }
   }
   if (mode === "history") {
     // One hop of evidence per revision, without following the evidence's own history.
     const revisions = new Set(ids);
     for (const e of graph.edges) {
-      if (revisions.has(e.from) && ["binds_manuscript","historicalReference","cites","dependsOn","derivedFrom"].includes(e.kind)
-          && nodes.has(e.to)) {
+      if (
+        revisions.has(e.from) &&
+        ["binds_manuscript", "historicalReference", "cites", "dependsOn", "derivedFrom"].includes(e.kind) &&
+        nodes.has(e.to)
+      ) {
         ids.add(e.to);
         edgeIds.add(e.id);
       }
     }
   }
-  return {ids,edgeIds};
+  return { ids, edgeIds };
 }

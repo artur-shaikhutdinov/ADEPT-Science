@@ -50,7 +50,13 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svg4,
         },
       ],
-      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: src,
+        environmentDigest: env,
+      },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,
@@ -108,7 +114,13 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svgBad,
         },
       ],
-      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: src,
+        environmentDigest: env,
+      },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,
@@ -175,7 +187,13 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           digest: svg9,
         },
       ],
-      execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: src, environmentDigest: env },
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: src,
+        environmentDigest: env,
+      },
       reproducibility: {
         criterion: "numerical",
         atol: 1e-9,
@@ -220,8 +238,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
           expectedTarget: k9,
         }),
       (e: any) =>
-        e.failure?.code === "CANDIDATE_INELIGIBLE" &&
-        e.failure.details.reasons.includes("open_blocking_objections"),
+        e.failure?.code === "CANDIDATE_INELIGIBLE" && e.failure.details.reasons.includes("open_blocking_objections"),
     );
 
     // Side-by-side comparison R1 (stale, accepted) vs R2 (current, pending)
@@ -233,7 +250,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
     assert.equal(cmp.primaryRatio, null);
     assert.equal(cmp.primaryDelta, null);
     assert.equal(cmp.primaryComparison?.reason, "open_blocking_objections");
-    assert.equal(p.compare("R2","R1").primaryComparison?.reason, "open_blocking_objections");
+    assert.equal(p.compare("R2", "R1").primaryComparison?.reason, "open_blocking_objections");
     assert.deepEqual(cmp.inputDiff, [{ key: "stiffnessNm", left: 4, right: 9 }]);
 
     // Resolve blocking objection -> R2 becomes eligible and can be accepted!
@@ -244,7 +261,7 @@ test("canonical research graph supports multi-binding stale propagation, unit-er
       reason: "Confirmed rtol=1e-10 error < 1e-9 m",
       resolvedByAttempt: "R2",
     });
-    const resolved = p.compare("R1","R2");
+    const resolved = p.compare("R1", "R2");
     assert.ok(Math.abs((resolved.primaryRatio ?? 0) - 2 / 3) < 1e-12);
     // Conflicting second decision on same objection -> REVIEW_CONFLICT
     assert.throws(

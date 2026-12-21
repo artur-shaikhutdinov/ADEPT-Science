@@ -74,8 +74,7 @@ type Props = {
 };
 
 export function ModelPicker(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const [open, setOpen] = React.useState(false);
   const [providerTab, setProviderTab] = React.useState<string>(props.selectedHarness || "codex");
@@ -218,9 +217,7 @@ export function ModelPicker(props: Props) {
 
   const activeHarness = props.harnesses.find(h => h.id === props.selectedHarness);
   const activeProfileModels = props.modelsByProfile[props.selectedHarness];
-  const activeChoice = allChoices.find(
-    c => c.harnessId === props.selectedHarness && c.modelId === props.modelPin,
-  );
+  const activeChoice = allChoices.find(c => c.harnessId === props.selectedHarness && c.modelId === props.modelPin);
   const activeHarnessName = activeHarness?.name ?? props.selectedHarness;
   const resolvedDefault = activeProfileModels?.resolvedDefaultModel;
   const friendlyDefault = React.useMemo(() => {
@@ -231,13 +228,12 @@ export function ModelPicker(props: Props) {
     return stripped || resolvedDefault;
   }, [activeProfileModels, resolvedDefault]);
   const activeModelLabel = props.modelPin
-    ? activeChoice?.label ?? props.modelPin
+    ? (activeChoice?.label ?? props.modelPin)
     : friendlyDefault
       ? `${friendlyDefault} (${t("picker.defaultModel")})`
       : t("picker.defaultModel");
-  const triggerTitle = !props.modelPin && resolvedDefault
-    ? t("picker.defaultResolved", { model: resolvedDefault })
-    : activeModelLabel;
+  const triggerTitle =
+    !props.modelPin && resolvedDefault ? t("picker.defaultResolved", { model: resolvedDefault }) : activeModelLabel;
 
   const efforts =
     activeChoice?.reasoningEfforts && activeChoice.reasoningEfforts.length > 0
@@ -348,7 +344,11 @@ export function ModelPicker(props: Props) {
                     <div className="picker-hint">{t("picker.notInstalled")}</div>
                   )}
                   {!isLoadingTab && currentTabInfo?.status === "timeout" && (
-                    <div className="picker-warning-banner row-between" style={{ gap: 6 }} data-testid="model-picker-timeout">
+                    <div
+                      className="picker-warning-banner row-between"
+                      style={{ gap: 6 }}
+                      data-testid="model-picker-timeout"
+                    >
                       <span>{currentTabInfo.message || t("picker.discoveryTimeout")}</span>
                       {providerTab !== "favorites" && (
                         <button
@@ -444,9 +444,7 @@ export function ModelPicker(props: Props) {
                       }}
                       data-testid="model-option-custom"
                     >
-                      <span className="picker-row-label">
-                        {t("picker.useCustom", { model: query.trim() })}
-                      </span>
+                      <span className="picker-row-label">{t("picker.useCustom", { model: query.trim() })}</span>
                     </div>
                   )}
                 </div>

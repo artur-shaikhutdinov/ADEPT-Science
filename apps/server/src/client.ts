@@ -57,14 +57,16 @@ export class HostClient {
   private closeRaw!: () => void;
   private closed = false;
 
-  static async connect(opts: {
-    hostDir?: string;
-    transport?: HostTransportMode;
-    clientKind?: string;
-    tokenOverride?: string;
-    wsUrlOverride?: string;
-    ipcEndpointOverride?: string;
-  } = {}): Promise<{ client: HostClient; hello: any }> {
+  static async connect(
+    opts: {
+      hostDir?: string;
+      transport?: HostTransportMode;
+      clientKind?: string;
+      tokenOverride?: string;
+      wsUrlOverride?: string;
+      ipcEndpointOverride?: string;
+    } = {},
+  ): Promise<{ client: HostClient; hello: any }> {
     const dir = resolveHostDir(opts.hostDir);
     const token =
       opts.tokenOverride ??

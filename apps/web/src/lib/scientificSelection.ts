@@ -1,5 +1,10 @@
 export type ScientificObjectKind =
-  | "dataset" | "dataset_revision" | "manuscript_fragment" | "citation" | "claim" | "dead_end"
+  | "dataset"
+  | "dataset_revision"
+  | "manuscript_fragment"
+  | "citation"
+  | "claim"
+  | "dead_end"
   | "thread"
   | "attempt"
   | "artifact"
@@ -27,10 +32,10 @@ export type ScientificSelection = {
   filter?: string;
   graphViewport?: GraphViewportState;
   artifactId?: string;
-  workspaceTabId?:string;
+  workspaceTabId?: string;
   workspaceTab?: WorkspaceTab;
-  mode?:"compact"|"center"|"fullscreen";
-  scienceViews?:Record<string,unknown>;
+  mode?: "compact" | "center" | "fullscreen";
+  scienceViews?: Record<string, unknown>;
   graphView?: import("./graphScope.ts").GraphView;
   graphDepth?: 1 | 2 | 3 | "all";
   graphFullscreen?: boolean;
@@ -54,8 +59,10 @@ function sameSelection(a: ScientificSelection | null, b: ScientificSelection): b
   if (!a) return false;
   return (
     a.projectId === b.projectId &&
-    a.threadId === b.threadId && a.artifactId===b.artifactId &&
-    a.workspaceTabId===b.workspaceTabId && a.mode===b.mode &&
+    a.threadId === b.threadId &&
+    a.artifactId === b.artifactId &&
+    a.workspaceTabId === b.workspaceTabId &&
+    a.mode === b.mode &&
     a.objectKind === b.objectKind &&
     a.objectId === b.objectId &&
     a.inspectorTab === b.inspectorTab &&
@@ -106,8 +113,7 @@ export class ScientificSelectionManager {
   select(next: ScientificSelection): ScientificSelection {
     const hydrated: ScientificSelection = {
       ...next,
-      graphViewport:
-        next.graphViewport ?? this.graphViewports.get(viewportKey(next.projectId, next.objectId)),
+      graphViewport: next.graphViewport ?? this.graphViewports.get(viewportKey(next.projectId, next.objectId)),
     };
     if (this.current && !sameSelection(this.current, hydrated)) {
       this.backStack.push({ ...this.current });
@@ -129,10 +135,7 @@ export class ScientificSelectionManager {
     if (!this.current) return null;
     this.current = { ...this.current, ...patch };
     if (patch.graphViewport) {
-      this.graphViewports.set(
-        viewportKey(this.current.projectId, this.current.objectId),
-        patch.graphViewport,
-      );
+      this.graphViewports.set(viewportKey(this.current.projectId, this.current.objectId), patch.graphViewport);
     }
     return this.current;
   }
@@ -158,8 +161,7 @@ export class ScientificSelectionManager {
       this.current = {
         ...candidate,
         graphViewport:
-          this.graphViewports.get(viewportKey(candidate.projectId, candidate.objectId)) ??
-          candidate.graphViewport,
+          this.graphViewports.get(viewportKey(candidate.projectId, candidate.objectId)) ?? candidate.graphViewport,
       };
       this.activeProjectId = this.current.projectId;
       this.activeObjectId = this.current.objectId;
@@ -178,8 +180,7 @@ export class ScientificSelectionManager {
       this.current = {
         ...candidate,
         graphViewport:
-          this.graphViewports.get(viewportKey(candidate.projectId, candidate.objectId)) ??
-          candidate.graphViewport,
+          this.graphViewports.get(viewportKey(candidate.projectId, candidate.objectId)) ?? candidate.graphViewport,
       };
       this.activeProjectId = this.current.projectId;
       this.activeObjectId = this.current.objectId;
@@ -239,17 +240,23 @@ export class ScientificSelectionManager {
 }
 
 // Capture only view metadata for currently mounted scientific controls.
-const views=new Map<string,()=>unknown>()
-let restored:Record<string,unknown>={}
-export function registerScienceView(key:string,read:()=>unknown){
- views.set(key,read)
- return ()=>{if(views.get(key)===read)views.delete(key)}
+const views = new Map<string, () => unknown>();
+let restored: Record<string, unknown> = {};
+export function registerScienceView(key: string, read: () => unknown) {
+  views.set(key, read);
+  return () => {
+    if (views.get(key) === read) views.delete(key);
+  };
 }
-export function captureScienceViews(){
- return Object.fromEntries([...views].map(([k,get])=>[k,get()]))
+export function captureScienceViews() {
+  return Object.fromEntries([...views].map(([k, get]) => [k, get()]));
 }
-export function restoreScienceViews(values?:Record<string,unknown>){restored=values??{}}
-export function initialScienceView(key:string){return restored[key] as any}
+export function restoreScienceViews(values?: Record<string, unknown>) {
+  restored = values ?? {};
+}
+export function initialScienceView(key: string) {
+  return restored[key] as any;
+}
 
 export type WorkspaceRef = {
   projectId: string;

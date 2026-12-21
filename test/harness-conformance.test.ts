@@ -21,11 +21,7 @@ test("ACP harness conformance suite passes all 7 checks on custom ACP profile", 
   };
 
   const report = await runHarnessConformance(customAcp);
-  assert.equal(
-    report.passed,
-    true,
-    `ACP conformance failed: ${JSON.stringify(report.checks, null, 2)}`,
-  );
+  assert.equal(report.passed, true, `ACP conformance failed: ${JSON.stringify(report.checks, null, 2)}`);
   assert.equal(report.checks.length, 7);
   for (const check of report.checks) {
     assert.equal(check.passed, true, `Check ${check.check} failed: ${check.detail}`);
@@ -41,11 +37,7 @@ test("Codex app-server conformance suite passes all 7 checks", async () => {
   };
 
   const report = await runHarnessConformance(mockCodex);
-  assert.equal(
-    report.passed,
-    true,
-    `Codex conformance failed: ${JSON.stringify(report.checks, null, 2)}`,
-  );
+  assert.equal(report.passed, true, `Codex conformance failed: ${JSON.stringify(report.checks, null, 2)}`);
   assert.equal(report.checks.length, 7);
   for (const check of report.checks) {
     assert.equal(check.passed, true, `Check ${check.check} failed: ${check.detail}`);

@@ -1,39 +1,21 @@
-import {Editor} from "./Papers.tsx";
-import {
-  ChevronLeft,
-  ChevronRight,
-  X,
-  ArrowLeft,
-  ArrowRight,
-} from "lucide-react";
-import {
-  captureScienceViews,
-  restoreScienceViews,
-} from "../lib/scientificSelection.ts";
+import { Editor } from "./Papers.tsx";
+import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight } from "lucide-react";
+import { captureScienceViews, restoreScienceViews } from "../lib/scientificSelection.ts";
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext } from "react";
-import {
-  FieldLocale,
-  Viewer,
-  Fields,
-  ReviewInfo,
-  useLoad,
-} from "./ArtifactViewer.tsx";
+import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
 import { save } from "../lib/plot/sample.ts";
 import { translate } from "../i18n/index.ts";
 import "./desk.css";
 
-import type {
-  WorkspaceRef as Ref,
-  WorkspaceTab as Tab,
-} from "../lib/scientificSelection.ts";
+import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
 type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
 function displayName(item?: Ref) {
   if (!item) return "";
-  if(item.kind==="manuscript")return item.label;
+  if (item.kind === "manuscript") return item.label;
   const id = item.attemptId ?? "rev " + item.revision;
   return id === item.label ? id : id + " · " + item.label;
 }
@@ -73,22 +55,18 @@ const wrap =
       projectId: pid,
       requestId: crypto.randomUUID(),
     });
-const stream = () =>
-  document.querySelector<HTMLElement>('[data-testid="turn-stream"]');
+const stream = () => document.querySelector<HTMLElement>('[data-testid="turn-stream"]');
 function capture() {
   const el = stream(),
     row =
       el &&
       Array.from(el.querySelectorAll<HTMLElement>("[data-msg]")).find(
-        (r) =>
-          r.getBoundingClientRect().bottom > el.getBoundingClientRect().top,
+        r => r.getBoundingClientRect().bottom > el.getBoundingClientRect().top,
       );
   return {
     id: row?.dataset.msg,
     top: el?.scrollTop || 0,
-    offset: row
-      ? row.getBoundingClientRect().top - el.getBoundingClientRect().top
-      : 0,
+    offset: row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : 0,
   };
 }
 function readState(key: string): State {
@@ -97,14 +75,15 @@ function readState(key: string): State {
     if (
       Array.isArray(x?.tabs) &&
       x.tabs.length <= 20 &&
-      x.tabs.every((a) => a?.left?.digest && typeof a.key === "string")
+      x.tabs.every(a => a?.left?.digest && typeof a.key === "string")
     )
       return x;
   } catch {}
   return { active: "", tabs: [] };
 }
 export function DeskProvider({
-  paperTask, clearPaperTask,
+  paperTask,
+  clearPaperTask,
   pid,
   tid,
   client,
@@ -139,18 +118,17 @@ export function DeskProvider({
   const [point, inspect] = useState(null);
   const [msg, error] = useState("");
   const { tabs, active } = state;
-  const current = tabs.find((x) => x.key === active);
-  const t = (key, en?) =>
-    en === undefined ? translate(locale, key) : locale === "ru" ? key : en;
+  const current = tabs.find(x => x.key === active);
+  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
   useEffect(() => {
     try {
       localStorage.setItem(storage, JSON.stringify(state));
     } catch {}
   }, [state, storage]);
-  const patch = (change) =>
-    set((old) => ({
+  const patch = change =>
+    set(old => ({
       ...old,
-      tabs: old.tabs.map((a) => (a.key === active ? { ...a, ...change } : a)),
+      tabs: old.tabs.map(a => (a.key === active ? { ...a, ...change } : a)),
     }));
   React.useLayoutEffect(() => {
     if (mounted.current) return;
@@ -167,7 +145,7 @@ export function DeskProvider({
     manager.select({
       projectId: pid,
       threadId: current.thread ?? tid,
-      objectKind: current.left.kind==="manuscript"?"manuscript_fragment":current.compare ? "compare" : "artifact",
+      objectKind: current.left.kind === "manuscript" ? "manuscript_fragment" : current.compare ? "compare" : "artifact",
       objectId: current.left.attemptId ?? current.left.datasetId ?? current.left.digest,
       artifactId: current.left.artifactId,
       inspectorTab: "evidence",
@@ -177,12 +155,8 @@ export function DeskProvider({
     });
     onHistoryChange();
   }, []);
-  const history = (forward = false) =>
-    forward ? historyForward() : historyBack();
-  const navigate = (
-    key: string,
-    next = tabs.find((tab) => tab.key === key),
-  ) => {
+  const history = (forward = false) => (forward ? historyForward() : historyBack());
+  const navigate = (key: string, next = tabs.find(tab => tab.key === key)) => {
     if (key !== active) {
       if (next && window.innerWidth < 1280 && railOpen) {
         restoreRail.current = true;
@@ -206,7 +180,8 @@ export function DeskProvider({
           ? {
               ...compact,
               mode: "center",
-              objectKind: next.left.kind==="manuscript"?"manuscript_fragment":next.compare ? "compare" : "artifact",
+              objectKind:
+                next.left.kind === "manuscript" ? "manuscript_fragment" : next.compare ? "compare" : "artifact",
               objectId: next.left.attemptId ?? next.left.datasetId ?? next.left.digest,
               artifactId: next.left.artifactId,
               workspaceTabId: key,
@@ -217,7 +192,7 @@ export function DeskProvider({
       );
       onHistoryChange();
     }
-    set((s) => ({ ...s, active: key }));
+    set(s => ({ ...s, active: key }));
   };
   React.useLayoutEffect(() => {
     if (current && manager.getCurrent()?.workspaceTabId === current.key)
@@ -228,11 +203,7 @@ export function DeskProvider({
   }, [current]);
   React.useLayoutEffect(() => {
     const target = restore?.target;
-    if (
-      target?.projectId !== pid ||
-      manager.getCurrent()?.workspaceTabId !== target.workspaceTabId
-    )
-      return;
+    if (target?.projectId !== pid || manager.getCurrent()?.workspaceTabId !== target.workspaceTabId) return;
     request.current++;
     const tab = target.workspaceTab;
     if (!tab) {
@@ -240,11 +211,9 @@ export function DeskProvider({
       return;
     }
     restoreRail.current = window.innerWidth < 1280;
-    set((s) => ({
+    set(s => ({
       active: tab.key,
-      tabs: [...s.tabs.filter((x) => x.key !== tab.key), tab].sort(
-        (a, b) => Number(!!b.pin) - Number(!!a.pin),
-      ),
+      tabs: [...s.tabs.filter(x => x.key !== tab.key), tab].sort((a, b) => Number(!!b.pin) - Number(!!a.pin)),
     }));
   }, [restore]);
   async function openResult(attemptId: string) {
@@ -254,10 +223,7 @@ export function DeskProvider({
         attemptId,
       });
       if (token !== request.current) return;
-      const item =
-        items.find((a) => a.kind === "figure") ??
-        items.find((a) => a.kind === "table") ??
-        items[0];
+      const item = items.find(a => a.kind === "figure") ?? items.find(a => a.kind === "table") ?? items[0];
       if (!item) throw Error(t("stand.noArtifact"));
       open(item);
     } catch (e) {
@@ -274,26 +240,21 @@ export function DeskProvider({
     }
     if (current?.thread) back(current.thread);
     if (push) navigate("");
-    else set((s) => ({ ...s, active: "" }));
+    else set(s => ({ ...s, active: "" }));
     const a = current?.anchor;
     if (a)
       requestAnimationFrame(() => {
         const el = stream();
         if (!el) return;
-        const row = Array.from(
-          el.querySelectorAll<HTMLElement>("[data-msg]"),
-        ).find((r) => r.dataset.msg === a.id);
+        const row = Array.from(el.querySelectorAll<HTMLElement>("[data-msg]")).find(r => r.dataset.msg === a.id);
         el.scrollTop = row
-          ? el.scrollTop +
-            row.getBoundingClientRect().top -
-            el.getBoundingClientRect().top -
-            a.offset
+          ? el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - a.offset
           : a.top;
       });
   }
   function open(left: Ref, compare = false) {
     const key = (compare ? "pair" : "view") + keyOf(left);
-    const tab = tabs.find((x) => x.key === key);
+    const tab = tabs.find(x => x.key === key);
     if (!tab && tabs.length >= 20) return error(t("stand.Closeoneofthe20tabs"));
     const added = {
       key,
@@ -321,14 +282,12 @@ export function DeskProvider({
     manager.forgetWorkspaceTab(pid, tab.key);
     onHistoryChange();
     requestAnimationFrame(() => {
-      const selected = document.querySelector<HTMLButtonElement>(
-        '.desk-tabs button[aria-pressed="true"]',
-      );
+      const selected = document.querySelector<HTMLButtonElement>('.desk-tabs button[aria-pressed="true"]');
       selected?.focus({ preventScroll: true });
       selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
     remember(tab);
-    set((s) => ({ ...s, tabs: s.tabs.filter((x) => x.key !== tab.key) }));
+    set(s => ({ ...s, tabs: s.tabs.filter(x => x.key !== tab.key) }));
   }
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
@@ -340,18 +299,12 @@ export function DeskProvider({
       )
         return;
       if (e.code === "KeyW" && current) close(current);
-      else if (
-        e.code === "KeyT" &&
-        e.shiftKey &&
-        closed &&
-        !tabs.some((x) => x.key === closed.key) &&
-        tabs.length < 20
-      ) {
+      else if (e.code === "KeyT" && e.shiftKey && closed && !tabs.some(x => x.key === closed.key) && tabs.length < 20) {
         navigate(closed.key, closed);
         set({ active: closed.key, tabs: [...tabs, closed] });
         remember(undefined);
       } else if (e.code === "Tab" && tabs.length) {
-        const all = ["", ...tabs.map((x) => x.key)],
+        const all = ["", ...tabs.map(x => x.key)],
           i = all.indexOf(active);
         const key = all[(i + (e.shiftKey ? -1 : 1) + all.length) % all.length];
         if (key) navigate(key);
@@ -396,56 +349,39 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled, kind="gallery" }) {
+export function GalleryButton({ disabled, kind = "gallery" }) {
   const { openGallery, t } = useContext(Context);
   return (
-    <button
-      data-testid={"open-"+kind}
-      disabled={disabled}
-      onClick={()=>openGallery(kind)}
-    >
+    <button data-testid={"open-" + kind} disabled={disabled} onClick={() => openGallery(kind)}>
       {t("welcome.openSampleBtn")} →
     </button>
   );
 }
 export function OpenData({ d }) {
   const { pid, open, t } = useContext(Context);
-  return (
-    <button onClick={() => open(fromData(pid, d))}>
-      {t("stand.Openincenter")}
-    </button>
-  );
+  return <button onClick={() => open(fromData(pid, d))}>{t("stand.Openincenter")}</button>;
 }
 export function Compact({ ev, onOpen }) {
   const { pid, open, client, t, locale } = useContext(Context);
   const list = ev.manifest.artifacts,
     [view, setView] = useView(
-      JSON.stringify([
-        "compact",
-        pid,
-        ev.manifest.attempt.attemptId,
-        ev.manifest.attempt.inputRevision,
-      ]),
+      JSON.stringify(["compact", pid, ev.manifest.attempt.attemptId, ev.manifest.attempt.inputRevision]),
       {},
     );
   const id = view.id,
     choose = (id: string) => setView({ id });
   const a =
-    list.find((x) => x.artifactId === id) ??
-    list.find((x) => x.kind === "figure") ??
-    list.find((x) => x.kind === "table") ??
+    list.find(x => x.artifactId === id) ??
+    list.find(x => x.kind === "figure") ??
+    list.find(x => x.kind === "table") ??
     list[0];
   if (!a) return null;
   const ref = fromArtifact(pid, ev, a);
   return (
     <div className="desk sci">
       <div className="sc-row">
-        <select
-          aria-label={t("stand.Artifact")}
-          value={a.artifactId}
-          onChange={(e) => choose(e.target.value)}
-        >
-          {list.map((x) => (
+        <select aria-label={t("stand.Artifact")} value={a.artifactId} onChange={e => choose(e.target.value)}>
+          {list.map(x => (
             <option key={x.artifactId} value={x.artifactId}>
               {x.label} · {x.kind}
             </option>
@@ -458,9 +394,7 @@ export function Compact({ ev, onOpen }) {
           {t("stand.Compare")}
         </button>
       </div>
-      {ev.manifest.metadata?.educational && (
-        <strong>{t("stand.Teachingexample")}</strong>
-      )}
+      {ev.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
       {["figure", "table"].includes(a.kind) ? (
         <EvidenceData
           key={id}
@@ -473,33 +407,16 @@ export function Compact({ ev, onOpen }) {
             initialId: a.artifactId,
             onSelect: choose,
           }}
-          warning={
-            ev.staleExplanation || ev.manifest.checks.some((c) => !c.passed)
-              ? "⚠"
-              : ""
-          }
+          warning={ev.staleExplanation || ev.manifest.checks.some(c => !c.passed) ? "⚠" : ""}
         />
       ) : (
-        <Viewer
-          compact
-          key={id}
-          rpc={wrap(client, pid)}
-          {...{ a, ev, client, pid, locale, t, onOpen }}
-        />
+        <Viewer compact key={id} rpc={wrap(client, pid)} {...{ a, ev, client, pid, locale, t, onOpen }} />
       )}
       <ReviewInfo ev={ev} t={t} rpc={wrap(client, pid)} />
     </div>
   );
 }
-function TabStrip({
-  children,
-  t,
-  active,
-}: {
-  children: React.ReactNode;
-  t: (id: string) => string;
-  active: string;
-}) {
+function TabStrip({ children, t, active }: { children: React.ReactNode; t: (id: string) => string; active: string }) {
   const holder = React.useRef<HTMLDivElement>(null);
   const viewport = React.useRef<HTMLDivElement>(null);
   const track = React.useRef<HTMLDivElement>(null);
@@ -512,9 +429,7 @@ function TabStrip({
       left: el.scrollLeft <= 0.5,
       right: el.scrollWidth - el.clientWidth - el.scrollLeft <= 1,
     };
-    setEdges((prev) =>
-      prev.left === next.left && prev.right === next.right ? prev : next,
-    );
+    setEdges(prev => (prev.left === next.left && prev.right === next.right ? prev : next));
   }, []);
   React.useLayoutEffect(() => {
     const rail = holder.current!,
@@ -556,19 +471,14 @@ function TabStrip({
   React.useLayoutEffect(() => {
     const root = viewport.current!;
     const observer = new IntersectionObserver(
-      (entries) => {
+      entries => {
         for (const entry of entries) {
-          entry.target.parentElement?.classList.toggle(
-            "desk-tab-clipped",
-            entry.intersectionRatio < 0.5,
-          );
+          entry.target.parentElement?.classList.toggle("desk-tab-clipped", entry.intersectionRatio < 0.5);
         }
       },
       { root, threshold: 0.5 },
     );
-    root
-      .querySelectorAll(".desk-tab-title")
-      .forEach((title) => observer.observe(title));
+    root.querySelectorAll(".desk-tab-title").forEach(title => observer.observe(title));
     return () => observer.disconnect();
   }, [count]);
 
@@ -576,9 +486,7 @@ function TabStrip({
     const el = viewport.current!;
     el.scrollBy({
       left: direction * Math.max(32, el.clientWidth - 40),
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "instant"
-        : "smooth",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     });
   }
 
@@ -588,10 +496,8 @@ function TabStrip({
         className="desk-viewport"
         ref={viewport}
         onScroll={measure}
-        onFocusCapture={(event) =>
-          event.target
-            .closest(".desk-tab")
-            ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+        onFocusCapture={event =>
+          event.target.closest(".desk-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" })
         }
       >
         <div className="desk-track" ref={track}>
@@ -627,25 +533,10 @@ function TabStrip({
 }
 
 export function Desk({ children }) {
-  const {
-    current,
-    state,
-    closed,
-    set,
-    patch,
-    chat,
-    close,
-    t,
-    open,
-    msg,
-    error,
-    navigate,
-    manager,
-    epoch,
-    history,
-  } = useContext(Context);
+  const { current, state, closed, set, patch, chat, close, t, open, msg, error, navigate, manager, epoch, history } =
+    useContext(Context);
   const { tabs } = state;
-  const paperDesk=useContext(Context);
+  const paperDesk = useContext(Context);
   const { inspect } = paperDesk;
   const inspectCell = (cell, row) =>
     inspect({
@@ -657,10 +548,7 @@ export function Desk({ children }) {
     [menu, show] = useState(false);
   return (
     <div className="pane center-pane">
-      {(tabs.length > 0 ||
-        closed ||
-        manager.canBack() ||
-        manager.canForward()) && (
+      {(tabs.length > 0 || closed || manager.canBack() || manager.canForward()) && (
         <div className="desk-tabs">
           <button
             aria-label={t("stand.back")}
@@ -678,44 +566,34 @@ export function Desk({ children }) {
           >
             <ArrowRight size={15} aria-hidden="true" />
           </button>
-          <button
-            data-testid="desk-chat"
-            onClick={() => chat()}
-            aria-pressed={!current}
-          >
+          <button data-testid="desk-chat" onClick={() => chat()} aria-pressed={!current}>
             {t("stand.Chat")}
           </button>
           <TabStrip active={current?.key ?? ""} t={t}>
-            {tabs.map((tab) => (
-              <div
-                className="desk-tab"
-                key={tab.key}
-                aria-current={current === tab}
-              >
+            {tabs.map(tab => (
+              <div className="desk-tab" key={tab.key} aria-current={current === tab}>
                 <button
                   className="desk-tab-title"
                   title={displayName(tab.left)}
                   aria-pressed={current === tab}
                   draggable
                   onDragStart={() => move(tab.key)}
-                  onDragOver={(e) => e.preventDefault()}
+                  onDragOver={e => e.preventDefault()}
                   onDrop={() => {
                     const next = tabs.slice(),
-                      i = next.findIndex((x) => x.key === drag);
+                      i = next.findIndex(x => x.key === drag);
                     if (i < 0) return;
                     next.splice(tabs.indexOf(tab), 0, ...next.splice(i, 1));
                     set({
                       ...state,
-                      tabs: next.sort(
-                        (a, b) => Number(!!b.pin) - Number(!!a.pin),
-                      ),
+                      tabs: next.sort((a, b) => Number(!!b.pin) - Number(!!a.pin)),
                     });
                   }}
                   onClick={() => navigate(tab.key)}
-                  onAuxClick={(e) => {
+                  onAuxClick={e => {
                     if (e.button === 1) close(tab);
                   }}
-                  onContextMenu={(e) => {
+                  onContextMenu={e => {
                     e.preventDefault();
                     navigate(tab.key);
                     show(true);
@@ -728,9 +606,7 @@ export function Desk({ children }) {
                 <button
                   type="button"
                   className="desk-tab-close"
-                  data-testid={
-                    tab.compare ? "close-comparison" : "close-artifact"
-                  }
+                  data-testid={tab.compare ? "close-comparison" : "close-artifact"}
                   aria-label={[
                     t("stand.Close"),
                     displayName(tab.left),
@@ -738,9 +614,7 @@ export function Desk({ children }) {
                   ]
                     .join(" ")
                     .trim()}
-                  title={
-                    t("stand.Close") + (current === tab ? " (Ctrl+W)" : "")
-                  }
+                  title={t("stand.Close") + (current === tab ? " (Ctrl+W)" : "")}
                   onClick={() => {
                     show(false);
                     close(tab);
@@ -754,19 +628,13 @@ export function Desk({ children }) {
         </div>
       )}
       {msg && <button onClick={() => error("")}>{msg} ×</button>}
-      <div
-        style={{ display: current ? "none" : "flex", minHeight: 0, flex: 1 }}
-      >
-        {children}
-      </div>
+      <div style={{ display: current ? "none" : "flex", minHeight: 0, flex: 1 }}>{children}</div>
       {current && (
         <section className="desk sci d-body">
           <div className="sc-row">
             <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
-            {!current.compare && current.left.kind!=="manuscript" && (
-              <button onClick={() => open(current.left, true)}>
-                {t("stand.Compare")}
-              </button>
+            {!current.compare && current.left.kind !== "manuscript" && (
+              <button onClick={() => open(current.left, true)}>{t("stand.Compare")}</button>
             )}
             <button onClick={() => show(!menu)}>•••</button>
           </div>
@@ -774,7 +642,7 @@ export function Desk({ children }) {
             <div className="sc-row">
               <button
                 onClick={() => {
-                  const a = tabs.filter((x) => x !== current);
+                  const a = tabs.filter(x => x !== current);
                   const b = { ...current, pin: !current.pin };
                   set({ ...state, tabs: b.pin ? [b, ...a] : [...a, b] });
                   show(false);
@@ -785,16 +653,11 @@ export function Desk({ children }) {
               <button
                 onClick={() => {
                   tabs
-                    .filter((a) => !a.pin && a !== current)
-                    .forEach((a) =>
-                      manager.forgetWorkspaceTab(
-                        manager.getCurrent()?.projectId,
-                        a.key,
-                      ),
-                    );
+                    .filter(a => !a.pin && a !== current)
+                    .forEach(a => manager.forgetWorkspaceTab(manager.getCurrent()?.projectId, a.key));
                   set({
                     ...state,
-                    tabs: tabs.filter((a) => a.pin || a === current),
+                    tabs: tabs.filter(a => a.pin || a === current),
                   });
                   show(false);
                 }}
@@ -805,8 +668,8 @@ export function Desk({ children }) {
           )}
           <div
             className="d-scroll"
-            key={current.left.kind==="manuscript"?current.key:current.key + epoch}
-            onClick={(e) => {
+            key={current.left.kind === "manuscript" ? current.key : current.key + epoch}
+            onClick={e => {
               const cell = (e.target as HTMLElement).closest("td");
               if (cell) {
                 const row = cell.closest("tr");
@@ -814,7 +677,9 @@ export function Desk({ children }) {
               }
             }}
           >
-            {current.left.kind==="manuscript"?<Editor key={current.left.digest} desk={paperDesk}/>:current.compare ? (
+            {current.left.kind === "manuscript" ? (
+              <Editor key={current.left.digest} desk={paperDesk} />
+            ) : current.compare ? (
               <Comparison />
             ) : (
               <Resource item={current.left} />
@@ -830,35 +695,18 @@ function Resource({ item }: { item: Ref }) {
     pid = item.projectId,
     rpc = wrap(client, pid);
   const { value, waiting } = useLoad<any>(keyOf(item), () =>
-    item.datasetId
-      ? rpc("dataset.get", { source: item })
-      : rpc("graph.evidence.get", { attemptId: item.attemptId }),
+    item.datasetId ? rpc("dataset.get", { source: item }) : rpc("graph.evidence.get", { attemptId: item.attemptId }),
   );
   if (!value) return waiting;
-  if (item.datasetId)
-    return (
-      <Table
-        {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }}
-      />
-    );
-  const a = value.manifest.artifacts.find(
-    (x) => x.artifactId === item.artifactId && x.digest === item.digest,
-  );
-  if (!a || value.manifest.attempt.inputRevision !== item.inputRevision)
-    return <strong>ARTIFACT_NOT_FOUND</strong>;
+  if (item.datasetId) return <Table {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }} />;
+  const a = value.manifest.artifacts.find(x => x.artifactId === item.artifactId && x.digest === item.digest);
+  if (!a || value.manifest.attempt.inputRevision !== item.inputRevision) return <strong>ARTIFACT_NOT_FOUND</strong>;
   return (
     <>
       <h3>{displayName(item)}</h3>
-      {value.manifest.metadata?.educational && (
-        <strong>{t("stand.Teachingexample")}</strong>
-      )}
-      {value.staleExplanation && (
-        <Fields data={{ stale: value.staleExplanation }} />
-      )}
-      <Viewer
-        key={keyOf(item)}
-        {...{ a, client, pid, t, rpc, locale, ev: value, onOpen: openAttempt }}
-      />
+      {value.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
+      {value.staleExplanation && <Fields data={{ stale: value.staleExplanation }} />}
+      <Viewer key={keyOf(item)} {...{ a, client, pid, t, rpc, locale, ev: value, onOpen: openAttempt }} />
       <ReviewInfo ev={value} rpc={rpc} t={t} />
       <details>
         <summary>SHA-256 · JSON</summary>
@@ -874,24 +722,21 @@ function Picker({ side, item, select }: any) {
   useEffect(() => {
     if (item) set(item.projectId);
   }, [item]);
-  const { value, waiting } = useLoad<Ref[]>(
-    id + JSON.stringify(projects.map((p) => p.projectId)),
-    async () => {
-      const rpc = wrap(client, id),
-        all: Ref[] = [];
-      for (;;) {
-        const page = await rpc("graph.artifacts.list", { offset: all.length });
-        all.push(...page.items);
-        if (all.length >= page.total) break;
-      }
-      for (const d of await rpc("dataset.list"))
-        for (const rev of await rpc("dataset.history", {
-          datasetId: d.datasetId,
-        }))
-          all.push(fromData(id, rev));
-      return all;
-    },
-  );
+  const { value, waiting } = useLoad<Ref[]>(id + JSON.stringify(projects.map(p => p.projectId)), async () => {
+    const rpc = wrap(client, id),
+      all: Ref[] = [];
+    for (;;) {
+      const page = await rpc("graph.artifacts.list", { offset: all.length });
+      all.push(...page.items);
+      if (all.length >= page.total) break;
+    }
+    for (const d of await rpc("dataset.list"))
+      for (const rev of await rpc("dataset.history", {
+        datasetId: d.datasetId,
+      }))
+        all.push(fromData(id, rev));
+    return all;
+  });
   return (
     <section>
       <strong>
@@ -901,33 +746,26 @@ function Picker({ side, item, select }: any) {
         <select
           aria-label={side + " project"}
           value={id}
-          onChange={(e) => {
+          onChange={e => {
             set(e.target.value);
             select(null);
           }}
         >
-          {projects.map((p) => (
+          {projects.map(p => (
             <option key={p.projectId} value={p.projectId}>
               {p.root.split(/[\\/]/).pop()} · {p.projectId.slice(0, 7)}
             </option>
           ))}
         </select>
-        <input
-          type="search"
-          placeholder="ID · SHA-256"
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-        />
+        <input type="search" placeholder="ID · SHA-256" value={filter} onChange={e => search(e.target.value)} />
         {value ? (
           <select
             data-testid={"pick-" + side}
             value={item ? keyOf(item) : ""}
-            onChange={(e) =>
-              select(value.find((a) => keyOf(a) === e.target.value))
-            }
+            onChange={e => select(value.find(a => keyOf(a) === e.target.value))}
           >
             <option value="">{t("stand.Select")}</option>
-            {value.map((a) => (
+            {value.map(a => (
               <option key={keyOf(a)} value={keyOf(a)}>
                 {displayName(a)} · {a.artifactId || a.kind}
               </option>
@@ -963,7 +801,7 @@ function Comparison() {
           key={"A" + (left?.projectId ?? "")}
           side="A"
           item={left}
-          select={(a) => {
+          select={a => {
             set(a);
             if (a) patch({ left: a, params: null });
           }}
@@ -972,7 +810,7 @@ function Comparison() {
           key={"B" + (right?.projectId ?? "")}
           side="B"
           item={right}
-          select={(b) => {
+          select={b => {
             choose(b);
             patch({ right: b, params: null });
           }}
@@ -990,17 +828,14 @@ function Comparison() {
 }
 async function sideData(client, ref) {
   const rpc = wrap(client, ref.projectId);
-  if (ref.datasetId)
-    return { ...(await rpc("dataset.get", { source: ref })), kind: "table" };
+  if (ref.datasetId) return { ...(await rpc("dataset.get", { source: ref })), kind: "table" };
   const { artifact: a } = await rpc("graph.artifact.describe", ref);
   return a;
 }
 function SeriesColumns({ sides, refs, apply, params, t, client }) {
-  const index = sides.findIndex((s) => s.kind === "figure");
+  const index = sides.findIndex(s => s.kind === "figure");
   const figure = sides[index];
-  const columns = sides[1 - index].columns.filter((c) =>
-    ["integer", "number"].includes(c.type),
-  );
+  const columns = sides[1 - index].columns.filter(c => ["integer", "number"].includes(c.type));
   const [seriesId, select] = useState(params?.seriesId ?? "");
   const [x, setX] = useState(params?.x ?? "");
   const [y, setY] = useState(params?.y ?? "");
@@ -1008,31 +843,24 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
   const { value, waiting } = useLoad<any>(figure.seriesDigest, async () => {
     if (!figure.seriesDigest) return [];
     const ref = refs[index];
-    const raw = await artifact(
-      wrap(client, ref.projectId),
-      { ...ref, digest: figure.seriesDigest },
-      "series",
-    );
-    return (typeof raw === "string" ? JSON.parse(raw) : raw).series.map(
-      ({ id, label }) => ({ id, label }),
-    );
+    const raw = await artifact(wrap(client, ref.projectId), { ...ref, digest: figure.seriesDigest }, "series");
+    return (typeof raw === "string" ? JSON.parse(raw) : raw).series.map(({ id, label }) => ({ id, label }));
   });
   if (!value) return waiting;
-  if (!value.length || columns.length < 2)
-    return <p>{t("stand.Nocompatiblenumericalaxes")}</p>;
+  if (!value.length || columns.length < 2) return <p>{t("stand.Nocompatiblenumericalaxes")}</p>;
   const axis = (name, spec, selected, set) => (
     <label>
       {name} · {spec.label} [{spec.unit}]
       <select
         aria-label={name}
         value={selected}
-        onChange={(e) => {
+        onChange={e => {
           set(e.target.value);
           confirm(false);
         }}
       >
         <option value="">{t("stand.Select")}</option>
-        {columns.map((c) => (
+        {columns.map(c => (
           <option key={c.id} value={c.id}>
             {c.label} [{c.unit || "1"}]
           </option>
@@ -1047,13 +875,13 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
         {t("stand.series")}
         <select
           value={seriesId}
-          onChange={(e) => {
+          onChange={e => {
             select(e.target.value);
             confirm(false);
           }}
         >
           <option value="">{t("stand.Select")}</option>
-          {value.map((s) => (
+          {value.map(s => (
             <option key={s.id} value={s.id}>
               {s.label || s.id}
             </option>
@@ -1063,12 +891,7 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
       {axis("X", figure.xAxis, x, setX)}
       {axis("Y", figure.yAxis, y, setY)}
       <label>
-        <input
-          type="checkbox"
-          checked={confirmed}
-          onChange={(e) => confirm(e.target.checked)}
-        />{" "}
-        {t("stand.confirmAxes")}
+        <input type="checkbox" checked={confirmed} onChange={e => confirm(e.target.checked)} /> {t("stand.confirmAxes")}
       </label>
       <button
         data-testid="compare-series"
@@ -1081,21 +904,15 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
   );
 }
 function TableOptions({ sides, apply, params, t }) {
-  const [a, b] = sides.map((s) => s.columns);
+  const [a, b] = sides.map(s => s.columns);
   const [keys, change] = useState(params?.keys ?? [[a[0].id, b[0].id]]);
   const [time, when] = useState(params?.time ?? null);
   const [opts, update] = useState(params ?? {});
   const [columns, mapColumns] = useState(params?.columns ?? null);
   function pair(k, onChange) {
     return [a, b].map((cols, i) => (
-      <select
-        key={i}
-        value={k[i]}
-        onChange={(e) =>
-          onChange(k.map((v, j) => (j === i ? e.target.value : v)))
-        }
-      >
-        {cols.map((c) => (
+      <select key={i} value={k[i]} onChange={e => onChange(k.map((v, j) => (j === i ? e.target.value : v)))}>
+        {cols.map(c => (
           <option value={c.id} key={c.id}>
             {c.label} · {c.id} {c.unit}
           </option>
@@ -1108,22 +925,14 @@ function TableOptions({ sides, apply, params, t }) {
       <h4>{t("stand.Matchrows")}</h4>
       {keys.map((k, i) => (
         <div key={i} className="sc-row">
-          {pair(k, (v) => change(keys.map((o, j) => (i === j ? v : o))))}
-          <button onClick={() => change(keys.filter((_, j) => i !== j))}>
-            −
-          </button>
+          {pair(k, v => change(keys.map((o, j) => (i === j ? v : o))))}
+          <button onClick={() => change(keys.filter((_, j) => i !== j))}>−</button>
         </div>
       ))}
       <div className="sc-row">
-        <button onClick={() => change([...keys, [a[0].id, b[0].id]])}>
-          + {t("stand.Key")}
-        </button>
+        <button onClick={() => change([...keys, [a[0].id, b[0].id]])}>+ {t("stand.Key")}</button>
         <label>
-          <input
-            type="checkbox"
-            checked={!!time}
-            onChange={() => when(time ? null : [a[0].id, b[0].id])}
-          />
+          <input type="checkbox" checked={!!time} onChange={() => when(time ? null : [a[0].id, b[0].id])} />
           {t("stand.Nearesttime")}
         </label>
       </div>
@@ -1131,25 +940,21 @@ function TableOptions({ sides, apply, params, t }) {
         <div className="sc-row">
           {pair(time, when)}
           <label>
-            <input
-              type="checkbox"
-              checked={!!opts.reuse}
-              onChange={() => update({ ...opts, reuse: !opts.reuse })}
-            />
+            <input type="checkbox" checked={!!opts.reuse} onChange={() => update({ ...opts, reuse: !opts.reuse })} />
             {t("stand.ReuseB")}
           </label>
         </div>
       )}
       {time && (
         <div className="sc-row">
-          {["a", "b"].map((id) => (
+          {["a", "b"].map(id => (
             <label key={id}>
               {id.toUpperCase()} UTC ± min{" "}
               <input
                 type="number"
                 style={{ width: 75 }}
                 value={opts.zones?.[id] ?? ""}
-                onChange={(e) =>
+                onChange={e =>
                   update({
                     ...opts,
                     zones: { ...opts.zones, [id]: Number(e.target.value) },
@@ -1164,40 +969,26 @@ function TableOptions({ sides, apply, params, t }) {
         <summary>{t("stand.Columnmapping")}</summary>
         {(columns ?? []).map((c, i) => (
           <div key={i} className="sc-row">
-            {pair(c, (v) =>
-              mapColumns(columns.map((x, j) => (i === j ? v : x))),
-            )}
-            <button
-              onClick={() => mapColumns(columns.filter((_, j) => j !== i))}
-            >
-              −
-            </button>
+            {pair(c, v => mapColumns(columns.map((x, j) => (i === j ? v : x))))}
+            <button onClick={() => mapColumns(columns.filter((_, j) => j !== i))}>−</button>
           </div>
         ))}
-        <button
-          onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}
-        >
-          +
-        </button>
+        <button onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}>+</button>
         <button onClick={() => mapColumns(null)}>{t("stand.Automatic")}</button>
       </details>
       <div className="sc-row">
-        {["atol", "rtol", ...(time ? ["seconds", "offsetSeconds"] : [])].map(
-          (k) => (
-            <label key={k}>
-              {k}{" "}
-              <input
-                style={{ width: 88 }}
-                type="number"
-                step="any"
-                value={opts[k] ?? 0}
-                onChange={(e) =>
-                  update({ ...opts, [k]: Number(e.target.value) })
-                }
-              />
-            </label>
-          ),
-        )}
+        {["atol", "rtol", ...(time ? ["seconds", "offsetSeconds"] : [])].map(k => (
+          <label key={k}>
+            {k}{" "}
+            <input
+              style={{ width: 88 }}
+              type="number"
+              step="any"
+              value={opts[k] ?? 0}
+              onChange={e => update({ ...opts, [k]: Number(e.target.value) })}
+            />
+          </label>
+        ))}
         <button
           className="primary"
           disabled={!time && !keys.length}
@@ -1218,7 +1009,7 @@ function Report({ refs }) {
   const [reset, change] = useState(0);
   const key = JSON.stringify([refs, params, confirmed, generation, reset]);
   const { value, waiting } = useLoad<any>(key, async () => {
-    const sides = await Promise.all(refs.map((r) => sideData(client, r)));
+    const sides = await Promise.all(refs.map(r => sideData(client, r)));
     const report = await rpc("graph.compare.v2", {
       refs,
       query: params,
@@ -1233,7 +1024,7 @@ function Report({ refs }) {
     const timer = setInterval(
       () =>
         rpc("data.operation.get", { token: key })
-          .then((job) => updateProgress(job.state + " · " + job.rows))
+          .then(job => updateProgress(job.state + " · " + job.rows))
           .catch(() => {}),
       500,
     );
@@ -1259,14 +1050,12 @@ function Report({ refs }) {
               onClick={() => {
                 update(null);
                 patch({ params: null });
-                change((v) => v + 1);
+                change(v => v + 1);
               }}
             >
               {t("stand.resetMapping")}
             </button>
-            <button onClick={() => rpc("comparison.cancel", { token: key })}>
-              {t("stand.Canceloperation")}
-            </button>
+            <button onClick={() => rpc("comparison.cancel", { token: key })}>{t("stand.Canceloperation")}</button>
           </>
         )}
       </>
@@ -1274,7 +1063,7 @@ function Report({ refs }) {
   const { sides, report } = value,
     [a, b] = sides;
   const same = a.kind === b.kind;
-  const apply = (q) => {
+  const apply = q => {
     update(q);
     patch({ params: q });
   };
@@ -1297,10 +1086,7 @@ function Report({ refs }) {
     const json = JSON.stringify(data, null, 2);
     const md = comparisonMarkdown(data, locale);
     const desktop = (window as any).adeptDesktop;
-    if (desktop?.saveComparison)
-      setNotice(
-        await desktop.saveComparison(pid, md, json, csv ? token : null),
-      );
+    if (desktop?.saveComparison) setNotice(await desktop.saveComparison(pid, md, json, csv ? token : null));
     else {
       save("comparison.md", new Blob([md]));
       save("comparison.json", new Blob([json]));
@@ -1311,61 +1097,57 @@ function Report({ refs }) {
       <div className="sc-row">
         {token && (window as any).adeptDesktop && (
           <label>
-            <input type="checkbox" checked={csv} onChange={() => full(!csv)} />{" "}
-            CSV
+            <input type="checkbox" checked={csv} onChange={() => full(!csv)} /> CSV
           </label>
         )}
         {notice}
-        <button
-          onClick={() => exportReport().catch((e) => setNotice(e.message))}
-        >
-          {t("stand.Report")} · MD + JSON
-        </button>
-        {(report.table || report.quantity?.unitsCompatible) && <button onClick={async()=>{
-          try {
-            const snapshot=await rpc("comparison.snapshot.create",{refs,query:params,confirmed});
-            setNotice((locale==="ru"?"Снимок A/B сохранён · ":"A/B snapshot saved · ")+snapshot.snapshotId.slice(0,12));
-          } catch(e){setNotice(e.message)}
-        }}>{locale==="ru"?"Сохранить снимок A/B":"Save A/B snapshot"}</button>}
-        <button onClick={() => refresh((n) => n + 1)}>
-          {t("stand.Refresh")}
-        </button>
+        <button onClick={() => exportReport().catch(e => setNotice(e.message))}>{t("stand.Report")} · MD + JSON</button>
+        {(report.table || report.quantity?.unitsCompatible) && (
+          <button
+            onClick={async () => {
+              try {
+                const snapshot = await rpc("comparison.snapshot.create", { refs, query: params, confirmed });
+                setNotice(
+                  (locale === "ru" ? "Снимок A/B сохранён · " : "A/B snapshot saved · ") +
+                    snapshot.snapshotId.slice(0, 12),
+                );
+              } catch (e) {
+                setNotice(e.message);
+              }
+            }}
+          >
+            {locale === "ru" ? "Сохранить снимок A/B" : "Save A/B snapshot"}
+          </button>
+        )}
+        <button onClick={() => refresh(n => n + 1)}>{t("stand.Refresh")}</button>
       </div>
       {report.reason === "confirm_semantics" ? (
-        <button onClick={() => confirm(true)}>
-          {t("stand.Confirmmatchingquantities")}
-        </button>
+        <button onClick={() => confirm(true)}>{t("stand.Confirmmatchingquantities")}</button>
       ) : (
-        report.reason && <p role="alert">⚠ {report.reason==="open_blocking_objections" ? t("inspector.compareObjection") : report.reason}</p>
+        report.reason && (
+          <p role="alert">
+            ⚠ {report.reason === "open_blocking_objections" ? t("inspector.compareObjection") : report.reason}
+          </p>
+        )
       )}
       {report.quantity && (
         <>
           <Fields data={report.quantity} />
           {report.quantity.intervalsOverlap != null && (
-            <small>
-              {t("stand.Intervaloverlapdoesnotestablishequivalence")}
-            </small>
+            <small>{t("stand.Intervaloverlapdoesnotestablishequivalence")}</small>
           )}
         </>
       )}
-      {report.allowed &&
-        [a.kind, b.kind].includes("table") &&
-        [a.kind, b.kind].includes("figure") && (
-          <SeriesColumns {...{ sides, refs, apply, params, t, client }} />
-        )}
-      {same && a.kind === "table" && report.allowed && (
-        <TableOptions {...{ sides, params, apply, t }} />
+      {report.allowed && [a.kind, b.kind].includes("table") && [a.kind, b.kind].includes("figure") && (
+        <SeriesColumns {...{ sides, refs, apply, params, t, client }} />
       )}
-      {token && (
-        <Rows key={token} {...{ rpc, t, apply, params, table: report.table }} />
-      )}
+      {same && a.kind === "table" && report.allowed && <TableOptions {...{ sides, params, apply, t }} />}
+      {token && <Rows key={token} {...{ rpc, t, apply, params, table: report.table }} />}
       {same && ["figure", "metrics"].includes(a.kind) && report.allowed && (
         <Overlay {...{ sides, refs, t, client, rpc }} />
       )}
       {result && <Fields data={result} />}
-      {same && ["custom", "proof"].includes(a.kind) && (
-        <TextDiff {...{ refs, sides, client }} />
-      )}
+      {same && ["custom", "proof"].includes(a.kind) && <TextDiff {...{ refs, sides, client }} />}
       <div className="d-pair">
         {refs.map((r, i) => (
           <section key={keyOf(r)}>
@@ -1405,8 +1187,7 @@ function describe(a, b, allowed) {
       const matches = Object.entries<any>(b.definitions ?? {}).filter(
         ([, m]) => m.id === d.id && m.split === d.split && d.unit === m.unit,
       );
-      if (matches.length !== 1 || !allowed)
-        return { id: d.id, comparable: false };
+      if (matches.length !== 1 || !allowed) return { id: d.id, comparable: false };
       const [key, other] = matches[0],
         delta = b.scalars[key] - a.scalars[k];
       return {
@@ -1416,9 +1197,7 @@ function describe(a, b, allowed) {
         B: b.scalars[key],
         delta,
         improved:
-          sameSplit &&
-          d.direction === other.direction &&
-          d.direction !== "neutral"
+          sameSplit && d.direction === other.direction && d.direction !== "neutral"
             ? d.direction === "maximize"
               ? delta > 0
               : delta < 0
@@ -1440,14 +1219,13 @@ function describe(a, b, allowed) {
       ...base,
       theorem: [a.theorem, b.theorem],
       toolchain: [a.toolchain, b.toolchain],
-      added: b.axioms.filter((x) => !a.axioms.includes(x)),
-      removed: a.axioms.filter((x) => !b.axioms.includes(x)),
+      added: b.axioms.filter(x => !a.axioms.includes(x)),
+      removed: a.axioms.filter(x => !b.axioms.includes(x)),
       sorry: [a.sorryCount, b.sorryCount],
       native_decide: [a.usesNativeDecide, b.usesNativeDecide],
       source: [a.sourceDigest, b.sourceDigest],
     };
-  if (a.kind === "table")
-    return { ...base, schemaA: a.columns, schemaB: b.columns };
+  if (a.kind === "table") return { ...base, schemaA: a.columns, schemaB: b.columns };
   return {
     ...base,
     bytes: [a.bytes, b.bytes],
@@ -1457,9 +1235,7 @@ function describe(a, b, allowed) {
 function Rows({ table, t, rpc, apply, params }) {
   const [offset, page] = useState(0);
   const { value, waiting } = useLoad<any>(String(offset), () =>
-    offset
-      ? rpc("comparison.page", { token: table.token, offset })
-      : Promise.resolve(table.rows),
+    offset ? rpc("comparison.page", { token: table.token, offset }) : Promise.resolve(table.rows),
   );
   const [a, setA] = useState(""),
     [b, setB] = useState("");
@@ -1470,23 +1246,11 @@ function Rows({ table, t, rpc, apply, params }) {
       </div>
       {params.time && (
         <div className="sc-row">
-          <input
-            type="number"
-            placeholder="A row"
-            value={a}
-            onChange={(e) => setA(e.target.value)}
-          />
-          <input
-            type="number"
-            placeholder="B row"
-            value={b}
-            onChange={(e) => setB(e.target.value)}
-          />
+          <input type="number" placeholder="A row" value={a} onChange={e => setA(e.target.value)} />
+          <input type="number" placeholder="B row" value={b} onChange={e => setB(e.target.value)} />
           <button
             disabled={!a || !b}
-            onClick={() =>
-              apply({ ...params, manual: { ...params.manual, [a]: Number(b) } })
-            }
+            onClick={() => apply({ ...params, manual: { ...params.manual, [a]: Number(b) } })}
           >
             {t("stand.Pairrows")}
           </button>
@@ -1499,7 +1263,7 @@ function Rows({ table, t, rpc, apply, params }) {
           <table>
             <thead>
               <tr>
-                {Object.keys(value[0] ?? {}).map((k) => (
+                {Object.keys(value[0] ?? {}).map(k => (
                   <th key={k}>{k}</th>
                 ))}
               </tr>
@@ -1520,10 +1284,7 @@ function Rows({ table, t, rpc, apply, params }) {
         ←
       </button>{" "}
       {offset} / {table.counts.diff}{" "}
-      <button
-        disabled={offset + 100 >= table.counts.diff}
-        onClick={() => page(offset + 100)}
-      >
+      <button disabled={offset + 100 >= table.counts.diff} onClick={() => page(offset + 100)}>
         →
       </button>
     </>
@@ -1543,26 +1304,19 @@ function Overlay({ sides, refs, t, client, rpc }) {
         return typeof raw === "string" ? JSON.parse(raw) : raw;
       }),
     );
-    if (
-      !a ||
-      !b ||
-      a.xAxis.semanticId !== b.xAxis.semanticId ||
-      a.yAxis.semanticId !== b.yAxis.semanticId
-    )
-      return null;
+    if (!a || !b || a.xAxis.semanticId !== b.xAxis.semanticId || a.yAxis.semanticId !== b.yAxis.semanticId) return null;
     const cv = await rpc("plot.convertAxes", {
       left: { xAxis: a.xAxis, yAxis: a.yAxis },
       right: { xAxis: b.xAxis, yAxis: b.yAxis },
     });
     if (!cv) return null;
     const [x, y] = cv,
-      convert = (xs, c) =>
-        xs?.map((n) => (n == null ? null : n * c.scale + c.offset));
+      convert = (xs, c) => xs?.map(n => (n == null ? null : n * c.scale + c.offset));
     return {
       ...a,
       title: "A ↔ B",
       series: [a, b].flatMap((p, i) =>
-        p.series.map((s) => ({
+        p.series.map(s => ({
           ...s,
           id: i + ":" + s.id,
           label: "AB"[i] + " · " + s.label,
@@ -1582,27 +1336,19 @@ function Overlay({ sides, refs, t, client, rpc }) {
   return value === undefined ? (
     waiting
   ) : value ? (
-    <Plot
-      identity={JSON.stringify(refs)}
-      source={{ refs }}
-      t={t}
-      data={value}
-    />
+    <Plot identity={JSON.stringify(refs)} source={{ refs }} t={t} data={value} />
   ) : (
     <p>{t("stand.Nocompatiblenumericalaxes")}</p>
   );
 }
 
 export function ContextInspector() {
-  const { current, t, point, client, projects, chat, open } =
-    useContext(Context);
+  const { current, t, point, client, projects, chat, open } = useContext(Context);
   const [side, select] = useState(0);
   const item: Ref = side && current.right ? current.right : current.left;
   const rpc = wrap(client, item.projectId);
   const { value, waiting } = useLoad<any>(keyOf(item), () =>
-    item.datasetId
-      ? rpc("dataset.get", { source: item })
-      : rpc("graph.evidence.get", { attemptId: item.attemptId }),
+    item.datasetId ? rpc("dataset.get", { source: item }) : rpc("graph.evidence.get", { attemptId: item.attemptId }),
   );
   return (
     <div className="desk sci">
@@ -1619,7 +1365,7 @@ export function ContextInspector() {
       <h3>{item.label}</h3>
       <small>
         {projects
-          .find((p) => p.projectId === item.projectId)
+          .find(p => p.projectId === item.projectId)
           ?.root.split(/[\\/]/)
           .pop()}{" "}
         · {item.projectId.slice(0, 8)}
@@ -1632,18 +1378,14 @@ export function ContextInspector() {
           sha256: item.digest,
         }}
       />
-      {!current.compare && (
-        <button onClick={() => open(item, true)}>{t("stand.Compare")}</button>
-      )}
+      {!current.compare && <button onClick={() => open(item, true)}>{t("stand.Compare")}</button>}
       {!value ? (
         waiting
       ) : item.datasetId ? (
         <Fields data={{ columns: value.columns, rows: value.rowCount }} />
       ) : (
         <>
-          {value.staleExplanation && (
-            <Fields data={{ stale: value.staleExplanation }} />
-          )}
+          {value.staleExplanation && <Fields data={{ stale: value.staleExplanation }} />}
           <Fields
             data={{
               checks: value.manifest.checks,
@@ -1652,9 +1394,7 @@ export function ContextInspector() {
           />
           <details>
             <summary>{t("stand.Provenance")}</summary>
-            <Fields
-              data={{ lineage: value.lineage, environment: value.environment }}
-            />
+            <Fields data={{ lineage: value.lineage, environment: value.environment }} />
           </details>
         </>
       )}
@@ -1673,9 +1413,9 @@ function TextDiff({ refs, sides, client }) {
         ),
       ),
     );
-    if (sides.some((x) => x.display === "download")) return [];
+    if (sides.some(x => x.display === "download")) return [];
     const changes = [];
-    if (sides.every((x) => x.display === "json")) {
+    if (sides.every(x => x.display === "json")) {
       function walk(x, y, path, depth) {
         if (changes.length >= 1000 || Object.is(x, y)) return;
         if (
@@ -1693,24 +1433,14 @@ function TextDiff({ refs, sides, client }) {
               path + "/" + k.replaceAll("~", "~0").replaceAll("/", "~1"),
               depth + 1,
             );
-        } else
-          changes.push([
-            path,
-            JSON.stringify(x)?.slice(0, 1024),
-            JSON.stringify(y)?.slice(0, 1024),
-          ]);
+        } else changes.push([path, JSON.stringify(x)?.slice(0, 1024), JSON.stringify(y)?.slice(0, 1024)]);
       }
       walk(JSON.parse(a), JSON.parse(b), "", 0);
     } else {
       const x = a.split("\n"),
         y = b.split("\n");
-      for (
-        let i = 0;
-        i < Math.max(x.length, y.length) && changes.length < 1000;
-        i++
-      )
-        if (x[i] !== y[i])
-          changes.push([i + 1, x[i]?.slice(0, 1024), y[i]?.slice(0, 1024)]);
+      for (let i = 0; i < Math.max(x.length, y.length) && changes.length < 1000; i++)
+        if (x[i] !== y[i]) changes.push([i + 1, x[i]?.slice(0, 1024), y[i]?.slice(0, 1024)]);
     }
     return changes;
   });

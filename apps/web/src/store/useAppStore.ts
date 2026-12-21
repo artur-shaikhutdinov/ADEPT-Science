@@ -102,10 +102,7 @@ type AppUiState = {
   popDraft: (projectId: string, index: number) => string;
   pushPromptHistory: (projectId: string, prompt: string) => void;
   upsertPlan: (projectId: string, plan: ProposedPlan) => void;
-  setUndoArchived: (
-    projectId: string,
-    info: ProjectUiSlice["undoArchived"],
-  ) => void;
+  setUndoArchived: (projectId: string, info: ProjectUiSlice["undoArchived"]) => void;
 };
 
 export const useAppStore = create<AppUiState>((set, get) => ({
@@ -122,21 +119,16 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   threadSearchQuery: "",
   byProject: {},
 
-  setLeftRailOpen: v =>
-    set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
-  setRightRailOpen: v =>
-    set(s => ({ rightRailOpen: typeof v === "function" ? v(s.rightRailOpen) : v })),
+  setLeftRailOpen: v => set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
+  setRightRailOpen: v => set(s => ({ rightRailOpen: typeof v === "function" ? v(s.rightRailOpen) : v })),
   setViewMode: viewMode => set({ viewMode }),
   setSettingsTab: settingsTab => set({ settingsTab }),
-  setDrawerOpen: v =>
-    set(s => ({ drawerOpen: typeof v === "function" ? v(s.drawerOpen) : v })),
+  setDrawerOpen: v => set(s => ({ drawerOpen: typeof v === "function" ? v(s.drawerOpen) : v })),
   setDrawerTab: drawerTab => set({ drawerTab }),
   setInspectorTab: inspectorTab => set({ inspectorTab }),
-  setPaletteOpen: v =>
-    set(s => ({ paletteOpen: typeof v === "function" ? v(s.paletteOpen) : v })),
+  setPaletteOpen: v => set(s => ({ paletteOpen: typeof v === "function" ? v(s.paletteOpen) : v })),
   setCustomAcpModalOpen: customAcpModalOpen => set({ customAcpModalOpen }),
-  setThreadSearchOpen: v =>
-    set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
+  setThreadSearchOpen: v => set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
   setThreadSearchQuery: threadSearchQuery => set({ threadSearchQuery }),
 
   getSlice: projectId => {
@@ -285,10 +277,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
     set(s => {
       const prev = s.byProject[projectId] ?? emptySlice();
       const idx = prev.plans.findIndex(p => p.planId === plan.planId);
-      const plans =
-        idx >= 0
-          ? prev.plans.map(p => (p.planId === plan.planId ? plan : p))
-          : [plan, ...prev.plans];
+      const plans = idx >= 0 ? prev.plans.map(p => (p.planId === plan.planId ? plan : p)) : [plan, ...prev.plans];
       return {
         byProject: {
           ...s.byProject,

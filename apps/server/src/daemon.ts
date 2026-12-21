@@ -15,10 +15,14 @@ function resolveStaticWebDir(): string | undefined {
 
 const hostDir = resolveHostDir(process.argv[2]);
 try {
-  const server = new HostServer(hostDir, {}, {
-    staticWebDir: resolveStaticWebDir(),
-    daemonEntry: fileURLToPath(import.meta.url),
-  });
+  const server = new HostServer(
+    hostDir,
+    {},
+    {
+      staticWebDir: resolveStaticWebDir(),
+      daemonEntry: fileURLToPath(import.meta.url),
+    },
+  );
   await server.listen();
   process.disconnect?.();
 } catch (error) {

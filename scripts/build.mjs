@@ -7,13 +7,13 @@ import path from "node:path";
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/web", { recursive: true });
 // Stage only an explicitly selected build input. The host verifies every file before use.
-if(process.platform==="win32"&&process.env.ADEPT_BUILD_TEX_KIT){
-  const kit=path.resolve(process.env.ADEPT_BUILD_TEX_KIT)
-  const {verifyKit}=await import("../apps/server/src/texRuntime.ts")
-  const stage="dist/scientific-publishing"
-  await mkdir(stage)
-  await verifyKit(kit,stage)
-  await copyFile(path.join(kit,"files.json"),path.join(stage,"files.json"))
+if (process.platform === "win32" && process.env.ADEPT_BUILD_TEX_KIT) {
+  const kit = path.resolve(process.env.ADEPT_BUILD_TEX_KIT);
+  const { verifyKit } = await import("../apps/server/src/texRuntime.ts");
+  const stage = "dist/scientific-publishing";
+  await mkdir(stage);
+  await verifyKit(kit, stage);
+  await copyFile(path.join(kit, "files.json"), path.join(stage, "files.json"));
 }
 
 await Promise.all([

@@ -9,7 +9,7 @@ import { buildWindowsSpawn, probeWindowsSandbox } from "../packages/execution/sr
 import { runSandboxedScriptOnce } from "../packages/execution/src/sandbox-runner.ts";
 import { normalizeSandboxGrant } from "../packages/contracts/src/index.ts";
 
-test("Windows launch uses one sorted, case-insensitive environment rooted in scratch", (t) => {
+test("Windows launch uses one sorted, case-insensitive environment rooted in scratch", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT 203 проба "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const spec = buildWindowsSpawn({
@@ -27,7 +27,7 @@ test("Windows launch uses one sorted, case-insensitive environment rooted in scr
     probe: { platform: "win32", driver: "win-job-appcontainer", enforcedControls: [], degradedControls: [] },
   });
   const pairs = spec.args.filter((_, i) => spec.args[i - 1] === "--env");
-  const keys = pairs.map((p) => p.split("=")[0].toUpperCase());
+  const keys = pairs.map(p => p.split("=")[0].toUpperCase());
   assert.deepEqual(keys, [...new Set(keys)].sort());
   for (const key of ["LOCALAPPDATA", "TEMP", "TMP"]) {
     const pair = pairs[keys.indexOf(key)];
@@ -43,7 +43,7 @@ test(
     skip: process.platform !== "win32",
     timeout: 90000,
   },
-  async (t) => {
+  async t => {
     const { report } = probeWindowsSandbox();
     assert.equal(report.driver, "win-job-appcontainer", JSON.stringify(report));
     assert.deepEqual(report.degradedControls, []);
@@ -78,7 +78,7 @@ test(
     skip: process.platform !== "win32",
     timeout: 90000,
   },
-  (t) => {
+  t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT Electron 203 "));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const electron = createRequire(import.meta.url)("electron");

@@ -97,7 +97,11 @@ export function useDraftPersistence(
     const nextKey = draftEntityKey(projectId, threadId);
     if (prevKeyRef.current !== nextKey) {
       const [prevPid, prevTid] = prevKeyRef.current.split("::");
-      storeRef.current!.set(prevPid === "_none" ? null : prevPid, prevTid === "_default" ? null : prevTid, promptRef.current);
+      storeRef.current!.set(
+        prevPid === "_none" ? null : prevPid,
+        prevTid === "_default" ? null : prevTid,
+        promptRef.current,
+      );
       storeRef.current!.flush();
       prevKeyRef.current = nextKey;
       const restored = storeRef.current!.get(projectId, threadId);

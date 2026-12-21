@@ -83,7 +83,10 @@ test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillato
   const r2 = await worker.solveOscillator({ massKg: 1, stiffnessNm: 9 });
   assert.ok(Math.abs(r2.period - (2 * Math.PI) / 3) < 1e-12);
   assert.equal(r2.checks.length, 3);
-  assert.equal(r2.checks.every(c => c.passed), true);
+  assert.equal(
+    r2.checks.every(c => c.passed),
+    true,
+  );
 
   const bad = await worker.solveOscillator({ massKg: 1, stiffnessNm: 4, seedUnitError: true });
   const pintCheck = bad.checks.find(c => c.engine === "units");
@@ -170,7 +173,13 @@ test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Reques
         digest: legacyArtifact,
       },
     ],
-    execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: legacySource, environmentDigest: legacyEnv },
+    execution: {
+      engineId: "adept.script.node",
+      engineVersion: process.version,
+      entrypoint: "fixture.mjs",
+      sourceDigest: legacySource,
+      environmentDigest: legacyEnv,
+    },
     reproducibility: {
       criterion: "numerical",
       atol: 1e-9,

@@ -61,7 +61,10 @@ function hostileRepo(base: string) {
   fs.writeFileSync(path.join(ws, "model.py"), "k = 1\n");
   fs.writeFileSync(path.join(ws, "data.json"), "{}\n");
   fs.writeFileSync(path.join(ws, "notes.txt"), "a\n");
-  fs.writeFileSync(path.join(ws, ".gitattributes"), "*.py diff=evil filter=evil\n*.json filter=x=y\n*.txt filter=inc\n");
+  fs.writeFileSync(
+    path.join(ws, ".gitattributes"),
+    "*.py diff=evil filter=evil\n*.json filter=x=y\n*.txt filter=inc\n",
+  );
   git(ws, "add", "model.py", "data.json", "notes.txt", ".gitattributes");
   git(ws, "commit", "-q", "-m", "init");
 
@@ -107,7 +110,10 @@ test("workspace status and diff run no command from the repository's own config 
   assert.equal(status.isGitRepo, true);
   assert.ok(status.branch, "branch parsed from the `## ` line");
   assert.match(status.branch!, /^(main|master)$/);
-  assert.ok(status.entries.some(e => e.path === "model.py" && e.status === "M"), JSON.stringify(status.entries));
+  assert.ok(
+    status.entries.some(e => e.path === "model.py" && e.status === "M"),
+    JSON.stringify(status.entries),
+  );
   assert.equal(diff.isGitRepo, true);
   assert.match(diff.diff, /^-k = 1$/m);
   assert.match(diff.diff, /^\+k = 2$/m);

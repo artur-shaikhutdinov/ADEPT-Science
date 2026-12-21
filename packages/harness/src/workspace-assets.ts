@@ -46,7 +46,7 @@ export function materializePlaybook(projectRoot: string): string {
       "",
       "- **Permission default:** `supervised` (never escalate beyond parent session ceiling).",
       "- **Verification:** Validate symbolic derivations with SymPy CAS and physical dimensions with Pint SI (`adept-science` MCP server).",
-      "- **Provenance:** Reference runs as `<run:ID/>`, files as `<file path=\"...\"/>`, and claims as `<claim:ID/>`.",
+      '- **Provenance:** Reference runs as `<run:ID/>`, files as `<file path="..."/>`, and claims as `<claim:ID/>`.',
       "- **Adversarial Review:** Independent cross-harness reviews evaluate frozen `EvidencePacket` digests without author chat history.",
       "- **Plan Gate:** In `plan` mode, emit a structured plan (title, summary, numbered steps) and wait for explicit approval before mutating files.",
       "",

@@ -98,12 +98,19 @@ test("V-06.3-A Scenario #14: approving Plan P1 for task-1 does NOT authorize unr
     assert.equal(planInboxItem!.targetThreadId, "thread-1");
 
     // A stale renderer must not silently bind a live plan to a replacement transport.
-    const replacement = await env.client.request<{ sessionId: string }>("harness.session.start",
+    const replacement = await env.client.request<{ sessionId: string }>(
+      "harness.session.start",
       { profileId: "acp:plangate-mock", permissionMode: "supervised", allowUnverifiedAuth: true },
-      { projectId: env.projectId });
-    await assert.rejects(env.client.request("harness.plan.approve",
-      { planId: p1.planId, sessionId: replacement.sessionId },
-      { projectId: env.projectId }), /compatible session/);
+      { projectId: env.projectId },
+    );
+    await assert.rejects(
+      env.client.request(
+        "harness.plan.approve",
+        { planId: p1.planId, sessionId: replacement.sessionId },
+        { projectId: env.projectId },
+      ),
+      /compatible session/,
+    );
 
     // Approve P1
     const approvedP1 = (await env.client.request(
@@ -352,7 +359,7 @@ test("V-06.3-A: PlanProposed and PlanDecided persist across project reopen and s
     await env.server.close();
   }
 
-    // Reopen project directly from disk and verify full journal replay + inbox
+  // Reopen project directly from disk and verify full journal replay + inbox
   const reopened = new Project(projDir);
   try {
     const storedPlan = reopened.plans.get(planId);
@@ -481,7 +488,11 @@ test("V-06.3-A.1 P0: modified task content (same taskId or missing taskId) canno
       { projectId: env.projectId },
     )) as { proposedPlan?: ProposedPlan; approvedPlanId?: string; outcome: string };
     assert.equal(execDifferentLang.outcome, "completed");
-    assert.equal(execDifferentLang.approvedPlanId, p1.planId, "Canonical task digest must ignore language directive wrapper");
+    assert.equal(
+      execDifferentLang.approvedPlanId,
+      p1.planId,
+      "Canonical task digest must ignore language directive wrapper",
+    );
     assert.equal(execDifferentLang.proposedPlan, undefined);
   } finally {
     await env.cleanup();
@@ -695,14 +706,25 @@ test("V-06.3-A.2 P0-2: executing revised rev-2 plan transmits exact approved ste
       .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
       .map(r => JSON.stringify(r.packet?.params ?? {}));
     const execWirePayload = outgoingPrompts.at(-1) ?? "";
-    assert.ok(execWirePayload.includes("[APPROVED_PLAN_EXECUTION]"), "Outgoing prompt must include APPROVED_PLAN_EXECUTION header");
-    assert.ok(execWirePayload.includes(`Plan ID: ${p1.planId} (revision 2`), "Outgoing prompt must include planId & revision 2");
-    assert.ok(execWirePayload.includes("Original Task: Update sample table title"), "Outgoing prompt must include original task");
+    assert.ok(
+      execWirePayload.includes("[APPROVED_PLAN_EXECUTION]"),
+      "Outgoing prompt must include APPROVED_PLAN_EXECUTION header",
+    );
+    assert.ok(
+      execWirePayload.includes(`Plan ID: ${p1.planId} (revision 2`),
+      "Outgoing prompt must include planId & revision 2",
+    );
+    assert.ok(
+      execWirePayload.includes("Original Task: Update sample table title"),
+      "Outgoing prompt must include original task",
+    );
     assert.ok(execWirePayload.includes("1. Use title QA631_BLUE"), "Outgoing prompt must include revised step 1");
     assert.ok(execWirePayload.includes("2. Verify column headings"), "Outgoing prompt must include revised step 2");
 
     // Verify executionPromptDigest is persisted on the plan
-    const plans = (await env.client.request("harness.plan.list", {}, { projectId: env.projectId })) as { plans: ProposedPlan[] };
+    const plans = (await env.client.request("harness.plan.list", {}, { projectId: env.projectId })) as {
+      plans: ProposedPlan[];
+    };
     const stored = plans.plans.find(x => x.planId === p1.planId);
     assert.equal(stored?.status, "completed");
     assert.equal(stored?.executionPromptDigest, execRes.executionPromptDigest);
@@ -792,12 +814,29 @@ test("V-06.3-A.2 P1: revised pending plan can be approved and executed with exac
         { profileId: "acp:restart-mock", permissionMode: "supervised", allowUnverifiedAuth: true },
         { projectId: opened.projectId },
       );
-      await c2.request("harness.turn.send", {
-        sessionId: other.sessionId, threadId: "another-thread", prompt: "Hello", awaitCompletion: true,
-      }, { projectId: opened.projectId });
-      await assert.rejects(c2.request("harness.plan.approve", {
-        planId, sessionId: other.sessionId, expectedRevision: 2, expectedDigest: rev2Digest,
-      }, { projectId: opened.projectId }), /compatible session/);
+      await c2.request(
+        "harness.turn.send",
+        {
+          sessionId: other.sessionId,
+          threadId: "another-thread",
+          prompt: "Hello",
+          awaitCompletion: true,
+        },
+        { projectId: opened.projectId },
+      );
+      await assert.rejects(
+        c2.request(
+          "harness.plan.approve",
+          {
+            planId,
+            sessionId: other.sessionId,
+            expectedRevision: 2,
+            expectedDigest: rev2Digest,
+          },
+          { projectId: opened.projectId },
+        ),
+        /compatible session/,
+      );
 
       const approved = (await c2.request(
         "harness.plan.approve",
@@ -837,12 +876,19 @@ test("V-06.3-A.2 P1: revised pending plan can be approved and executed with exac
         { sessionId: s2.sessionId, afterSeq: 0, limit: 200 },
         { projectId: opened.projectId },
       )) as { records: Array<{ direction: string; packet: any }> };
-      const execWire = wire.records
-        .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
-        .map(r => JSON.stringify(r.packet?.params ?? {}))
-        .at(-1) ?? "";
-      assert.ok(execWire.includes("1. Use title QA631_BLUE"), "Post-restart outgoing prompt must include revised step 1");
-      assert.ok(execWire.includes("2. Verify column headings"), "Post-restart outgoing prompt must include revised step 2");
+      const execWire =
+        wire.records
+          .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
+          .map(r => JSON.stringify(r.packet?.params ?? {}))
+          .at(-1) ?? "";
+      assert.ok(
+        execWire.includes("1. Use title QA631_BLUE"),
+        "Post-restart outgoing prompt must include revised step 1",
+      );
+      assert.ok(
+        execWire.includes("2. Verify column headings"),
+        "Post-restart outgoing prompt must include revised step 2",
+      );
     } finally {
       c2.close();
       await server2.close();

@@ -67,7 +67,7 @@ type Props = {
   onQueueTurn: () => void;
   onSteerTurn: () => void;
   onCancelTurn: () => void;
-  openImport:()=>void;
+  openImport: () => void;
   onQuickOscillator: () => void;
   onQuickChecks: () => void;
   onQuickCrossReview: () => void;
@@ -75,8 +75,7 @@ type Props = {
 };
 
 export function ComposerIsland(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const [historyIdx, setHistoryIdx] = React.useState(-1);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = React.useState(0);
@@ -165,8 +164,7 @@ export function ComposerIsland(props: Props) {
     return () => document.removeEventListener("mousedown", onDocDown);
   }, [actionsOpen]);
 
-  const activeHarnessName =
-    props.harnesses.find(h => h.id === props.selectedHarness)?.name ?? props.selectedHarness;
+  const activeHarnessName = props.harnesses.find(h => h.id === props.selectedHarness)?.name ?? props.selectedHarness;
 
   const activeOptionId =
     suggestions.length > 0 ? `composer-opt-${Math.min(activeSuggestionIdx, suggestions.length - 1)}` : undefined;
@@ -180,13 +178,7 @@ export function ComposerIsland(props: Props) {
               {t("composer.stashedCount", { count: props.draftStash.length })}
             </span>
             {props.draftStash.map((d, idx) => (
-              <button
-                key={idx}
-                className="pill"
-                type="button"
-                onClick={() => props.onRestoreDraft(idx)}
-                title={d}
-              >
+              <button key={idx} className="pill" type="button" onClick={() => props.onRestoreDraft(idx)} title={d}>
                 <Bookmark size={10} />
                 <span>
                   {d.slice(0, 28)}
@@ -198,11 +190,7 @@ export function ComposerIsland(props: Props) {
         )}
 
         {suggestions.length > 0 && (
-          <div
-            className="composer-autocomplete"
-            role="listbox"
-            data-testid="composer-autocomplete"
-          >
+          <div className="composer-autocomplete" role="listbox" data-testid="composer-autocomplete">
             {suggestions.map((s, idx) => (
               <button
                 key={s.label}
@@ -324,7 +312,15 @@ export function ComposerIsland(props: Props) {
                   >
                     <Play size={13} className="accent-icon" />
                     <span>{t("composer.sampleOscillatorIsolated")}</span>
-                  </button><button className="list-item" onClick={()=>{setActionsOpen(false);props.openImport()}}>＋ {props.locale==='ru'?'Импортировать данные':'Import data'}
+                  </button>
+                  <button
+                    className="list-item"
+                    onClick={() => {
+                      setActionsOpen(false);
+                      props.openImport();
+                    }}
+                  >
+                    ＋ {props.locale === "ru" ? "Импортировать данные" : "Import data"}
                   </button>
                   <button
                     type="button"
@@ -353,7 +349,9 @@ export function ComposerIsland(props: Props) {
                     <span>{t("topbar.verify")}</span>
                   </button>
                   <div className="actions-popover-divider" />
-                  <label style={{ display: "flex", flexDirection: "column", gap: 4, padding: "2px 6px", fontSize: 11.5 }}>
+                  <label
+                    style={{ display: "flex", flexDirection: "column", gap: 4, padding: "2px 6px", fontSize: 11.5 }}
+                  >
                     <span className="muted">{t("center.reviewerHarness")}</span>
                     <select
                       aria-label={t("center.reviewerHarness")}
@@ -386,12 +384,7 @@ export function ComposerIsland(props: Props) {
             </div>
 
             {props.prompt.trim() && (
-              <button
-                className="ghost"
-                type="button"
-                onClick={props.onStashDraft}
-                title={t("composer.stashDraft")}
-              >
+              <button className="ghost" type="button" onClick={props.onStashDraft} title={t("composer.stashDraft")}>
                 <Bookmark size={12} />
                 <span>{t("composer.stashDraft")}</span>
               </button>
@@ -440,12 +433,7 @@ export function ComposerIsland(props: Props) {
                   <FastForward size={12} />
                   <span>{t("composer.steer")}</span>
                 </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={props.onCancelTurn}
-                  data-testid="composer-cancel"
-                >
+                <button type="button" className="danger" onClick={props.onCancelTurn} data-testid="composer-cancel">
                   <Square size={12} />
                   <span>{t("composer.stopTarget", { target: activeHarnessName })}</span>
                 </button>

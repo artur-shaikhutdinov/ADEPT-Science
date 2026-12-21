@@ -105,9 +105,7 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
           distribution: z.enum(["normal", "uniform", "triangular", "student_t"]).optional(),
         }),
       ),
-      correlations: z
-        .array(z.object({ left: z.string(), right: z.string(), r: z.number().min(-1).max(1) }))
-        .optional(),
+      correlations: z.array(z.object({ left: z.string(), right: z.string(), r: z.number().min(-1).max(1) })).optional(),
       outputUnit: z.string().optional(),
       coverageProbability: z.number().gt(0).lt(1).default(0.95),
       monteCarloSamples: z.number().int().min(500).max(200000).default(20000),
@@ -150,8 +148,7 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
 }
 
 const isDirectEntry =
-  process.argv[1] &&
-  (process.argv[1].endsWith("mcp.ts") || process.argv[1].endsWith("science-mcp.mjs"));
+  process.argv[1] && (process.argv[1].endsWith("mcp.ts") || process.argv[1].endsWith("science-mcp.mjs"));
 
 if (isDirectEntry) {
   const server = createScienceMcpServer();

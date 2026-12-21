@@ -15,8 +15,14 @@ try {
   const events = Array.from({ length: 10000 }, (_, i) => {
     const id = "source" + i;
     const record = {
-      citationId: id, citeKey: id, revision: 1, title: "Synthetic source number " + i,
-      authors: "QA Example", doi: "", journal: "Test", year: "2026",
+      citationId: id,
+      citeKey: id,
+      revision: 1,
+      title: "Synthetic source number " + i,
+      authors: "QA Example",
+      doi: "",
+      journal: "Test",
+      year: "2026",
     };
     return {
       type: "CitationRevisionRecorded",
@@ -47,10 +53,16 @@ try {
     if (i >= 0) samples.push(elapsed);
   }
   samples.sort((a, b) => a - b);
-  console.log(JSON.stringify({
-    records: events.length, firstPageMs, firstPageAndIndexMs,
-    medianMs: (samples[14]! + samples[15]!) / 2, p95Ms: samples[28], samples,
-  }));
+  console.log(
+    JSON.stringify({
+      records: events.length,
+      firstPageMs,
+      firstPageAndIndexMs,
+      medianMs: (samples[14]! + samples[15]!) / 2,
+      p95Ms: samples[28],
+      samples,
+    }),
+  );
 } finally {
   store.close();
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });

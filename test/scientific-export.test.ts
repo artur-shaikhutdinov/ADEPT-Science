@@ -22,7 +22,7 @@ function fixture(t) {
   }
   return { call, dir, p, root, load };
 }
-test("safe CSV preserves negative numbers and escapes formulas", async (t) => {
+test("safe CSV preserves negative numbers and escapes formulas", async t => {
   const { dir, load, call } = fixture(t);
   const file = path.join(dir, "raw.csv"),
     dest = file + "-safe";

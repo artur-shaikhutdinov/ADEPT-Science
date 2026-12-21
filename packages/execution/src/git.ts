@@ -136,12 +136,16 @@ function probeGitVersion(): string | null {
  * the local config is never empty, so a failure or empty output here is abnormal.
  */
 function repositoryDriverOverrides(root: string, base: Array<[string, string]>): Array<[string, string]> | null {
-  const res = spawnSync("git", [...BASE_FLAGS, "-C", root, "config", "--null", "--list", "--show-scope", "--includes"], {
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-    env: configEnv(base),
-  });
+  const res = spawnSync(
+    "git",
+    [...BASE_FLAGS, "-C", root, "config", "--null", "--list", "--show-scope", "--includes"],
+    {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+      env: configEnv(base),
+    },
+  );
   if (res.status !== 0 || res.error || !res.stdout) return null;
   const overrides: Array<[string, string]> = [];
   const seen = new Set<string>();

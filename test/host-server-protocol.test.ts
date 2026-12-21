@@ -88,7 +88,11 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
     assert.equal(await httpUpgradeStatus(server.wsUrl, `http://localhost:${port}`), 101, "own origin via localhost");
     assert.equal(await httpUpgradeStatus(server.wsUrl, "adept://app"), 101, "desktop origin");
     assert.equal(await httpUpgradeStatus(server.wsUrl, undefined), 101, "no Origin: local non-browser client");
-    assert.equal(await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port === 65535 ? 1 : port + 1}`), 403, "other loopback port");
+    assert.equal(
+      await httpUpgradeStatus(server.wsUrl, `http://127.0.0.1:${port === 65535 ? 1 : port + 1}`),
+      403,
+      "other loopback port",
+    );
     assert.equal(await httpUpgradeStatus(server.wsUrl, "null"), 403, "null origin");
     assert.equal(await httpUpgradeStatus(server.wsUrl, "adept://x"), 403, "other adept:// host");
     // TODO(#49): expect 403 for file:// once the desktop loads from adept://app.
@@ -228,7 +232,13 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
               digest: h,
             },
           ],
-          execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: h, environmentDigest: h },
+          execution: {
+            engineId: "adept.script.node",
+            engineVersion: process.version,
+            entrypoint: "fixture.mjs",
+            sourceDigest: h,
+            environmentDigest: h,
+          },
           reproducibility: {
             criterion: "numerical",
             atol: 1e-9,
@@ -509,7 +519,11 @@ test("HostServer durable thread.* survives reopen and journal.unsubscribe stops 
   const pid = opened1.projectId;
 
   // 1. Create, update, archive, restore durable thread
-  const created = await c1.request("thread.create", { title: "Oscillator Audit", triage: "pinned" }, { projectId: pid });
+  const created = await c1.request(
+    "thread.create",
+    { title: "Oscillator Audit", triage: "pinned" },
+    { projectId: pid },
+  );
   assert.equal(created.triage, "pinned");
   await c1.request(
     "thread.update",
@@ -521,7 +535,10 @@ test("HostServer durable thread.* survives reopen and journal.unsubscribe stops 
   );
   await c1.request("thread.archive", { threadId: created.threadId }, { projectId: pid });
   let list = await c1.request("thread.list", {}, { projectId: pid });
-  assert.equal(list.threads.some((x: any) => x.threadId === created.threadId), false);
+  assert.equal(
+    list.threads.some((x: any) => x.threadId === created.threadId),
+    false,
+  );
   await c1.request("thread.restore", { threadId: created.threadId, triage: "pinned" }, { projectId: pid });
 
   // 2. Verify journal.unsubscribe stops further events on that streamId (0 duplicates)

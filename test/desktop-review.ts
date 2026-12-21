@@ -125,7 +125,11 @@ async function race(order: string) {
         ["R2", h.target, "R1", "cli-reject", "independent review"],
         cliEnv,
       );
-      await until(async () => arrived.size, n => n === 2, "both commands at barrier");
+      await until(
+        async () => arrived.size,
+        n => n === 2,
+        "both commands at barrier",
+      );
       if (order === "ui-first") {
         gates.ws.resolve();
         await until(
@@ -156,10 +160,7 @@ async function race(order: string) {
       assert.equal(r.decision, uiWon ? "Accepted" : "Rejected");
       assert.ok(r.actor);
       assert.equal(uiOutcome.cards, 3);
-      assert.equal(
-        (await hostCall(hostDir, "journal.subscribe", { afterSequence: 19 }, projectDir)).events.length,
-        1,
-      );
+      assert.equal((await hostCall(hostDir, "journal.subscribe", { afterSequence: 19 }, projectDir)).events.length, 1);
       record({ scenario: order, receipt: r, cli: cliOutcome, desktop: uiWon ? uiOutcome.status : uiOutcome.alert });
     } finally {
       gates.ws.resolve();
@@ -184,9 +185,17 @@ async function loss(mode: "before" | "after" | "changed") {
     wire.hooks.after = async (r, _res, src) => !(src === "ws" && r.method === "review.submit");
 
     await screen().run("accept");
-    await until(async () => sent, n => n === 1, "original send");
+    await until(
+      async () => sent,
+      n => n === 1,
+      "original send",
+    );
     const sequence = mode === "after" ? 20 : 19;
-    await until(async () => (await cli(hostDir, projectDir, "inspect")).value.sequence, n => n === sequence, "delivery outcome");
+    await until(
+      async () => (await cli(hostDir, projectDir, "inspect")).value.sequence,
+      n => n === sequence,
+      "delivery outcome",
+    );
     await close();
 
     wire.hooks.before = async (r, src) => {
@@ -229,7 +238,13 @@ async function loss(mode: "before" | "after" | "changed") {
     const end = (await cli(hostDir, projectDir, "inspect")).value;
     assert.equal(end.sequence, 20);
     assert.equal(end.accepted, mode === "changed" ? "R1" : "R2");
-    record({ scenario: "loss-" + mode, requestId: id, desktopSends: sent, sequence: end.sequence, accepted: end.accepted });
+    record({
+      scenario: "loss-" + mode,
+      requestId: id,
+      desktopSends: sent,
+      sequence: end.sequence,
+      accepted: end.accepted,
+    });
   });
 }
 
@@ -286,16 +301,19 @@ try {
       return true;
     };
     wire.dropClients();
-    await screen().state(s => s.connection.includes("Reconnecting") || s.status.some((t: string) => t.includes("Reconnecting")), "window offline");
+    await screen().state(
+      s => s.connection.includes("Reconnecting") || s.status.some((t: string) => t.includes("Reconnecting")),
+      "window offline",
+    );
     const h = (await cli(hostDir, projectDir, "inspect")).value;
-    assert.equal((await cli(hostDir, projectDir, "accept", ["unit-error", h.target, "R1", "invalid"])).value.code, "CANDIDATE_INELIGIBLE");
+    assert.equal(
+      (await cli(hostDir, projectDir, "accept", ["unit-error", h.target, "R1", "invalid"])).value.code,
+      "CANDIDATE_INELIGIBLE",
+    );
     const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision"])).value;
 
     offline = false;
-    await screen().state(
-      s => s.sequence === "Event 20" && s.card.includes("Rejected"),
-      "missed decision replayed",
-    );
+    await screen().state(s => s.sequence === "Event 20" && s.card.includes("Rejected"), "missed decision replayed");
     assert.ok(seen.includes(19), "Expected reconnect catch-up from cursor 19: " + JSON.stringify(seen));
     assert.equal((await cli(hostDir, projectDir, "subscribe", ["20"])).value.events.length, 0);
     record({ scenario: "reconnect", receipt: r, observedCursors: seen });

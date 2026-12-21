@@ -55,9 +55,7 @@ export type ConformanceSuiteReport = {
   checks: ConformanceCheckResult[];
 };
 
-export async function runHarnessConformance(
-  profile: HarnessProfile,
-): Promise<ConformanceSuiteReport> {
+export async function runHarnessConformance(profile: HarnessProfile): Promise<ConformanceSuiteReport> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-conf-"));
   const hostDir = path.join(tmp, "host");
   const projDir = path.join(tmp, "project");

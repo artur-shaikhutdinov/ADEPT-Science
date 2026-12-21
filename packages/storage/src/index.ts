@@ -1,4 +1,4 @@
-import {publicationEvents} from "../../contracts/src/browser.ts";
+import { publicationEvents } from "../../contracts/src/browser.ts";
 import { DatabaseSync } from "node:sqlite";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -179,16 +179,16 @@ function manifestObjects(m: ResultManifest) {
   const external = new Set(m.artifacts.filter(a => a.packaged === false).map(a => a.digest));
   for (const a of m.artifacts) {
     if (a.packaged !== false) refs.set("artifact:" + a.artifactId, a.digest);
-    if(a.kind==="table")a.blocks?.forEach((b,i)=>refs.set("table:"+a.artifactId+":"+i,b.digest))
+    if (a.kind === "table") a.blocks?.forEach((b, i) => refs.set("table:" + a.artifactId + ":" + i, b.digest));
     if (a.kind === "figure" && a.seriesDigest) refs.set("series:" + a.artifactId, a.seriesDigest);
     if (a.kind === "metrics" && a.curvesDigest) refs.set("curves:" + a.artifactId, a.curvesDigest);
-    if(a.kind==="quantity"&&a.uncertaintyBudgetDigest) refs.set("budget:"+a.artifactId,a.uncertaintyBudgetDigest);
-    if(a.kind==="figure"&&a.generatorSourceDigest) refs.set("generator:"+a.artifactId,a.generatorSourceDigest);
-    if(a.kind==="proof"&&a.reportDigest) refs.set("report:"+a.artifactId,a.reportDigest);
+    if (a.kind === "quantity" && a.uncertaintyBudgetDigest)
+      refs.set("budget:" + a.artifactId, a.uncertaintyBudgetDigest);
+    if (a.kind === "figure" && a.generatorSourceDigest) refs.set("generator:" + a.artifactId, a.generatorSourceDigest);
+    if (a.kind === "proof" && a.reportDigest) refs.set("report:" + a.artifactId, a.reportDigest);
     if (a.kind === "proof") refs.set("proof:" + a.artifactId, a.sourceDigest);
   }
-  for (const [key, h] of Object.entries(m.inputDigests))
-    if (!external.has(h)) refs.set("inputDigests." + key, h);
+  for (const [key, h] of Object.entries(m.inputDigests)) if (!external.has(h)) refs.set("inputDigests." + key, h);
   return refs;
 }
 
@@ -227,10 +227,11 @@ function collectEventHashes(e: EventRecord): string[] {
     if (typeof d.promptDigest === "string") hashes.push(d.promptDigest);
   } else if (e.type === "TurnCompleted") {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
-  } else if (["DatasetRegistered","DatasetRevisionAdded"].includes(e.type)) {
+  } else if (["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)) {
     if ((d.data as any).packaged) hashes.push(String(d.digest));
   } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
-    if(e.type==="LibraryAttachmentRegistered" && !(d.data as any).materialKind)hashes.push(String((d.data as any).pdfDigest));
+    if (e.type === "LibraryAttachmentRegistered" && !(d.data as any).materialKind)
+      hashes.push(String((d.data as any).pdfDigest));
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;
@@ -314,29 +315,20 @@ export class Project {
       if (indexExisted && fs.existsSync(snapshotPath)) {
         try {
           const projRow = this.index.prepare("SELECT sequence FROM projection WHERE id=1").get() as
-            | { sequence?: number }
-            | undefined;
-          const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as
-            | { n?: number }
-            | undefined;
-          const metaProject = this.index
-            .prepare("SELECT value FROM projection_meta WHERE key='project_id'")
-            .get() as { value?: string } | undefined;
+            { sequence?: number } | undefined;
+          const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as { n?: number } | undefined;
+          const metaProject = this.index.prepare("SELECT value FROM projection_meta WHERE key='project_id'").get() as
+            { value?: string } | undefined;
           const metaHead = this.index
             .prepare("SELECT value FROM projection_meta WHERE key='head_fingerprint'")
             .get() as { value?: string } | undefined;
-          const metaSchema = this.index
-            .prepare("SELECT value FROM projection_meta WHERE key='index_schema'")
-            .get() as { value?: string } | undefined;
+          const metaSchema = this.index.prepare("SELECT value FROM projection_meta WHERE key='index_schema'").get() as
+            { value?: string } | undefined;
 
           const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
           const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
           const count = typeof countRow?.n === "number" ? countRow.n : -1;
-          const segPath = path.join(
-            this.dir,
-            "events",
-            segmentFileName(Number(snap?.activeSegmentIndex ?? 1)),
-          );
+          const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
           const segBuf = fs.existsSync(segPath) ? fs.readFileSync(segPath) : Buffer.alloc(0);
           const segSize = segBuf.length;
           const prefixDigestOk =
@@ -363,10 +355,7 @@ export class Project {
             this.activeSegmentEvents = Number(snap.activeSegmentEvents ?? 0);
             this.activeSegmentBytes = snap.activeSegmentBytes;
 
-            const deltaEntries = this.readDeltaSegmentEntries(
-              snap.activeSegmentIndex,
-              snap.activeSegmentBytes,
-            );
+            const deltaEntries = this.readDeltaSegmentEntries(snap.activeSegmentIndex, snap.activeSegmentBytes);
             if (deltaEntries.length > 0) {
               this.index.exec("BEGIN");
               try {
@@ -413,20 +402,14 @@ export class Project {
       let canIncremental = false;
       if (indexExisted) {
         const projRow = this.index.prepare("SELECT sequence FROM projection WHERE id=1").get() as
-          | { sequence?: number }
-          | undefined;
-        const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as
-          | { n?: number }
-          | undefined;
-        const metaProject = this.index
-          .prepare("SELECT value FROM projection_meta WHERE key='project_id'")
-          .get() as { value?: string } | undefined;
-        const metaHead = this.index
-          .prepare("SELECT value FROM projection_meta WHERE key='head_fingerprint'")
-          .get() as { value?: string } | undefined;
-        const metaSchema = this.index
-          .prepare("SELECT value FROM projection_meta WHERE key='index_schema'")
-          .get() as { value?: string } | undefined;
+          { sequence?: number } | undefined;
+        const countRow = this.index.prepare("SELECT COUNT(*) AS n FROM timeline").get() as { n?: number } | undefined;
+        const metaProject = this.index.prepare("SELECT value FROM projection_meta WHERE key='project_id'").get() as
+          { value?: string } | undefined;
+        const metaHead = this.index.prepare("SELECT value FROM projection_meta WHERE key='head_fingerprint'").get() as
+          { value?: string } | undefined;
+        const metaSchema = this.index.prepare("SELECT value FROM projection_meta WHERE key='index_schema'").get() as
+          { value?: string } | undefined;
 
         const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
         const count = typeof countRow?.n === "number" ? countRow.n : -1;
@@ -545,8 +528,7 @@ export class Project {
         }
       }
       this.activeSegmentIndex = seg.num;
-      this.activeSegmentEvents =
-        seg.num === startSegIndex ? this.activeSegmentEvents + countInSeg : countInSeg;
+      this.activeSegmentEvents = seg.num === startSegIndex ? this.activeSegmentEvents + countInSeg : countInSeg;
       this.activeSegmentBytes = rawBuf.length;
     }
     return entries;
@@ -763,14 +745,17 @@ export class Project {
     }
     if (verifyBytes) {
       try {
-        const fd = fs.openSync(file,"r");
+        const fd = fs.openSync(file, "r");
         try {
-          const sha=createHash("sha256"),scratch=Buffer.allocUnsafe(65536);
-          let count:number;
-          while ((count=fs.readSync(fd,scratch,0,scratch.length,null))>0)
-            sha.update(scratch.subarray(0,count));
-          if (sha.digest("hex")!==hash) throw Error("SHA-256 mismatch");
-        } finally { fs.closeSync(fd); }
+          const sha = createHash("sha256"),
+            scratch = Buffer.allocUnsafe(65536);
+          let count: number;
+          while ((count = fs.readSync(fd, scratch, 0, scratch.length, null)) > 0)
+            sha.update(scratch.subarray(0, count));
+          if (sha.digest("hex") !== hash) throw Error("SHA-256 mismatch");
+        } finally {
+          fs.closeSync(fd);
+        }
       } catch (err) {
         if (err instanceof ServiceError) throw err;
         throw new ServiceError(
@@ -805,14 +790,11 @@ export class Project {
     if (e.type === "ResultCommitted") {
       const manifestHash = String(d.manifest);
       this.assertObjectPresent(manifestHash, verifyBytes, "manifest");
-      const raw = verifyBytes
-        ? this.bytes(manifestHash)
-        : fs.readFileSync(this.resolveObjectFile(manifestHash));
+      const raw = verifyBytes ? this.bytes(manifestHash) : fs.readFileSync(this.resolveObjectFile(manifestHash));
       resolvedManifest = JSON.parse(raw.toString()) as ResultManifest;
       if (!resultManifestV2Schema.safeParse(resolvedManifest).success)
         throw new ServiceError("CORRUPT_STORE", "Invalid scientific manifest or provenance");
-      for (const [key, hash] of manifestObjects(resolvedManifest))
-        this.assertObjectPresent(hash, verifyBytes, key);
+      for (const [key, hash] of manifestObjects(resolvedManifest)) this.assertObjectPresent(hash, verifyBytes, key);
     } else {
       for (const h of collectEventHashes(e)) {
         this.assertObjectPresent(h, verifyBytes);
@@ -838,15 +820,7 @@ export class Project {
       "INSERT INTO graph_nodes(id, kind, label, status, freshness, updated_seq, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
     for (const n of this.state.nodes.values()) {
-      insNode.run(
-        n.id,
-        n.kind,
-        n.label,
-        n.status ?? null,
-        n.freshness ?? null,
-        n.updatedSeq,
-        JSON.stringify(n.data),
-      );
+      insNode.run(n.id, n.kind, n.label, n.status ?? null, n.freshness ?? null, n.updatedSeq, JSON.stringify(n.data));
       rows++;
     }
     const insEdge = this.index.prepare(
@@ -898,14 +872,7 @@ export class Project {
     );
     for (const ed of this.state.edges.values()) {
       if (ed.createdSeq >= minSeq) {
-        insertEdge.run(
-          ed.id,
-          ed.kind,
-          ed.from,
-          ed.to,
-          ed.createdSeq,
-          ed.data ? JSON.stringify(ed.data) : null,
-        );
+        insertEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, ed.data ? JSON.stringify(ed.data) : null);
         rows++;
       }
     }
@@ -1008,10 +975,7 @@ export class Project {
         this.index.exec("ROLLBACK");
       } catch {}
       this.needsRecovery = true;
-      throw new ServiceError(
-        "RECOVERY_REQUIRED",
-        "Reopen project after write failure: " + (error as Error).message,
-      );
+      throw new ServiceError("RECOVERY_REQUIRED", "Reopen project after write failure: " + (error as Error).message);
     }
     this.boundary("index", type);
     this.boundary("ack", type);
@@ -1256,18 +1220,21 @@ export class Project {
     const part = p.part ?? "content";
     const hash =
       a &&
-      (part==="budget"&&a.kind==="quantity"?a.uncertaintyBudgetDigest:
-       part==="generator"&&a.kind==="figure"?a.generatorSourceDigest:
-       part==="report"&&a.kind==="proof"?a.reportDigest:
-       part === "content"
-        ? a.digest
-        : part === "series" && a.kind === "figure"
-          ? a.seriesDigest
-          : part === "curves" && a.kind === "metrics"
-            ? a.curvesDigest
-            : part === "source" && a.kind === "proof"
-              ? a.sourceDigest
-              : null);
+      (part === "budget" && a.kind === "quantity"
+        ? a.uncertaintyBudgetDigest
+        : part === "generator" && a.kind === "figure"
+          ? a.generatorSourceDigest
+          : part === "report" && a.kind === "proof"
+            ? a.reportDigest
+            : part === "content"
+              ? a.digest
+              : part === "series" && a.kind === "figure"
+                ? a.seriesDigest
+                : part === "curves" && a.kind === "metrics"
+                  ? a.curvesDigest
+                  : part === "source" && a.kind === "proof"
+                    ? a.sourceDigest
+                    : null);
     if (!hash || (p.expectedDigest !== undefined && hash !== p.expectedDigest))
       throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact or revision");
     if (a.packaged === false) throw new ServiceError("EXTERNAL_DATA_MISSING", "External dataset");
@@ -1298,9 +1265,7 @@ export class Project {
         const byteLength = Math.min(length, totalBytes - offset);
         if (
           encoding === "utf8" &&
-          (offset ||
-            byteLength !== totalBytes ||
-            !/^(text\/|application\/json$|image\/svg\+xml$)/.test(mediaType))
+          (offset || byteLength !== totalBytes || !/^(text\/|application\/json$|image\/svg\+xml$)/.test(mediaType))
         )
           fail("UTF-8 requires complete text");
         const buf = Buffer.alloc(byteLength),
@@ -1309,9 +1274,9 @@ export class Project {
         // Reuse one buffer. Allocating a fresh chunk on each read inflates RSS until GC.
         const scratch = Buffer.allocUnsafe(65536);
         while (true) {
-          const { bytesRead } = await file.read(scratch,0,scratch.length,pos);
+          const { bytesRead } = await file.read(scratch, 0, scratch.length, pos);
           if (!bytesRead) break;
-          const chunk = scratch.subarray(0,bytesRead);
+          const chunk = scratch.subarray(0, bytesRead);
           sha.update(chunk);
           const start = Math.max(pos, offset),
             end = Math.min(pos + chunk.length, offset + byteLength);
@@ -1326,10 +1291,7 @@ export class Project {
           offset,
           byteLength,
           encoding,
-          data:
-            encoding === "base64"
-              ? buf.toString("base64")
-              : new TextDecoder("utf-8", { fatal: true }).decode(buf),
+          data: encoding === "base64" ? buf.toString("base64") : new TextDecoder("utf-8", { fatal: true }).decode(buf),
           nextOffset: offset + byteLength < totalBytes ? offset + byteLength : null,
         };
       } finally {
@@ -1371,7 +1333,7 @@ export class Project {
       if (size === undefined) throw new ServiceError("CORRUPT_STORE", "Missing artifact");
       if (size > budget) continue;
       budget -= size;
-      if(a.kind==="table"&&a.blocks)continue
+      if (a.kind === "table" && a.blocks) continue;
       artifactPayloads[a.artifactId] =
         a.mediaType === "application/json" ? safeParseJson(a.digest) : this.bytes(a.digest).toString("utf8");
     }
@@ -1424,25 +1386,20 @@ export class Project {
 
   archive(file: string) {
     const reachable = this.reachableHashes();
-    if ([...reachable].reduce((n,h)=>n+fs.statSync(this.resolveObjectFile(h)).size,0)>64*1024*1024) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED","Use export-dir for large projects");
+    if ([...reachable].reduce((n, h) => n + fs.statSync(this.resolveObjectFile(h)).size, 0) > 64 * 1024 * 1024)
+      throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Use export-dir for large projects");
     const objects = Object.fromEntries([...reachable].map(h => [h, this.bytes(h).toString("base64")]));
     if (fs.existsSync(file)) throw Error("Archive path already exists");
     publishFile(
       file,
-      Buffer.from(
-        JSON.stringify({ schema: 2, projectId: this.projectId, events: this.state.events, objects }),
-      ),
+      Buffer.from(JSON.stringify({ schema: 2, projectId: this.projectId, events: this.state.events, objects })),
     );
   }
 
   static restore(archive: string, root: string) {
     if (fs.existsSync(root)) throw Error("Restore destination must be new");
     const data = JSON.parse(fs.readFileSync(archive, "utf8"));
-    if (
-      data.schema !== 2 ||
-      (data.schema === 2 && typeof data.projectId !== "string") ||
-      !Array.isArray(data.events)
-    ) {
+    if (data.schema !== 2 || (data.schema === 2 && typeof data.projectId !== "string") || !Array.isArray(data.events)) {
       throw Error("Unsupported archive");
     }
     const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(root)), ".restore-"));

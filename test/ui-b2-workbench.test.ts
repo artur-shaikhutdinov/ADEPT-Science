@@ -33,9 +33,7 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
   process.env.ADEPT_TEST_SECRET_KEY = "sk-adept-super-secret-value-998877";
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  const mockAcp = fileURLToPath(
-    new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url),
-  );
+  const mockAcp = fileURLToPath(new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url));
   try {
     await client.request("harness.profile.register", {
       profile: {
@@ -116,14 +114,19 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
     const rawWire = fs.readFileSync(wireFile, "utf8");
     assert.ok(rawWire.includes('"method":"initialize"'), "Raw Wire must include initialize");
     assert.ok(rawWire.includes('"method":"session/new"'), "Raw Wire must include session/new");
-    assert.ok(rawWire.includes('"method":"session/set_config_option"'), "Raw Wire must include session/set_config_option");
+    assert.ok(
+      rawWire.includes('"method":"session/set_config_option"'),
+      "Raw Wire must include session/set_config_option",
+    );
     assert.ok(!rawWire.includes("sk-adept-super-secret-value-998877"), "Raw Wire must never leak secrets");
   } finally {
     await client.request("host.shutdown").catch(() => {});
     await client.close();
     if (prevSecret === undefined) delete process.env.ADEPT_TEST_SECRET_KEY;
     else process.env.ADEPT_TEST_SECRET_KEY = prevSecret;
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch {}
   }
 });
 
@@ -133,9 +136,7 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
 
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  const mockAcp = fileURLToPath(
-    new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url),
-  );
+  const mockAcp = fileURLToPath(new URL("../packages/harness-conformance/src/mock-acp-agent.ts", import.meta.url));
   try {
     await client.request("harness.profile.register", {
       profile: {
@@ -159,7 +160,11 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     );
     assert.equal(preview.attemptId, "R2");
     assert.equal(preview.bindingId, "oscillator.period");
-    assert.equal(preview.checksCount, 3, "Real oscillator EvidencePacket must deduplicate manifest+verification to 3 checks");
+    assert.equal(
+      preview.checksCount,
+      3,
+      "Real oscillator EvidencePacket must deduplicate manifest+verification to 3 checks",
+    );
     assert.ok(typeof preview.digest === "string" && preview.digest.length >= 16);
     assert.equal(preview.sourceTruncated, preview.sourceLength > preview.maxSourceChars);
     assert.ok(Array.isArray(preview.includedSections) && preview.includedSections.length >= 3);
@@ -202,7 +207,11 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     const r2CheckNodes = graphSnap.nodes.filter(
       (n: any) => n.kind === "check" && (n.data?.targetAttempt === "R2" || n.data?.attemptId === "R2"),
     );
-    assert.equal(r2CheckNodes.length, 3, "Canonical graph must have 3 clean check nodes for R2 (no manifest mirror duplicates)");
+    assert.equal(
+      r2CheckNodes.length,
+      3,
+      "Canonical graph must have 3 clean check nodes for R2 (no manifest mirror duplicates)",
+    );
 
     // Stale expectedPacketDigest -> REVIEW_CONFLICT
     await assert.rejects(
@@ -253,7 +262,9 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
   } finally {
     await client.request("host.shutdown").catch(() => {});
     await client.close();
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch {}
   }
 });
 
@@ -516,7 +527,9 @@ test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and popul
   } finally {
     await client.request("host.shutdown").catch(() => {});
     await client.close();
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch {}
   }
 });
 
@@ -571,15 +584,45 @@ test("PR-B2 Perf Benchmark (30 iterations): 1,000 attempts & 10,000 events -> fi
 test("PR-B2.2 P1-2: alignChecksForComparison preserves 4 independent checks (including same-name checks) & separates differing A/B tolerances", () => {
   const leftChecks = [
     { name: "CAS residual", engine: "cas", criterion: "|res| < 1e-12", observed: 0, tolerance: 1e-12, passed: true },
-    { name: "CAS residual", engine: "sympy-alt", criterion: "|res2| < 1e-9", observed: 1e-11, tolerance: 1e-9, passed: true },
+    {
+      name: "CAS residual",
+      engine: "sympy-alt",
+      criterion: "|res2| < 1e-9",
+      observed: 1e-11,
+      tolerance: 1e-9,
+      passed: true,
+    },
     { name: "Pint SI units", engine: "units", criterion: "s == s", observed: "s", passed: true },
-    { name: "SciPy trajectory", engine: "ode", criterion: "max|dx| < tol", observed: 1e-5, tolerance: 1e-4, unit: "m", passed: true },
+    {
+      name: "SciPy trajectory",
+      engine: "ode",
+      criterion: "max|dx| < tol",
+      observed: 1e-5,
+      tolerance: 1e-4,
+      unit: "m",
+      passed: true,
+    },
   ];
   const rightChecks = [
     { name: "CAS residual", engine: "cas", criterion: "|res| < 1e-12", observed: 0, tolerance: 1e-12, passed: true },
-    { name: "CAS residual", engine: "sympy-alt", criterion: "|res2| < 1e-9", observed: 2e-11, tolerance: 1e-9, passed: true },
+    {
+      name: "CAS residual",
+      engine: "sympy-alt",
+      criterion: "|res2| < 1e-9",
+      observed: 2e-11,
+      tolerance: 1e-9,
+      passed: true,
+    },
     { name: "Pint SI units", engine: "units", criterion: "s == s", observed: "s", passed: true },
-    { name: "SciPy trajectory", engine: "ode", criterion: "max|dx| < tol", observed: 2e-7, tolerance: 1e-6, unit: "m", passed: true },
+    {
+      name: "SciPy trajectory",
+      engine: "ode",
+      criterion: "max|dx| < tol",
+      observed: 2e-7,
+      tolerance: 1e-6,
+      unit: "m",
+      passed: true,
+    },
   ];
 
   const rows = alignChecksForComparison(leftChecks, rightChecks);

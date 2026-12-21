@@ -1,9 +1,6 @@
 import React from "react";
 import { AlertTriangle, Scale, ShieldCheck, X } from "lucide-react";
-import type {
-  HarnessModelsResult,
-  HarnessProfile,
-} from "../../../../packages/contracts/src/browser.ts";
+import type { HarnessModelsResult, HarnessProfile } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
@@ -42,8 +39,7 @@ type Props = {
 };
 
 export function ReviewDispatchModal(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   useLayer({
     id: "review-dispatch-modal",
@@ -84,7 +80,9 @@ export function ReviewDispatchModal(props: Props) {
 
         <div className="acp-modal-form">
           <div className="compare-box">
-            <div className="section-header" style={{ padding: 0 }}>{t("reviewModal.objectSection")}</div>
+            <div className="section-header" style={{ padding: 0 }}>
+              {t("reviewModal.objectSection")}
+            </div>
             <div className="row" style={{ gap: 6, marginTop: 4 }}>
               <span className="pill mono">{props.projectName || "project"}</span>
               <span className="pill mono">{props.preview?.bindingId ?? "—"}</span>
@@ -98,7 +96,9 @@ export function ReviewDispatchModal(props: Props) {
           </div>
 
           <div className="compare-box" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="section-header" style={{ padding: 0 }}>{t("reviewModal.reviewerSection")}</div>
+            <div className="section-header" style={{ padding: 0 }}>
+              {t("reviewModal.reviewerSection")}
+            </div>
             <label>
               <span>{t("center.reviewerHarness")}</span>
               <select
@@ -139,12 +139,13 @@ export function ReviewDispatchModal(props: Props) {
               if (!revProbe || (revProbe.cliStatus !== "missing" && revProbe.authStatus !== "needs-login")) {
                 return null;
               }
-              const reason =
-                revProbe.cliStatus === "missing"
-                  ? t("settings.cliMissing")
-                  : t("settings.authNeedsLogin");
+              const reason = revProbe.cliStatus === "missing" ? t("settings.cliMissing") : t("settings.authNeedsLogin");
               return (
-                <div className="banner warn" style={{ padding: "6px 8px", fontSize: 11.5 }} data-testid="reviewer-unavailable-warn">
+                <div
+                  className="banner warn"
+                  style={{ padding: "6px 8px", fontSize: 11.5 }}
+                  data-testid="reviewer-unavailable-warn"
+                >
                   <AlertTriangle size={13} />
                   <span>
                     {t("settings.reviewerUnavailableWarn", {
@@ -160,14 +161,20 @@ export function ReviewDispatchModal(props: Props) {
           {props.preview && (
             <div className="compare-box" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div>
-                <div className="section-header" style={{ padding: 0 }}>{t("reviewModal.includedTitle")}</div>
+                <div className="section-header" style={{ padding: 0 }}>
+                  {t("reviewModal.includedTitle")}
+                </div>
                 <div style={{ fontSize: 12 }}>
                   {t("reviewModal.includedList", { count: props.preview.checksCount })}
                 </div>
               </div>
               <div>
-                <div className="section-header" style={{ padding: 0 }}>{t("reviewModal.excludedTitle")}</div>
-                <div className="muted" style={{ fontSize: 12 }}>{t("reviewModal.excludedList")}</div>
+                <div className="section-header" style={{ padding: 0 }}>
+                  {t("reviewModal.excludedTitle")}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {t("reviewModal.excludedList")}
+                </div>
               </div>
               <div className="row-between" style={{ fontSize: 11.5 }}>
                 <span className="muted">{t("reviewModal.digestLabel")}</span>
@@ -176,7 +183,11 @@ export function ReviewDispatchModal(props: Props) {
                 </span>
               </div>
               {props.preview.sourceTruncated && (
-                <div className="banner warn" style={{ padding: "6px 8px", fontSize: 11.5 }} data-testid="review-modal-truncation-warn">
+                <div
+                  className="banner warn"
+                  style={{ padding: "6px 8px", fontSize: 11.5 }}
+                  data-testid="review-modal-truncation-warn"
+                >
                   <AlertTriangle size={13} />
                   <span>{t("reviewModal.truncationWarn", { length: props.preview.sourceLength })}</span>
                 </div>

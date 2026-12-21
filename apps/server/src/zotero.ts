@@ -1,8 +1,8 @@
-import {ZoteroChanges,syncScope} from "./zoteroChanges.ts";
+import { ZoteroChanges, syncScope } from "./zoteroChanges.ts";
 import { DatabaseSync } from "node:sqlite";
-import {findCitation} from "./librarySearch.ts";
-import {citationPatch, mergeCitation, type SyncBase} from "./zoteroMerge.ts";
-import {materialInput, materialChange, registerMaterial} from "./zoteroMaterials.ts";
+import { findCitation } from "./librarySearch.ts";
+import { citationPatch, mergeCitation, type SyncBase } from "./zoteroMerge.ts";
+import { materialInput, materialChange, registerMaterial } from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
 import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -22,16 +22,16 @@ const config = z.strictObject({
   library: z.string().regex(/^(users|groups)\/[0-9]+$/),
 });
 
-function linkId(projectId:string,connection:Connection,server:string,citationId:string,key:string) {
-  return digest(canonical([projectId,connection,server,citationId,key]));
+function linkId(projectId: string, connection: Connection, server: string, citationId: string, key: string) {
+  return digest(canonical([projectId, connection, server, citationId, key]));
 }
 function newObjectKey() {
   const alphabet = "23456789BCDFGHJKLMNPQRSTVWXYZ";
-  return Array.from({length:8},()=>alphabet[randomInt(alphabet.length)]).join("");
+  return Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join("");
 }
 const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
 const preview = z.union([
-  materialInput.extend({connection:config}),
+  materialInput.extend({ connection: config }),
   z.strictObject({
     connection: config,
     kind: z.literal("collection"),
@@ -56,7 +56,7 @@ type Plan = {
   revision: number;
   change: Record<string, unknown>;
   expires: number;
-  dispatch?: {scope:string; destination:string};
+  dispatch?: { scope: string; destination: string };
   baseline?: SyncBase;
   conflicts?: string[];
 };
@@ -97,61 +97,79 @@ export class Zotero {
     this.receipts.close();
   }
 
-  private linked(project:Project, connection:Connection, server:string, key:string) {
-    const remote = digest(canonical([project.projectId,connection,server,key]));
+  private linked(project: Project, connection: Connection, server: string, key: string) {
+    const remote = digest(canonical([project.projectId, connection, server, key]));
     const target = this.receipts.prepare("SELECT citationId FROM sync_targets WHERE remote=?").get(remote);
-    return {remote, citationId:target?.citationId};
+    return { remote, citationId: target?.citationId };
   }
 
   // Desktop uses users/0 even when the Web user has a numeric ID.
   // A personal library cannot be disambiguated across channels, so fail closed.
   // Named Web libraries and different group IDs remain independent.
   private sending = new Set<string>();
-  private checkDispatch(dispatch:NonNullable<Plan["dispatch"]>, channel:Connection["channel"]) {
+  private checkDispatch(dispatch: NonNullable<Plan["dispatch"]>, channel: Connection["channel"]) {
     if (this.sending.has(dispatch.scope)) throw Error("Zotero citation send in progress");
-    if (this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE json_extract(probe,'$.dispatch.scope')=?")
-      .get(dispatch.scope)) throw Error("Zotero write awaiting reconciliation. Check receipt first.");
-    if (this.receipts.prepare(
-      "SELECT 1 FROM sync_dispatches WHERE scope=? AND (channel<>? OR destination=?)"
-    ).get(dispatch.scope, channel, dispatch.destination))
+    if (
+      this.receipts
+        .prepare("SELECT 1 FROM sync_patch_checks WHERE json_extract(probe,'$.dispatch.scope')=?")
+        .get(dispatch.scope)
+    )
+      throw Error("Zotero write awaiting reconciliation. Check receipt first.");
+    if (
+      this.receipts
+        .prepare("SELECT 1 FROM sync_dispatches WHERE scope=? AND (channel<>? OR destination=?)")
+        .get(dispatch.scope, channel, dispatch.destination)
+    )
       throw Error("Zotero citation revision already sent. Refresh the linked record.");
   }
 
   // A lost response can be reconciled by reading an existing object. This
   // confirms its state, not who edited it. Never infer identity from a title.
-  private async checkWrite(project:Project,operation:string,planId:string) {
-    const row=this.receipts.prepare("SELECT planId,probe FROM sync_patch_checks WHERE operation=?").get(operation);
-    if(!row) return null;
-    if(row.planId!==planId) throw Error("Zotero request ID reused for a different preview");
-    const probe=JSON.parse(String(row.probe));
-    const connection=config.parse(probe.connection);
-    const key=objectKey.parse(probe.key);
-    const {base,headers,server}=await this.access(connection);
-    if(server!==probe.server) throw Error("Zotero instance changed");
-    const route=connection.library+(probe.collection?"/collections/":"/items/")+key;
-    const res=await this.request(base,route,headers);
-    const remote=await res.json();
-    if(remote.key!==key || !Number.isSafeInteger(remote.version) || remote.version<=probe.version ||
-       !remote.data || !probe.fields.every((k:string)=>Object.hasOwn(remote.data,k)) ||
-       digest(canonical(Object.fromEntries(probe.fields.map((k:string)=>[k,remote.data[k]]))))!==probe.expected)
+  private async checkWrite(project: Project, operation: string, planId: string) {
+    const row = this.receipts.prepare("SELECT planId,probe FROM sync_patch_checks WHERE operation=?").get(operation);
+    if (!row) return null;
+    if (row.planId !== planId) throw Error("Zotero request ID reused for a different preview");
+    const probe = JSON.parse(String(row.probe));
+    const connection = config.parse(probe.connection);
+    const key = objectKey.parse(probe.key);
+    const { base, headers, server } = await this.access(connection);
+    if (server !== probe.server) throw Error("Zotero instance changed");
+    const route = connection.library + (probe.collection ? "/collections/" : "/items/") + key;
+    const res = await this.request(base, route, headers);
+    const remote = await res.json();
+    if (
+      remote.key !== key ||
+      !Number.isSafeInteger(remote.version) ||
+      remote.version <= probe.version ||
+      !remote.data ||
+      !probe.fields.every((k: string) => Object.hasOwn(remote.data, k)) ||
+      digest(canonical(Object.fromEntries(probe.fields.map((k: string) => [k, remote.data[k]])))) !== probe.expected
+    )
       throw Error("Zotero conflict. Review the remote record before retrying.");
-    const receipt={key,version:remote.version,reconciled:true};
+    const receipt = { key, version: remote.version, reconciled: true };
     this.receipts.exec("BEGIN IMMEDIATE");
     try {
-      if(probe.citationId && probe.baseline) {
-        const target=this.linked(project,connection,server,key);
-        if(target.citationId && target.citationId!==probe.citationId)throw Error("Zotero target changed");
-        const link=linkId(project.projectId,connection,server,probe.citationId,key);
-        this.receipts.prepare("INSERT OR IGNORE INTO sync_targets VALUES (?, ?)").run(target.remote,probe.citationId);
-        this.receipts.prepare("INSERT INTO sync_bases VALUES (?, ?, ?) ON CONFLICT(link) DO UPDATE SET remoteVersion=excluded.remoteVersion, fields=excluded.fields WHERE sync_bases.remoteVersion IS NULL OR sync_bases.remoteVersion<=excluded.remoteVersion")
-          .run(link,remote.version,JSON.stringify(probe.baseline));
+      if (probe.citationId && probe.baseline) {
+        const target = this.linked(project, connection, server, key);
+        if (target.citationId && target.citationId !== probe.citationId) throw Error("Zotero target changed");
+        const link = linkId(project.projectId, connection, server, probe.citationId, key);
+        this.receipts.prepare("INSERT OR IGNORE INTO sync_targets VALUES (?, ?)").run(target.remote, probe.citationId);
+        this.receipts
+          .prepare(
+            "INSERT INTO sync_bases VALUES (?, ?, ?) ON CONFLICT(link) DO UPDATE SET remoteVersion=excluded.remoteVersion, fields=excluded.fields WHERE sync_bases.remoteVersion IS NULL OR sync_bases.remoteVersion<=excluded.remoteVersion",
+          )
+          .run(link, remote.version, JSON.stringify(probe.baseline));
       }
-      if(probe.dispatch) this.receipts.prepare("INSERT OR IGNORE INTO sync_dispatches VALUES (?, ?, ?)").run(
-        probe.dispatch.scope,probe.dispatch.destination,connection.channel);
-      this.receipts.prepare("INSERT OR IGNORE INTO sync_receipts VALUES (?, ?, ?)").run(operation,planId,JSON.stringify(receipt));
+      if (probe.dispatch)
+        this.receipts
+          .prepare("INSERT OR IGNORE INTO sync_dispatches VALUES (?, ?, ?)")
+          .run(probe.dispatch.scope, probe.dispatch.destination, connection.channel);
+      this.receipts
+        .prepare("INSERT OR IGNORE INTO sync_receipts VALUES (?, ?, ?)")
+        .run(operation, planId, JSON.stringify(receipt));
       this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
       this.receipts.exec("COMMIT");
-    } catch(error) {
+    } catch (error) {
       this.receipts.exec("ROLLBACK");
       throw error;
     }
@@ -160,38 +178,47 @@ export class Zotero {
 
   // Keep only a remote key/version or a reference to a committed citation.
   // The host database stays outside the portable project and contains no API keys.
-  private async applyOnce(project: Project, planId: string, requestId: string, lookupOnly = false, resolveConflicts = false) {
+  private async applyOnce(
+    project: Project,
+    planId: string,
+    requestId: string,
+    lookupOnly = false,
+    resolveConflicts = false,
+  ) {
     const operation = digest(canonical([project.projectId, requestId]));
     const running = this.running.get(operation);
-    const previous = this.receipts.prepare(
-      "SELECT planId, receipt FROM sync_receipts WHERE operation = ?"
-    ).get(operation);
+    const previous = this.receipts
+      .prepare("SELECT planId, receipt FROM sync_receipts WHERE operation = ?")
+      .get(operation);
     if ((previous && previous.planId !== planId) || (running && running.planId !== planId))
       throw Error("Zotero request ID reused for a different preview");
     if (running) return running.result;
     if (previous) {
       const receipt = JSON.parse(String(previous.receipt));
       if (receipt.materialId) {
-        const material = project.events.find(e=>e.type==="LibraryAttachmentRegistered" &&
-          e.data.nodeId === "paper:material:"+receipt.materialId);
+        const material = project.events.find(
+          e => e.type === "LibraryAttachmentRegistered" && e.data.nodeId === "paper:material:" + receipt.materialId,
+        );
         if (!material) throw Error("Missing imported material");
         return JSON.parse(project.bytes(String(material.data.digest)).toString());
       }
       if (!receipt.citationDigest) return receipt;
-      const entry = project.events.find(e => e.data.digest === receipt.citationDigest &&
-        (e.type === "CitationRevisionRecorded" || e.type === "CitationReadingConfirmed"));
+      const entry = project.events.find(
+        e =>
+          e.data.digest === receipt.citationDigest &&
+          (e.type === "CitationRevisionRecorded" || e.type === "CitationReadingConfirmed"),
+      );
       if (!entry) throw Error("Missing imported citation revision");
       return JSON.parse(project.bytes(receipt.citationDigest).toString());
     }
-    if (lookupOnly) return this.checkWrite(project,operation,planId);
-    if(this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE operation=?").get(operation))
+    if (lookupOnly) return this.checkWrite(project, operation, planId);
+    if (this.receipts.prepare("SELECT 1 FROM sync_patch_checks WHERE operation=?").get(operation))
       throw Error("Zotero patch awaiting reconciliation");
     const plan = this.plans.get(planId);
     if (!plan || plan.projectId !== project.projectId) throw Error("Expired Zotero plan");
-    if (project.events.some(e => e.requestId === requestId))
-      throw Error("Zotero request ID already committed");
+    if (project.events.some(e => e.requestId === requestId)) throw Error("Zotero request ID already committed");
     if (plan.conflicts?.length && !resolveConflicts) throw Error("Review Zotero field conflicts");
-    const {dispatch} = plan;
+    const { dispatch } = plan;
     if (dispatch) {
       if (!Object.keys(plan.change).length) throw Error("No Zotero changes to send");
       this.checkDispatch(dispatch, plan.input.connection.channel);
@@ -201,36 +228,43 @@ export class Zotero {
     const result = this.applyPlan(project, plan, requestId, operation, planId).then(value => {
       let receipt: unknown = value;
       if (plan.input.direction === "import" && "parent" in plan.input) {
-        receipt = {materialId:value.attachmentId};
+        receipt = { materialId: value.attachmentId };
       } else if (plan.input.direction === "import") {
         const entry = project.events.find(e => {
           if (e.type !== "CitationRevisionRecorded" && e.type !== "CitationReadingConfirmed") return false;
-          const meta = e.data.data as {logicalId:string;revision:number};
+          const meta = e.data.data as { logicalId: string; revision: number };
           return meta.logicalId === value.citationId && meta.revision === value.revision;
         });
         if (!entry) throw Error("Missing imported citation revision");
-        receipt = {citationDigest: entry.data.digest};
+        receipt = { citationDigest: entry.data.digest };
       }
       this.receipts.exec("BEGIN IMMEDIATE");
       try {
         if (plan.baseline && !("kind" in plan.input)) {
-          const {key,connection,citationId,direction} = plan.input;
+          const { key, connection, citationId, direction } = plan.input;
           // A successful PATCH need not include remote-only changes. It cannot
           // acknowledge a pending inbound revision on the author's behalf.
-          const confirmed=direction==="import" ? plan.version : key ? null : value.version;
-          if(confirmed!=null) this.changes.acknowledge(syncScope(project.projectId,connection,plan.server),
-            key ?? value.key,Number(confirmed));
-          const link = linkId(project.projectId,connection,plan.server,citationId,key ?? value.key);
-          const target = this.linked(project,connection,plan.server,key ?? value.key);
-          this.receipts.prepare("INSERT OR REPLACE INTO sync_targets VALUES (?, ?)").run(target.remote,citationId);
-          this.receipts.prepare("INSERT OR REPLACE INTO sync_bases VALUES (?, ?, ?)").run(
-            link, direction==="import" ? plan.version : value.version ?? null, JSON.stringify(plan.baseline));
+          const confirmed = direction === "import" ? plan.version : key ? null : value.version;
+          if (confirmed != null)
+            this.changes.acknowledge(
+              syncScope(project.projectId, connection, plan.server),
+              key ?? value.key,
+              Number(confirmed),
+            );
+          const link = linkId(project.projectId, connection, plan.server, citationId, key ?? value.key);
+          const target = this.linked(project, connection, plan.server, key ?? value.key);
+          this.receipts.prepare("INSERT OR REPLACE INTO sync_targets VALUES (?, ?)").run(target.remote, citationId);
+          this.receipts
+            .prepare("INSERT OR REPLACE INTO sync_bases VALUES (?, ?, ?)")
+            .run(link, direction === "import" ? plan.version : (value.version ?? null), JSON.stringify(plan.baseline));
         }
-        if (dispatch) this.receipts.prepare("INSERT INTO sync_dispatches VALUES (?, ?, ?)").run(
-          dispatch.scope, dispatch.destination, plan.input.connection.channel);
-        this.receipts.prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)").run(
-          operation, planId, JSON.stringify(receipt)
-        );
+        if (dispatch)
+          this.receipts
+            .prepare("INSERT INTO sync_dispatches VALUES (?, ?, ?)")
+            .run(dispatch.scope, dispatch.destination, plan.input.connection.channel);
+        this.receipts
+          .prepare("INSERT INTO sync_receipts VALUES (?, ?, ?)")
+          .run(operation, planId, JSON.stringify(receipt));
         this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
         this.receipts.exec("COMMIT");
       } catch (error) {
@@ -239,9 +273,10 @@ export class Zotero {
       }
       return value;
     });
-    this.running.set(operation, {planId, result});
-    try { return await result; }
-    finally {
+    this.running.set(operation, { planId, result });
+    try {
+      return await result;
+    } finally {
       this.running.delete(operation);
       if (dispatch) this.sending.delete(dispatch.scope);
     }
@@ -254,8 +289,7 @@ export class Zotero {
     method = "GET",
     body?: unknown,
   ) {
-    if (Date.now() < (this.backoff.get(base) ?? 0))
-      throw Error("Zotero Backoff");
+    if (Date.now() < (this.backoff.get(base) ?? 0)) throw Error("Zotero Backoff");
     const res = await this.http(base + route, {
       method,
       redirect: "error",
@@ -267,16 +301,11 @@ export class Zotero {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    const delay = Number(
-      res.headers.get("Backoff") ||
-        res.headers.get("Retry-After") ||
-        (res.status === 429 ? 60 : 0),
-    );
+    const delay = Number(res.headers.get("Backoff") || res.headers.get("Retry-After") || (res.status === 429 ? 60 : 0));
     if (delay > 0) this.backoff.set(base, Date.now() + delay * 1000);
     if (res.status === 401 && base === local && headers["Zotero-API-Key"]) {
       const ref = "DESKTOP_" + digest(headers["Zotero-Server-ID"]);
-      if (this.keys.get(ref) === headers["Zotero-API-Key"])
-        this.keys.delete(ref);
+      if (this.keys.get(ref) === headers["Zotero-API-Key"]) this.keys.delete(ref);
     }
     if (!res.ok) throw Error("Zotero HTTP " + res.status);
     return res;
@@ -312,13 +341,7 @@ export class Zotero {
       const id = "DESKTOP_" + digest(server);
       let key = this.keys.get(id);
       if (!key) {
-        const r = await this.request(
-          local,
-          "local/authorize",
-          headers,
-          "POST",
-          { appName: "ADEPT Science" },
-        );
+        const r = await this.request(local, "local/authorize", headers, "POST", { appName: "ADEPT Science" });
         const authorization = await r.json();
         key = keySchema.parse(authorization.key);
         if (authorization.remember === true) this.keys.set(id, key);
@@ -329,8 +352,7 @@ export class Zotero {
   }
   async rpc(project: Project, method: string, p: any, requestId?: string) {
     const now = Date.now();
-    for (const [id, plan] of this.plans)
-      if (plan.expires <= now) this.plans.delete(id);
+    for (const [id, plan] of this.plans) if (plan.expires <= now) this.plans.delete(id);
     if (method === "zotero.sync.receipt") {
       const planId = z.string().uuid().parse(p.planId);
       return this.applyOnce(project, planId, "zotero-" + planId, true);
@@ -338,7 +360,8 @@ export class Zotero {
     if (method === "zotero.sync.cancel" || method === "zotero.sync.apply") {
       const planId = z.string().uuid().parse(p.planId);
       if (!requestId) throw Error("Missing Zotero request ID");
-      if (method === "zotero.sync.apply") return this.applyOnce(project, planId, requestId, false, p.resolveConflicts === true);
+      if (method === "zotero.sync.apply")
+        return this.applyOnce(project, planId, requestId, false, p.resolveConflicts === true);
       if (this.plans.get(planId)?.projectId !== project.projectId) throw Error("Expired Zotero plan");
       this.plans.delete(planId);
       return true;
@@ -347,15 +370,32 @@ export class Zotero {
     const { base, headers, server } = await this.access(connection);
     if (method === "zotero.material.list") {
       const parent = objectKey.parse(p.parent);
-      const kind = z.enum(["note","annotation"]).parse(p.kind);
-      const start = z.number().int().min(0).max(1000000).parse(p.start ?? 0);
-      const route = connection.library+"/items/"+parent+"/children?itemType="+kind+"&limit=50&start="+start;
-      const children = await (await this.request(base,route,headers)).json();
-      return {items:children.filter((r:any)=>r.data?.itemType===kind && !r.data.deleted &&
-        r.data.parentItem===parent && (kind==="note" || r.data.annotationType==="highlight"))
-        .map((r:any)=>({key:objectKey.parse(r.key),version:r.version,
-          summary:String(r.data.note ?? r.data.annotationText ?? "").slice(0,160)})),
-        next:children.length===50 ? start+50 : null, server};
+      const kind = z.enum(["note", "annotation"]).parse(p.kind);
+      const start = z
+        .number()
+        .int()
+        .min(0)
+        .max(1000000)
+        .parse(p.start ?? 0);
+      const route = connection.library + "/items/" + parent + "/children?itemType=" + kind + "&limit=50&start=" + start;
+      const children = await (await this.request(base, route, headers)).json();
+      return {
+        items: children
+          .filter(
+            (r: any) =>
+              r.data?.itemType === kind &&
+              !r.data.deleted &&
+              r.data.parentItem === parent &&
+              (kind === "note" || r.data.annotationType === "highlight"),
+          )
+          .map((r: any) => ({
+            key: objectKey.parse(r.key),
+            version: r.version,
+            summary: String(r.data.note ?? r.data.annotationText ?? "").slice(0, 160),
+          })),
+        next: children.length === 50 ? start + 50 : null,
+        server,
+      };
     }
     if (method === "zotero.pdf.list" || method === "zotero.pdf.import") {
       const parent = objectKey.parse(p.parent);
@@ -367,57 +407,35 @@ export class Zotero {
         ["imported_file", "imported_url"].includes(a.data.linkMode);
       if (method === "zotero.pdf.list") {
         const children = await (
-          await this.request(
-            base,
-            items + parent + "/children?itemType=attachment&limit=100",
-            headers,
-          )
+          await this.request(base, items + parent + "/children?itemType=attachment&limit=100", headers)
         ).json();
-        return children
-          .filter(isPdf)
-          .map((a: any) => ({
-            key: a.key,
-            version: a.version,
-            title: a.data.title || "PDF",
-            server,
-          }));
+        return children.filter(isPdf).map((a: any) => ({
+          key: a.key,
+          version: a.version,
+          title: a.data.title || "PDF",
+          server,
+        }));
       }
-      if (!requestId || server !== p.server)
-        throw Error("Expired attachment selection");
+      if (!requestId || server !== p.server) throw Error("Expired attachment selection");
       const key = objectKey.parse(p.key);
       const ref = {
         citationId: logical.parse(p.citationId),
         expectedRevision: z.number().int().positive().parse(p.expectedRevision),
       };
-      if (
-        paperRpc(project, "citation.get", { citationId: ref.citationId })
-          .revision !== ref.expectedRevision
-      )
+      if (paperRpc(project, "citation.get", { citationId: ref.citationId }).revision !== ref.expectedRevision)
         throw Error("Citation changed");
       const verify = async () => {
-        const item = await (
-          await this.request(base, items + key, headers)
-        ).json();
-        if (
-          !isPdf(item) ||
-          item.key !== key ||
-          item.version !== p.version ||
-          !Number.isSafeInteger(item.version)
-        )
+        const item = await (await this.request(base, items + key, headers)).json();
+        if (!isPdf(item) || item.key !== key || item.version !== p.version || !Number.isSafeInteger(item.version))
           throw Error("Zotero attachment changed");
       };
       await verify();
       let stream: AsyncIterable<Uint8Array>;
       if (base === local) {
         const location = new URL(
-          (
-            await (
-              await this.request(base, items + key + "/file/view/url", headers)
-            ).text()
-          ).trim(),
+          (await (await this.request(base, items + key + "/file/view/url", headers)).text()).trim(),
         );
-        if (location.protocol !== "file:" || location.host)
-          throw Error("Local Zotero PDF required");
+        if (location.protocol !== "file:" || location.host) throw Error("Local Zotero PDF required");
         const file = fileURLToPath(location);
         const storage = path.join(os.homedir(), "Zotero", "storage", key);
         if (
@@ -441,9 +459,7 @@ export class Zotero {
             target.username ||
             target.password ||
             target.port ||
-            !/^(?:[a-z0-9-]+\.)*(?:amazonaws\.com|zotero\.org)$/.test(
-              target.hostname,
-            )
+            !/^(?:[a-z0-9-]+\.)*(?:amazonaws\.com|zotero\.org)$/.test(target.hostname)
           )
             throw Error("Unexpected Zotero download host");
           response = await this.http(target, { redirect: "error", signal });
@@ -458,18 +474,25 @@ export class Zotero {
       return importPdf(project, checked(), ref, requestId);
     }
     if (method === "zotero.changes") {
-      const result=await this.changes.scan(syncScope(project.projectId,connection,server),
-        {start:p.start,rescan:p.rescan},
-        route=>this.request(base,connection.library+route,headers),
-        key=>this.linked(project,connection,server,key).citationId);
-      return {...result,items:result.items.map(item=>({...item,server}))};
+      const result = await this.changes.scan(
+        syncScope(project.projectId, connection, server),
+        { start: p.start, rescan: p.rescan },
+        route => this.request(base, connection.library + route, headers),
+        key => this.linked(project, connection, server, key).citationId,
+      );
+      return { ...result, items: result.items.map(item => ({ ...item, server })) };
     }
     if (method === "zotero.search" || method === "zotero.collections") {
       const q = z
         .string()
         .max(256)
         .parse(p.query ?? "");
-      const start = z.number().int().min(0).max(10000000).parse(p.start ?? 0);
+      const start = z
+        .number()
+        .int()
+        .min(0)
+        .max(10000000)
+        .parse(p.start ?? 0);
       const route = method === "zotero.search" ? "/items/top" : "/collections";
       const items = await (
         await this.request(
@@ -482,38 +505,42 @@ export class Zotero {
         key: item.key,
         version: item.version,
         title: item.data.title || item.data.name,
-        ...(method==="zotero.search" ? {server,citationId:this.linked(project,connection,server,item.key).citationId} : {}),
+        ...(method === "zotero.search"
+          ? { server, citationId: this.linked(project, connection, server, item.key).citationId }
+          : {}),
       }));
     }
-    if (method !== "zotero.sync.preview")
-      throw Error("Unsupported Zotero action");
+    if (method !== "zotero.sync.preview") throw Error("Unsupported Zotero action");
     const input = preview.parse(p);
     const { key, direction } = input;
     const collection = "kind" in input && input.kind === "collection";
     const route = collection ? "/collections/" : "/items/";
-    const item = key
-      ? await (
-          await this.request(base, connection.library + route + key, headers)
-        ).json()
-      : null;
-    if (
-      key &&
-      (!item?.data ||
-        !Number.isSafeInteger(item.version) ||
-        (item.key && item.key !== key))
-    )
+    const item = key ? await (await this.request(base, connection.library + route + key, headers)).json() : null;
+    if (key && (!item?.data || !Number.isSafeInteger(item.version) || (item.key && item.key !== key)))
       throw Error("Invalid Zotero object");
     const remote = item?.data;
     if ("parent" in input) {
       if (input.key && (input.server !== server || input.expectedVersion !== item.version))
         throw Error("Zotero material changed. Reload the list.");
-      const citation = paperRpc(project,"citation.get",{citationId:input.citationId});
-      const change = materialChange(input,remote);
+      const citation = paperRpc(project, "citation.get", { citationId: input.citationId });
+      const change = materialChange(input, remote);
       const planId = randomUUID();
-      this.plans.set(planId,{projectId:project.projectId,input,server,revision:citation.revision,
-        version:item?.version ?? 0,change,expires:now+300000});
-      return {planId,server,version:item?.version,before:input.direction==="send" && remote
-        ? {note:remote.note} : null,change};
+      this.plans.set(planId, {
+        projectId: project.projectId,
+        input,
+        server,
+        revision: citation.revision,
+        version: item?.version ?? 0,
+        change,
+        expires: now + 300000,
+      });
+      return {
+        planId,
+        server,
+        version: item?.version,
+        before: input.direction === "send" && remote ? { note: remote.note } : null,
+        change,
+      };
     }
     if ("kind" in input) {
       const planId = randomUUID();
@@ -536,30 +563,42 @@ export class Zotero {
       };
     }
     const { citationId } = input;
-    if (
-      remote &&
-      ["note", "attachment", "annotation"].includes(remote.itemType)
-    )
+    if (remote && ["note", "attachment", "annotation"].includes(remote.itemType))
       throw Error("Expected bibliographic record");
-    const current = findCitation(project,citationId);
+    const current = findCitation(project, citationId);
     // Reading confirmations advance the document revision but do not create a new edit.
-    const edit = direction==="send" && project.events.findLast(e=>e.type==="CitationRevisionRecorded"
-      && (e.data.data as {logicalId:string}).logicalId===citationId);
-    const dispatch = edit && current ? {
-      scope:digest(canonical([project.projectId,citationId,edit.data.digest,
-        connection.library.startsWith("users/") ? "personal" : connection.library])),
-      destination:digest(canonical([connection,server])),
-    } : undefined;
+    const edit =
+      direction === "send" &&
+      project.events.findLast(
+        e => e.type === "CitationRevisionRecorded" && (e.data.data as { logicalId: string }).logicalId === citationId,
+      );
+    const dispatch =
+      edit && current
+        ? {
+            scope: digest(
+              canonical([
+                project.projectId,
+                citationId,
+                edit.data.digest,
+                connection.library.startsWith("users/") ? "personal" : connection.library,
+              ]),
+            ),
+            destination: digest(canonical([connection, server])),
+          }
+        : undefined;
     if (dispatch) this.checkDispatch(dispatch, connection.channel);
-    if (key && direction==="import" && !current) {
-      const linked = this.linked(project,connection,server,key).citationId;
-      if (typeof linked==="string" && findCitation(project,linked))
-        throw Error("Already linked. Select the existing ADEPT source: "+linked);
+    if (key && direction === "import" && !current) {
+      const linked = this.linked(project, connection, server, key).citationId;
+      if (typeof linked === "string" && findCitation(project, linked))
+        throw Error("Already linked. Select the existing ADEPT source: " + linked);
     }
-    const row = key && this.receipts.prepare("SELECT fields, remoteVersion FROM sync_bases WHERE link=?")
-      .get(linkId(project.projectId,connection,server,citationId,key));
+    const row =
+      key &&
+      this.receipts
+        .prepare("SELECT fields, remoteVersion FROM sync_bases WHERE link=?")
+        .get(linkId(project.projectId, connection, server, citationId, key));
     const baseFields = row ? JSON.parse(String(row.fields)) : {};
-    const patch = direction==="send" && current && remote ? citationPatch(baseFields,current,remote) : undefined;
+    const patch = direction === "send" && current && remote ? citationPatch(baseFields, current, remote) : undefined;
     let change: Record<string, unknown>;
     if (direction === "import") {
       if (!remote) throw Error("Select a Zotero record");
@@ -575,16 +614,12 @@ export class Zotero {
         journal: remote.publicationTitle,
         authors: remote.creators
           ?.filter((a: any) => a.creatorType === "author")
-          .map(
-            (a: any) =>
-              a.name || [a.lastName, a.firstName].filter(Boolean).join(", "),
-          )
+          .map((a: any) => a.name || [a.lastName, a.firstName].filter(Boolean).join(", "))
           .join(" and "),
       });
     } else {
       if (!current) throw Error("Select a project citation");
-      if (remote && input.collection)
-        throw Error("Select a collection only for new items");
+      if (remote && input.collection) throw Error("Select a collection only for new items");
       change = patch
         ? patch.change
         : {
@@ -601,9 +636,16 @@ export class Zotero {
               .map((name: string) => ({ creatorType: "author", name })),
           };
     }
-    const merge = patch ?? mergeCitation(baseFields, current, direction==="import" ? change : {title:remote?.title},
-      direction, Boolean(key));
-    if ("values" in merge && direction==="import") change = {...change,...merge.values};
+    const merge =
+      patch ??
+      mergeCitation(
+        baseFields,
+        current,
+        direction === "import" ? change : { title: remote?.title },
+        direction,
+        Boolean(key),
+      );
+    if ("values" in merge && direction === "import") change = { ...change, ...merge.values };
     const planId = randomUUID();
     this.plans.set(planId, {
       projectId: project.projectId,
@@ -624,49 +666,46 @@ export class Zotero {
       baseVersion: row ? row.remoteVersion : undefined,
       conflicts: merge.conflicts,
       retained: merge.retained,
-      before:
-        direction === "import"
-          ? current
-          : patch?.before ?? null,
+      before: direction === "import" ? current : (patch?.before ?? null),
       skipped: patch?.skipped,
       change,
     };
   }
 
-  private async applyPlan(project: Project, plan: Plan, requestId: string, operation:string, planId:string) {
+  private async applyPlan(project: Project, plan: Plan, requestId: string, operation: string, planId: string) {
     const { connection, key, direction } = plan.input;
     const collection = "kind" in plan.input && plan.input.kind === "collection";
-    const citationId =
-      "citationId" in plan.input ? plan.input.citationId : undefined;
-    const { headers, server, base } = await this.access(
-      connection,
-      direction === "send",
-    );
+    const citationId = "citationId" in plan.input ? plan.input.citationId : undefined;
+    const { headers, server, base } = await this.access(connection, direction === "send");
     if (server !== plan.server) throw Error("Zotero instance changed");
-    const route =
-      connection.library + (collection ? "/collections" : "/items");
+    const route = connection.library + (collection ? "/collections" : "/items");
     if (direction === "import") {
-      const remote = await (
-        await this.request(base, route + "/" + key, headers)
-      ).json();
+      const remote = await (await this.request(base, route + "/" + key, headers)).json();
       if (remote.version !== plan.version) throw Error("Zotero conflict");
       if ("parent" in plan.input) {
-        if (remote.key !== key || canonical(materialChange(plan.input,remote.data)) !== canonical(plan.change))
+        if (remote.key !== key || canonical(materialChange(plan.input, remote.data)) !== canonical(plan.change))
           throw Error("Zotero material changed");
-        return registerMaterial(project,plan.input,plan.revision,plan.version,
-          digest(canonical([connection,server])),plan.change,requestId);
+        return registerMaterial(
+          project,
+          plan.input,
+          plan.revision,
+          plan.version,
+          digest(canonical([connection, server])),
+          plan.change,
+          requestId,
+        );
       }
       if (!plan.revision && key) {
-        const linked = this.linked(project,connection,server,key).citationId;
-        if (typeof linked==="string" && findCitation(project,linked))
+        const linked = this.linked(project, connection, server, key).citationId;
+        if (typeof linked === "string" && findCitation(project, linked))
           throw Error("Already linked. Refresh Zotero search");
       }
       if (plan.revision) {
-        const current = paperRpc(project, "citation.get", {citationId});
+        const current = paperRpc(project, "citation.get", { citationId });
         if (current.revision !== plan.revision) throw Error("Citation changed");
         // An unchanged bibliographic record must not invalidate reading confirmations.
-        if (Object.entries(plan.change).every(([field, value]) =>
-          field === "original" || current[field] === value)) return current;
+        if (Object.entries(plan.change).every(([field, value]) => field === "original" || current[field] === value))
+          return current;
       }
       return paperRpc(
         project,
@@ -681,13 +720,26 @@ export class Zotero {
     }
     // Persist the exact wire shape before transmission. Version zero on a
     // client-assigned key makes the POST create-only, even after a restart.
-    const remoteKey=key??newObjectKey();
-    const wire=JSON.parse(JSON.stringify(plan.change));
-    this.receipts.prepare("INSERT INTO sync_patch_checks VALUES (?, ?, ?)").run(operation,planId,
-      JSON.stringify({connection,server,key:remoteKey,collection,version:plan.version,dispatch:plan.dispatch,
-        citationId,baseline:plan.baseline,fields:Object.keys(wire),expected:digest(canonical(wire))}));
-    const rejectWrite=(error:Error):never=>{
-      if(/^Zotero (HTTP (400|401|403|412|429)|Backoff)$/.test(error.message))
+    const remoteKey = key ?? newObjectKey();
+    const wire = JSON.parse(JSON.stringify(plan.change));
+    this.receipts.prepare("INSERT INTO sync_patch_checks VALUES (?, ?, ?)").run(
+      operation,
+      planId,
+      JSON.stringify({
+        connection,
+        server,
+        key: remoteKey,
+        collection,
+        version: plan.version,
+        dispatch: plan.dispatch,
+        citationId,
+        baseline: plan.baseline,
+        fields: Object.keys(wire),
+        expected: digest(canonical(wire)),
+      }),
+    );
+    const rejectWrite = (error: Error): never => {
+      if (/^Zotero (HTTP (400|401|403|412|429)|Backoff)$/.test(error.message))
         this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
       throw error;
     };
@@ -708,21 +760,18 @@ export class Zotero {
         route,
         {
           ...headers,
-          "Zotero-Write-Token": digest(project.projectId + requestId).slice(
-            0,
-            32,
-          ),
+          "Zotero-Write-Token": digest(project.projectId + requestId).slice(0, 32),
         },
         "POST",
-        [{...wire,key:remoteKey,version:0}],
+        [{ ...wire, key: remoteKey, version: 0 }],
       ).catch(rejectWrite)
     ).json();
     const created = result.successful?.[0];
-    if(result.failed?.[0]) {
+    if (result.failed?.[0]) {
       this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
       throw Error("Zotero rejected creation");
     }
-    if (!created || created.key!==remoteKey) throw Error("Zotero did not confirm creation");
+    if (!created || created.key !== remoteKey) throw Error("Zotero did not confirm creation");
     return {
       key: objectKey.parse(created.key),
       version: z.number().int().nonnegative().parse(created.version),

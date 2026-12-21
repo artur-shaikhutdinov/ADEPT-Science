@@ -11,7 +11,10 @@ import { probeSandbox, ScriptSupervisor } from "../packages/execution/src/index.
 async function waitTerminal(sup: ScriptSupervisor, id: string, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
   let st = sup.status(id);
-  while ((st.lifecycle === "running" || st.lifecycle === "requested" || st.lifecycle === "cancelling") && Date.now() < deadline) {
+  while (
+    (st.lifecycle === "running" || st.lifecycle === "requested" || st.lifecycle === "cancelling") &&
+    Date.now() < deadline
+  ) {
     await new Promise(r => setTimeout(r, 30));
     st = sup.status(id);
   }

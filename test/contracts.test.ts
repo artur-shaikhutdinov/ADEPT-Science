@@ -10,5 +10,5 @@ test("editing A to k=9 without executing it preserves B's executed k=4 ancestor"
   assert.equal(result.predecessors?.[0]?.revision, "k=4");
   assert.notEqual(result.predecessors?.[0]?.revision, workingCopy.A);
   assert.notEqual(result.execution?.executionId, "B1");
-  assert.deepEqual(provenance(steps, "B3"), {status:"unknown"});
+  assert.deepEqual(provenance(steps, "B3"), { status: "unknown" });
 });

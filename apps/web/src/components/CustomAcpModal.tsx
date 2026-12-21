@@ -12,12 +12,7 @@ type Props = {
   open: boolean;
   editingProfile?: HarnessProfile | null;
   onClose: () => void;
-  onSubmit: (profile: {
-    id: string;
-    name: string;
-    executable: string;
-    arguments: string[];
-  }) => Promise<void>;
+  onSubmit: (profile: { id: string; name: string; executable: string; arguments: string[] }) => Promise<void>;
 };
 
 export function CustomAcpModal({ locale, open, editingProfile, onClose, onSubmit }: Props) {
@@ -92,7 +87,12 @@ export function CustomAcpModal({ locale, open, editingProfile, onClose, onSubmit
           </Dialog.Title>
           <form onSubmit={e => void handleSave(e)} className="acp-modal-form">
             {error && (
-              <div role="alert" className="banner alert" style={{ padding: "6px 10px", fontSize: 12 }} data-testid="acp-modal-error">
+              <div
+                role="alert"
+                className="banner alert"
+                style={{ padding: "6px 10px", fontSize: 12 }}
+                data-testid="acp-modal-error"
+              >
                 <AlertTriangle size={13} />
                 <span>{error}</span>
               </div>
@@ -112,12 +112,7 @@ export function CustomAcpModal({ locale, open, editingProfile, onClose, onSubmit
             </label>
             <label>
               <span>{t("acpModal.nameLabel")}</span>
-              <input
-                value={name}
-                onChange={e => setName(e.target.value)}
-                required
-                data-testid="acp-modal-name"
-              />
+              <input value={name} onChange={e => setName(e.target.value)} required data-testid="acp-modal-name" />
             </label>
             <label>
               <span>{t("acpModal.execLabel")}</span>
@@ -130,11 +125,7 @@ export function CustomAcpModal({ locale, open, editingProfile, onClose, onSubmit
             </label>
             <label>
               <span>{t("acpModal.argsLabel")}</span>
-              <input
-                value={args}
-                onChange={e => setArgs(e.target.value)}
-                data-testid="acp-modal-args"
-              />
+              <input value={args} onChange={e => setArgs(e.target.value)} data-testid="acp-modal-args" />
             </label>
             <div className="row" style={{ justifyContent: "flex-end", marginTop: 8 }}>
               <button type="button" className="ghost" onClick={onClose}>

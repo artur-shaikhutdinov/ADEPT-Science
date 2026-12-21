@@ -56,9 +56,12 @@ async function main() {
       { attemptId: "R1", stiffnessNm: 4 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR1.manifest.artifacts.find((a:any)=>a.kind==="quantity").value - Math.PI) < 1e-12);
+    assert.ok(Math.abs(evR1.manifest.artifacts.find((a: any) => a.kind === "quantity").value - Math.PI) < 1e-12);
     assert.equal(evR1.verifications.length, 3);
-    assert.equal(evR1.verifications.every((v: any) => v.passed), true);
+    assert.equal(
+      evR1.verifications.every((v: any) => v.passed),
+      true,
+    );
     checks.push({
       name: "oscillator-R1-k4-pi",
       passed: true,
@@ -88,8 +91,7 @@ async function main() {
       { projectId: pid },
     );
     assert.ok(
-      Math.abs(evR2.manifest.artifacts.find((a: any) => a.kind === "quantity").value - (2 * Math.PI) / 3) <
-        1e-12,
+      Math.abs(evR2.manifest.artifacts.find((a: any) => a.kind === "quantity").value - (2 * Math.PI) / 3) < 1e-12,
     );
     checks.push({
       name: "oscillator-R2-k9-2pi-over-3",
@@ -123,8 +125,7 @@ async function main() {
       );
     } catch (e: any) {
       unitBlocked =
-        e.failure?.code === "CANDIDATE_INELIGIBLE" &&
-        e.failure?.details?.reasons?.includes("failed_checks");
+        e.failure?.code === "CANDIDATE_INELIGIBLE" && e.failure?.details?.reasons?.includes("failed_checks");
     }
     assert.equal(unitBlocked, true, "Unit error must block normal acceptance");
     checks.push({ name: "unit-error-blocks-acceptance", passed: true });
@@ -167,7 +168,7 @@ async function main() {
         reviewerProfileId: "codex",
         verdict: "request-changes",
         summary: "Confirm k=9 N/m boundary tolerance",
-        evidenceDigests: [evR2.manifest.artifacts.find((a:any)=>a.kind==="figure").digest],
+        evidenceDigests: [evR2.manifest.artifacts.find((a: any) => a.kind === "figure").digest],
         objections: [
           {
             objectionId: "obj-v04-1",
@@ -196,8 +197,7 @@ async function main() {
       );
     } catch (e: any) {
       objBlocked =
-        e.failure?.code === "CANDIDATE_INELIGIBLE" &&
-        e.failure?.details?.reasons?.includes("open_blocking_objections");
+        e.failure?.code === "CANDIDATE_INELIGIBLE" && e.failure?.details?.reasons?.includes("open_blocking_objections");
     }
     assert.equal(objBlocked, true, "Open blocking objection must block normal acceptance");
     checks.push({ name: "blocking-objection-blocks-acceptance", passed: true });

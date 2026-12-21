@@ -1,9 +1,10 @@
-import {Plot} from "./ScientificPlot/Plot.tsx";
+import { Plot } from "./ScientificPlot/Plot.tsx";
 import React from "react";
 import { Columns2, Layers } from "lucide-react";
 import {
   deduplicateScientificChecks,
-  type ComparisonReport, scientificPlotSchema,
+  type ComparisonReport,
+  scientificPlotSchema,
   type ReviewObjection,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
@@ -75,36 +76,32 @@ function trajectory(attemptId: string, ev: any) {
       unitT: plot.data.xAxis.unit,
     };
   }
-  return ev.manifest.artifacts.some(a => a.origin === "historical")
-    ? parseOscillatorSvg(attemptId, ev.svg)
-    : null;
+  return ev.manifest.artifacts.some(a => a.origin === "historical") ? parseOscillatorSvg(attemptId, ev.svg) : null;
 }
 
 export function ComparisonPanel(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const statuses = React.useMemo(
-    () => props.attempts.map(a => ({ attempt: a, derived: deriveScientificStatuses(a, props.objections, props.bindingId) })),
+    () =>
+      props.attempts.map(a => ({
+        attempt: a,
+        derived: deriveScientificStatuses(a, props.objections, props.bindingId),
+      })),
     [props.attempts, props.objections, props.bindingId],
   );
   const validAttempts = statuses.filter(s => s.derived.eligibleForQuantitativeComparison);
   const excludedAttempts = statuses.filter(s => !s.derived.eligibleForQuantitativeComparison);
 
   const leftParsed = React.useMemo(
-    () => trajectory(props.leftAttemptId,props.leftEvidence),
-    [props.leftAttemptId,props.leftEvidence],
+    () => trajectory(props.leftAttemptId, props.leftEvidence),
+    [props.leftAttemptId, props.leftEvidence],
   );
   const rightParsed = React.useMemo(
-    () => trajectory(props.rightAttemptId,props.rightEvidence),
-    [props.rightAttemptId,props.rightEvidence],
+    () => trajectory(props.rightAttemptId, props.rightEvidence),
+    [props.rightAttemptId, props.rightEvidence],
   );
-  const overlayModel = React.useMemo(
-    () => buildOverlaySvgModel(leftParsed, rightParsed),
-    [leftParsed, rightParsed],
-  );
-
-
+  const overlayModel = React.useMemo(() => buildOverlaySvgModel(leftParsed, rightParsed), [leftParsed, rightParsed]);
 
   const leftEntry = validAttempts.find(s => s.attempt.id === props.leftAttemptId);
   const rightEntry = validAttempts.find(s => s.attempt.id === props.rightAttemptId);
@@ -112,8 +109,7 @@ export function ComparisonPanel(props: Props) {
   const rightRaw = rightEntry?.attempt;
   const leftDerived = leftEntry?.derived ?? null;
   const rightDerived = rightEntry?.derived ?? null;
-  const bothDistinctValid =
-    Boolean(leftRaw && rightRaw && props.leftAttemptId !== props.rightAttemptId);
+  const bothDistinctValid = Boolean(leftRaw && rightRaw && props.leftAttemptId !== props.rightAttemptId);
 
   const leftChecks: CheckLike[] = React.useMemo(
     () =>
@@ -388,9 +384,30 @@ export function ComparisonPanel(props: Props) {
           )}
 
           {props.mode === "overlay" ? (
-            bothDistinctValid&&props.leftEvidence?.plot?.series.some(s=>s.role==="data")&&props.rightEvidence?.plot?.series.some(s=>s.role==="data")?
-              <div data-testid="compare-svg-overlay"><Plot t={(ru,en)=>props.locale==="ru"?ru:en} identity={JSON.stringify([props.leftEvidence.manifest.attempt,props.rightEvidence.manifest.attempt])} source={{A:props.leftEvidence.manifest.attempt,B:props.rightEvidence.manifest.attempt,conversion:props.rightEvidence.plot.conversion}} data={{...props.leftEvidence.plot,title:props.leftAttemptId+" / "+props.rightAttemptId,series:[props.leftEvidence,props.rightEvidence].map(ev=>({...ev.plot.series.find(s=>s.role==="data"),id:ev.manifest.attempt.attemptId,label:ev.manifest.attempt.attemptId}))}}/></div>:
-            "reason" in overlayModel ? (
+            bothDistinctValid &&
+            props.leftEvidence?.plot?.series.some(s => s.role === "data") &&
+            props.rightEvidence?.plot?.series.some(s => s.role === "data") ? (
+              <div data-testid="compare-svg-overlay">
+                <Plot
+                  t={(ru, en) => (props.locale === "ru" ? ru : en)}
+                  identity={JSON.stringify([props.leftEvidence.manifest.attempt, props.rightEvidence.manifest.attempt])}
+                  source={{
+                    A: props.leftEvidence.manifest.attempt,
+                    B: props.rightEvidence.manifest.attempt,
+                    conversion: props.rightEvidence.plot.conversion,
+                  }}
+                  data={{
+                    ...props.leftEvidence.plot,
+                    title: props.leftAttemptId + " / " + props.rightAttemptId,
+                    series: [props.leftEvidence, props.rightEvidence].map(ev => ({
+                      ...ev.plot.series.find(s => s.role === "data"),
+                      id: ev.manifest.attempt.attemptId,
+                      label: ev.manifest.attempt.attemptId,
+                    })),
+                  }}
+                />
+              </div>
+            ) : "reason" in overlayModel ? (
               <div className="muted" style={{ fontSize: 11.5 }}>
                 {t("inspector.compareIncompatible", { reason: overlayModel.reason })}
               </div>
@@ -401,26 +418,12 @@ export function ComparisonPanel(props: Props) {
                 )}
                 <svg viewBox="0 0 500 228" width="100%" role="img" aria-label={t("inspector.compareOverlay")}>
                   <rect x="44" y="18" width="440" height="174" fill="var(--bg-app)" stroke="var(--border)" />
-                  <line
-                    x1="44"
-                    y1="105"
-                    x2="484"
-                    y2="105"
-                    stroke="var(--border-strong)"
-                    strokeDasharray="3 3"
-                  />
+                  <line x1="44" y1="105" x2="484" y2="105" stroke="var(--border-strong)" strokeDasharray="3 3" />
                   {overlayModel.xTicks.map((tk, idx) => (
                     <g key={`xt-${idx}`}>
                       <line x1={tk.px} y1="192" x2={tk.px} y2="196" stroke="var(--text-muted)" />
                       {idx > 0 && idx < overlayModel.xTicks.length - 1 && (
-                        <line
-                          x1={tk.px}
-                          y1="18"
-                          x2={tk.px}
-                          y2="192"
-                          stroke="var(--border)"
-                          strokeOpacity="0.45"
-                        />
+                        <line x1={tk.px} y1="18" x2={tk.px} y2="192" stroke="var(--border)" strokeOpacity="0.45" />
                       )}
                       <text x={tk.px} y="206" fontSize="9.5" textAnchor="middle" fill="var(--text-muted)">
                         {tk.label}
@@ -464,15 +467,7 @@ export function ComparisonPanel(props: Props) {
                   <text x="340" y="14" fontSize="10" fill="var(--text-primary)">
                     {props.leftAttemptId} (A)
                   </text>
-                  <line
-                    x1="405"
-                    y1="10"
-                    x2="425"
-                    y2="10"
-                    stroke="#ea580c"
-                    strokeWidth="2"
-                    strokeDasharray="5 3"
-                  />
+                  <line x1="405" y1="10" x2="425" y2="10" stroke="#ea580c" strokeWidth="2" strokeDasharray="5 3" />
                   <text x="430" y="14" fontSize="10" fill="var(--text-primary)">
                     {props.rightAttemptId} (B)
                   </text>

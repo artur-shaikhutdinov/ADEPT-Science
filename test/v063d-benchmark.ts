@@ -9,10 +9,7 @@ const timing = process.argv.includes("--time");
 const n = Number(process.argv.slice(2).find(arg => arg !== "--time") ?? 10000);
 assert(Number.isSafeInteger(n) && n > 0 && n <= 5242880);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-d-"));
-const projects = [
-  new Project(path.join(root, "a")),
-  new Project(path.join(root, "b")),
-];
+const projects = [new Project(path.join(root, "a")), new Project(path.join(root, "b"))];
 const start = Date.now();
 try {
   const refs = [];
@@ -24,28 +21,20 @@ try {
       for (let k = 0; k < n; k += 256) {
         let data = "";
         for (let j = k; j < Math.min(k + 256, n); j++)
-          data +=
-            (j + "," + (j + (j % 10 === 0 ? i : 0)) + ",").padEnd(1023, "x") +
-            "\n";
+          data += (j + "," + (j + (j % 10 === 0 ? i : 0)) + ",").padEnd(1023, "x") + "\n";
         fs.writeSync(fd, data);
       }
     } finally {
       fs.closeSync(fd);
     }
-    const { token } = await dataRpc(
-      p,
-      "dataset.import.begin",
-      { file },
-      "open",
-      true,
-    );
+    const { token } = await dataRpc(p, "dataset.import.begin", { file }, "open", true);
     const d = await dataRpc(
       p,
       "dataset.import.commit",
       {
         token,
         options: { format: "csv" },
-        columns: ["id", "y", "pad"].map((id) => ({
+        columns: ["id", "y", "pad"].map(id => ({
           id,
           label: id,
           ...(timing && id === "id" ? { unit: "s" } : {}),
@@ -71,15 +60,9 @@ try {
   assert.equal(result.counts.matched, n);
   assert.equal(result.counts.changed, Math.ceil(n / 10));
   const dest = path.join(root, "out.csv");
-  await compareTables(
-    o,
-    [],
-    "comparison.export",
-    { token: result.token, dest },
-    true,
-  );
+  await compareTables(o, [], "comparison.export", { token: result.token, dest }, true);
   console.log("csv", fs.statSync(dest).size, "elapsed", Date.now() - start);
 } finally {
-  projects.forEach((p) => p.close());
+  projects.forEach(p => p.close());
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }

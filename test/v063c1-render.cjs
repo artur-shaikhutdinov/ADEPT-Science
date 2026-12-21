@@ -57,14 +57,14 @@ app
     win.webContents.setFrameRate(60);
     await win.loadURL("data:text/html,<body></body>");
     const memory = () =>
-      app.getAppMetrics().find((m) => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize;
+      app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize;
     await win.webContents.executeJavaScript(script);
     const rss = memory();
     console.log(await win.webContents.executeJavaScript("window.run()"), "delta KiB", memory() - rss);
     win.destroy();
     app.quit();
   })
-  .catch((e) => {
+  .catch(e => {
     console.error(e);
     app.exit(1);
   });

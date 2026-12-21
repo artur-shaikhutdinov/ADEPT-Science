@@ -22,7 +22,7 @@ jobs:
           cache: pnpm
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: science/requirements.txt
       - run: python -m pip install -r science/requirements.txt

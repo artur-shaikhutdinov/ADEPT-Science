@@ -46,7 +46,11 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   const files = await client.request("workspace.files.list", {}, { projectId: opened.projectId });
   assert.ok(files.files.some((f: any) => f.path === "model.py"));
 
-  const fileContent = await client.request("workspace.files.read", { path: "model.py" }, { projectId: opened.projectId });
+  const fileContent = await client.request(
+    "workspace.files.read",
+    { path: "model.py" },
+    { projectId: opened.projectId },
+  );
   assert.equal(fileContent.content, "k = 9\n");
 
   await assert.rejects(
@@ -97,7 +101,11 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
 
   let output = "";
   const seenSeqs = new Set<number>();
-  const sub = await client.request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: opened.projectId });
+  const sub = await client.request(
+    "terminal.subscribe",
+    { terminalId: term.terminalId },
+    { projectId: opened.projectId },
+  );
   assert.equal(sub.isReplay, true);
   assert.equal(sub.ptyGeneration, term.ptyGeneration);
   client.onStream(sub.streamId, ev => {
@@ -118,6 +126,10 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   }
   assert.match(output, /ADEPT_TERM_OK/);
   assert.match(output, /Привет/);
-  const closed = await client.request("terminal.close", { terminalId: term.terminalId }, { projectId: opened.projectId });
+  const closed = await client.request(
+    "terminal.close",
+    { terminalId: term.terminalId },
+    { projectId: opened.projectId },
+  );
   assert.equal(closed.closed, true);
 });

@@ -133,7 +133,11 @@ export function getGitStatus(root: string, git: GitRunner = createGitRunner(root
   return { isGitRepo: true, branch, entries };
 }
 
-export function getTurnDiff(root: string, relPath?: string, git: GitRunner = createGitRunner(root)): WorkspaceDiffResult {
+export function getTurnDiff(
+  root: string,
+  relPath?: string,
+  git: GitRunner = createGitRunner(root),
+): WorkspaceDiffResult {
   const status = getGitStatus(root, git);
   if (!status.isGitRepo) {
     return status.gitUnavailable

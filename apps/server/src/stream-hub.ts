@@ -98,9 +98,7 @@ export class StreamHub {
     entry.tail = (entry.tail + chunk).slice(-MAX_TAIL_CHARS);
 
     // Async serialized disk write (never blocks HostServer event loop)
-    entry.writeChain = entry.writeChain
-      .then(() => fsp.appendFile(entry.filePath, chunk, "utf8"))
-      .catch(() => {});
+    entry.writeChain = entry.writeChain.then(() => fsp.appendFile(entry.filePath, chunk, "utf8")).catch(() => {});
 
     if (entry.subscribers.size > 0) {
       entry.pendingNotify += chunk;

@@ -69,7 +69,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "turn/start") {
-    const turnId = "codex-turn-" + (++nextReqId);
+    const turnId = "codex-turn-" + ++nextReqId;
     const prompt = String(msg.params?.input?.[0]?.text || "");
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: "turn/started", params: { turn: { id: turnId } } });
@@ -89,7 +89,9 @@ createInterface({ input: process.stdin }).on("line", line => {
         });
         send({
           method: "turn/completed",
-          params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 14, output_tokens: 6, total_tokens: 20 } } },
+          params: {
+            turn: { id: turnId, status: "completed", usage: { input_tokens: 14, output_tokens: 6, total_tokens: 20 } },
+          },
         });
       });
       return;
@@ -125,7 +127,9 @@ createInterface({ input: process.stdin }).on("line", line => {
       send({ method: "item/agentMessage/delta", params: { delta: "ITEMS_AND_DIFF_OK" } });
       send({
         method: "turn/completed",
-        params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 } } },
+        params: {
+          turn: { id: turnId, status: "completed", usage: { input_tokens: 11, output_tokens: 5, total_tokens: 16 } },
+        },
       });
       return;
     }
@@ -134,7 +138,9 @@ createInterface({ input: process.stdin }).on("line", line => {
     send({ method: "item/agentMessage/delta", params: { delta: "OK" } });
     send({
       method: "turn/completed",
-      params: { turn: { id: turnId, status: "completed", usage: { input_tokens: 9, output_tokens: 4, total_tokens: 13 } } },
+      params: {
+        turn: { id: turnId, status: "completed", usage: { input_tokens: 9, output_tokens: 4, total_tokens: 13 } },
+      },
     });
   }
 });

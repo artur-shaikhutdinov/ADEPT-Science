@@ -71,12 +71,7 @@ test("PR-B1.1 P1-1: Codex modelNotFound when model is in models_cache.json (prio
     };
 
     // Before runtime failure, configured default is gpt-6.3-astra (even though it's in models_cache.json).
-    const before = await discoverHarnessModels(
-      codexProfile,
-      probeEnv,
-      tmp,
-      store.getSnapshot("codex", accountKey),
-    );
+    const before = await discoverHarnessModels(codexProfile, probeEnv, tmp, store.getSnapshot("codex", accountKey));
     assert.equal(before.configuredDefaultModel, "gpt-6.3-astra");
     assert.equal(before.resolvedDefaultModel, "gpt-6.3-astra");
 
@@ -87,12 +82,7 @@ test("PR-B1.1 P1-1: Codex modelNotFound when model is in models_cache.json (prio
     assert.equal(isModelNotFoundError(undefined, "ECONNRESET network error"), false);
 
     store.recordUnavailable("codex", accountKey, "gpt-6.3-astra", errMsg);
-    const afterFail = await discoverHarnessModels(
-      codexProfile,
-      probeEnv,
-      tmp,
-      store.getSnapshot("codex", accountKey),
-    );
+    const afterFail = await discoverHarnessModels(codexProfile, probeEnv, tmp, store.getSnapshot("codex", accountKey));
     assert.ok(afterFail.defaultModelWarning?.includes("gpt-6.3-astra"));
     assert.ok(afterFail.unavailableModels?.some(u => u.id === "gpt-6.3-astra"));
 
@@ -204,9 +194,7 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
     await client.request("project.demo", {}, { projectId: pA.projectId });
     await client.request("project.demo", {}, { projectId: pB.projectId });
 
-    const inboxBefore = await client.request<{ items: Array<{ id: string; projectId: string }> }>(
-      "host.inbox.list",
-    );
+    const inboxBefore = await client.request<{ items: Array<{ id: string; projectId: string }> }>("host.inbox.list");
     assert.equal(inboxBefore.items.length, 4);
     const uniqueIds = new Set(inboxBefore.items.map(i => i.id));
     assert.equal(uniqueIds.size, 4, "Every Needs You item across projects must have a globally unique ID");
@@ -240,9 +228,7 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
       { projectId: pA.projectId },
     );
 
-    const inboxAfter = await client.request<{ items: Array<{ id: string; projectId: string }> }>(
-      "host.inbox.list",
-    );
+    const inboxAfter = await client.request<{ items: Array<{ id: string; projectId: string }> }>("host.inbox.list");
     assert.equal(inboxAfter.items.length, 2);
     assert.ok(inboxAfter.items.every(i => i.projectId === pB.projectId));
   } finally {

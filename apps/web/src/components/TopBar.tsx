@@ -18,8 +18,7 @@ type Props = {
 };
 
 export function TopBar(props: Props) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
   const mod = isMac ? "⌘" : "Ctrl+";

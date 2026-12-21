@@ -19,36 +19,33 @@ try {
     token: info.token,
   });
   try {
-    await win.state((s) => s.cards === 4, "four attempts");
+    await win.state(s => s.cards === 4, "four attempts");
     for (const id of ["R2", "CAL1"]) {
       await win.run("click", "evidence-btn-" + id);
-      await win.state(
-        (s) => s.plots > 0 && (id === "R2" || s.scienceText?.includes("RMSE")),
-        "interactive " + id,
-      );
+      await win.state(s => s.plots > 0 && (id === "R2" || s.scienceText?.includes("RMSE")), "interactive " + id);
       await win.run("clickSelector", "[data-sci=table]");
-      await win.state((s) => s.gridRows > 0, "indexed rows " + id);
+      await win.state(s => s.gridRows > 0, "indexed rows " + id);
       await win.run("clickSelector", "[data-sci=figure]");
-      await win.state((s) => s.plots > 0, "return to chart " + id);
+      await win.state(s => s.plots > 0, "return to chart " + id);
       if (id === "R2") {
         await win.run("click", "plot-export");
         await win.run("click", "plot-export-pdf");
         const folder = path.join(
           tmp,
-          fs.readdirSync(tmp).find((f) => f.startsWith("driver-"))!,
+          fs.readdirSync(tmp).find(f => f.startsWith("driver-"))!,
         );
         let name: string | undefined;
         for (let i = 0; i < 150; i++) {
           name = fs
             .readdirSync(folder)
-            .find((f) => f.endsWith(".pdf") && fs.existsSync(path.join(folder, f + ".provenance.json")));
+            .find(f => f.endsWith(".pdf") && fs.existsSync(path.join(folder, f + ".provenance.json")));
           if (name) break;
           await pause(100);
         }
         assert.ok(name);
-        assert.equal(name,"График 1.pdf");
-        assert.equal(fs.readFileSync(path.join(folder,"save-dialogs.txt"),"utf8").trim().split("\n").length,1);
-        assert.equal(JSON.parse(fs.readFileSync(path.join(folder,name+".provenance.json"),"utf8")).file,name);
+        assert.equal(name, "График 1.pdf");
+        assert.equal(fs.readFileSync(path.join(folder, "save-dialogs.txt"), "utf8").trim().split("\n").length, 1);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(folder, name + ".provenance.json"), "utf8")).file, name);
         const file = path.join(folder, name),
           pdf = fs.readFileSync(file);
         assert.match(pdf.toString("latin1"), /^%PDF-/);

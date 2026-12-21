@@ -150,9 +150,7 @@ export function buildMacosSpawn(opts: {
   };
 
   const enforced: SandboxControl[] =
-    grant.network === "deny"
-      ? probe.enforcedControls
-      : probe.enforcedControls.filter(c => c !== "net-deny");
+    grant.network === "deny" ? probe.enforcedControls : probe.enforcedControls.filter(c => c !== "net-deny");
 
   return {
     command: "/usr/bin/sandbox-exec",

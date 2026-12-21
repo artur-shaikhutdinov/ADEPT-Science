@@ -67,7 +67,10 @@ type LiveSession = {
   manualModelPin: boolean;
   accountKey: string;
   cwd: string;
-  transportFactory: (overrideModel: string | null, strictPin?: boolean) => Promise<{
+  transportFactory: (
+    overrideModel: string | null,
+    strictPin?: boolean,
+  ) => Promise<{
     transport: HarnessTransportHandle;
     remoteSessionId: string;
     requestedModel?: string | null;
@@ -356,8 +359,7 @@ export class HarnessManager {
   private readonly getPolicy: (() => HostConfig) | null;
   private readonly onModelsDiscovered: ((profileId: string, models: HarnessModelsResult) => void) | null;
   private readonly onLiveTurnCompleted:
-    | ((info: { profileId: string; model: string | null; accountKey: string }) => void)
-    | null;
+    ((info: { profileId: string; model: string | null; accountKey: string }) => void) | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
@@ -466,10 +468,7 @@ export class HarnessManager {
         live.allowSessionApproved = false;
         downgradedSessions.push(live.sessionId);
         revokedApprovals.push(
-          ...this.revokePendingApprovals(
-            { sessionId: live.sessionId },
-            `Permission ceiling lowered to ${newCeiling}`,
-          ),
+          ...this.revokePendingApprovals({ sessionId: live.sessionId }, `Permission ceiling lowered to ${newCeiling}`),
         );
       } else if (newCeiling === "supervised" && live.allowSessionApproved) {
         live.allowSessionApproved = false;
@@ -522,15 +521,7 @@ export class HarnessManager {
   }
 
   private appendWire(live: LiveSession, turnId: string | null, direction: "in" | "out", rawPacket: unknown) {
-    this.appendWireRaw(
-      live.sessionId,
-      live.wirePath,
-      live.wireSeqRef,
-      live.secretValues,
-      turnId,
-      direction,
-      rawPacket,
-    );
+    this.appendWireRaw(live.sessionId, live.wirePath, live.wireSeqRef, live.secretValues, turnId, direction, rawPacket);
   }
 
   hasActiveTurns(): boolean {
@@ -560,7 +551,7 @@ export class HarnessManager {
     }
     const rawPermissionMode = input.isBlindReview
       ? "supervised"
-      : input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE;
+      : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
     const permissionMode = validatePermissionMode(rawPermissionMode);
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, permissionMode);
@@ -591,10 +582,9 @@ export class HarnessManager {
       throw new ServiceError("HARNESS_UNAVAILABLE", probe.authHint, probe);
     }
 
-    const useFallback =
-      probe.effectiveTransport === profile.fallbackTransport && Boolean(profile.fallbackExecutable);
+    const useFallback = probe.effectiveTransport === profile.fallbackTransport && Boolean(profile.fallbackExecutable);
     const execName = useFallback ? profile.fallbackExecutable! : profile.executable;
-    const execArgs = useFallback ? profile.fallbackArguments ?? [] : profile.arguments;
+    const execArgs = useFallback ? (profile.fallbackArguments ?? []) : profile.arguments;
     const resolvedBin = resolveExecutable(execName, profile.searchSubdirs, this.probeEnv);
     if (!resolvedBin) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Executable '${execName}' could not be resolved`, probe);
@@ -619,12 +609,7 @@ export class HarnessManager {
         }
       }
     }
-    const secretValues = [
-      ...new Set([
-        ...profileSecrets,
-        ...mcpEnvSecrets,
-      ]),
-    ];
+    const secretValues = [...new Set([...profileSecrets, ...mcpEnvSecrets])];
 
     const sessionId = input.sessionId || randomUUID();
     const requestId = input.requestId || `session/${sessionId}/start`;
@@ -638,9 +623,7 @@ export class HarnessManager {
       !manualModelPin && !profileDefaultModel && allowFallback
         ? this.modelHealth.getPreferredVerifiedModel(profile.id, accountKey)
         : null;
-    const requestedModel = manualModelPin
-      ? input.model!.trim()
-      : profileDefaultModel || preferredVerified;
+    const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
     const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
@@ -689,8 +672,7 @@ export class HarnessManager {
     const initial = await createAndStartTransport(requestedModel, manualModelPin);
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
-    const configuredFallback =
-      profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
+    const configuredFallback = profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
     // Never treat requestedModel as proof of resolvedModel unless verified by transport.
     const verifiedResolved = initial.resolvedModel || null;
     const effectiveModel = verifiedResolved || configuredFallback || null;
@@ -816,9 +798,7 @@ export class HarnessManager {
         : activeApprovedPlan
           ? buildApprovedPlanExecutionPrompt(activeApprovedPlan)
           : input.prompt;
-    const effectivePrompt = input.languageDirective
-      ? `${input.languageDirective}\n\n${bodyPrompt}`
-      : bodyPrompt;
+    const effectivePrompt = input.languageDirective ? `${input.languageDirective}\n\n${bodyPrompt}` : bodyPrompt;
     const promptDigest = this.project.put(Buffer.from(effectivePrompt, "utf8"));
 
     if (activeApprovedPlan) {
@@ -852,9 +832,7 @@ export class HarnessManager {
     const requestApproval = async (req: { approvalId: string; toolName: string; summary: string }) => {
       const currentPolicy = this.getPolicy ? this.getPolicy() : null;
       const blockedByPlanGate =
-        Boolean(currentPolicy?.requirePlanGateForMutating) &&
-        isMutatingToolName(req.toolName) &&
-        !activeApprovedPlan;
+        Boolean(currentPolicy?.requirePlanGateForMutating) && isMutatingToolName(req.toolName) && !activeApprovedPlan;
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -942,9 +920,7 @@ export class HarnessManager {
             text: tail,
           });
         }
-        this.emitEvent(
-          ev.error ? { ...ev, error: scrubString(ev.error, live.secretValues) } : ev,
-        );
+        this.emitEvent(ev.error ? { ...ev, error: scrubString(ev.error, live.secretValues) } : ev);
         return;
       }
       this.emitEvent(ev);
@@ -980,9 +956,7 @@ export class HarnessManager {
         let fallbackNotice: { from: string; to: string } | undefined;
         let usedModel = result.resolvedModel ?? live.effectiveModel ?? null;
         let modelVerified =
-          result.modelSelectionVerified !== undefined
-            ? result.modelSelectionVerified
-            : live.modelSelectionVerified;
+          result.modelSelectionVerified !== undefined ? result.modelSelectionVerified : live.modelSelectionVerified;
         let verificationReason = result.modelVerificationReason ?? live.modelVerificationReason;
 
         if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
@@ -1092,17 +1066,10 @@ export class HarnessManager {
           } catch {}
         }
         if (effectiveMode === "plan" && result.outcome === "completed") {
-          proposedPlan = buildProposedPlan(
-            this.project.projectId,
-            live.sessionId,
-            turnId,
-            input.prompt,
-            result.text,
-            {
-              threadId: input.threadId,
-              taskId: input.taskId,
-            },
-          );
+          proposedPlan = buildProposedPlan(this.project.projectId, live.sessionId, turnId, input.prompt, result.text, {
+            threadId: input.threadId,
+            taskId: input.taskId,
+          });
           this.project.commit({
             requestId: `plan/${proposedPlan.planId}/rev-${proposedPlan.revision ?? 1}`,
             type: "PlanProposed",
@@ -1131,7 +1098,9 @@ export class HarnessManager {
           ...(usedModel ? { effectiveModel: usedModel } : {}),
           ...(fallbackNotice ? { fallbackNotice } : {}),
           ...(proposedPlan ? { proposedPlan } : {}),
-          ...(activeApprovedPlan ? { approvedPlanId: activeApprovedPlan.planId, executionPromptDigest: promptDigest } : {}),
+          ...(activeApprovedPlan
+            ? { approvedPlanId: activeApprovedPlan.planId, executionPromptDigest: promptDigest }
+            : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
           ...(result.errorCode ? { errorCode: result.errorCode } : {}),
@@ -1155,11 +1124,7 @@ export class HarnessManager {
         live.activeTurnPromise = null;
         this.drainQueue(live);
         if (err instanceof ServiceError) {
-          throw new ServiceError(
-            err.failure.code,
-            scrubString(err.message, live.secretValues),
-            err.failure.details,
-          );
+          throw new ServiceError(err.failure.code, scrubString(err.message, live.secretValues), err.failure.details);
         }
         if (err instanceof Error) {
           err.message = scrubString(err.message, live.secretValues);
@@ -1174,12 +1139,7 @@ export class HarnessManager {
     return { sessionId: live.sessionId, turnId, status: "running" };
   }
 
-  decideApproval(input: {
-    approvalId: string;
-    requestId?: string;
-    decision: ApprovalDecision;
-    reason?: string;
-  }) {
+  decideApproval(input: { approvalId: string; requestId?: string; decision: ApprovalDecision; reason?: string }) {
     this.project.assertHealthy();
     const pending = this.pendingApprovals.get(input.approvalId);
     const stored = this.project.approvals.get(input.approvalId);
@@ -1363,10 +1323,13 @@ export class HarnessManager {
     this.project.assertHealthy();
     const plan = this.project.plans.get(planId);
     if (!plan) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
-    const options = typeof opts === "string" ? { reason: opts } : opts ?? {};
+    const options = typeof opts === "string" ? { reason: opts } : (opts ?? {});
     const currentRev = plan.revision ?? 1;
     if (options.expectedRevision !== undefined && options.expectedRevision !== currentRev) {
-      throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} revision mismatch (expected ${options.expectedRevision}, actual ${currentRev})`);
+      throw new ServiceError(
+        "REVIEW_CONFLICT",
+        `Plan ${planId} revision mismatch (expected ${options.expectedRevision}, actual ${currentRev})`,
+      );
     }
     if (options.expectedDigest && plan.planDigest && options.expectedDigest !== plan.planDigest) {
       throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} digest mismatch`);
@@ -1378,11 +1341,16 @@ export class HarnessManager {
     const source = this.project.sessions.get(plan.sessionId);
     const boundSessionId = options.sessionId ?? plan.sessionId;
     const target = this.sessions.get(boundSessionId);
-    if (!source || !target || target.activeTurnId ||
-        (boundSessionId !== plan.sessionId && this.sessions.has(plan.sessionId)) ||
-        target.profile.id !== source.profileId || target.model !== source.model ||
-        target.permissionMode !== source.permissionMode ||
-        (target.threadId && target.threadId !== plan.threadId)) {
+    if (
+      !source ||
+      !target ||
+      target.activeTurnId ||
+      (boundSessionId !== plan.sessionId && this.sessions.has(plan.sessionId)) ||
+      target.profile.id !== source.profileId ||
+      target.model !== source.model ||
+      target.permissionMode !== source.permissionMode ||
+      (target.threadId && target.threadId !== plan.threadId)
+    ) {
       throw new ServiceError("REVIEW_CONFLICT", "Plan requires an idle, compatible session in its original thread");
     }
     const now = new Date().toISOString();
@@ -1439,12 +1407,7 @@ export class HarnessManager {
     return { ...updated };
   }
 
-  revisePlan(
-    planId: string,
-    steps: ProposedPlanStep[],
-    summary?: string,
-    title?: string,
-  ): ProposedPlan {
+  revisePlan(planId: string, steps: ProposedPlanStep[], summary?: string, title?: string): ProposedPlan {
     this.project.assertHealthy();
     const existing = this.project.plans.get(planId);
     if (!existing) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);
@@ -1557,7 +1520,9 @@ export class HarnessManager {
       if (pending.ownerClientId !== clientId) continue;
       const activeLeases = this.leases.get(pending.sessionId);
       if (activeLeases && activeLeases.size > 0) continue;
-      revokedAll.push(...this.revokePendingApprovals({ sessionId: pending.sessionId, ownerClientId: clientId }, reason));
+      revokedAll.push(
+        ...this.revokePendingApprovals({ sessionId: pending.sessionId, ownerClientId: clientId }, reason),
+      );
     }
     return [...new Set(revokedAll)];
   }
@@ -1576,7 +1541,10 @@ export class HarnessManager {
     let settled = false;
     if (live.activeTurnPromise) {
       settled = await Promise.race([
-        live.activeTurnPromise.then(() => true, () => true),
+        live.activeTurnPromise.then(
+          () => true,
+          () => true,
+        ),
         new Promise<boolean>(r => setTimeout(() => r(false), Math.max(50, timeoutMs))),
       ]);
     } else {

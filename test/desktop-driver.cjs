@@ -12,42 +12,51 @@ if (process.env.ADEPT_TEST_DOWNLOADS === "yes") {
   };
 }
 
-if(process.env.ADEPT_TEST_CSV)require("electron").dialog.showOpenDialog=async()=>({canceled:false,filePaths:[process.env.ADEPT_TEST_CSV]})
+if (process.env.ADEPT_TEST_CSV)
+  require("electron").dialog.showOpenDialog = async () => ({
+    canceled: false,
+    filePaths: [process.env.ADEPT_TEST_CSV],
+  });
 
 function controls(action, payload) {
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const card = byId("attempt-card-R2");
 
-  if(action==="seriesColumns"){
-    const root=byId("series-columns")
-    Array.from(root.querySelectorAll("select")).forEach((el,i)=>{
-      el.value=payload[i]
-      if(!el.value) throw Error("Invalid series mapping")
-      el.dispatchEvent(new Event("change",{bubbles:true}))
-    })
-    root.querySelector('input[type="checkbox"]').click()
+  if (action === "seriesColumns") {
+    const root = byId("series-columns");
+    Array.from(root.querySelectorAll("select")).forEach((el, i) => {
+      el.value = payload[i];
+      if (!el.value) throw Error("Invalid series mapping");
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    root.querySelector('input[type="checkbox"]').click();
   }
-  if(action==="chooseQA"){
-    const select=document.querySelector(".sci select")
-    const opt=Array.from(select.options).find(o=>o.text.includes(payload))
-    if(!opt)throw Error("Data missing")
-    select.value=opt.value;select.dispatchEvent(new Event("change",{bubbles:true}))
+  if (action === "chooseQA") {
+    const select = document.querySelector(".sci select");
+    const opt = Array.from(select.options).find(o => o.text.includes(payload));
+    if (!opt) throw Error("Data missing");
+    select.value = opt.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
   }
-  if(action==="jumpQA"){
-    const el=document.querySelector(".sc-virtual")
-    el.scrollTop=el.scrollHeight*payload
+  if (action === "jumpQA") {
+    const el = document.querySelector(".sc-virtual");
+    el.scrollTop = el.scrollHeight * payload;
   }
-  if(action==="sci"){
-    const el=[...document.querySelectorAll('.sci button,.sci summary')].reverse().find(b=>b.textContent.trim().toLowerCase()===payload.toLowerCase())
-    if(!el)throw Error("No control "+payload)
-    el.click()
+  if (action === "sci") {
+    const el = [...document.querySelectorAll(".sci button,.sci summary")]
+      .reverse()
+      .find(b => b.textContent.trim().toLowerCase() === payload.toLowerCase());
+    if (!el) throw Error("No control " + payload);
+    el.click();
   }
 
-  if(action==="selectArtifact"){
-    window.addEventListener("error",e=>{window.deskError=e.error?.stack||e.message})
-    const el=byId(payload.id)
-    el.value=[...el.options].find(o=>o.textContent.includes(payload.label)).value
-    el.dispatchEvent(new Event("change",{bubbles:true}))
+  if (action === "selectArtifact") {
+    window.addEventListener("error", e => {
+      window.deskError = e.error?.stack || e.message;
+    });
+    const el = byId(payload.id);
+    el.value = [...el.options].find(o => o.textContent.includes(payload.label)).value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
   }
   if (action === "accept") {
     const btn = byId("review-accept-R2");
@@ -95,29 +104,32 @@ function controls(action, payload) {
     alert: document.querySelector("[role=alert]")?.textContent ?? null,
     status: [...document.querySelectorAll("[role=status]")].map(el => el.textContent),
     pending: document.querySelector('[aria-label="Pending review"]')?.textContent ?? null,
-    compact:byId("center-open")?.parentElement?.textContent,
-    desk:document.querySelector(".d-scroll")?.innerText?.slice(0,6000),
-    availableB:byId("pick-B")?.textContent,
-    deskError:window.deskError,
-    matchedRows:byId("matched-rows")?.dataset.count,
-    seriesColumns:!!byId("series-columns"),
-    tutorials:[...document.querySelectorAll(".tutorial-grid > article")].map(el=>({
-      id:el.dataset.testid, title:el.querySelector("strong")?.textContent,
-      action:el.querySelector("button")?.dataset.testid, width:el.clientWidth,
-      textWidth:el.querySelector("p").clientWidth, overflow:el.scrollWidth-el.clientWidth
+    compact: byId("center-open")?.parentElement?.textContent,
+    desk: document.querySelector(".d-scroll")?.innerText?.slice(0, 6000),
+    availableB: byId("pick-B")?.textContent,
+    deskError: window.deskError,
+    matchedRows: byId("matched-rows")?.dataset.count,
+    seriesColumns: !!byId("series-columns"),
+    tutorials: [...document.querySelectorAll(".tutorial-grid > article")].map(el => ({
+      id: el.dataset.testid,
+      title: el.querySelector("strong")?.textContent,
+      action: el.querySelector("button")?.dataset.testid,
+      width: el.clientWidth,
+      textWidth: el.querySelector("p").clientWidth,
+      overflow: el.scrollWidth - el.clientWidth,
     })),
-    labReady:!!byId('paper-open-oscillation'),
-    paperReady:!!byId('paper-create'),
-    compareEdits:!!byId("paper-compare-edits"),
-    mergeEdits:!!byId("paper-resolve"),
-    mergeBusy:byId("paper-resolve")?.disabled,
-    mergePeer:byId("paper-conflict")?.querySelector(".paper-versions label:last-child textarea")?.value,
-    mergeText:byId("paper-merged")?.value,
-    paperEditor:byId('paper-editor')?.innerText,
-    pdfReady:byId('paper-pdf-final')?.disabled===false,
-    pdfObject:byId("paper-editor")?.querySelector(".paper-pdf a[download]")?.href,
-    pdfPage:Number(byId('paper-reader')?.dataset.page||0),
-    pdfPages:Number(byId('paper-reader')?.dataset.pages||0),
+    labReady: !!byId("paper-open-oscillation"),
+    paperReady: !!byId("paper-create"),
+    compareEdits: !!byId("paper-compare-edits"),
+    mergeEdits: !!byId("paper-resolve"),
+    mergeBusy: byId("paper-resolve")?.disabled,
+    mergePeer: byId("paper-conflict")?.querySelector(".paper-versions label:last-child textarea")?.value,
+    mergeText: byId("paper-merged")?.value,
+    paperEditor: byId("paper-editor")?.innerText,
+    pdfReady: byId("paper-pdf-final")?.disabled === false,
+    pdfObject: byId("paper-editor")?.querySelector(".paper-pdf a[download]")?.href,
+    pdfPage: Number(byId("paper-reader")?.dataset.page || 0),
+    pdfPages: Number(byId("paper-reader")?.dataset.pages || 0),
     wave: !!byId("oscillator-wave"),
     strip: (() => {
       const el = document.querySelector(".desk-viewport");
@@ -126,29 +138,31 @@ function controls(action, payload) {
       const mid = box => box && box.y + box.height / 2;
       const right = rect('[data-testid="right-inspector"] .tabs');
       return {
-        offset: el.scrollLeft, scrollbar: getComputedStyle(el).scrollbarWidth,
-        history: ["desk-back","desk-forward","desk-chat"].map(id => byId(id).getBoundingClientRect().x),
+        offset: el.scrollLeft,
+        scrollbar: getComputedStyle(el).scrollbarWidth,
+        history: ["desk-back", "desk-forward", "desk-chat"].map(id => byId(id).getBoundingClientRect().x),
         arrows: !!byId("scroll-tabs-right"),
-        start: byId("scroll-tabs-left")?.disabled, end: byId("scroll-tabs-right")?.disabled,
+        start: byId("scroll-tabs-left")?.disabled,
+        end: byId("scroll-tabs-right")?.disabled,
         headers: right && Math.abs(right.bottom - rect(".desk-tabs").bottom),
-        cross: Math.abs(mid(rect(".desk-tab-close svg")) - mid(rect(".desk-tab-title")))
+        cross: Math.abs(mid(rect(".desk-tab-close svg")) - mid(rect(".desk-tab-title"))),
       };
     })(),
-    tabCount:document.querySelectorAll('.desk-tab').length,
-    closeCount:document.querySelectorAll('.desk-tab-close').length,
-    chatActive:byId('desk-chat')?.getAttribute("aria-pressed")==="true",
-    deskTabs:document.querySelector(".desk-tabs")?.textContent,
+    tabCount: document.querySelectorAll(".desk-tab").length,
+    closeCount: document.querySelectorAll(".desk-tab-close").length,
+    chatActive: byId("desk-chat")?.getAttribute("aria-pressed") === "true",
+    deskTabs: document.querySelector(".desk-tabs")?.textContent,
     scienceText: document.querySelector('[data-testid="evidence-figure"]')?.textContent,
     plots: document.querySelectorAll('[data-testid="evidence-figure"] svg[role="img"]').length,
-    rowStart:document.querySelector(".sc-virtual tbody td")?.textContent,
-    busySci:[...document.querySelectorAll(".sci button")].some(x=>x.textContent.includes("Cancel")),
-    qaStats:!!document.querySelector(".sci table[aria-label=Statistics]"),
-    sciText:document.querySelector(".sci")?.innerText?.slice(-460),
-    datasets:document.querySelector(".sci select")?.textContent,
-    scienceShort:document.querySelector('.sci')?.textContent?.slice(-500),
-    xOverflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
-    stats:document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0,200),
-    charts:document.querySelector('.sci')?.querySelectorAll('svg[role=img]').length,
+    rowStart: document.querySelector(".sc-virtual tbody td")?.textContent,
+    busySci: [...document.querySelectorAll(".sci button")].some(x => x.textContent.includes("Cancel")),
+    qaStats: !!document.querySelector(".sci table[aria-label=Statistics]"),
+    sciText: document.querySelector(".sci")?.innerText?.slice(-460),
+    datasets: document.querySelector(".sci select")?.textContent,
+    scienceShort: document.querySelector(".sci")?.textContent?.slice(-500),
+    xOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    stats: document.querySelector('.sci table[aria-label="Statistics"]')?.textContent?.slice(0, 200),
+    charts: document.querySelector(".sci")?.querySelectorAll("svg[role=img]").length,
     gridRows: document.querySelectorAll('[data-testid="evidence-figure"] .sc-scroll tbody tr').length,
     composerReady: byId("composer-island")?.getAttribute("aria-busy") === "false",
     viewportWidth: window.innerWidth,
@@ -184,18 +198,28 @@ function controls(action, payload) {
     hasCompareStatusesTable: Boolean(byId("compare-statuses-table")),
     hasCompareChecksTable: Boolean(byId("compare-checks-table")),
     needsYouText: document.querySelector(".left-rail")?.textContent ?? "",
-    graphTabVisible:!!byId("tab-graph")?.checkVisibility(),
-    graphMode:byId("graph-mode")?.value,
-    graphRoot:byId("graph-root")?.value,
-    graphNodes:byId("graph-node-list")?.querySelectorAll("button").length,
-    clippedInboxLabels:Array.from(document.querySelectorAll(".inbox-heading > .pill:first-child")).some(el=>el.scrollWidth>el.clientWidth+1),
+    graphTabVisible: !!byId("tab-graph")?.checkVisibility(),
+    graphMode: byId("graph-mode")?.value,
+    graphRoot: byId("graph-root")?.value,
+    graphNodes: byId("graph-node-list")?.querySelectorAll("button").length,
+    clippedInboxLabels: Array.from(document.querySelectorAll(".inbox-heading > .pill:first-child")).some(
+      el => el.scrollWidth > el.clientWidth + 1,
+    ),
     activeTabGraph: byId("tab-graph")?.getAttribute("aria-current") === "true",
     reviewerSelectValue: byId("settings-reviewer-harness-select")?.value ?? "",
     hasAcpModalError: Boolean(byId("acp-modal-error")),
-    planApproveTestIds: [...document.querySelectorAll('[data-testid^="plan-approve-"]')].map(el => el.getAttribute("data-testid")),
-    planReviseTestIds: [...document.querySelectorAll('[data-testid^="plan-revise-"]')].map(el => el.getAttribute("data-testid")).filter(id => !id.includes("-input-") && !id.includes("-save-") && !id.includes("-cancel-")),
-    planRejectTestIds: [...document.querySelectorAll('[data-testid^="plan-reject-"]')].map(el => el.getAttribute("data-testid")),
-    planStatuses: [...document.querySelectorAll('[data-testid^="plan-status-"]')].map(el => el.textContent?.trim() ?? ""),
+    planApproveTestIds: [...document.querySelectorAll('[data-testid^="plan-approve-"]')].map(el =>
+      el.getAttribute("data-testid"),
+    ),
+    planReviseTestIds: [...document.querySelectorAll('[data-testid^="plan-revise-"]')]
+      .map(el => el.getAttribute("data-testid"))
+      .filter(id => !id.includes("-input-") && !id.includes("-save-") && !id.includes("-cancel-")),
+    planRejectTestIds: [...document.querySelectorAll('[data-testid^="plan-reject-"]')].map(el =>
+      el.getAttribute("data-testid"),
+    ),
+    planStatuses: [...document.querySelectorAll('[data-testid^="plan-status-"]')].map(
+      el => el.textContent?.trim() ?? "",
+    ),
     planRevs: [...document.querySelectorAll('[data-testid^="plan-rev-"]')].map(el => el.textContent?.trim() ?? ""),
     planRawDetailsCount: document.querySelectorAll('[data-testid^="plan-raw-response-"]').length,
     planDiffCount: document.querySelectorAll('[data-testid^="plan-revision-diff-"]').length,
@@ -210,7 +234,7 @@ function controls(action, payload) {
       return {
         id: row.parentElement.dataset.testid,
         toggleOffset: Math.round(box.right - toggle.right),
-        aligned: Math.abs((toggle.top + toggle.bottom) - (identity.top + identity.bottom)) < 3,
+        aligned: Math.abs(toggle.top + toggle.bottom - (identity.top + identity.bottom)) < 3,
         columns: pills.map(p => Math.round(p.getBoundingClientRect().left - box.left)),
         overflow: Math.max(...[row, ...pills].map(el => el.scrollWidth - el.clientWidth)),
       };
@@ -246,13 +270,15 @@ async function drive() {
       if (parsed.action === "close") {
         response = {};
       } else if (parsed.action === "rendererMemory") {
-        response={kib:app.getAppMetrics().find(m=>m.pid===win.webContents.getOSProcessId()).memory.workingSetSize}
+        response = {
+          kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,
+        };
       } else if (parsed.action === "layoutE") {
-        const [w,h,z,locale,theme]=parsed.payload;
-        win.setContentSize(w,h);
+        const [w, h, z, locale, theme] = parsed.payload;
+        win.setContentSize(w, h);
         win.webContents.setZoomFactor(z);
         await pause(380);
-        response=await win.webContents.executeJavaScript(`(()=>{
+        response = await win.webContents.executeJavaScript(`(()=>{
           const e=document.querySelector('.paper-editor');
           const root=document.documentElement;
           const rect=selector=>document.querySelector(selector).getBoundingClientRect();
@@ -268,12 +294,19 @@ async function drive() {
             locale:root.lang,editor:e.clientWidth,overflow:e.scrollWidth-e.clientWidth,buttons:buttons.length,collision };
         })()`);
         if (/^(en|ru)$/.test(locale) && /^(dark|light)$/.test(theme))
-          await fs.writeFile(path.resolve("release/e-layout/"+[Number(w),Number(h),Number(z),locale,theme].join("-")+".png"),(await win.webContents.capturePage()).toPNG());
+          await fs.writeFile(
+            path.resolve("release/e-layout/" + [Number(w), Number(h), Number(z), locale, theme].join("-") + ".png"),
+            (await win.webContents.capturePage()).toPNG(),
+          );
       } else if (parsed.action === "captureHarnesses") {
-        await win.webContents.executeJavaScript("document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})");
+        await win.webContents.executeJavaScript(
+          "document.querySelector('[data-testid=settings-harness-minimax]').scrollIntoView({block:'center'})",
+        );
         await pause(200);
-        await fs.writeFile(path.join(process.env.ADEPT_LAYOUT_DIR, parsed.payload === "ru" ? "ru.png" : "en.png"),
-          (await win.webContents.capturePage()).toPNG());
+        await fs.writeFile(
+          path.join(process.env.ADEPT_LAYOUT_DIR, parsed.payload === "ru" ? "ru.png" : "en.png"),
+          (await win.webContents.capturePage()).toPNG(),
+        );
         response = {};
       } else if (parsed.action === "setZoom") {
         win.webContents.setZoomFactor(Number(parsed.payload ?? 1));
@@ -296,9 +329,7 @@ async function drive() {
         response = { paintMs: ms };
       } else if (parsed.action === "typeXterm") {
         const text = String(parsed.payload?.value ?? "");
-        await win.webContents.executeJavaScript(
-          `document.querySelector('.xterm-helper-textarea')?.focus()`,
-        );
+        await win.webContents.executeJavaScript(`document.querySelector('.xterm-helper-textarea')?.focus()`);
         for (const ch of text) {
           win.webContents.sendInputEvent({ type: "char", keyCode: ch });
         }

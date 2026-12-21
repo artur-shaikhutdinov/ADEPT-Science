@@ -17,7 +17,11 @@ test("storage opens incrementally on warm SQLite index, rebuilds when missing, a
     p1.commit({ requestId: "t1", type: "TargetChanged", data: { target: targetHash } });
     const src = p1.put(Buffer.from("print('hi')\n"));
     const env = p1.json({ python: "3.14" });
-    p1.commit({ requestId: "r1", type: "RunRequested", data: { attempt: "A1", target: targetHash, source: src, environment: env } });
+    p1.commit({
+      requestId: "r1",
+      type: "RunRequested",
+      data: { attempt: "A1", target: targetHash, source: src, environment: env },
+    });
   } finally {
     p1.close();
   }

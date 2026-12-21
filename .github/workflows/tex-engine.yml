@@ -95,4 +95,3 @@ jobs:
           name: tectonic-win64
           path: target/x86_64-pc-windows-msvc/release/tectonic.exe
           if-no-files-found: error
-

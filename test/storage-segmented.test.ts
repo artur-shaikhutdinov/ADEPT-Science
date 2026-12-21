@@ -1,4 +1,4 @@
-import {migrate} from "../scripts/migrate-science-v2.ts";
+import { migrate } from "../scripts/migrate-science-v2.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";

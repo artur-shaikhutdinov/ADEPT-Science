@@ -22,7 +22,7 @@ function fixture(t) {
   }
   return { call, dir, p, root, load };
 }
-test("BOM, multiline quoted fields, stable order and exact statistics", async (t) => {
+test("BOM, multiline quoted fields, stable order and exact statistics", async t => {
   const { call, load, dir } = fixture(t);
   const file = path.join(dir, "table.csv");
   fs.writeFileSync(file, '\ufeffx,label\r\n3,"a,\nb"\r\n1,c\r\n2,d\r\n');

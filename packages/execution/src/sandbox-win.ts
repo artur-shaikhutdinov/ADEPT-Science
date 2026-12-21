@@ -167,7 +167,10 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
       if (!path.isAbsolute(pyRaw)) {
         const w = spawnSync("where.exe", [pyRaw], { encoding: "utf8", windowsHide: true });
         if (w.status === 0) {
-          const first = w.stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+          const first = w.stdout
+            .split(/\r?\n/)
+            .map(s => s.trim())
+            .find(Boolean);
           if (first) pyExe = first;
         }
       }
@@ -241,14 +244,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
       report: {
         platform: "win32",
         driver: "win-job",
-        enforcedControls: [
-          "env-scrub",
-          "proc-tree-kill",
-          "mem-limit",
-          "proc-limit",
-          "timeout",
-          "output-limit",
-        ],
+        enforcedControls: ["env-scrub", "proc-tree-kill", "mem-limit", "proc-limit", "timeout", "output-limit"],
         degradedControls: [
           { control: "fs-ro-inputs", reason },
           { control: "fs-staging-only", reason },
@@ -316,7 +312,13 @@ export function buildWindowsSpawn(opts: {
     const runtimeDir = path.join(path.dirname(attemptIn), "electron-runtime");
     fs.mkdirSync(runtimeDir);
     executable = path.join(runtimeDir, path.basename(runtimeExe));
-    for (const name of [path.basename(runtimeExe), "icudtl.dat", "snapshot_blob.bin", "v8_context_snapshot.bin", "ffmpeg.dll"]) {
+    for (const name of [
+      path.basename(runtimeExe),
+      "icudtl.dat",
+      "snapshot_blob.bin",
+      "v8_context_snapshot.bin",
+      "ffmpeg.dll",
+    ]) {
       const source = path.join(path.dirname(runtimeExe), name);
       if (fs.existsSync(source)) fs.copyFileSync(source, path.join(runtimeDir, name), fs.constants.COPYFILE_EXCL);
     }
@@ -361,9 +363,8 @@ export function buildWindowsSpawn(opts: {
   helperArgs.push(...windowsEnvArgs(innerEnv, attemptTmp, useAppContainer));
   // Node otherwise lstat()s every ancestor up to the drive root. Only the
   // frozen input directory is readable, so retain its absolute module path.
-  const moduleArgs = useAppContainer && opts.runtime === "node"
-    ? ["--preserve-symlinks-main", "--preserve-symlinks"]
-    : [];
+  const moduleArgs =
+    useAppContainer && opts.runtime === "node" ? ["--preserve-symlinks-main", "--preserve-symlinks"] : [];
   // Electron's stdio initializer opens NUL, which can be unavailable in
   // AppContainer on Windows Server. The helper already wires up all three handles.
   if (executable !== runtimeExe) moduleArgs.unshift("--no-stdio-init");

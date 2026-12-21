@@ -3,10 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { desktop, hostCall } from "./desktop-fixture.ts";
-import {
-  ensureHost,
-  readHostConnectionInfo,
-} from "../apps/server/src/index.ts";
+import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
 await ensureHost(host);
@@ -21,11 +18,11 @@ try {
     token: info.token,
   });
   try {
-    await win.state((s) => s.cards >= 1, "sample");
+    await win.state(s => s.cards >= 1, "sample");
     await win.run("click", "tab-manuscript");
-    await win.state((s) => s.labReady, "papers");
+    await win.state(s => s.labReady, "papers");
     await win.run("click", "paper-open-oscillation");
-    await win.state((s) => s.paperEditor?.includes("3.14159"), "editor");
+    await win.state(s => s.paperEditor?.includes("3.14159"), "editor");
     fs.mkdirSync("release/e-layout", { recursive: true });
     let total = 0;
     for (const [lang, theme] of [
@@ -35,8 +32,7 @@ try {
       ["ru", "dark"],
     ]) {
       if (lang === "ru" && theme === "light") await win.run("click", "lang-ru");
-      else if (!(lang === "en" && theme === "dark"))
-        await win.run("click", "theme-toggle");
+      else if (!(lang === "en" && theme === "dark")) await win.run("click", "theme-toggle");
       for (const [w, h] of [
         [820, 520],
         [1024, 768],
@@ -51,17 +47,12 @@ try {
           assert.equal(result.locale, lang);
           assert.equal(result.theme, theme);
           assert.ok(
-            result.editor > 0 &&
-              result.page <= 1 &&
-              result.overflow <= 1 &&
-              result.buttons === 0 &&
-              !result.collision,
+            result.editor > 0 && result.page <= 1 && result.overflow <= 1 && result.buttons === 0 && !result.collision,
           );
           total++;
         }
       await win.run("layoutE", [1362, 863, 1, "reset", theme]);
-      if ((await win.run("read")).needsYouCount < 0)
-        await win.run("click", "toggle-left-rail");
+      if ((await win.run("read")).needsYouCount < 0) await win.run("click", "toggle-left-rail");
     }
     assert.equal(total, 60);
   } finally {

@@ -41,10 +41,20 @@ try {
   // Isolated presentation fixture only. Never call a vendor or write to the user's diagnostics.
   fs.mkdirSync(hostDir, { recursive: true });
   const diagnostics = new HarnessDiagnosticsStore(hostDir);
-  const sample = { profileId: "minimax", cliVersion: null, executablePath: null, executableDigest: null,
-    transport: "acp", accountKey: "", model: "minimax/MiniMax-M3.1-Flash" };
-  diagnostics.recordConformance({ ...sample, passed: true,
-    checks: Array.from({ length: 7 }, (_, i) => ({ check: String(i), passed: true, detail: "fixture" })) });
+  const sample = {
+    profileId: "minimax",
+    cliVersion: null,
+    executablePath: null,
+    executableDigest: null,
+    transport: "acp",
+    accountKey: "",
+    model: "minimax/MiniMax-M3.1-Flash",
+  };
+  diagnostics.recordConformance({
+    ...sample,
+    passed: true,
+    checks: Array.from({ length: 7 }, (_, i) => ({ check: String(i), passed: true, detail: "fixture" })),
+  });
   diagnostics.recordLive({ ...sample, verified: true });
   diagnostics.recordLiveTurn(sample);
   await ensureHost(hostDir);
@@ -85,8 +95,7 @@ try {
     await win.run("click", "lang-ru");
     const ruState = await win.state(s => s.connection === "Подключено" && s.sequence === "Событие 0", "RU live switch");
     assert.ok(
-      ruState.bodyText.toLowerCase().includes("проекты") &&
-        ruState.bodyText.toLowerCase().includes("требует внимания"),
+      ruState.bodyText.toLowerCase().includes("проекты") && ruState.bodyText.toLowerCase().includes("требует внимания"),
       ruState.bodyText,
     );
     record("i18n-en-ru-switch", { en: "Connected", ru: ruState.connection });
@@ -125,7 +134,10 @@ try {
     // 2a. Verify thread-scoped agent session isolation: Thread 1 sets LIMA-7385-Q -> Thread 2 gets NONE (zero leak!).
     await win.run("type", { id: "composer-input", value: "[MEM_SET:LIMA-7385-Q]" });
     await win.run("click", "composer-send");
-    await win.state(s => s.hasSendButton && s.streamText.includes("LIMA-7385-Q") && s.streamText.includes("OK"), "Thread 1 stored tag");
+    await win.state(
+      s => s.hasSendButton && s.streamText.includes("LIMA-7385-Q") && s.streamText.includes("OK"),
+      "Thread 1 stored tag",
+    );
 
     await win.run("click", "btn-new-thread");
     await win.state(s => !s.streamText.includes("LIMA-7385-Q"), "Switched to empty Thread 2");
@@ -158,13 +170,19 @@ try {
     const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
     assert.equal(termState.terminalText.includes("eecchhoo"), false, "xterm must not double-echo typed characters");
     await win.run("click", "terminal-close-btn");
-    record("diff-and-terminal", { diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"), terminalOk: termState.terminalText.includes("V05_TERMINAL_OK") });
+    record("diff-and-terminal", {
+      diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"),
+      terminalOk: termState.terminalText.includes("V05_TERMINAL_OK"),
+    });
 
     // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
     await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
-    await win.state(s => s.composerReady && s.cards === 4 && s.canAccept, "oscillator R1/R2/unit-error committed in isolated sample");
+    await win.state(
+      s => s.composerReady && s.cards === 4 && s.canAccept,
+      "oscillator R1/R2/unit-error committed in isolated sample",
+    );
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
@@ -173,13 +191,10 @@ try {
     // Verify re-opening the oscillator sample does NOT duplicate the sample summary card
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
-    const reopenState = await win.state(
-      s => {
-        const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
-        return s.composerReady && s.cards === 4 && matches.length === 1;
-      },
-      "re-opening oscillator sample does not duplicate summary card",
-    );
+    const reopenState = await win.state(s => {
+      const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
+      return s.composerReady && s.cards === 4 && matches.length === 1;
+    }, "re-opening oscillator sample does not duplicate summary card");
     record("sample-reopen-no-duplicate", { cards: reopenState.cards });
 
     await win.run("click", "btn-scientific-actions");
@@ -205,7 +220,7 @@ try {
         reviewerModel: "mock-v1",
         verdict: "request-changes",
         summary: "Verify tolerance bound on R2",
-        evidenceDigests: [ev.manifest.artifacts.find((a:any)=>a.kind==="figure").digest],
+        evidenceDigests: [ev.manifest.artifacts.find((a: any) => a.kind === "figure").digest],
         objections: [
           {
             objectionId: "obj-tol-1",
@@ -236,10 +251,7 @@ try {
     await win.run("click", "btn-confirm-cross-review");
     await win.run("click", "tab-graph");
     const reviewState = await win.state(
-      s =>
-        !s.hasReviewModal &&
-        s.graphText.includes("Independent blind audit") &&
-        !s.wireTabText.includes("(0)"),
+      s => !s.hasReviewModal && s.graphText.includes("Independent blind audit") && !s.wireTabText.includes("(0)"),
       "real blind cross-harness review dispatched with non-zero Raw Wire",
     );
     record("cross-harness-review-and-objection", {
@@ -268,7 +280,7 @@ try {
 
     // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).
     await win.run("click", "tab-evidence");
-    await win.state(s=>s.cards===4,"evidence cards after notebook navigation");
+    await win.state(s => s.cards === 4, "evidence cards after notebook navigation");
     let clicks = 0;
     await win.run("click", "evidence-btn-R2"); // Click 1: open Figure & evidence
     clicks++;
@@ -312,7 +324,10 @@ try {
 
     for (const z of [1.0, 1.5, 2.0]) {
       const zState = await win.run("setZoom", z);
-      assert.ok(zState.tabsOverflowPx <= 2, `Inspector tabs overflowed by ${zState.tabsOverflowPx}px at zoom ${z * 100}%`);
+      assert.ok(
+        zState.tabsOverflowPx <= 2,
+        `Inspector tabs overflowed by ${zState.tabsOverflowPx}px at zoom ${z * 100}%`,
+      );
     }
     await win.run("setZoom", 1.0);
     await win.run("click", "pill-run-R2");
@@ -334,7 +349,8 @@ try {
 
     win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
     const reconnected = await win.state(
-      s => s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
+      s =>
+        s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
       "reconnected Desktop agrees with CLI and restores persisted thread items",
     );
     // PR-B2.2 P1-1 & V-06.2 Scenario #17: Verify 7-tab SettingsView (Credentials, Permissions, Science)
@@ -355,22 +371,25 @@ try {
         await win.run("clickSelector", ".settings-card .lang-group button:nth-child(2)");
         await win.run("click", "settings-tab-harnesses");
       }
-      await win.state(s => s.miniMaxStatus?.includes("7/7") && s.miniMaxLive?.includes(locale === "ru" ? "Успешно" : "Verified"),
-        "MiniMax collapsed summary " + locale);
+      await win.state(
+        s => s.miniMaxStatus?.includes("7/7") && s.miniMaxLive?.includes(locale === "ru" ? "Успешно" : "Verified"),
+        "MiniMax collapsed summary " + locale,
+      );
       if (process.env.ADEPT_LAYOUT_DIR) await win.run("captureHarnesses", locale);
       for (const zoom of [1, 1.5, 2]) {
         const { harnessLayout } = await win.run("setZoom", zoom);
         assert.ok(harnessLayout.length >= 10);
         for (const row of harnessLayout) {
-          assert.ok(row.aligned && row.toggleOffset === 0 && row.overflow <= 1,
-            JSON.stringify({ locale, zoom, row }));
+          assert.ok(row.aligned && row.toggleOffset === 0 && row.overflow <= 1, JSON.stringify({ locale, zoom, row }));
           assert.deepEqual(row.columns, harnessLayout[0].columns);
         }
       }
       await win.run("setZoom", 1);
       await win.run("click", "btn-expand-harness-minimax");
-      await win.state(s => s.liveModel?.includes(sample.model) && s.lastLiveTurn?.includes(sample.model),
-        "MiniMax separate live diagnostic and last turn");
+      await win.state(
+        s => s.liveModel?.includes(sample.model) && s.lastLiveTurn?.includes(sample.model),
+        "MiniMax separate live diagnostic and last turn",
+      );
       await win.run("click", "btn-expand-harness-minimax");
     }
     await win.run("click", "settings-tab-languages");
@@ -419,8 +438,14 @@ try {
     const original = before.plans.find((p: any) => p.planId === p1Id);
     await win.close();
     win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
-    await win.state(s => s.planApproveTestIds.includes(`plan-approve-${p1Id}`) && s.planDiffCount === 1 &&
-      s.needsYouCount === baseCount + 1 && s.streamText.includes("QA631_BLUE"), "pending rev 2 after renderer restart");
+    await win.state(
+      s =>
+        s.planApproveTestIds.includes(`plan-approve-${p1Id}`) &&
+        s.planDiffCount === 1 &&
+        s.needsYouCount === baseCount + 1 &&
+        s.streamText.includes("QA631_BLUE"),
+      "pending rev 2 after renderer restart",
+    );
     await win.run("click", `plan-approve-${p1Id}`);
     const planCompletedState = await win.state(
       s =>
@@ -432,7 +457,10 @@ try {
     );
     const planListAfterP1 = await hostCall(hostDir, "harness.plan.list", {}, opened.projectId);
     const executedP1 = (planListAfterP1.plans as any[]).find(pl => pl.planId === p1Id);
-    assert.ok(executedP1?.executionPromptDigest && /^[a-f0-9]{64}$/.test(executedP1.executionPromptDigest), "P1 must persist executionPromptDigest");
+    assert.ok(
+      executedP1?.executionPromptDigest && /^[a-f0-9]{64}$/.test(executedP1.executionPromptDigest),
+      "P1 must persist executionPromptDigest",
+    );
     assert.equal(executedP1.approvalScope.sessionId, original.sessionId);
     assert.equal(planListAfterP1.plans.length, before.plans.length);
     assert.equal(planCompletedState.planStatuses.length, 1);
@@ -443,17 +471,22 @@ try {
       { sessionId: executedP1.approvalScope?.sessionId || executedP1.sessionId, afterSeq: 0, limit: 200 },
       opened.projectId,
     );
-    const prompts = (wireAfterP1.records as any[]).filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
+    const prompts = (wireAfterP1.records as any[])
+      .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
       .map(r => r.packet.params.prompt[0].text as string);
     assert.equal(prompts.filter(p => p.includes("[PLAN_GATE:")).length, 1);
     assert.equal(prompts.filter(p => p.includes("[APPROVED_PLAN_EXECUTION]")).length, 1);
     assert.equal(createHash("sha256").update(prompts.at(-1)!).digest("hex"), executedP1.executionPromptDigest);
-    const lastExecPrompt = (wireAfterP1.records as any[])
-      .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
-      .map(r => JSON.stringify(r.packet?.params ?? {}))
-      .at(-1) ?? "";
+    const lastExecPrompt =
+      (wireAfterP1.records as any[])
+        .filter(r => r.direction === "out" && r.packet?.method === "session/prompt")
+        .map(r => JSON.stringify(r.packet?.params ?? {}))
+        .at(-1) ?? "";
     assert.ok(lastExecPrompt.includes("1. Use title QA631_BLUE"), "E2E outgoing Raw Wire must contain revised step 1");
-    assert.ok(lastExecPrompt.includes("2. Verify column headings"), "E2E outgoing Raw Wire must contain revised step 2");
+    assert.ok(
+      lastExecPrompt.includes("2. Verify column headings"),
+      "E2E outgoing Raw Wire must contain revised step 2",
+    );
 
     // The renderer's per-composer toggle starts off after relaunch.
     await win.run("click", "composer-plan-gate-toggle");
@@ -471,9 +504,7 @@ try {
     const p2Id = p2Proposed.planRejectTestIds[0].replace(/^plan-reject-/, "");
     await win.run("click", `plan-reject-${p2Id}`);
     await win.state(
-      s =>
-        s.planStatuses.some((st: string) => /rejected|отклон/i.test(st)) &&
-        s.needsYouCount === baseCount,
+      s => s.planStatuses.some((st: string) => /rejected|отклон/i.test(st)) && s.needsYouCount === baseCount,
       "Rejecting P2 updated status to Rejected and live-decremented Needs You back to baseline",
     );
 

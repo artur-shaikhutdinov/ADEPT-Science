@@ -1,7 +1,7 @@
-import {Papers} from "./Papers.tsx";
-import {BookOpenText} from "lucide-react";
-import {Compact,Context,ContextInspector} from "./ScientificWorkspace.tsx";
-import {Catalog,EvidenceData} from "./DataTableViewer/Workbench.tsx";
+import { Papers } from "./Papers.tsx";
+import { BookOpenText } from "lucide-react";
+import { Compact, Context, ContextInspector } from "./ScientificWorkspace.tsx";
+import { Catalog, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
   AlertTriangle,
@@ -50,7 +50,11 @@ export type ReviewConflictBanner = {
   message: string;
 };
 
-type Props = {scienceEpoch:number;dataProject:string;dataClient:any;importSignal:number;
+type Props = {
+  scienceEpoch: number;
+  dataProject: string;
+  dataClient: any;
+  importSignal: number;
   locale: Locale;
   width: number;
   isOverlay: boolean;
@@ -173,8 +177,7 @@ function formatReceipt(locale: Locale, r: Receipt): string {
 }
 
 function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificStatuses }) {
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(locale, k, v);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v);
 
   const verText =
     st.verification.status === "passed"
@@ -198,11 +201,7 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
       </span>
       <span
         className={`pill ${
-          st.verification.status === "passed"
-            ? "ok"
-            : st.verification.status === "failed"
-              ? "danger"
-              : "warn"
+          st.verification.status === "passed" ? "ok" : st.verification.status === "failed" ? "danger" : "warn"
         }`}
         title={t("inspector.dimChecks")}
       >
@@ -210,11 +209,7 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
       </span>
       <span
         className={`pill ${
-          st.decision.status === "accepted"
-            ? "ok"
-            : st.decision.status === "rejected"
-              ? "danger"
-              : "accent"
+          st.decision.status === "accepted" ? "ok" : st.decision.status === "rejected" ? "danger" : "accent"
         }`}
         title={t("inspector.dimDecision")}
       >
@@ -233,9 +228,8 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
 }
 
 export function RightInspector(props: Props) {
- const desk=React.useContext(Context)
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) =>
-    translate(props.locale, k, v);
+  const desk = React.useContext(Context);
+  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
   const [sourceExpanded, setSourceExpanded] = React.useState(false);
   const [objReasons, setObjReasons] = React.useState<Record<string, string>>({});
@@ -248,9 +242,7 @@ export function RightInspector(props: Props) {
   const bindingId: string = props.summary?.bindingId ?? "oscillator.period";
   const attempts: AttemptSummaryLike[] = props.summary?.attempts ?? [];
   const trimmedFilter = props.filter.trim().toLowerCase();
-  const matches = trimmedFilter
-    ? attempts.filter(a => a.id.toLowerCase().includes(trimmedFilter))
-    : attempts;
+  const matches = trimmedFilter ? attempts.filter(a => a.id.toLowerCase().includes(trimmedFilter)) : attempts;
   const reviews: AdversarialReview[] = (props.graph?.nodes ?? [])
     .filter(n => n.kind === "review" && n.data)
     .map(n => n.data as unknown as AdversarialReview);
@@ -261,11 +253,8 @@ export function RightInspector(props: Props) {
 
   const evidenceAttemptId: string | null = props.evidence?.manifest?.attempt?.attemptId ?? null;
   const evidenceMatchesFilter =
-    Boolean(evidenceAttemptId) &&
-    (!trimmedFilter || matches.some(m => m.id === evidenceAttemptId));
-  const selectedAttemptSummary = evidenceAttemptId
-    ? attempts.find(a => a.id === evidenceAttemptId) ?? null
-    : null;
+    Boolean(evidenceAttemptId) && (!trimmedFilter || matches.some(m => m.id === evidenceAttemptId));
+  const selectedAttemptSummary = evidenceAttemptId ? (attempts.find(a => a.id === evidenceAttemptId) ?? null) : null;
   const selectedDerived = selectedAttemptSummary
     ? deriveScientificStatuses(selectedAttemptSummary, objections, bindingId)
     : null;
@@ -274,10 +263,7 @@ export function RightInspector(props: Props) {
     () => deriveGitSurfaceState(props.gitStatus, props.diffResult),
     [props.gitStatus, props.diffResult],
   );
-  const parsedDiff = React.useMemo(
-    () => parseUnifiedDiff(props.diffResult?.diff ?? ""),
-    [props.diffResult?.diff],
-  );
+  const parsedDiff = React.useMemo(() => parseUnifiedDiff(props.diffResult?.diff ?? ""), [props.diffResult?.diff]);
 
   return (
     <aside
@@ -339,8 +325,15 @@ export function RightInspector(props: Props) {
           <span className="tab-label">{t("inspector.tabEvidence")}</span>
           <span className="tab-label tab-compact">{t("inspector.tabEvidenceShort")}</span>
         </button>
-        <button aria-current={props.tab==="manuscript"} title={t("paper.tab")} aria-label={t("paper.tab")} data-testid="tab-manuscript" onClick={()=>props.onSelectTab("manuscript")}>
-         <BookOpenText size={13}/><span className="tab-label">{t("paper.tab")}</span>
+        <button
+          aria-current={props.tab === "manuscript"}
+          title={t("paper.tab")}
+          aria-label={t("paper.tab")}
+          data-testid="tab-manuscript"
+          onClick={() => props.onSelectTab("manuscript")}
+        >
+          <BookOpenText size={13} />
+          <span className="tab-label">{t("paper.tab")}</span>
         </button>
         <button
           aria-current={props.tab === "diff"}
@@ -386,8 +379,9 @@ export function RightInspector(props: Props) {
         onScroll={e => props.onScrollInspector?.((e.currentTarget as HTMLDivElement).scrollTop)}
       >
         {/* Truly sticky Selected Result action bar: direct child of .pane-scroll so it stays visible during deep comparison scroll */}
-        {props.tab==="manuscript"&&desk&&<Papers desk={desk} key={desk.pid}/>}
-        {props.tab === "evidence" && !desk?.current &&
+        {props.tab === "manuscript" && desk && <Papers desk={desk} key={desk.pid} />}
+        {props.tab === "evidence" &&
+          !desk?.current &&
           props.evidence &&
           evidenceMatchesFilter &&
           !(trimmedFilter && matches.length === 0) && (
@@ -400,9 +394,7 @@ export function RightInspector(props: Props) {
                     : ""}
                 </strong>
                 {props.evidence.lineage && (
-                  <span className="pill accent">
-                    {t("inspector.lineage", { hops: props.evidence.lineage.hops })}
-                  </span>
+                  <span className="pill accent">{t("inspector.lineage", { hops: props.evidence.lineage.hops })}</span>
                 )}
               </div>
 
@@ -439,10 +431,7 @@ export function RightInspector(props: Props) {
                       type="button"
                       className="ghost"
                       onClick={() => {
-                        if (
-                          evidenceAttemptId !== props.compareLeftId &&
-                          evidenceAttemptId !== props.compareRightId
-                        ) {
+                        if (evidenceAttemptId !== props.compareLeftId && evidenceAttemptId !== props.compareRightId) {
                           props.onChangeCompareRight(evidenceAttemptId);
                         }
                         document
@@ -550,10 +539,21 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.tab === "evidence" && desk?.current && desk.current.left.kind!=="manuscript" && <ContextInspector key={desk.current.key}/>}
-        {props.tab === "evidence" && (!desk?.current || desk.current.left.kind==="manuscript") && (
+        {props.tab === "evidence" && desk?.current && desk.current.left.kind !== "manuscript" && (
+          <ContextInspector key={desk.current.key} />
+        )}
+        {props.tab === "evidence" && (!desk?.current || desk.current.left.kind === "manuscript") && (
           <>
-            {props.dataClient&&props.dataProject&&<Catalog key={props.dataProject+props.scienceEpoch} client={props.dataClient} pid={props.dataProject} locale={props.locale} trigger={props.importSignal} onOpen={props.onLoadEvidence}/>}
+            {props.dataClient && props.dataProject && (
+              <Catalog
+                key={props.dataProject + props.scienceEpoch}
+                client={props.dataClient}
+                pid={props.dataProject}
+                locale={props.locale}
+                trigger={props.importSignal}
+                onOpen={props.onLoadEvidence}
+              />
+            )}
             <input
               id="filter"
               type="search"
@@ -576,11 +576,7 @@ export function RightInspector(props: Props) {
                   {t("inspector.filterEmpty", { query: props.filter.trim() })}
                 </div>
                 <div className="row">
-                  <button
-                    type="button"
-                    onClick={() => props.onChangeFilter("")}
-                    data-testid="filter-reset-btn"
-                  >
+                  <button type="button" onClick={() => props.onChangeFilter("")} data-testid="filter-reset-btn">
                     <span>{t("inspector.resetFilter")}</span>
                   </button>
                 </div>
@@ -590,7 +586,11 @@ export function RightInspector(props: Props) {
                 {/* SELECTED RESULT FIRST: figure, source, checks right below sticky bar */}
                 {props.evidence && evidenceMatchesFilter && (
                   <section className="evidence-panel" data-testid="evidence-panel">
-                    <Compact key={JSON.stringify([props.dataProject,evidenceAttemptId,props.scienceEpoch])} ev={props.evidence} onOpen={props.onLoadEvidence}/>
+                    <Compact
+                      key={JSON.stringify([props.dataProject, evidenceAttemptId, props.scienceEpoch])}
+                      ev={props.evidence}
+                      onOpen={props.onLoadEvidence}
+                    />
                     <button
                       className="primary"
                       onClick={() => setSourceExpanded(true)}
@@ -602,22 +602,16 @@ export function RightInspector(props: Props) {
 
                     <div data-testid="evidence-checks">
                       <div className="section-header">{t("inspector.checks")}</div>
-                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map(
-                        (c: any) => (
-                          <div
-                            key={`${c.name}-${c.engine ?? "m"}`}
-                            className="row-between"
-                            style={{ padding: "3px 0" }}
-                          >
-                            <span>
-                              <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
-                            </span>
-                            <span className={`pill ${c.passed ? "ok" : "danger"}`}>
-                              {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
-                            </span>
-                          </div>
-                        ),
-                      )}
+                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map((c: any) => (
+                        <div key={`${c.name}-${c.engine ?? "m"}`} className="row-between" style={{ padding: "3px 0" }}>
+                          <span>
+                            <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
+                          </span>
+                          <span className={`pill ${c.passed ? "ok" : "danger"}`}>
+                            {c.passed ? t("center.passed") : t("center.failed")} ({String(c.observed)})
+                          </span>
+                        </div>
+                      ))}
                     </div>
 
                     <details open={sourceExpanded} data-testid="evidence-source">
@@ -656,26 +650,28 @@ export function RightInspector(props: Props) {
                           <span>{r.id}</span>
                           {derived.execution !== "complete" && (
                             <span className="pill warn">
-                              {t("inspector.dimExecution")}:{" "}
-                              {localizeReviewStatus(props.locale, derived.execution)}
+                              {t("inspector.dimExecution")}: {localizeReviewStatus(props.locale, derived.execution)}
                             </span>
                           )}
                         </span>
                         <span className="attempt-open">
-                        <button className="primary" data-testid={`open-center-${r.id}`}
-                          disabled={!r.artifactDigest}
-                          onClick={() => desk.openResult(r.id)}>
-                          ↗ {t("stand.direct")}
-                        </button>
-                        <button
-                          disabled={!r.artifactDigest}
-                          onClick={() => props.onLoadEvidence(r.id)}
-                          data-testid={`evidence-btn-${r.id}`}
-                          style={{ fontSize: 11.5, padding: "3px 8px" }}
-                        >
-                          <Eye size={12} />
-                          {t("inspector.figureEvidence")}
-                        </button>
+                          <button
+                            className="primary"
+                            data-testid={`open-center-${r.id}`}
+                            disabled={!r.artifactDigest}
+                            onClick={() => desk.openResult(r.id)}
+                          >
+                            ↗ {t("stand.direct")}
+                          </button>
+                          <button
+                            disabled={!r.artifactDigest}
+                            onClick={() => props.onLoadEvidence(r.id)}
+                            data-testid={`evidence-btn-${r.id}`}
+                            style={{ fontSize: 11.5, padding: "3px 8px" }}
+                          >
+                            <Eye size={12} />
+                            {t("inspector.figureEvidence")}
+                          </button>
                         </span>
                       </h2>
                       <p className="attempt-period">
@@ -684,11 +680,7 @@ export function RightInspector(props: Props) {
                       <StatusBadges4 locale={props.locale} st={derived} />
 
                       {derived.decision.status === "pending" && nonDecidedBlockers.length > 0 && (
-                        <div
-                          className="muted"
-                          style={{ fontSize: 11 }}
-                          data-testid={`blocked-reasons-${r.id}`}
-                        >
+                        <div className="muted" style={{ fontSize: 11 }} data-testid={`blocked-reasons-${r.id}`}>
                           {t("inspector.acceptBlockedBy", {
                             reasons: nonDecidedBlockers.map(b => localizeBlocker(props.locale, b)).join(", "),
                           })}
@@ -867,9 +859,7 @@ export function RightInspector(props: Props) {
               <span className="pill accent">
                 {t("inspector.graphNodes", { count: props.graph?.nodes.length ?? 0 })}
               </span>
-              <span className="pill">
-                {t("inspector.graphEdges", { count: props.graph?.edges.length ?? 0 })}
-              </span>
+              <span className="pill">{t("inspector.graphEdges", { count: props.graph?.edges.length ?? 0 })}</span>
               {bindingState && (
                 <span className="pill ok mono">
                   {bindingState.bindingId}: {bindingState.accepted ?? "—"}
@@ -884,11 +874,7 @@ export function RightInspector(props: Props) {
               reviews.map(rev => {
                 const revObjs = objections.filter(o => o.reviewId === rev.reviewId);
                 return (
-                  <div
-                    key={rev.reviewId}
-                    className="attempt-card"
-                    data-testid={`review-card-${rev.reviewId}`}
-                  >
+                  <div key={rev.reviewId} className="attempt-card" data-testid={`review-card-${rev.reviewId}`}>
                     <div className="row-between">
                       <strong>
                         {rev.reviewerProfileId} → {rev.attempt}
@@ -907,11 +893,7 @@ export function RightInspector(props: Props) {
                       const reasonVal = (objReasons[obj.objectionId] ?? "").trim();
                       const attemptVal = (objAttempts[obj.objectionId] ?? "").trim();
                       return (
-                        <div
-                          key={obj.objectionId}
-                          className="compare-box"
-                          data-testid={`objection-${obj.objectionId}`}
-                        >
+                        <div key={obj.objectionId} className="compare-box" data-testid={`objection-${obj.objectionId}`}>
                           <div className="row-between">
                             <span className={`pill ${obj.severity === "blocking" ? "danger" : "warn"}`}>
                               {obj.severity} · {obj.category}
@@ -929,17 +911,13 @@ export function RightInspector(props: Props) {
                             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
                               <input
                                 value={objReasons[obj.objectionId] ?? ""}
-                                onChange={e =>
-                                  setObjReasons(prev => ({ ...prev, [obj.objectionId]: e.target.value }))
-                                }
+                                onChange={e => setObjReasons(prev => ({ ...prev, [obj.objectionId]: e.target.value }))}
                                 placeholder={t("inspector.objectionReasonPlaceholder")}
                                 data-testid={`objection-reason-${obj.objectionId}`}
                               />
                               <input
                                 value={objAttempts[obj.objectionId] ?? ""}
-                                onChange={e =>
-                                  setObjAttempts(prev => ({ ...prev, [obj.objectionId]: e.target.value }))
-                                }
+                                onChange={e => setObjAttempts(prev => ({ ...prev, [obj.objectionId]: e.target.value }))}
                                 placeholder={t("inspector.objectionResolvedAttemptPlaceholder")}
                                 data-testid={`objection-attempt-${obj.objectionId}`}
                               />
@@ -963,12 +941,7 @@ export function RightInspector(props: Props) {
                                 <button
                                   disabled={!reasonVal}
                                   onClick={() =>
-                                    props.onDecideObjection(
-                                      rev.reviewId,
-                                      obj.objectionId,
-                                      "waived",
-                                      reasonVal,
-                                    )
+                                    props.onDecideObjection(rev.reviewId, obj.objectionId, "waived", reasonVal)
                                   }
                                   data-testid={`objection-waive-${obj.objectionId}`}
                                 >
@@ -978,12 +951,7 @@ export function RightInspector(props: Props) {
                                   className="danger"
                                   disabled={!reasonVal}
                                   onClick={() =>
-                                    props.onDecideObjection(
-                                      rev.reviewId,
-                                      obj.objectionId,
-                                      "rejected",
-                                      reasonVal,
-                                    )
+                                    props.onDecideObjection(rev.reviewId, obj.objectionId, "rejected", reasonVal)
                                   }
                                 >
                                   {t("inspector.objRejected")}
@@ -1000,7 +968,12 @@ export function RightInspector(props: Props) {
             )}
 
             <ProvenanceGraph
-              onBranch={desk?(method,params)=>desk.client.request(method,params,{projectId:desk.pid,requestId:crypto.randomUUID()}):undefined}
+              onBranch={
+                desk
+                  ? (method, params) =>
+                      desk.client.request(method, params, { projectId: desk.pid, requestId: crypto.randomUUID() })
+                  : undefined
+              }
               locale={props.locale}
               graph={props.graph}
               selectedAttemptId={props.selectedAttemptId}
@@ -1049,16 +1022,12 @@ export function RightInspector(props: Props) {
                   <tr key={n.id}>
                     <td className="mono">{n.id}</td>
                     <td className="mono">
-                      {n.status === "unknown"
-                        ? t("inspector.unknownProvenance")
-                        : String(n.execution?.revision ?? "—")}
+                      {n.status === "unknown" ? t("inspector.unknownProvenance") : String(n.execution?.revision ?? "—")}
                     </td>
                     <td className="mono">
                       {n.status === "unknown"
                         ? "—"
-                        : (n.predecessors ?? [])
-                            .map((p: any) => `${p.executionId} (${p.revision})`)
-                            .join(", ") || "—"}
+                        : (n.predecessors ?? []).map((p: any) => `${p.executionId} (${p.revision})`).join(", ") || "—"}
                     </td>
                   </tr>
                 ))}

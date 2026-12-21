@@ -43,10 +43,7 @@ function loadNodePty(): NodePtyModule {
     if (process.platform === "darwin") {
       try {
         const pkgRoot = path.dirname(require.resolve("node-pty/package.json"));
-        for (const rel of [
-          `prebuilds/darwin-${process.arch}/spawn-helper`,
-          "build/Release/spawn-helper",
-        ]) {
+        for (const rel of [`prebuilds/darwin-${process.arch}/spawn-helper`, "build/Release/spawn-helper"]) {
           const helper = path.join(pkgRoot, rel);
           if (fs.existsSync(helper)) {
             try {

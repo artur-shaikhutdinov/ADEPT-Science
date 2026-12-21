@@ -1,13 +1,17 @@
 import { Project } from "../src/storage.ts";
-const [root,fail]=process.argv.slice(2);
-let ready=false;
-const p=new Project(root, phase=>{if(ready && phase===fail) process.exit(73);});
-const source=p.put(Buffer.from("dummy solver")), target=p.json({k:4}), environment=p.json({runtime:"test"});
-const attempt="R1";
-p.commit({requestId:"target",type:"TargetChanged",data:{target}});
-ready=fail==="intent";
-p.commit({requestId:"start",type:"RunRequested",data:{attempt,target,source,environment}});
-ready=true;
+const [root, fail] = process.argv.slice(2);
+let ready = false;
+const p = new Project(root, phase => {
+  if (ready && phase === fail) process.exit(73);
+});
+const source = p.put(Buffer.from("dummy solver")),
+  target = p.json({ k: 4 }),
+  environment = p.json({ runtime: "test" });
+const attempt = "R1";
+p.commit({ requestId: "target", type: "TargetChanged", data: { target } });
+ready = fail === "intent";
+p.commit({ requestId: "start", type: "RunRequested", data: { attempt, target, source, environment } });
+ready = true;
 p.finishV2("finish", {
   schema: 2,
   attempt: { attemptId: attempt, inputRevision: target, source, environment },
@@ -27,7 +31,13 @@ p.finishV2("finish", {
       digest: p.put(Buffer.from("<svg/>")),
     },
   ],
-  execution: { engineId: "adept.script.node", engineVersion: process.version, entrypoint: "fixture.mjs", sourceDigest: source, environmentDigest: environment },
+  execution: {
+    engineId: "adept.script.node",
+    engineVersion: process.version,
+    entrypoint: "fixture.mjs",
+    sourceDigest: source,
+    environmentDigest: environment,
+  },
   reproducibility: {
     criterion: "numerical",
     atol: 1e-9,
