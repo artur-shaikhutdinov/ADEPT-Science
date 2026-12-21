@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { desktop, hostCall } from "./desktop-fixture.ts";
+import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
@@ -10,6 +10,7 @@ process.env.ADEPT_TEST_DOWNLOADS = "yes";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-science-c-"));
 const hostDir = path.join(tmp, "host");
 await ensureHost(hostDir);
+let failed = true;
 try {
   await hostCall(hostDir, "host.sample.open");
   const info = readHostConnectionInfo(hostDir)!;
@@ -61,7 +62,8 @@ try {
   } finally {
     await win.close();
   }
+  failed = false;
 } finally {
   await hostCall(hostDir, "host.shutdown");
-  fs.rmSync(tmp, { force: true, recursive: true, maxRetries: 10, retryDelay: 300 });
+  removeTestDir(tmp, failed);
 }

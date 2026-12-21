@@ -2,11 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { desktop, hostCall } from "./desktop-fixture.ts";
+import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
 await ensureHost(host);
+let failed = true;
 try {
   const sample = await hostCall(host, "host.sample.open", { kind: "gallery" });
   const id = sample.projectId;
@@ -174,12 +175,8 @@ try {
   } finally {
     await win.close();
   }
+  failed = false;
 } finally {
   await hostCall(host, "host.shutdown");
-  fs.rmSync(dir, {
-    force: true,
-    recursive: true,
-    maxRetries: 15,
-    retryDelay: 200,
-  });
+  removeTestDir(dir, failed);
 }

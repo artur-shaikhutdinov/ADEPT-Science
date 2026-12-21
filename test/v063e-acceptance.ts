@@ -6,11 +6,12 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { desktop, hostCall } from "./desktop-fixture.ts";
+import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
 import { HostClient, ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
 await ensureHost(host);
+let failed = true;
 try {
   // Exercise the shipped CLI across process boundaries, including its finally/close path.
   const cli = (...args: string[]) =>
@@ -396,12 +397,8 @@ try {
   } finally {
     copy.close();
   }
+  failed = false;
 } finally {
   await hostCall(host, "host.shutdown");
-  fs.rmSync(dir, {
-    force: true,
-    recursive: true,
-    maxRetries: 15,
-    retryDelay: 200,
-  });
+  removeTestDir(dir, failed);
 }

@@ -31,7 +31,6 @@ import {
   listOutboxEntries,
   saveOutboxEntry,
   subscribeOutboxStorage,
-  type OutboxStorage,
 } from "./store/outbox.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
@@ -143,8 +142,8 @@ function AppInner() {
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
-  const [outboxStorage, setOutboxStorage] = React.useState<OutboxStorage>(getOutboxStorage);
-  React.useEffect(() => subscribeOutboxStorage(setOutboxStorage), []);
+  // Read on every render and subscribed before any effect runs, so a fallback is never missed.
+  const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
   const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
