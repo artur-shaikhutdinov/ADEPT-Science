@@ -9,6 +9,7 @@ import {
   isLegacyReasonlessReject,
   normalizeReason,
   reasonProblem,
+  SerialReviewSender,
   REVIEW_REASON_MAX,
   type ReviewSummaryLike,
 } from "../apps/web/src/lib/reviewDecision.ts";
@@ -182,4 +183,57 @@ test("FUN-02 hold: closing the window (dispose) sends nothing", t => {
   mock.timers.tick(DECISION_HOLD_MS);
   assert.equal(committed.length, 0);
   assert.equal(hold.current, null);
+});
+
+test("FUN-02 sender: a decision ready while another review is in flight is queued and sent after it, once", async () => {
+  const started: string[] = [];
+  const gates = new Map<string, PromiseWithResolvers<void>>();
+  const sender = new SerialReviewSender(async (entry, isRetry) => {
+    started.push(`${entry.requestId}${isRetry ? ":retry" : ""}`);
+    const gate = Promise.withResolvers<void>();
+    gates.set(entry.requestId, gate);
+    await gate.promise;
+  });
+  const entry = (requestId: string) => buildDecisionEntry(summary, "R2", "Rejected", "units", requestId, new Date(0))!;
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  const first = sender.submit(entry("retry-1"), true);
+  assert.equal(sender.sending, true);
+  // The hold expires (or Send now) while the retry is still in flight: queued, not dropped; a repeat is not doubled.
+  await sender.submit(entry("held-2"));
+  await sender.submit(entry("held-2"));
+  assert.deepEqual(started, ["retry-1:retry"]);
+  assert.deepEqual(
+    sender.queued.map(e => e.requestId),
+    ["held-2"],
+  );
+  gates.get("retry-1")!.resolve();
+  await first;
+  await settle();
+  assert.deepEqual(started, ["retry-1:retry", "held-2"]);
+  assert.equal(sender.queued.length, 0);
+  gates.get("held-2")!.resolve();
+  await settle();
+  assert.equal(sender.sending, false);
+});
+
+test("FUN-02 sender: a failed send does not block the queue", async () => {
+  const started: string[] = [];
+  let fail = true;
+  const sender = new SerialReviewSender(async entry => {
+    started.push(entry.requestId);
+    await new Promise(resolve => setImmediate(resolve));
+    if (fail) {
+      fail = false;
+      throw new Error("transport");
+    }
+  });
+  const entry = (requestId: string) =>
+    buildDecisionEntry(summary, "R2", "Accepted", undefined, requestId, new Date(0))!;
+  const first = sender.submit(entry("a"));
+  void sender.submit(entry("b"));
+  await assert.rejects(first, /transport/);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(started, ["a", "b"]);
+  assert.equal(sender.sending, false);
 });

@@ -186,6 +186,11 @@ function controls(action, payload) {
     confirmEnabled: byId("decision-confirm-submit") ? !byId("decision-confirm-submit").disabled : null,
     acceptPreview: byId("decision-accept-preview")?.innerText ?? null,
     decisionHold: byId("decision-hold-text")?.textContent ?? null,
+    holdAnnounce: byId("decision-hold-announce")?.textContent ?? "",
+    receiptR2: byId("receipt-R2")?.textContent ?? null,
+    focused: document.activeElement?.dataset?.testid ?? document.activeElement?.tagName ?? null,
+    stickyReject: byId("selected-reject-R2") ? !byId("selected-reject-R2").disabled : null,
+    stickyAccept: byId("selected-accept-R2") ? !byId("selected-accept-R2").disabled : null,
     hasKatex: document.querySelectorAll('[data-testid="katex-formula"] .katex').length > 0,
     hasFigure: Boolean(byId("evidence-figure")),
     sourceOpen: Boolean(byId("evidence-source")?.hasAttribute("open")),
@@ -297,9 +302,10 @@ async function waitInPage(win, expression, label, ms = 15000) {
  */
 async function decide(win, decision, payload, sendNow) {
   const label = decision === "Accepted" ? "accept" : "reject";
+  const trigger = payload?.via === "sticky" ? `selected-${label}-R2` : `review-${label}-R2`;
   const open = `document.querySelector('[data-testid="decision-confirm"][data-candidate="R2"][data-decision="${decision}"]')`;
   if (!(await win.webContents.executeJavaScript(`Boolean(${open})`))) {
-    await inPage(win, "click", `review-${label}-R2`);
+    await inPage(win, "click", trigger);
     await waitInPage(win, `Boolean(${open})`, "confirm step");
   }
   if (decision === "Rejected") {
@@ -340,6 +346,27 @@ async function drive() {
           parsed.payload,
           !parsed.action.endsWith("Hold"),
         );
+      } else if (parsed.action === "seedOutbox") {
+        // FUN-02: put an outbox entry in IndexedDB as an older build left it, then reload so the app picks it up.
+        await win.webContents.executeJavaScript(`(entry => new Promise((resolve, reject) => {
+          const req = indexedDB.open("adept-outbox-v2", 1);
+          req.onupgradeneeded = () => {
+            const store = req.result.createObjectStore("outbox", { keyPath: ["projectId", "requestId"] });
+            store.createIndex("byProject", "projectId", { unique: false });
+          };
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction("outbox", "readwrite");
+            tx.objectStore("outbox").put(entry);
+            tx.oncomplete = () => { db.close(); resolve(true); };
+            tx.onerror = () => { db.close(); reject(tx.error); };
+          };
+        }))(${JSON.stringify(parsed.payload)})`);
+        const loaded = new Promise(resolve => win.webContents.once("did-finish-load", resolve));
+        win.webContents.reload();
+        await loaded;
+        response = await inPage(win, "state", null);
       } else if (parsed.action === "rendererMemory") {
         response = {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,
