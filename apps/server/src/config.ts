@@ -25,7 +25,7 @@ export type HostConfigPatch = {
   languages?: Partial<HostConfig["languages"]>;
 };
 
-function writeAtomicJson(filePath: string, data: unknown) {
+export function writeAtomicJson(filePath: string, data: unknown) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const fd = fs.openSync(tmp, "w", 0o600);

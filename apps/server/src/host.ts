@@ -44,6 +44,9 @@ import {
   type EventRecord,
   type ExecutionEngineId,
   type HostConfig,
+  type HostRecentProject,
+  type HostRestoreReport,
+  type HostRestoreSkip,
   type InboxItem,
   type KeychainRefStatus,
   type KeychainStatus,
@@ -55,6 +58,7 @@ import {
   type RpcFrame,
   type RpcReqFrame,
   type RpcResFrame,
+  type SampleProjectKind,
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
@@ -84,6 +88,7 @@ import { resolveMockAgentScript, runHarnessConformance } from "../../../packages
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
+import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
@@ -156,6 +161,20 @@ export function hostIpcAddress(hostDir: string): string {
     : path.join(os.tmpdir(), `adept-host-${key}.sock`);
 }
 
+export type OpenProjectOptions = {
+  /** Fail with PROJECT_NOT_FOUND instead of creating the root or `.adept` when `.adept/project.json` is missing. */
+  mustExist?: boolean;
+  /** Fail with PROJECT_MISMATCH when `.adept/project.json` holds another project ID. */
+  expectedProjectId?: string;
+};
+
+/** Host-managed sample folders under `<hostDir>/samples`, by sample kind. */
+const SAMPLE_DIRS: Record<SampleProjectKind, string> = {
+  oscillator: "oscillator",
+  manuscript: "linked-manuscript-lab",
+  gallery: "scientific-artifact-gallery",
+};
+
 type ProjectRuntime = {
   projectId: string;
   root: string;
@@ -203,6 +222,8 @@ export class HostServer {
   private readonly modelHealth: ModelHealthStore;
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
+  private readonly registry: ProjectRegistryStore;
+  private restoreReport: HostRestoreReport = { at: null, skipped: [] };
   private readonly texRuns = new Map<string, AbortController>();
   private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
@@ -241,6 +262,7 @@ export class HostServer {
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
+    this.registry = new ProjectRegistryStore(this.hostDir);
     this.zotero = new Zotero(
       new OsKeychainStore(path.join(this.hostDir, "bibliography")),
       fetch,
@@ -412,8 +434,54 @@ export class HostServer {
   }
 
   private normalizeRootKey(root: string): string {
-    const resolved = path.resolve(root);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    return normalizeRootKey(root);
+  }
+
+  private sampleKindOf(root: string): SampleProjectKind | undefined {
+    const key = this.normalizeRootKey(root);
+    for (const [kind, dir] of Object.entries(SAMPLE_DIRS) as Array<[SampleProjectKind, string]>) {
+      if (this.normalizeRootKey(path.join(this.hostDir, "samples", dir)) === key) return kind;
+    }
+    return undefined;
+  }
+
+  /**
+   * Reopens the projects that were open when the previous host stopped (FUN-03). Call it once, after the
+   * constructor (the host lock is held) and before `listen()`, so no client can see a half-restored list.
+   * It never creates a root or `.adept` and never waits on a writer lock: every failure drops the entry from
+   * the reopen set, keeps it in recents and is reported in `restore.skipped`. Samples are opened as they are,
+   * without rerunning or reseeding their workflows. Leases, approvals and harness sessions are not restored.
+   */
+  restoreProjects(): HostRestoreReport {
+    if (this.restoreReport.at) return this.restoreReport;
+    const skipped: HostRestoreSkip[] = [];
+    for (const entry of this.registry.openEntries()) {
+      try {
+        this.openProject(entry.root, { mustExist: true, expectedProjectId: entry.projectId }, false);
+      } catch (error) {
+        const failure = failureOf(error);
+        skipped.push({ root: entry.root, projectId: entry.projectId, code: failure.code, message: failure.message });
+      }
+    }
+    this.registry.dropOpen(skipped);
+    this.restoreReport = { at: new Date().toISOString(), skipped };
+    return this.restoreReport;
+  }
+
+  private listRecentProjects(): HostRecentProject[] {
+    return this.registry.recentEntries().map(entry => {
+      const rt = this.projects.get(entry.projectId);
+      const isOpen = Boolean(rt && this.normalizeRootKey(rt.root) === this.normalizeRootKey(entry.root));
+      let available = isOpen || Boolean(entry.sampleKind);
+      if (!available) {
+        try {
+          available = fs.statSync(path.join(entry.root, ".adept", "project.json")).isFile();
+        } catch {
+          // Missing or unreadable: the entry is shown as unavailable.
+        }
+      }
+      return { ...entry, available, isOpen };
+    });
   }
 
   private requireProject(projectIdOrRoot: unknown): ProjectRuntime {
@@ -543,14 +611,35 @@ export class HostServer {
     };
   }
 
-  openProject(root: string): ProjectRuntime {
+  openProject(root: string, options: OpenProjectOptions = {}, remember = true): ProjectRuntime {
     const resolved = path.resolve(root);
     const key = this.normalizeRootKey(resolved);
     const existingId = this.rootToId.get(key);
     if (existingId && this.projects.has(existingId)) {
+      if (options.expectedProjectId && options.expectedProjectId !== existingId) {
+        throw new ServiceError("PROJECT_MISMATCH", "Another project is open in this directory: " + resolved);
+      }
       return this.projects.get(existingId)!;
     }
-    fs.mkdirSync(resolved, { recursive: true });
+    const identity = path.join(resolved, ".adept", "project.json");
+    if (options.mustExist && !fs.existsSync(identity)) {
+      throw new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + resolved);
+    }
+    if (options.expectedProjectId) {
+      let foundId: unknown;
+      try {
+        foundId = JSON.parse(fs.readFileSync(identity, "utf8"))?.projectId;
+      } catch (error) {
+        throw new ServiceError("CORRUPT_STORE", "Project identity cannot be read: " + (error as Error).message);
+      }
+      if (foundId !== options.expectedProjectId) {
+        throw new ServiceError(
+          "PROJECT_MISMATCH",
+          `Directory now holds another project (expected ${options.expectedProjectId}): ${resolved}`,
+        );
+      }
+    }
+    if (!options.mustExist) fs.mkdirSync(resolved, { recursive: true });
     let project: Project;
     try {
       project = this.options.projectFactory ? this.options.projectFactory(resolved) : new Project(resolved);
@@ -675,6 +764,7 @@ export class HostServer {
     };
     this.projects.set(project.projectId, rt);
     this.rootToId.set(key, project.projectId);
+    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
     this.broadcastInbox();
     return rt;
   }
@@ -704,6 +794,7 @@ export class HostServer {
     rt.project.close();
     this.projects.delete(rt.projectId);
     this.rootToId.delete(this.normalizeRootKey(rt.root));
+    this.registry.recordClose(rt.root, rt.projectId);
     this.broadcastInbox();
     return { closed: rt.projectId };
   }
@@ -1150,8 +1241,15 @@ export class HostServer {
           : null;
         return { deleted, envRef, fallbackWarning, status: this.buildKeychainStatus() };
       }
-      case "host.projects.list":
-        return { projects: this.listProjectsSummary() };
+      case "host.projects.list": {
+        const registryError = this.registry.error;
+        return {
+          projects: this.listProjectsSummary(),
+          recent: this.listRecentProjects(),
+          restore: this.restoreReport,
+          ...(registryError ? { registryError } : {}),
+        };
+      }
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
         if (kind === "manuscript") {
@@ -1240,7 +1338,7 @@ export class HostServer {
         if (typeof p.root !== "string" || !p.root.trim()) {
           throw new ServiceError("INVALID_REQUEST", "root path is required");
         }
-        const rt = this.openProject(p.root);
+        const rt = this.openProject(p.root, { mustExist: p.mustExist === true });
         return {
           projectId: rt.projectId,
           root: rt.root,
