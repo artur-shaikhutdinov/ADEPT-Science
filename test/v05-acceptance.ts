@@ -447,11 +447,25 @@ try {
     const cliState = (await cli(hostDir, sampleDir, "inspect")).value;
     assert.equal(cliState.accepted, "R2");
 
+    // SEC-02/05 (#49, #59): a second migration run (marker removed) meets the entry already at adept://app. The
+    // duplicate is skipped (ConstraintError), the run still succeeds, and nothing is overwritten or queued twice.
+    const markerFile = path.join(profile, "storage-origin-migration.json");
+    fs.rmSync(markerFile);
     win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
     const reconnected = await win.state(
       s =>
         s.sequence === `Event ${cliState.sequence}` && s.card.includes("Published") && s.streamText.includes("SymPy"),
       "reconnected Desktop agrees with CLI and restores persisted thread items",
+    );
+    const rerun = JSON.parse(fs.readFileSync(markerFile, "utf8"));
+    assert.equal(rerun.records, 0, "duplicate outbox entry skipped");
+    assert.equal(rerun.keys, 0, "existing adept://app keys kept");
+    const afterRerun = await win.run("legacyStorage", ["adept.test.legacyOrigin"]);
+    assert.equal(afterRerun.local["adept.test.legacyOrigin"], "from file://");
+    assert.equal(
+      afterRerun.outbox.filter((e: { projectId: string }) => e.projectId === legacyEntry.projectId).length,
+      1,
+      "legacy entry queued once",
     );
     // PR-B2.2 P1-1 & V-06.2 Scenario #17: Verify 7-tab SettingsView (Credentials, Permissions, Science)
     // and host-persisted reviewer harness restored after Desktop restart

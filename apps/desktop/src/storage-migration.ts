@@ -82,8 +82,13 @@ function writeScript(snapshot: Snapshot): string {
         for (const entry of data.outbox) {
           const add = store.add(entry);
           add.onsuccess = () => records++;
-          // ConstraintError: the entry is already queued at adept://app; keep that one.
-          add.onerror = event => { event.preventDefault(); event.stopPropagation(); };
+          // Only a duplicate is skipped: the entry is already queued at adept://app, keep that one. Any other error
+          // (for example QuotaExceededError) aborts the transaction, so no marker is written and the copy is retried.
+          add.onerror = event => {
+            if (add.error?.name !== "ConstraintError") return;
+            event.preventDefault();
+            event.stopPropagation();
+          };
         }
         tx.oncomplete = () => resolve(undefined);
         tx.onabort = () => reject(tx.error);

@@ -2,3 +2,8 @@ allowBuilds:
   electron-winstaller: false
   esbuild: true
   node-pty: true
+
+# SEC-05 (#59): micromark-extension-math asks for katex ^0.16 (affected by GHSA-238p-pmpm-9mq7). We use only its
+# syntax extension, not its KaTeX HTML renderer, so one patched katex serves both.
+overrides:
+  katex: 0.19.1
