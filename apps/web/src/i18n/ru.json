@@ -239,6 +239,7 @@
   "restore.reasonNotFound": "папка или данные проекта не найдены",
   "restore.reasonMismatch": "в папке теперь другой проект",
   "restore.reasonLocked": "используется другой программой",
+  "restore.reasonTimeout": "не открыт: запуск занял слишком много времени",
   "restore.reasonOther": "не удалось открыть ({code})",
   "restore.hint": "Их можно снова открыть из «Недавних проектов» на стартовом экране, когда они станут доступны.",
   "restore.dismiss": "Скрыть",

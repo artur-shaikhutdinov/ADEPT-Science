@@ -1921,7 +1921,11 @@ function AppInner() {
     try {
       const opened = entry.sampleKind
         ? await client.request<{ projectId: string }>("host.sample.open", { kind: entry.sampleKind })
-        : await client.request<{ projectId: string }>("host.projects.open", { root: entry.root, mustExist: true });
+        : await client.request<{ projectId: string }>("host.projects.open", {
+            root: entry.root,
+            mustExist: true,
+            expectedProjectId: entry.projectId,
+          });
       await subscribeToProject(opened.projectId);
     } catch (err) {
       setAlert((err as Error).message);
@@ -1970,6 +1974,7 @@ function AppInner() {
     if (code === "PROJECT_NOT_FOUND") return t("restore.reasonNotFound");
     if (code === "PROJECT_MISMATCH") return t("restore.reasonMismatch");
     if (code === "PROJECT_LOCKED") return t("restore.reasonLocked");
+    if (code === "RESOURCE_LIMIT_EXCEEDED") return t("restore.reasonTimeout");
     return t("restore.reasonOther", { code });
   };
 

@@ -239,6 +239,7 @@
   "restore.reasonNotFound": "folder or project data not found",
   "restore.reasonMismatch": "the folder now holds a different project",
   "restore.reasonLocked": "in use by another program",
+  "restore.reasonTimeout": "not reopened because startup took too long",
   "restore.reasonOther": "could not be opened ({code})",
   "restore.hint": "Reopen them from Recent projects on the start screen once they are available.",
   "restore.dismiss": "Dismiss",

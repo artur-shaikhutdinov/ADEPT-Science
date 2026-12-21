@@ -164,9 +164,18 @@ export function hostIpcAddress(hostDir: string): string {
 export type OpenProjectOptions = {
   /** Fail with PROJECT_NOT_FOUND instead of creating the root or `.adept` when `.adept/project.json` is missing. */
   mustExist?: boolean;
-  /** Fail with PROJECT_MISMATCH when `.adept/project.json` holds another project ID. */
+  /** Open only this project: implies mustExist, and another ID on disk fails with PROJECT_MISMATCH. */
   expectedProjectId?: string;
 };
+
+/**
+ * Time budget for reopening remembered projects before the daemon listens. ensureHost waits 30 s for IPC, and
+ * one more open may start just before the budget runs out (a cold 20 000-event replay took about 9 s).
+ */
+const RESTORE_BUDGET_MS = 15_000;
+
+/** How long a cached `available` of a closed recent is used before it is checked again in the background. */
+const RECENT_RECHECK_MS = 15_000;
 
 /** Host-managed sample folders under `<hostDir>/samples`, by sample kind. */
 const SAMPLE_DIRS: Record<SampleProjectKind, string> = {
@@ -224,6 +233,9 @@ export class HostServer {
   private readonly diagnostics: HarnessDiagnosticsStore;
   private readonly registry: ProjectRegistryStore;
   private restoreReport: HostRestoreReport = { at: null, skipped: [] };
+  /** `available` of closed recents, keyed by root key and projectId; filled off the event loop (FUN-03). */
+  private readonly recentAvailability = new Map<string, { available: boolean; checkedAt: number }>();
+  private readonly recentProbes = new Set<string>();
   private readonly texRuns = new Map<string, AbortController>();
   private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
@@ -452,15 +464,31 @@ export class HostServer {
    * the reopen set, keeps it in recents and is reported in `restore.skipped`. Samples are opened as they are,
    * without rerunning or reseeding their workflows. Leases, approvals and harness sessions are not restored.
    */
-  restoreProjects(): HostRestoreReport {
+  restoreProjects(options: { budgetMs?: number } = {}): HostRestoreReport {
     if (this.restoreReport.at) return this.restoreReport;
+    const budgetMs = options.budgetMs ?? RESTORE_BUDGET_MS;
+    const started = performance.now();
     const skipped: HostRestoreSkip[] = [];
     for (const entry of this.registry.openEntries()) {
+      // A cold replay of a large journal can take seconds; once the budget is spent the remaining projects
+      // are skipped (kept in recents) so the daemon still answers ensureHost within its startup deadline.
+      if (performance.now() - started >= budgetMs) {
+        skipped.push({
+          root: entry.root,
+          projectId: entry.projectId,
+          code: "RESOURCE_LIMIT_EXCEEDED",
+          message: `Not reopened: restoring projects took longer than ${Math.round(budgetMs / 1000)} s`,
+        });
+        continue;
+      }
       try {
         this.openProject(entry.root, { mustExist: true, expectedProjectId: entry.projectId }, false);
       } catch (error) {
         const failure = failureOf(error);
         skipped.push({ root: entry.root, projectId: entry.projectId, code: failure.code, message: failure.message });
+        if (failure.code === "PROJECT_NOT_FOUND" || failure.code === "PROJECT_MISMATCH") {
+          this.setRecentAvailability(entry.root, entry.projectId, false);
+        }
       }
     }
     this.registry.dropOpen(skipped);
@@ -468,19 +496,45 @@ export class HostServer {
     return this.restoreReport;
   }
 
+  private recentKey(root: string, projectId: string) {
+    return `${this.normalizeRootKey(root)}|${projectId}`;
+  }
+
+  private setRecentAvailability(root: string, projectId: string, available: boolean) {
+    this.recentAvailability.set(this.recentKey(root, projectId), { available, checkedAt: Date.now() });
+  }
+
+  /**
+   * Checks asynchronously whether a closed recent can be reopened: `.adept/project.json` exists and holds the
+   * remembered projectId. It runs on the libuv thread pool, so a root on an unreachable network or removable
+   * drive never blocks the host; host.projects.list only reads the cached result.
+   */
+  private probeRecent(root: string, projectId: string) {
+    const key = this.recentKey(root, projectId);
+    if (this.recentProbes.has(key) || this.closed) return;
+    this.recentProbes.add(key);
+    void (async () => {
+      let available = false;
+      try {
+        const raw = await fs.promises.readFile(path.join(root, ".adept", "project.json"), "utf8");
+        available = JSON.parse(raw)?.projectId === projectId;
+      } catch {
+        available = false;
+      }
+      this.recentAvailability.set(key, { available, checkedAt: Date.now() });
+    })().finally(() => this.recentProbes.delete(key));
+  }
+
   private listRecentProjects(): HostRecentProject[] {
+    const now = Date.now();
     return this.registry.recentEntries().map(entry => {
       const rt = this.projects.get(entry.projectId);
       const isOpen = Boolean(rt && this.normalizeRootKey(rt.root) === this.normalizeRootKey(entry.root));
-      let available = isOpen || Boolean(entry.sampleKind);
-      if (!available) {
-        try {
-          available = fs.statSync(path.join(entry.root, ".adept", "project.json")).isFile();
-        } catch {
-          // Missing or unreadable: the entry is shown as unavailable.
-        }
-      }
-      return { ...entry, available, isOpen };
+      if (isOpen) return { ...entry, available: true, isOpen };
+      const cached = this.recentAvailability.get(this.recentKey(entry.root, entry.projectId));
+      if (!cached || now - cached.checkedAt > RECENT_RECHECK_MS) this.probeRecent(entry.root, entry.projectId);
+      // Until the first check finishes an entry is offered; reopening it still requires the same projectId.
+      return { ...entry, available: cached?.available ?? true, isOpen };
     });
   }
 
@@ -621,34 +675,45 @@ export class HostServer {
       }
       return this.projects.get(existingId)!;
     }
-    const identity = path.join(resolved, ".adept", "project.json");
-    if (options.mustExist && !fs.existsSync(identity)) {
-      throw new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + resolved);
-    }
-    if (options.expectedProjectId) {
-      let foundId: unknown;
+    // With mustExist the identity on disk decides which project may open; it is checked again under the
+    // writer lock (Project's expectedProjectId), so a folder that changes meanwhile is neither created nor guessed.
+    let expectedId = options.expectedProjectId;
+    if (options.mustExist && expectedId === undefined) {
+      const identity = path.join(resolved, ".adept", "project.json");
+      if (!fs.existsSync(identity)) {
+        throw new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + resolved);
+      }
       try {
-        foundId = JSON.parse(fs.readFileSync(identity, "utf8"))?.projectId;
+        expectedId = String(JSON.parse(fs.readFileSync(identity, "utf8"))?.projectId ?? "");
       } catch (error) {
         throw new ServiceError("CORRUPT_STORE", "Project identity cannot be read: " + (error as Error).message);
       }
-      if (foundId !== options.expectedProjectId) {
-        throw new ServiceError(
-          "PROJECT_MISMATCH",
-          `Directory now holds another project (expected ${options.expectedProjectId}): ${resolved}`,
-        );
-      }
     }
-    if (!options.mustExist) fs.mkdirSync(resolved, { recursive: true });
+    if (expectedId === undefined) fs.mkdirSync(resolved, { recursive: true });
     let project: Project;
     try {
-      project = this.options.projectFactory ? this.options.projectFactory(resolved) : new Project(resolved);
+      project = this.options.projectFactory
+        ? this.options.projectFactory(resolved)
+        : new Project(
+            resolved,
+            undefined,
+            undefined,
+            expectedId === undefined ? {} : { expectedProjectId: expectedId },
+          );
     } catch (err) {
+      if (err instanceof ServiceError) throw err;
       const msg = (err as Error).message || "";
       if (/database is (locked|busy)/i.test(msg)) {
         throw new ServiceError("PROJECT_LOCKED", "Project is locked by another writer: " + resolved);
       }
       throw err;
+    }
+    if (expectedId !== undefined && project.projectId !== expectedId) {
+      project.close();
+      throw new ServiceError(
+        "PROJECT_MISMATCH",
+        `Directory now holds another project (expected ${expectedId}): ${resolved}`,
+      );
     }
     if (this.projects.has(project.projectId)) {
       project.close();
@@ -795,6 +860,7 @@ export class HostServer {
     this.projects.delete(rt.projectId);
     this.rootToId.delete(this.normalizeRootKey(rt.root));
     this.registry.recordClose(rt.root, rt.projectId);
+    this.recentAvailability.delete(this.recentKey(rt.root, rt.projectId));
     this.broadcastInbox();
     return { closed: rt.projectId };
   }
@@ -1338,7 +1404,20 @@ export class HostServer {
         if (typeof p.root !== "string" || !p.root.trim()) {
           throw new ServiceError("INVALID_REQUEST", "root path is required");
         }
-        const rt = this.openProject(p.root, { mustExist: p.mustExist === true });
+        if (p.expectedProjectId !== undefined && typeof p.expectedProjectId !== "string") {
+          throw new ServiceError("INVALID_REQUEST", "expectedProjectId must be a string");
+        }
+        let rt: ProjectRuntime;
+        try {
+          rt = this.openProject(p.root, { mustExist: p.mustExist === true, expectedProjectId: p.expectedProjectId });
+        } catch (error) {
+          // A recent that turned out to be gone or replaced is shown as unavailable from now on.
+          const code = failureOf(error).code;
+          if (p.expectedProjectId && (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH")) {
+            this.setRecentAvailability(p.root, p.expectedProjectId, false);
+          }
+          throw error;
+        }
         return {
           projectId: rt.projectId,
           root: rt.root,
