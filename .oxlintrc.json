@@ -22,5 +22,5 @@
       }
     }
   ],
-  "ignorePatterns": ["dist/**", "release/**", "comparison/**", ".tools/**", "fixtures/**"]
+  "ignorePatterns": ["dist/**", "release/**", "comparison/**", ".tools/**", "fixtures/**", "**/target/**"]
 }

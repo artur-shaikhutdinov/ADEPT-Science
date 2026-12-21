@@ -44,6 +44,7 @@ node test/desktop-review.ts        # Linux: xvfb-run -a node test/desktop-review
 node test/v05-acceptance.ts
 node test/v063c-acceptance.ts
 node test/v063d-acceptance.ts
+node test/v063e-acceptance.ts
 ```
 
 If a suite fails locally but passes in CI (or the other way round), say so in the pull request with the log. Do not
@@ -93,5 +94,6 @@ These come from the architecture decisions; a pull request that breaks one will 
 
 ## Security issues
 
-Do not describe an exploitable vulnerability in a public issue. Contact the maintainer privately first (see the
-GitHub profile of [@artur-shaikhutdinov](https://github.com/artur-shaikhutdinov)) and agree how to disclose it.
+Do not describe an exploitable vulnerability in a public issue. Use GitHub's
+[Private vulnerability reporting](https://github.com/artur-shaikhutdinov/ADEPT-Science/security/advisories/new)
+(or contact [@artur-shaikhutdinov](https://github.com/artur-shaikhutdinov) privately) to coordinate disclosure.
