@@ -263,6 +263,17 @@ function controls(action, payload) {
     lastLiveTurn: byId("diag-last-turn-minimax")?.textContent,
     mockAuthorDiagText: byId("diag-conformance-acp:mock-author")?.textContent?.trim() ?? "",
     hasMockAuthorConformanceDetails: Boolean(byId("conformance-details-acp:mock-author")),
+    // FUN-03: Projects panel rows, welcome recents and the restore notice.
+    projectRows: [...document.querySelectorAll('[data-testid^="project-item-"]')].map(el =>
+      el.dataset.testid.slice("project-item-".length),
+    ),
+    recentProjects: [...document.querySelectorAll('[data-testid^="recent-project-"]')].map(el => ({
+      id: el.dataset.testid.slice("recent-project-".length),
+      open: el.dataset.open === "true",
+      available: el.dataset.available === "true",
+      disabled: el.disabled,
+    })),
+    restoreNotice: byId("restore-notice")?.textContent ?? null,
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
       return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;
