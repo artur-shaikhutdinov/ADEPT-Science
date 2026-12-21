@@ -628,6 +628,29 @@ export type RpcEvtFrame = {
   payload: unknown;
 };
 
+/**
+ * UX-01 (#80): progress of `host.sample.open`, sent as `evt` frames with `streamId = progressId` and
+ * `provisional: true` to the calling connection only. Frames are not journaled and never mean "ready": only the RPC
+ * result does. A frame announces the step that is starting; it is sent after the previous step's result is journaled.
+ */
+export const SAMPLE_PROGRESS_TOPIC = "host.sample.progress";
+export const sampleProgressIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "Invalid progressId");
+export const sampleKindSchema = z.enum(["oscillator", "gallery", "manuscript"]);
+export const sampleProgressSchema = z
+  .object({
+    sample: sampleKindSchema,
+    stage: z.enum(["preparing", "run", "calibration"]),
+    attemptId: z.string().min(1).max(64).optional(),
+    step: z.number().int().min(0),
+    totalSteps: z.number().int().min(1),
+    /** The project's journal length when the frame was sent (0 while a sample is built outside the host). */
+    sequence: z.number().int().min(0),
+  })
+  .strict()
+  .refine(v => v.step <= v.totalSteps, { message: "step exceeds totalSteps" });
+export type SampleKind = z.infer<typeof sampleKindSchema>;
+export type SampleProgress = z.infer<typeof sampleProgressSchema>;
+
 export type RpcPingFrame = { kind: "ping"; ts: number };
 export type RpcPongFrame = { kind: "pong"; ts: number };
 export type RpcFrame = RpcReqFrame | RpcResFrame | RpcEvtFrame | RpcPingFrame | RpcPongFrame;

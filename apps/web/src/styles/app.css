@@ -842,6 +842,26 @@ html[data-desktop="darwin"] .topbar {
   justify-self: start;
   min-height: 32px;
 }
+.tutorial button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* UX-01 (#80): stage line of the tutorial sample that is opening. */
+.sample-progress {
+  grid-column: 1/-1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.sample-progress-stage {
+  color: var(--text-primary);
+}
+.sample-progress-hint {
+  flex-basis: 100%;
+}
 .project-tools,
 .attempt-open {
   display: flex;

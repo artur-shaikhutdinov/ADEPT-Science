@@ -172,6 +172,32 @@ try {
     }
     await win.state(s => !s.strip?.arrows, "overflow controls removed");
     console.log("PASS active and background tabs, permanent chat");
+    // UX-01 (#80): opening a tutorial shows its own stage and blocks only the other tutorial Open buttons.
+    await win.run("setZoom", 1);
+    await win.state(s => s.tutorials?.length === 3 && s.tutorials.every(t => t.disabled === false), "tutorials ready");
+    await win.run("click", "open-manuscript");
+    const opening = await win.state(
+      s => s.tutorials?.[2]?.busy && s.tutorials[2].stage === "Preparing the project",
+      "manuscript opening",
+    );
+    assert.deepEqual(
+      opening.tutorials.map(t => [t.busy, t.disabled]),
+      [
+        [false, true],
+        [false, true],
+        [true, true],
+      ],
+    );
+    assert(opening.tutorials.slice(0, 2).every(t => t.stage === null));
+    assert.equal(opening.sampleAnnounce, "Preparing the project");
+    assert(opening.projectTools.length >= 2 && opening.projectTools.every(b => !b.disabled), JSON.stringify(opening));
+    const opened = await win.state(s => !s.tutorials?.some(t => t.busy) && !s.sampleAnnounce, "manuscript opened");
+    assert.equal(opened.alert, null);
+    assert(
+      opened.tutorials.every(t => t.disabled === false && t.stage === null),
+      JSON.stringify(opened.tutorials),
+    );
+    console.log("PASS tutorial progress on its own card");
   } finally {
     await win.close();
   }

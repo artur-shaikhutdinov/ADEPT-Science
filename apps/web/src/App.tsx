@@ -21,6 +21,7 @@ import {
   type ProposedPlan,
   type Receipt,
   type ResearchThread,
+  type SampleKind,
   type ThreadTriageBucket,
   type WorkspaceDiffResult,
   type WorkspaceFileEntry,
@@ -65,6 +66,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
+import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import {
   buildDecisionEntry,
   DecisionHold,
@@ -173,6 +175,9 @@ function AppInner() {
   const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
+  const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
+  const sampleOpeningRef = React.useRef(false);
   const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
 
   const setAlert = React.useCallback((text: string, pid?: string | null) => {
@@ -2342,23 +2347,52 @@ function AppInner() {
     [handleLoadModels, setAlert],
   );
 
-  const handleOpenOscillatorSample = async () => {
+  /**
+   * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
+   * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
+   * unless the user opened another project or put a review decision on hold meanwhile (both stay usable while it opens):
+   * then the sample is only listed, so it neither takes the window back nor drops that decision.
+   */
+  const openSample = async (kind: SampleKind, load: (projectId: string) => Promise<void>) => {
     const client = clientRef.current;
-    if (!client) return;
-    setBusy(true);
+    if (!client || sampleOpeningRef.current) return;
+    sampleOpeningRef.current = true;
+    const progressId = newProgressId();
+    setSampleOpening({ kind, progress: null, loading: false, startedAt: Date.now() });
     setAlert("");
     dropHeldDecisionForSwitch(null);
+    const startedIn = activeProjectRef.current;
+    const off = client.onEvent(frame => {
+      const progress = parseSampleProgress(frame, progressId);
+      if (progress)
+        setSampleOpening(prev => (prev && prev.kind === kind && !prev.loading ? { ...prev, progress } : prev));
+    });
     try {
-      const sample = await client.request<{
-        projectId: string;
-        root: string;
-        alreadyInitialized?: boolean;
-      }>("host.sample.open", {
-        sampleId: "oscillator",
-      });
-      await subscribeToProject(sample.projectId);
-      await Promise.all([refreshProjectState(sample.projectId), refreshInbox()]);
-      const sampleSlice = useAppStore.getState().getSlice(sample.projectId);
+      const opened = await client.request<{ projectId: string }>("host.sample.open", { kind, progressId });
+      off();
+      const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
+      if (switchedAway || decisionHoldRef.current?.current) {
+        const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
+        setProjects(list.projects ?? []);
+        setNotice(t("welcome.sampleReadyBackground"));
+        return;
+      }
+      setSampleOpening(prev => (prev ? { ...prev, loading: true } : prev));
+      await load(opened.projectId);
+    } catch (err) {
+      setAlert((err as Error).message);
+    } finally {
+      off();
+      sampleOpeningRef.current = false;
+      setSampleOpening(null);
+    }
+  };
+
+  const handleOpenOscillatorSample = () =>
+    openSample("oscillator", async projectId => {
+      await subscribeToProject(projectId);
+      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
+      const sampleSlice = useAppStore.getState().getSlice(projectId);
       const sampleThreadId = sampleSlice.activeThreadId;
       const sampleThread = sampleSlice.threads.find(th => th.threadId === sampleThreadId);
       const alreadyHasCard = Boolean(
@@ -2370,7 +2404,7 @@ function AppInner() {
         ),
       );
       if (!alreadyHasCard) {
-        persistThreadItems(sample.projectId, sampleThreadId, prev => [
+        persistThreadItems(projectId, sampleThreadId, prev => [
           ...prev,
           {
             id: "oscillator-sample-card",
@@ -2384,12 +2418,7 @@ function AppInner() {
           },
         ]);
       }
-    } catch (err) {
-      setAlert((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const [importSignal, beginImport] = React.useState(0);
   const openImport = () => {
@@ -2754,17 +2783,13 @@ function AppInner() {
                 setStreamItems(th.items);
               }
             }}
-            openGallery={async (kind = "gallery") => {
-              dropHeldDecisionForSwitch(null);
-              try {
-                const p = await clientRef.current.request<any>("host.sample.open", { kind });
-                await subscribeToProject(p.projectId);
-                await refreshProjectState(p.projectId);
+            openGallery={(kind: "gallery" | "manuscript" = "gallery") =>
+              openSample(kind, async projectId => {
+                await subscribeToProject(projectId);
+                await refreshProjectState(projectId);
                 setRightRailOpen(true);
-              } catch (e) {
-                setAlert(e.message);
-              }
-            }}
+              })
+            }
           >
             <div className="workspace-body">
               {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
@@ -2987,6 +3012,7 @@ function AppInner() {
                     activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
                   )}
                   busy={busy}
+                  sampleOpening={sampleOpening}
                   connected={connection === "connected"}
                   openModelPickerSeq={openModelPickerSeq}
                   items={streamItems}

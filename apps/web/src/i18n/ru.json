@@ -656,5 +656,13 @@
   "decision.legacyRejectCleared": "Хост отклонил ожидающее отклонение {candidate} (запрос {requestId}): у него нет причины. Запись удалена: отклоните ещё раз, указав причину.",
   "decision.holdAnnounceAccepted": "{candidate} будет принят и опубликован через {seconds} с, если не нажать «Отменить».",
   "decision.holdAnnounceRejected": "{candidate} будет отклонён через {seconds} с, если не нажать «Отменить».",
-  "decision.droppedNotActive": "Решение по {candidate} не отправлено, потому что его проект больше не открыт."
+  "decision.droppedNotActive": "Решение по {candidate} не отправлено, потому что его проект больше не открыт.",
+  "welcome.sampleOpening": "Открывается…",
+  "welcome.sampleStagePreparing": "Подготовка проекта",
+  "welcome.sampleStageRun": "Расчёт {attempt} ({step}/{total})",
+  "welcome.sampleStageCalibration": "Калибровка {attempt} ({step}/{total})",
+  "welcome.sampleStageLoading": "Загрузка проекта",
+  "welcome.sampleElapsed": "{seconds} с",
+  "welcome.sampleBackground": "Работа продолжится, даже если вы переключитесь на другое.",
+  "welcome.sampleReadyBackground": "Учебный проект готов. Откройте его в списке «Недавние проекты»."
 }
