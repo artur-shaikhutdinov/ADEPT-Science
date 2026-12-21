@@ -87,8 +87,9 @@ These come from the architecture decisions; a pull request that breaks one will 
   writer per project.
 - **Localization:** every user-facing string goes into both `apps/web/src/i18n/en.json` and `ru.json`, never an inline
   `locale === "ru"` check.
-- **README:** the `# User Stories` section of `README.md` stays intact. Milestone notes and the status table are kept
-  up to date by the maintainer.
+- **README:** the `# User Stories` section of `README.md` stays intact. Update the milestone row of the status table in
+  the same pull request: add the PR number and a short note on what it delivers, with `closes #N` for the issues it
+  closes. The squash commit SHA is not known before the merge, so leave it out.
 - **Docs:** architecture and slice reports are kept in English and Russian. If your change affects one, say so in the
   pull request.
 
