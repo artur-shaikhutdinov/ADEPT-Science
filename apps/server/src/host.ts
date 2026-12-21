@@ -253,10 +253,17 @@ export class HostServer {
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
   private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
-  /** UX-01: the open of each sample kind that is in flight; a second caller awaits it instead of racing it. */
+  /**
+   * UX-01: the open of each sample kind that is in flight. A second caller awaits the same promise instead of racing it,
+   * gets the last progress frame at once and every later one (one listener per caller that asked for progress).
+   */
   private readonly sampleOpens = new Map<
     SampleKind,
-    Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>
+    {
+      promise: Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>;
+      last: Omit<SampleProgress, "sample"> | null;
+      listeners: Set<(frame: Omit<SampleProgress, "sample">) => void>;
+    }
   >();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
@@ -1337,26 +1344,42 @@ export class HostServer {
           throw new ServiceError("INVALID_REQUEST", "progressId must be 1-64 characters of [A-Za-z0-9_-]");
         }
         const progressId = p.progressId as string | undefined;
-        const progress = (frame: Omit<SampleProgress, "sample">) => {
-          if (progressId) {
-            conn.send({
-              kind: "evt",
-              streamId: progressId,
-              topic: SAMPLE_PROGRESS_TOPIC,
-              provisional: true,
-              payload: { sample: kind, ...frame } satisfies SampleProgress,
-            });
-          }
-        };
-        // A second caller while a sample is opening (another window, a retry after reconnect) awaits the same open
+        // This caller's frames go to its own connection only, under its own progressId.
+        const listener = progressId
+          ? (frame: Omit<SampleProgress, "sample">) =>
+              conn.send({
+                kind: "evt",
+                streamId: progressId,
+                topic: SAMPLE_PROGRESS_TOPIC,
+                provisional: true,
+                payload: { sample: kind, ...frame } satisfies SampleProgress,
+              })
+          : null;
+        // A second caller while a sample is opening (another window, a retry after reconnect) joins the same open
         // instead of racing it: the oscillator would otherwise return a partial summary, the others a failed rename.
-        const inFlight = this.sampleOpens.get(kind);
-        let opened: { projectId: string; root: string; alreadyInitialized?: boolean };
-        if (inFlight) {
-          progress({ stage: "preparing", step: 0, totalSteps: kind === "oscillator" ? 4 : 1, sequence: 0 });
-          opened = await inFlight;
+        let entry = this.sampleOpens.get(kind);
+        if (entry) {
+          if (listener) {
+            entry.listeners.add(listener);
+            if (entry.last) listener(entry.last);
+          }
         } else {
-          const work = (async () => {
+          const fresh: NonNullable<typeof entry> = {
+            promise: Promise.resolve({ projectId: "", root: "" }),
+            last: null,
+            listeners: new Set(listener ? [listener] : []),
+          };
+          const progress = (frame: Omit<SampleProgress, "sample">) => {
+            fresh.last = frame;
+            for (const send of fresh.listeners) {
+              try {
+                send(frame);
+              } catch {
+                // A caller that went away must not stop the open for the others.
+              }
+            }
+          };
+          fresh.promise = (async () => {
             if (kind === "manuscript") {
               const root = path.join(this.hostDir, "samples", "linked-manuscript-lab");
               progress({ stage: "preparing", step: 0, totalSteps: 1, sequence: 0 });
@@ -1464,12 +1487,19 @@ export class HostServer {
             }
             return { projectId: rt.projectId, root: rt.root, alreadyInitialized };
           })();
-          this.sampleOpens.set(kind, work);
-          try {
-            opened = await work;
-          } finally {
-            if (this.sampleOpens.get(kind) === work) this.sampleOpens.delete(kind);
-          }
+          this.sampleOpens.set(kind, fresh);
+          // Cleared when the open ends either way, so a failed open never blocks the next one.
+          void fresh.promise.then(
+            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
+            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
+          );
+          entry = fresh;
+        }
+        let opened: { projectId: string; root: string; alreadyInitialized?: boolean };
+        try {
+          opened = await entry.promise;
+        } finally {
+          if (listener) entry.listeners.delete(listener);
         }
         if (kind !== "oscillator") return { projectId: opened.projectId, root: opened.root };
         const rt = this.requireProject(opened.projectId);
