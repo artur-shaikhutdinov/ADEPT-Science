@@ -54,6 +54,8 @@ type Props = {
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
+  /** Closes a project in the host (FUN-03): it leaves the reopen set and stays in recents. */
+  onCloseProject: (projectId: string) => void;
   onSelectThread: (threadId: string) => void;
   onCreateThread: () => void;
   onSetThreadTriage: (threadId: string, triage: ThreadTriageBucket) => void;
@@ -165,21 +167,40 @@ export function LeftRail(props: Props) {
               )}
             </div>
           </div>
-          {props.projects.map(p => (
-            <button
-              key={p.projectId}
-              type="button"
-              className={`list-item ${p.projectId === props.activeProjectId ? "active" : ""}`}
-              onClick={() => props.onSelectProject(p.projectId)}
-              title={p.root}
-              data-testid={`project-item-${p.projectId}`}
-            >
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {formatProjectDisplayName(p.root, props.projects)}
-              </span>
-              <span className="pill mono">{p.sequence}</span>
-            </button>
-          ))}
+          {props.projects.map(p => {
+            const name = formatProjectDisplayName(p.root, props.projects);
+            const closeLabel = t("rail.closeProject", { name });
+            return (
+              <div
+                key={p.projectId}
+                className={`list-item thread-row ${p.projectId === props.activeProjectId ? "active" : ""}`}
+                data-testid={`project-item-${p.projectId}`}
+              >
+                <button
+                  type="button"
+                  className="ghost thread-select-btn"
+                  onClick={() => props.onSelectProject(p.projectId)}
+                  title={p.root}
+                  data-testid={`project-select-${p.projectId}`}
+                >
+                  <span className="thread-title">{name}</span>
+                  <span className="pill mono">{p.sequence}</span>
+                </button>
+                <div className="thread-actions">
+                  <button
+                    type="button"
+                    className="ghost icon-only"
+                    title={closeLabel}
+                    aria-label={closeLabel}
+                    onClick={() => props.onCloseProject(p.projectId)}
+                    data-testid={`project-close-${p.projectId}`}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </section>
 
         <section data-testid="thread-triage-sidebar">

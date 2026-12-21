@@ -20,6 +20,7 @@ import type {
   ApprovalDecision,
   HarnessModelsResult,
   HarnessProfile,
+  HostRecentProject,
   PermissionMode,
   ThreadMessageItem,
   WorkspaceFileEntry,
@@ -39,6 +40,8 @@ export type WorkbenchItem = ThreadMessageItem;
 type Props = {
   locale: Locale;
   projects: ProjectSummaryItem[];
+  /** Host recents (FUN-03), most recently used first, including closed projects. */
+  recentProjects: HostRecentProject[];
   activeProjectId: string | null;
   harnesses: HarnessProfile[];
   probeMap: Record<string, { cliStatus: string; authStatus: string }>;
@@ -74,6 +77,8 @@ type Props = {
   onDecideApproval: (approvalId: string, decision: ApprovalDecision) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
+  /** Selects an open recent, or reopens a closed one (it must still exist). */
+  onOpenRecent: (entry: HostRecentProject) => void;
   onCreateThread: () => void;
   onOpenSampleProject: () => void;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
@@ -104,6 +109,9 @@ type Props = {
   onVerifyStore: () => void;
   onOpenEvidence: (attemptId: string) => void;
 };
+
+/** How many host recents the welcome screen lists. */
+const RECENT_LIMIT = 8;
 
 function baseName(p: string): string {
   const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -287,23 +295,36 @@ export function CenterStage(props: Props) {
                 </button>
               </div>
 
-              {props.projects.length > 0 && (
-                <div className="welcome-section">
+              {props.recentProjects.length > 0 && (
+                <div className="welcome-section" data-testid="recent-projects">
                   <div className="welcome-section-title">{t("welcome.recentProjects")}</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {props.projects.slice(0, 5).map(p => (
-                      <button
-                        key={p.projectId}
-                        type="button"
-                        className={`list-item ${p.projectId === props.activeProjectId ? "active" : ""}`}
-                        onClick={() => props.onSelectProject(p.projectId)}
-                      >
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {baseName(p.root)}
-                        </span>
-                        <span className="pill mono">{t("topbar.eventCount", { seq: p.sequence })}</span>
-                      </button>
-                    ))}
+                    {props.recentProjects.slice(0, RECENT_LIMIT).map(r => {
+                      const open = r.isOpen ? props.projects.find(p => p.projectId === r.projectId) : undefined;
+                      const status = open
+                        ? t("topbar.eventCount", { seq: open.sequence })
+                        : r.available
+                          ? t("recent.closed")
+                          : t("recent.unavailable");
+                      return (
+                        <button
+                          key={r.projectId}
+                          type="button"
+                          className={`list-item ${r.projectId === props.activeProjectId ? "active" : ""}`}
+                          disabled={!r.available}
+                          title={r.available ? r.root : t("recent.unavailableTitle", { root: r.root })}
+                          onClick={() => props.onOpenRecent(r)}
+                          data-testid={`recent-project-${r.projectId}`}
+                          data-open={r.isOpen ? "true" : "false"}
+                          data-available={r.available ? "true" : "false"}
+                        >
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {baseName(r.root)}
+                          </span>
+                          <span className={`pill ${r.isOpen ? "mono" : r.available ? "" : "warn"}`}>{status}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
