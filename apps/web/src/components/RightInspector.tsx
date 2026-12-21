@@ -39,7 +39,7 @@ import {
   type DerivedScientificStatuses,
 } from "../lib/scientificStatus.ts";
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
-import { DecisionConfirm, DecisionHoldBar } from "./DecisionConfirm.tsx";
+import { DecisionConfirm, focusDecisionControl } from "./DecisionConfirm.tsx";
 import type { HeldDecision } from "../lib/reviewDecision.ts";
 import { ProvenanceGraph, type GraphDepth } from "./ProvenanceGraph.tsx";
 
@@ -105,12 +105,13 @@ type Props = {
   busy: boolean;
   connected: boolean;
   outbox: ClientOutboxEntry[];
-  /** FUN-02: called when the user confirms a decision; returns false if it was not taken (nothing is held). */
-  onDecideReview: (candidate: string, decision: Decision) => boolean;
-  /** FUN-02: the confirmed decision in its 10 s hold, not yet written to the outbox or sent. */
+  /**
+   * FUN-02: called when the user confirms a decision; returns false if it was not taken (nothing is held).
+   * `returnFocusTo` is the data-testid of the button that opened the confirm step, for focus after the hold.
+   */
+  onDecideReview: (candidate: string, decision: Decision, returnFocusTo: string) => boolean;
+  /** FUN-02: the confirmed decision in its 10 s hold (its Undo bar is rendered by App, outside this rail). */
   heldDecision: HeldDecision | null;
-  onUndoDecision: () => void;
-  onSendDecisionNow: () => void;
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
   onLoadEvidence: (attemptId: string) => void;
   onDecideObjection: (
@@ -189,6 +190,11 @@ function formatReceipt(locale: Locale, r: Receipt): string {
 }
 
 type ConfirmTarget = { candidate: string; decision: Decision; place: "card" | "sticky" };
+
+function triggerTestId(t: ConfirmTarget): string {
+  const verb = t.decision === "Accepted" ? "accept" : "reject";
+  return t.place === "card" ? `review-${verb}-${t.candidate}` : `selected-${verb}-${t.candidate}`;
+}
 
 function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificStatuses }) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v);
@@ -301,9 +307,13 @@ export function RightInspector(props: Props) {
         onChangeReason={value => props.onChangeReason(candidate, value)}
         canConfirm={canDecide}
         onConfirm={() => {
-          if (props.onDecideReview(candidate, confirming.decision)) setConfirming(null);
+          if (props.onDecideReview(candidate, confirming.decision, triggerTestId(confirming))) setConfirming(null);
         }}
-        onCancel={() => setConfirming(null)}
+        onCancel={() => {
+          const trigger = triggerTestId(confirming);
+          setConfirming(null);
+          focusDecisionControl(trigger, candidate);
+        }}
       />
     ) : null;
 
@@ -573,15 +583,6 @@ export function RightInspector(props: Props) {
           </section>
         )}
 
-        {props.heldDecision && (
-          <DecisionHoldBar
-            locale={props.locale}
-            held={props.heldDecision}
-            onUndo={props.onUndoDecision}
-            onSendNow={props.onSendDecisionNow}
-          />
-        )}
-
         {props.outbox.length > 0 && (
           <section aria-label="Pending review" className="banner warn" data-testid="outbox-pending">
             <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
@@ -714,6 +715,7 @@ export function RightInspector(props: Props) {
                       key={r.id}
                       className={`attempt-card ${isSelected ? "attempt-card-selected" : ""}`}
                       data-testid={`attempt-card-${r.id}`}
+                      tabIndex={-1}
                     >
                       <h2>
                         <span className="row">

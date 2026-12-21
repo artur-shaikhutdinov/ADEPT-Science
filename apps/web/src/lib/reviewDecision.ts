@@ -202,3 +202,41 @@ export class DecisionHold {
     for (const listener of this.listeners) listener(this.held);
   }
 }
+
+/**
+ * Sends review decisions one at a time. A decision that becomes ready while another is in flight (a hold that expires
+ * during an outbox retry, say) is queued and sent afterwards, in order, instead of being dropped. The same request is
+ * queued at most once.
+ */
+export class SerialReviewSender {
+  private busy = false;
+  private readonly queue: Array<{ entry: ClientOutboxEntry; isRetry: boolean }> = [];
+  private readonly send: (entry: ClientOutboxEntry, isRetry: boolean) => Promise<void>;
+
+  constructor(send: (entry: ClientOutboxEntry, isRetry: boolean) => Promise<void>) {
+    this.send = send;
+  }
+
+  get sending(): boolean {
+    return this.busy;
+  }
+
+  get queued(): readonly ClientOutboxEntry[] {
+    return this.queue.map(q => q.entry);
+  }
+
+  async submit(entry: ClientOutboxEntry, isRetry = false): Promise<void> {
+    if (this.busy) {
+      if (!this.queue.some(q => q.entry.requestId === entry.requestId)) this.queue.push({ entry, isRetry });
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.send(entry, isRetry);
+    } finally {
+      this.busy = false;
+      const next = this.queue.shift();
+      if (next) void this.submit(next.entry, next.isRetry);
+    }
+  }
+}

@@ -653,5 +653,8 @@
   "decision.sendNow": "Send now",
   "decision.undone": "Decision on {candidate} undone. Nothing was sent.",
   "decision.droppedOnSwitch": "Your decision on {candidate} was not sent because you switched project.",
-  "decision.legacyRejectCleared": "The host refused the pending rejection of {candidate} (request {requestId}) because it has no reason. It was removed: reject again with a reason."
+  "decision.legacyRejectCleared": "The host refused the pending rejection of {candidate} (request {requestId}) because it has no reason. It was removed: reject again with a reason.",
+  "decision.holdAnnounceAccepted": "{candidate} will be accepted and published in {seconds} s unless you press Undo.",
+  "decision.holdAnnounceRejected": "{candidate} will be rejected in {seconds} s unless you press Undo.",
+  "decision.droppedNotActive": "Your decision on {candidate} was not sent because its project is no longer open."
 }

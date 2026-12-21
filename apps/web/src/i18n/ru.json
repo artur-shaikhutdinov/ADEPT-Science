@@ -653,5 +653,8 @@
   "decision.sendNow": "Отправить сейчас",
   "decision.undone": "Решение по {candidate} отменено. Ничего не отправлено.",
   "decision.droppedOnSwitch": "Решение по {candidate} не отправлено, потому что вы переключили проект.",
-  "decision.legacyRejectCleared": "Хост отклонил ожидающее отклонение {candidate} (запрос {requestId}): у него нет причины. Запись удалена: отклоните ещё раз, указав причину."
+  "decision.legacyRejectCleared": "Хост отклонил ожидающее отклонение {candidate} (запрос {requestId}): у него нет причины. Запись удалена: отклоните ещё раз, указав причину.",
+  "decision.holdAnnounceAccepted": "{candidate} будет принят и опубликован через {seconds} с, если не нажать «Отменить».",
+  "decision.holdAnnounceRejected": "{candidate} будет отклонён через {seconds} с, если не нажать «Отменить».",
+  "decision.droppedNotActive": "Решение по {candidate} не отправлено, потому что его проект больше не открыт."
 }
