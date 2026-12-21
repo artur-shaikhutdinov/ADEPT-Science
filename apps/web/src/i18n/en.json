@@ -5,6 +5,7 @@
   "status.connecting": "Connecting…",
   "status.reconnecting": "Reconnecting",
   "status.disconnected": "Disconnected",
+  "outbox.memoryOnly": "Pending review decisions are kept in memory only, because this window cannot use its local database ({reason}). A decision is lost if the window closes before the host confirms it.",
   "topbar.eventCount": "Event {seq}",
   "topbar.commandPalette": "Commands",
   "topbar.runOscillator": "Run oscillator",

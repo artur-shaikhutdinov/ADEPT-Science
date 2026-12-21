@@ -100,6 +100,7 @@ function controls(action, payload) {
   return {
     sequence: byId("event-counter")?.textContent?.trim() ?? "",
     connection: byId("connection-status")?.textContent?.trim() ?? "",
+    outboxMemoryWarning: byId("outbox-memory-warning")?.textContent?.trim() ?? "",
     card: card?.innerText ?? "",
     alert: document.querySelector("[role=alert]")?.textContent ?? null,
     status: [...document.querySelectorAll("[role=status]")].map(el => el.textContent),

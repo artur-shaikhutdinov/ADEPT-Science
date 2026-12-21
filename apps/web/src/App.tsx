@@ -25,7 +25,14 @@ import {
 } from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
-import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./store/outbox.ts";
+import {
+  clearOutboxEntry,
+  getOutboxStorage,
+  listOutboxEntries,
+  saveOutboxEntry,
+  subscribeOutboxStorage,
+  type OutboxStorage,
+} from "./store/outbox.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
@@ -136,6 +143,8 @@ function AppInner() {
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
+  const [outboxStorage, setOutboxStorage] = React.useState<OutboxStorage>(getOutboxStorage);
+  React.useEffect(() => subscribeOutboxStorage(setOutboxStorage), []);
   const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -2374,6 +2383,16 @@ function AppInner() {
           {connectionError && (
             <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }}>
               {t("status.reconnecting")} · {connectionError}
+            </div>
+          )}
+          {outboxStorage.mode === "memory" && (
+            <div
+              role="status"
+              className="banner warn"
+              style={{ margin: "6px 12px 0" }}
+              data-testid="outbox-memory-warning"
+            >
+              {t("outbox.memoryOnly", { reason: outboxStorage.reason })}
             </div>
           )}
           {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (

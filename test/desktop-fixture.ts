@@ -60,6 +60,23 @@ export async function hostCall(
   }
 }
 
+/**
+ * On Linux, Chromium converts file paths with the process locale. Under a non-UTF-8 locale such as `C` (common in
+ * containers), a profile path with non-ASCII characters (these suites use Cyrillic temporary directories on purpose)
+ * cannot be converted: IndexedDB and Local Storage then fail with "Internal error opening backing store" and every
+ * step that needs them fails (FUN-01, #57). The suites test the app, not the container's locale, so the Electron child
+ * gets `C.UTF-8` in that case. The app itself falls back to an in-memory outbox and warns (apps/web/src/store/outbox.ts).
+ */
+export function utf8LocaleForChromium(env: Record<string, string | undefined>): Record<string, string> {
+  if (process.platform !== "linux") return {};
+  const effective = env.LC_ALL || env.LC_CTYPE || env.LANG || "";
+  if (/utf-?8/i.test(effective)) return {};
+  console.error(
+    `Electron suites: locale "${effective || "unset"}" is not UTF-8; starting Electron with LC_ALL=C.UTF-8`,
+  );
+  return { LC_ALL: "C.UTF-8" };
+}
+
 export async function desktop(
   profile: string,
   project: string,
@@ -77,6 +94,7 @@ export async function desktop(
     ...(opts.token ? { ADEPT_HOST_TOKEN: opts.token } : {}),
   };
   delete env.ELECTRON_RUN_AS_NODE;
+  Object.assign(env, utf8LocaleForChromium(env));
   const electron = createRequire(import.meta.url)("electron");
   const child = spawn(electron, [path.resolve("test/desktop-driver.cjs")], {
     env: env as NodeJS.ProcessEnv,
@@ -122,6 +140,25 @@ export async function desktop(
       await exited;
     },
   };
+}
+
+/**
+ * Remove a suite's temporary directory. When the suite failed and ADEPT_FAILED_ARTIFACTS names a directory (CI sets it),
+ * copy it there first, so the Electron profile (IndexedDB, Local Storage, logs), the host directory and the project can
+ * be inspected after the run (FUN-01, #57).
+ */
+export function removeTestDir(dir: string, failed: boolean) {
+  const keep = process.env.ADEPT_FAILED_ARTIFACTS;
+  if (failed && keep) {
+    try {
+      const target = path.join(keep, path.basename(dir));
+      fs.cpSync(dir, target, { recursive: true, force: true, verbatimSymlinks: true });
+      console.error(`Kept the failed suite's files in ${target}`);
+    } catch (err) {
+      console.error(`Could not keep the failed suite's files: ${(err as Error).message}`);
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
 }
 
 // Protocol-v1 WS + IPC relay forwarding frames to the real HostServer in hostDir.
