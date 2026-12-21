@@ -695,6 +695,22 @@ export type HarnessProbeResult = {
 };
 
 export type ApprovalDecision = "allow-once" | "allow-session" | "deny" | "revoked";
+
+/** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
+export type ApprovalHistoryItem = {
+  approvalId: string;
+  sessionId: string;
+  turnId: string;
+  threadId?: string;
+  toolName: string;
+  summary: string;
+  permissionMode: PermissionMode;
+  requestedAt?: string;
+  decision?: ApprovalDecision;
+  reason?: string;
+  decidedBy?: string;
+  decidedAt?: string;
+};
 export type TurnOutcome = "completed" | "cancelled" | "failed" | "stop_unconfirmed";
 
 export type TokenUsage = {
@@ -1407,6 +1423,8 @@ export type ThreadMessageItem = {
   errorCode?: string;
   retryContext?: { prompt: string; mode: "plan" | "research" | "review" };
   modelProvenance?: ModelProvenance;
+  /** Host turn of an assistant card, once known; approvals of this turn are shown with the card (UX-02). */
+  turnId?: string;
 };
 
 export type ResearchThread = {
