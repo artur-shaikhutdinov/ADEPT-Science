@@ -2016,21 +2016,26 @@ function AppInner() {
     const client = clientRef.current;
     if (!client || !entry.available) return;
     if (entry.isOpen) {
-      await subscribeToProject(entry.projectId);
+      // A sample that became ready in the background still finishes its open here (UX-01).
+      await selectProject(entry.projectId);
       return;
     }
+    // Closed samples reopen like their tutorial card: one open at a time, with progress (UX-01).
     if (entry.sampleKind === "oscillator") {
       await handleOpenOscillatorSample();
       return;
     }
+    if (entry.sampleKind) {
+      await openGallerySample(entry.sampleKind);
+      await refreshProjectList();
+      return;
+    }
     try {
-      const opened = entry.sampleKind
-        ? await client.request<{ projectId: string }>("host.sample.open", { kind: entry.sampleKind })
-        : await client.request<{ projectId: string }>("host.projects.open", {
-            root: entry.root,
-            mustExist: true,
-            expectedProjectId: entry.projectId,
-          });
+      const opened = await client.request<{ projectId: string }>("host.projects.open", {
+        root: entry.root,
+        mustExist: true,
+        expectedProjectId: entry.projectId,
+      });
       await subscribeToProject(opened.projectId);
     } catch (err) {
       setAlert((err as Error).message);
@@ -2050,12 +2055,14 @@ function AppInner() {
     }
     useAppStore.getState().setProjectStreamIds(projectId, []);
     seqByProjectRef.current.delete(projectId);
+    // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
+    pendingSampleLoadsRef.current.delete(projectId);
     const list = await client.request<ProjectsListResult>("host.projects.list").catch(() => null);
     if (list) applyProjectList(list);
     if (activeProjectRef.current !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
     if (next) {
-      await subscribeToProject(next);
+      await selectProject(next);
     } else {
       activeProjectRef.current = null;
       setActiveProjectId(null);
@@ -2423,6 +2430,13 @@ function AppInner() {
       setSampleOpening(null);
     }
   };
+
+  const openGallerySample = (kind: "gallery" | "manuscript") =>
+    openSample(kind, async projectId => {
+      await subscribeToProject(projectId);
+      await refreshProjectState(projectId);
+      setRightRailOpen(true);
+    });
 
   const handleOpenOscillatorSample = () =>
     openSample("oscillator", async projectId => {
@@ -2825,13 +2839,7 @@ function AppInner() {
                 setStreamItems(th.items);
               }
             }}
-            openGallery={(kind: "gallery" | "manuscript" = "gallery") =>
-              openSample(kind, async projectId => {
-                await subscribeToProject(projectId);
-                await refreshProjectState(projectId);
-                setRightRailOpen(true);
-              })
-            }
+            openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
             <div className="workspace-body">
               {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (

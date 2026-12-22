@@ -2044,7 +2044,8 @@ export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
  */
 export const MAX_REGISTRY_OPEN_PROJECTS = 32;
 export const MAX_RECENT_PROJECTS = 20;
-export const sampleProjectKindSchema = z.enum(["oscillator", "manuscript", "gallery"]);
+/** The same three samples as host.sample.open and its progress frames (UX-01). */
+export const sampleProjectKindSchema = sampleKindSchema;
 export type SampleProjectKind = z.infer<typeof sampleProjectKindSchema>;
 
 const registryProjectIdSchema = z.string().regex(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);

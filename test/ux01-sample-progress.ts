@@ -57,7 +57,7 @@ try {
 
     // 2. Oscillator on a fresh host: real stages reach the card; the other Open buttons and the isolated oscillator run
     //    are blocked; Verify and Import data stay usable.
-    await win.run("click", "project-item-" + userProject);
+    await win.run("click", "project-select-" + userProject);
     await win.state(s => s.activeProject === userProject && idle(s), "back to the empty project");
     await win.run("click", "btn-open-sample-project");
     const computing = await win.state(
@@ -78,7 +78,7 @@ try {
     assert.deepEqual(menu.runOscillator, { disabled: true, reason: BLOCKED });
     await win.run("click", "btn-scientific-actions");
     // 3. The user moves on while it builds: switching to another project leaves the sample to finish in the background.
-    await win.run("click", "project-item-" + manuscriptProject);
+    await win.run("click", "project-select-" + manuscriptProject);
     const background = await win.state(s => s.sampleReadyNotice, "sample ready in the background");
     assert.equal(background.activeProject, manuscriptProject, "the sample did not take the window back");
     assert.ok(
@@ -105,7 +105,7 @@ try {
     const good = fs.readFileSync(marker, "utf8");
     fs.writeFileSync(marker, JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: false }));
     try {
-      await win.run("click", "project-item-" + userProject);
+      await win.run("click", "project-select-" + userProject);
       await win.state(s => s.activeProject === userProject && idle(s), "back to the empty project again");
       await win.run("click", "btn-open-sample-project");
       const failedOpen = await win.state(s => s.alert?.includes("Unmanaged sample"), "host error shown");
