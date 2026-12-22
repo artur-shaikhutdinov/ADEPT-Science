@@ -71,11 +71,14 @@ retry it until it passes and stay silent.
 - **TypeScript** (`pnpm typecheck`, which runs `tsc -b`): `tsconfig.base.json` holds the shared options. Every package
   and app, and `src/`, `scripts/` and `test/`, has its own `tsconfig.json` with project references, and the root
   `tsconfig.json` lists them all. Strictness is raised the same way as the lint rules: a project that reached it sets
-  `"strict": true` in its own `tsconfig.json` (now every package and `apps/desktop`), so CI fails if it regresses.
-  Such a project also moves the lint rules above to `error`: `no-empty` and `typescript/no-explicit-any` are errors in
-  all of them. Output from vendor CLIs and the files they write is untrusted and changes between versions: parse it
-  as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without casting it to a type. A
-  new folder of TypeScript files needs a project of its own, or it is not checked. `tsc -b` writes only declarations, to
+  `"strict": true` in its own `tsconfig.json` (now every project except `apps/web` and `test/`), so CI fails if it
+  regresses. Such a project also moves the lint rules above to `error`: `no-empty` and `typescript/no-explicit-any` are
+  errors in all of them. Output from vendor CLIs and the files they write is untrusted and changes between versions:
+  parse it as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without casting it to a
+  type. In `apps/server` the params and results of host RPC methods are the one exception: `RpcParams` and `RpcResult`
+  in `apps/server/src/rpc-params.ts` stay `any` until each method gets a schema (R2, #62). Code that validates its
+  params takes `Record<string, unknown>`, and new code should not add to that boundary. A new folder of TypeScript files
+  needs a project of its own, or it is not checked. `tsc -b` writes only declarations, to
   `node_modules/.cache/tsc`; nothing reads them at runtime.
 
 ## Pull requests

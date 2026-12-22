@@ -63,7 +63,9 @@ export class HostConfigStore {
       const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
       const parsed = hostConfigSchema.safeParse(raw);
       if (parsed.success) return parsed.data;
-    } catch {}
+    } catch {
+      // An unreadable or invalid config file falls back to the defaults below (supervised mode).
+    }
     return defaultHostConfig();
   }
 
@@ -87,7 +89,9 @@ export class HostConfigStore {
       );
     }
 
-    if ((patch as any).defaultPermissionMode === "full") {
+    // The patch comes from a client: its type leaves "full" out, but a request can still send it.
+    const requested: { defaultPermissionMode?: unknown } = patch;
+    if (requested.defaultPermissionMode === "full") {
       throw new ServiceError(
         "INVALID_REQUEST",
         "Permission mode 'full' cannot be set as defaultPermissionMode; use per-session explicit elevation only",
@@ -261,7 +265,9 @@ export class HarnessDiagnosticsStore {
   private save() {
     try {
       writeAtomicJson(this.filePath, { schema: 1, records: this.records });
-    } catch {}
+    } catch {
+      // Diagnostics are advisory: the records stay in memory and the next record tries the save again.
+    }
   }
 
   recordConformance(entry: {

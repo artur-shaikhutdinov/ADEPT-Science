@@ -19,3 +19,21 @@ for (const name of ["codex", "kimi"] as const)
         );
     }
   });
+
+// Packets come from a vendor CLI (scripts/probe.ts): a method or params of an unexpected type is "other", not a throw.
+test("odd packets normalize to other", () => {
+  const odd = [
+    { id: 1, method: 5 },
+    { id: 1, method: ["item/tool/requestApproval"] },
+    { id: 1, method: { endsWith: 1 } },
+    { method: "session/update", params: null },
+    { method: "session/update", params: "agent_message_chunk" },
+    { method: "session/update", params: { update: [] } },
+    { method: "session/update", params: { update: { sessionUpdate: 1 } } },
+    {},
+  ];
+  for (const name of ["codex", "kimi"] as const)
+    for (const packet of odd)
+      // The packets are typed loosely on purpose: JSON from a CLI can hold any of these.
+      assert.equal(normalize(name, JSON.parse(JSON.stringify(packet))), "other", name + " " + JSON.stringify(packet));
+});

@@ -47,7 +47,7 @@ export function migrateArchive(archive: string, root: string) {
   );
   fs.writeFileSync(
     path.join(store, "events", "seg-000001.ndjson"),
-    data.events.map(e => JSON.stringify(e) + "\n").join(""),
+    data.events.map((e: unknown) => JSON.stringify(e) + "\n").join(""),
   );
   for (const [h, base64] of Object.entries(data.objects)) {
     const bytes = Buffer.from(String(base64), "base64");

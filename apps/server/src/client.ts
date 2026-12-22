@@ -11,6 +11,7 @@ import {
   type RpcFrame,
 } from "../../../packages/contracts/src/index.ts";
 import { hostIpcAddress, resolveHostDir } from "./host.ts";
+import type { RpcResult } from "./rpc-params.ts";
 
 export type HostTransportMode = "ipc" | "ws";
 
@@ -50,7 +51,8 @@ export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
 
 export class HostClient {
   private nextId = 0;
-  private pending = new Map<string, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  // Results are untyped until R2 (#62): see rpc-params.ts.
+  private pending = new Map<string, { ok: (v: RpcResult) => void; fail: (e: Error) => void }>();
   private eventHandlers = new Map<string, (ev: RpcEvtFrame) => void>();
   private anyEventHandlers = new Set<(ev: RpcEvtFrame) => void>();
   private sendRaw!: (text: string) => void;
@@ -66,7 +68,7 @@ export class HostClient {
       wsUrlOverride?: string;
       ipcEndpointOverride?: string;
     } = {},
-  ): Promise<{ client: HostClient; hello: any }> {
+  ): Promise<{ client: HostClient; hello: RpcResult }> {
     const dir = resolveHostDir(opts.hostDir);
     const token =
       opts.tokenOverride ??
@@ -178,10 +180,7 @@ export class HostClient {
       if (!p) return;
       this.pending.delete(frame.id);
       if (frame.ok === true) p.ok(frame.result);
-      else {
-        const errFrame = frame as { failure: { code: any; message: string; details?: unknown } };
-        p.fail(new ServiceError(errFrame.failure.code, errFrame.failure.message, errFrame.failure.details));
-      }
+      else p.fail(new ServiceError(frame.failure.code, frame.failure.message, frame.failure.details));
     } else if (frame.kind === "evt") {
       const specific = this.eventHandlers.get(frame.streamId);
       specific?.(frame);
@@ -199,7 +198,7 @@ export class HostClient {
     return () => this.anyEventHandlers.delete(fn);
   }
 
-  request<T = any>(
+  request<T = RpcResult>(
     method: string,
     params: Record<string, unknown> = {},
     meta?: { projectId?: string; requestId?: string },
@@ -270,7 +269,9 @@ export async function ensureHost(hostDir?: string): Promise<string> {
         break;
       }
     }
-  } catch {}
+  } catch {
+    // No daemon answers in this folder, or the stale one has shut down: start a new one below.
+  }
 
   const child = spawn(process.execPath, [expectedEntry, dir], {
     detached: true,

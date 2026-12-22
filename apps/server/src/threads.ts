@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isRecord } from "../../../packages/harness/src/json-field.ts";
 import {
   ServiceError,
   type ResearchThread,
@@ -27,7 +28,7 @@ export class ThreadStore {
         const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
         if (Array.isArray(parsed?.threads)) {
           this.threads = parsed.threads.filter(
-            (t: any) => t && typeof t.threadId === "string" && typeof t.title === "string",
+            (t: unknown) => isRecord(t) && typeof t.threadId === "string" && typeof t.title === "string",
           );
         }
       } catch {
@@ -55,7 +56,9 @@ export class ThreadStore {
       const tmp = this.filePath + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify({ schema: 1, projectId: this.projectId, threads: this.threads }, null, 2));
       fs.renameSync(tmp, this.filePath);
-    } catch {}
+    } catch {
+      // Best effort: the threads stay in memory and the next change tries the save again.
+    }
   }
 
   list(includeArchived = false): ResearchThread[] {

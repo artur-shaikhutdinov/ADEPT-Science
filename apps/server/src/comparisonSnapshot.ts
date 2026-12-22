@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { canonical, digest } from "../../../packages/contracts/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
+import type { ComparisonAttemptSide } from "../../../packages/contracts/src/index.ts";
+import type { snapshotEvidence } from "./paper.ts";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z.string().min(1).max(256);
@@ -14,11 +17,39 @@ export const snapshotInput = z.strictObject({
   confirmed: z.boolean().default(false),
   query: z.record(z.string(), z.unknown()).nullish(),
 });
+// The report that host.ts builds for graph.compare.v2, comparison.prepare, comparison.resolve and
+// comparison.snapshot.create; a snapshot keeps it without the full table.
+export type ComparisonReport = {
+  schema: "adept.comparison.v2";
+  ownerProjectId: string;
+  // The two resources as the request named them (validated by snapshotInput for a snapshot).
+  refs: unknown[];
+  sequence: number[];
+  statuses: (ComparisonAttemptSide | null)[];
+  allowed: boolean;
+  reason?: string;
+  quantity?: { unitsCompatible?: boolean; [key: string]: unknown };
+  query?: unknown;
+  seriesDigest?: string;
+  axes?: unknown[];
+  columns?: unknown[];
+  table?: { token: string; counts: Record<string, number>; rows: Record<string, unknown>[] };
+  evidence?: (ReturnType<typeof snapshotEvidence> | null)[];
+};
+// A report as storeSnapshot() keeps it: the first 100 differences instead of the comparison token.
+export type StoredComparison = Omit<ComparisonReport, "table" | "refs"> & {
+  refs: z.infer<typeof snapshotInput>["refs"];
+  algorithm: string;
+  direction: string;
+  confirmed: boolean;
+  table?: { counts: Record<string, number>; first100: Record<string, unknown>[] };
+};
 export function lookupSnapshot(project: Project, params: unknown) {
   const { snapshotId } = z.strictObject({ snapshotId: hash }).parse(params);
   const event = project.events.find(e => e.type === "ComparisonSnapshotCreated" && e.data.digest === snapshotId);
   if (!event) throw Error("Unknown comparison snapshot");
-  const report = JSON.parse(project.bytes(snapshotId).toString());
+  // A snapshot is a report that storeSnapshot() wrote; its digest is checked below.
+  const report = JSON.parse(project.bytes(snapshotId).toString()) as StoredComparison;
   if (report.ownerProjectId !== project.projectId || digest(canonical(report)) !== snapshotId)
     throw Error("Comparison snapshot integrity failure");
   return { snapshotId, report };
@@ -29,12 +60,17 @@ export function replaySnapshot(project: Project, requestId: string | undefined, 
   if (!event) return;
   if (
     event.type !== "ComparisonSnapshotCreated" ||
-    (event.data.data as any)?.commandDigest !== digest(canonical(input))
+    field(event.data.data, "commandDigest") !== digest(canonical(input))
   )
     throw Error("Request ID reused");
   return lookupSnapshot(project, { snapshotId: event.data.digest });
 }
-export function storeSnapshot(project: Project, requestId: string, input: z.infer<typeof snapshotInput>, result: any) {
+export function storeSnapshot(
+  project: Project,
+  requestId: string,
+  input: z.infer<typeof snapshotInput>,
+  result: Pick<ComparisonReport, "allowed" | "reason" | "quantity" | "table"> & Record<string, unknown>,
+) {
   const prior = replaySnapshot(project, requestId, input);
   if (prior) return prior;
   const { table, ...summary } = result;
@@ -71,7 +107,7 @@ export function storeSnapshot(project: Project, requestId: string, input: z.infe
       nodeId: "comparison:" + snapshotId,
       label:
         input.refs
-          .map((ref: any) => ref.attemptId || ref.datasetId)
+          .map(ref => ("attemptId" in ref ? ref.attemptId : ref.datasetId))
           .join(" ↔ ")
           .slice(0, 450) +
         " · " +

@@ -21,6 +21,9 @@ import {
 } from "../../../packages/contracts/src/paper.ts";
 import { duplicateSource, searchLibrary } from "./librarySearch.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
+import type { EventRecord } from "../../../packages/contracts/src/index.ts";
+import type { StoredComparison } from "./comparisonSnapshot.ts";
+import type { RpcParams, RpcResult } from "./rpc-params.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
 import { originalRecords } from "./bibRecords.ts";
@@ -244,21 +247,22 @@ function bib(text: string) {
     target: "@csl/list+object",
     generateGraph: false,
     strict: true,
-  }).data.map((x: any) =>
+  }).data.map(x =>
     sourceInput.parse({
       citeKey: x.id,
       title: x.title,
-      authors: x.author?.map((a: any) => a.literal || [a.family, a.given].filter(Boolean).join(", ")).join(" and "),
+      authors: x.author?.map(a => a.literal || [a.family, a.given].filter(Boolean).join(", ")).join(" and "),
       year: String(x.issued?.["date-parts"]?.[0]?.[0] ?? ""),
       journal: x["container-title"],
-      arxiv: preprints.get(x.id),
+      arxiv: typeof x.id === "string" ? preprints.get(x.id) : undefined,
       doi: x.DOI,
       url: x.URL,
-      original: originals.get(x.id) ?? new Cite(x).format("bibtex"),
+      original: (typeof x.id === "string" ? originals.get(x.id) : undefined) ?? new Cite(x).format("bibtex"),
       resolvedBibTeX: new Cite(x).format("bibtex"),
     }),
   );
 }
+type Edge = { kind: string; targetId: unknown };
 type CompiledPaper = {
   bytes: Buffer;
   hash: string;
@@ -269,24 +273,33 @@ type CompiledPaper = {
 export function paperRpc(
   project: Project,
   method: string,
-  p: Record<string, any>,
+  p: RpcParams,
   requestId?: string,
   compiled?: CompiledPaper,
-  inboxBatch?: { citations?: Map<string, any> },
+  inboxBatch?: { citations?: Map<string, EventRecord> },
   resolveProject?: (id: string) => Project | undefined,
-): any {
+): RpcResult {
   project.assertHealthy();
   const events = project.events.filter(e => publicationEvents.includes(e.type));
-  const data = (e: any) => JSON.parse(project.bytes(e.data.digest).toString());
+  // The record an event points to: the JSON object that save() (or another host writer) stored.
+  const data = (e: EventRecord) => JSON.parse(project.bytes(String(e.data.digest)).toString());
   const verifiedPeers = new Set<Project>();
-  const meta = (e: any) => e.data.data;
+  // The `data` that save() writes into each event it commits.
+  const meta = (e: EventRecord) => e.data.data as { logicalId: string; revision: number; commandDigest?: string };
   const fp = fingerprint({ method, p });
   const replay = requestId && project.events.find(e => e.requestId === requestId);
   if (replay) {
     if (meta(replay)?.commandDigest !== fp) throw new ServiceError("REQUEST_ID_REUSED", "Different request");
     return data(replay);
   }
-  function save(type: string, kind: string, id: string, obj: any, edges: any[] = [], prev?: any) {
+  function save<T extends { revision: number; title?: unknown }>(
+    type: string,
+    kind: string,
+    id: string,
+    obj: T,
+    edges: Edge[] = [],
+    prev?: EventRecord,
+  ) {
     if (!requestId) fail("requestId required");
     const revision = obj.revision;
     const nodeId = "paper:" + kind + ":" + id + ":" + revision;
@@ -305,8 +318,8 @@ export function paperRpc(
     });
     return obj;
   }
-  const sources = new Map<string, any>();
-  const docs = new Map<string, any>();
+  const sources = new Map<string, EventRecord>();
+  const docs = new Map<string, EventRecord>();
   for (const e of events) {
     if (e.data.kind === "citation") sources.set(meta(e).logicalId, e);
     if (e.data.kind === "manuscript_fragment") docs.set(meta(e).logicalId, e);
@@ -329,7 +342,8 @@ export function paperRpc(
       !!old === (method === "citation.create")
     )
       fail("Invalid source action");
-    const src = method === "citation.confirmReading" ? data(old) : { ...sourceInput.parse(p.source), read: [] };
+    // confirmReading has an `old` source: the action check above fails without one.
+    const src = method === "citation.confirmReading" && old ? data(old) : { ...sourceInput.parse(p.source), read: [] };
     if (duplicateSource(project, [...sources.values()], id, src)) conflict();
     if (method === "citation.confirmReading") src.read.push(z.string().trim().min(1).parse(p.locator));
     return save(
@@ -445,9 +459,10 @@ export function paperRpc(
     const readings = new Map<string, Set<string>>();
     for (const t of tokens) {
       if (t.type !== "cite" || !t.locator) continue;
-      const hash = byKey.get(t.key)?.data.digest;
-      if (!hash || hash !== doc.sources[t.key]) continue;
-      if (!readings.has(hash)) readings.set(hash, new Set(data(byKey.get(t.key)).read));
+      const head = byKey.get(t.key);
+      const hash = doc.sources[t.key];
+      if (!head || !hash || head.data.digest !== hash) continue;
+      if (!readings.has(hash)) readings.set(hash, new Set(data(head).read));
       if (readings.get(hash)?.has(t.locator))
         verifiedLocators.set(t.at, {
           key: t.key,
@@ -480,18 +495,19 @@ export function paperRpc(
         const event = events.find(e => e.type === "ComparisonSnapshotCreated" && e.data.digest === t.key);
         if (!event) issue("UNRESOLVED_BINDING");
         else {
-          const snapshot = data(event);
+          const snapshot: StoredComparison = data(event);
           const ru = doc.language === "ru";
           const accepted =
             snapshot.evidence?.length === 2 && snapshot.evidence.every(e => e?.eligibility === "historical");
           if (!accepted) issue("UNACCEPTED_RESULT");
           if (live && accepted) {
             const failures = new Set<string>();
-            for (const [index, side] of snapshot.evidence.entries()) {
+            for (const [index, side] of (snapshot.evidence ?? []).entries()) {
               const ref = snapshot.refs?.[index];
-              const b = side.binding as Binding;
+              const b = side?.binding;
               if (
                 !ref ||
+                !("attemptId" in ref) ||
                 !b ||
                 b.attemptId !== ref.attemptId ||
                 b.artifactId !== ref.artifactId ||
@@ -532,7 +548,7 @@ export function paperRpc(
               ? " · Δ (B − A) = " +
                 snapshot.quantity.delta +
                 (snapshot.quantity.deltaUnit ? "\u00a0" + snapshot.quantity.deltaUnit : "")
-              : (ru ? " · Изменённых строк " : " · Changed rows ") + snapshot.table.counts.changedRows);
+              : (ru ? " · Изменённых строк " : " · Changed rows ") + snapshot.table?.counts.changedRows);
         }
       } else if (t.type === "equation" || t.type === "eqref") {
         const number = equations.get(t.key);
@@ -660,7 +676,7 @@ export function paperRpc(
         mode,
         hashes,
       },
-      [{ kind: "derivedFrom", targetId: prev.data.nodeId }],
+      [{ kind: "derivedFrom", targetId: prev?.data.nodeId }],
     );
   }
 
@@ -701,7 +717,7 @@ export function paperRpc(
     }
     case "manuscript.citation.refresh": {
       const t = scan(doc.text).find(t => t.at === p.at && t.type === "cite") ?? fail("Missing citation");
-      doc.sources[t.key] = (byKey.get(t.key) ?? fail("Missing source")).data.digest;
+      doc.sources[t.key] = String((byKey.get(t.key) ?? fail("Missing source")).data.digest);
       break;
     }
     case "manuscript.classify": {
@@ -800,11 +816,11 @@ export function paperRpc(
   doc.sources = Object.fromEntries(
     refs
       .filter(t => t.type === "cite" && byKey.has(t.key))
-      .map(t => [t.key, doc.sources[t.key] ?? byKey.get(t.key).data.digest]),
+      .map(t => [t.key, doc.sources[t.key] ?? byKey.get(t.key)?.data.digest]),
   );
   return commit({ ...doc, revision }, legacy ? "ManuscriptCreated" : event, prev);
-  function commit(obj: Doc, action: string, last: any) {
-    const edges: any[] = [];
+  function commit(obj: Doc, action: string, last: EventRecord | undefined) {
+    const edges: Edge[] = [];
     if (legacy && !last)
       for (const f of legacy.importedFragments ?? []) edges.push({ kind: "branchedFrom", targetId: f.nodeId });
     for (const t of scan(obj.text)) {
@@ -880,7 +896,15 @@ function linkedAssets(
   );
 }
 
-function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) {
+// What publish() reads from the manuscript view that analyze() in paperRpc() builds.
+type PaperView = Doc & {
+  issues: unknown[];
+  rendered: string;
+  resolved: (ReturnType<typeof scan>[number] & { value: string })[];
+  allowed: boolean;
+};
+// `p` is the params of the host RPC request (see rpc-params.ts).
+function publish(project: Project, view: PaperView, p: RpcParams, compiled?: CompiledPaper) {
   if (!view.allowed && p.mode !== "draft")
     throw new ServiceError("CANDIDATE_INELIGIBLE", "Unresolved issues", view.issues);
   const dest = path.resolve(z.string().min(1).parse(p.dest));
@@ -913,8 +937,8 @@ function publish(project: Project, view: any, p: any, compiled?: CompiledPaper) 
         assets.set(token.key, asset(token.key, "json"));
       }
     }
-    for (const b of view.bindings as Binding[]) {
-      if (!view.resolved.some((r: any) => r.key === b.key && r.value !== r.raw)) continue;
+    for (const b of view.bindings) {
+      if (!view.resolved.some(r => r.key === b.key && r.value !== r.raw)) continue;
       const a = project.results.get(b.attemptId)?.artifacts.find(x => x.artifactId === b.artifactId);
       if (!a || a.digest !== b.artifactDigest) continue;
       if (a.kind === "figure") {

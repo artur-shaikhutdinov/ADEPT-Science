@@ -31,7 +31,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
 import { Project } from "../../../packages/storage/src/index.ts";
-import { canonical, digest, scientificTableSchema, ServiceError } from "../../../packages/contracts/src/index.ts";
+import {
+  canonical,
+  digest,
+  scientificTableSchema,
+  ServiceError,
+  type ScientificTablePayload,
+  type TypedArtifactRef,
+} from "../../../packages/contracts/src/index.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
+import type { RpcParams, RpcResult } from "./rpc-params.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 
 const worker = new ScienceWorkerClient();
@@ -106,8 +115,54 @@ export function recoverDataStaging(p: Project) {
   }
 }
 const uploads = new Map<string, { project: Project; file: string; local: boolean }>();
-function run(p: Project, args: any): Promise<any> {
-  if (!running.getStore()) return track(p, () => run(p, args));
+type Column = ScientificTablePayload["columns"][number];
+type Block = { digest: string; bytes: number; rows: number };
+// A dataset revision as register() writes it into the journal (the `data` of DatasetRegistered and
+// DatasetRevisionAdded). `options` and the descriptive fields are the client's params, stored as given.
+type DatasetRecord = {
+  datasetId: string;
+  revision: number;
+  digest: string;
+  bytes: number;
+  columns: Column[];
+  options: unknown;
+  schemaDigest: string;
+  packaged: boolean;
+  label: string;
+  author: unknown;
+  method: unknown;
+  license: unknown;
+  source: unknown;
+  createdAt: string;
+  rowCount: number;
+  validated: boolean;
+};
+// A table that a data method reads (source()): a dataset revision, or a table artifact of a run.
+type TableSource =
+  | (DatasetRecord & { blocks?: undefined })
+  | (Extract<TypedArtifactRef, { kind: "table" }> & {
+      packaged: true;
+      options: { format: string };
+      datasetId?: undefined;
+      revision?: undefined;
+      schemaDigest?: undefined;
+    });
+// A request to the table worker (packages/science/python/table_worker.py). The host builds each one, and `query`
+// carries the client's params on. The worker is part of ADEPT, so its reply is typed by the action, as
+// ScienceWorkerClient.call() does.
+type WorkerArgs = { action: string; db?: string; [key: string]: unknown };
+// The reply of the worker's "fit" action (fit() in table_worker.py). Only the fields read here are listed.
+type FitReport = {
+  points: number[][];
+  parameters: number[];
+  covariance: number[][];
+  uncertainty: number[];
+  n: number;
+  dof: number;
+  selectionDigest: string;
+};
+function run<T = unknown>(p: Project, args: WorkerArgs): Promise<T> {
+  if (!running.getStore()) return track(p, () => run<T>(p, args));
   checkCancel();
   const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", script], {
     windowsHide: true,
@@ -158,21 +213,28 @@ function run(p: Project, args: any): Promise<any> {
     child.stdin.end(JSON.stringify(args));
   });
 }
-function history(p: Project): any[] {
-  return p.events.filter(e => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)).map(e => e.data.data);
+function history(p: Project): DatasetRecord[] {
+  return p.events
+    .filter(e => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type))
+    .map(e => e.data.data as DatasetRecord);
 }
 const link = (p: Project, h: string) => path.join(p.dir, "external-" + h + ".local");
-function source(p: Project, s: any) {
-  if (s?.attemptId) {
-    const a = p.results.get(s.attemptId)?.artifacts.find(a => a.artifactId === s.artifactId);
-    if (a?.kind !== "table" || a.digest !== s.digest) invalid("Unknown table");
+// `s` is the client's reference to a table: { attemptId, artifactId, digest } or { datasetId, revision, digest }.
+export function source(p: Project, s: unknown): TableSource {
+  const attemptId = field(s, "attemptId");
+  if (attemptId) {
+    const a = p.results.get(String(attemptId))?.artifacts.find(a => a.artifactId === field(s, "artifactId"));
+    if (a?.kind !== "table" || a.digest !== field(s, "digest")) invalid("Unknown table");
     return { ...a, packaged: true, options: { format: a.format } };
   }
-  const d = history(p).find(d => d.datasetId === s?.datasetId && d.revision === s.revision && d.digest === s.digest);
+  const d = history(p).find(
+    d =>
+      d.datasetId === field(s, "datasetId") && d.revision === field(s, "revision") && d.digest === field(s, "digest"),
+  );
   if (!d) invalid("Unknown dataset revision");
   return d;
 }
-async function indexArgs(p: Project, d: any, verify = false) {
+async function indexArgs(p: Project, d: TableSource, verify = false) {
   const dir = path.join(p.dir, "indexes");
   fs.mkdirSync(dir, { recursive: true });
   const db = path.join(dir, d.digest + "-" + digest(canonical([d.options, d.columns])) + ".sqlite");
@@ -209,7 +271,7 @@ async function indexArgs(p: Project, d: any, verify = false) {
   }
   return { db, file: parts.length ? parts : file, options: d.options, columns: d.columns };
 }
-async function register(p: Project, src: string, q: any, id: string) {
+async function register(p: Project, src: string, q: RpcParams, id: string) {
   const options = q.options,
     columns = scientificTableSchema.parse({ schema: "adept.table.v1", columns: q.columns, rows: [] }).columns;
   const packaged = q.packaged !== false;
@@ -228,7 +290,7 @@ async function register(p: Project, src: string, q: any, id: string) {
   if (same) return same;
   if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
   const revision = (previous?.revision || 0) + 1;
-  const data = {
+  const data: DatasetRecord = {
     datasetId,
     revision,
     digest: h,
@@ -248,7 +310,7 @@ async function register(p: Project, src: string, q: any, id: string) {
   };
   if (!packaged) fs.writeFileSync(link(p, h), path.resolve(src));
   const args = await indexArgs(p, data);
-  data.rowCount = await run(p, { action: "index", ...args });
+  data.rowCount = await run<number>(p, { action: "index", ...args });
   checkCancel();
   if (
     history(p)
@@ -275,7 +337,14 @@ async function register(p: Project, src: string, q: any, id: string) {
   });
   return data;
 }
-export async function dataRpc(p: Project, method: string, q: any, id: string = uid(), local = false): Promise<any> {
+// `q` is the params of the host RPC request, passed on as the client sent them (see rpc-params.ts).
+export async function dataRpc(
+  p: Project,
+  method: string,
+  q: RpcParams,
+  id: string = uid(),
+  local = false,
+): Promise<RpcResult> {
   if (method.startsWith("data.operation.")) {
     const queued = q.token && waiting.find(w => w.owner === p && w.token === q.token);
     if (queued) {
@@ -416,7 +485,7 @@ export async function dataRpc(p: Project, method: string, q: any, id: string = u
     }
     const temp = dest + "." + uid() + ".tmp";
     try {
-      const result = await run(p, { ...args, query: q, action: method, out: temp });
+      const result = await run<{ rows: number }>(p, { ...args, query: q, action: method, out: temp });
       const sha = await hash(temp);
       await fp.rename(temp, dest);
       fs.writeFileSync(
@@ -454,7 +523,13 @@ async function storeObservations(p: Project, out: string, rowCount: number) {
   if (tail.length || blocks.reduce((s, b) => s + b.rows, 0) !== rowCount) invalid("Invalid observation count");
   return { blocks, digest: p.json({ schema: "adept.blocks.v1", blocks, rowCount }) };
 }
-async function calibration(p: Project, q: any, d: any, args: any, id: string) {
+async function calibration(
+  p: Project,
+  q: RpcParams,
+  d: TableSource,
+  args: Awaited<ReturnType<typeof indexArgs>>,
+  id: string,
+) {
   if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
   const orig = q.rerun ? p.results.get(q.rerun) : null;
   const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
@@ -463,9 +538,9 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
   const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
   const out = path.join(p.dir, uid() + ".csv");
   try {
-    const { points, ...report } = await run(p, { ...args, action: "fit", query: { ...q, units }, out });
+    const { points, ...report } = await run<FitReport>(p, { ...args, action: "fit", query: { ...q, units }, out });
     if (orig) {
-      const old: any = orig.metadata.report;
+      const old = orig.metadata?.report as Omit<FitReport, "points">;
       const environmentMatched = environmentDigest === orig.environmentDigest;
       const passed =
         environmentMatched &&
@@ -505,9 +580,10 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
     };
     const target = p.json(cfg);
     const stored = await storeObservations(p, out, report.n);
-    const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" };
+    const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" } as const;
     const axis = (id: string, unit: string) => {
       const c = d.columns.find(c => c.id === id);
+      if (!c) invalid("Unknown column");
       return { label: c.label, semanticId: c.semanticId || id, unit };
     };
     const xAxis = axis(q.x, units[0]),
@@ -531,7 +607,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
           : units[1];
       return {
         ...base,
-        kind: "quantity",
+        kind: "quantity" as const,
         artifactId: name,
         label: name,
         semanticId: q.model + "." + name,
@@ -544,11 +620,11 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
     const cols = ["id", "x", "y", "sigma", "fit", "residual"].map((k, j) => ({
       id: k,
       label: k,
-      type: j ? "number" : "integer",
+      type: j ? ("number" as const) : ("integer" as const),
       nullable: j === 3,
       unit: j === 0 ? "1" : j === 1 ? units[0] : units[1],
     }));
-    const cov = names.map(k => ({ id: k, label: k, type: "number", nullable: false }));
+    const cov = names.map(k => ({ id: k, label: k, type: "number" as const, nullable: false }));
     const figs = ["fit", "residuals"].map((title, i) => {
       const yy = i ? col(5) : col(4),
         lo = Math.min(...yy),
@@ -564,13 +640,13 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         '"/></svg>';
       return {
         ...base,
-        kind: "figure",
+        kind: "figure" as const,
         artifactId: title,
         label: title,
-        origin: "numeric",
+        origin: "numeric" as const,
         xAxis,
         yAxis,
-        mediaType: "image/svg+xml",
+        mediaType: "image/svg+xml" as const,
         digest: p.put(Buffer.from(svg)),
         seriesDigest: p.json({
           schema: "adept.plot.v1",
@@ -582,7 +658,7 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         metadata: { total: report.n, tableId: "observations" },
       };
     });
-    const artifacts = [
+    const artifacts: TypedArtifactRef[] = [
       ...coeff,
       ...figs,
       {
@@ -615,7 +691,9 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
         ...(d.datasetId
           ? { dataset: { datasetId: d.datasetId, revision: d.revision, schemaDigest: d.schemaDigest } }
           : {}),
-        bytes: d.blocks?.reduce((n, b) => n + b.bytes, 0) ?? fs.statSync(args.file).size,
+        bytes: Array.isArray(args.file)
+          ? (d.blocks?.reduce((n, b) => n + b.bytes, 0) ?? 0)
+          : fs.statSync(args.file).size,
         packaged: d.packaged,
         ...(!d.packaged ? { externalUri: "adept:" + d.datasetId } : {}),
       },
@@ -681,14 +759,14 @@ async function calibration(p: Project, q: any, d: any, args: any, id: string) {
           engine: "units",
         },
       ],
-    } as any);
+    });
     return { attemptId, report };
   } finally {
     await fp.rm(out, { force: true });
   }
 }
 export async function rerunCalibration(p: Project, attemptId: string, id: string) {
-  return dataRpc(p, "science.calibration.run", { ...(p.evidence(attemptId).input as any), rerun: attemptId }, id);
+  return dataRpc(p, "science.calibration.run", { ...p.evidence(attemptId).input, rerun: attemptId }, id);
 }
 export async function sampleCalibration(p: Project) {
   if (p.results.has("CAL1")) return;
@@ -814,10 +892,23 @@ export async function moveSnapshot(src: string, dest: string, project?: Project)
 }
 
 const waiting: { projects: Project[]; owner: Project; token: string; cancelled: boolean }[] = [];
-const comparisons = new WeakMap<Project, Map<string, { db: string; refs: any[]; query: any }>>();
-export async function compareTables(owner: Project, projects: Project[], method: string, q: any, local = false) {
-  const cache = comparisons.get(owner) ?? new Map();
+const comparisons = new WeakMap<Project, Map<string, { db: string; refs: unknown[]; query: unknown }>>();
+function comparisonCache(owner: Project) {
+  const cache = comparisons.get(owner) ?? new Map<string, { db: string; refs: unknown[]; query: unknown }>();
   comparisons.set(owner, cache);
+  return cache;
+}
+// A series point of a figure, read from its adept.plot.v1 series file instead of a dataset.
+type SeriesSource = { seriesFile: string; digest: string; columns: { type: string; id: string; unit: string }[] };
+// comparison.release, comparison.page and comparison.export on a prepared comparison; any other method prepares one.
+export async function compareTables(
+  owner: Project,
+  projects: Project[],
+  method: string,
+  q: RpcParams,
+  local = false,
+): Promise<RpcResult> {
+  const cache = comparisonCache(owner);
   const prior = cache.get(q.token);
   if (method === "comparison.release") {
     if (prior) {
@@ -841,8 +932,14 @@ export async function compareTables(owner: Project, projects: Project[], method:
       await fp.rm(tmp, { force: true });
     }
   }
+  return prepareComparison(owner, projects, q);
+}
+// Compares two tables, or a figure series with a table, and keeps the differences for comparison.page. `q.refs` are
+// the two resources and `q.query` the keys, columns and tolerances, as the client sent them.
+export async function prepareComparison(owner: Project, projects: Project[], q: RpcParams) {
+  const cache = comparisonCache(owner);
   const refs = q.refs;
-  const descriptors = projects.map((p, i) => {
+  const descriptors = projects.map((p, i): SeriesSource | TableSource => {
     const ref = refs[i];
     const a = p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId);
     if (a?.kind === "figure" && a.digest === ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
@@ -885,7 +982,7 @@ export async function compareTables(owner: Project, projects: Project[], method:
         const sides = [];
         for (const [i, p] of projects.entries()) {
           const d = descriptors[i];
-          if (d.seriesFile) {
+          if ("seriesFile" in d) {
             if (!fs.existsSync(d.seriesFile) || (await hash(d.seriesFile)) !== d.digest)
               throw new ServiceError("CORRUPT_STORE", "Invalid series digest");
             sides.push(d);
@@ -895,12 +992,12 @@ export async function compareTables(owner: Project, projects: Project[], method:
           if (!fs.existsSync(opts.db)) await run(p, { ...opts, action: "index" });
           sides.push({ db: opts.db, columns: opts.columns });
         }
-        const counts = await run(owner, { action: "compare", db, sides, query: q.query });
-        const rows = await run(owner, { action: "differences", db, query: {} });
-        if (cache.size >= 20) {
-          const first = cache.keys().next().value;
-          await fp.rm(cache.get(first).db, { force: true });
-          cache.delete(first);
+        const counts = await run<Record<string, number>>(owner, { action: "compare", db, sides, query: q.query });
+        const rows = await run<Record<string, unknown>[]>(owner, { action: "differences", db, query: {} });
+        const oldest = cache.size >= 20 ? cache.entries().next().value : undefined;
+        if (oldest) {
+          await fp.rm(oldest[1].db, { force: true });
+          cache.delete(oldest[0]);
         }
         cache.set(token, { db, refs, query: q.query });
         return { token, counts, rows };

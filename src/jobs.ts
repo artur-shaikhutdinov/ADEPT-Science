@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { field } from "../packages/harness/src/json-field.ts";
 
 function resolveLogWorker(): string {
   const here = fileURLToPath(import.meta.url);
@@ -62,8 +63,9 @@ export class LogJobs {
     this.current = job;
     this.active = child;
     this.save();
-    child.on("message", (msg: any) => {
-      job.grandchild = Number(msg.grandchild) || 0;
+    // The log worker reports the pid of its own child as { grandchild }.
+    child.on("message", (msg: unknown) => {
+      job.grandchild = Number(field(msg, "grandchild")) || 0;
       this.save();
     });
     child.on("error", () => {

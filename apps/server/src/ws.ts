@@ -191,7 +191,9 @@ export class WsPeer {
     try {
       this.socket.write(encodeWsFrame(0x8, body));
       this.socket.end();
-    } catch {}
+    } catch {
+      // The socket is already gone; handleClose() below still runs the cleanup.
+    }
     this.handleClose();
   }
 
@@ -266,7 +268,9 @@ export class WsPeer {
       if (opcode === 0x9) {
         try {
           this.socket.write(encodeWsFrame(0xa, payload));
-        } catch {}
+        } catch {
+          // A pong to a socket that is closing has no one to reach; its close event does the cleanup.
+        }
         continue;
       }
       if (opcode === 0xa) continue;

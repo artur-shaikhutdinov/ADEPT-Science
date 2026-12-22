@@ -1,7 +1,17 @@
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import type { TypedArtifactRef } from "../../../packages/contracts/src/index.ts";
 import fs from "node:fs";
 import path from "node:path";
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Filled = "artifactSchemaVersion" | "artifactId" | "label" | "digest";
+type Defaults = { artifactId?: string; label?: string; digest?: string };
+type CustomArtifact = Extract<TypedArtifactRef, { kind: "custom" }>;
+// An artifact of a teaching example: add() fills in the fields that every artifact has, and a JSON media type.
+type GalleryItem =
+  | (DistributiveOmit<Exclude<TypedArtifactRef, CustomArtifact>, Filled> & Defaults)
+  | (Omit<CustomArtifact, Filled | "mediaType"> & Defaults & { mediaType?: string });
 
 export async function gallery(root: string, science: ScienceWorkerClient) {
   const marker = "scientific-artifact-gallery";
@@ -17,11 +27,17 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
     try {
       const text = (s: string) => p.put(Buffer.from(s));
       const environment = p.json({ origin: "Teaching examples", version: 1 });
-      function add(id: string, items: any[], input: any = {}, source = "Imported educational material", passed = true) {
+      function add(
+        id: string,
+        items: GalleryItem[],
+        input: Record<string, unknown> = {},
+        source = "Imported educational material",
+        passed = true,
+      ) {
         const bindingId = "gallery." + id.toLowerCase(),
           target = p.json({ id, ...input }),
           src = text(source);
-        const artifacts = items.map(a => ({
+        const artifacts = items.map((a): TypedArtifactRef => ({
           artifactSchemaVersion: 2,
           artifactId: a.kind,
           label: id,
@@ -76,7 +92,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
         });
       }
       for (const i of [1, 2]) {
-        const input = {
+        const input: Parameters<ScienceWorkerClient["propagateUncertainty"]>[0] = {
           formula: "V / I",
           inputs: [
             {
@@ -103,7 +119,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
           monteCarloSamples: 25000,
           seed: 123,
         };
-        const result = await science.propagateUncertainty(input as any);
+        const result = await science.propagateUncertainty(input);
         const {
           value,
           unit,
@@ -115,6 +131,8 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
           coverageFactor,
           effectiveDof,
         } = result;
+        // V / I in volt and ampere has a unit; a quantity artifact without one would fail the manifest check anyway.
+        if (unit === null) throw Error("Uncertainty sample has no output unit");
         add(
           "GUM" + i,
           [
@@ -161,7 +179,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
           const columns = ["id", "time", "x"].map((id, k) => ({
             id,
             label: id,
-            type: k ? "number" : "integer",
+            type: k ? ("number" as const) : ("integer" as const),
             nullable: false,
             ...(k ? { unit: k === 1 ? "s" : "m" } : {}),
           }));
@@ -189,7 +207,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
             ...(prefix === "TABLE"
               ? [
                   {
-                    kind: "dataset_ref",
+                    kind: "dataset_ref" as const,
                     packaged: true,
                     digest,
                     bytes: p.bytes(digest).length,
@@ -292,7 +310,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
             curvesDigest: curve("validation", [1, 2, 3], [0.62, 0.76, 0.85 + 0.01 * i], true),
           },
         ]);
-        const display = ["", "markdown", "text", "json"][i];
+        const display = (["markdown", "text", "json"] as const)[i - 1];
         add("CUSTOM" + i, [
           {
             kind: "custom",

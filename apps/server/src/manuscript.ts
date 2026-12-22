@@ -10,6 +10,8 @@ import {
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
+import type { RpcParams } from "./rpc-params.ts";
 
 function invalid(message: string): never {
   throw new ServiceError("INVALID_REQUEST", message);
@@ -36,7 +38,8 @@ type Fragment = {
   proposal?: Fragment;
   action: string;
 };
-type Input = Record<string, any>;
+// The params of the host RPC request (see rpc-params.ts).
+type Input = RpcParams;
 function records(project: Project) {
   return project.events
     .filter(e => e.type === "EpistemicNodeRecorded")
@@ -76,7 +79,7 @@ function describe(project: Project, id: string, artifactId: string) {
     accepted &&
     !!receipt &&
     m.checks.every(c => c.passed || c.blocking === false) &&
-    !summary.verifications?.some(c => c.blocking && !c.passed) &&
+    !summary?.verifications?.some(c => c.blocking && !c.passed) &&
     ![...project.objections.values()].some(
       o => o.targetAttempt === id && o.severity === "blocking" && o.status === "open",
     );
@@ -92,7 +95,8 @@ function status(project: Project, f: Fragment) {
   const { valid, current, binding, a } = describe(project, f.attemptId, f.artifactId);
   if (!valid || f.artifactDigest !== a.digest) return "unresolved";
   if (f.historical) return "historical";
-  if (binding.accepted !== f.attemptId) return "update_available";
+  // A valid artifact has an accepted decision, so its binding exists.
+  if (binding?.accepted !== f.attemptId) return "update_available";
   return current ? "current" : "stale";
 }
 export function currentFragments(project: Project) {
@@ -106,11 +110,12 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
   const history = records(project);
   const fingerprint = digest(canonical({ method, p }));
   const replay = project.events.find(e => e.requestId === requestId);
+  // The request ID of a change, and the result of its first run if this request is a replay.
   function mutation() {
     if (!requestId) invalid("requestId required");
-    if (replay && (replay.data.data as Input)?.commandDigest !== fingerprint)
+    if (replay && field(replay.data.data, "commandDigest") !== fingerprint)
       throw new ServiceError("REQUEST_ID_REUSED", "Different request");
-    return replay?.data;
+    return { id: requestId, prior: replay?.data };
   }
   if (method.startsWith("graph.epistemic.")) {
     const list = history
@@ -138,7 +143,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
     if (method === "graph.epistemic.history") return revisions;
     if (method === "graph.epistemic.get") return revisions.at(-1) ?? invalid("Unknown node");
     if (method !== "graph.epistemic.record") invalid("Unknown graph method");
-    const prior = mutation();
+    const { id: changeId, prior } = mutation();
     if (prior) return prior;
     const previous = history.filter(e => e.data.logicalId === id);
     const last = previous.at(-1);
@@ -162,7 +167,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
       digest: project.json(data),
       edges: last ? [...edges, { kind: "supersedes", targetId: last.nodeId }] : edges,
     });
-    project.recordEpistemicNode(requestId, record);
+    project.recordEpistemicNode(changeId, record);
     return record;
   }
   const heads = currentFragments(project);
@@ -173,7 +178,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
   const prev = heads.find(f => f.fragmentId === id);
   if (method === "manuscript.history") return fragmentHistory(project).filter(f => f.fragmentId === id);
   if (method === "manuscript.get") return prev ?? invalid("Unknown fragment");
-  const prior = mutation();
+  const { id: changeId, prior } = mutation();
   if (prior) return prior;
   if ((p.expectedRevision ?? 0) !== (prev?.revision ?? 0)) conflict();
   const revision = (prev?.revision ?? 0) + 1;
@@ -250,7 +255,7 @@ export function researchRpc(project: Project, method: string, p: Input, requestI
       ...(prev ? [{ kind: "supersedes", targetId: prev.nodeId }] : []),
     ],
   });
-  project.recordEpistemicNode(requestId, record);
+  project.recordEpistemicNode(changeId, record);
   return record;
 }
 function tex(s: string) {

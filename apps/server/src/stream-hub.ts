@@ -64,7 +64,9 @@ export class StreamHub {
         } finally {
           fs.closeSync(fd);
         }
-      } catch {}
+      } catch {
+        // An unreadable log starts the stream without its old tail; new chunks are still appended and served.
+      }
     }
 
     const entry: StreamEntry = {
@@ -112,7 +114,9 @@ export class StreamHub {
           for (const fn of entry.subscribers) {
             try {
               fn(ev);
-            } catch {}
+            } catch {
+              // A subscriber that throws must not stop the others or the stream; it only misses this chunk.
+            }
           }
         }, COALESCE_MS);
         entry.notifyTimer.unref?.();
