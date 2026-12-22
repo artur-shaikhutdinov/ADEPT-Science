@@ -264,6 +264,7 @@ export function ComposerIsland(props: Props) {
           <div className="row">
             <select
               className="composer-mode-select"
+              aria-label={t("composer.modeLabel")}
               value={props.mode}
               onChange={e => props.onChangeMode(e.target.value as ComposerMode)}
               data-testid="composer-mode"
@@ -323,7 +324,7 @@ export function ComposerIsland(props: Props) {
                       props.openImport();
                     }}
                   >
-                    ＋ {props.locale === "ru" ? "Импортировать данные" : "Import data"}
+                    ＋ {t("common.importData")}
                   </button>
                   <button
                     type="button"

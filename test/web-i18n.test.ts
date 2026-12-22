@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import path from "node:path";
+import { countInlineLocale, inlineLocaleByFile, type InlineLocaleCounts } from "./web-inline-locale.ts";
 
 function placeholders(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
@@ -34,4 +35,48 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
     }
   }
   assert.deepEqual(violations, [], `Hardcoded English JSX labels found: ${violations.join(", ")}`);
+});
+
+// UX-10 (#81): strings that bypass the catalog may only go down. Each count is per file; a file not listed has none.
+// When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
+const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
+  "components/ComparisonRefresh.tsx": { ruTernary: 14 },
+  "components/DataTableViewer/Workbench.tsx": { inlinePair: 52 },
+  "components/PaperConflict.tsx": { ruTernary: 9 },
+  "components/PaperLibrary.tsx": { ruTernary: 32 },
+  "components/Papers.tsx": { ruTernary: 68 },
+  "components/PdfReader.tsx": { ruTernary: 11 },
+  "components/ProvenanceGraph.tsx": { ruTernary: 21 },
+  "components/ScientificPlot/Plot.tsx": { inlinePair: 21 },
+  "components/ScientificWorkspace.tsx": { inlinePair: 1 },
+  "components/ZoteroBatch.tsx": { ruTernary: 14 },
+  "components/ZoteroMaterials.tsx": { ruTernary: 14 },
+  "components/ZoteroPanel.tsx": { ruTernary: 49 },
+};
+
+test("UX-10: inline-locale strings never grow, per file (ratchet)", () => {
+  const actual = inlineLocaleByFile(path.resolve("apps/web/src"));
+  const problems: string[] = [];
+  for (const file of new Set([...Object.keys(actual), ...Object.keys(INLINE_LOCALE_BASELINE)])) {
+    for (const kind of ["localeTernary", "ruTernary", "inlinePair"] as const) {
+      const now = actual[file]?.[kind] ?? 0;
+      const allowed = INLINE_LOCALE_BASELINE[file]?.[kind] ?? 0;
+      if (now > allowed) problems.push(`${file}: ${kind} ${now} > ${allowed}; put the text in en.json/ru.json`);
+      if (now < allowed) problems.push(`${file}: ${kind} went down to ${now}; lower the baseline from ${allowed}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("UX-10: the inline-locale counter sees each pattern, also across lines, and skips className toggles", () => {
+  assert.deepEqual(countInlineLocale(`label: locale === "ru" ? "Да" : "Yes"`), {
+    localeTernary: 1,
+    ruTernary: 0,
+    inlinePair: 0,
+  });
+  assert.equal(countInlineLocale(`{props.locale === "ru"\n  ? "Импорт"\n  : "Import"}`).localeTernary, 1);
+  assert.equal(countInlineLocale(`className={props.locale === "ru" ? "active" : ""}`).localeTernary, 0);
+  assert.equal(countInlineLocale(`const t = (key, en) => (locale === "ru" ? key : en);`).localeTernary, 0);
+  assert.equal(countInlineLocale(`{ru ? "Сохранить" : "Save"} {ru\n ? "a" : "b"} x?.ru ?? y`).ruTernary, 2);
+  assert.equal(countInlineLocale(`t("Данные", "Data") + t("data.dataset") + at("a", "b")`).inlinePair, 1);
 });

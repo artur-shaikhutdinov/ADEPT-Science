@@ -1,4 +1,5 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
+import { translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
@@ -167,7 +168,11 @@ function Importer({ rpc, t, pid, done, prior }: any) {
                   <tr key={i}>
                     <td>{c.label}</td>
                     <td>
-                      <select value={c.type} onChange={e => update({ type: e.target.value })}>
+                      <select
+                        aria-label={t("data.columnType")}
+                        value={c.type}
+                        onChange={e => update({ type: e.target.value })}
+                      >
                         {["number", "integer", "boolean", "string", "datetime"].map(k => (
                           <option key={k}>{k}</option>
                         ))}
@@ -222,6 +227,8 @@ function Importer({ rpc, t, pid, done, prior }: any) {
       )}
       <div className="sc-row">
         <button
+          aria-label={t("data.cancelImport")}
+          title={t("data.cancelImport")}
           onClick={() => {
             stopped.current = true;
             if (s.token) void rpc("dataset.import.cancel", { token: s.token });
@@ -230,7 +237,11 @@ function Importer({ rpc, t, pid, done, prior }: any) {
         >
           ✕
         </button>
-        {s.step > 1 && <button onClick={() => set({ step: s.step - 1 })}>←</button>}
+        {s.step > 1 && (
+          <button aria-label={t("a11y.back")} title={t("a11y.back")} onClick={() => set({ step: s.step - 1 })}>
+            ←
+          </button>
+        )}
         <button className="primary" disabled={s.busy} onClick={next}>
           {s.busy
             ? "…"
@@ -247,7 +258,8 @@ function Importer({ rpc, t, pid, done, prior }: any) {
 }
 
 export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
-  const t = (ru, en) => (locale === "ru" ? ru : en);
+  // One argument: a catalog key. Two: the older inline (ru, en) pair, being moved to the catalog (UX-10).
+  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
   const [list, show] = useState([]),
@@ -328,7 +340,11 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     <div className="sci">
       <div className="sc-row">
         <strong>{t("Данные", "Data")}</strong>
-        <select value={active?.datasetId || ""} onChange={e => select(list.find(d => d.datasetId === e.target.value))}>
+        <select
+          aria-label={t("data.dataset")}
+          value={active?.datasetId || ""}
+          onChange={e => select(list.find(d => d.datasetId === e.target.value))}
+        >
           <option value="">— {list.length}</option>
           {list.map(d => (
             <option key={d.datasetId} value={d.datasetId}>
@@ -396,7 +412,9 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
             )}
             <OpenData d={active} />
             <button onClick={() => add(list.find(d => d.datasetId === active.datasetId))}>+ rev</button>
-            <button onClick={() => select(null)}>✕</button>
+            <button aria-label={t("data.closeDataset")} title={t("data.closeDataset")} onClick={() => select(null)}>
+              ✕
+            </button>
           </>
         )}
       </div>
@@ -659,20 +677,30 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
         const updateF = val => set({ offset: 0, filters: q.filters.map((x, j) => (i === j ? { ...x, ...val } : x)) });
         return (
           <div className="sc-row" key={i}>
-            <select value={f.id} onChange={e => updateF({ id: e.target.value })}>
+            <select aria-label={t("data.filterColumn")} value={f.id} onChange={e => updateF({ id: e.target.value })}>
               {cols.map(c => (
                 <option key={c.id} value={c.id}>
                   {c.label}
                 </option>
               ))}
             </select>
-            <select value={f.op} onChange={e => updateF({ op: e.target.value })}>
+            <select aria-label={t("data.filterOperator")} value={f.op} onChange={e => updateF({ op: e.target.value })}>
               {["=", "!=", ">", ">=", "<", "<=", "null", "present"].map(x => (
                 <option key={x}>{x}</option>
               ))}
             </select>
-            <input value={f.value} onChange={e => updateF({ value: e.target.value })} />
-            <button onClick={() => set({ filters: q.filters.filter((_, j) => i !== j) })}>✕</button>
+            <input
+              aria-label={t("data.filterValue")}
+              value={f.value}
+              onChange={e => updateF({ value: e.target.value })}
+            />
+            <button
+              aria-label={t("data.removeFilter")}
+              title={t("data.removeFilter")}
+              onClick={() => set({ filters: q.filters.filter((_, j) => i !== j) })}
+            >
+              ✕
+            </button>
           </div>
         );
       })}
@@ -771,11 +799,18 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
             </table>
           </div>
           <div className="sc-row">
-            <button disabled={!page.offset} onClick={() => jump(Math.max(0, page.offset - 200))}>
+            <button
+              aria-label={t("a11y.previousPage")}
+              title={t("a11y.previousPage")}
+              disabled={!page.offset}
+              onClick={() => jump(Math.max(0, page.offset - 200))}
+            >
               ←
             </button>
             {page.offset + 1}–{page.offset + page.rows.length} / {page.total} · Σ {d.rowCount}
             <button
+              aria-label={t("a11y.nextPage")}
+              title={t("a11y.nextPage")}
               disabled={page.offset + page.rows.length >= page.total}
               onClick={() => jump(page.offset + page.rows.length)}
             >
@@ -915,7 +950,11 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
           <details>
             <summary>{t("Выполнить калибровку", "Run calibration")}</summary>
             <div className="sc-row">
-              <select value={q.model} onChange={e => set({ model: e.target.value })}>
+              <select
+                aria-label={t("data.calibrationModel")}
+                value={q.model}
+                onChange={e => set({ model: e.target.value })}
+              >
                 {["linear", "quadratic", "power", "exponential"].map((k, i) => (
                   <option value={k} key={k}>
                     {["ax + b", "ax² + bx + c", "axᵇ", "a exp(bx)"][i]}
@@ -963,7 +1002,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
             {[t("Безопасный CSV", "Safe CSV"), "BOM"][i]}
           </label>
         ))}
-        <select onChange={e => set({ sep: e.target.value })}>
+        <select aria-label={t("data.csvSeparator")} onChange={e => set({ sep: e.target.value })}>
           <option>,</option>
           <option>;</option>
         </select>
@@ -1038,7 +1077,8 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) 
 }
 
 export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selected, initialId, onSelect }: any) {
-  const t = (ru, en) => (locale === "ru" ? ru : en);
+  // One argument: a catalog key. Two: the older inline (ru, en) pair, being moved to the catalog (UX-10).
+  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
   const attemptId = ev.manifest.attempt.attemptId;
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });

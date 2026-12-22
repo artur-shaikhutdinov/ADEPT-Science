@@ -518,8 +518,9 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     save(file, blob);
     save(file + ".provenance.json", new Blob([JSON.stringify(metadata, null, 2)]));
   }
-  const button = (k, l) => (
-    <button aria-pressed={!!v[k]} onClick={() => set({ [k]: !v[k] })}>
+  // `label` names a toggle whose face is only a symbol (UX-03).
+  const button = (k, l, label?: string) => (
+    <button aria-pressed={!!v[k]} aria-label={label} title={label} onClick={() => set({ [k]: !v[k] })}>
       {l}
     </button>
   );
@@ -539,15 +540,19 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       }
     >
       <div className="sc-row">
-        <button onClick={() => zoom(0.7)}>+</button>
-        <button onClick={() => zoom(1.4)}>−</button>
+        <button aria-label={t("plot.zoomIn")} title={t("plot.zoomIn")} onClick={() => zoom(0.7)}>
+          +
+        </button>
+        <button aria-label={t("plot.zoomOut")} title={t("plot.zoomOut")} onClick={() => zoom(1.4)}>
+          −
+        </button>
         <button onClick={() => set({ x: null, y: null, pin: null })}>{t("Вписать", "Fit")}</button>
-        <select value={v.axis || "xy"} onChange={e => set({ axis: e.target.value })}>
+        <select aria-label={t("plot.zoomAxis")} value={v.axis || "xy"} onChange={e => set({ axis: e.target.value })}>
           {["xy", "x", "y"].map(x => (
             <option key={x}>{x}</option>
           ))}
         </select>
-        {button("box", "▧")}
+        {button("box", "▧", t("plot.boxZoom"))}
         {["X", "Y"].map(k => (
           <button
             key={k}
@@ -558,19 +563,19 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
             log {k}
           </button>
         ))}
-        <select value={v.style} onChange={e => set({ style: e.target.value })}>
+        <select aria-label={t("plot.lineStyle")} value={v.style} onChange={e => set({ style: e.target.value })}>
           <option value="line">━</option>
           <option value="dots">•••</option>
           <option value="both">─●─</option>
         </select>
         {items.some(o => o.s.yErr || o.s.yLow) && (
           <>
-            {button("bars", "±")}
+            {button("bars", "±", t("plot.errorBars"))}
             {button("band", t("Полоса", "Band"))}
           </>
         )}
         {items.some(o => o.r) && button("res", t("Остатки", "Residuals"))}
-        {hasR && items[0].s.yErr && button("std", "σ")}
+        {hasR && items[0].s.yErr && button("std", "σ", t("plot.residualsSigma"))}
       </div>
       <div ref={box}>{svg}</div>
       <div className="sc-row">
@@ -602,7 +607,13 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
           <code>
             {s.label} · {px} {data.xAxis.unit} · {py} {data.yAxis.unit}
           </code>
-          <button onClick={() => navigator.clipboard.writeText(px + "\t" + py)}>⧉</button>
+          <button
+            aria-label={t("plot.copyPoint")}
+            title={t("plot.copyPoint")}
+            onClick={() => navigator.clipboard.writeText(px + "\t" + py)}
+          >
+            ⧉
+          </button>
           {go && <button onClick={() => go(j, exact?.[0])}>↗ {t("Строка", "Row")}</button>}
         </div>
       )}
@@ -621,14 +632,18 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
             <>
               <input type="number" value={options.mm} onChange={e => edit({ ...options, mm: +e.target.value })} />
               mm
-              <select onChange={e => edit({ ...options, dpi: +e.target.value })}>
+              <select aria-label={t("plot.exportDpi")} onChange={e => edit({ ...options, dpi: +e.target.value })}>
                 <option>300</option>
                 <option>600</option>
               </select>
               dpi · {Math.round((options.mm * options.dpi) / 25.4)} px
             </>
           ) : (
-            <select value={options.scale} onChange={e => edit({ ...options, scale: +e.target.value })}>
+            <select
+              aria-label={t("plot.exportScale")}
+              value={options.scale}
+              onChange={e => edit({ ...options, scale: +e.target.value })}
+            >
               {[1, 2, 4].map(k => (
                 <option value={k} key={k}>
                   {k}×

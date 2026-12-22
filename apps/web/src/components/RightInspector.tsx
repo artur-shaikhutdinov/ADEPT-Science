@@ -376,7 +376,6 @@ export function RightInspector(props: Props) {
           aria-current={props.tab === "evidence"}
           onClick={() => props.onSelectTab("evidence")}
           title={t("inspector.tabEvidence")}
-          aria-label={t("inspector.tabEvidence")}
           data-testid="tab-evidence"
         >
           <Eye size={13} />
@@ -386,7 +385,6 @@ export function RightInspector(props: Props) {
         <button
           aria-current={props.tab === "manuscript"}
           title={t("paper.tab")}
-          aria-label={t("paper.tab")}
           data-testid="tab-manuscript"
           onClick={() => props.onSelectTab("manuscript")}
         >
@@ -400,7 +398,6 @@ export function RightInspector(props: Props) {
             props.onRefreshWorkspace();
           }}
           title={t("inspector.tabDiff")}
-          aria-label={t("inspector.tabDiff")}
           data-testid="tab-diff"
         >
           <FileDiff size={13} />
@@ -411,7 +408,6 @@ export function RightInspector(props: Props) {
           aria-current={props.tab === "graph"}
           onClick={() => props.onSelectTab("graph")}
           title={t("inspector.tabGraph")}
-          aria-label={t("inspector.tabGraph")}
           data-testid="tab-graph"
         >
           <Network size={13} />
@@ -422,7 +418,6 @@ export function RightInspector(props: Props) {
           aria-current={props.tab === "notebook"}
           onClick={() => props.onSelectTab("notebook")}
           title={t("inspector.tabNotebook")}
-          aria-label={t("inspector.tabNotebook")}
           data-testid="tab-notebook"
         >
           <BookOpen size={13} />
@@ -553,7 +548,13 @@ export function RightInspector(props: Props) {
                 <AlertTriangle size={13} />
                 <span>{t("inspector.conflictTitle")}</span>
               </strong>
-              <button type="button" className="ghost icon-only" onClick={props.onDismissConflict}>
+              <button
+                type="button"
+                className="ghost icon-only"
+                aria-label={t("a11y.dismiss")}
+                title={t("a11y.dismiss")}
+                onClick={props.onDismissConflict}
+              >
                 <X size={12} />
               </button>
             </div>

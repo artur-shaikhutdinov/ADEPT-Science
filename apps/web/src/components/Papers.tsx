@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { translate } from "../i18n/index.ts";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { autocompletion } from "@codemirror/autocomplete";
@@ -663,6 +664,7 @@ export function Editor({ desk: d }: { desk: any }) {
           {ru ? "Сохранить" : "Save"}
         </button>
         <select
+          aria-label={translate(d.locale, "paper.templateLabel")}
           value={v.template}
           onChange={e =>
             act("document.update", {

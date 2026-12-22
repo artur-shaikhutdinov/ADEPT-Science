@@ -135,8 +135,15 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  outline: none;
   border-color: var(--accent-text);
+}
+
+/* UX-03 (#81): drop the outline only for focus the browser does not mark as visible, so the :focus-visible ring above
+   is not cancelled for keyboard focus (same specificity, later in the file). */
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .tabular {
@@ -1011,6 +1018,12 @@ html[data-desktop="darwin"] .topbar {
 .composer-island textarea:focus {
   border: none;
   outline: none;
+}
+
+/* The composer textarea has no ring of its own inside the island; the island carries it for keyboard focus. */
+.composer-island:has(textarea:focus-visible) {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
 }
 
 .composer-toolbar {
