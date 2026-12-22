@@ -2410,8 +2410,7 @@ function AppInner() {
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
-        const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
-        setProjects(list.projects ?? []);
+        applyProjectList(await client.request<ProjectsListResult>("host.projects.list"));
         setNoticeBanner({
           projectId: null,
           text: t("welcome.sampleReadyBackground"),
