@@ -12,6 +12,29 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
+import { arrayOrNull, field } from "../json-field.ts";
+
+// What this transport reads from a stream-json CLI (Claude Code, Cursor): one JSON packet per stdout line. The shapes
+// differ between CLIs and versions, so nothing is validated up front: each value stays `unknown` and is read with
+// `field()`, and a missing or differently typed field falls back as it always has.
+//
+// - The model: `model` or `message.model`.
+// - Text: `delta.text`, `event.delta.text`, or for `type: "assistant"` the `text` of each `message.content` entry;
+//   a `type: "result"` packet's `result` is the text when no other text came.
+// - Token counts: `usage.input_tokens` (else `inputTokens`), and so on for output and total.
+
+/** Token counts from a stream-json usage object; a count that is not a number is left out. */
+function streamJsonUsage(usage: unknown): TokenUsage {
+  const count = (snake: string, camel: string) => {
+    const v = field(usage, snake) ?? field(usage, camel);
+    return typeof v === "number" ? v : undefined;
+  };
+  return {
+    inputTokens: count("input_tokens", "inputTokens"),
+    outputTokens: count("output_tokens", "outputTokens"),
+    totalTokens: count("total_tokens", "totalTokens"),
+  };
+}
 
 export class StreamJsonTransport implements HarnessTransportHandle {
   private readonly executable: string;
@@ -61,16 +84,18 @@ export class StreamJsonTransport implements HarnessTransportHandle {
     });
 
     createInterface({ input: child.stdout! }).on("line", line => {
-      let pkt: any;
+      let pkt: unknown;
       try {
         pkt = JSON.parse(line);
       } catch {
         return;
       }
       opts.onWire("in", pkt);
+      const model = field(pkt, "model");
+      const messageModel = field(pkt, "message", "model");
       const pktModel =
-        (typeof pkt?.model === "string" && pkt.model.trim()) ||
-        (typeof pkt?.message?.model === "string" && pkt.message.model.trim()) ||
+        (typeof model === "string" && model.trim()) ||
+        (typeof messageModel === "string" && messageModel.trim()) ||
         null;
       if (pktModel && !reportedModel) {
         reportedModel = pktModel;
@@ -86,26 +111,22 @@ export class StreamJsonTransport implements HarnessTransportHandle {
       }
       if (mismatchError) return;
       // Support both Claude Code stream-json and Cursor stream-json shapes.
+      const type = field(pkt, "type");
+      const content = arrayOrNull(field(pkt, "message", "content"));
       const delta =
-        pkt?.delta?.text ??
-        pkt?.event?.delta?.text ??
-        (pkt?.type === "assistant" && Array.isArray(pkt?.message?.content)
-          ? pkt.message.content.map((c: any) => c?.text || "").join("")
-          : undefined);
+        field(pkt, "delta", "text") ??
+        field(pkt, "event", "delta", "text") ??
+        (type === "assistant" && content ? content.map(c => field(c, "text") || "").join("") : undefined);
+      const result = field(pkt, "result");
       if (typeof delta === "string" && delta.length > 0) {
         text += delta;
         opts.onEvent({ type: "text.delta", sessionId: opts.sessionId, turnId: opts.turnId, text: delta });
-      } else if (pkt?.type === "result" && typeof pkt?.result === "string" && !text) {
-        text = pkt.result;
+      } else if (type === "result" && typeof result === "string" && !text) {
+        text = result;
         opts.onEvent({ type: "text.delta", sessionId: opts.sessionId, turnId: opts.turnId, text });
       }
-      if (pkt?.usage) {
-        usage = {
-          inputTokens: pkt.usage.input_tokens ?? pkt.usage.inputTokens,
-          outputTokens: pkt.usage.output_tokens ?? pkt.usage.outputTokens,
-          totalTokens: pkt.usage.total_tokens ?? pkt.usage.totalTokens,
-        };
-      }
+      const pktUsage = field(pkt, "usage");
+      if (pktUsage) usage = streamJsonUsage(pktUsage);
     });
 
     const [code] = (await once(child, "close")) as [number | null];

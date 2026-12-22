@@ -1,5 +1,6 @@
 // R1 (#61): pins how the harness reads odd vendor CLI output (missing fields, null, wrong types, arrays instead of
-// objects) before its parsers lose `any`. The expected values are what the parsers did before that change.
+// objects) before its parsers lose `any`. The expected values are what the parsers did before that change, except
+// where a comment says otherwise.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -403,12 +404,13 @@ test("R1 (#61): stream-json transport reads odd packets as before", async t => {
   assert.equal(res2.text, "R");
   assert.equal(res2.resolvedModel, null);
 
-  // Token counts are passed on as the CLI wrote them, even when they are not numbers.
+  // Token counts that are not numbers are left out. Before R1 (#61) they were passed on as the CLI wrote them
+  // ("2", { n: 1 }), into fields typed `number`; the ACP transport already left them out.
   const odd = fakeAgent(t, { print: [line({ usage: { input_tokens: "2", outputTokens: { n: 1 } } })] });
   const sj3 = new StreamJsonTransport(odd.script, [], process.env);
   await sj3.start(os.tmpdir(), null, "supervised");
   const res3 = await sj3.runTurn(turnOptions([]).opts);
-  assert.deepEqual(res3.usage, { inputTokens: "2", outputTokens: { n: 1 }, totalTokens: undefined });
+  assert.deepEqual(res3.usage, { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined });
 });
 
 test("R1 (#61): parseAcpSessionModels reads odd session/new results as before", () => {
