@@ -111,7 +111,9 @@ function runtimeRoots(runtimeExe: string): string[] {
   addAncestors(path.resolve(runtimeExe));
   try {
     addAncestors(fs.realpathSync(runtimeExe));
-  } catch {}
+  } catch {
+    // No real path (broken link, no access): the resolved path added above is enough.
+  }
   return [...roots];
 }
 

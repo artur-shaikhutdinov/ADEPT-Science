@@ -176,7 +176,9 @@ export class ScriptSupervisor {
               process.kill(rtState.pid, "SIGKILL");
             }
           }
-        } catch {}
+        } catch {
+          // The process may already have exited, or may not be ours; the attempt is marked unknown below either way.
+        }
       }
 
       const attemptDir = path.join(this.attemptsRoot, attemptId);
@@ -250,11 +252,15 @@ export class ScriptSupervisor {
           run.child.stdin.write("cancel\n");
           run.child.stdin.end();
         }
-      } catch {}
+      } catch {
+        // The stdin pipe may already be closed; with force the process is killed below.
+      }
       if (force && run.pid && isProcessAlive(run.pid)) {
         try {
           run.child.kill("SIGKILL");
-        } catch {}
+        } catch {
+          // The process may already have exited.
+        }
       }
       return;
     }
@@ -263,11 +269,15 @@ export class ScriptSupervisor {
       try {
         process.kill(-run.pid, sig);
         return;
-      } catch {}
+      } catch {
+        // No such process group: fall back to killing the child below.
+      }
     }
     try {
       run.child.kill(sig);
-    } catch {}
+    } catch {
+      // The process may already have exited.
+    }
   }
 
   start(rawSpec: ScriptRunSpec, workspaceOverride?: string) {
@@ -460,7 +470,10 @@ export class ScriptSupervisor {
       }
       try {
         this.flushStream(run, stream, false);
-      } catch {}
+      } catch {
+        // The chunk cannot be committed (the project is unhealthy) and is dropped; the run goes on and its terminal
+        // event records the outcome.
+      }
       if (chunk.length > remaining) {
         run.limitExceeded = "output-limit";
         this.terminateTree(run, true);
@@ -500,7 +513,9 @@ export class ScriptSupervisor {
       try {
         this.flushStream(run, "stdout", true);
         this.flushStream(run, "stderr", true);
-      } catch {}
+      } catch {
+        // The terminal event below records the outcome even if the last chunks cannot be committed.
+      }
 
       let outputs: FrozenFileEntry[] = [];
       let outcome: AttemptOutcome = "failed";
@@ -569,7 +584,9 @@ export class ScriptSupervisor {
             },
           });
         }
-      } catch {}
+      } catch {
+        // The project is unhealthy (for example a full disk); a run without a terminal event is recovered as unknown.
+      }
 
       cleanupDirectory(run.attemptIn);
       cleanupDirectory(run.attemptTmp);

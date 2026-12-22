@@ -407,7 +407,9 @@ export class Project {
               } catch (err) {
                 try {
                   this.index.exec("ROLLBACK");
-                } catch {}
+                } catch {
+                  // No open transaction to roll back; the original error is rethrown below.
+                }
                 throw err;
               }
             }
@@ -512,7 +514,9 @@ export class Project {
       } catch (err) {
         try {
           this.index.exec("ROLLBACK");
-        } catch {}
+        } catch {
+          // No open transaction to roll back; the original error is rethrown below.
+        }
         throw err;
       }
 
@@ -710,7 +714,9 @@ export class Project {
           }),
         ),
       );
-    } catch {}
+    } catch {
+      // The checkpoint is only a cache: without it the next open replays the journal.
+    }
   }
 
   close() {
@@ -1009,7 +1015,9 @@ export class Project {
     } catch (error) {
       try {
         this.index.exec("ROLLBACK");
-      } catch {}
+      } catch {
+        // No open transaction to roll back; the original error is rethrown below.
+      }
       this.needsRecovery = true;
       throw new ServiceError("RECOVERY_REQUIRED", "Reopen project after write failure: " + (error as Error).message);
     }
@@ -1019,7 +1027,9 @@ export class Project {
     for (const listener of this.commitListeners) {
       try {
         listener(e);
-      } catch {}
+      } catch {
+        // A failing listener must not undo or block a commit that is already durable.
+      }
     }
     return e;
   }
@@ -1169,12 +1179,16 @@ export class Project {
     if (leftJob) {
       try {
         leftInput = JSON.parse(this.bytes(leftJob.target).toString("utf8"));
-      } catch {}
+      } catch {
+        // No readable JSON input: the comparison shows no input diff for this side.
+      }
     }
     if (rightJob) {
       try {
         rightInput = JSON.parse(this.bytes(rightJob.target).toString("utf8"));
-      } catch {}
+      } catch {
+        // No readable JSON input: the comparison shows no input diff for this side.
+      }
     }
     return compareAttempts(this.state, leftAttemptId, rightAttemptId, leftInput, rightInput);
   }

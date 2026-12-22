@@ -169,7 +169,9 @@ export class OsKeychainStore implements KeychainBackend {
       if (Array.isArray(parsed?.refs)) {
         return parsed.refs.filter((r: unknown): r is string => typeof r === "string" && ENV_REF_RE.test(r));
       }
-    } catch {}
+    } catch {
+      // Unreadable index: list no references; the secrets themselves stay in the OS keychain.
+    }
     return [];
   }
 
@@ -180,7 +182,9 @@ export class OsKeychainStore implements KeychainBackend {
       const tmp = `${this.indexPath}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({ schema: 1, refs: unique }, null, 2) + "\n", { mode: 0o600 });
       fs.renameSync(tmp, this.indexPath);
-    } catch {}
+    } catch {
+      // The index only lists references; the secrets themselves are already in the OS keychain.
+    }
   }
 
   probe(): KeychainProbeInfo {

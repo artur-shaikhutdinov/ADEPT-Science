@@ -30,7 +30,9 @@ export function resolveCodexAccountKey(homeDir: string): string {
       const digest = createHash("sha256").update(`${mode}:${sub}`).digest("hex").slice(0, 12);
       return `${mode}:${digest}`;
     }
-  } catch {}
+  } catch {
+    // No readable auth file: use the default account key below.
+  }
   return "default";
 }
 
@@ -70,7 +72,9 @@ export class ModelHealthStore {
       const tmp = `${this.filePath}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({ schema: 1, buckets: this.buckets }, null, 2));
       fs.renameSync(tmp, this.filePath);
-    } catch {}
+    } catch {
+      // Model health is a cache; it is rebuilt from later turns if it cannot be saved.
+    }
   }
 
   private ensureBucket(profileId: string, accountKey: string): ModelHealthBucket {

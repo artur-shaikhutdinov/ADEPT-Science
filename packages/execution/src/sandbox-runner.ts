@@ -135,7 +135,9 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
             child.stdin.write("KILL\n");
             child.stdin.end();
           }
-        } catch {}
+        } catch {
+          // The stdin pipe may already be closed; the process is killed below in any case.
+        }
         if (child.pid && child.pid > 0) {
           try {
             if (process.platform === "win32") {
@@ -149,7 +151,9 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
             } else {
               process.kill(child.pid, "SIGKILL");
             }
-          } catch {}
+          } catch {
+            // The process may already have exited; the exit handler settles the run.
+          }
         }
       };
 

@@ -136,7 +136,9 @@ export function materializeSnapshot(
     fs.writeFileSync(dest, bytes);
     try {
       fs.chmodSync(dest, 0o444);
-    } catch {}
+    } catch {
+      // Read-only mode is best effort (some file systems refuse chmod); the digest was checked above.
+    }
     return dest;
   };
   const entrypointFile = writeReadOnly(snapshot.entrypoint);
@@ -157,7 +159,9 @@ export function cleanupDirectory(dir: string) {
       } else if (!stat.isSymbolicLink()) {
         fs.chmodSync(target, 0o600);
       }
-    } catch {}
+    } catch {
+      // Best effort before removal: a path that is gone or cannot be changed fails the removal itself.
+    }
   };
   makeWritable(dir);
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

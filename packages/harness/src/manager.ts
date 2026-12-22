@@ -492,7 +492,9 @@ export class HarnessManager {
     for (const fn of this.eventListeners) {
       try {
         fn(ev);
-      } catch {}
+      } catch {
+        // A failing listener must not stop the other listeners or the turn.
+      }
     }
   }
 
@@ -517,7 +519,9 @@ export class HarnessManager {
     for (const fn of this.wireListeners) {
       try {
         fn(rec);
-      } catch {}
+      } catch {
+        // A failing listener must not stop the other listeners or the turn; the record is already on disk.
+      }
     }
   }
 
@@ -654,7 +658,9 @@ export class HarnessManager {
             if (parsedModels.models.length > 1) {
               this.onModelsDiscovered(profile.id, parsedModels);
             }
-          } catch {}
+          } catch {
+            // Discovered models are optional; the session works with the configured model.
+          }
         }
         return {
           transport: tr,
@@ -1023,7 +1029,9 @@ export class HarnessManager {
               if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
                 this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
               }
-            } catch {}
+            } catch {
+              // The fallback retry failed: keep the result of the first attempt.
+            }
           }
         }
 
@@ -1053,7 +1061,9 @@ export class HarnessManager {
               model: usedModel,
               accountKey: live.accountKey,
             });
-          } catch {}
+          } catch {
+            // A failing completion hook must not change the turn's result.
+          }
         }
         if (activeApprovedPlan) {
           try {
@@ -1066,7 +1076,9 @@ export class HarnessManager {
                 decidedAt: new Date().toISOString(),
               },
             });
-          } catch {}
+          } catch {
+            // The plan stays approved if its decision cannot be recorded; the turn's result is unchanged.
+          }
         }
         if (effectiveMode === "plan" && result.outcome === "completed") {
           proposedPlan = buildProposedPlan(this.project.projectId, live.sessionId, turnId, input.prompt, result.text, {
@@ -1121,7 +1133,9 @@ export class HarnessManager {
                 decidedAt: new Date().toISOString(),
               },
             });
-          } catch {}
+          } catch {
+            // The plan stays approved if its decision cannot be recorded; the original error is rethrown.
+          }
         }
         live.activeTurnId = null;
         live.activeTurnPromise = null;
@@ -1212,7 +1226,9 @@ export class HarnessManager {
             },
           });
         }
-      } catch {}
+      } catch {
+        // Dropped from memory already; a revocation that cannot be recorded leaves it open in the journal.
+      }
       this.emitEvent({
         type: "approval.resolved",
         sessionId: pending.sessionId,
@@ -1606,7 +1622,9 @@ export class HarnessManager {
           out.push(rec);
           if (out.length >= limit) break;
         }
-      } catch {}
+      } catch {
+        // Skip a torn or partial line (the file may be written while it is read).
+      }
     }
     return out;
   }
