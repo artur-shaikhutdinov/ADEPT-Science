@@ -35,6 +35,8 @@ export type ScopeLimits = {
 export type LinuxScopeHost = {
   /** cgroup v2 path of `app-adept.slice`, relative to /sys/fs/cgroup (e.g. `/user.slice/…/app.slice/app-adept.slice`). */
   sliceCgroup: string;
+  /** How systemd-run reaches the user manager: PATH plus XDG_RUNTIME_DIR and/or DBUS_SESSION_BUS_ADDRESS. */
+  clientEnv: Record<string, string>;
 };
 
 /** Per-attempt scope, carried on the spawn spec. */
@@ -53,21 +55,44 @@ export type ScopeProbeResult = { ok: boolean; host: LinuxScopeHost | null; reaso
 
 export type ScopeProbeDeps = {
   env: Record<string, string | undefined>;
+  /** Current uid, or null where there is none (Windows). */
+  uid: number | null;
   existsSync: (p: string) => boolean;
   run: (
     command: string,
     args: string[],
+    env: Record<string, string>,
   ) => { status: number | null; stdout: string; stderr: string; error?: Error | undefined };
 };
 
 export const defaultScopeProbeDeps: ScopeProbeDeps = {
   env: process.env,
+  uid: typeof process.getuid === "function" ? process.getuid() : null,
   existsSync: p => fs.existsSync(p),
-  run: (command, args) => {
-    const res = spawnSync(command, args, { encoding: "utf8", timeout: 5000 });
+  run: (command, args, env) => {
+    const res = spawnSync(command, args, { encoding: "utf8", timeout: 5000, env });
     return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", error: res.error };
   },
 };
+
+/**
+ * Environment for systemd-run to reach this user's manager. A host started outside a login session (a CI runner,
+ * a service of a lingering user) has no XDG_RUNTIME_DIR; logind's `/run/user/<uid>` (mode 0700, owned by the
+ * user) is used then, and only for systemd-run, so nothing else in the host changes which bus it talks to.
+ */
+export function scopeClientEnv(
+  deps: Pick<ScopeProbeDeps, "env" | "uid" | "existsSync">,
+): Record<string, string> | null {
+  const env: Record<string, string> = {};
+  if (deps.env.PATH) env.PATH = deps.env.PATH;
+  if (deps.env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = deps.env.XDG_RUNTIME_DIR;
+  if (deps.env.DBUS_SESSION_BUS_ADDRESS) env.DBUS_SESSION_BUS_ADDRESS = deps.env.DBUS_SESSION_BUS_ADDRESS;
+  if (!env.XDG_RUNTIME_DIR && !env.DBUS_SESSION_BUS_ADDRESS && deps.uid !== null) {
+    const dir = `/run/user/${deps.uid}`;
+    if (deps.existsSync(dir + "/systemd/private") || deps.existsSync(dir + "/bus")) env.XDG_RUNTIME_DIR = dir;
+  }
+  return env.XDG_RUNTIME_DIR || env.DBUS_SESSION_BUS_ADDRESS ? env : null;
+}
 
 /** Characters outside `[A-Za-z0-9._-]` become `-`, so systemd-run never rejects the unit name. */
 export function scopeUnitName(attemptTag: string, suffix = randomBytes(4).toString("hex")): string {
@@ -143,16 +168,19 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
   if (!deps.existsSync("/sys/fs/cgroup/cgroup.controllers")) {
     return fail("cgroup v2 unified hierarchy is not mounted at /sys/fs/cgroup");
   }
-  if (!deps.env.XDG_RUNTIME_DIR && !deps.env.DBUS_SESSION_BUS_ADDRESS) {
-    return fail("no systemd user manager reachable (XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are unset)");
+  const clientEnv = scopeClientEnv(deps);
+  if (!clientEnv) {
+    return fail(
+      "no systemd user manager reachable (XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are unset and " +
+        (deps.uid === null ? "the uid is unknown)" : `/run/user/${deps.uid} has no user bus)`),
+    );
   }
   const unit = scopeUnitName("probe");
-  const res = deps.run("systemd-run", [
-    ...systemdRunScopeArgs(unit, PROBE_MEMORY_MIB, PROBE_TASKS),
-    "/bin/sh",
-    "-c",
-    READBACK_SCRIPT,
-  ]);
+  const res = deps.run(
+    "systemd-run",
+    [...systemdRunScopeArgs(unit, PROBE_MEMORY_MIB, PROBE_TASKS), "/bin/sh", "-c", READBACK_SCRIPT],
+    clientEnv,
+  );
   if (res.error) {
     const code = (res.error as NodeJS.ErrnoException).code;
     return fail(code === "ENOENT" ? "systemd-run not found" : "systemd-run failed: " + res.error.message);
@@ -181,7 +209,7 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
         (got.join(", ") || "unreadable"),
     );
   }
-  return { ok: true, host: { sliceCgroup: path.posix.dirname(cgroup) }, reason: "" };
+  return { ok: true, host: { sliceCgroup: path.posix.dirname(cgroup), clientEnv }, reason: "" };
 }
 
 export type ScopeObservation = {
@@ -338,11 +366,13 @@ export class ResourceScopeMonitor {
  */
 export function killScopeUnit(unit: string): boolean {
   if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return false;
+  const env = scopeClientEnv(defaultScopeProbeDeps) ?? undefined;
   const res = spawnSync("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], {
     stdio: "ignore",
     timeout: 3000,
+    env,
   });
-  spawnSync("systemctl", ["--user", "reset-failed", unit], { stdio: "ignore", timeout: 3000 });
+  spawnSync("systemctl", ["--user", "reset-failed", unit], { stdio: "ignore", timeout: 3000, env });
   return res.status === 0;
 }
 
@@ -351,12 +381,12 @@ export function needsOomConfirmation(obs: ScopeObservation, signal: string | nul
   return obs.started && !obs.violation && signal === "SIGKILL" && !hostKilled;
 }
 
-function systemctlShow(unit: string): Promise<Record<string, string>> {
+function systemctlShow(unit: string, env: NodeJS.ProcessEnv | undefined): Promise<Record<string, string>> {
   return new Promise(resolve => {
     execFile(
       "systemctl",
       ["--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "Result"],
-      { encoding: "utf8", timeout: 2000 },
+      { encoding: "utf8", timeout: 2000, env },
       (_err, stdout) => {
         const props: Record<string, string> = {};
         for (const line of String(stdout ?? "").split("\n")) {
@@ -376,10 +406,11 @@ function systemctlShow(unit: string): Promise<Record<string, string>> {
  */
 export async function confirmOomKill(unit: string, timeoutMs = 1500): Promise<boolean> {
   if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return false;
+  const env = scopeClientEnv(defaultScopeProbeDeps) ?? undefined;
   const deadline = Date.now() + timeoutMs;
   let oom = false;
   for (;;) {
-    const p = await systemctlShow(unit);
+    const p = await systemctlShow(unit, env);
     if (p.Result === "oom-kill") {
       oom = true;
       break;
@@ -389,7 +420,7 @@ export async function confirmOomKill(unit: string, timeoutMs = 1500): Promise<bo
     await new Promise(r => setTimeout(r, 25));
   }
   await new Promise<void>(resolve =>
-    execFile("systemctl", ["--user", "reset-failed", unit], { timeout: 2000 }, () => resolve()),
+    execFile("systemctl", ["--user", "reset-failed", unit], { timeout: 2000, env }, () => resolve()),
   );
   return oom;
 }

@@ -78,8 +78,18 @@ function setup(t: TestContext) {
   return { sup, project, run };
 }
 
+// The host may run without XDG_RUNTIME_DIR (CI); systemctl then needs logind's runtime dir, as the sandbox uses it.
+const systemctlEnv = {
+  ...process.env,
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`,
+};
+
 function scopeDir(unit: string): string | null {
-  const res = spawnSync("systemctl", ["--user", "show", "-p", "ControlGroup", "--value", unit], { encoding: "utf8" });
+  const res = spawnSync("systemctl", ["--user", "show", "-p", "ControlGroup", "--value", unit], {
+    encoding: "utf8",
+    env: systemctlEnv,
+  });
+  assert.equal(res.status, 0, "systemctl --user show " + unit + ": " + res.stderr);
   const cg = (res.stdout || "").trim();
   return cg ? "/sys/fs/cgroup" + cg : null;
 }

@@ -457,7 +457,14 @@ export type SandboxDriverKind = "bwrap" | "seatbelt" | "win-job-appcontainer" | 
 export type SandboxGrant = {
   network: SandboxNetworkPolicy;
   timeoutMs: number;
+  /** Memory cap. Linux: cgroup `memory.max` with swap off (`memory.swap.max` 0); Windows: Job Object memory limit. */
   maxMemoryMiB: number;
+  /**
+   * Process cap. Windows counts processes (Job Object `ActiveProcessLimit`). Linux counts tasks, so every thread
+   * counts too (cgroup `pids.max`, set to this value plus the two bwrap processes). To keep thread pools inside the
+   * cap, the sandbox sets OPENBLAS/OMP/MKL thread counts and `NUMEXPR_MAX_THREADS` to
+   * `max(1, min(nproc, floor(maxProcesses / 2)))` unless `allowEnv` passes the host's value through.
+   */
   maxProcesses: number;
   maxOutputBytes: number;
   allowEnv: string[];

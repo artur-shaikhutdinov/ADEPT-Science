@@ -13,6 +13,11 @@ review will hold you to. Start with the **Quickstart** and **Architecture** sect
 - **Windows only:** a Rust toolchain for the sandbox helper (`pnpm build:win-sandbox`).
 - **Linux only:** `bubblewrap` for the sandbox tests, and `xvfb` (plus `dbus-x11`, `gnome-keyring` and
   `libsecret-tools` for the keychain tests) for the Electron suites. CI installs the same packages.
+- **Linux memory and process caps** (`test/execution-sandbox-cgroup.test.ts`) need a systemd user manager with the
+  `memory` and `pids` controllers delegated (the default on current systemd, including WSL2 with systemd). A
+  desktop or ssh login session has one; a CI runner or a container usually does not. Without it the tests are
+  skipped with the probe's reason. CI enables one with `loginctl enable-linger` and sets
+  `ADEPT_REQUIRE_CGROUP_LIMITS=1`, which turns that skip into a failure.
 
 ```sh
 pnpm install --frozen-lockfile

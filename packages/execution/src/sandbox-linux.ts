@@ -263,7 +263,8 @@ export function buildLinuxSpawn(opts: {
     command: "systemd-run",
     args: [...systemdRunScopeArgs(unit, grant.maxMemoryMiB, expect.pidsMax), "bwrap", ...bwrapArgs],
     cwd: attemptOut,
-    env: scopeClientEnv(),
+    // systemd-run needs PATH and the user bus; bwrap's --clearenv still gives the payload a clean environment.
+    env: { ...opts.scope!.clientEnv },
     detached: true,
     controlViaStdin: false,
     report,
@@ -275,16 +276,4 @@ export function buildLinuxSpawn(opts: {
       maxProcesses: grant.maxProcesses,
     },
   };
-}
-
-/**
- * systemd-run needs PATH and the user bus address; bwrap's `--clearenv` still gives the payload a clean env.
- */
-function scopeClientEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const key of ["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) {
-    const value = process.env[key];
-    if (typeof value === "string") env[key] = value;
-  }
-  return env;
 }

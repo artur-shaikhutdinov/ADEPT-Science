@@ -100,6 +100,26 @@ jobs:
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 
+      # SEC-06: Linux runs are capped by a systemd user scope. A runner has no login session, so start the runner
+      # user's systemd manager and fail the cgroup tests instead of skipping them when the caps are not enforced.
+      - name: Start systemd user manager for the sandbox cgroup caps
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid="$(id -u)"
+          export XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+          for i in $(seq 1 50); do
+            state="$(systemctl --user is-system-running 2>/dev/null || true)"
+            case "$state" in running|degraded) break ;; esac
+            sleep 0.2
+          done
+          echo "user manager: ${state:-unreachable}"
+          systemctl --user show -p Version --value
+          cat "/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
+          # Only the strict flag goes into the job env: the sandbox finds /run/user/<uid> itself and gives it to
+          # systemd-run alone, so the keychain and Electron suites keep their current D-Bus setup.
+          echo "ADEPT_REQUIRE_CGROUP_LIMITS=1" >> "$GITHUB_ENV"
+
       - name: Formatting (Prettier)
         run: pnpm format:check
 

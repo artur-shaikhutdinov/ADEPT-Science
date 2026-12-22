@@ -27,6 +27,10 @@ import {
 } from "../packages/execution/src/sandbox.ts";
 
 const SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + ADEPT_SCOPE_SLICE;
+const CLIENT_ENV = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000" };
+const HOST = { sliceCgroup: SLICE, clientEnv: CLIENT_ENV };
+// No XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS and no logind runtime dir either.
+const NO_BUS: Partial<ScopeProbeDeps> = { env: {}, existsSync: p => !p.startsWith("/run/user/") };
 // What systemd 259 prints on stderr before it execs the command (measured in WSL2 Ubuntu 26.04).
 const started = (unit: string) => `Running as unit: ${unit}; invocation ID: 9f2c3e46e01b434eb1db41d9405825c0\n`;
 
@@ -40,7 +44,8 @@ function fakeScopeDeps(over: Partial<ScopeProbeDeps> & { stdout?: (unit: string)
   const calls: string[][] = [];
   const deps: ScopeProbeDeps & { calls: string[][] } = {
     calls,
-    env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+    env: { XDG_RUNTIME_DIR: "/run/user/1000", PATH: "/usr/bin:/bin" },
+    uid: 1000,
     existsSync: () => true,
     run: (command, args) => {
       calls.push([command, ...args]);
@@ -79,7 +84,7 @@ test("scope limits add the two bwrap tasks to maxProcesses and turn swap off", (
 test("probe enforces the caps only after reading the limits back from a real scope", () => {
   const deps = fakeScopeDeps() as ScopeProbeDeps & { calls: string[][] };
   const res = probeResourceScope(deps);
-  assert.deepEqual(res, { ok: true, host: { sliceCgroup: SLICE }, reason: "" });
+  assert.deepEqual(res, { ok: true, host: HOST, reason: "" });
   const args = deps.calls[0];
   assert.equal(args[0], "systemd-run");
   for (const want of [
@@ -100,7 +105,11 @@ test("probe enforces the caps only after reading the limits back from a real sco
 test("probe degrades with a precise reason", () => {
   const cases: [string, ScopeProbeDeps, RegExp][] = [
     ["no cgroup v2", fakeScopeDeps({ existsSync: () => false }), /cgroup v2 unified hierarchy is not mounted/],
-    ["no user bus", fakeScopeDeps({ env: {} }), /XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are unset/],
+    [
+      "no user bus",
+      fakeScopeDeps(NO_BUS),
+      /XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are unset and \/run\/user\/1000 has no user bus/,
+    ],
     [
       "systemd-run missing",
       fakeScopeDeps({
@@ -161,15 +170,31 @@ function linuxDeps(scope: ScopeProbeDeps, bwrapStatus = 0): LinuxProbeDeps {
   return { ...scope, check: () => ({ status: bwrapStatus, reason: "bwrap: setting up uid map: Permission denied" }) };
 }
 
+test("systemd-run finds a lingering user manager without XDG_RUNTIME_DIR, and only systemd-run gets it", () => {
+  const calls: Record<string, string>[] = [];
+  const deps = fakeScopeDeps({
+    env: { PATH: "/usr/bin" },
+    existsSync: p => p !== "/run/user/1001/bus",
+    uid: 1001,
+  });
+  const run = deps.run;
+  deps.run = (c, a, env) => (calls.push(env), run(c, a, env));
+  const res = probeResourceScope(deps);
+  assert.equal(res.ok, true, res.reason);
+  assert.deepEqual(res.host?.clientEnv, { PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001" });
+  assert.deepEqual(calls, [{ PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001" }]);
+  assert.equal(probeResourceScope(fakeScopeDeps({ ...NO_BUS, uid: null })).reason.includes("uid is unknown"), true);
+});
+
 test("Linux probe report moves mem-limit and proc-limit between enforced and degraded", () => {
   const ok = probeLinuxSandbox(linuxDeps(fakeScopeDeps()));
   assert.equal(ok.report.driver, "bwrap");
   assert.ok(ok.report.enforcedControls.includes("mem-limit"));
   assert.ok(ok.report.enforcedControls.includes("proc-limit"));
   assert.deepEqual(ok.report.degradedControls, []);
-  assert.deepEqual(ok.scope, { sliceCgroup: SLICE });
+  assert.deepEqual(ok.scope, HOST);
 
-  const degraded = probeLinuxSandbox(linuxDeps(fakeScopeDeps({ env: {} })));
+  const degraded = probeLinuxSandbox(linuxDeps(fakeScopeDeps(NO_BUS)));
   assert.equal(degraded.scope, null);
   assert.ok(!degraded.report.enforcedControls.includes("mem-limit"));
   assert.ok(!degraded.report.enforcedControls.includes("proc-limit"));
@@ -189,7 +214,7 @@ test("Linux probe report moves mem-limit and proc-limit between enforced and deg
   assert.ok(noBwrap.report.degradedControls.some(d => d.control === "mem-limit"));
 });
 
-function spawnOpts(probe: SandboxReport, scope: { sliceCgroup: string } | null) {
+function spawnOpts(probe: SandboxReport, scope: typeof HOST | null) {
   return {
     runtimeExe: "/usr/bin/python3",
     runtimeArgs: ["-s"],
@@ -212,7 +237,7 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
   assert.equal(plain.command, "bwrap");
   assert.equal(plain.resourceScope, undefined);
 
-  const capped = buildLinuxSpawn(spawnOpts(probe, { sliceCgroup: SLICE }));
+  const capped = buildLinuxSpawn(spawnOpts(probe, HOST));
   assert.equal(capped.command, "systemd-run");
   assert.equal(capped.detached, true);
   const sep = capped.args.indexOf("--");
@@ -239,14 +264,12 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
     maxMemoryMiB: 256,
     maxProcesses: 10,
   });
-  for (const key of Object.keys(capped.env)) {
-    assert.ok(["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].includes(key), "systemd-run env: " + key);
-  }
+  assert.deepEqual(capped.env, CLIENT_ENV, "systemd-run gets only PATH and the user bus");
   assert.ok(plain.args.includes("--clearenv"), "the payload still starts from a cleared environment");
 
   // A degraded report never gets a scope, even if a scope host is passed.
-  const degraded = probeLinuxSandbox(linuxDeps(fakeScopeDeps({ env: {} }))).report;
-  assert.equal(buildLinuxSpawn(spawnOpts(degraded, { sliceCgroup: SLICE })).command, "bwrap");
+  const degraded = probeLinuxSandbox(linuxDeps(fakeScopeDeps(NO_BUS))).report;
+  assert.equal(buildLinuxSpawn(spawnOpts(degraded, HOST)).command, "bwrap");
 });
 
 class FakeWatcher extends EventEmitter {
