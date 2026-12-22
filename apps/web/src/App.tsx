@@ -2053,6 +2053,13 @@ function AppInner() {
       setAlert((err as Error).message);
       return;
     }
+    // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).
+    const hold = decisionHoldRef.current;
+    if (hold?.current?.entry.projectId === projectId) {
+      const candidate = hold.current.entry.candidate;
+      hold.undo();
+      setNoticeBanner({ projectId: null, text: t("decision.droppedNotActive", { candidate }) });
+    }
     useAppStore.getState().setProjectStreamIds(projectId, []);
     seqByProjectRef.current.delete(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
