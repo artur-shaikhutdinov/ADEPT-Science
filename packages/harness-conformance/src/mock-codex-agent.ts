@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { field, parseWireLine } from "./mock-wire.ts";
 
 // Deterministic mock Codex app-server for conformance tests across all platforms.
 if (process.argv.includes("--version")) {
@@ -8,19 +9,15 @@ if (process.argv.includes("--version")) {
 
 let nextReqId = 2000;
 let activeTimer: NodeJS.Timeout | null = null;
-let pendingApproval = new Map<number, (result: any) => void>();
+let pendingApproval = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
 }
 
 createInterface({ input: process.stdin }).on("line", line => {
-  let msg: any;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    return;
-  }
+  const msg = parseWireLine(line);
+  if (!msg) return;
   if (msg.id != null && !msg.method) {
     const fn = pendingApproval.get(Number(msg.id));
     if (fn) {
@@ -38,7 +35,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 
   if (msg.method === "thread/start") {
     const validPolicies = new Set(["untrusted", "on-request", "granular", "never"]);
-    const ap = msg.params?.approvalPolicy;
+    const ap = field(msg.params, "approvalPolicy");
     if (ap !== undefined && !validPolicies.has(String(ap))) {
       send({
         id: msg.id,
@@ -54,7 +51,10 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "thread/resume") {
-    send({ id: msg.id, result: { thread: { id: String(msg.params?.threadId || "thread-resumed-1") }, resumed: true } });
+    send({
+      id: msg.id,
+      result: { thread: { id: String(field(msg.params, "threadId") || "thread-resumed-1") }, resumed: true },
+    });
     return;
   }
 
@@ -64,13 +64,13 @@ createInterface({ input: process.stdin }).on("line", line => {
       activeTimer = null;
     }
     send({ id: msg.id, result: { ok: true } });
-    send({ method: "turn/completed", params: { turn: { id: msg.params?.turnId, status: "interrupted" } } });
+    send({ method: "turn/completed", params: { turn: { id: field(msg.params, "turnId"), status: "interrupted" } } });
     return;
   }
 
   if (msg.method === "turn/start") {
     const turnId = "codex-turn-" + ++nextReqId;
-    const prompt = String(msg.params?.input?.[0]?.text || "");
+    const prompt = String(field(msg.params, "input", 0, "text") || "");
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: "turn/started", params: { turn: { id: turnId } } });
 
@@ -82,7 +82,7 @@ createInterface({ input: process.stdin }).on("line", line => {
         params: { command: "python check.py", reason: "Run verification script" },
       });
       pendingApproval.set(reqId, result => {
-        const dec = String(result?.decision || "decline");
+        const dec = String(field(result, "decision") || "decline");
         send({
           method: "item/agentMessage/delta",
           params: { delta: dec === "accept" || dec === "acceptForSession" ? "APPROVED:" + dec : "DENIED_BY_CLIENT" },
