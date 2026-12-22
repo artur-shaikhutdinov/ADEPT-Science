@@ -51,7 +51,9 @@ function killTree(pid: number | undefined) {
   } else {
     try {
       process.kill(pid, "SIGTERM");
-    } catch {}
+    } catch {
+      // The process may already have exited.
+    }
   }
 }
 
@@ -110,7 +112,9 @@ async function queryCodexAppServerModels(
     const send = (pkt: unknown) => {
       try {
         child.stdin?.write(JSON.stringify(pkt) + "\n");
-      } catch {}
+      } catch {
+        // The probe process may already have exited; the timeout or close handler finishes it.
+      }
     };
     child.on("error", () => finish(null));
     child.on("close", () => finish(null));
@@ -140,7 +144,9 @@ async function queryCodexAppServerModels(
           ];
           finish(models);
         }
-      } catch {}
+      } catch {
+        // Not a JSON-RPC line (for example a log line): ignore it and wait for the next one.
+      }
     });
     send({
       jsonrpc: "2.0",
@@ -299,7 +305,9 @@ async function queryAcpModels(
     const send = (pkt: unknown) => {
       try {
         child.stdin?.write(JSON.stringify(pkt) + "\n");
-      } catch {}
+      } catch {
+        // The probe process may already have exited; the timeout or close handler finishes it.
+      }
     };
     child.on("error", err =>
       finish(defaultOnly(profile, "default_only", `Failed to launch ${profile.name}: ${err.message}`)),
@@ -326,7 +334,9 @@ async function queryAcpModels(
           }
           finish(parseAcpSessionModels(profile, msg.result));
         }
-      } catch {}
+      } catch {
+        // Not a JSON-RPC line (for example a log line): ignore it and wait for the next one.
+      }
     });
 
     send({

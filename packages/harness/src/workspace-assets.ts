@@ -32,7 +32,9 @@ export function materializeMcpConfig(
   };
   try {
     fs.writeFileSync(configPath, JSON.stringify(mcpJson, null, 2) + "\n", "utf8");
-  } catch {}
+  } catch {
+    // The MCP config is a convenience for the harness; the turn runs without it.
+  }
   return { configPath, servers };
 }
 
@@ -53,7 +55,9 @@ export function materializePlaybook(projectRoot: string): string {
     ].join("\n");
     try {
       fs.writeFileSync(playbookPath, content, "utf8");
-    } catch {}
+    } catch {
+      // The playbook is a convenience for the harness; the turn runs without it.
+    }
   }
   return playbookPath;
 }

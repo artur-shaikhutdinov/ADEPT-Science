@@ -314,7 +314,9 @@ ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "ligh
       symbolColor: theme === "light" ? "#111114" : "#f4f4f6",
       height: 40,
     });
-  } catch {}
+  } catch {
+    // The title bar overlay is not available on every platform; the theme still applies to the page.
+  }
 });
 
 ipcMain.handle("desktop:secret-set", async (event, envRef: unknown, value: unknown) => {

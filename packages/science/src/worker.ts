@@ -51,7 +51,9 @@ export class ScienceWorkerClient {
       } catch {
         try {
           fs.unlinkSync(tmp);
-        } catch {}
+        } catch {
+          // A failed rename means another worker wrote the same cached file first; a leftover temp file is harmless.
+        }
       }
     }
     const proc = runExecFile(this.pythonBin, ["-I", "-X", "utf8", cachedPath], {
@@ -65,10 +67,15 @@ export class ScienceWorkerClient {
     try {
       const { stdout } = await proc;
       return JSON.parse(stdout) as T;
-    } catch (err: any) {
+    } catch (err) {
+      // execFile rejects with an Error that carries the worker's stderr (a string, as encoding is utf8).
+      const stderr =
+        typeof err === "object" && err !== null && "stderr" in err && typeof err.stderr === "string"
+          ? err.stderr.trim()
+          : "";
       throw new ServiceError(
         "SERVICE_ERROR",
-        `Science worker '${action}' failed: ${err?.stderr?.trim() || err?.message || String(err)}`,
+        `Science worker '${action}' failed: ${stderr || (err instanceof Error && err.message) || String(err)}`,
       );
     }
   }

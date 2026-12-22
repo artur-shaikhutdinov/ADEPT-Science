@@ -338,7 +338,9 @@ export class AcpTransport implements HarnessTransportHandle {
     this.cancelledTurn = true;
     try {
       this.send({ method: "session/cancel", params: { sessionId: this.remoteSessionId } });
-    } catch {}
+    } catch {
+      // The agent may already be gone; cancelTurn's caller only needs a best-effort cancel.
+    }
   }
 
   async close(): Promise<void> {
@@ -347,7 +349,9 @@ export class AcpTransport implements HarnessTransportHandle {
     if (!child) return;
     try {
       child.stdin?.end();
-    } catch {}
+    } catch {
+      // The stdin pipe may already be closed; the process is stopped below.
+    }
     if (child.exitCode === null && child.signalCode === null) {
       const closed = once(child, "close");
       if (process.platform === "win32" && child.pid) {
@@ -357,7 +361,9 @@ export class AcpTransport implements HarnessTransportHandle {
             timeout: 2000,
             windowsHide: true,
           });
-        } catch {}
+        } catch {
+          // The process may already have exited.
+        }
       }
       child.kill();
       await Promise.race([closed, new Promise(r => setTimeout(r, 1500))]).catch(() => {});

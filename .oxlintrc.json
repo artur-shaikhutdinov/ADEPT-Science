@@ -16,13 +16,28 @@
       }
     },
     {
-      "files": ["packages/contracts/**/*.ts", "packages/domain/**/*.ts", "packages/harness-conformance/**/*.ts"],
+      "files": [
+        "packages/contracts/**/*.ts",
+        "packages/domain/**/*.ts",
+        "packages/storage/**/*.ts",
+        "packages/execution/**/*.ts",
+        "packages/harness/**/*.ts",
+        "packages/science/**/*.ts",
+        "packages/harness-conformance/**/*.ts",
+        "apps/desktop/**/*.ts"
+      ],
       "rules": {
         "no-empty": "error"
       }
     },
     {
-      "files": ["packages/contracts/**/*.ts", "packages/domain/**/*.ts"],
+      "files": [
+        "packages/contracts/**/*.ts",
+        "packages/domain/**/*.ts",
+        "packages/execution/**/*.ts",
+        "packages/science/**/*.ts",
+        "apps/desktop/**/*.ts"
+      ],
       "rules": {
         "typescript/no-explicit-any": "error"
       }

@@ -155,7 +155,9 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
       jobObject = Boolean(parsed.jobObject);
       appContainer = Boolean(parsed.appContainer);
       appContainerError = String(parsed.appContainerError || "");
-    } catch {}
+    } catch {
+      // Unparseable probe output: keep the defaults above, which report the sandbox as unavailable.
+    }
   }
 
   // Verify actual Python startup in AppContainer before claiming full AppContainer enforcement.

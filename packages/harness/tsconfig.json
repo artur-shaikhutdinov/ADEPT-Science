@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "strict": true },
   "include": ["src/**/*.ts"],
   "references": [{ "path": "../contracts" }, { "path": "../domain" }, { "path": "../storage" }]
 }
