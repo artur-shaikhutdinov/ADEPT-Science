@@ -1362,6 +1362,7 @@ export class Project {
     for (const a of m.artifacts) {
       if (
         a.packaged === false ||
+        !a.mediaType ||
         !["application/json", "text/plain", "text/csv", "image/svg+xml"].includes(a.mediaType)
       )
         continue;

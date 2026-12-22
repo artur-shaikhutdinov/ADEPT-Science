@@ -74,7 +74,7 @@ export class StreamJsonTransport implements HarnessTransportHandle {
         null;
       if (pktModel && !reportedModel) {
         reportedModel = pktModel;
-        if (opts.strictModelPin && opts.model && !canonicalModelMatches(opts.model, reportedModel)) {
+        if (opts.strictModelPin && opts.model && !canonicalModelMatches(opts.model, pktModel)) {
           mismatchError = `Stream-JSON reported model '${reportedModel}' instead of requested '${opts.model}'`;
           try {
             child.kill();
