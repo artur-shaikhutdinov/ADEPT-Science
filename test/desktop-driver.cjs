@@ -85,6 +85,36 @@ function controls(action, payload) {
     if (!el) throw Error("Select unavailable: " + payload.id);
     el.value = payload.value;
     el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (action === "clickTwice") {
+    // Two clicks in the same task, before React re-renders: a guard must ignore the second one.
+    const el = byId(payload);
+    if (!el || el.disabled) throw Error("Control unavailable: " + payload);
+    el.click();
+    el.click();
+  } else if (action === "watchSamples") {
+    // UX-01: records every busy tutorial card and its stage as it renders (a reopen can last a few ms, too short to
+    // poll), and counts host.sample.open requests the page sends.
+    if (!window.__sampleWatch) {
+      const watch = (window.__sampleWatch = { stages: [], opens: 0 });
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        try {
+          if (typeof data === "string" && JSON.parse(data).method === "host.sample.open") watch.opens++;
+        } catch {
+          // not a JSON frame
+        }
+        return send.call(this, data);
+      };
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll('.tutorial-grid > article[aria-busy="true"]')) {
+          const seen =
+            el.dataset.testid + ": " + (el.querySelector("[data-testid=sample-progress-stage]")?.textContent ?? "");
+          if (watch.stages[watch.stages.length - 1] !== seen) watch.stages.push(seen);
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    }
+    window.__sampleWatch.stages = [];
+    window.__sampleWatch.opens = 0;
   } else if (action === "focus") {
     const el = byId(payload);
     if (!el) throw Error("Control unavailable: " + payload);
@@ -130,6 +160,7 @@ function controls(action, payload) {
       null,
     projectItems: document.querySelectorAll('[data-testid^="project-item-"]').length,
     sampleReadyNotice: !!byId("notice-open-sample"),
+    sampleWatch: window.__sampleWatch ? { ...window.__sampleWatch } : null,
     projectTools: [...document.querySelectorAll(".project-tools button")].map(b => ({
       text: b.textContent.trim(),
       disabled: b.disabled,

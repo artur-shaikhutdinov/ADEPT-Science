@@ -117,6 +117,32 @@ try {
     const reopened = await hostCall(host, "host.sample.open", { kind: "oscillator" });
     assert.equal(reopened.projectId, sample.activeProject, "the host recovers after the failed open");
     console.log("PASS failed open returns the card to idle");
+
+    // 5. A closed sample reopened from Recent projects opens like its card: progress on the card, and a double click
+    //    sends one host.sample.open, not two.
+    await win.run("click", "project-close-" + manuscriptProject);
+    await win.state(
+      s =>
+        s.activeProject === userProject &&
+        !s.projectRows.includes(manuscriptProject) &&
+        s.recentProjects.some((r: { id: string; open: boolean }) => r.id === manuscriptProject && !r.open) &&
+        idle(s),
+      "manuscript closed, listed in Recent projects",
+    );
+    await win.run("watchSamples");
+    await win.run("clickTwice", "recent-project-" + manuscriptProject);
+    const recent = await win.state(
+      s => s.activeProject === manuscriptProject && s.sampleAnnounce === "",
+      "manuscript reopened from Recent projects",
+    );
+    assert.equal(recent.sampleWatch.opens, 1, "one host.sample.open for two clicks");
+    // The card shows the host's stage, then the window catching up, and nothing on the other cards.
+    assert.deepEqual(recent.sampleWatch.stages, [
+      "tutorial-manuscript: Preparing the project",
+      "tutorial-manuscript: Loading the project",
+    ]);
+    assert.equal(recent.alert, null);
+    console.log("PASS reopen from Recent projects shows progress on the card and opens once");
   } finally {
     await win.close();
   }
