@@ -157,6 +157,17 @@ function wrapTool(t: TestContext, tool: "systemd-run" | "systemctl", script: str
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
+/** Puts another bwrap first on PATH, outside the system directories, and returns the command lines it was given. */
+function bwrapElsewhere(t: TestContext) {
+  const real = spawnSync("which", ["bwrap"], { encoding: "utf8" }).stdout.trim();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec06-bwrap-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "calls");
+  fs.writeFileSync(path.join(dir, "bwrap"), `#!/bin/sh\necho "$*" >> ${log}\nexec ${real} "$@"\n`, { mode: 0o755 });
+  setPath(t, dir + ":" + process.env.PATH);
+  return () => fs.readFileSync(log, "utf8").split("\n");
+}
+
 function setPath(t: TestContext, value: string) {
   const prev = process.env.PATH;
   process.env.PATH = value;
@@ -465,6 +476,23 @@ test("SEC-06: cancel stops the scope", async t => {
     fs.readFileSync(path.join(project.dir, "runtime", "attempts", "cancel", "state.json"), "utf8"),
   ) as { scopeUnit?: string };
   await assertScopeGone(state.scopeUnit);
+});
+
+test("SEC-06: a run starts the bwrap from PATH that the probe checked, with and without the caps", async t => {
+  if (!cgroupReady(t)) return;
+  const calls = bwrapElsewhere(t);
+  const { run } = setup(t);
+  const payloads = () => calls().filter(c => c.includes("/work/in/")).length;
+  const capped = await run("print('ok')\n", {});
+  assert.equal(capped.terminal.outcome, "completed", JSON.stringify(capped.terminal));
+  assert.equal(payloads(), 1, "bwrap in the scope");
+
+  // Without systemd-run the caps are degraded and the host starts bwrap itself.
+  wrapTool(t, "systemd-run", "exit 1");
+  const plain = await run("print('ok')\n", {});
+  assert.equal(plain.terminal.outcome, "completed", JSON.stringify(plain.terminal));
+  assert.equal(plain.scopeUnit, undefined);
+  assert.equal(payloads(), 2, "bwrap without a scope");
 });
 
 test("SEC-06: the one-shot runner reports a memory cap hit", async t => {

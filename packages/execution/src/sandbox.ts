@@ -114,10 +114,11 @@ export function prepareSandboxSpawn(opts: {
 
   let spec: SandboxSpawnSpec | null = null;
   if (process.platform === "linux") {
-    const { report: probe, scope } = probeLinuxSandbox();
+    const { report: probe, scope, bwrap } = probeLinuxSandbox();
     if (probe.driver !== "none") {
       spec = buildLinuxSpawn({
         scope,
+        bwrap,
         attemptTag: opts.attemptTag ?? path.basename(opts.attemptDir),
         runtimeExe: rt.exe,
         runtimeArgs: rt.baseArgs,
