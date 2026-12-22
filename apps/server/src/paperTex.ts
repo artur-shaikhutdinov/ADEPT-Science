@@ -1,6 +1,17 @@
 import { manuscriptTree, displayFormula } from "../../../packages/contracts/src/paper.ts";
 import type { ManuscriptDocument } from "../../../packages/contracts/src/paper.ts";
 
+/** The mdast fields that render() reads, in a tree from manuscriptTree(). Text and math nodes carry a value. */
+type TexNode = {
+  type: string;
+  value?: string;
+  depth?: number;
+  ordered?: boolean | null;
+  align?: (string | null)[] | null;
+  children?: TexNode[];
+  position?: { start: { offset?: number } };
+};
+
 export const escapeTex = (s: string) =>
   s
     .replace(
@@ -85,21 +96,25 @@ export function paperTex(doc: ManuscriptDocument, warning = "", references: Refe
     : "";
   const text = doc.text;
   // Parse math from original source so Markdown cannot remove TeX escapes.
-  function render(n: any): string {
-    if (n.type === "text") return cited(n.value);
+  function render(n: TexNode): string {
+    if (n.type === "text") return cited(n.value ?? "");
     if (n.type === "math" || n.type === "inlineMath") {
-      if (!displayFormula(text, n)) return "\\(" + math(n.value) + "\\)";
-      const tag = /\\tag\{([1-9]\d{0,6})\}\s*$/.exec(n.value);
-      const expression = tag ? math(n.value.slice(0, tag.index)) : math(n.value);
+      const value = n.value ?? "";
+      if (!displayFormula(text, n)) return "\\(" + math(value) + "\\)";
+      const tag = /\\tag\{([1-9]\d{0,6})\}\s*$/.exec(value);
+      const expression = tag ? math(value.slice(0, tag.index)) : math(value);
       return "\\[" + expression + (tag ? "\\tag{" + tag[1] + "}" : "") + "\\]";
     }
     if (n.type === "table") {
-      const layout = n.align.map((a: string | null) => (a === "right" ? "r" : a === "center" ? "c" : "l")).join("");
-      const rows = n.children.map(
-        (row: any, i: number) =>
-          n.align
-            .map((_: unknown, j: number) => {
-              const cell = row.children[j] ? render(row.children[j]) : "";
+      // A gfm table always has `align` (one entry per column) and rows.
+      const align = n.align ?? [];
+      const layout = align.map(a => (a === "right" ? "r" : a === "center" ? "c" : "l")).join("");
+      const rows = (n.children ?? []).map(
+        (row, i) =>
+          align
+            .map((_, j) => {
+              const node = row.children?.[j];
+              const cell = node ? render(node) : "";
               return i === 0 ? "\\textbf{" + cell + "}" : cell;
             })
             .join(" & ") +
@@ -126,7 +141,11 @@ export function paperTex(doc: ManuscriptDocument, warning = "", references: Refe
     switch (n.type) {
       case "heading":
         return (
-          "\\" + ["section", "subsection", "subsubsection", "paragraph"][Math.min(n.depth - 1, 3)] + "{" + body + "}\n"
+          "\\" +
+          ["section", "subsection", "subsubsection", "paragraph"][Math.min((n.depth ?? 1) - 1, 3)] +
+          "{" +
+          body +
+          "}\n"
         );
       case "paragraph":
         return body + "\n\n";

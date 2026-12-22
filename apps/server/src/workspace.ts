@@ -82,7 +82,9 @@ export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntr
         let sizeBytes = 0;
         try {
           sizeBytes = fs.statSync(full).size;
-        } catch {}
+        } catch {
+          // A file that vanished or cannot be read since readdir is listed with size 0.
+        }
         out.push({ path: rel, name: ent.name, kind: "file", sizeBytes });
       }
     }

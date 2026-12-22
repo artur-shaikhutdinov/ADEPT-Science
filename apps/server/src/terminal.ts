@@ -48,10 +48,14 @@ function loadNodePty(): NodePtyModule {
           if (fs.existsSync(helper)) {
             try {
               fs.chmodSync(helper, 0o755);
-            } catch {}
+            } catch {
+              // node-pty reports a helper it cannot execute when the terminal is opened; nothing more to do here.
+            }
           }
         }
-      } catch {}
+      } catch {
+        // node-pty is not installed: require() below throws the error the caller reports.
+      }
     }
     cachedNodePty = require("node-pty") as NodePtyModule;
   }
@@ -114,7 +118,9 @@ export class TerminalManager {
     for (const fn of this.listeners) {
       try {
         fn(ev);
-      } catch {}
+      } catch {
+        // A listener that throws must not stop the others or the terminal output.
+      }
     }
   }
 
@@ -224,7 +230,9 @@ export class TerminalManager {
     if (entry.info.state === "running") {
       try {
         entry.pty.resize(safeCols, safeRows);
-      } catch {}
+      } catch {
+        // The pty exited between the state check and the resize; the new size is still recorded below.
+      }
     }
     entry.info.cols = safeCols;
     entry.info.rows = safeRows;
@@ -238,14 +246,18 @@ export class TerminalManager {
     for (const d of entry.disposables) {
       try {
         d.dispose();
-      } catch {}
+      } catch {
+        // A listener that cannot be removed belongs to a pty that is being closed anyway.
+      }
     }
     entry.disposables.length = 0;
     if (entry.info.state === "running") {
       const pid = entry.info.pid;
       try {
         entry.pty.kill();
-      } catch {}
+      } catch {
+        // The pty has already exited; on Windows taskkill below also ends its process tree.
+      }
       if (process.platform === "win32" && pid > 0) {
         try {
           spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -253,7 +265,9 @@ export class TerminalManager {
             stdio: "ignore",
             timeout: 3000,
           });
-        } catch {}
+        } catch {
+          // Best effort: the process tree may already be gone, and the session is marked exited either way.
+        }
       }
       entry.info.state = "exited";
     }

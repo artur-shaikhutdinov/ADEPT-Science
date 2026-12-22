@@ -6,9 +6,10 @@ import type { Project } from "../../../packages/storage/src/index.ts";
 // BibTeX. A new revision has a new event, even when its citationId is unchanged.
 type SearchKey = { text: string; citeKey: string; citationId: string; doi: string; arxiv: string };
 const index = new WeakMap<object, SearchKey>();
-type Head = { data: { digest: string } };
+// A journal event of a citation; `data.digest` names its record.
+type Head = { data: Record<string, unknown> };
 function load(project: Project, head: Head) {
-  return JSON.parse(project.bytes(head.data.digest).toString());
+  return JSON.parse(project.bytes(String(head.data.digest)).toString());
 }
 function key(project: Project, head: Head) {
   const existing = index.get(head);

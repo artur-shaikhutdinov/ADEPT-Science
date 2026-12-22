@@ -199,7 +199,8 @@ export type ScientificCheckIdentity = {
   unit?: string;
   passed?: boolean;
   blocking?: boolean;
-  details?: string;
+  // Manifest checks and verifications carry different kinds of details; deduplication does not read them.
+  details?: unknown;
 };
 
 /**

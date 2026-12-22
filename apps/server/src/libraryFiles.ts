@@ -7,6 +7,7 @@ import { logical } from "../../../packages/contracts/src/paper.ts";
 import { canonical, digest, ServiceError } from "../../../packages/contracts/src/index.ts";
 import { cas, hash, publish } from "./data.ts";
 import { paperRpc } from "./paper.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
 const maxPdf = 512 * 1024 * 1024;
 export async function importPdf(
   project: Project,
@@ -49,7 +50,7 @@ export async function importPdf(
     const replay = project.events.find(e => e.requestId === requestId);
     const commandDigest = digest(canonical({ citationId, expectedRevision, pdfDigest }));
     if (replay) {
-      if (replay.type !== "LibraryAttachmentRegistered" || (replay.data.data as any).commandDigest !== commandDigest)
+      if (replay.type !== "LibraryAttachmentRegistered" || field(replay.data.data, "commandDigest") !== commandDigest)
         throw new ServiceError("REQUEST_ID_REUSED", "Different attachment");
       return JSON.parse(project.bytes(String(replay.data.digest)).toString());
     }
@@ -57,7 +58,7 @@ export async function importPdf(
     if (ref.revision !== expectedRevision) throw new ServiceError("REVIEW_CONFLICT", "Source changed");
     const attachmentId = digest(canonical([citationId, expectedRevision, pdfDigest]));
     const previous = project.events.find(
-      e => e.type === "LibraryAttachmentRegistered" && (e.data.data as any).logicalId === attachmentId,
+      e => e.type === "LibraryAttachmentRegistered" && field(e.data.data, "logicalId") === attachmentId,
     );
     if (previous) return JSON.parse(project.bytes(String(previous.data.digest)).toString());
     const record = {
@@ -95,7 +96,7 @@ export async function importPdf(
     await rm(file, { force: true });
   }
 }
-export async function attachmentRpc(project: Project, method: string, p: any) {
+export async function attachmentRpc(project: Project, method: string, p: Record<string, unknown>) {
   project.assertHealthy();
   const material = method === "library.attachment.materials";
   const matches = project.events.filter(e => {

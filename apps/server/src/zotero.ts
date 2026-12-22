@@ -16,6 +16,13 @@ import type { Project } from "../../../packages/storage/src/index.ts";
 import { digest, canonical } from "../../../packages/contracts/src/index.ts";
 import { sourceInput, logical } from "../../../packages/contracts/src/paper.ts";
 import { paperRpc } from "./paper.ts";
+import type { RpcParams, RpcResult } from "./rpc-params.ts";
+
+// A Zotero Web API object (item or collection), as the Zotero server returns it. Its fields are checked where they
+// are read; `data` is read as the code below always did, as present.
+type ZoteroObject = { key?: unknown; version?: unknown; data: Record<string, unknown> };
+// A creator of a Zotero item (`data.creators`).
+type ZoteroCreator = { creatorType?: unknown; name?: string; lastName?: string; firstName?: string };
 
 const config = z.strictObject({
   channel: z.enum(["desktop", "web"]),
@@ -70,7 +77,7 @@ export class Zotero {
   private backoff = new Map<string, number>();
   private changes: ZoteroChanges;
   private receipts: DatabaseSync;
-  private running = new Map<string, { planId: string; result: Promise<any> }>();
+  private running = new Map<string, { planId: string; result: Promise<unknown> }>();
   constructor(keys: KeychainBackend, http: typeof fetch = fetch, database = ":memory:") {
     this.receipts = new DatabaseSync(database);
     this.changes = new ZoteroChanges(this.receipts);
@@ -97,7 +104,7 @@ export class Zotero {
     this.receipts.close();
   }
 
-  private linked(project: Project, connection: Connection, server: string, key: string) {
+  private linked(project: Project, connection: Connection, server: string, key: unknown) {
     const remote = digest(canonical([project.projectId, connection, server, key]));
     const target = this.receipts.prepare("SELECT citationId FROM sync_targets WHERE remote=?").get(remote);
     return { remote, citationId: target?.citationId };
@@ -350,7 +357,8 @@ export class Zotero {
     }
     return { headers, base: local, server };
   }
-  async rpc(project: Project, method: string, p: any, requestId?: string) {
+  // `p` is the params of the host RPC request; each one is parsed before use.
+  async rpc(project: Project, method: string, p: RpcParams, requestId?: string): Promise<RpcResult> {
     const now = Date.now();
     for (const [id, plan] of this.plans) if (plan.expires <= now) this.plans.delete(id);
     if (method === "zotero.sync.receipt") {
@@ -378,17 +386,17 @@ export class Zotero {
         .max(1000000)
         .parse(p.start ?? 0);
       const route = connection.library + "/items/" + parent + "/children?itemType=" + kind + "&limit=50&start=" + start;
-      const children = await (await this.request(base, route, headers)).json();
+      const children: ZoteroObject[] = await (await this.request(base, route, headers)).json();
       return {
         items: children
           .filter(
-            (r: any) =>
+            r =>
               r.data?.itemType === kind &&
               !r.data.deleted &&
               r.data.parentItem === parent &&
               (kind === "note" || r.data.annotationType === "highlight"),
           )
-          .map((r: any) => ({
+          .map(r => ({
             key: objectKey.parse(r.key),
             version: r.version,
             summary: String(r.data.note ?? r.data.annotationText ?? "").slice(0, 160),
@@ -400,16 +408,16 @@ export class Zotero {
     if (method === "zotero.pdf.list" || method === "zotero.pdf.import") {
       const parent = objectKey.parse(p.parent);
       const items = connection.library + "/items/";
-      const isPdf = (a: any) =>
+      const isPdf = (a: ZoteroObject) =>
         a.data?.parentItem === parent &&
         a.data.itemType === "attachment" &&
         a.data.contentType === "application/pdf" &&
-        ["imported_file", "imported_url"].includes(a.data.linkMode);
+        (a.data.linkMode === "imported_file" || a.data.linkMode === "imported_url");
       if (method === "zotero.pdf.list") {
-        const children = await (
+        const children: ZoteroObject[] = await (
           await this.request(base, items + parent + "/children?itemType=attachment&limit=100", headers)
         ).json();
-        return children.filter(isPdf).map((a: any) => ({
+        return children.filter(isPdf).map(a => ({
           key: a.key,
           version: a.version,
           title: a.data.title || "PDF",
@@ -425,7 +433,7 @@ export class Zotero {
       if (paperRpc(project, "citation.get", { citationId: ref.citationId }).revision !== ref.expectedRevision)
         throw Error("Citation changed");
       const verify = async () => {
-        const item = await (await this.request(base, items + key, headers)).json();
+        const item: ZoteroObject = await (await this.request(base, items + key, headers)).json();
         if (!isPdf(item) || item.key !== key || item.version !== p.version || !Number.isSafeInteger(item.version))
           throw Error("Zotero attachment changed");
       };
@@ -494,14 +502,14 @@ export class Zotero {
         .max(10000000)
         .parse(p.start ?? 0);
       const route = method === "zotero.search" ? "/items/top" : "/collections";
-      const items = await (
+      const items: ZoteroObject[] = await (
         await this.request(
           base,
           connection.library + route + "?limit=50&start=" + start + "&q=" + encodeURIComponent(q),
           headers,
         )
       ).json();
-      return items.map((item: any) => ({
+      return items.map(item => ({
         key: item.key,
         version: item.version,
         title: item.data.title || item.data.name,
@@ -613,8 +621,8 @@ export class Zotero {
         url: remote.url,
         journal: remote.publicationTitle,
         authors: remote.creators
-          ?.filter((a: any) => a.creatorType === "author")
-          .map((a: any) => a.name || [a.lastName, a.firstName].filter(Boolean).join(", "))
+          ?.filter((a: ZoteroCreator) => a.creatorType === "author")
+          .map((a: ZoteroCreator) => a.name || [a.lastName, a.firstName].filter(Boolean).join(", "))
           .join(" and "),
       });
     } else {

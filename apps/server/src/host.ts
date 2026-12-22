@@ -6,6 +6,8 @@ import { paperLab } from "./paperLab.ts";
 import { gallery } from "./gallery.ts";
 import {
   compareTables,
+  prepareComparison,
+  source as tableSource,
   recoverDataStaging,
   hasActiveData,
   moveSnapshot,
@@ -52,6 +54,9 @@ import {
   type KeychainStatus,
   type NormalizedTurnEvent,
   type PermissionMode,
+  type ComparisonAttemptSide,
+  type CellExecution,
+  type ScientificCheckIdentity,
   type ReproducibilitySpec,
   type ReproducibilityVerification,
   type RpcEvtFrame,
@@ -71,7 +76,15 @@ import {
 } from "../../../packages/contracts/src/browser.ts";
 import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
-import { lookupSnapshot, replaySnapshot, snapshotInput, storeSnapshot } from "./comparisonSnapshot.ts";
+import {
+  lookupSnapshot,
+  replaySnapshot,
+  snapshotInput,
+  storeSnapshot,
+  type ComparisonReport,
+} from "./comparisonSnapshot.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
+import { forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
@@ -93,7 +106,7 @@ import {
 import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
-import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
+import { HarnessDiagnosticsStore, HostConfigStore, type HostConfigPatch } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
@@ -222,6 +235,27 @@ type ClientConn = {
   onAuthenticated?: () => void;
 };
 
+// What a comparison reads from each of its two sides: an artifact of a run, or a dataset revision as a table.
+type CompareResource = {
+  kind: string;
+  value?: unknown;
+  semanticId?: string;
+  seriesDigest?: string;
+  xAxis?: { semanticId?: string };
+  yAxis?: { semanticId?: string };
+  columns?: { id: string; type: string; semanticId?: string }[];
+  [key: string]: unknown;
+};
+type CompareSide = { artifact: CompareResource; status: ComparisonAttemptSide | null };
+const isOscillatorSeries = (id: string): id is "x" | "reference" | "residual" =>
+  id === "x" || id === "reference" || id === "residual";
+// A sample project that is being opened, shared by every caller that asks for it meanwhile.
+type SampleOpen = {
+  promise: Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>;
+  last: Omit<SampleProgress, "sample"> | null;
+  listeners: Set<(frame: Omit<SampleProgress, "sample">) => void>;
+};
+
 export class HostServer {
   readonly hostDir: string;
   readonly hostId: string;
@@ -248,7 +282,10 @@ export class HostServer {
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
-  private readonly modelCache = new Map<string, { fetchedAt: number; result: any }>();
+  private readonly modelCache = new Map<
+    string,
+    { fetchedAt: number; result: Awaited<ReturnType<typeof discoverHarnessModels>> }
+  >();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
@@ -257,14 +294,7 @@ export class HostServer {
    * UX-01: the open of each sample kind that is in flight. A second caller awaits the same promise instead of racing it,
    * gets the last progress frame at once and every later one (one listener per caller that asked for progress).
    */
-  private readonly sampleOpens = new Map<
-    SampleKind,
-    {
-      promise: Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>;
-      last: Omit<SampleProgress, "sample"> | null;
-      listeners: Set<(frame: Omit<SampleProgress, "sample">) => void>;
-    }
-  >();
+  private readonly sampleOpens = new Map<SampleKind, SampleOpen>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
   private wsServer: http.Server | null = null;
@@ -412,7 +442,9 @@ export class HostServer {
     for (const fn of conn.cleanups.values()) {
       try {
         fn();
-      } catch {}
+      } catch {
+        // A cleanup that throws must not stop the others when a client disconnects.
+      }
     }
     conn.cleanups.clear();
     // Release ThreadLeases owned by the disconnected client; revoke approvals only when no leases remain.
@@ -616,7 +648,9 @@ export class HostServer {
     for (const fn of this.inboxSubs.values()) {
       try {
         fn(items);
-      } catch {}
+      } catch {
+        // A subscriber that throws must not stop the others; it gets the next inbox update.
+      }
     }
   }
 
@@ -625,7 +659,9 @@ export class HostServer {
     for (const fn of this.configSubs.values()) {
       try {
         fn(cfg);
-      } catch {}
+      } catch {
+        // A subscriber that throws must not stop the others; it gets the next config update.
+      }
     }
   }
 
@@ -653,7 +689,9 @@ export class HostServer {
     if (probe.available) {
       try {
         for (const r of this.keychain.listRefs()) storedRefs.add(r);
-      } catch {}
+      } catch {
+        // An unreadable keychain lists no stored keys: the status then shows the keys as missing.
+      }
     }
     const env = this.probeEnv.env ?? process.env;
     const refToProfiles = new Map<string, string[]>();
@@ -788,7 +826,9 @@ export class HostServer {
       for (const fn of journalSubs.values()) {
         try {
           fn(ev);
-        } catch {}
+        } catch {
+          // A subscriber that throws must not stop the others or the commit, which is already written.
+        }
       }
       if (
         affectsPaperInbox(ev.type) ||
@@ -804,7 +844,9 @@ export class HostServer {
       for (const fn of harnessEventSubs.values()) {
         try {
           fn(ev);
-        } catch {}
+        } catch {
+          // A subscriber that throws must not stop the others or the harness session.
+        }
       }
     });
     const streams = new StreamHub(project.dir);
@@ -813,7 +855,9 @@ export class HostServer {
       for (const fn of harnessWireSubs.values()) {
         try {
           fn(rec);
-        } catch {}
+        } catch {
+          // A subscriber that throws must not stop the others; the record is already in the wire stream.
+        }
       }
     });
     const unsubTerminalData = terminals.onData(ev => {
@@ -821,7 +865,9 @@ export class HostServer {
       for (const fn of terminalSubs.values()) {
         try {
           fn(ev);
-        } catch {}
+        } catch {
+          // A subscriber that throws must not stop the others; the data is already in the terminal stream.
+        }
       }
     });
 
@@ -884,7 +930,7 @@ export class HostServer {
   }
 
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
-    const p = (req.params ?? {}) as Record<string, any>;
+    const p: RpcParams = req.params ?? {};
     const projectId = req.meta?.projectId ?? p.projectId;
     const requestId = req.meta?.requestId ?? p.requestId;
 
@@ -957,7 +1003,7 @@ export class HostServer {
     }
     if (req.method === "comparison.snapshot.sources") {
       const { report } = lookupSnapshot(this.requireProject(projectId).project, p);
-      const sides = report.refs.map((ref: any, index: number) => {
+      const sides = report.refs.map((ref, index) => {
         const binding = report.evidence?.[index]?.binding;
         if (!binding) return { state: "unresolved" };
         const rt = this.projects.get(ref.projectId);
@@ -990,23 +1036,25 @@ export class HostServer {
         if (project.projectId !== ref.projectId) throw new ServiceError("PROJECT_MISMATCH", "Use project ID");
         return project;
       });
-      const sides = projects.map((project, i) => {
+      const sides = projects.map((project, i): CompareSide | null => {
         const ref = refs[i];
         if (ref.datasetId) return null;
         const m = project.results.get(ref.attemptId);
         const artifact = m?.artifacts.find(a => a.artifactId === ref.artifactId && a.digest === ref.digest);
-        if (!artifact || ref.inputRevision !== m.attempt.inputRevision)
+        if (!m || !artifact || ref.inputRevision !== m.attempt.inputRevision)
           throw new ServiceError("ARTIFACT_NOT_FOUND", "Resource changed");
         return { artifact, status: project.compare(ref.attemptId, ref.attemptId).left };
       });
       for (const [i, side] of sides.entries())
         if (!side) {
-          const d = await dataRpc(projects[i], "dataset.get", { source: refs[i] });
+          const d = tableSource(projects[i], refs[i]);
           if (d.schemaDigest !== refs[i].schemaDigest)
             throw new ServiceError("INVALID_REQUEST", "Dataset schema mismatch");
           sides[i] = { artifact: { ...d, kind: "table" }, status: null };
         }
-      const identity = (ref: any) =>
+      // Every side is set now: the loop above filled in each dataset.
+      const present = sides.filter(s => s !== null);
+      const identity = (ref: RpcParams) =>
         JSON.stringify(
           ref.datasetId
             ? [ref.projectId, "dataset", ref.datasetId, ref.revision]
@@ -1014,22 +1062,27 @@ export class HostServer {
         );
       if (identity(refs[0]) === identity(refs[1]))
         throw new ServiceError("INVALID_REQUEST", "Select distinct resources");
-      const [a, b]: any[] = sides.map(s => s.artifact);
-      const blocker = comparisonBlocker(sides.map(s => s.status));
+      const [a, b] = present.map(s => s.artifact);
+      const blocker = comparisonBlocker(present.map(s => s.status));
       const allowed = !blocker;
-      const report: any = {
+      const report: ComparisonReport = {
         schema: "adept.comparison.v2",
         ownerProjectId: owner.projectId,
         refs,
         sequence: projects.map(x => x.events.length),
-        statuses: sides.map(s => s.status),
+        statuses: present.map(s => s.status),
         allowed,
       };
       if (blocker) report.reason = blocker;
       if (a.kind === b.kind && a.kind === "quantity" && allowed) {
         if (a.value == null || b.value == null) report.reason = "missing_value";
         else if (!(a.semanticId && a.semanticId === b.semanticId) && !p.confirmed) report.reason = "confirm_semantics";
-        else report.quantity = (await this.science.call<any>("quantity.compare", { pairs: [[a, b]] })).items[0];
+        else
+          report.quantity = (
+            await this.science.call<{ items: NonNullable<ComparisonReport["quantity"]>[] }>("quantity.compare", {
+              pairs: [[a, b]],
+            })
+          ).items[0];
       }
       if (allowed && p.query && [a.kind, b.kind].includes("figure") && [a.kind, b.kind].includes("table")) {
         const i = a.kind === "figure" ? 0 : 1;
@@ -1042,7 +1095,7 @@ export class HostServer {
           [x, fig.xAxis],
           [y, fig.yAxis],
         ]) {
-          const col = table.columns.find(c => c.id === id);
+          const col = table.columns?.find(c => c.id === id);
           if (
             !col ||
             !["integer", "number"].includes(col.type) ||
@@ -1050,23 +1103,23 @@ export class HostServer {
           )
             throw new ServiceError("INVALID_REQUEST", "Incompatible axis or column");
         }
-        const pair = (name, id) => (i === 0 ? [name, id] : [id, name]);
+        const pair = (name: string, id: unknown) => (i === 0 ? [name, id] : [id, name]);
         report.query = { seriesId, x, y, confirmAxes: true, keys: [pair("x", x)], columns: [pair("y", y)] };
         report.seriesDigest = fig.seriesDigest;
         report.axes = [fig.xAxis, fig.yAxis];
-        report.table = await compareTables(owner, projects, req.method, { ...p, query: report.query });
+        report.table = await prepareComparison(owner, projects, { ...p, query: report.query });
       }
       if (a.kind === "table" && b.kind === "table" && allowed && p.query) {
         report.columns = [a.columns, b.columns];
         report.query = p.query;
-        report.table = await compareTables(owner, projects, req.method, p);
+        report.table = await prepareComparison(owner, projects, p);
       }
       if (input) {
         try {
           if (projects.some((project, i) => project.events.length !== report.sequence[i]))
             throw Error("Source changed during comparison");
-          report.evidence = input.refs.map((ref: any, i) =>
-            ref.attemptId ? snapshotEvidence(projects[i], ref) : null,
+          report.evidence = input.refs.map((ref, i) =>
+            "attemptId" in ref ? snapshotEvidence(projects[i], ref) : null,
           );
           return storeSnapshot(owner, requestId!, input, report);
         } finally {
@@ -1082,7 +1135,10 @@ export class HostServer {
           { unit: String(p.right[k].unit), value },
         ]),
       );
-      const { items } = await this.science.call<any>("quantity.compare", { pairs });
+      const { items } = await this.science.call<{ items: { unitsCompatible?: boolean; convertedRight: number }[] }>(
+        "quantity.compare",
+        { pairs },
+      );
       if (items.some(a => !a.unitsCompatible)) return null;
       return [0, 2].map(i => ({
         offset: items[i].convertedRight,
@@ -1229,9 +1285,10 @@ export class HostServer {
       case "host.config.get":
         return this.config.get();
       case "host.config.update": {
-        const patch = (p.patch ?? p) as Record<string, unknown>;
+        // update() checks the merged config against hostConfigSchema and refuses "full" as the default.
+        const patch = forwardParams<HostConfigPatch>(p.patch ?? p);
         const expectedRevision = typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
-        const result = this.config.update(patch as any, {
+        const result = this.config.update(patch, {
           expectedRevision,
           trustedLocal: conn.transport === "ipc",
         });
@@ -1364,7 +1421,7 @@ export class HostServer {
             if (entry.last) listener(entry.last);
           }
         } else {
-          const fresh: NonNullable<typeof entry> = {
+          const fresh: SampleOpen = {
             promise: Promise.resolve({ projectId: "", root: "" }),
             last: null,
             listeners: new Set(listener ? [listener] : []),
@@ -1639,8 +1696,9 @@ export class HostServer {
       case "project.notebook": {
         const assetPath = resolveAppAsset("fixtures/notebook.json");
         const raw = fs.readFileSync(assetPath, "utf8");
-        const trace = JSON.parse(raw);
-        return trace.map((e: any) => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
+        // The notebook trace that ships with the app.
+        const trace: CellExecution[] = JSON.parse(raw);
+        return trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
       }
       case "project.evidence":
       case "graph.evidence.get": {
@@ -1894,7 +1952,7 @@ export class HostServer {
         }
         const reqId = requestId || `review/${p.reviewId || randomUUID()}`;
         return rt.project.recordAdversarialReview(reqId, {
-          ...(p as any),
+          ...forwardParams<Parameters<Project["recordAdversarialReview"]>[1]>(p),
           origin: "manual_import",
         });
       }
@@ -2166,11 +2224,14 @@ export class HostServer {
         const rows = (report.scalarDiffs ?? []).filter(r => !r.reason || r.reason === "conversion_required");
         if (rows.length) {
           const pairs = rows.map(r => [
-            rt.project.results.get(p.leftId).artifacts.find(a => a.artifactId === r.leftId),
-            rt.project.results.get(p.rightId).artifacts.find(a => a.artifactId === r.rightId),
+            // A row without a reason has a quantity on both sides, so both results exist.
+            rt.project.results.get(p.leftId)?.artifacts.find(a => a.artifactId === r.leftId),
+            rt.project.results.get(p.rightId)?.artifacts.find(a => a.artifactId === r.rightId),
           ]);
           try {
-            const { items } = await this.science.call<{ items: any[] }>("quantity.compare", { pairs });
+            const { items } = await this.science.call<{ items: Record<string, unknown>[] }>("quantity.compare", {
+              pairs,
+            });
             rows.forEach((r, i) =>
               Object.assign(r, { reason: undefined, delta: null, ratio: null, unitsCompatible: false }, items[i]),
             );
@@ -2202,9 +2263,7 @@ export class HostServer {
               lhs: String(p.lhs || "0"),
               rhs: String(p.rhs || "0"),
               symbols: Array.isArray(p.symbols) ? p.symbols.map(String) : undefined,
-              ...(p.assumptions && typeof p.assumptions === "object"
-                ? { assumptions: p.assumptions as Record<string, any> }
-                : {}),
+              ...(p.assumptions && typeof p.assumptions === "object" ? { assumptions: p.assumptions } : {}),
             });
       case "science.units.check":
         return await this.science.checkUnits(p);
@@ -2261,9 +2320,9 @@ export class HostServer {
         return rt.project.recordVerification(reqId, p.check);
       }
       case "science.metrology.propagate":
-        return await this.science.propagateUncertainty(p as any);
+        return await this.science.propagateUncertainty(forwardParams(p));
       case "science.metrology.fit":
-        return await this.science.calibrationFit(p as any);
+        return await this.science.calibrationFit(forwardParams(p));
       case "science.metrology.auditUnits":
         return await this.science.auditUnits({ source: String(p.source || "") });
       case "project.rerunVerify": {
@@ -2413,7 +2472,7 @@ export class HostServer {
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
         });
-        const turn: any = await Promise.race([
+        const turn = await Promise.race([
           rt.harness.sendTurn({
             sessionId: sess.sessionId,
             prompt: "ADEPT live probe: reply with OK only.",
@@ -2423,6 +2482,8 @@ export class HostServer {
           }),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000)),
         ]);
+        // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
+        if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
         const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
         const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
         const record = this.diagnostics.recordLive({
@@ -2469,7 +2530,7 @@ export class HostServer {
             (cached.result?.status === "live" || cached.result?.status === "cache") &&
             (cached.result?.models?.length ?? 0) > 1;
           const activeTtl = cachedIsSuccess ? SUCCESS_TTL_MS : FAILURE_TTL_MS;
-          const enrichCached = (base: any) => {
+          const enrichCached = (base: Awaited<ReturnType<typeof discoverHarnessModels>>) => {
             const unavailSet = new Set(healthSnap.unavailableModels.map(u => u.id));
             const resolvedDefault =
               healthSnap.lastVerifiedModel && !unavailSet.has(healthSnap.lastVerifiedModel)
@@ -2481,11 +2542,11 @@ export class HostServer {
               ? healthSnap.unavailableModels.find(u => u.id === base.configuredDefaultModel)
               : undefined;
             const matchedLabel = resolvedDefault
-              ? (base.models ?? []).find((m: any) => m.id === resolvedDefault)?.label || resolvedDefault
+              ? (base.models ?? []).find(m => m.id === resolvedDefault)?.label || resolvedDefault
               : undefined;
             return {
               ...base,
-              models: (base.models ?? []).map((m: any) =>
+              models: (base.models ?? []).map(m =>
                 m.id === ""
                   ? {
                       ...m,
@@ -2783,7 +2844,7 @@ export class HostServer {
     }
     const spec = norm.reproducibility;
     const engineId = ev.manifest.execution?.engineId;
-    if (!engineId || !SUPPORTED_EXECUTION_ENGINES.includes(engineId) || spec.criterion === "unavailable")
+    if (!spec || !engineId || !SUPPORTED_EXECUTION_ENGINES.includes(engineId) || spec.criterion === "unavailable")
       throw new ServiceError("INVALID_REQUEST", "No verified execution metadata for this run");
     if (
       engineId === "adept.science.oscillator" &&
@@ -2844,19 +2905,18 @@ export class HostServer {
       runIndex: number,
     ): Promise<{ valid: boolean; value: number | null; outDigest: string; error?: string }> => {
       if (engineId === "adept.science.oscillator") {
-        const inp = (ev.input ?? {}) as Record<string, any>;
+        // The recorded input of the run; a field that is missing or not a number takes the oscillator default.
+        const num = (key: string) => {
+          const v = field(ev.input, key);
+          return typeof v === "number" ? v : undefined;
+        };
         const res = await this.science.solveOscillator({
-          massKg: typeof inp.massKg === "number" ? inp.massKg : typeof inp.mass_kg === "number" ? inp.mass_kg : 1,
-          stiffnessNm:
-            typeof inp.stiffnessNm === "number"
-              ? inp.stiffnessNm
-              : typeof inp.stiffness_n_per_m === "number"
-                ? inp.stiffness_n_per_m
-                : 4,
-          displacementM: typeof inp.displacementM === "number" ? inp.displacementM : 1,
-          velocityMs: typeof inp.velocityMs === "number" ? inp.velocityMs : 0,
-          toleranceM: typeof inp.toleranceM === "number" ? inp.toleranceM : 1e-6,
-          seedUnitError: Boolean(inp.seedUnitError),
+          massKg: num("massKg") ?? num("mass_kg") ?? 1,
+          stiffnessNm: num("stiffnessNm") ?? num("stiffness_n_per_m") ?? 4,
+          displacementM: num("displacementM") ?? 1,
+          velocityMs: num("velocityMs") ?? 0,
+          toleranceM: num("toleranceM") ?? 1e-6,
+          seedUnitError: Boolean(field(ev.input, "seedUnitError")),
         });
         sandboxDriver = "science-worker-isolated";
         return {
@@ -2865,16 +2925,19 @@ export class HostServer {
             res.checks.every(c => c.passed) &&
             ev.manifest.artifacts.every(a => {
               if (a.kind !== "figure" || !a.seriesDigest) return true;
-              const series = JSON.parse(project.bytes(a.seriesDigest).toString()).series;
-              return series.every(
-                r =>
-                  ["x", "reference", "residual"].includes(r.id) &&
+              // The adept.plot.v1 file that the oscillator run wrote.
+              const plot = JSON.parse(project.bytes(a.seriesDigest).toString()) as {
+                series: { id: string; x: number[]; y: number[] }[];
+              };
+              return plot.series.every(r => {
+                if (!isOscillatorSeries(r.id)) return false;
+                const expected = res.samples[r.id];
+                return (
                   r.x.length === res.samples.t.length &&
                   r.y.length === r.x.length &&
-                  r.x.every(
-                    (t, i) => Math.abs(t - res.samples.t[i]) <= 1e-9 && Math.abs(r.y[i] - res.samples[r.id][i]) <= 1e-9,
-                  ),
-              );
+                  r.x.every((t, i) => Math.abs(t - res.samples.t[i]) <= 1e-9 && Math.abs(r.y[i] - expected[i]) <= 1e-9)
+                );
+              });
             }),
           value: Number.isFinite(res.period) ? res.period : null,
           outDigest: digest(canonical({ value: res.period, unit: "s" })),
@@ -3066,7 +3129,10 @@ export class HostServer {
     const rawSource = String(ev.source || "");
     const sourceTruncated = rawSource.length > maxSourceChars;
     // Unified scientific check deduplication shared with Inspector & ComparisonPanel
-    const dedupChecks = deduplicateScientificChecks<any>(ev.manifest.checks ?? [], ev.verifications ?? []);
+    const dedupChecks = deduplicateScientificChecks<ScientificCheckIdentity>(
+      ev.manifest.checks ?? [],
+      ev.verifications ?? [],
+    );
     const packet = {
       schema: norm.schema,
       attemptId,
@@ -3111,7 +3177,9 @@ export class HostServer {
       await rt.harness.closeAll().catch(() => {});
       try {
         rt.project.close();
-      } catch {}
+      } catch {
+        // Shutting down: a project that fails to close releases its files when the process exits.
+      }
     }
     this.projects.clear();
     this.rootToId.clear();
@@ -3126,6 +3194,8 @@ export class HostServer {
     try {
       this.zotero.close();
       this.lock.close();
-    } catch {}
+    } catch {
+      // Shutting down: the process exits next and the OS releases the database and the lock file.
+    }
   }
 }

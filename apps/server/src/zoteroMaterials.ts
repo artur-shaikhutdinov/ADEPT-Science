@@ -3,6 +3,7 @@ import { canonical, digest } from "../../../packages/contracts/src/index.ts";
 import { logical } from "../../../packages/contracts/src/paper.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { paperRpc } from "./paper.ts";
+import { field } from "../../../packages/harness/src/json-field.ts";
 
 const key = z.string().regex(/^[A-Z0-9]{8}$/);
 const content = z.string().max(128000);
@@ -20,8 +21,10 @@ type Input = z.infer<typeof materialInput>;
 
 // Treat the complete source markup as data. Only a new, explicitly reviewed
 // plain text edit is encoded as HTML for an outgoing Zotero note.
-export function materialChange(input: Input, remote: any) {
-  if (input.key && (!remote || remote.itemType !== input.kind || remote.parentItem !== input.parent || remote.deleted))
+// `remote` is the `data` of a Zotero item as the Zotero API returned it: untrusted, read with field().
+export function materialChange(input: Input, remote: unknown) {
+  const get = (key: string) => field(remote, key);
+  if (input.key && (!remote || get("itemType") !== input.kind || get("parentItem") !== input.parent || get("deleted")))
     throw Error("Zotero parent or material changed");
   if (input.direction === "send") {
     if (input.kind !== "note" || !input.text?.trim()) throw Error("Only selected nonempty notes can be sent");
@@ -33,16 +36,16 @@ export function materialChange(input: Input, remote: any) {
     return { note: "<p>" + html + "</p>", ...(!input.key ? { itemType: "note", parentItem: input.parent } : {}) };
   }
   if (!input.key || input.text !== undefined) throw Error("Select a Zotero material");
-  if (input.kind === "note") return { note: content.parse(remote.note) };
-  if (remote.annotationType !== "highlight") throw Error("Expected a highlight");
+  if (input.kind === "note") return { note: content.parse(get("note")) };
+  if (get("annotationType") !== "highlight") throw Error("Expected a highlight");
   return {
-    text: content.parse(remote.annotationText),
-    comment: content.parse(remote.annotationComment ?? ""),
+    text: content.parse(get("annotationText")),
+    comment: content.parse(get("annotationComment") ?? ""),
     page: z
       .string()
       .max(256)
-      .parse(remote.annotationPageLabel ?? ""),
-    position: content.parse(remote.annotationPosition ?? ""),
+      .parse(get("annotationPageLabel") ?? ""),
+    position: content.parse(get("annotationPosition") ?? ""),
   };
 }
 
