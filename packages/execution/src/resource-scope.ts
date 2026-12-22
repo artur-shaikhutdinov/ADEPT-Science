@@ -566,7 +566,11 @@ export function classifyScopedExit(input: {
         (signal ? `signal ${signal}` : `status ${exitCode}`),
     };
   }
-  if (signal === "SIGKILL" && !hostKilled) {
+  // By the counters, not by how the child ended. The scope has memory.oom.group=1, so any OOM kill in it ends the whole
+  // run, but the child the host sees may end in three ways: by the kernel's SIGKILL; by a SIGTERM that systemd sends to
+  // the scope when it notices the OOM before the kernel has killed the rest; or with bwrap's status 137 or 143 for a
+  // payload that died first.
+  if (obs.oomKills > 0 && !hostKilled) {
     // `oom_kill` alone does not show that the run's own cap was hit: a host-wide OOM kill counts there too.
     if (obs.oomAtCap > 0) {
       return {
@@ -576,15 +580,16 @@ export function classifyScopedExit(input: {
           `cgroup oom=${obs.oomAtCap}, oom_kill=${obs.oomKills})`,
       };
     }
-    if (obs.oomKills > 0) {
-      return {
-        kind: "external-oom",
-        reason:
-          "Terminated by an OOM kill, but the run did not reach its own memory cap " +
-          `(maxMemoryMiB=${input.maxMemoryMiB}, cgroup oom=0, oom_kill=${obs.oomKills}); ` +
-          "the host may have been out of memory",
-      };
-    }
+    return {
+      kind: "external-oom",
+      reason:
+        "Terminated by an OOM kill, but the run did not reach its own memory cap " +
+        `(maxMemoryMiB=${input.maxMemoryMiB}, cgroup oom=0, oom_kill=${obs.oomKills}); ` +
+        "the host may have been out of memory",
+    };
+  }
+  // `oom` without `oom_kill` killed nothing: the run ended for a reason of its own.
+  if (signal === "SIGKILL" && !hostKilled) {
     return {
       kind: "unexplained-sigkill",
       reason:

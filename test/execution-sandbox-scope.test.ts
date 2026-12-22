@@ -572,8 +572,11 @@ test("a one-shot run with a failed scope check is invalid even if it exited 0; a
   const base = { exitCode: 0, timedOut: false, outputLimitExceeded: false };
   assert.equal(sandboxedRunError(base), null);
   assert.equal(sandboxedRunError({ ...base, resourceNote: "process/thread cap was reached 2 times" }), null);
-  assert.equal(sandboxedRunError({ ...base, scopeFailed: true, resourceNote: "scope failed: x" }), "scope failed: x");
-  assert.match(sandboxedRunError({ ...base, scopeFailed: true })!, /resource scope failed/);
+  assert.equal(
+    sandboxedRunError({ ...base, resourceFailed: true, resourceNote: "scope failed: x" }),
+    "scope failed: x",
+  );
+  assert.match(sandboxedRunError({ ...base, resourceFailed: true })!, /resource limits failed/);
   assert.equal(sandboxedRunError({ ...base, exitCode: 3 }), "Exited with code 3");
   assert.equal(sandboxedRunError({ ...base, exitCode: null, limitExceeded: "mem-limit", resourceNote: "oom" }), "oom");
   assert.match(sandboxedRunError({ ...base, timedOut: true })!, /Timed out/);
@@ -599,10 +602,6 @@ test("scoped exits are classified conservatively", () => {
   assert.equal(oom?.kind, "mem-limit");
   assert.match((oom as { reason: string }).reason, /maxMemoryMiB=64, cgroup oom=1, oom_kill=2\)$/);
   assert.equal(kind({ signal: "SIGKILL" })?.kind, "unexplained-sigkill");
-  // An OOM kill that did not come from this run's own cap (a host-wide OOM) is not mem-limit.
-  const outside = kind({ signal: "SIGKILL", observation: obs({ oomKills: 1 }) });
-  assert.equal(outside?.kind, "external-oom");
-  assert.match((outside as { reason: string }).reason, /did not reach its own memory cap .*oom=0, oom_kill=1/);
   // A kill the host sent itself is never blamed on the payload.
   assert.equal(kind({ signal: "SIGKILL", hostKilled: true, observation: obs({ oomKills: 1, oomAtCap: 1 }) }), null);
   const proc = kind({ exitCode: 3, observation: obs({ pidsMaxHits: 1 }) });
@@ -617,6 +616,50 @@ test("scoped exits are classified conservatively", () => {
     kind({ signal: "SIGKILL", hostKilled: true, observation: obs({ violation: "resource limits not applied" }) })?.kind,
     "scope-failed",
   );
+});
+
+test("an OOM is classified by the cgroup counters, however the child ended", () => {
+  type End = [exitCode: number | null, signal: string | null];
+  const killed: End[] = [
+    [null, "SIGKILL"], // the kernel's group kill reached bwrap
+    [null, "SIGTERM"], // systemd's reaction to the OOM reached bwrap first
+    [137, null], // bwrap reports a payload that was SIGKILLed
+    [143, null], // bwrap reports a payload that got systemd's SIGTERM
+    [1, null], // the payload noticed that a child had been killed
+    [0, null], // the main process had finished just before the rest was killed
+  ];
+  const classify = ([exitCode, signal]: End, oomAtCap: number, oomKills: number, hostKilled = false) =>
+    classifyScopedExit({
+      exitCode,
+      signal,
+      hostKilled,
+      observation: { started: true, limitsConfirmed: true, oomAtCap, oomKills, pidsMaxHits: 0 },
+      ...CAPS,
+    });
+  for (const end of killed) {
+    const own = classify(end, 1, 2);
+    assert.equal(own?.kind, "mem-limit", `own ${end}`);
+    assert.match((own as { reason: string }).reason, /mem-limit \(maxMemoryMiB=64, cgroup oom=1, oom_kill=2\)$/);
+    const outside = classify(end, 0, 1);
+    assert.equal(outside?.kind, "external-oom", `external ${end}`);
+    assert.match((outside as { reason: string }).reason, /did not reach its own memory cap .*oom=0, oom_kill=1/);
+    // Cancel, timeout and output limit are recorded as such, even if the OOM killer struck as well.
+    assert.equal(classify(end, 1, 2, true), null, `host ${end}`);
+  }
+  // `oom` that killed nothing: the run goes on, and its own ending counts.
+  for (const end of [
+    [0, null],
+    [1, null],
+    [137, null],
+    [143, null],
+    [null, "SIGTERM"],
+    [null, "SIGSEGV"],
+  ] as End[]) {
+    assert.equal(classify(end, 3, 0), null, `survived ${end}`);
+    assert.equal(classify(end, 0, 0), null, `no OOM ${end}`);
+  }
+  assert.equal(classify([null, "SIGKILL"], 3, 0)?.kind, "unexplained-sigkill");
+  assert.equal(classify([null, "SIGKILL"], 0, 0)?.kind, "unexplained-sigkill");
 });
 
 test("requiredControls is validated, normalised and omitted when empty", () => {

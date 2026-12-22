@@ -190,7 +190,6 @@ test("SEC-06: a run over maxMemoryMiB is OOM-killed as a whole and reported as m
   const r = await run(HOG + "\n", { maxMemoryMiB: 64, timeoutMs: 20_000 });
   assert.equal(r.terminal.outcome, "failed", JSON.stringify(r.terminal));
   assert.equal(r.terminal.limitExceeded, "mem-limit", r.terminal.reason);
-  assert.equal(r.terminal.signal, "SIGKILL");
   assert.match(r.terminal.reason, /maxMemoryMiB=64, cgroup oom=[1-9]\d*, oom_kill=\d+\)$/);
   assert.ok(!r.stdout.includes("survived"), r.stdout);
   assert.doesNotMatch(r.stderr, /Running (scope )?as unit/, "the scope-started line is not part of the run's stderr");
@@ -265,6 +264,83 @@ test("SEC-06: an OOM is recorded as mem-limit when the scope and systemd's recor
   const st = await waitTerminal(sup, "gone");
   assert.equal(st.terminal?.limitExceeded, "mem-limit", JSON.stringify(st.terminal));
   await assertRunSliceGone(unit);
+});
+
+/** Starts the run's scope (not the probe's) with another OOMPolicy, which decides who gets killed, and by whom. */
+function wrapOomPolicy(t: TestContext, policy: "stop" | "continue") {
+  const swap = `"\${@/#OOMPolicy=*/OOMPolicy=${policy}}"`;
+  wrapTool(t, "systemd-run", `[[ "$*" == *adept-probe* ]] && exec "$REAL" "$@"\nexec "$REAL" ${swap}`);
+}
+
+/** Its child is OOM-killed; the main process ignores SIGTERM and would go on for 10 s. */
+const STUBBORN = (hog: string) =>
+  [
+    "import signal, subprocess, sys, time",
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+    "subprocess.Popen(['setsid', 'sleep', '10'])",
+    `r = subprocess.run([sys.executable, '-c', ${JSON.stringify(hog)}])`,
+    "print('child', r.returncode, flush=True)",
+    "time.sleep(10)",
+    "print('late', flush=True)",
+  ].join("\n") + "\n";
+
+// On an OOM event systemd sends SIGTERM to the scope. If that reaches bwrap before the kernel's group kill (seen in
+// about 6% of runs on systemd 255), the child ends by SIGTERM. OOMPolicy=stop leaves out the group kill, so that the
+// SIGTERM always comes first.
+test("SEC-06: an OOM that ends in systemd's SIGTERM is mem-limit, and nothing outlives the SIGTERM", async t => {
+  if (!cgroupReady(t)) return;
+  wrapOomPolicy(t, "stop");
+  const { run } = setup(t);
+  const t0 = Date.now();
+  const r = await run(STUBBORN(HOG), { maxMemoryMiB: 64, timeoutMs: 20_000 });
+  assert.equal(r.terminal.signal, "SIGTERM", JSON.stringify(r.terminal));
+  assert.equal(r.terminal.limitExceeded, "mem-limit", r.terminal.reason);
+  assert.ok(Date.now() - t0 < 8000, "the whole run ends, not only bwrap");
+  assert.ok(!r.stdout.includes("late"), r.stdout);
+  await assertScopeGone(r.scopeUnit);
+});
+
+test("SEC-06: an OOM that bwrap reports as exit status 137 is mem-limit; the same status without an OOM is not", async t => {
+  if (!cgroupReady(t)) return;
+  // Only the payload is killed, so bwrap lives to report it.
+  wrapOomPolicy(t, "continue");
+  const { run } = setup(t);
+  const r = await run(HOG + "\n", { maxMemoryMiB: 64, timeoutMs: 20_000 });
+  assert.equal(r.terminal.exitCode, 137, JSON.stringify(r.terminal));
+  assert.equal(r.terminal.limitExceeded, "mem-limit", r.terminal.reason);
+
+  const own = await run("import os\nos.kill(os.getpid(), 9)\n", {});
+  assert.equal(own.terminal.exitCode, 137, JSON.stringify(own.terminal));
+  assert.equal(own.terminal.limitExceeded, undefined);
+  assert.equal(own.terminal.reason, "Exited with status 137");
+});
+
+test("SEC-06: an OOM kill from outside the run's cap is never mem-limit, by SIGKILL or by SIGTERM", async t => {
+  if (!cgroupReady(t)) return;
+  if (process.env.ADEPT_REQUIRE_CGROUP_LIMITS !== "1") {
+    t.skip("limits app-adept.slice, which real runs of this user share; set ADEPT_REQUIRE_CGROUP_LIMITS=1 to run it");
+    return;
+  }
+  const systemctl = (...args: string[]) =>
+    spawnSync("systemctl", ["--user", ...args], { encoding: "utf8", env: systemctlEnv });
+  t.after(() => systemctl("revert", ADEPT_SCOPE_SLICE));
+  // Stands in for a host-wide OOM. Far above what the other suites' runs use, so the victim is always this run.
+  const set = systemctl("set-property", "--runtime", ADEPT_SCOPE_SLICE, "MemoryMax=1G");
+  assert.equal(set.status, 0, set.stderr);
+  const hog = "blocks = []\nfor i in range(96): blocks.append(bytearray(16 << 20))\nprint('survived', flush=True)";
+  const { run } = setup(t);
+  const grant = { maxMemoryMiB: 4096, timeoutMs: 20_000 };
+  const check = (r: Awaited<ReturnType<typeof run>>) => {
+    assert.equal(r.terminal.outcome, "failed", JSON.stringify(r.terminal));
+    assert.equal(r.terminal.limitExceeded, undefined);
+    assert.match(r.terminal.reason, /^Terminated by an OOM kill, but the run did not reach its own memory cap/);
+    assert.ok(!r.stdout.includes("survived"));
+  };
+  check(await run(hog + "\n", grant));
+  wrapOomPolicy(t, "stop");
+  const r = await run(STUBBORN(hog), grant);
+  assert.equal(r.terminal.signal, "SIGTERM", JSON.stringify(r.terminal));
+  check(r);
 });
 
 const FORK_LOOP = [
@@ -403,7 +479,6 @@ test("SEC-06: the one-shot runner reports a memory cap hit", async t => {
     grant: { maxMemoryMiB: 64 },
   });
   assert.equal(res.limitExceeded, "mem-limit", JSON.stringify({ ...res, stdout: "", stderr: res.stderr.toString() }));
-  assert.equal(res.signal, "SIGKILL");
   assert.match(res.resourceNote ?? "", /mem-limit/);
 });
 
@@ -434,7 +509,7 @@ test("SEC-06: the one-shot runner keeps the process-cap warning on a clean exit"
   });
   assert.equal(res.exitCode, 0, res.stderr.toString());
   assert.equal(res.limitExceeded, undefined);
-  assert.equal(res.scopeFailed, undefined);
+  assert.equal(res.resourceFailed, undefined);
   assert.match(res.resourceNote ?? "", /maxProcesses=4\) was reached \d+ times?, results may be degraded/);
 });
 
@@ -640,7 +715,7 @@ test("SEC-06: a scope without the requested limits never starts the payload and 
     inputJson: {},
     stagingRoot: staging,
   });
-  assert.equal(once.scopeFailed, true);
+  assert.equal(once.resourceFailed, true);
   assert.equal(once.stdout.length, 0);
   assert.ok(!once.sandbox.enforcedControls.includes("mem-limit"));
 });

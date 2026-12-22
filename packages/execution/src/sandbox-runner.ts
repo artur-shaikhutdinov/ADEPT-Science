@@ -33,8 +33,8 @@ export type SandboxedScriptRunResult = {
   outputLimitExceeded: boolean;
   /** Linux resource scope (SEC-06): the cgroup confirmed that the run hit its memory or process cap. */
   limitExceeded?: "mem-limit" | "proc-limit";
-  /** The resource scope was not created or its limits were wrong: the run is invalid whatever its exit code. */
-  scopeFailed?: true;
+  /** The resource scope failed, or the run was stopped at a limit or killed: it is invalid whatever its exit code. */
+  resourceFailed?: true;
   /** Explains a scope outcome: the limit hit, a scope that failed, or a process cap reached by a clean exit. */
   resourceNote?: string;
   sandbox: SandboxReport;
@@ -45,13 +45,13 @@ export type SandboxedScriptRunResult = {
 export function sandboxedRunError(
   res: Pick<
     SandboxedScriptRunResult,
-    "exitCode" | "timedOut" | "outputLimitExceeded" | "scopeFailed" | "limitExceeded" | "resourceNote"
+    "exitCode" | "timedOut" | "outputLimitExceeded" | "resourceFailed" | "limitExceeded" | "resourceNote"
   >,
 ): string | null {
   if (res.timedOut) return "Timed out in OS sandbox";
   if (res.outputLimitExceeded) return "Exceeded output limit in OS sandbox";
-  // A run outside the confirmed caps is invalid even if it exited 0.
-  if (res.scopeFailed) return res.resourceNote ?? "Sandbox resource scope failed";
+  // Outside the confirmed caps, or with a process killed by the OOM killer: invalid even if it exited 0.
+  if (res.resourceFailed) return res.resourceNote ?? "Sandbox resource limits failed";
   if (res.exitCode !== 0) return res.resourceNote ?? `Exited with code ${res.exitCode}`;
   return null;
 }
@@ -218,7 +218,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           timedOut,
           outputLimitExceeded,
           ...(verdict?.kind === "mem-limit" || verdict?.kind === "proc-limit" ? { limitExceeded: verdict.kind } : {}),
-          ...(verdict?.kind === "scope-failed" ? { scopeFailed: true as const } : {}),
+          ...(verdict && verdict.kind !== "proc-cap-warning" ? { resourceFailed: true as const } : {}),
           ...(verdict ? { resourceNote: verdict.kind === "proc-cap-warning" ? verdict.note : verdict.reason } : {}),
           sandbox,
           runtimeInfo: spec.runtimeInfo,
