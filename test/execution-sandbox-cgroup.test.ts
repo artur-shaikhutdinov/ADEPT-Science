@@ -857,10 +857,14 @@ test("SEC-06: the payload dies with a killed host, and the restarted host record
   const dir = scopeDir(unit)!;
   assert.ok(scopeProcs(dir), "the payload is running");
   const t0 = Date.now();
+  const exited = once(host, "exit");
   host.kill("SIGKILL");
   await waitFor("the scope to empty", () => !scopeProcs(dir), 3000);
   t.diagnostic(`scope empty ${Date.now() - t0} ms after the host was killed`);
 
+  // The payload dies with the host's main thread; the kernel closes the host's files, and with them the project lock,
+  // only when its last thread is gone. Opening the project in between fails with "database is locked".
+  await exited;
   project = new Project(ws);
   const sup = new ScriptSupervisor(project, ws);
   assert.deepEqual(sup.reconcile(), ["orphan"]);
