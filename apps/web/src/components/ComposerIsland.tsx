@@ -51,6 +51,8 @@ type Props = {
   workspaceFiles: WorkspaceFileEntry[];
   sendingTurn: boolean;
   busy: boolean;
+  /** UX-01 (#80): a tutorial sample is opening, so the isolated oscillator run waits for it. */
+  sampleOpening?: boolean;
   connected: boolean;
   openModelPickerSeq?: number;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
@@ -303,7 +305,8 @@ export function ComposerIsland(props: Props) {
                   <button
                     type="button"
                     className="list-item"
-                    disabled={props.busy || !props.connected}
+                    disabled={props.busy || !props.connected || Boolean(props.sampleOpening)}
+                    title={props.sampleOpening ? t("welcome.sampleBlocked") : undefined}
                     onClick={() => {
                       setActionsOpen(false);
                       props.onQuickOscillator();

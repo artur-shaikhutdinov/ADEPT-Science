@@ -393,6 +393,31 @@ try {
     record({ scenario: "switch", sends: submits, notice: s.status });
   });
 
+  // FUN-02: closing the last open project during the hold dismisses the bar at once, and nothing is sent.
+  await scenario("close-during-hold", async ({ hostDir, projectDir, wire, screen }) => {
+    const { projects } = await hostCall(hostDir, "host.projects.list", {});
+    assert.equal(projects.length, 1, "the review project is the only open one");
+    let submits = 0;
+    wire.hooks.before = async (r, src) => {
+      if (src === "ws" && r.method === "review.submit") submits++;
+      return true;
+    };
+    if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+    await screen().state(s => s.leftRailVisible, "left rail open");
+    await screen().run("rejectHold", { reason: "closing the project" });
+    const heldAt = Date.now();
+    await screen().run("click", `project-close-${projects[0].projectId}`);
+    const s = await screen().state(
+      s => s.decisionHold === null && s.status.some((t: string) => t.includes("its project is no longer open")),
+      "held decision dropped when its project closes",
+    );
+    assert.ok(Date.now() - heldAt < 9_000, "the bar goes away before the hold would have ended");
+    await new Promise(resolve => setTimeout(resolve, 11_000));
+    assert.equal(submits, 0, "nothing was sent for the closed project");
+    assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, 19);
+    record({ scenario: "close-during-hold", sends: submits, notice: s.status });
+  });
+
   // FUN-02: an outbox entry left by an older build (Rejected, no reason) is refused on retry and cleared with an alert.
   await scenario("legacy-outbox", async ({ hostDir, projectDir, wire, screen }) => {
     const h = (await cli(hostDir, projectDir, "inspect")).value;

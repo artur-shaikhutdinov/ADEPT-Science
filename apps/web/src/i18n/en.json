@@ -656,5 +656,15 @@
   "decision.legacyRejectCleared": "The host refused the pending rejection of {candidate} (request {requestId}) because it has no reason. It was removed: reject again with a reason.",
   "decision.holdAnnounceAccepted": "{candidate} will be accepted and published in {seconds} s unless you press Undo.",
   "decision.holdAnnounceRejected": "{candidate} will be rejected in {seconds} s unless you press Undo.",
-  "decision.droppedNotActive": "Your decision on {candidate} was not sent because its project is no longer open."
+  "decision.droppedNotActive": "Your decision on {candidate} was not sent because its project is no longer open.",
+  "welcome.sampleOpening": "Opening…",
+  "welcome.sampleStagePreparing": "Preparing the project",
+  "welcome.sampleStageRun": "Computing {attempt} ({step}/{total})",
+  "welcome.sampleStageCalibration": "Calibration {attempt} ({step}/{total})",
+  "welcome.sampleStageLoading": "Loading the project",
+  "welcome.sampleElapsed": "{seconds} s",
+  "welcome.sampleBackground": "This keeps running if you switch to something else.",
+  "welcome.sampleReadyBackground": "The sample project is ready. Open it now, or later from Projects in the left panel.",
+  "welcome.sampleOpenNow": "Open sample",
+  "welcome.sampleBlocked": "Another sample is opening. Wait until it is ready."
 }

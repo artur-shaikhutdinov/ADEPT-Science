@@ -1,5 +1,5 @@
 import { Editor } from "./Papers.tsx";
-import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
 import { captureScienceViews, restoreScienceViews } from "../lib/scientificSelection.ts";
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext } from "react";
@@ -349,11 +349,24 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled, kind = "gallery" }) {
+export function GalleryButton({ disabled, kind = "gallery", opening = false, title = undefined }) {
   const { openGallery, t } = useContext(Context);
   return (
-    <button data-testid={"open-" + kind} disabled={disabled} onClick={() => openGallery(kind)}>
-      {t("welcome.openSampleBtn")} →
+    <button
+      data-testid={"open-" + kind}
+      disabled={disabled}
+      aria-disabled={opening || undefined}
+      title={title}
+      onClick={() => openGallery(kind)}
+    >
+      {opening ? (
+        <>
+          <Loader2 size={13} className="spin" aria-hidden="true" />
+          {t("welcome.sampleOpening")}
+        </>
+      ) : (
+        <>{t("welcome.openSampleBtn")} →</>
+      )}
     </button>
   );
 }

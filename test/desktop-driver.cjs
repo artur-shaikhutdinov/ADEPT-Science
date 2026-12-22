@@ -85,6 +85,40 @@ function controls(action, payload) {
     if (!el) throw Error("Select unavailable: " + payload.id);
     el.value = payload.value;
     el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (action === "clickTwice") {
+    // Two clicks in the same task, before React re-renders: a guard must ignore the second one.
+    const el = byId(payload);
+    if (!el || el.disabled) throw Error("Control unavailable: " + payload);
+    el.click();
+    el.click();
+  } else if (action === "watchSamples") {
+    // UX-01: records every busy tutorial card and its stage as it renders (a reopen can last a few ms, too short to
+    // poll), and counts host.sample.open requests the page sends.
+    if (!window.__sampleWatch) {
+      const watch = (window.__sampleWatch = { stages: [], opens: 0 });
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        try {
+          if (typeof data === "string" && JSON.parse(data).method === "host.sample.open") watch.opens++;
+        } catch {
+          // not a JSON frame
+        }
+        return send.call(this, data);
+      };
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll('.tutorial-grid > article[aria-busy="true"]')) {
+          const seen =
+            el.dataset.testid + ": " + (el.querySelector("[data-testid=sample-progress-stage]")?.textContent ?? "");
+          if (watch.stages[watch.stages.length - 1] !== seen) watch.stages.push(seen);
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    }
+    window.__sampleWatch.stages = [];
+    window.__sampleWatch.opens = 0;
+  } else if (action === "focus") {
+    const el = byId(payload);
+    if (!el) throw Error("Control unavailable: " + payload);
+    el.focus();
   } else if (action === "key") {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: String(payload), bubbles: true }));
   }
@@ -110,7 +144,28 @@ function controls(action, payload) {
       width: el.clientWidth,
       textWidth: el.querySelector("p").clientWidth,
       overflow: el.scrollWidth - el.clientWidth,
+      busy: el.getAttribute("aria-busy") === "true",
+      disabled: el.querySelector("button")?.disabled ?? null,
+      ariaDisabled: el.querySelector("button")?.getAttribute("aria-disabled") === "true",
+      reason: el.querySelector("button")?.title || null,
+      spinner: !!el.querySelector("button .spin"),
+      stage: el.querySelector("[data-testid=sample-progress-stage]")?.textContent ?? null,
+      elapsed: el.querySelector("[data-testid=sample-progress-elapsed]")?.textContent ?? null,
     })),
+    runOscillator: byId("btn-run-oscillator")
+      ? { disabled: byId("btn-run-oscillator").disabled, reason: byId("btn-run-oscillator").title || null }
+      : null,
+    activeProject:
+      document.querySelector('[data-testid^="project-item-"].active')?.dataset.testid.slice("project-item-".length) ??
+      null,
+    projectItems: document.querySelectorAll('[data-testid^="project-item-"]').length,
+    sampleReadyNotice: !!byId("notice-open-sample"),
+    sampleWatch: window.__sampleWatch ? { ...window.__sampleWatch } : null,
+    projectTools: [...document.querySelectorAll(".project-tools button")].map(b => ({
+      text: b.textContent.trim(),
+      disabled: b.disabled,
+    })),
+    sampleAnnounce: byId("sample-progress-announce")?.textContent ?? null,
     labReady: !!byId("paper-open-oscillation"),
     paperReady: !!byId("paper-create"),
     compareEdits: !!byId("paper-compare-edits"),

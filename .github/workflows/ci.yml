@@ -160,6 +160,13 @@ jobs:
         if: runner.os != 'Linux'
         run: node test/v063e-acceptance.ts
 
+      - name: Tutorial sample progress (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node test/ux01-sample-progress.ts
+      - name: Tutorial sample progress (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: node test/ux01-sample-progress.ts
+
       - name: Package desktop app (on-demand)
         if: inputs.package_desktop == true
         run: pnpm package

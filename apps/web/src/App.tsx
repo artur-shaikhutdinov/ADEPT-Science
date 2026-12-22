@@ -21,6 +21,7 @@ import {
   type ProposedPlan,
   type Receipt,
   type ResearchThread,
+  type SampleKind,
   type ThreadTriageBucket,
   type WorkspaceDiffResult,
   type WorkspaceFileEntry,
@@ -49,6 +50,7 @@ import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { ThreadSessionRegistry, makeSessionKey, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
+import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
 import { ReviewDispatchModal, type EvidencePacketPreview } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
@@ -65,6 +67,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
+import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import {
   buildDecisionEntry,
   DecisionHold,
@@ -171,8 +174,16 @@ function AppInner() {
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
   const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
-  const [noticeBanner, setNoticeBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
+  const [noticeBanner, setNoticeBanner] = React.useState<{
+    projectId: string | null;
+    text: string;
+    /** UX-01 (#80): one optional button, e.g. to open a sample that became ready in the background. */
+    action?: { label: string; testId: string; run: () => void };
+  } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
+  const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
+  const sampleOpeningRef = React.useRef(false);
   const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
 
   const setAlert = React.useCallback((text: string, pid?: string | null) => {
@@ -807,6 +818,23 @@ function AppInner() {
       setStreamItems(curThread?.items ?? []);
     },
     [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState],
+  );
+
+  // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
+  // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
+  const pendingSampleLoadsRef = React.useRef(new Map<string, (projectId: string) => Promise<void>>());
+  const selectProject = React.useCallback(
+    async (projectId: string) => {
+      const pending = pendingSampleLoadsRef.current.get(projectId);
+      if (!pending) return subscribeToProject(projectId);
+      pendingSampleLoadsRef.current.delete(projectId);
+      try {
+        await pending(projectId);
+      } catch (err) {
+        setAlert((err as Error).message);
+      }
+    },
+    [subscribeToProject, setAlert],
   );
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
@@ -1988,21 +2016,26 @@ function AppInner() {
     const client = clientRef.current;
     if (!client || !entry.available) return;
     if (entry.isOpen) {
-      await subscribeToProject(entry.projectId);
+      // A sample that became ready in the background still finishes its open here (UX-01).
+      await selectProject(entry.projectId);
       return;
     }
+    // Closed samples reopen like their tutorial card: one open at a time, with progress (UX-01).
     if (entry.sampleKind === "oscillator") {
       await handleOpenOscillatorSample();
       return;
     }
+    if (entry.sampleKind) {
+      await openGallerySample(entry.sampleKind);
+      await refreshProjectList();
+      return;
+    }
     try {
-      const opened = entry.sampleKind
-        ? await client.request<{ projectId: string }>("host.sample.open", { kind: entry.sampleKind })
-        : await client.request<{ projectId: string }>("host.projects.open", {
-            root: entry.root,
-            mustExist: true,
-            expectedProjectId: entry.projectId,
-          });
+      const opened = await client.request<{ projectId: string }>("host.projects.open", {
+        root: entry.root,
+        mustExist: true,
+        expectedProjectId: entry.projectId,
+      });
       await subscribeToProject(opened.projectId);
     } catch (err) {
       setAlert((err as Error).message);
@@ -2020,14 +2053,23 @@ function AppInner() {
       setAlert((err as Error).message);
       return;
     }
+    // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).
+    const hold = decisionHoldRef.current;
+    if (hold?.current?.entry.projectId === projectId) {
+      const candidate = hold.current.entry.candidate;
+      hold.undo();
+      setNoticeBanner({ projectId: null, text: t("decision.droppedNotActive", { candidate }) });
+    }
     useAppStore.getState().setProjectStreamIds(projectId, []);
     seqByProjectRef.current.delete(projectId);
+    // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
+    pendingSampleLoadsRef.current.delete(projectId);
     const list = await client.request<ProjectsListResult>("host.projects.list").catch(() => null);
     if (list) applyProjectList(list);
     if (activeProjectRef.current !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
     if (next) {
-      await subscribeToProject(next);
+      await selectProject(next);
     } else {
       activeProjectRef.current = null;
       setActiveProjectId(null);
@@ -2342,23 +2384,72 @@ function AppInner() {
     [handleLoadModels, setAlert],
   );
 
-  const handleOpenOscillatorSample = async () => {
+  /**
+   * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
+   * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
+   * unless the user opened another project or has a review decision on hold by then (both stay usable while it opens):
+   * then the sample is only listed and `load` waits until the user selects it. A held decision is dropped only by the
+   * switch itself (subscribeToProject inside `load`), never by the click, since the open may end without a switch.
+   */
+  const openSample = async (kind: SampleKind, load: (projectId: string) => Promise<void>) => {
     const client = clientRef.current;
-    if (!client) return;
-    setBusy(true);
+    if (!client || sampleOpeningRef.current) return;
+    sampleOpeningRef.current = true;
+    const progressId = newProgressId();
+    setSampleOpening({ kind, progress: null, loading: false, startedAt: Date.now() });
     setAlert("");
-    dropHeldDecisionForSwitch(null);
+    const startedIn = activeProjectRef.current;
+    const off = client.onEvent(frame => {
+      const progress = parseSampleProgress(frame, progressId);
+      if (progress)
+        setSampleOpening(prev => (prev && prev.kind === kind && !prev.loading ? { ...prev, progress } : prev));
+    });
     try {
-      const sample = await client.request<{
-        projectId: string;
-        root: string;
-        alreadyInitialized?: boolean;
-      }>("host.sample.open", {
-        sampleId: "oscillator",
-      });
-      await subscribeToProject(sample.projectId);
-      await Promise.all([refreshProjectState(sample.projectId), refreshInbox()]);
-      const sampleSlice = useAppStore.getState().getSlice(sample.projectId);
+      const opened = await client.request<{ projectId: string }>("host.sample.open", { kind, progressId });
+      off();
+      const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
+      if (switchedAway || decisionHoldRef.current?.current) {
+        pendingSampleLoadsRef.current.set(opened.projectId, load);
+        const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
+        setProjects(list.projects ?? []);
+        setNoticeBanner({
+          projectId: null,
+          text: t("welcome.sampleReadyBackground"),
+          action: {
+            label: t("welcome.sampleOpenNow"),
+            testId: "notice-open-sample",
+            run: () => {
+              setNotice("");
+              void selectProject(opened.projectId);
+            },
+          },
+        });
+        return;
+      }
+      pendingSampleLoadsRef.current.delete(opened.projectId);
+      setSampleOpening(prev => (prev ? { ...prev, loading: true } : prev));
+      await load(opened.projectId);
+    } catch (err) {
+      setAlert((err as Error).message);
+    } finally {
+      off();
+      sampleOpeningRef.current = false;
+      setSampleOpening(null);
+    }
+  };
+
+  const openGallerySample = (kind: "gallery" | "manuscript") =>
+    openSample(kind, async projectId => {
+      await subscribeToProject(projectId);
+      await refreshProjectState(projectId);
+      setRightRailOpen(true);
+    });
+
+  const handleOpenOscillatorSample = () =>
+    openSample("oscillator", async projectId => {
+      await subscribeToProject(projectId);
+      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
+      const sampleSlice = useAppStore.getState().getSlice(projectId);
       const sampleThreadId = sampleSlice.activeThreadId;
       const sampleThread = sampleSlice.threads.find(th => th.threadId === sampleThreadId);
       const alreadyHasCard = Boolean(
@@ -2370,7 +2461,7 @@ function AppInner() {
         ),
       );
       if (!alreadyHasCard) {
-        persistThreadItems(sample.projectId, sampleThreadId, prev => [
+        persistThreadItems(projectId, sampleThreadId, prev => [
           ...prev,
           {
             id: "oscillator-sample-card",
@@ -2384,12 +2475,7 @@ function AppInner() {
           },
         ]);
       }
-    } catch (err) {
-      setAlert((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const [importSignal, beginImport] = React.useState(0);
   const openImport = () => {
@@ -2546,6 +2632,7 @@ function AppInner() {
         onUndo={handleUndoDecision}
         onSendNow={() => void decisionHoldRef.current?.sendNow()}
       />
+      <SampleProgressAnnounce locale={locale} opening={sampleOpening} />
       {viewMode === "settings" ? (
         <SettingsView
           locale={locale}
@@ -2723,6 +2810,11 @@ function AppInner() {
           {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
               <span>{noticeBanner.text}</span>
+              {noticeBanner.action && (
+                <button type="button" onClick={noticeBanner.action.run} data-testid={noticeBanner.action.testId}>
+                  {noticeBanner.action.label}
+                </button>
+              )}
               <button type="button" className="ghost" onClick={() => setNotice("")}>
                 ×
               </button>
@@ -2754,17 +2846,7 @@ function AppInner() {
                 setStreamItems(th.items);
               }
             }}
-            openGallery={async (kind = "gallery") => {
-              dropHeldDecisionForSwitch(null);
-              try {
-                const p = await clientRef.current.request<any>("host.sample.open", { kind });
-                await subscribeToProject(p.projectId);
-                await refreshProjectState(p.projectId);
-                setRightRailOpen(true);
-              } catch (e) {
-                setAlert(e.message);
-              }
-            }}
+            openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
             <div className="workspace-body">
               {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
@@ -2797,7 +2879,7 @@ function AppInner() {
                     lastSyncedAt={lastSyncedAt}
                     onRetryOutbox={entry => void submitReview(entry, true)}
                     onSelectProject={pid => {
-                      void subscribeToProject(pid);
+                      void selectProject(pid);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onOpenProject={() => void handleOpenProject()}
@@ -2987,6 +3069,7 @@ function AppInner() {
                     activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
                   )}
                   busy={busy}
+                  sampleOpening={sampleOpening}
                   connected={connection === "connected"}
                   openModelPickerSeq={openModelPickerSeq}
                   items={streamItems}
@@ -2995,7 +3078,7 @@ function AppInner() {
                   onDecideApproval={(approvalId, decision) => {
                     if (activeProjectId) decideApproval(activeProjectId, approvalId, decision);
                   }}
-                  onSelectProject={pid => void subscribeToProject(pid)}
+                  onSelectProject={pid => void selectProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
                   onOpenRecent={entry => void handleOpenRecent(entry)}
                   onCreateThread={handleCreateThread}
