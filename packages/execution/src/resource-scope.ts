@@ -75,9 +75,19 @@ export function scopeUnitName(attemptTag: string, suffix = randomBytes(4).toStri
   return `adept-${tag}-${suffix}.scope`;
 }
 
-/** The line `systemd-run --scope` prints on stderr once the scope exists, right before it execs the command. */
-export function scopeStartedMarker(unit: string): string {
-  return `Running scope as unit: ${unit}\n`;
+const SCOPE_LINE_PREFIXES = ["Running as unit: ", "Running scope as unit: "];
+const SCOPE_LINE_MAX = 512;
+
+/**
+ * The line `systemd-run --scope` prints on stderr once the scope exists, right before it execs the command:
+ * `Running as unit: <unit>; invocation ID: <id>` (systemd 259, measured) or `Running scope as unit: <unit>` (older).
+ */
+export function isScopeStartedLine(line: string, unit: string): boolean {
+  return SCOPE_LINE_PREFIXES.some(p => line === p + unit || line.startsWith(p + unit + ";"));
+}
+
+function couldBeScopeLine(text: string): boolean {
+  return text.length <= SCOPE_LINE_MAX && SCOPE_LINE_PREFIXES.some(p => p.startsWith(text) || text.startsWith(p));
 }
 
 export function scopeLimits(maxMemoryMiB: number, maxProcesses: number): ScopeLimits {
@@ -85,8 +95,8 @@ export function scopeLimits(maxMemoryMiB: number, maxProcesses: number): ScopeLi
 }
 
 /**
- * `systemd-run` arguments up to and including `--`. Not `--quiet`: the "Running scope as unit" line is how the
- * host learns that the scope (and so the caps) exist before the payload starts.
+ * `systemd-run` arguments up to and including `--`. Not `--quiet`: the "Running as unit" line is how the host
+ * learns that the scope (and so the caps) exist before the payload starts.
  */
 export function systemdRunScopeArgs(unit: string, maxMemoryMiB: number, tasksMax: number): string[] {
   return [
@@ -145,10 +155,15 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
     const code = (res.error as NodeJS.ErrnoException).code;
     return fail(code === "ENOENT" ? "systemd-run not found" : "systemd-run failed: " + res.error.message);
   }
-  const marker = scopeStartedMarker(unit);
-  if (res.status !== 0 || !res.stderr.startsWith(marker)) {
-    const detail = firstLine(res.stderr.startsWith(marker) ? res.stderr.slice(marker.length) : res.stderr);
-    return fail("systemd user scope unavailable: " + (detail || "systemd-run exited " + res.status));
+  const [startLine = "", ...afterStart] = res.stderr.split("\n");
+  const announced = isScopeStartedLine(startLine, unit);
+  if (res.status !== 0 || !announced) {
+    const detail = firstLine(announced ? afterStart.join("\n") : res.stderr);
+    return fail(
+      res.status === 0
+        ? "systemd-run did not announce the scope: " + (detail || "no output on stderr")
+        : "systemd user scope unavailable: " + (detail || "systemd-run exited " + res.status),
+    );
   }
   const lines = res.stdout.split(/\r?\n/).map(s => s.trim());
   const cgroup = lines[0] ?? "";
@@ -168,7 +183,7 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
 }
 
 export type ScopeObservation = {
-  /** The scope-started marker arrived, so the payload ran inside the scope. */
+  /** systemd-run announced the scope, so the payload ran inside it. */
   started: boolean;
   /** Set when the scope could not be confirmed or its limits did not match; the run was killed. */
   violation?: string;
@@ -193,7 +208,7 @@ function readCounter(fsImpl: FsLike, file: string, key: string): number | null {
 }
 
 /**
- * Follows one attempt's scope: strips the scope-started marker from stderr, checks the applied limits, and keeps
+ * Follows one attempt's scope: strips the scope-started line from stderr, checks the applied limits, and keeps
  * the highest OOM and pids counters it sees. The scope's cgroup is removed as soon as the run ends, so the
  * counters are read on every change notification and on a short interval while the run is alive.
  */
@@ -201,7 +216,6 @@ export class ResourceScopeMonitor {
   private readonly spec: ResourceScopeSpec;
   private readonly onViolation: (reason: string) => void;
   private readonly fsImpl: FsLike;
-  private readonly marker: Buffer;
   private pending: Buffer = Buffer.alloc(0);
   private decided = false;
   private finished = false;
@@ -213,27 +227,31 @@ export class ResourceScopeMonitor {
     this.spec = spec;
     this.onViolation = onViolation;
     this.fsImpl = fsImpl;
-    this.marker = Buffer.from(scopeStartedMarker(spec.unit));
   }
 
-  /** Returns the stderr bytes that belong to the run (the marker removed). */
+  /** Returns the stderr bytes that belong to the run (the scope-started line removed). */
   filterStderr(chunk: Buffer): Buffer {
     if (this.decided) return chunk;
     this.pending = Buffer.concat([this.pending, chunk]);
-    const n = Math.min(this.pending.length, this.marker.length);
-    if (!this.pending.subarray(0, n).equals(this.marker.subarray(0, n))) {
-      this.decided = true;
-      const out = this.pending;
-      this.pending = Buffer.alloc(0);
-      this.violate("systemd-run did not confirm the resource scope: " + firstLine(out.toString("utf8")));
-      return out;
+    const nl = this.pending.indexOf(10);
+    if (nl < 0) {
+      if (couldBeScopeLine(this.pending.toString("utf8"))) return Buffer.alloc(0);
+      return this.reject();
     }
-    if (this.pending.length < this.marker.length) return Buffer.alloc(0);
+    if (!isScopeStartedLine(this.pending.subarray(0, nl).toString("utf8"), this.spec.unit)) return this.reject();
     this.decided = true;
-    const rest = this.pending.subarray(this.marker.length);
+    const rest = this.pending.subarray(nl + 1);
     this.pending = Buffer.alloc(0);
     this.onStarted();
     return rest;
+  }
+
+  private reject(): Buffer {
+    this.decided = true;
+    const out = this.pending;
+    this.pending = Buffer.alloc(0);
+    this.violate("systemd-run did not confirm the resource scope: " + firstLine(out.toString("utf8")));
+    return out;
   }
 
   private violate(reason: string) {

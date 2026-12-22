@@ -123,7 +123,7 @@ test("SEC-06: a run over maxMemoryMiB is OOM-killed as a whole and reported as m
   assert.equal(r.terminal.signal, "SIGKILL");
   assert.match(r.terminal.reason, /maxMemoryMiB=64, cgroup oom_kill=\d+/);
   assert.ok(!r.stdout.includes("survived"), r.stdout);
-  assert.ok(!r.stderr.includes("Running scope as unit"), "the scope marker is not part of the run's stderr");
+  assert.doesNotMatch(r.stderr, /Running (scope )?as unit/, "the scope-started line is not part of the run's stderr");
   await assertScopeGone(r.scopeUnit);
   // Swap is off inside the scope: with swap on the host the 512 MiB would otherwise fit in RAM + swap.
   t.diagnostic("host swap present: " + hasSwap());

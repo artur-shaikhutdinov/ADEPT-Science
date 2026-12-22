@@ -8,10 +8,10 @@ import {
   ADEPT_SCOPE_SLICE,
   classifyScopedExit,
   LINUX_WRAPPER_TASKS,
+  isScopeStartedLine,
   probeResourceScope,
   ResourceScopeMonitor,
   scopeLimits,
-  scopeStartedMarker,
   scopeUnitName,
   type ResourceScopeSpec,
   type ScopeObservation,
@@ -26,6 +26,8 @@ import {
 } from "../packages/execution/src/sandbox.ts";
 
 const SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + ADEPT_SCOPE_SLICE;
+// What systemd 259 prints on stderr before it execs the command (measured in WSL2 Ubuntu 26.04).
+const started = (unit: string) => `Running as unit: ${unit}; invocation ID: 9f2c3e46e01b434eb1db41d9405825c0\n`;
 
 function unitFrom(args: string[]): string {
   const arg = args.find(a => a.startsWith("--unit="));
@@ -43,7 +45,7 @@ function fakeScopeDeps(over: Partial<ScopeProbeDeps> & { stdout?: (unit: string)
       calls.push([command, ...args]);
       const unit = unitFrom(args);
       const stdout = over.stdout ? over.stdout(unit) : `${SLICE}/${unit}\n67108864\n0\n8\n1\n`;
-      return { status: 0, stdout, stderr: scopeStartedMarker(unit) };
+      return { status: 0, stdout, stderr: started(unit) };
     },
     ...over,
   };
@@ -57,6 +59,15 @@ test("scope unit names are sanitised and unique", () => {
   assert.equal(scopeUnitName("x".repeat(300), "00000000").length, "adept-".length + 64 + 1 + 8 + ".scope".length);
   assert.match(scopeUnitName("a"), /^adept-a-[0-9a-f]{8}\.scope$/);
   assert.notEqual(scopeUnitName("a"), scopeUnitName("a"));
+});
+
+test("the scope-started line is recognised in the current and the older systemd format only", () => {
+  const u = "adept-a-00000000.scope";
+  assert.ok(isScopeStartedLine(`Running as unit: ${u}; invocation ID: 9f2c3e46e01b434eb1db41d9405825c0`, u));
+  assert.ok(isScopeStartedLine(`Running scope as unit: ${u}`, u));
+  assert.ok(!isScopeStartedLine(`Running as unit: ${u}x`, u));
+  assert.ok(!isScopeStartedLine(`Running as unit: adept-b-00000000.scope; invocation ID: 1`, u));
+  assert.ok(!isScopeStartedLine(`Failed to start transient scope unit: Unit ${u} already exists.`, u));
 });
 
 test("scope limits add the two bwrap tasks to maxProcesses and turn swap off", () => {
@@ -116,6 +127,13 @@ test("probe degrades with a precise reason", () => {
         }),
       }),
       /Failed to connect to user scope bus/,
+    ],
+    [
+      "scope not announced",
+      fakeScopeDeps({
+        run: (_command, args) => ({ status: 0, stdout: `${SLICE}/${unitFrom(args)}\n67108864\n0\n8\n1\n`, stderr: "" }),
+      }),
+      /systemd-run did not announce the scope: no output on stderr/,
     ],
     [
       "pids not delegated",
@@ -281,7 +299,7 @@ test("monitor strips the scope marker split across chunks and tracks the cgroup 
   const { impl, watchers, files } = fakeFs(cgroupFiles());
   const violations: string[] = [];
   const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
-  const marker = Buffer.from(scopeStartedMarker(SCOPE.unit));
+  const marker = Buffer.from(started(SCOPE.unit));
   assert.equal(mon.filterStderr(marker.subarray(0, 5)).length, 0);
   assert.equal(mon.filterStderr(marker.subarray(5, 20)).length, 0);
   const rest = mon.filterStderr(Buffer.concat([marker.subarray(20), Buffer.from("Traceback ...\n")]));
@@ -319,19 +337,29 @@ test("monitor kills the run when the scope is not confirmed or its limits differ
     const { impl } = fakeFs(cgroupFiles({ [SCOPE.cgroupDir + "/pids.max"]: "max\n" }));
     const violations: string[] = [];
     const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
-    mon.filterStderr(Buffer.from(scopeStartedMarker(SCOPE.unit)));
+    mon.filterStderr(Buffer.from(`Running scope as unit: ${SCOPE.unit}\n`));
     assert.equal(violations.length, 1);
     assert.match(violations[0], /resource limits not applied: memory.max=67108864 memory.swap.max=0 pids.max=max/);
     assert.ok(mon.finish().observation.violation);
   }
   {
-    // A run that ends before the whole marker arrived: the held bytes are given back, the scope never started.
+    // A run that ends before the whole line arrived: the held bytes are given back, the scope never started.
     const { impl } = fakeFs(cgroupFiles());
     const mon = new ResourceScopeMonitor(SCOPE, () => {}, impl);
-    mon.filterStderr(Buffer.from("Running scope"));
+    mon.filterStderr(Buffer.from("Running as unit: adept-a"));
     const { observation, leftover } = mon.finish();
     assert.equal(observation.started, false);
-    assert.equal(leftover.toString(), "Running scope");
+    assert.equal(leftover.toString(), "Running as unit: adept-a");
+  }
+  {
+    // Another unit's line, or one that never ends, is not accepted.
+    const { impl } = fakeFs(cgroupFiles());
+    const violations: string[] = [];
+    const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
+    mon.filterStderr(Buffer.from("Running as unit: adept-b-00000000.scope; invocation ID: 1\n"));
+    const long = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
+    long.filterStderr(Buffer.from("Running as unit: " + "x".repeat(600)));
+    assert.equal(violations.length, 2);
   }
 });
 
