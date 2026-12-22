@@ -11,7 +11,7 @@ const harnessId = harnessIdx >= 0 && args[harnessIdx + 1] ? args[harnessIdx + 1]
 const outIdx = args.indexOf("--out");
 const outPath = path.resolve(outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "release/v04-live-cross-review.json");
 
-function extractJsonObject(text: string): any {
+function extractJsonObject(text: string): unknown {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : text.trim();
   const start = candidate.indexOf("{");
@@ -106,7 +106,9 @@ async function main() {
     await server.close();
     try {
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-    } catch {}
+    } catch {
+      // The review is done; a temporary folder that Windows still holds open is left for the OS to clean.
+    }
   }
 }
 

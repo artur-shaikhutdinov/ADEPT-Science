@@ -84,7 +84,7 @@ try {
         const off = manager.onEvent(ev => {
           if (ev.sessionId === session.sessionId && ev.type === "text.delta") deltas.push(ev.text);
         });
-        const res: any = await Promise.race([
+        const res = await Promise.race([
           manager.sendTurn({
             sessionId: session.sessionId,
             prompt: "Reply with exactly ADEPT_V03_OK. Do not call any tools.",
@@ -93,6 +93,8 @@ try {
           new Promise<never>((_, rej) => setTimeout(() => rej(Error("Turn timed out (60s)")), 60_000)),
         ]);
         off();
+        // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
+        if (!("outcome" in res)) throw Error("Turn did not finish");
         const wire = manager.readWire(session.sessionId, 0, 500);
         entry.liveOutcome = res.outcome;
         entry.liveStreamed = res.outcome === "completed" && String(res.text || "").includes("ADEPT_V03_OK");
@@ -129,5 +131,7 @@ try {
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n");
   try {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-  } catch {}
+  } catch {
+    // The report is written; a temporary folder that Windows still holds open is left for the OS to clean.
+  }
 }

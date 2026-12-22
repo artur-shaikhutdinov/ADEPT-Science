@@ -224,7 +224,9 @@ try {
         await pause(400);
       }
       command(project, "shutdown");
-    } catch {}
+    } catch {
+      // The benchmark result is already printed; a project that does not answer the shutdown is torn down with the host.
+    }
   }
   const live = () => desktops.filter(child => child.exitCode === null && child.signalCode === null);
   for (let n = 0; n < 150 && live().length; n++) await pause(100);

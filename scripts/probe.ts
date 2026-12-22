@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalize, deny, type HarnessName, type Wire } from "../src/harness.ts";
+import { field } from "../packages/harness/src/json-field.ts";
 
 const name = process.argv[2] as HarnessName,
   output = process.argv[3];
@@ -20,18 +21,20 @@ const child = spawn(exe, [...base, name === "kimi" ? "acp" : "app-server"], {
   windowsHide: true,
   stdio: "pipe",
 });
+// Replies and packets come from the vendor CLI: they are read with field(), and a reply without the field the probe
+// needs fails the probe at the next step.
 let id = 0,
   lineText = "",
-  finish: any;
-let endStatus = "",
+  finish: { resolve: (status: unknown) => void; reject: (e: Error) => void } | undefined;
+let endStatus: unknown = "",
   timer: NodeJS.Timeout;
 const counts: Record<string, number> = {};
 const samples: { packet: Wire; normalized: string }[] = [];
-const pending = new Map<number, { ok: (value: any) => void; fail: (e: Error) => void }>();
+const pending = new Map<number, { ok: (value: unknown) => void; fail: (e: Error) => void }>();
 function send(p: Wire) {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...p }) + "\n");
 }
-function request(method: string, params: any): Promise<any> {
+function request(method: string, params: Record<string, unknown>): Promise<unknown> {
   const key = ++id;
   return new Promise((ok, fail) => {
     pending.set(key, { ok, fail });
@@ -58,7 +61,10 @@ createInterface({ input: child.stdout }).on("line", line => {
     const entry = pending.get(Number(p.id));
     if (entry) {
       pending.delete(Number(p.id));
-      if (p.error) entry.fail(Error("Provider RPC " + p.error.code + ": " + String(p.error.message).slice(0, 400)));
+      if (p.error)
+        entry.fail(
+          Error("Provider RPC " + field(p.error, "code") + ": " + String(field(p.error, "message")).slice(0, 400)),
+        );
       else entry.ok(p.result);
     }
     return;
@@ -78,13 +84,16 @@ createInterface({ input: child.stdout }).on("line", line => {
   }
   if (kind === "approval") send(deny(name, p));
   else if (p.id != null) send({ id: p.id, error: { code: -32601, message: "Client does not support this operation" } });
-  if (kind === "text") lineText += name === "codex" ? p.params.delta || "" : p.params.update.content?.text || "";
+  if (kind === "text")
+    lineText += String(
+      (name === "codex" ? field(p.params, "delta") : field(p.params, "update", "content", "text")) || "",
+    );
   if (kind === "finished") {
-    endStatus = p.params?.turn?.status;
+    endStatus = field(p.params, "turn", "status");
     finish?.resolve(endStatus);
   }
 });
-const report: any = {
+const report: Record<string, unknown> = {
   schema: 1,
   harness: name,
   version,
@@ -101,7 +110,7 @@ async function run() {
       ? { clientInfo: { name: "adept-p0", version: "0.0.0" }, capabilities: { experimentalApi: true } }
       : { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "adept-p0", version: "0.0.0" } },
   );
-  report.protocol = name === "kimi" ? init.protocolVersion : "codex-app-server";
+  report.protocol = name === "kimi" ? field(init, "protocolVersion") : "codex-app-server";
   if (name === "codex") send({ method: "initialized" });
   const s = await request(
     name === "codex" ? "thread/start" : "session/new",
@@ -109,7 +118,7 @@ async function run() {
       ? { cwd: dir, sandbox: "read-only", approvalPolicy: "on-request", ephemeral: true }
       : { cwd: dir, mcpServers: [] },
   );
-  const session = name === "codex" ? s.thread.id : s.sessionId;
+  const session = name === "codex" ? field(s, "thread", "id") : field(s, "sessionId");
   async function turn(text: string, cancel = false) {
     lineText = "";
     if (name === "kimi") {
@@ -117,7 +126,7 @@ async function run() {
       let handle: NodeJS.Timeout | undefined;
       if (cancel) handle = setTimeout(() => send({ method: "session/cancel", params: { sessionId: session } }), 400);
       try {
-        return (await promise).stopReason;
+        return field(await promise, "stopReason");
       } finally {
         clearTimeout(handle);
       }
@@ -130,7 +139,7 @@ async function run() {
       threadId: session,
       input: [{ type: "text", text, text_elements: [] }],
     });
-    if (cancel) await request("turn/interrupt", { threadId: session, turnId: started.turn.id });
+    if (cancel) await request("turn/interrupt", { threadId: session, turnId: field(started, "turn", "id") });
     return await done;
   }
   const status = await turn("Reply with exactly ADEPT_P0_OK. Do not call tools.");

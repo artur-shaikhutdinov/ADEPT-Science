@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
+import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -235,7 +236,7 @@ async function runCommand(cmd: string, args: string[]) {
       const [root, first, second, ...rest] = args;
       if (!root) throw new ServiceError("INVALID_REQUEST", "Project path required");
       const { projectId } = await openProject(client, root);
-      const methods = {
+      const methods: Record<string, string> = {
         "artifact-get": "graph.artifact.get",
         "epistemic-record": "graph.epistemic.record",
         "epistemic-list": "graph.epistemic.list",
@@ -320,7 +321,8 @@ async function runCommand(cmd: string, args: string[]) {
       case "harness-turn": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-turn PROJECT JSON");
-        let payload: any;
+        // The user's JSON, sent on as RPC params (see rpc-params.ts).
+        let payload: RpcParams;
         try {
           payload = JSON.parse(jsonArg);
         } catch {
@@ -355,7 +357,7 @@ async function runCommand(cmd: string, args: string[]) {
       case "harness-approve": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-approve PROJECT JSON");
-        let payload: any;
+        let payload: RpcParams;
         try {
           payload = JSON.parse(jsonArg);
         } catch {
@@ -408,7 +410,7 @@ async function runCommand(cmd: string, args: string[]) {
         const { projectId } = await openProject(client, args[0]);
         const all = [];
         for (;;) {
-          const page: any = await client.request(
+          const page: RpcResult = await client.request(
             "graph.artifacts.list",
             { attemptId: args[1], offset: all.length },
             { projectId },
@@ -426,7 +428,7 @@ async function runCommand(cmd: string, args: string[]) {
         const fs = await import("node:fs/promises");
         const spec = JSON.parse(await fs.readFile(args[0], "utf8"));
         const projectId = spec.ownerProjectId;
-        const report: any = await client.request("graph.compare.v2", spec, { projectId });
+        const report = await client.request("graph.compare.v2", spec, { projectId });
         const token = report.table?.token;
         try {
           if (token) delete report.table.token;
@@ -547,7 +549,7 @@ async function runCommand(cmd: string, args: string[]) {
       case "review-submit": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-submit PROJECT JSON");
-        let payload: any;
+        let payload: RpcParams;
         try {
           payload = JSON.parse(jsonArg);
         } catch {
@@ -608,7 +610,7 @@ async function runCommand(cmd: string, args: string[]) {
         const [root, specArg, workspaceRoot] = args;
         if (!root || !specArg)
           throw new ServiceError("INVALID_REQUEST", "adept run PROJECT SPEC_JSON [WORKSPACE_ROOT]");
-        let spec: any;
+        let spec: RpcParams;
         try {
           spec = JSON.parse(specArg);
         } catch {
