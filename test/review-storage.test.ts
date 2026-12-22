@@ -116,7 +116,7 @@ test("failed index write fences the writer until replay; receipt survives replay
     p.commit({ requestId: "change", type: "TargetChanged", data: { target: p.json({ k: 9 }) } });
     assert.deepEqual(p.review(cmd), receipt);
     assert.throws(
-      () => p.review({ ...cmd, decision: "Rejected" }),
+      () => p.review({ ...cmd, decision: "Rejected", reason: "changed my mind" }),
       (err: any) => err.failure?.code === "REQUEST_ID_REUSED",
     );
     assert.throws(
@@ -134,4 +134,101 @@ test("failed index write fences the writer until replay; receipt survives replay
   lines[3] = JSON.stringify({ ...record, actor: "changed" });
   fs.writeFileSync(segFile, lines.join("\n") + "\n");
   assert.throws(() => new Project(root), /seg-000001\.ndjson:4.*checksum/);
+});
+
+test("FUN-02: ingress refuses a rejection without a reason; older reason-less Rejected events still replay", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-reason-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);
+  let p = new Project(root);
+  const cmd = {
+    projectId: p.projectId,
+    requestId: "reject-R1",
+    bindingId,
+    candidate: "R1",
+    decision: "Rejected",
+    expectedAccepted: null,
+    expectedTarget: p.target,
+  };
+  try {
+    const sequence = p.summary().sequence;
+    for (const reason of [undefined, "", "   "]) {
+      const c = reason === undefined ? cmd : { ...cmd, reason };
+      assert.throws(
+        () => p.reviewBinding(c),
+        (err: any) => err.failure?.code === "INVALID_REQUEST",
+      );
+      assert.throws(
+        () => p.review(c),
+        (err: any) => err.failure?.code === "INVALID_REQUEST",
+      );
+    }
+    assert.equal(p.summary().sequence, sequence, "a refused rejection appends nothing");
+    assert.equal(p.receipt(p.projectId, "reject-R1"), null);
+    // A journal written before FUN-02 can hold a Rejected event without a reason: commit one below the ingress check.
+    const legacy = p.commit({
+      requestId: "legacy-reject",
+      type: "Rejected",
+      data: { attempt: "R1", expectedTarget: p.target, expectedAccepted: null },
+    });
+    assert.equal(legacy.seq, sequence + 1);
+  } finally {
+    p.close();
+  }
+  p = new Project(root);
+  try {
+    const receipt = p.receipt(p.projectId, "legacy-reject");
+    assert.equal(receipt?.decision, "Rejected");
+    assert.equal(receipt?.reason, undefined);
+    assert.ok(receipt?.at && Number.isFinite(Date.parse(receipt.at)), "the receipt carries the commit time");
+    const summary = p.summary();
+    assert.equal(summary.attempts.find((a: any) => a.id === "R1")?.review, "Rejected");
+    assert.equal(p.verify().ok, true);
+  } finally {
+    p.close();
+  }
+});
+
+test("FUN-02: receipts restored from a snapshot written before Receipt.at get their time from the journal", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-receipt-at-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);
+  let p = new Project(root);
+  let expected = "";
+  try {
+    const receipt = p.review({
+      projectId: p.projectId,
+      requestId: "reject-R1",
+      bindingId,
+      candidate: "R1",
+      decision: "Rejected",
+      expectedAccepted: null,
+      expectedTarget: p.target,
+      reason: "NaN",
+    });
+    assert.ok(receipt.at);
+    expected = receipt.at;
+  } finally {
+    p.close();
+  }
+  // Rewrite the snapshot as an older build would have written it: the same state, but receipts without `at`.
+  const snapshotPath = path.join(root, ".adept", "snapshot-head.json");
+  const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  const strip = (r: any) => {
+    delete r.at;
+  };
+  for (const [, r] of snap.state.reviews) strip(r);
+  for (const [, b] of snap.state.bindings) Object.values(b.reviews).forEach(strip);
+  assert.ok(!JSON.stringify(snap.state.reviews).includes(expected));
+  fs.writeFileSync(snapshotPath, JSON.stringify(snap));
+
+  p = new Project(root);
+  try {
+    assert.equal((p as any).warmStartMethod, "snapshot-delta", "the old snapshot was used, not a full replay");
+    const r1 = p.summary().attempts.find((a: any) => a.id === "R1");
+    assert.equal(r1?.receipt?.at, expected);
+    assert.equal(r1?.receipt?.reason, "NaN");
+  } finally {
+    p.close();
+  }
 });

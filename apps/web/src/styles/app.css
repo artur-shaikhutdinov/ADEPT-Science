@@ -2199,6 +2199,56 @@ html[data-desktop="darwin"] .settings-topbar {
   gap: 6px;
 }
 
+/* FUN-02 (#79): the confirm step and the 10 s hold of a review decision */
+.decision-confirm {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.decision-confirm textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  font: inherit;
+}
+
+.decision-hold {
+  flex-wrap: wrap;
+}
+
+/* App-level, outside the rails and the view switch, so Undo stays visible for the whole hold. */
+.decision-hold-layer {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 1000;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+}
+
+.decision-hold-layer .decision-hold {
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-floating);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+}
+
 .compare-table {
   width: 100%;
   table-layout: fixed;

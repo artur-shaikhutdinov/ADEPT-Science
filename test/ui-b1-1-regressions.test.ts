@@ -208,6 +208,7 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
         bindingId: sumA.bindingId,
         candidate: "unit-error",
         decision: "Rejected",
+        reason: "unit error",
         requestId: "b1-1-rej-ue-a",
         expectedAccepted: sumA.accepted,
         expectedTarget: sumA.target,
@@ -227,6 +228,42 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
       },
       { projectId: pA.projectId },
     );
+
+    // FUN-02 (#79): a rejection without a reason is refused at ingress over IPC and WebSocket alike.
+    const sumB = await client.request<any>("project.inspect", {}, { projectId: pB.projectId });
+    const ws = (await HostClient.connect({ hostDir, transport: "ws", clientKind: "test" })).client;
+    try {
+      for (const [via, c] of [
+        ["ipc", client],
+        ["ws", ws],
+      ] as const) {
+        for (const reason of [undefined, "  "]) {
+          await assert.rejects(
+            () =>
+              c.request(
+                "review.submit",
+                {
+                  projectId: pB.projectId,
+                  bindingId: sumB.bindingId,
+                  candidate: "unit-error",
+                  decision: "Rejected",
+                  requestId: `b1-1-noreason-${via}`,
+                  expectedAccepted: sumB.accepted,
+                  expectedTarget: sumB.target,
+                  ...(reason === undefined ? {} : { reason }),
+                },
+                { projectId: pB.projectId },
+              ),
+            (err: any) => err.failure?.code === "INVALID_REQUEST",
+            `${via} must refuse a rejection without a reason`,
+          );
+        }
+      }
+    } finally {
+      ws.close();
+    }
+    const sumBAfter = await client.request<any>("project.inspect", {}, { projectId: pB.projectId });
+    assert.equal(sumBAfter.sequence, sumB.sequence, "a refused rejection appends nothing");
 
     const inboxAfter = await client.request<{ items: Array<{ id: string; projectId: string }> }>("host.inbox.list");
     assert.equal(inboxAfter.items.length, 2);

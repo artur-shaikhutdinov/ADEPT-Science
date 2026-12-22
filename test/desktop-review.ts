@@ -218,7 +218,10 @@ async function loss(mode: "before" | "after" | "changed") {
 
     const state = (await cli(hostDir, projectDir, "inspect")).value;
     if (mode === "changed") {
-      assert.equal((await cli(hostDir, projectDir, "reject", ["R2", state.target, "R1", "other-decision"])).status, 0);
+      assert.equal(
+        (await cli(hostDir, projectDir, "reject", ["R2", state.target, "R1", "other-decision", "superseded"])).status,
+        0,
+      );
     }
     await reopen();
     if (mode === "after") {
@@ -268,6 +271,160 @@ try {
   }
   for (const order of ["ui-first", "cli-first", "simultaneous"]) await race(order);
   for (const mode of ["before", "after", "changed"] as const) await loss(mode);
+
+  // FUN-02 (#79): Reject needs a reason, and a confirmed decision waits 10 s in memory before anything is sent.
+  await scenario("undo", async ({ hostDir, projectDir, wire, screen }) => {
+    let submits = 0;
+    wire.hooks.before = async (r, src) => {
+      if (src === "ws" && r.method === "review.submit") submits++;
+      return true;
+    };
+
+    // The sticky "Selected result" bar opens the same confirm step, with the reason required.
+    await screen().run("click", "evidence-btn-R2");
+    await screen().state(s => s.hasSelectedActions && s.stickyReject === true, "sticky actions for R2");
+    await screen().run("click", "selected-reject-R2");
+    let s = await screen().state(
+      s => s.decisionConfirm === "Rejected" && s.focused === "decision-reason",
+      "sticky reject confirm with focus in the reason",
+    );
+    assert.equal(s.confirmEnabled, false, "Confirm is disabled while the reason is empty");
+    await screen().run("type", { id: "decision-reason", value: "   " });
+    s = await screen().state(s => s.decisionConfirm === "Rejected", "blank reason typed");
+    assert.equal(s.confirmEnabled, false, "a whitespace-only reason is not a reason");
+    await screen().run("click", "decision-cancel");
+    await screen().state(
+      s => s.decisionConfirm === null && s.focused === "selected-reject-R2",
+      "cancel returns focus to the sticky Reject",
+    );
+
+    // Accept: the preview first, focus on Cancel, then a hold that can be undone. Nothing reaches the outbox.
+    await screen().run("click", "review-accept-R2");
+    await screen().state(
+      s => s.decisionConfirm === "Accepted" && Boolean(s.acceptPreview) && s.focused === "decision-cancel",
+      "accept confirm starts on Cancel",
+    );
+    s = await screen().run("acceptHold");
+    assert.match(s.decisionHold, /R2 will be accepted in \d+ s/);
+    assert.equal(s.pending, null, "no outbox entry during the hold");
+    assert.equal(s.canAccept, false, "no other decision while one is held");
+    assert.equal(s.stickyAccept, false);
+    assert.equal(s.stickyReject, false);
+    s = await screen().state(
+      s => s.holdAnnounce.includes("R2 will be accepted and published in 10 s") && s.focused === "decision-hold-undo",
+      "the hold is announced once and Undo has focus",
+    );
+    // Closing the right rail during the hold must not hide Undo while the timer runs.
+    await screen().run("click", "toggle-right-rail");
+    s = await screen().state(s => !s.rightRailVisible, "right rail closed during the hold");
+    assert.ok(s.decisionHold, "the Undo bar stays visible with the rail closed");
+    await screen().run("click", "decision-hold-undo");
+    await screen().state(s => s.decisionHold === null, "accept undone");
+    await screen().run("click", "toggle-right-rail");
+    await screen().state(s => s.rightRailVisible && s.canAccept, "right rail back");
+
+    const reason = "sampling interval too coarse";
+    s = await screen().run("rejectHold", { reason });
+    assert.match(s.decisionHold, /R2 will be rejected in \d+ s/);
+    assert.equal(s.pending, null, "no outbox entry during the hold");
+    await screen().run("click", "decision-hold-undo");
+    await screen().state(
+      s => s.decisionHold === null && s.canAccept && s.focused === "review-reject-R2",
+      "decision undone and focus back on Reject",
+    );
+    // Past the end of both holds, nothing was sent and the journal did not move.
+    await new Promise(resolve => setTimeout(resolve, 11_000));
+    assert.equal(submits, 0, "Undo sends nothing");
+    assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, 19);
+    assert.equal((await screen().run("read")).sequence, "Event 19");
+
+    const done = await screen().run("reject", { reason });
+    assert.equal(done.decisionHold, null);
+    const end = await screen().state(
+      s => s.sequence === "Event 20" && Boolean(s.receiptR2?.includes(reason)),
+      "rejection committed with its reason",
+    );
+    assert.equal(submits, 1);
+    const r = (await cli(hostDir, projectDir, "inspect")).value.attempts.find((a: any) => a.id === "R2").receipt;
+    assert.equal(r.decision, "Rejected");
+    assert.equal(r.reason, reason);
+    assert.ok(r.at && Number.isFinite(Date.parse(r.at)), "the receipt records when");
+    // Who, when and why on the card: "R2 rejected by <actor> at <time> · event 20 · Reason: <reason>".
+    assert.ok(end.receiptR2.includes(`by ${r.actor} at `), end.receiptR2);
+    assert.ok(end.receiptR2.includes(String(new Date(r.at).getFullYear())), end.receiptR2);
+    assert.ok(end.receiptR2.includes(`Reason: ${reason}`), end.receiptR2);
+    record({ scenario: "undo", sends: submits, card: end.receiptR2, receipt: r });
+  });
+
+  // FUN-02: switching project during the hold drops the decision at once, even if the switch itself is slow.
+  await scenario("switch", async ({ hostDir, projectDir, wire, screen, reopen }) => {
+    const other = path.join(path.dirname(projectDir), "other");
+    // A second, empty project (a restored copy of the archive would share the project ID).
+    new Project(other).close();
+    const opened = await hostCall(hostDir, "host.projects.open", { root: other });
+    await reopen();
+    let s = await screen().state(s => s.sequence === "Event 19" && s.canAccept, "review visible");
+    if (!s.leftRailVisible) await screen().run("click", "toggle-left-rail");
+    await screen().state(s => s.leftRailVisible, "left rail open");
+
+    let submits = 0;
+    let unsubscribes = 0;
+    wire.hooks.before = async (r, src) => {
+      if (src === "ws" && r.method === "review.submit") submits++;
+      // Hold the switch past the end of the 10 s hold: the timer must not fire for the old project meanwhile.
+      if (src === "ws" && r.method === "journal.unsubscribe") {
+        unsubscribes++;
+        await new Promise(resolve => setTimeout(resolve, 11_000));
+      }
+      return true;
+    };
+    await screen().run("rejectHold", { reason: "wrong input revision" });
+    await screen().run("click", `project-select-${opened.projectId}`);
+    s = await screen().state(
+      s => s.decisionHold === null && s.status.some((t: string) => t.includes("not sent because you switched project")),
+      "held decision dropped with a notice",
+    );
+    await new Promise(resolve => setTimeout(resolve, 12_000));
+    assert.ok(unsubscribes > 0, "the switch went through the delayed unsubscribe");
+    assert.equal(submits, 0, "nothing was sent for the old project");
+    const a = (await cli(hostDir, projectDir, "inspect")).value;
+    assert.equal(a.sequence, 19);
+    assert.equal(a.attempts.find((x: any) => x.id === "R2").review, "pending");
+    record({ scenario: "switch", sends: submits, notice: s.status });
+  });
+
+  // FUN-02: an outbox entry left by an older build (Rejected, no reason) is refused on retry and cleared with an alert.
+  await scenario("legacy-outbox", async ({ hostDir, projectDir, wire, screen }) => {
+    const h = (await cli(hostDir, projectDir, "inspect")).value;
+    const requestId = "legacy-reject-R2";
+    let submits = 0;
+    wire.hooks.before = async (r, src) => {
+      if (src === "ws" && r.method === "review.submit") submits++;
+      return true;
+    };
+    await screen().run("seedOutbox", {
+      projectId: h.projectId,
+      requestId,
+      bindingId: h.bindingId,
+      candidate: "R2",
+      decision: "Rejected",
+      expectedAccepted: h.accepted,
+      expectedTarget: h.target,
+      createdAt: new Date().toISOString(),
+    });
+    let s = await screen().state(s => Boolean(s.pending?.includes(requestId)), "legacy entry pending");
+    assert.equal(s.canAccept, false, "decisions wait while the outbox is not empty");
+    await screen().run("retry");
+    s = await screen().state(
+      s => !s.pending && Boolean(s.alert?.includes("because it has no reason")),
+      "legacy entry cleared with an alert",
+    );
+    assert.equal(submits, 1);
+    assert.equal(s.canAccept, true, "decisions are possible again");
+    assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, 19);
+    assert.equal((await cli(hostDir, projectDir, "receipt", [requestId])).value, null);
+    record({ scenario: "legacy-outbox", sends: submits, alert: s.alert });
+  });
 
   await scenario("writer-crash", async ({ hostDir, projectDir, screen, exited, reopen }) => {
     await screen().run("accept");
@@ -320,7 +477,8 @@ try {
       (await cli(hostDir, projectDir, "accept", ["unit-error", h.target, "R1", "invalid"])).value.code,
       "CANDIDATE_INELIGIBLE",
     );
-    const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision"])).value;
+    const r = (await cli(hostDir, projectDir, "reject", ["R2", h.target, "R1", "offline-decision", "offline review"]))
+      .value;
 
     offline = false;
     await screen().state(s => s.sequence === "Event 20" && s.card.includes("Rejected"), "missed decision replayed");

@@ -521,8 +521,12 @@ async function runCommand(cmd: string, args: string[]) {
       case "accept":
       case "reject": {
         const [root, candidate, expectedTarget, expectedAccepted, requestId, reason] = args;
+        // FUN-02 (#79): the host refuses a rejection without a reason (INVALID_REQUEST), and an acceptance with one.
         if (!root)
-          throw new ServiceError("INVALID_REQUEST", `adept ${cmd} PROJECT CANDIDATE TARGET ACCEPTED REQ_ID [REASON]`);
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            `adept ${cmd} PROJECT CANDIDATE TARGET ACCEPTED REQ_ID${cmd === "reject" ? " REASON" : ""}`,
+          );
         const opened = await openProject(client, root);
         return await client.request(
           "review.submit",

@@ -33,6 +33,7 @@ import {
 } from "../../contracts/src/index.ts";
 import {
   applyDomainEvent,
+  backfillReceiptTimes,
   buildGraphSnapshot,
   buildLineageChain,
   buildProjectSummary,
@@ -384,6 +385,8 @@ export class Project {
             (seq === 0 || (segSize >= snap.activeSegmentBytes && prefixDigestOk))
           ) {
             this.state = deserializeProjectState(snap.state);
+            // FUN-02 (#79): snapshots written before Receipt.at existed hold receipts without a time.
+            backfillReceiptTimes(this.state);
             this.activeSegmentIndex = snap.activeSegmentIndex;
             this.activeSegmentEvents = Number(snap.activeSegmentEvents ?? 0);
             this.activeSegmentBytes = snap.activeSegmentBytes;
