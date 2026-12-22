@@ -21,7 +21,7 @@ import {
   ScriptSupervisor,
   threadPoolSize,
 } from "../packages/execution/src/index.ts";
-import { ADEPT_SCOPE_SLICE, scopeUnitName } from "../packages/execution/src/resource-scope.ts";
+import { ADEPT_SCOPE_SLICE, runSliceName, scopeUnitName } from "../packages/execution/src/resource-scope.ts";
 
 function cgroupReady(t: TestContext): boolean {
   if (process.platform !== "linux") {
@@ -87,8 +87,10 @@ function setup(t: TestContext) {
   return { sup, project, run };
 }
 
+const sleepSync = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** Blocks the event loop the way a second start() does, well past the run time of a one-line script. */
-const blockEventLoop = () => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+const blockEventLoop = () => sleepSync(600);
 
 // The host may run without XDG_RUNTIME_DIR (CI); systemctl then needs logind's runtime dir, as the sandbox uses it.
 const systemctlEnv = {
@@ -113,10 +115,18 @@ async function assertScopeGone(unit: string | undefined) {
     const dir = scopeDir(unit);
     const procs =
       dir && fs.existsSync(dir + "/cgroup.procs") ? fs.readFileSync(dir + "/cgroup.procs", "utf8").trim() : "";
-    if (!procs) return;
+    if (!procs) break;
     if (Date.now() > deadline) assert.fail(`processes left in ${unit}: ${procs}`);
     await new Promise(r => setTimeout(r, 50));
   }
+  await assertRunSliceGone(unit);
+}
+
+async function assertRunSliceGone(unit: string) {
+  const slice = runSliceName(unit);
+  assert.ok(slice);
+  const parent = scopeDir(ADEPT_SCOPE_SLICE);
+  await waitFor(`${slice} to be removed`, () => !parent || !fs.existsSync(`${parent}/${slice}`));
 }
 
 /** Processes still in a scope, read from its cgroup (empty when the cgroup is gone). */
@@ -138,11 +148,11 @@ async function waitFor<T>(what: string, get: () => T | null | undefined | false 
   }
 }
 
-/** Puts `script` in front of the real systemd-run for this test; `$REAL` in it is the real one. */
-function wrapSystemdRun(t: TestContext, script: string) {
-  const real = spawnSync("which", ["systemd-run"], { encoding: "utf8" }).stdout.trim();
+/** Puts `script` in front of a systemd tool for this test; `$REAL` in it is the real one. */
+function wrapTool(t: TestContext, tool: "systemd-run" | "systemctl", script: string) {
+  const real = spawnSync("which", [tool], { encoding: "utf8" }).stdout.trim();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec06-bin-"));
-  fs.writeFileSync(path.join(dir, "systemd-run"), `#!/bin/bash\nREAL=${real}\n${script}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, tool), `#!/bin/bash\nREAL=${real}\n${script}\n`, { mode: 0o755 });
   setPath(t, dir + ":" + process.env.PATH);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
@@ -181,10 +191,7 @@ test("SEC-06: a run over maxMemoryMiB is OOM-killed as a whole and reported as m
   assert.equal(r.terminal.outcome, "failed", JSON.stringify(r.terminal));
   assert.equal(r.terminal.limitExceeded, "mem-limit", r.terminal.reason);
   assert.equal(r.terminal.signal, "SIGKILL");
-  assert.match(
-    r.terminal.reason,
-    /maxMemoryMiB=64, (cgroup oom=\d+, oom_kill=\d+|systemd Result=oom-kill, MemoryPeak=\d+)\)$/,
-  );
+  assert.match(r.terminal.reason, /maxMemoryMiB=64, cgroup oom=[1-9]\d*, oom_kill=\d+\)$/);
   assert.ok(!r.stdout.includes("survived"), r.stdout);
   assert.doesNotMatch(r.stderr, /Running (scope )?as unit/, "the scope-started line is not part of the run's stderr");
   await assertScopeGone(r.scopeUnit);
@@ -231,6 +238,33 @@ test("SEC-06: allocation fits in RAM plus swap but not in MemoryMax: still kille
   const r = await run(source + "\n", { maxMemoryMiB: 96, timeoutMs: 30_000 });
   assert.equal(r.terminal.limitExceeded, "mem-limit", JSON.stringify(r.terminal));
   assert.ok(!r.stdout.includes("survived"));
+});
+
+test("SEC-06: an OOM is recorded as mem-limit when the scope and systemd's record are gone before the host looks", async t => {
+  if (!cgroupReady(t)) return;
+  // systemd 254 has no MemoryPeak, and 255 loses it when it removes the cgroup; do the same on every version.
+  wrapTool(t, "systemctl", '"$REAL" "$@" | grep -v "^MemoryPeak="; exit "${PIPESTATUS[0]}"');
+  const { sup, project } = setup(t);
+  fs.writeFileSync(
+    path.join(project.root, "hog.py"),
+    ["import time", "print('up', flush=True)", "time.sleep(0.3)", HOG].join("\n") + "\n",
+  );
+  const spec = { attemptId: "gone", requestId: "req-gone", entrypointPath: "hog.py", runtime: "python" as const };
+  sup.start({ ...spec, grant: { maxMemoryMiB: 64 } });
+  await waitFor("the payload", () => sup.logs("gone").text.includes("up"));
+  const state = path.join(project.dir, "runtime", "attempts", "gone", "state.json");
+  const unit = (JSON.parse(fs.readFileSync(state, "utf8")) as { scopeUnit: string }).scopeUnit;
+  const dir = scopeDir(unit)!;
+  assert.ok(scopeProcs(dir), "the payload is running");
+  // Nothing in this process runs until the OOM is over and systemd has removed the scope with its counters.
+  const deadline = Date.now() + 10_000;
+  while (fs.existsSync(dir) && Date.now() < deadline) sleepSync(20);
+  assert.ok(!fs.existsSync(dir), "the scope's cgroup is gone");
+  sleepSync(200);
+  assert.equal(sup.status("gone").lifecycle, "running", "the host has not looked yet");
+  const st = await waitTerminal(sup, "gone");
+  assert.equal(st.terminal?.limitExceeded, "mem-limit", JSON.stringify(st.terminal));
+  await assertRunSliceGone(unit);
 });
 
 const FORK_LOOP = [
@@ -579,8 +613,9 @@ test("SEC-06: a short run is not failed when the host is busy while it starts", 
 test("SEC-06: a scope without the requested limits never starts the payload and is not reported as enforced", async t => {
   if (!cgroupReady(t)) return;
   // The probe passes, then the run's TasksMax is lost (as after a change of controller delegation).
-  wrapSystemdRun(
+  wrapTool(
     t,
+    "systemd-run",
     'if [[ "$*" != *adept-probe* ]]; then a=("${@/#TasksMax=*/TasksMax=infinity}"); exec "$REAL" "${a[@]}"; fi\nexec "$REAL" "$@"',
   );
   const { run } = setup(t);
@@ -612,7 +647,11 @@ test("SEC-06: a scope without the requested limits never starts the payload and 
 
 test("SEC-06: a systemd-run that fails after the probe fails the run and reports the caps as degraded", async t => {
   if (!cgroupReady(t)) return;
-  wrapSystemdRun(t, '[[ "$*" == *adept-probe* ]] && exec "$REAL" "$@"\necho "Failed to connect to bus" >&2; exit 1');
+  wrapTool(
+    t,
+    "systemd-run",
+    '[[ "$*" == *adept-probe* ]] && exec "$REAL" "$@"\necho "Failed to connect to bus" >&2; exit 1',
+  );
   const { run } = setup(t);
   const r = await run("print('ran')\n", {});
   assert.equal(r.terminal.outcome, "failed");
@@ -666,10 +705,9 @@ test("SEC-06: a cancel that arrives after an OOM kill changes neither the outcom
   const child = (sup as unknown as { active: Map<string, { child: ChildProcess }> }).active.get("late")!.child;
   const kills = t.mock.method(process, "kill");
   let cancelled: Promise<unknown> | undefined;
-  // Runs right after the supervisor's own close handler, while systemd is still being asked about the OOM.
+  // Runs right after the supervisor's own close handler.
   child.once("close", () => {
     kills.mock.resetCalls();
-    assert.equal(sup.status("late").lifecycle, "running");
     cancelled = sup.cancel("late");
   });
   const st = await waitTerminal(sup, "late");
@@ -724,6 +762,7 @@ test("SEC-06: the payload dies with a killed host, and the restarted host record
   const sup = new ScriptSupervisor(project, ws);
   assert.deepEqual(sup.reconcile(), ["orphan"]);
   assert.equal(sup.status("orphan").lifecycle, "unknown");
+  await assertRunSliceGone(unit);
 });
 
 test("SEC-06: reconcile ends a scope that is still running, by its unit name", async t => {
@@ -732,7 +771,7 @@ test("SEC-06: reconcile ends a scope that is still running, by its unit name", a
   const unit = scopeUnitName("left");
   const left = spawn(
     "systemd-run",
-    ["--user", "--scope", `--slice=${ADEPT_SCOPE_SLICE}`, `--unit=${unit}`, "sleep", "60"],
+    ["--user", "--scope", `--slice=${runSliceName(unit)}`, `--unit=${unit}`, "sleep", "60"],
     { stdio: "ignore", env: systemctlEnv },
   );
   t.after(() => left.kill("SIGKILL"));
@@ -756,5 +795,6 @@ test("SEC-06: reconcile ends a scope that is still running, by its unit name", a
   );
   assert.deepEqual(sup.reconcile(), ["left"]);
   await waitFor("the scope to empty", () => !scopeProcs(dir), 3000);
+  await assertRunSliceGone(unit);
   assert.equal(sup.status("left").lifecycle, "unknown");
 });

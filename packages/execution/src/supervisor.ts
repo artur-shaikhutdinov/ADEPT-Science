@@ -21,9 +21,7 @@ import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
   classifyScopedExit,
-  confirmOomKill,
   killScopeUnit,
-  needsOomConfirmation,
   openScopeGate,
   procCapNote,
   reportForObservation,
@@ -592,7 +590,6 @@ export class ScriptSupervisor {
       resolveDone();
     };
 
-    // Confirming an OOM kill takes a while after the close; the watchdog and cancel() must not act in between.
     const markClosed = () => {
       run.closed = true;
       if (run.timeoutTimer) clearTimeout(run.timeoutTimer);
@@ -610,17 +607,7 @@ export class ScriptSupervisor {
     });
     child.on("close", (code, sig) => {
       markClosed();
-      const observation = finishScope();
-      const unit = spawnSpec.resourceScope?.unit;
-      if (!unit || !observation || !needsOomConfirmation(observation, sig, run.hostKilled)) {
-        finalize(code, sig, undefined, observation);
-        return;
-      }
-      // An unexplained SIGKILL: ask systemd whether it was the OOM killer before recording the outcome.
-      void confirmOomKill(unit).then(
-        oom => finalize(code, sig, undefined, { ...observation, systemd: oom }),
-        () => finalize(code, sig, undefined, observation),
-      );
+      finalize(code, sig, undefined, finishScope());
     });
 
     return {
@@ -640,11 +627,6 @@ export class ScriptSupervisor {
     if (!run) {
       if (this.project.jobs.has(attemptId)) return this.status(attemptId);
       throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
-    }
-    if (run.closed) {
-      // The run has already ended; its outcome is being recorded.
-      await run.done;
-      return this.status(attemptId);
     }
     run.cancelled = true;
     run.state = "cancelling";

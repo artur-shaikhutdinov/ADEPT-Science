@@ -10,14 +10,7 @@ import {
 } from "../../contracts/src/index.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
-import {
-  classifyScopedExit,
-  confirmOomKill,
-  needsOomConfirmation,
-  openScopeGate,
-  reportForObservation,
-  ResourceScopeMonitor,
-} from "./resource-scope.ts";
+import { classifyScopedExit, openScopeGate, reportForObservation, ResourceScopeMonitor } from "./resource-scope.ts";
 import { cleanupDirectory } from "./snapshot.ts";
 import { isProcessAlive } from "./supervisor.ts";
 
@@ -198,15 +191,12 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         reject(err);
       });
 
-      child.on("close", async (code, sig) => {
+      child.on("close", (code, sig) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         const scope = scopeMonitor?.finish();
         if (scope?.leftover.length) onChunk(stderrChunks, scope.leftover);
-        if (scope && spec.resourceScope && needsOomConfirmation(scope.observation, sig, hostKilled)) {
-          scope.observation.systemd = await confirmOomKill(spec.resourceScope.unit).catch(() => undefined);
-        }
         const verdict =
           scope && !timedOut && !outputLimitExceeded
             ? classifyScopedExit({

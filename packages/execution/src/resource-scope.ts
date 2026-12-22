@@ -12,7 +12,7 @@ import type { Writable } from "node:stream";
 import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import type { SandboxReport } from "../../contracts/src/index.ts";
 
-/** Slice that holds every ADEPT scope (a child of the user manager's app.slice). */
+/** Slice that holds the per-run slices of all ADEPT scopes (a child of the user manager's app.slice). */
 export const ADEPT_SCOPE_SLICE = "app-adept.slice";
 
 /**
@@ -48,8 +48,10 @@ export type LinuxScopeHost = {
 export type ResourceScopeSpec = {
   /** Unit name, with the `.scope` suffix. */
   unit: string;
-  /** Absolute path of the scope's cgroup directory. */
+  /** Absolute path of the scope's cgroup directory. systemd removes it as soon as the run ends. */
   cgroupDir: string;
+  /** Absolute path of the run's own slice around the scope. It stays until the host stops it (see runSliceName). */
+  sliceDir: string;
   expect: ScopeLimits;
   maxMemoryMiB: number;
   maxProcesses: number;
@@ -103,6 +105,18 @@ export function scopeClientEnv(
 export function scopeUnitName(attemptTag: string, suffix = randomBytes(4).toString("hex")): string {
   const tag = attemptTag.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 64) || "attempt";
   return `adept-${tag}-${suffix}.scope`;
+}
+
+/**
+ * Each run gets its own slice around its scope, `app-adept-<suffix>.slice`. The scope's cgroup and its counters
+ * vanish when the run ends, often before the host can read them. The slice stays until the host stops it, and
+ * `memory.events` is hierarchical, so it still shows whether the scope's own cap was hit. (systemd's MemoryPeak is no
+ * substitute: 254 does not have it, and 255 loses it when it removes the cgroup.) The suffix has no dash, because
+ * systemd reads dashes in slice names as nesting.
+ */
+export function runSliceName(unit: string): string | null {
+  const suffix = /^adept-[A-Za-z0-9._-]+-([0-9a-f]{8})\.scope$/.exec(unit)?.[1];
+  return suffix ? `app-adept-${suffix}.slice` : null;
 }
 
 /** Fixed, so neither script arguments nor environment values become the unit's description. */
@@ -163,12 +177,11 @@ export function systemdRunScopeArgs(opts: {
 }): string[] {
   const { unit, description, maxMemoryMiB, tasksMax, expandFlag } = opts;
   return [
-    // No --collect: it unloads an OOM-killed unit at once, and systemd's Result=oom-kill is the one reliable OOM
-    // record (the scope's own memory.events often disappears with the cgroup before the host can read it).
-    // Scopes that end normally are unloaded anyway; an OOM-killed one is reset by confirmOomKill().
     "--user",
     "--scope",
-    `--slice=${ADEPT_SCOPE_SLICE}`,
+    // Unloads the unit even after an OOM kill, which would otherwise leave it behind as failed.
+    "--collect",
+    `--slice=${runSliceName(unit)}`,
     `--unit=${unit}`,
     `--description=${description}`,
     // systemd 258+ otherwise rewrites `$VAR`, `${VAR}` and `$$` in script arguments and environment values.
@@ -219,6 +232,7 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
     );
   }
   const unit = scopeUnitName("probe");
+  const slice = runSliceName(unit)!;
   const attempt = (expandFlag: boolean) =>
     deps.run(
       "systemd-run",
@@ -252,6 +266,7 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
   const stderrLines = res.stderr.split("\n");
   const startIndex = stderrLines.findIndex(l => isScopeStartedLine(l, unit));
   const announced = startIndex >= 0;
+  if (announced) deps.run("systemctl", ["--user", "--no-block", "stop", slice], clientEnv);
   if (res.status !== 0 || !announced) {
     const detail = firstLine(stderrLines.slice(startIndex + 1).join("\n"));
     return fail(
@@ -267,7 +282,8 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
   const cgroup = lines[1] ?? "";
   const expected = [String(PROBE_MEMORY_MIB * 1024 * 1024), "0", String(PROBE_TASKS), "1"];
   const got = lines.slice(2, 6);
-  if (!cgroup.startsWith("/") || path.posix.basename(path.posix.dirname(cgroup)) !== ADEPT_SCOPE_SLICE) {
+  const inSlice = `/${ADEPT_SCOPE_SLICE}/${slice}/${unit}`;
+  if (!cgroup.startsWith("/") || !cgroup.endsWith(inSlice)) {
     return fail("systemd user scope landed outside " + ADEPT_SCOPE_SLICE + ": " + (cgroup || "no cgroup path"));
   }
   if (got.join(",") !== expected.join(",")) {
@@ -277,7 +293,11 @@ export function probeResourceScope(deps: ScopeProbeDeps = defaultScopeProbeDeps)
         (got.join(", ") || "unreadable"),
     );
   }
-  return { ok: true, host: { sliceCgroup: path.posix.dirname(cgroup), clientEnv, expandFlag }, reason: "" };
+  return {
+    ok: true,
+    host: { sliceCgroup: path.posix.dirname(path.posix.dirname(cgroup)), clientEnv, expandFlag },
+    reason: "",
+  };
 }
 
 export type ScopeObservation = {
@@ -287,21 +307,12 @@ export type ScopeObservation = {
   limitsConfirmed: boolean;
   /** Set when the scope could not be confirmed or its limits did not match; the run was killed. */
   violation?: string;
-  /** Highest `memory.events` `oom_kill` seen: processes killed by any OOM killer, not only by this scope's cap. */
+  /** `memory.events` `oom_kill` of the run: processes killed by any kernel OOM killer, not only at this cap. */
   oomKills: number;
-  /** Highest `memory.events` `oom` seen: allocations that failed at this scope's own memory.max. */
+  /** `memory.events` `oom` of the run: allocations that failed at this scope's own memory.max. */
   oomAtCap: number;
   /** Highest `pids.events` `max` seen (fork or thread creation refused at TasksMax). */
   pidsMaxHits: number;
-  /** What systemd recorded for the unit after an unexplained SIGKILL (see confirmOomKill). */
-  systemd?: SystemdOomRecord;
-};
-
-export type SystemdOomRecord = {
-  /** `Result=oom-kill`. systemd also sets it for a host-wide OOM and for systemd-oomd. */
-  oomKill: boolean;
-  /** `MemoryPeak` in bytes; null where systemd does not record it. */
-  memoryPeak: number | null;
 };
 
 type FsLike = Pick<typeof fs, "readFileSync" | "existsSync" | "watch">;
@@ -332,8 +343,9 @@ const LIMITS_RECHECK_MS = 100;
 
 /**
  * Follows one attempt's scope: takes systemd-run's scope-started line out of stderr, checks the applied limits, opens
- * the gate, and keeps the highest OOM and pids counters it sees. The scope's cgroup is removed as soon as the run
- * ends, so the counters are read on every change notification and on a short interval while the run is alive.
+ * the gate, and reads the run's OOM and pids counters. The final counters come from the run's slice, which outlives
+ * the scope. Kernels before the hierarchical `pids.events` count a refused fork in the scope only, so that file is
+ * also read on every change notification and on a short interval while the run is alive.
  */
 export class ResourceScopeMonitor {
   private readonly spec: ResourceScopeSpec;
@@ -430,46 +442,52 @@ export class ResourceScopeMonitor {
   }
 
   private watchEvents() {
-    for (const f of ["memory.events", "pids.events"]) {
-      try {
-        const w = this.fsImpl.watch(path.posix.join(this.spec.cgroupDir, f), () => this.readEvents());
-        w.on("error", () => {});
-        this.watchers.push(w);
-      } catch {
-        // No inotify on this file: the 250 ms interval below still reads the counters.
-      }
+    try {
+      const w = this.fsImpl.watch(path.posix.join(this.spec.cgroupDir, "pids.events"), () => this.readPidsEvents());
+      w.on("error", () => {});
+      this.watchers.push(w);
+    } catch {
+      // No inotify on this file: the 250 ms interval below still reads the counter.
     }
-    this.timer = setInterval(() => this.readEvents(), 250);
+    this.timer = setInterval(() => this.readPidsEvents(), 250);
     this.timer.unref();
-    this.readEvents();
+    this.readPidsEvents();
   }
 
-  private readEvents() {
-    const dir = this.spec.cgroupDir;
-    const mem = readCounters(this.fsImpl, path.posix.join(dir, "memory.events"));
-    const pids = readCounters(this.fsImpl, path.posix.join(dir, "pids.events"));
-    this.obs.oomKills = Math.max(this.obs.oomKills, mem.oom_kill ?? 0);
-    this.obs.oomAtCap = Math.max(this.obs.oomAtCap, mem.oom ?? 0);
-    this.obs.pidsMaxHits = Math.max(this.obs.pidsMaxHits, pids.max ?? 0);
+  private readPidsEvents() {
+    for (const dir of [this.spec.cgroupDir, this.spec.sliceDir]) {
+      const { max } = readCounters(this.fsImpl, path.posix.join(dir, "pids.events"));
+      this.obs.pidsMaxHits = Math.max(this.obs.pidsMaxHits, max ?? 0);
+    }
   }
 
-  /** Call once when the child has closed: last read, stops watching, kills anything left in the scope. */
+  /** The kernel counts `oom` and `oom_kill` before it sends SIGKILL, so both are final once the child has closed. */
+  private readMemoryEvents() {
+    const mem = readCounters(this.fsImpl, path.posix.join(this.spec.sliceDir, "memory.events"));
+    this.obs.oomKills = mem.oom_kill ?? 0;
+    this.obs.oomAtCap = mem.oom ?? 0;
+  }
+
+  /** Call once when the child has closed: last read, stops watching, kills leftovers and removes the run's slice. */
   finish(): { observation: ScopeObservation; leftover: Buffer } {
     if (!this.finished) {
-      if (this.obs.started) this.readEvents();
+      if (this.obs.started) {
+        this.readPidsEvents();
+        this.readMemoryEvents();
+      }
       this.finished = true;
       for (const w of this.watchers) w.close();
       this.watchers = [];
       if (this.timer) clearInterval(this.timer);
       if (this.recheck) clearTimeout(this.recheck);
-      if (this.obs.started && this.fsImpl.existsSync(path.posix.join(this.spec.cgroupDir, "cgroup.procs"))) {
-        try {
-          const procs = String(this.fsImpl.readFileSync(path.posix.join(this.spec.cgroupDir, "cgroup.procs"), "utf8"));
-          if (procs.trim()) killScopeUnit(this.spec.unit);
-        } catch {
-          // The scope emptied in between.
-        }
+      let procs = "";
+      try {
+        procs = String(this.fsImpl.readFileSync(path.posix.join(this.spec.cgroupDir, "cgroup.procs"), "utf8")).trim();
+      } catch {
+        // The scope is already gone.
       }
+      if (procs) killScopeUnit(this.spec.unit);
+      else stopRunSlice(this.spec.unit);
     }
     const leftover = this.pending;
     this.pending = Buffer.alloc(0);
@@ -477,72 +495,26 @@ export class ResourceScopeMonitor {
   }
 }
 
+/** Removes the run's empty slice without waiting for it. */
+function stopRunSlice(unit: string) {
+  const slice = runSliceName(unit);
+  const env = scopeClientEnv(defaultScopeProbeDeps);
+  // Without a user manager there is nothing to stop.
+  if (!slice || !env) return;
+  execFile("systemctl", ["--user", "--no-block", "stop", slice], { timeout: 5000, env }, () => {});
+}
+
 /**
- * SIGKILL every process of a scope by unit name (safe against PID reuse after a host restart), then clear the
- * unit if it was left failed (an OOM kill).
+ * SIGKILL every process of a scope by unit name (safe against PID reuse after a host restart), then remove the run's
+ * slice, which a killed host leaves behind.
  */
 export function killScopeUnit(unit: string): boolean {
-  if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return false;
-  const env = scopeClientEnv(defaultScopeProbeDeps) ?? undefined;
-  const res = spawnSync("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], {
-    stdio: "ignore",
-    timeout: 3000,
-    env,
-  });
-  spawnSync("systemctl", ["--user", "reset-failed", unit], { stdio: "ignore", timeout: 3000, env });
+  const slice = runSliceName(unit);
+  if (!slice) return false;
+  const opts = { stdio: "ignore", timeout: 3000, env: scopeClientEnv(defaultScopeProbeDeps) ?? undefined } as const;
+  const res = spawnSync("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], opts);
+  spawnSync("systemctl", ["--user", "--no-block", "stop", slice], opts);
   return res.status === 0;
-}
-
-/** True when the run's end may have been an OOM kill that has to be confirmed with systemd. */
-export function needsOomConfirmation(obs: ScopeObservation, signal: string | null, hostKilled: boolean): boolean {
-  return obs.started && !obs.violation && signal === "SIGKILL" && !hostKilled;
-}
-
-function systemctlShow(unit: string, env: NodeJS.ProcessEnv | undefined): Promise<Record<string, string>> {
-  return new Promise(resolve => {
-    execFile(
-      "systemctl",
-      ["--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "MemoryPeak"],
-      { encoding: "utf8", timeout: 2000, env },
-      (_err, stdout) => {
-        const props: Record<string, string> = {};
-        for (const line of String(stdout ?? "").split("\n")) {
-          const i = line.indexOf("=");
-          if (i > 0) props[line.slice(0, i)] = line.slice(i + 1).trim();
-        }
-        resolve(props);
-      },
-    );
-  });
-}
-
-/**
- * Waits (up to `timeoutMs`) for systemd to finish the unit after an unexplained SIGKILL and reports whether it
- * recorded `Result=oom-kill`, and the memory peak; then clears the failed unit. Measured: 60/60 OOM kills were
- * recorded 100 ms after the child closed, only 24/60 at the moment it closed.
- */
-export async function confirmOomKill(unit: string, timeoutMs = 1500): Promise<SystemdOomRecord> {
-  const record: SystemdOomRecord = { oomKill: false, memoryPeak: null };
-  if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return record;
-  const env = scopeClientEnv(defaultScopeProbeDeps) ?? undefined;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const p = await systemctlShow(unit, env);
-    if (p.Result === "oom-kill") {
-      record.oomKill = true;
-      // "[not set]", or absent before systemd 255.
-      const peak = /^\d+$/.test(p.MemoryPeak ?? "") ? Number(p.MemoryPeak) : NaN;
-      if (Number.isSafeInteger(peak)) record.memoryPeak = peak;
-      break;
-    }
-    const settled = p.LoadState === "not-found" || p.ActiveState === "inactive" || p.ActiveState === "failed";
-    if (settled || !p.LoadState || Date.now() > deadline) break;
-    await new Promise(r => setTimeout(r, 25));
-  }
-  await new Promise<void>(resolve =>
-    execFile("systemctl", ["--user", "reset-failed", unit], { timeout: 2000, env }, () => resolve()),
-  );
-  return record;
 }
 
 export type ScopedExitVerdict =
@@ -555,24 +527,6 @@ export type ScopedExitVerdict =
 
 export function procCapNote(obs: ScopeObservation, maxProcesses: number): string {
   return `process/thread cap (maxProcesses=${maxProcesses}) was reached ${obs.pidsMaxHits} time${obs.pidsMaxHits === 1 ? "" : "s"}`;
-}
-
-/** Largest single allocation for which the kernel invokes the OOM killer (8 pages), so a peak may stop just short. */
-const PEAK_SLACK_BYTES = 8 * 4096;
-
-/**
- * Evidence that the scope's own MemoryMax was hit, or null. `oom_kill` and `Result=oom-kill` alone do not show that:
- * a host-wide OOM kill and systemd-oomd set them too.
- */
-function ownMemoryCapEvidence(obs: ScopeObservation, maxMemoryMiB: number): string | null {
-  if (obs.oomAtCap > 0) return `cgroup oom=${obs.oomAtCap}, oom_kill=${obs.oomKills}`;
-  // A kill that memory.events recorded without an `oom` at this cap came from outside.
-  if (obs.oomKills > 0) return null;
-  const peak = obs.systemd?.memoryPeak ?? null;
-  if (obs.systemd?.oomKill && peak !== null && peak >= maxMemoryMiB * 1024 * 1024 - PEAK_SLACK_BYTES) {
-    return `systemd Result=oom-kill, MemoryPeak=${peak}`;
-  }
-  return null;
 }
 
 /** The report for a run whose caps could not be confirmed: never claims them as enforced. */
@@ -613,25 +567,29 @@ export function classifyScopedExit(input: {
     };
   }
   if (signal === "SIGKILL" && !hostKilled) {
-    const evidence = ownMemoryCapEvidence(obs, input.maxMemoryMiB);
-    if (evidence) {
+    // `oom_kill` alone does not show that the run's own cap was hit: a host-wide OOM kill counts there too.
+    if (obs.oomAtCap > 0) {
       return {
         kind: "mem-limit",
-        reason: `Resource limit exceeded: mem-limit (maxMemoryMiB=${input.maxMemoryMiB}, ${evidence})`,
+        reason:
+          `Resource limit exceeded: mem-limit (maxMemoryMiB=${input.maxMemoryMiB}, ` +
+          `cgroup oom=${obs.oomAtCap}, oom_kill=${obs.oomKills})`,
       };
     }
-    if (obs.oomKills > 0 || obs.systemd?.oomKill) {
+    if (obs.oomKills > 0) {
       return {
         kind: "external-oom",
         reason:
-          "Terminated by an OOM kill, but the run's own memory cap was not confirmed as the cause " +
-          `(maxMemoryMiB=${input.maxMemoryMiB}, peak ${obs.systemd?.memoryPeak ?? "unknown"} bytes); ` +
+          "Terminated by an OOM kill, but the run did not reach its own memory cap " +
+          `(maxMemoryMiB=${input.maxMemoryMiB}, cgroup oom=0, oom_kill=${obs.oomKills}); ` +
           "the host may have been out of memory",
       };
     }
     return {
       kind: "unexplained-sigkill",
-      reason: "Terminated by SIGKILL not requested by the host; OOM not confirmed",
+      reason:
+        "Terminated by SIGKILL not requested by the host; the kernel recorded no OOM kill for the run " +
+        "(systemd-oomd or another process may have sent it)",
     };
   }
   if (obs.pidsMaxHits > 0) {

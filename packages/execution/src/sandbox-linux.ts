@@ -6,6 +6,7 @@ import {
   defaultScopeProbeDeps,
   gatedScopeCommand,
   probeResourceScope,
+  runSliceName,
   scopeDescription,
   scopeLimits,
   scopeUnitName,
@@ -264,6 +265,7 @@ export function buildLinuxSpawn(opts: {
   // TasksMax counts threads as well as processes, plus the two bwrap processes of the wrapper.
   const tag = opts.attemptTag ?? "attempt";
   const unit = scopeUnitName(tag);
+  const sliceDir = "/sys/fs/cgroup" + opts.scope!.sliceCgroup + "/" + runSliceName(unit);
   const expect = scopeLimits(grant.maxMemoryMiB, grant.maxProcesses);
   return {
     command: "systemd-run",
@@ -285,7 +287,8 @@ export function buildLinuxSpawn(opts: {
     report,
     resourceScope: {
       unit,
-      cgroupDir: "/sys/fs/cgroup" + opts.scope!.sliceCgroup + "/" + unit,
+      cgroupDir: sliceDir + "/" + unit,
+      sliceDir,
       expect,
       maxMemoryMiB: grant.maxMemoryMiB,
       maxProcesses: grant.maxProcesses,

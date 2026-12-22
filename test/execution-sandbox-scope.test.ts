@@ -12,11 +12,11 @@ import {
   ADEPT_SCOPE_SLICE,
   classifyScopedExit,
   LINUX_WRAPPER_TASKS,
-  needsOomConfirmation,
   isScopeStartedLine,
   probeResourceScope,
   reportForObservation,
   ResourceScopeMonitor,
+  runSliceName,
   scopeLimits,
   scopeUnitName,
   type ResourceScopeSpec,
@@ -50,17 +50,26 @@ function unitFrom(args: string[]): string {
   return arg.slice("--unit=".length);
 }
 
+/** The cgroup in which systemd-run would put this unit. */
+const cgroupOf = (unit: string) => `${SLICE}/${runSliceName(unit)}/${unit}`;
+
 function fakeScopeDeps(over: Partial<ScopeProbeDeps> & { stdout?: (unit: string) => string } = {}): ScopeProbeDeps {
   const calls: string[][] = [];
-  const deps: ScopeProbeDeps & { calls: string[][] } = {
+  const stopped: string[][] = [];
+  const deps: ScopeProbeDeps & { calls: string[][]; stopped: string[][] } = {
     calls,
+    stopped,
     env: { XDG_RUNTIME_DIR: "/run/user/1000", PATH: "/usr/bin:/bin" },
     uid: 1000,
     existsSync: () => true,
     run: (command, args) => {
+      if (command === "systemctl") {
+        stopped.push(args);
+        return { status: 0, stdout: "", stderr: "" };
+      }
       calls.push([command, ...args]);
       const unit = unitFrom(args);
-      const stdout = over.stdout ? over.stdout(unit) : `${VERBATIM}\n${SLICE}/${unit}\n67108864\n0\n8\n1\n`;
+      const stdout = over.stdout ? over.stdout(unit) : `${VERBATIM}\n${cgroupOf(unit)}\n67108864\n0\n8\n1\n`;
       return { status: 0, stdout, stderr: started(unit) };
     },
     ...over,
@@ -75,6 +84,11 @@ test("scope unit names are sanitised and unique", () => {
   assert.equal(scopeUnitName("x".repeat(300), "00000000").length, "adept-".length + 64 + 1 + 8 + ".scope".length);
   assert.match(scopeUnitName("a"), /^adept-a-[0-9a-f]{8}\.scope$/);
   assert.notEqual(scopeUnitName("a"), scopeUnitName("a"));
+  // One slice per run, directly below app-adept.slice: a dash in the suffix would nest it further.
+  assert.equal(runSliceName("adept-run.1_a-b-0011aabb.scope"), "app-adept-0011aabb.slice");
+  for (const bad of ["adept-a.scope", "ssh-0011aabb.scope", "adept-a-0011aabb.service", "adept-/-0011aabb.scope"]) {
+    assert.equal(runSliceName(bad), null, bad);
+  }
 });
 
 test("the scope-started line is recognised in the current and the older systemd format only", () => {
@@ -92,7 +106,7 @@ test("scope limits add the two bwrap tasks to maxProcesses and turn swap off", (
 });
 
 test("probe enforces the caps only after reading the limits back from a real scope", () => {
-  const deps = fakeScopeDeps() as ScopeProbeDeps & { calls: string[][] };
+  const deps = fakeScopeDeps() as ScopeProbeDeps & { calls: string[][]; stopped: string[][] };
   const res = probeResourceScope(deps);
   assert.deepEqual(res, { ok: true, host: HOST, reason: "" });
   const args = deps.calls[0];
@@ -100,7 +114,8 @@ test("probe enforces the caps only after reading the limits back from a real sco
   for (const want of [
     "--user",
     "--scope",
-    `--slice=${ADEPT_SCOPE_SLICE}`,
+    "--collect",
+    `--slice=${runSliceName(unitFrom(args))}`,
     "MemoryMax=64M",
     "MemorySwapMax=0",
     "TasksMax=8",
@@ -111,7 +126,7 @@ test("probe enforces the caps only after reading the limits back from a real sco
     assert.ok(args.includes(want), "probe passes " + want);
   }
   assert.ok(!args.includes("--quiet"), "the scope-started line must stay on");
-  assert.ok(!args.includes("--collect"), "--collect would drop systemd's Result=oom-kill");
+  assert.deepEqual(deps.stopped, [["--user", "--no-block", "stop", runSliceName(unitFrom(args))]]);
 });
 
 test("probe falls back without --expand-environment only when systemd-run rejects the option (before 254)", () => {
@@ -187,7 +202,7 @@ test("probe degrades with a precise reason", () => {
       fakeScopeDeps({
         run: (_command, args) => ({
           status: 0,
-          stdout: `${VERBATIM}\n${SLICE}/${unitFrom(args)}\n67108864\n0\n8\n1\n`,
+          stdout: `${VERBATIM}\n${cgroupOf(unitFrom(args))}\n67108864\n0\n8\n1\n`,
           stderr: "",
         }),
       }),
@@ -195,17 +210,17 @@ test("probe degrades with a precise reason", () => {
     ],
     [
       "pids not delegated",
-      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${SLICE}/${unit}\n67108864\n0\nmax\n1\n` }),
+      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${cgroupOf(unit)}\n67108864\n0\nmax\n1\n` }),
       /cgroup limits not applied .*67108864, 0, max, 1/,
     ],
     [
       "memory not delegated",
-      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${SLICE}/${unit}\n8\n` }),
+      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${cgroupOf(unit)}\n8\n` }),
       /cgroup limits not applied/,
     ],
     [
       "arguments expanded",
-      fakeScopeDeps({ stdout: unit => ` $\n${SLICE}/${unit}\n67108864\n0\n8\n1\n` }),
+      fakeScopeDeps({ stdout: unit => ` $\n${cgroupOf(unit)}\n67108864\n0\n8\n1\n` }),
       /changes the command's arguments: got "\$"/,
     ],
     [
@@ -239,7 +254,9 @@ test("systemd-run finds a lingering user manager without XDG_RUNTIME_DIR, and on
   const res = probeResourceScope(deps);
   assert.equal(res.ok, true, res.reason);
   assert.deepEqual(res.host?.clientEnv, { PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001" });
-  assert.deepEqual(calls, [{ PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001" }]);
+  // systemd-run, then systemctl to remove the probe's slice.
+  const env = { PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001" };
+  assert.deepEqual(calls, [env, env]);
   assert.equal(probeResourceScope(fakeScopeDeps({ ...NO_BUS, uid: null })).reason.includes("uid is unknown"), true);
 });
 
@@ -302,7 +319,7 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
   for (const want of [
     "--user",
     "--scope",
-    `--slice=${ADEPT_SCOPE_SLICE}`,
+    `--slice=app-adept-${unitFrom(head).slice(-14, -6)}.slice`,
     "MemoryMax=256M",
     "MemorySwapMax=0",
     "TasksMax=12",
@@ -325,7 +342,8 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
   assert.match(unit, /^adept-att-1-[0-9a-f]{8}\.scope$/);
   assert.deepEqual(capped.resourceScope, {
     unit,
-    cgroupDir: "/sys/fs/cgroup" + SLICE + "/" + unit,
+    cgroupDir: "/sys/fs/cgroup" + cgroupOf(unit),
+    sliceDir: `/sys/fs/cgroup${SLICE}/${runSliceName(unit)}`,
     expect: { memoryMax: 256 * 1024 * 1024, swapMax: 0, pidsMax: 12 },
     maxMemoryMiB: 256,
     maxProcesses: 10,
@@ -366,7 +384,8 @@ function fakeFs(files: Record<string, string>) {
 
 const SCOPE: ResourceScopeSpec = {
   unit: "adept-a-00000000.scope",
-  cgroupDir: "/sys/fs/cgroup" + SLICE + "/adept-a-00000000.scope",
+  cgroupDir: "/sys/fs/cgroup" + SLICE + "/app-adept-00000000.slice/adept-a-00000000.scope",
+  sliceDir: "/sys/fs/cgroup" + SLICE + "/app-adept-00000000.slice",
   expect: { memoryMax: 67108864, swapMax: 0, pidsMax: 10 },
   maxMemoryMiB: 64,
   maxProcesses: 8,
@@ -380,8 +399,8 @@ function cgroupFiles(over: Record<string, string> = {}) {
     [d + "memory.max"]: "67108864\n",
     [d + "memory.swap.max"]: "0\n",
     [d + "pids.max"]: "10\n",
-    [d + "memory.events"]: "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
     [d + "pids.events"]: "max 0\n",
+    [SCOPE.sliceDir + "/memory.events"]: "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n",
     ...over,
   };
 }
@@ -411,17 +430,15 @@ test("monitor strips the scope marker split across chunks and tracks the cgroup 
   assert.equal(rest.toString(), "Traceback ...\n");
   assert.equal(mon.filterStderr(Buffer.from("more\n")).toString(), "more\n");
   assert.deepEqual(calls, { violations: [], confirmed: 1 });
-  assert.equal(watchers.length, 2);
+  assert.equal(watchers.length, 1);
 
+  // Before the hierarchical pids.events, a refused fork is counted in the scope only: what was seen there is kept.
   files[SCOPE.cgroupDir + "/pids.events"] = "max 3\n";
-  watchers[1].emit("change");
-  files[SCOPE.cgroupDir + "/memory.events"] = "oom 1\noom_kill 1\noom_group_kill 1\n";
-  // The cgroup is removed when the run ends; the counters seen before must survive that.
-  const { observation, leftover } = (() => {
-    watchers[0].emit("change");
-    for (const k of Object.keys(files)) delete files[k];
-    return mon.finish();
-  })();
+  watchers[0].emit("change");
+  // The scope is removed before the host looks; the run's slice still has the memory counters.
+  for (const k of Object.keys(files)) if (k.startsWith(SCOPE.cgroupDir)) delete files[k];
+  files[SCOPE.sliceDir + "/memory.events"] = "oom 1\noom_kill 1\noom_group_kill 1\n";
+  const { observation, leftover } = mon.finish();
   assert.deepEqual(observation, {
     started: true,
     limitsConfirmed: true,
@@ -431,6 +448,15 @@ test("monitor strips the scope marker split across chunks and tracks the cgroup 
   });
   assert.equal(leftover.length, 0);
   assert.ok(watchers.every(w => w.closed));
+});
+
+test("a process cap hit is read from the run's slice when the scope is gone (hierarchical pids.events)", () => {
+  const { impl, files } = fakeFs(cgroupFiles());
+  const { mon } = monitor(impl);
+  mon.filterStderr(Buffer.from(started(SCOPE.unit)));
+  for (const k of Object.keys(files)) if (k.startsWith(SCOPE.cgroupDir)) delete files[k];
+  files[SCOPE.sliceDir + "/pids.events"] = "max 2\n";
+  assert.equal(mon.finish().observation.pidsMaxHits, 2);
 });
 
 test("monitor kills the run when the scope is not confirmed or its limits differ", () => {
@@ -573,33 +599,12 @@ test("scoped exits are classified conservatively", () => {
   assert.equal(oom?.kind, "mem-limit");
   assert.match((oom as { reason: string }).reason, /maxMemoryMiB=64, cgroup oom=1, oom_kill=2\)$/);
   assert.equal(kind({ signal: "SIGKILL" })?.kind, "unexplained-sigkill");
-  const bySystemd = kind({
-    signal: "SIGKILL",
-    observation: obs({ systemd: { oomKill: true, memoryPeak: 67108864 } }),
-  });
-  assert.equal(bySystemd?.kind, "mem-limit");
-  assert.match((bySystemd as { reason: string }).reason, /systemd Result=oom-kill, MemoryPeak=67108864\)$/);
-  // An OOM kill without proof that this run's own cap was hit (host-wide OOM, systemd-oomd) is not mem-limit.
-  for (const o of [
-    { oomKills: 1 },
-    { oomKills: 1, systemd: { oomKill: true, memoryPeak: 67108864 } },
-    { systemd: { oomKill: true, memoryPeak: 42156032 } },
-    { systemd: { oomKill: true, memoryPeak: null } },
-  ]) {
-    const r = kind({ signal: "SIGKILL", observation: obs(o) });
-    assert.equal(r?.kind, "external-oom", JSON.stringify(o));
-    assert.match((r as { reason: string }).reason, /own memory cap was not confirmed as the cause/);
-  }
-  assert.equal(
-    kind({ signal: "SIGKILL", observation: obs({ systemd: { oomKill: false, memoryPeak: null } }) })?.kind,
-    "unexplained-sigkill",
-  );
-  assert.equal(needsOomConfirmation(obs(), "SIGKILL", false), true);
-  assert.equal(needsOomConfirmation(obs(), "SIGKILL", true), false);
-  assert.equal(needsOomConfirmation(obs(), null, false), false);
-  assert.equal(needsOomConfirmation(obs({ started: false }), "SIGKILL", false), false);
+  // An OOM kill that did not come from this run's own cap (a host-wide OOM) is not mem-limit.
+  const outside = kind({ signal: "SIGKILL", observation: obs({ oomKills: 1 }) });
+  assert.equal(outside?.kind, "external-oom");
+  assert.match((outside as { reason: string }).reason, /did not reach its own memory cap .*oom=0, oom_kill=1/);
   // A kill the host sent itself is never blamed on the payload.
-  assert.equal(kind({ signal: "SIGKILL", hostKilled: true, observation: obs({ oomKills: 1 }) }), null);
+  assert.equal(kind({ signal: "SIGKILL", hostKilled: true, observation: obs({ oomKills: 1, oomAtCap: 1 }) }), null);
   const proc = kind({ exitCode: 3, observation: obs({ pidsMaxHits: 1 }) });
   assert.equal(proc?.kind, "proc-limit");
   assert.match((proc as { reason: string }).reason, /maxProcesses=8\) was reached 1 time; exited with status 3/);
