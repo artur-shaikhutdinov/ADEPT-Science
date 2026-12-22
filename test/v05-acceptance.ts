@@ -433,12 +433,14 @@ try {
     await win.run("click", "pill-run-R2");
     await win.state(s => s.canAccept, "R2 inspector open and ready to accept after zoom check");
 
-    // UX-03 / UX-04 (#81): on the main screen with R2 open, at 1440×900, in EN and RU: every visible control has an
-    // accessible name, no inspector tab label is cut off, and keyboard focus draws a ring on the composer.
+    // UX-03 / UX-04 (#81): on the main screen with R2 open, at 1440×900 (or as wide as the runner's display allows) with
+    // the inspector at its default width, in EN and RU: every visible control has an accessible name, the inspector
+    // tabs fit, keyboard focus draws a ring on the composer, and mouse focus looks as before.
     const a11y: Record<string, unknown> = {};
     const sized = await win.run("read");
-    await win.run("setContentSize", [1440, 900]);
-    await win.state(s => s.viewportWidth === 1440 && s.rightRailVisible, "1440×900 with the inspector");
+    const reached = await win.run("resizeSettled", [1440, 900]);
+    assert.ok(reached.viewportWidth >= 1000 && reached.rightRailVisible, JSON.stringify(reached.contentSize));
+    assert.ok(Math.abs(reached.inspectorWidth - 420) <= 1, `inspector at its default width: ${reached.inspectorWidth}`);
     // The language buttons are in the sidebar; open it for the check and leave it as it was afterwards.
     if (!sized.leftRailVisible) await win.run("click", "toggle-left-rail");
     await win.state(s => s.leftRailVisible, "sidebar open for the a11y check");
@@ -450,33 +452,74 @@ try {
       );
       const unnamed = await win.run("a11yScan");
       assert.deepEqual(unnamed, [], `unnamed controls (${locale}): ${JSON.stringify(unnamed)}`);
+      // A tab that does not fit is cut off by the tab strip (tabsOverflowPx); a label that shrinks shows an ellipsis
+      // (tabLabelsClipped). Both must be clear.
+      assert.ok(shown.tabsOverflowPx <= 2, `inspector tabs overflow by ${shown.tabsOverflowPx}px (${locale})`);
       assert.deepEqual(shown.tabLabelsClipped, [], `clipped inspector tab labels (${locale})`);
+      if (locale === "en") {
+        // The checks above can fail: a label too long for the strip is caught, and the strip is clear again after.
+        const { previous } = await win.run("setTabLabel", {
+          id: "tab-evidence",
+          text: "Evidence, results, checks, figures and provenance of every run",
+        });
+        const long = await win.run("read");
+        assert.ok(
+          long.tabsOverflowPx > 2 || long.tabLabelsClipped.length > 0,
+          `a too-long tab label is detected: ${JSON.stringify([long.tabsOverflowPx, long.tabLabelsClipped, long.inspectorWidth])}`,
+        );
+        await win.run("setTabLabel", { id: "tab-evidence", text: previous });
+        const back = await win.run("read");
+        assert.ok(back.tabsOverflowPx <= 2 && back.tabLabelsClipped.length === 0, "tab strip clear again");
+        a11y.longLabelOverflowPx = long.tabsOverflowPx;
+      }
       const rings: Record<string, unknown> = {};
       for (const id of ["composer-input", "composer-mode"]) {
         const focus = await win.run("tabFocus", id);
         assert.equal(focus.focused, id, `keyboard focus reaches ${id}`);
+        assert.equal(focus.focusSource, "keyboard", `${id}: Tab is keyboard focus`);
         assert.ok(focus.focusVisible, `${id} is :focus-visible after Tab`);
         const ring = id === "composer-input" ? focus.island : focus.own;
         assert.ok(
-          ring && ring.style !== "none" && ring.width >= 2,
-          `${id} shows a focus ring: ${JSON.stringify(focus)}`,
+          ring && ring.width >= 2 && !ring.clippedBy,
+          `${id} shows a whole focus ring: ${JSON.stringify(focus)}`,
         );
         rings[id] = ring;
       }
-      a11y[locale] = { unnamed: unnamed.length, clipped: shown.tabLabelsClipped.length, rings };
+      a11y[locale] = { unnamed: unnamed.length, tabsOverflowPx: shown.tabsOverflowPx, rings };
     }
     await win.run("click", "lang-en");
     if (!sized.leftRailVisible) await win.run("click", "toggle-left-rail");
-    await win.run("setContentSize", [sized.viewportWidth, 860]);
     await win.state(
-      s =>
-        s.connection === "Connected" &&
-        s.canAccept &&
-        s.viewportWidth === sized.viewportWidth &&
-        s.leftRailVisible === sized.leftRailVisible,
-      "EN and the window width restored after the a11y check",
+      s => s.connection === "Connected" && s.leftRailVisible === sized.leftRailVisible,
+      "EN and the sidebar restored",
     );
-    record("ux03-ux04-a11y-main-screen", { size: [1440, 900], ...a11y });
+    // Mouse focus looks as before #81: a click into the composer shows the island's border and glow, no outline.
+    const clicked = await win.run("pointerFocus", "composer-input");
+    assert.equal(clicked.focusSource, "pointer");
+    assert.equal(clicked.own.width, 0, `no outline on the clicked composer: ${JSON.stringify(clicked)}`);
+    assert.equal(clicked.island.width, 0, `no ring round the clicked composer island: ${JSON.stringify(clicked)}`);
+    // A shortcut that opens the palette focuses its input from a script: keyboard focus, so the ring shows, inside the
+    // palette box (it clips overflow).
+    const palette = await win.run("keyFocus", {
+      key: "K",
+      modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      id: "cmd-palette-input",
+    });
+    assert.equal(palette.focusSource, "keyboard");
+    assert.ok(
+      palette.own.width >= 2 && !palette.own.clippedBy,
+      `palette input shows a whole ring: ${JSON.stringify(palette)}`,
+    );
+    await win.run("sendKey", "Escape");
+    await win.state(s => !s.paletteOpen, "palette closed");
+    a11y.pointer = { composer: clicked.island, palette: palette.own };
+    const restored = await win.run("resizeSettled", [sized.viewportWidth, 860]);
+    assert.equal(restored.viewportWidth, sized.viewportWidth, "window width restored after the a11y check");
+    record("ux03-ux04-a11y-main-screen", {
+      size: [reached.viewportWidth, reached.contentSize[1]],
+      inspectorWidth: reached.inspectorWidth,
+      ...a11y,
+    });
     record("pr-b2-empty-filter-and-overlay", {
       emptyFilterPassed: true,
       overlayRendered: true,

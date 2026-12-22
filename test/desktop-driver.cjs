@@ -127,8 +127,9 @@ function controls(action, payload) {
         .trim() ||
       (el.getAttribute("aria-label") ?? "").trim() ||
       [...(el.labels ?? [])].map(text).join(" ").trim() ||
+      // A button's text names it only if it has a letter or digit: "×", "▧" or "σ" alone say nothing (C11).
       (el.tagName === "BUTTON" || el.getAttribute("role") === "button"
-        ? text(el) ||
+        ? (/[\p{L}\p{N}]/u.test(text(el)) ? text(el) : "") ||
           [...el.querySelectorAll("img[alt]")]
             .map(i => i.alt)
             .join(" ")
@@ -139,6 +140,14 @@ function controls(action, payload) {
     return [...document.querySelectorAll('button, select, textarea, input:not([type="hidden"]), [role="button"]')]
       .filter(el => el.checkVisibility() && !name(el))
       .map(el => el.outerHTML.slice(0, 160));
+  } else if (action === "setTabLabel") {
+    // UX-04 (#81) self-check: put a long text in the visible label of an inspector tab (React does not touch it until
+    // that tab re-renders), so the suite can show that its clipping checks fail. Returns the previous text.
+    const label = [...(byId(payload.id)?.querySelectorAll(".tab-label") ?? [])].find(el => el.checkVisibility());
+    if (!label) throw Error("No visible label in " + payload.id);
+    const previous = label.textContent;
+    label.textContent = payload.text;
+    return { previous };
   } else if (action === "focus") {
     const el = byId(payload);
     if (!el) throw Error("Control unavailable: " + payload);
@@ -356,12 +365,28 @@ function controls(action, payload) {
     })),
     restoreNotice: byId("restore-notice")?.textContent ?? null,
     // UX-04 (#81): a visible inspector tab label cut off by its box (ellipsis).
-    tabLabelsClipped: [...document.querySelectorAll(".right-pane .tabs .tab-label")]
+    // UX-04 (#81): inspector tabs whose label is cut off. The label is an inline span (no box of its own to measure),
+    // so the cut shows on the tab button, which hides its overflow: its content is wider than its box.
+    tabLabelsClipped: [...document.querySelectorAll(".right-pane .tabs > button")]
       .filter(el => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1)
       .map(el => el.textContent),
+    inspectorWidth: Math.round(document.querySelector(".right-pane")?.getBoundingClientRect().width ?? 0),
+    paletteOpen: !!byId("command-palette"),
+    focusSource: document.documentElement.dataset.focus ?? null,
+    // How far the inspector tabs reach past what is visible: the strip's own hidden overflow, or tabs past the edge of
+    // the strip or the pane (when the strip itself grows, the pane clips it and the strip has no overflow of its own).
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
-      return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;
+      const pane = document.querySelector(".right-pane");
+      if (!nav || !pane) return 0;
+      const edge = Math.min(nav.getBoundingClientRect().right, pane.getBoundingClientRect().right);
+      const right = Math.max(
+        edge,
+        ...[...nav.querySelectorAll("button")]
+          .filter(b => b.checkVisibility())
+          .map(b => b.getBoundingClientRect().right),
+      );
+      return Math.max(0, nav.scrollWidth - nav.clientWidth, Math.ceil(right - edge));
     })(),
   };
 }
@@ -511,31 +536,104 @@ async function drive() {
         win.setContentSize(Number(w), Number(h));
         await pause(200);
         response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
-      } else if (parsed.action === "tabFocus") {
-        // UX-03 (#81): bring keyboard focus to a control with real key presses (Shift+Tab, then Tab back onto it), so
-        // the browser marks it :focus-visible, and report the ring it draws (its own, or its composer island's).
-        const id = JSON.stringify(String(parsed.payload));
-        const key = modifiers => {
-          win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab", modifiers });
-          win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab", modifiers });
+      } else if (parsed.action === "sendKey") {
+        // A real key press (trusted, reaches document listeners), e.g. Escape to close a dialog.
+        win.webContents.sendInputEvent({ type: "keyDown", keyCode: String(parsed.payload) });
+        win.webContents.sendInputEvent({ type: "keyUp", keyCode: String(parsed.payload) });
+        await pause(30);
+        response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else if (parsed.action === "resizeSettled") {
+        // UX-03 (#81): ask for a content size and wait until the page has the size the window really got. A runner
+        // display may be smaller than the request (the Windows runner is 1024 px wide), so the result says what was
+        // reached instead of the caller waiting for an exact width.
+        const [w, h] = parsed.payload;
+        win.setContentSize(Number(w), Number(h));
+        let previous = null;
+        for (let i = 0; i < 100; i++) {
+          await pause(50);
+          const [cw, ch] = win.getContentSize();
+          const page = await win.webContents.executeJavaScript("[innerWidth, innerHeight, devicePixelRatio]");
+          const zoom = win.webContents.getZoomFactor();
+          const now = JSON.stringify([cw, ch, page]);
+          if (Math.abs(page[0] * zoom - cw) <= 1 && now === previous) break;
+          previous = now;
+        }
+        response = {
+          ...(await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`)),
+          requested: [Number(w), Number(h)],
+          contentSize: win.getContentSize(),
         };
+      } else if (["tabFocus", "pointerFocus", "keyFocus"].includes(parsed.action)) {
+        // UX-03 (#81): move focus to a control with real input events and report the ring the page draws there.
+        // - tabFocus <id>: Shift+Tab then Tab back onto the control, as a keyboard user reaches it.
+        // - pointerFocus <id>: a mouse click in the middle of the control.
+        // - keyFocus {key, modifiers, id}: a shortcut that opens something which focuses <id> from a script.
+        // Each waits until <id> has focus (no fixed delays), then reads the computed outline of the control and of its
+        // composer island, the focus source on <html>, and whether an ancestor that clips overflow cuts the ring.
+        const id = String(parsed.action === "keyFocus" ? parsed.payload.id : parsed.payload);
+        const js = code => win.webContents.executeJavaScript(code);
+        const activeId = () => js("document.activeElement?.dataset?.testid ?? null");
+        const until = async (test, label) => {
+          for (let i = 0; i < 100; i++) {
+            if (await test()) return;
+            await pause(30);
+          }
+          throw Error(label + " timed out; focus is on " + (await activeId()));
+        };
+        const key = (keyCode, modifiers = []) => {
+          win.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+          win.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+        };
+        const sel = JSON.stringify(`[data-testid="${id}"]`);
         win.webContents.focus();
-        await win.webContents.executeJavaScript(
-          `document.querySelector('[data-testid=' + ${JSON.stringify(id)} + ']')?.focus()`,
-        );
-        key(["shift"]);
-        await pause(60);
-        key([]);
-        await pause(120);
-        response = await win.webContents.executeJavaScript(`(() => {
+        if (parsed.action === "tabFocus") {
+          await js(`document.querySelector(${sel})?.focus()`);
+          await until(async () => (await activeId()) === id, "focus " + id);
+          key("Tab", ["shift"]);
+          await until(async () => (await activeId()) !== id, "Shift+Tab away from " + id);
+          key("Tab");
+        } else if (parsed.action === "pointerFocus") {
+          const box = await js(`(() => {
+            const el = document.querySelector(${sel});
+            el.scrollIntoView({ block: "nearest" });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          })()`);
+          const zoom = win.webContents.getZoomFactor();
+          const at = { x: Math.round(box.x * zoom), y: Math.round(box.y * zoom) };
+          win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...at });
+          win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...at });
+        } else {
+          key(parsed.payload.key, parsed.payload.modifiers ?? []);
+        }
+        await until(async () => (await activeId()) === id, parsed.action + " onto " + id);
+        response = await js(`(() => {
           const el = document.activeElement;
           const ring = node => {
-            const css = node && getComputedStyle(node);
-            return css ? { style: css.outlineStyle, width: parseFloat(css.outlineWidth), color: css.outlineColor } : null;
+            if (!node) return null;
+            const css = getComputedStyle(node);
+            const width = css.outlineStyle === "none" ? 0 : parseFloat(css.outlineWidth);
+            const out = width ? width + parseFloat(css.outlineOffset) : 0;
+            const r = node.getBoundingClientRect();
+            const box = { l: r.left - out, t: r.top - out, r: r.right + out, b: r.bottom + out };
+            // The first ancestor that clips overflow and cuts the ring box, if any.
+            let clippedBy = null;
+            for (let p = node.parentElement; width && p && !clippedBy; p = p.parentElement) {
+              const pc = getComputedStyle(p);
+              if (pc.overflowX === "visible" && pc.overflowY === "visible") continue;
+              const pr = p.getBoundingClientRect();
+              const inner = { l: pr.left + p.clientLeft, t: pr.top + p.clientTop };
+              inner.r = inner.l + p.clientWidth;
+              inner.b = inner.t + p.clientHeight;
+              if (box.l < inner.l - 0.5 || box.t < inner.t - 0.5 || box.r > inner.r + 0.5 || box.b > inner.b + 0.5)
+                clippedBy = p.className || p.tagName;
+            }
+            return { style: css.outlineStyle, width, offset: parseFloat(css.outlineOffset), color: css.outlineColor, clippedBy };
           };
           return {
             focused: el?.dataset?.testid ?? null,
             focusVisible: !!el?.matches(":focus-visible"),
+            focusSource: document.documentElement.dataset.focus ?? null,
             own: ring(el),
             island: ring(el?.closest(".composer-island")),
           };
