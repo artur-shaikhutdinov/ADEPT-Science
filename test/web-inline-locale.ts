@@ -45,8 +45,7 @@ export function inlineLocaleByFile(root: string): Record<string, InlineLocaleCou
       if (entry.isDirectory()) walk(full);
       else if (/\.tsx?$/.test(entry.name)) {
         const c = countInlineLocale(fs.readFileSync(full, "utf8").replace(/\r\n/g, "\n"));
-        if (c.localeTernary || c.ruTernary || c.inlinePair)
-          out[path.relative(root, full).split(path.sep).join("/")] = c;
+        if (KINDS.some(kind => c[kind])) out[path.relative(root, full).split(path.sep).join("/")] = c;
       }
     }
   };

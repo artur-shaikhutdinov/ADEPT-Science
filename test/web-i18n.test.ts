@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   countInlineLocale,
@@ -96,4 +97,20 @@ test("UX-10: the inline-locale counter sees each form, also across lines, and sk
   assert.equal(n(`{ru ? "Сохранить" : "Save"} {ru\n ? "a" : "b"} x?.ru ?? y`).ruTernary, 2);
   assert.equal(n(`t("Данные", "Data") + t("data.dataset") + at("a", "b")`).inlinePair, 1);
   assert.equal(n(`// русский комментарий\nconst url = "https://example.org"; /* и тут */`).cyrillic, 0);
+});
+
+test("UX-10: the ratchet reports a file whose only inline text is Russian, such as a lookup map", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-i18n-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(dir, "Map.tsx"),
+    `export const yes = (locale: "ru" | "en") => ({ ru: "Да", en: "Yes" })[locale];\n`,
+  );
+  fs.writeFileSync(
+    path.join(dir, "Clean.tsx"),
+    `export const yes = (t: (k: string) => string) => t("common.yes"); // да\n`,
+  );
+  assert.deepEqual(inlineLocaleByFile(dir), {
+    "Map.tsx": { localeTernary: 0, ruTernary: 0, inlinePair: 0, cyrillic: 1 },
+  });
 });

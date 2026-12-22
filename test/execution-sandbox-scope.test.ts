@@ -239,7 +239,11 @@ test("probe degrades with a precise reason", () => {
 });
 
 function linuxDeps(scope: ScopeProbeDeps, bwrapStatus = 0): LinuxProbeDeps {
-  return { ...scope, check: () => ({ status: bwrapStatus, reason: "bwrap: setting up uid map: Permission denied" }) };
+  return {
+    ...scope,
+    check: () => ({ status: bwrapStatus, reason: "bwrap: setting up uid map: Permission denied" }),
+    isExecutable: () => false,
+  };
 }
 
 test("systemd-run finds a lingering user manager without XDG_RUNTIME_DIR, and only systemd-run gets it", () => {
@@ -301,6 +305,7 @@ function spawnOpts(probe: SandboxReport, scope: typeof HOST | null) {
     env: { LANG: "C.UTF-8", API_KEY: "s3cret-value" },
     probe,
     scope,
+    bwrap: "/opt/tools/bin/bwrap",
     attemptTag: "att/1",
   };
 }
@@ -308,7 +313,7 @@ function spawnOpts(probe: SandboxReport, scope: typeof HOST | null) {
 test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () => {
   const probe = probeLinuxSandbox(linuxDeps(fakeScopeDeps())).report;
   const plain = buildLinuxSpawn(spawnOpts(probe, null));
-  assert.equal(plain.command, "bwrap");
+  assert.equal(plain.command, "/opt/tools/bin/bwrap");
   assert.equal(plain.resourceScope, undefined);
 
   const capped = buildLinuxSpawn(spawnOpts(probe, HOST));
@@ -334,7 +339,7 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
   const gate = capped.args.slice(sep + 1, sep + 5);
   assert.deepEqual(gate.slice(0, 2), ["/bin/sh", "-c"]);
   assert.equal(gate[2], 'IFS= read -r _ <&3 && exec env -i "$@" 3<&-');
-  assert.equal(capped.args[sep + 5], "bwrap");
+  assert.equal(capped.args[sep + 5], "/opt/tools/bin/bwrap");
   assert.deepEqual(capped.args.slice(sep + 6), plain.args, "bwrap arguments are unchanged");
   const old = buildLinuxSpawn(spawnOpts(probe, { ...HOST, expandFlag: false }));
   assert.ok(!old.args.some(a => a.startsWith("--expand-environment")), "systemd before 254 rejects the option");
@@ -353,7 +358,29 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
 
   // A degraded report never gets a scope, even if a scope host is passed.
   const degraded = probeLinuxSandbox(linuxDeps(fakeScopeDeps(NO_BUS))).report;
-  assert.equal(buildLinuxSpawn(spawnOpts(degraded, HOST)).command, "bwrap");
+  assert.equal(buildLinuxSpawn(spawnOpts(degraded, HOST)).command, "/opt/tools/bin/bwrap");
+});
+
+test("the Linux probe checks the first bwrap on PATH by its full path and hands that path to the run", () => {
+  const probe = (PATH: string | undefined, files: string[], status = 0) => {
+    const checked: string[] = [];
+    const deps = linuxDeps(fakeScopeDeps({ env: { ...CLIENT_ENV, PATH } }), status);
+    deps.isExecutable = f => files.includes(f);
+    const check = deps.check;
+    deps.check = (command, args) => (checked.push(command), check(command, args));
+    const { bwrap } = probeLinuxSandbox(deps);
+    assert.deepEqual(checked, [bwrap], "the run starts the bwrap that was checked");
+    return bwrap;
+  };
+  const both = ["/usr/local/bin/bwrap", "/usr/bin/bwrap"];
+  assert.equal(probe("/usr/local/bin:/usr/bin", both), "/usr/local/bin/bwrap");
+  assert.equal(probe("/usr/bin:/usr/local/bin", both), "/usr/bin/bwrap");
+  assert.equal(probe("/opt/none:/usr/local/bin", both), "/usr/local/bin/bwrap");
+  // Relative entries depend on the working directory; "=" would be a variable for `env` in the scope gate.
+  assert.equal(probe(".::bin:/opt/a=b:/usr/bin", ["bwrap", "bin/bwrap", "/opt/a=b/bwrap", ...both]), "/usr/bin/bwrap");
+  // Not found: the bare name, so that the check fails with the usual reason.
+  assert.equal(probe("/opt/none", both, 1), "bwrap");
+  assert.equal(probe(undefined, both), "bwrap");
 });
 
 class FakeWatcher extends EventEmitter {

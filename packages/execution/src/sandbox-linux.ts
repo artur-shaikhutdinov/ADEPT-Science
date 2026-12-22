@@ -32,11 +32,17 @@ export type SandboxSpawnSpec = {
   resourceScope?: ResourceScopeSpec;
 };
 
-export type LinuxSandboxProbe = { report: SandboxReport; scope: LinuxScopeHost | null };
+export type LinuxSandboxProbe = {
+  report: SandboxReport;
+  scope: LinuxScopeHost | null;
+  /** The bwrap that was probed; the run starts this same file. */
+  bwrap: string;
+};
 
 export type LinuxProbeDeps = ScopeProbeDeps & {
   /** Runs the bwrap and prlimit checks; returns the exit status and, on failure, a reason. */
   check: (command: string, args: string[]) => { status: number | null; reason: string };
+  isExecutable: (file: string) => boolean;
 };
 
 const defaultLinuxProbeDeps: LinuxProbeDeps = {
@@ -48,7 +54,30 @@ const defaultLinuxProbeDeps: LinuxProbeDeps = {
       reason: (res.error?.message || res.stderr?.trim() || command + " check exited " + res.status).slice(0, 300),
     };
   },
+  isExecutable: file => {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      return fs.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  },
 };
+
+/**
+ * Full path of bwrap from the host's PATH. The run starts bwrap with an empty environment, where only the system's
+ * default directories are searched, so a bwrap elsewhere (/usr/local/bin, Nix, Homebrew) passed the probe and then
+ * failed to start. Relative PATH entries are skipped: they would depend on the working directory, which for a run is
+ * its output folder. So are entries with "=", which `env` in the scope gate would read as a variable.
+ */
+function findBwrap(deps: LinuxProbeDeps): string {
+  for (const dir of (deps.env.PATH ?? "").split(":")) {
+    if (!dir.startsWith("/") || dir.includes("=")) continue;
+    const file = path.posix.join(dir, "bwrap");
+    if (deps.isExecutable(file)) return file;
+  }
+  return "bwrap";
+}
 
 // The scope probe spawns one transient unit (~5-8 ms). It is cached per process; a host whose user manager goes
 // away in between is still caught per run, because the run's scope must announce itself before the payload starts.
@@ -104,7 +133,8 @@ function systemRoDirs(): string[] {
 export function probeLinuxSandbox(deps: LinuxProbeDeps = defaultLinuxProbeDeps): LinuxSandboxProbe {
   const sysBinds: string[] = [];
   for (const dir of systemRoDirs()) sysBinds.push("--ro-bind", dir, dir);
-  const check = deps.check("bwrap", ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"]);
+  const bwrap = findBwrap(deps);
+  const check = deps.check(bwrap, ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"]);
   if (check.status === 0) {
     const enforced: SandboxControl[] = [
       "fs-ro-inputs",
@@ -128,6 +158,7 @@ export function probeLinuxSandbox(deps: LinuxProbeDeps = defaultLinuxProbeDeps):
     return {
       report: { platform: "linux", driver: "bwrap", enforcedControls: enforced, degradedControls: degraded },
       scope: scope.ok ? scope.host : null,
+      bwrap,
     };
   }
   const reason = check.reason;
@@ -145,6 +176,7 @@ export function probeLinuxSandbox(deps: LinuxProbeDeps = defaultLinuxProbeDeps):
       ],
     },
     scope: null,
+    bwrap,
   };
 }
 
@@ -159,6 +191,8 @@ export function buildLinuxSpawn(opts: {
   grant: SandboxGrant;
   env: Record<string, string>;
   probe: SandboxReport;
+  /** From `probeLinuxSandbox().bwrap`. */
+  bwrap: string;
   /** From `probeLinuxSandbox().scope`; null or absent runs bwrap without the cgroup caps, as before SEC-06. */
   scope?: LinuxScopeHost | null;
   /** Names the scope unit (the attempt ID). */
@@ -175,6 +209,7 @@ export function buildLinuxSpawn(opts: {
     grant,
     env,
     probe,
+    bwrap,
   } = opts;
   const bwrapArgs: string[] = [
     "--unshare-user-try",
@@ -252,7 +287,7 @@ export function buildLinuxSpawn(opts: {
     opts.scope && probe.enforcedControls.includes("mem-limit") && probe.enforcedControls.includes("proc-limit");
   if (!capped) {
     return {
-      command: "bwrap",
+      command: bwrap,
       args: bwrapArgs,
       cwd: attemptOut,
       env: {},
@@ -277,7 +312,7 @@ export function buildLinuxSpawn(opts: {
         tasksMax: expect.pidsMax,
         expandFlag: opts.scope!.expandFlag,
       }),
-      ...gatedScopeCommand("bwrap", bwrapArgs),
+      ...gatedScopeCommand(bwrap, bwrapArgs),
     ],
     cwd: attemptOut,
     // Only for systemd-run, which needs PATH and the user bus; bwrap starts with an empty environment, as before.
