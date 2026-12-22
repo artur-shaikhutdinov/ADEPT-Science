@@ -2036,7 +2036,7 @@ export type HostProjectRegistry = z.infer<typeof hostProjectRegistrySchema>;
 
 /** One `recent[]` row of `host.projects.list`. */
 export type HostRecentProject = HostProjectRegistryRecentEntry & {
-  /** The project can be opened again: it is open, a host-managed sample, or its `.adept/project.json` exists. */
+  /** The project can be opened again: it is open, or its `.adept/project.json` holds the remembered `projectId` (samples are checked the same way). */
   available: boolean;
   isOpen: boolean;
 };
