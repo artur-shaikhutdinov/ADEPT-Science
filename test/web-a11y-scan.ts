@@ -1,4 +1,12 @@
 // UX-03 (#81): a small static scanner for JSX accessibility names. No dependency: it walks the source text.
+//
+// Limits (the rendered a11yScan in v05 covers what it can reach on the main screen):
+// - A name from an expression (`aria-label={label}`) counts as a name even if it is undefined at run time, as in a
+//   helper called without its label argument. Spread props are trusted.
+// - Button content is judged only when it is plain text, icons (self-closing components, <svg>), lowercase elements,
+//   or simple expressions: a string, `cond ? a : b` and `cond && a` with strings or icons as branches. Anything else
+//   (a call such as {t("…")}, a variable, a .map) is taken as text the scanner cannot see, and passes.
+// - Only <button> and components named *Button are scanned; other wrappers and role="button" elements are not.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -82,6 +90,10 @@ function topLevel(attrs: string): string {
 }
 
 const hasAttr = (attrs: string, attr: string) => new RegExp(`(^|\\s)${attr}=`).test(topLevel(attrs));
+/** The attribute is there and not empty: `aria-label=""`, `{""}`, `{undefined}` and `{null}` name nothing. */
+const hasName = (attrs: string, attr: string) =>
+  hasAttr(attrs, attr) &&
+  !new RegExp("(^|\\s)" + attr + "=(\"\"|''|\\{\\s*(\"\"|''|``|undefined|null)\\s*\\})").test(attrs);
 /** A spread may carry the name; the scanner cannot tell, so it trusts it. */
 const hasSpread = (attrs: string) => topLevel(attrs).includes("{...");
 
@@ -97,7 +109,7 @@ export function unnamedSelects(files: string[]): JsxTag[] {
   for (const file of files) {
     const src = fs.readFileSync(file, "utf8");
     for (const tag of findTags(file, "select")) {
-      if (hasAttr(tag.attrs, "aria-label") || hasAttr(tag.attrs, "aria-labelledby") || hasSpread(tag.attrs)) continue;
+      if (hasName(tag.attrs, "aria-label") || hasName(tag.attrs, "aria-labelledby") || hasSpread(tag.attrs)) continue;
       if (insideLabel(src, tag.start)) continue;
       out.push(tag);
     }
@@ -105,24 +117,59 @@ export function unnamedSelects(files: string[]): JsxTag[] {
   return out;
 }
 
+const STRING = /(["'`])((?:(?!\1)[^\\]|\\.)*)\1/g;
+
 /**
- * The text a button shows once icon components (`<X size={11} />`) and whitespace are removed, or null when it shows
- * something the scanner cannot judge (an expression that is not a plain string, a lowercase element).
+ * The text one {expression} shows in the worst case, "" for an icon or nothing, or null when the scanner cannot judge
+ * it. Icons inside it were already removed, so `busy && <Spin />` arrives as `busy &&`.
+ */
+function expressionText(expr: string): string | null {
+  const strings: string[] = [];
+  const shape = expr.replace(STRING, (_, _q, text) => (strings.push(text), " S ")).trim();
+  const branch = /^(S|)$/;
+  const cond = /^[!\w.$\s()]+$/;
+  const ternary = shape.match(/^([^?:]+)\?\s*(S|)\s*:\s*(S|)$/);
+  const and = shape.match(/^([^?:&|]+)&&\s*(S|)$/);
+  if (branch.test(shape)) return strings.join("");
+  if (ternary && cond.test(ternary[1])) {
+    // Each branch is shown on its own; the one without a letter or digit decides.
+    return strings.find(t => !/[\p{L}\p{N}]/u.test(t)) ?? (strings.length < 2 ? "" : strings[0]);
+  }
+  if (and && cond.test(and[1])) return ""; // when the condition is false nothing is shown
+  return null;
+}
+
+/**
+ * The text a button shows once icons and markup are removed, or null when it shows something the scanner cannot
+ * judge (see the limits at the top of the file).
  */
 function visibleText(body: string): string | null {
-  let text = body.replace(/<[A-Z][\w.]*(\s[^]*?)?\/>/g, "");
-  text = text.replace(/\{\s*(["'`])([^"'`{}]*)\1\s*\}/g, (_, _q, s) => s);
-  text = text.replace(/\{\s*\/\*[^]*?\*\/\s*\}/g, "");
-  if (/[{<]/.test(text)) return null;
+  let text = body.replace(/\{\s*\/\*[^]*?\*\/\s*\}/g, "");
+  text = text.replace(/<svg\b[^]*?<\/svg>/g, "");
+  text = text.replace(/<[A-Z][\w.]*(\s[^]*?)?\/>/g, "");
+  text = text.replace(/<\/?[a-z][\w-]*(\s[^<>{}]*)?\/?>/g, "");
+  let unknown = false;
+  text = text.replace(/\{([^{}]*)\}/g, (_, expr) => {
+    const shown = expressionText(expr);
+    if (shown === null) unknown = true;
+    return shown ?? "";
+  });
+  if (unknown || /[{<]/.test(text)) return null;
   return text.replace(/\s+/g, "");
 }
 
-/** <button> elements whose content is only icons or symbols (no letter or digit) and that have no name attribute. */
+/**
+ * <button> elements, and components named *Button with children, whose content is only icons or symbols (no letter or
+ * digit) and that have no non-empty aria-label, aria-labelledby or title.
+ */
 export function unnamedIconButtons(files: string[]): JsxTag[] {
   const out: JsxTag[] = [];
   for (const file of files) {
-    for (const tag of findTags(file, "button")) {
-      if (["aria-label", "aria-labelledby", "title"].some(a => hasAttr(tag.attrs, a)) || hasSpread(tag.attrs)) continue;
+    const src = fs.readFileSync(file, "utf8");
+    const wrappers = [...new Set([...src.matchAll(/<([A-Z]\w*Button)(?=[\s>])/g)].map(m => m[1]))];
+    for (const tag of ["button", ...wrappers].flatMap(name => findTags(file, name))) {
+      if (["aria-label", "aria-labelledby", "title"].some(a => hasName(tag.attrs, a)) || hasSpread(tag.attrs)) continue;
+      if (tag.name !== "button" && !tag.body) continue;
       const text = visibleText(tag.body);
       if (text !== null && !/[\p{L}\p{N}]/u.test(text)) out.push(tag);
     }

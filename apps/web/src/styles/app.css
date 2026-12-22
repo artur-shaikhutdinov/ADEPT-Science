@@ -138,11 +138,17 @@ textarea:focus {
   border-color: var(--accent-text);
 }
 
-/* UX-03 (#81): drop the outline only for focus the browser does not mark as visible, so the :focus-visible ring above
-   is not cancelled for keyboard focus (same specificity, later in the file). */
+/* UX-03 (#81): keyboard focus keeps the :focus-visible ring above; mouse focus looks as before (accent border only).
+   Selects and other controls: the browser itself does not match :focus-visible after a click, so this rule drops the
+   outline for that case without cancelling the ring for Tab (it used to be a plain :focus rule, later in the file).
+   Text inputs and textareas match :focus-visible however they were focused, so they use the focus source recorded on
+   <html> (lib/focusSource.ts): "pointer" means a click, or a script right after one, moved focus there. Before any
+   input the attribute is "keyboard" or absent, and the ring shows. */
 input:focus:not(:focus-visible),
 select:focus:not(:focus-visible),
-textarea:focus:not(:focus-visible) {
+textarea:focus:not(:focus-visible),
+html[data-focus="pointer"] input:focus,
+html[data-focus="pointer"] textarea:focus {
   outline: none;
 }
 
@@ -1020,8 +1026,9 @@ html[data-desktop="darwin"] .topbar {
   outline: none;
 }
 
-/* The composer textarea has no ring of its own inside the island; the island carries it for keyboard focus. */
-.composer-island:has(textarea:focus-visible) {
+/* The composer textarea has no ring of its own inside the island; the island carries it for keyboard focus. A click
+   into the composer keeps the old look (border and soft glow from :focus-within). */
+html:not([data-focus="pointer"]) .composer-island:has(textarea:focus-visible) {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
@@ -1556,6 +1563,12 @@ html[data-desktop="darwin"] .settings-topbar {
   overflow: hidden;
   box-shadow: var(--shadow-floating);
   -webkit-app-region: no-drag;
+}
+
+/* UX-03 (#81): these fields fill a container that clips overflow, so the ring is drawn inside their box. */
+.palette-modal input:focus-visible,
+.acp-modal-form :is(input, select, textarea):focus-visible {
+  outline-offset: -2px;
 }
 
 .palette-modal input {

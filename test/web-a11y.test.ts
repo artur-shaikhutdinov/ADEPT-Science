@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installFocusSource } from "../apps/web/src/lib/focusSource.ts";
 import { tsxFiles, unnamedIconButtons, unnamedSelects, type JsxTag } from "./web-a11y-scan.ts";
 
 const src = path.resolve("apps/web/src");
@@ -41,43 +42,101 @@ test("UX-03: the scanner flags unnamed controls and accepts named ones", () => {
         `<button>{t("common.save")}</button>`,
         `<button>+ rev</button>`,
         `<button>{"×"}</button>`,
+        // 14+: C12 shapes. Flagged: a symbol in each branch, a symbol in a span or svg, an icon after a condition,
+        // an empty label, a wrapper component, a branch that shows only a symbol.
+        `<button onClick={x}>{open ? "▾" : "▸"}</button>`,
+        `<button><span className="x">×</span></button>`,
+        `<button><svg viewBox="0 0 1 1"><path d="M0 0" /></svg></button>`,
+        `<button>{busy && <Spin />}<X /></button>`,
+        `<button aria-label="">✕</button>`,
+        `<IconButton onClick={close}>×</IconButton>`,
+        `<button>{busy ? "…" : "Run"}</button>`,
+        `<select aria-label={""}><option /></select>`,
+        // 22+: not flagged: text the scanner cannot see, text in a span, text in both branches.
+        `<button>{open ? t("a11y.close") : "▸"}</button>`,
+        `<button><span>Save</span></button>`,
+        `<button>{open ? "Hide" : "Show"}</button>`,
+        `<GalleryButton kind="manuscript" />`,
       ].join("\n"),
     );
     assert.deepEqual(
       unnamedSelects([file]).map(t => t.line),
-      [1],
+      [1, 21],
     );
     assert.deepEqual(
-      unnamedIconButtons([file]).map(t => t.line),
-      [5, 6, 13],
+      unnamedIconButtons([file])
+        .map(t => t.line)
+        .sort((a, b) => a - b),
+      [5, 6, 13, 14, 15, 16, 17, 18, 19, 20],
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("UX-03: a plain :focus rule never cancels the :focus-visible ring", () => {
+test("UX-03: keyboard focus keeps its ring; only pointer focus drops it (CSS)", () => {
   const css = fs.readFileSync(path.join(src, "styles/app.css"), "utf8").replace(/\/\*[^]*?\*\//g, "");
-  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => ({ selector: m[1].trim(), body: m[2] }));
-  const ring = rules.findIndex(r => /\bselect:focus-visible\b/.test(r.selector) && /outline:\s*2px/.test(r.body));
-  assert.ok(ring >= 0, "the shared :focus-visible outline rule exists");
-  // The composer textarea is the one exception: the island around it carries the ring (checked below).
-  const exempt = ".composer-island textarea:focus";
-  const cancels = rules.filter(
-    r =>
-      r.selector !== exempt &&
-      /outline:\s*(none|0)\b/.test(r.body) &&
-      r.selector.split(",").some(s => /(^|\s)(input|select|textarea|button):focus\s*$/.test(s.trim())),
-  );
-  assert.deepEqual(
-    cancels.map(r => r.selector),
-    [],
-    "use :focus:not(:focus-visible) to drop the outline only for pointer focus",
-  );
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => ({
+    // Split on top-level commas only, so :is(a, b) stays one selector.
+    selectors: m[1].split(/,(?![^()]*\))/).map(x => x.trim().replace(/\s+/g, " ")),
+    body: m[2],
+  }));
+  const has = (selector: string, body: RegExp) => rules.some(r => r.selectors.includes(selector) && body.test(r.body));
+  assert.ok(has("select:focus-visible", /outline:\s*2px/), "the shared :focus-visible outline rule exists");
+  // A rule that removes the outline on focus must be limited to pointer focus: :not(:focus-visible) (selects, buttons)
+  // or the recorded focus source (text fields, lib/focusSource.ts). The composer textarea is the one exception: the
+  // island around it carries the ring (checked below).
+  const pointerOnly = (x: string) => x.endsWith(":not(:focus-visible)") || x.startsWith('html[data-focus="pointer"] ');
+  const cancels = rules
+    .filter(r => /outline:\s*(none|0)\b/.test(r.body))
+    .flatMap(r => r.selectors)
+    .filter(x => /(^|\s)(input|select|textarea|button)(\[[^\]]*\])?:focus\b/.test(x) && !pointerOnly(x))
+    .filter(x => x !== ".composer-island textarea:focus");
+  assert.deepEqual(cancels, [], "drop the outline only for pointer focus");
+  for (const field of ["input", "textarea"])
+    assert.ok(
+      has(`html[data-focus="pointer"] ${field}:focus`, /outline:\s*none/),
+      `${field}: mouse focus looks as before`,
+    );
   assert.ok(
-    rules.some(r => r.selector.includes(".composer-island:has(textarea:focus-visible)") && /outline:/.test(r.body)),
-    "the composer island shows a ring when its textarea has keyboard focus",
+    has('html:not([data-focus="pointer"]) .composer-island:has(textarea:focus-visible)', /outline:\s*2px/),
+    "the composer island shows a ring for keyboard focus of its textarea, not for a click",
   );
+  // C2/C5: fields that fill a container which clips overflow draw the ring inside their box.
+  assert.ok(has(".palette-modal input:focus-visible", /outline-offset:\s*-2px/), "palette input ring is inset");
+  assert.ok(
+    has(".acp-modal-form :is(input, select, textarea):focus-visible", /outline-offset:\s*-2px/),
+    "custom ACP dialog ring is inset",
+  );
+});
+
+test("UX-03: the focus source is keyboard until a pointer press, and is taken when focus moves", () => {
+  // A minimal target (Node's EventTarget does not remove capture listeners the way browsers do).
+  const listeners = new Map<string, Set<() => void>>();
+  const target = {
+    addEventListener: (type: string, fn: () => void) =>
+      void listeners.set(type, (listeners.get(type) ?? new Set()).add(fn)),
+    removeEventListener: (type: string, fn: () => void) => void listeners.get(type)?.delete(fn),
+  } as unknown as EventTarget;
+  const root = { dataset: {} as DOMStringMap };
+  const stop = installFocusSource(target, root);
+  const fire = (type: string) => listeners.get(type)?.forEach(fn => fn());
+  fire("focusin");
+  assert.equal(root.dataset.focus, "keyboard", "autofocus before any input shows the ring");
+  fire("pointerdown");
+  fire("focusin");
+  assert.equal(root.dataset.focus, "pointer", "a click into a field");
+  fire("keydown");
+  assert.equal(root.dataset.focus, "pointer", "typing in the clicked field keeps its look");
+  fire("focusin");
+  assert.equal(root.dataset.focus, "keyboard", "Tab or a shortcut that moves focus");
+  fire("pointerdown");
+  fire("focusin");
+  assert.equal(root.dataset.focus, "pointer", "a script that focuses a field right after a click");
+  stop();
+  fire("keydown");
+  fire("focusin");
+  assert.equal(root.dataset.focus, "pointer", "stopped");
 });
 
 test("UX-04: inspector tabs take their accessible name from the visible label, not a longer aria-label", () => {

@@ -953,8 +953,8 @@ function TableOptions({ sides, apply, params, t }) {
         <div key={i} className="sc-row">
           {pair(k, v => change(keys.map((o, j) => (i === j ? v : o))))}
           <button
-            aria-label={t("a11y.removeRow")}
-            title={t("a11y.removeRow")}
+            aria-label={t("stand.removeKey")}
+            title={t("stand.removeKey")}
             onClick={() => change(keys.filter((_, j) => i !== j))}
           >
             −
@@ -1003,8 +1003,8 @@ function TableOptions({ sides, apply, params, t }) {
           <div key={i} className="sc-row">
             {pair(c, v => mapColumns(columns.map((x, j) => (i === j ? v : x))))}
             <button
-              aria-label={t("a11y.removeRow")}
-              title={t("a11y.removeRow")}
+              aria-label={t("stand.removeColumnPair")}
+              title={t("stand.removeColumnPair")}
               onClick={() => mapColumns(columns.filter((_, j) => j !== i))}
             >
               −
@@ -1012,8 +1012,8 @@ function TableOptions({ sides, apply, params, t }) {
           </div>
         ))}
         <button
-          aria-label={t("a11y.addRow")}
-          title={t("a11y.addRow")}
+          aria-label={t("stand.addColumnPair")}
+          title={t("stand.addColumnPair")}
           onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}
         >
           +
