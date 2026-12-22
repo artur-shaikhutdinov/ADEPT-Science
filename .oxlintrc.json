@@ -24,7 +24,11 @@
         "packages/harness/**/*.ts",
         "packages/science/**/*.ts",
         "packages/harness-conformance/**/*.ts",
-        "apps/desktop/**/*.ts"
+        "apps/desktop/**/*.ts",
+        "apps/server/**/*.ts",
+        "src/**/*.ts",
+        "scripts/**/*.ts",
+        "scripts/**/*.mjs"
       ],
       "rules": {
         "no-empty": "error",
