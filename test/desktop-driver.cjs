@@ -621,6 +621,11 @@ async function drive() {
           key(parsed.payload.key, parsed.payload.modifiers ?? []);
         }
         await until(async () => (await activeId()) === id, parsed.action + " onto " + id);
+        // With reduced motion (the Windows CI runner) app.css gives every property a 0.01 ms transition, so until the next
+        // frame the computed outline still has its start values. Read it once the transitions are over.
+        await js(`Promise.allSettled(
+          document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished),
+        ).then(() => null)`);
         response = await js(`(() => {
           const el = document.activeElement;
           const ring = node => {
@@ -707,6 +712,8 @@ async function drive() {
 // Windows only: Chromium may decide that the test window is covered and stop its animation frames, although the page still
 // reports itself visible. Closed dialogs then never finish their exit animation and stay in the DOM.
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// ADEPT_TEST_REDUCED_MOTION=1 runs a suite as on a system with animations turned off, like the Windows CI runner.
+if (process.env.ADEPT_TEST_REDUCED_MOTION) app.commandLine.appendSwitch("force-prefers-reduced-motion");
 
 // ADEPT_TEST_DISPLAY=1024x740 runs a suite as on a display that cannot give a bigger window (the Windows CI runner is
 // 1024 px wide): the window starts within that size and every later resize is limited to it.
