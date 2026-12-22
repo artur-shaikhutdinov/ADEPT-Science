@@ -13,6 +13,8 @@ import {
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
+  type HostRecentProject,
+  type HostRestoreReport,
   type InboxItem,
   type KeychainStatus,
   type PermissionMode,
@@ -88,6 +90,20 @@ type ThreadModelPref = {
 };
 
 const THREAD_MODEL_PREFS_KEY = "adept.threadModelPrefs.v1";
+/** The restore report (`restore.at`) whose notice the user dismissed (FUN-03). */
+const RESTORE_NOTICE_DISMISSED_KEY = "adept.restoreNoticeDismissedAt";
+
+type ProjectsListResult = {
+  projects?: ProjectSummaryItem[];
+  recent?: HostRecentProject[];
+  restore?: HostRestoreReport;
+  registryError?: string;
+};
+
+function formatRootName(root: string): string {
+  const parts = root.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? root;
+}
 
 function loadThreadModelPrefs(): Record<string, ThreadModelPref> {
   try {
@@ -168,6 +184,23 @@ function AppInner() {
   }, []);
 
   const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
+  // FUN-03: host recents, the startup restore report and registry problems, from host.projects.list.
+  const [recentProjects, setRecentProjects] = React.useState<HostRecentProject[]>([]);
+  const [restoreReport, setRestoreReport] = React.useState<HostRestoreReport | null>(null);
+  const [registryError, setRegistryError] = React.useState<string | null>(null);
+  const [dismissedRestoreAt, setDismissedRestoreAt] = React.useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(RESTORE_NOTICE_DISMISSED_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const applyProjectList = React.useCallback((list: ProjectsListResult) => {
+    setProjects(list.projects ?? []);
+    setRecentProjects(list.recent ?? []);
+    setRestoreReport(list.restore ?? null);
+    setRegistryError(list.registryError ?? null);
+  }, []);
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null);
   const [summary, setSummary] = React.useState<any>(null);
   const [graph, setGraph] = React.useState<GraphSnapshot | null>(null);
@@ -478,11 +511,11 @@ function AppInner() {
     const [sum, gSnap, projList] = await Promise.all([
       client.request("project.inspect", {}, { projectId }),
       client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
-      client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list"),
+      client.request<ProjectsListResult>("host.projects.list"),
     ]);
     setSummary(sum);
     setGraph(gSnap);
-    setProjects(projList.projects ?? []);
+    applyProjectList(projList);
     setLastSyncedAt(new Date().toISOString());
     seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
 
@@ -1034,8 +1067,8 @@ function AppInner() {
             targetProjectId = opened.projectId;
           }
           if (!targetProjectId) {
-            const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
-            setProjects(list.projects ?? []);
+            const list = await client.request<ProjectsListResult>("host.projects.list");
+            applyProjectList(list);
             targetProjectId = list.projects?.[0]?.projectId ?? null;
           }
           if (targetProjectId) {
@@ -1863,6 +1896,88 @@ function AppInner() {
     }
   };
 
+  const refreshProjectList = async () => {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      applyProjectList(await client.request<ProjectsListResult>("host.projects.list"));
+    } catch {
+      // The next refresh picks the list up again.
+    }
+  };
+
+  /** Welcome recents (FUN-03): select an open project, or reopen a closed one without creating anything. */
+  const handleOpenRecent = async (entry: HostRecentProject) => {
+    const client = clientRef.current;
+    if (!client || !entry.available) return;
+    if (entry.isOpen) {
+      await subscribeToProject(entry.projectId);
+      return;
+    }
+    if (entry.sampleKind === "oscillator") {
+      await handleOpenOscillatorSample();
+      return;
+    }
+    try {
+      const opened = entry.sampleKind
+        ? await client.request<{ projectId: string }>("host.sample.open", { kind: entry.sampleKind })
+        : await client.request<{ projectId: string }>("host.projects.open", {
+            root: entry.root,
+            mustExist: true,
+            expectedProjectId: entry.projectId,
+          });
+      await subscribeToProject(opened.projectId);
+    } catch (err) {
+      setAlert((err as Error).message);
+      await refreshProjectList();
+    }
+  };
+
+  /** Projects panel "Close project" (FUN-03): the host refuses while runs or turns are active (ATTEMPT_ACTIVE). */
+  const handleCloseProject = async (projectId: string) => {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      await client.request("host.projects.close", { projectId });
+    } catch (err) {
+      setAlert((err as Error).message);
+      return;
+    }
+    useAppStore.getState().setProjectStreamIds(projectId, []);
+    seqByProjectRef.current.delete(projectId);
+    const list = await client.request<ProjectsListResult>("host.projects.list").catch(() => null);
+    if (list) applyProjectList(list);
+    if (activeProjectRef.current !== projectId) return;
+    const next = list?.projects?.[0]?.projectId;
+    if (next) {
+      await subscribeToProject(next);
+    } else {
+      activeProjectRef.current = null;
+      setActiveProjectId(null);
+      setSummary(null);
+      setGraph(null);
+      setEvidence(null);
+      setSelectedAttemptId(null);
+    }
+  };
+
+  const dismissRestoreNotice = (at: string) => {
+    setDismissedRestoreAt(at);
+    try {
+      window.localStorage.setItem(RESTORE_NOTICE_DISMISSED_KEY, at);
+    } catch {
+      // Without storage the notice stays dismissed until the window reloads.
+    }
+  };
+
+  const restoreSkipReason = (code: string): string => {
+    if (code === "PROJECT_NOT_FOUND") return t("restore.reasonNotFound");
+    if (code === "PROJECT_MISMATCH") return t("restore.reasonMismatch");
+    if (code === "PROJECT_LOCKED") return t("restore.reasonLocked");
+    if (code === "RESOURCE_LIMIT_EXCEEDED") return t("restore.reasonTimeout");
+    return t("restore.reasonOther", { code });
+  };
+
   const handleOpenTerminal = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
@@ -2479,6 +2594,47 @@ function AppInner() {
               {t("outbox.memoryOnly", { reason: outboxStorage.reason })}
             </div>
           )}
+          {restoreReport?.at &&
+            restoreReport.skipped.length > 0 &&
+            dismissedRestoreAt !== restoreReport.at &&
+            (() => {
+              const at = restoreReport.at;
+              return (
+                <div
+                  role="status"
+                  className="banner warn"
+                  style={{ margin: "6px 12px 0", alignItems: "flex-start" }}
+                  data-testid="restore-notice"
+                >
+                  <div>
+                    <div>{t("restore.title")}</div>
+                    <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
+                      {restoreReport.skipped.map(s => (
+                        <li key={s.projectId} title={s.root} data-testid="restore-notice-item">
+                          <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(s.code)}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="muted">{t("restore.hint")}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost"
+                    aria-label={t("restore.dismiss")}
+                    title={t("restore.dismiss")}
+                    onClick={() => dismissRestoreNotice(at)}
+                    data-testid="restore-notice-dismiss"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })()}
+          {registryError && (
+            <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="registry-error">
+              {t("restore.registryError", { error: registryError })}
+            </div>
+          )}
           {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
               <span>{noticeBanner.text}</span>
@@ -2559,6 +2715,7 @@ function AppInner() {
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onOpenProject={() => void handleOpenProject()}
+                    onCloseProject={pid => void handleCloseProject(pid)}
                     onSelectThread={tid => {
                       const pid = activeProjectRef.current;
                       if (!pid) return;
@@ -2707,6 +2864,7 @@ function AppInner() {
                   openImport={openImport}
                   locale={locale}
                   projects={projects}
+                  recentProjects={recentProjects}
                   activeProjectId={activeProjectId}
                   harnesses={harnesses}
                   probeMap={probeMap}
@@ -2753,6 +2911,7 @@ function AppInner() {
                   }}
                   onSelectProject={pid => void subscribeToProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
+                  onOpenRecent={entry => void handleOpenRecent(entry)}
                   onCreateThread={handleCreateThread}
                   onOpenSampleProject={() => void handleOpenOscillatorSample()}
                   onLoadModels={handleLoadModels}

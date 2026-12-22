@@ -329,7 +329,8 @@ export type FailureCode =
   | "KEYCHAIN_UNAVAILABLE"
   | "WORKTREE_ERROR"
   | "REPRODUCIBILITY_FAILED"
-  | "CONFIG_CONFLICT";
+  | "CONFIG_CONFLICT"
+  | "PROJECT_NOT_FOUND";
 
 export type Failure = {
   version: 1;
@@ -1996,6 +1997,55 @@ export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
     },
   };
 }
+
+/**
+ * Host-owned project registry (`<hostDir>/projects.json`, FUN-03). It is kept apart from `host-config.json`
+ * so that opening or closing a project never bumps the policy revision, and a broken list never resets policy.
+ */
+export const MAX_REGISTRY_OPEN_PROJECTS = 32;
+export const MAX_RECENT_PROJECTS = 20;
+export const sampleProjectKindSchema = z.enum(["oscillator", "manuscript", "gallery"]);
+export type SampleProjectKind = z.infer<typeof sampleProjectKindSchema>;
+
+const registryProjectIdSchema = z.string().regex(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+const registryRootSchema = z.string().min(1).max(4096);
+const registryTimeSchema = z.string().max(128);
+
+export const hostProjectRegistryOpenEntrySchema = z.object({
+  root: registryRootSchema,
+  projectId: registryProjectIdSchema,
+  openedAt: registryTimeSchema,
+});
+export type HostProjectRegistryOpenEntry = z.infer<typeof hostProjectRegistryOpenEntrySchema>;
+
+export const hostProjectRegistryRecentEntrySchema = z.object({
+  root: registryRootSchema,
+  projectId: registryProjectIdSchema,
+  lastOpenedAt: registryTimeSchema,
+  closedAt: registryTimeSchema.optional(),
+  sampleKind: sampleProjectKindSchema.optional(),
+});
+export type HostProjectRegistryRecentEntry = z.infer<typeof hostProjectRegistryRecentEntrySchema>;
+
+export const hostProjectRegistrySchema = z.object({
+  schema: z.literal(1),
+  open: z.array(hostProjectRegistryOpenEntrySchema).max(MAX_REGISTRY_OPEN_PROJECTS),
+  recent: z.array(hostProjectRegistryRecentEntrySchema).max(MAX_RECENT_PROJECTS),
+});
+export type HostProjectRegistry = z.infer<typeof hostProjectRegistrySchema>;
+
+/** One `recent[]` row of `host.projects.list`. */
+export type HostRecentProject = HostProjectRegistryRecentEntry & {
+  /** The project can be opened again: it is open, or its `.adept/project.json` holds the remembered `projectId` (samples are checked the same way). */
+  available: boolean;
+  isOpen: boolean;
+};
+
+/** A remembered project that the host did not reopen at startup. */
+export type HostRestoreSkip = { root: string; projectId: string; code: FailureCode; message: string };
+
+/** `restore` in `host.projects.list`: `at` is null when this host did not run a restore. */
+export type HostRestoreReport = { at: string | null; skipped: HostRestoreSkip[] };
 
 export type DatasetColumn = ScientificTablePayload["columns"][number];
 export type DatasetRevision = {

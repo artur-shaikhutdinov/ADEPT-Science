@@ -23,6 +23,12 @@ try {
       daemonEntry: fileURLToPath(import.meta.url),
     },
   );
+  // FUN-03: reopen remembered projects while the host lock is held and before any client can connect.
+  try {
+    server.restoreProjects();
+  } catch (error) {
+    console.error("Project restore failed: " + (error as Error).message);
+  }
   await server.listen();
   process.disconnect?.();
 } catch (error) {

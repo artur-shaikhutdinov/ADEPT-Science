@@ -1,6 +1,8 @@
 import { verifyPublication } from "../apps/server/src/publication.ts";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
@@ -21,11 +23,38 @@ async function openProject(client: HostClient, root: string): Promise<{ projectI
   return { projectId: opened.projectId, root: opened.root };
 }
 
+/**
+ * `adept restore` writes outside the host, so it must not touch a directory whose writer lock is held, for
+ * example a project the host reopened at startup (FUN-03). This only reads the lock file; it creates nothing.
+ */
+function assertNoProjectWriter(root: string) {
+  const resolved = path.resolve(root);
+  const lockPath = path.join(resolved, ".adept", "writer.sqlite");
+  if (!fs.existsSync(lockPath)) return;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(lockPath, { readOnly: true, timeout: 0 });
+    db.prepare("SELECT count(*) FROM sqlite_master").get();
+  } catch (error) {
+    if (/database is (locked|busy)/i.test((error as Error).message)) {
+      throw new ServiceError(
+        "PROJECT_LOCKED",
+        `${resolved} is an existing project that another writer, most likely the ADEPT host, has open. ` +
+          `adept restore needs a new destination path that does not exist yet; restore into one. ` +
+          `('adept host-close "${resolved}"' or 'adept host-shutdown' only releases the lock; the folder still exists.)`,
+      );
+    }
+  } finally {
+    db?.close();
+  }
+}
+
 async function runCommand(cmd: string, args: string[]) {
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
     const [root, archive] = args;
     if (!root || !archive) throw new ServiceError("INVALID_REQUEST", "adept restore PROJECT ARCHIVE");
+    assertNoProjectWriter(root);
     Project.restore(archive, root);
     return { restored: path.resolve(root) };
   }

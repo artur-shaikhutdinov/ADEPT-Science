@@ -50,6 +50,12 @@ export type Boundary = "intent" | "object" | "event" | "index" | "ack";
 export type ProjectOptions = {
   segmentMaxEvents?: number;
   segmentMaxBytes?: number;
+  /**
+   * Open only an existing project with this ID (FUN-03): nothing is created when `.adept` or
+   * `.adept/project.json` is missing (PROJECT_NOT_FOUND), and another ID fails with PROJECT_MISMATCH.
+   * The identity is checked again under the writer lock.
+   */
+  expectedProjectId?: string;
 };
 
 const DEFAULT_SEGMENT_MAX_EVENTS = 4096;
@@ -274,13 +280,40 @@ export class Project {
     this.segmentMaxEvents = Math.max(1, options.segmentMaxEvents ?? DEFAULT_SEGMENT_MAX_EVENTS);
     this.segmentMaxBytes = Math.max(256, options.segmentMaxBytes ?? DEFAULT_SEGMENT_MAX_BYTES);
 
-    for (const part of ["events", "objects/sha256"]) {
-      fs.mkdirSync(path.join(this.dir, part), { recursive: true });
+    const expectedId = options.expectedProjectId;
+    const identity = path.join(this.dir, "project.json");
+    const notFound = () => new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + this.root);
+    if (expectedId !== undefined && !fs.existsSync(identity)) throw notFound();
+    if (expectedId === undefined) {
+      for (const part of ["events", "objects/sha256"]) {
+        fs.mkdirSync(path.join(this.dir, part), { recursive: true });
+      }
+    } else {
+      // An existing project only gets missing subfolders back, one level at a time, so a `.adept` (or root)
+      // that disappears meanwhile is never recreated: mkdir then fails with ENOENT.
+      for (const part of ["events", "objects", "objects/sha256"]) {
+        try {
+          fs.mkdirSync(path.join(this.dir, part));
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") throw notFound();
+          if (code !== "EEXIST") throw error;
+        }
+      }
     }
     this.lock = new DatabaseSync(path.join(this.dir, "writer.sqlite"));
     try {
       this.lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
-      const identity = path.join(this.dir, "project.json");
+      if (expectedId !== undefined) {
+        if (!fs.existsSync(identity)) throw notFound();
+        const found = JSON.parse(fs.readFileSync(identity, "utf8"))?.projectId;
+        if (found !== expectedId) {
+          throw new ServiceError(
+            "PROJECT_MISMATCH",
+            `Directory now holds another project (expected ${expectedId}): ${this.root}`,
+          );
+        }
+      }
       const meta = fs.existsSync(identity)
         ? JSON.parse(fs.readFileSync(identity, "utf8"))
         : { schema: 2, projectId: archiveId ?? randomUUID(), journalFormat: "segmented" };

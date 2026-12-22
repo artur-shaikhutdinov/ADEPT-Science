@@ -328,6 +328,106 @@ try {
     assert.equal((await cli(hostDir, projectDir, "subscribe", ["20"])).value.events.length, 0);
     record({ scenario: "reconnect", receipt: r, observedCursors: seen });
   });
+
+  // FUN-03: projects that were open come back after a host restart; a closed one stays in recents, a deleted
+  // one is reported in the restore notice and is not recreated.
+  await scenario("host-restart-restores-projects", async ({ hostDir, projectDir, screen, close, reopen }) => {
+    const base = path.dirname(projectDir);
+    const roots = {
+      second: path.join(base, "second"),
+      closed: path.join(base, "closed"),
+      gone: path.join(base, "gone"),
+    };
+    const main = (await hostCall(hostDir, "host.projects.open", { root: projectDir })).projectId as string;
+    const ids: Record<keyof typeof roots, string> = { second: "", closed: "", gone: "" };
+    for (const key of Object.keys(roots) as (keyof typeof roots)[]) {
+      ids[key] = (await hostCall(hostDir, "host.projects.open", { root: roots[key] })).projectId;
+    }
+    // Run at 1024 px, the window size of the Windows CI runner. Below 1280 px with the inspector open the
+    // Projects panel is an overlay that closes when a project is selected, so open it before reading rows.
+    const medium = async () => {
+      const layout = await screen().run("setContentSize", [1024, 740]);
+      assert.ok(layout.viewportWidth < 1280, "the Projects panel is an overlay at this width");
+    };
+    const showRail = async () => {
+      if (!(await screen().state(() => true, "layout")).leftRailVisible)
+        await screen().run("click", "toggle-left-rail");
+      await screen().state(s => s.leftRailVisible, "Projects panel shown");
+    };
+    await medium();
+    // Selecting the active project refreshes the project list, then the "Close project" action closes one row.
+    await showRail();
+    await screen().run("click", `project-select-${main}`);
+    await showRail();
+    await screen().state(s => s.projectRows.includes(ids.closed), "opened projects listed in the rail");
+    await screen().run("click", `project-close-${ids.closed}`);
+    await screen().state(
+      s => !s.projectRows.includes(ids.closed) && s.projectRows.includes(ids.second),
+      "closed project left the rail",
+    );
+    await close();
+
+    const pid = JSON.parse(fs.readFileSync(path.join(hostDir, "ws.json"), "utf8")).pid as number;
+    assert.equal((await cli(hostDir, projectDir, "host-shutdown")).status, 0);
+    await until(
+      async () => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      },
+      Boolean,
+      "host stopped",
+    );
+    fs.rmSync(roots.gone, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+    await ensureHost(hostDir);
+    await reopen();
+    await medium();
+    await showRail();
+
+    const restored = await screen().state(
+      s =>
+        s.sequence === "Event 19" &&
+        s.projectRows.includes(main) &&
+        s.projectRows.includes(ids.second) &&
+        Boolean(s.restoreNotice),
+      "projects restored after restart",
+    );
+    assert.equal(fs.existsSync(roots.gone), false, "a deleted project is not recreated");
+    assert.ok(!restored.projectRows.includes(ids.closed), "an explicitly closed project is not reopened");
+    assert.ok(!restored.projectRows.includes(ids.gone));
+    assert.match(restored.restoreNotice, /gone/);
+    assert.match(restored.restoreNotice, /not found/);
+
+    await showRail();
+    await screen().run("click", "btn-new-thread");
+    const welcome = await screen().state(s => s.recentProjects.length >= 4, "welcome recents");
+    const recent = Object.fromEntries(welcome.recentProjects.map((r: any) => [r.id, r]));
+    assert.equal(recent[ids.second]?.open, true);
+    assert.equal(recent[ids.closed]?.open, false);
+    assert.equal(recent[ids.closed]?.available, true);
+    assert.equal(recent[ids.gone]?.available, false);
+    assert.equal(recent[ids.gone]?.disabled, true);
+
+    // A closed recent reopens on click; the notice can be dismissed.
+    await screen().run("click", `recent-project-${ids.closed}`);
+    await showRail();
+    await screen().state(s => s.projectRows.includes(ids.closed), "closed recent reopened");
+    await screen().run("click", "restore-notice-dismiss");
+    await screen().state(s => s.restoreNotice === null, "restore notice dismissed");
+    const list = await hostCall(hostDir, "host.projects.list");
+    assert.deepEqual(
+      list.restore.skipped.map((x: any) => [x.projectId, x.code]),
+      [[ids.gone, "PROJECT_NOT_FOUND"]],
+    );
+    record({
+      scenario: "host-restart-restores-projects",
+      restored: restored.projectRows,
+      skipped: list.restore.skipped,
+    });
+  });
   failed = false;
 } finally {
   fs.mkdirSync(path.dirname(output), { recursive: true });
