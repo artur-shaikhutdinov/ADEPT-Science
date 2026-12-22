@@ -24,7 +24,7 @@
     "adept": "node src/cli.ts",
     "web": "node src/cli.ts web",
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
     "lint": "oxlint --type-aware",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

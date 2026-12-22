@@ -63,6 +63,14 @@ retry it until it passes and stay silent.
   A rule at `warn` is reported in CI but does not fail it. Once a package reaches zero warnings for a rule, the rule
   becomes `error` for that package, so it cannot regress. Tracking: #60, #61 and #66.
 
+- **TypeScript** (`pnpm typecheck`, which runs `tsc -b`): `tsconfig.base.json` holds the shared options. Every package
+  and app, and `src/`, `scripts/` and `test/`, has its own `tsconfig.json` with project references, and the root
+  `tsconfig.json` lists them all. Strictness is raised the same way as the lint rules: a project that reached it sets
+  `"strict": true` in its own `tsconfig.json` (now `packages/contracts` and `packages/domain`), so CI fails if it
+  regresses. Such a project also moves the lint rules above to `error` (both packages now have `no-empty` and
+  `typescript/no-explicit-any` at `error`). A new folder of TypeScript files needs a project of its own, or it is not
+  checked. `tsc -b` writes only declarations, to `node_modules/.cache/tsc`; nothing reads them at runtime.
+
 ## Pull requests
 
 - One focused change per pull request, against `main`. Pull requests are squash-merged, so the title becomes the

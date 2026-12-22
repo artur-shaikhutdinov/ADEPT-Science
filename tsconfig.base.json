@@ -1,0 +1,32 @@
+{
+  // Shared compiler options for every project in the workspace (R1, #61).
+  // Each package and app has its own tsconfig.json that extends this file; the root tsconfig.json
+  // lists them all, and `pnpm typecheck` (`tsc -b`) checks them together.
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "types": ["node"],
+    // Node 24 runs the .ts sources by stripping types, which works only for erasable syntax (no enums, namespaces
+    // with values or parameter properties).
+    "erasableSyntaxOnly": true,
+
+    // Strictness is raised one project at a time: a project that reached it sets "strict": true in its own
+    // tsconfig.json, and CI then fails if it regresses.
+    "strict": false,
+
+    // Build mode (`tsc -b`) needs composite projects, and a referenced project may not disable emit (TS6310).
+    // So every project emits only declarations, all into one cache outside the source tree; nothing reads
+    // them at runtime (Node strips types itself, esbuild bundles the sources).
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "node_modules/.cache/tsc"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "include": ["**/*.ts"],
+  // jobs.ts is checked by apps/server/tsconfig.json (see there).
+  "exclude": ["jobs.ts"],
+  "references": [
+    { "path": "../packages/contracts" },
+    { "path": "../packages/storage" },
+    { "path": "../packages/science" },
+    { "path": "../apps/server" }
+  ]
+}
