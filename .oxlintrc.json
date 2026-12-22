@@ -34,8 +34,10 @@
       "files": [
         "packages/contracts/**/*.ts",
         "packages/domain/**/*.ts",
+        "packages/storage/**/*.ts",
         "packages/execution/**/*.ts",
         "packages/science/**/*.ts",
+        "packages/harness-conformance/**/*.ts",
         "apps/desktop/**/*.ts"
       ],
       "rules": {

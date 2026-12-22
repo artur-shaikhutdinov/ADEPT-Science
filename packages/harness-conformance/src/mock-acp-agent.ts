@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { field, parseWireLine } from "./mock-wire.ts";
 
 // Deterministic mock ACP v1 agent for conformance tests across all platforms.
 if (process.argv.includes("--version")) {
@@ -11,10 +12,10 @@ let nextReqId = 1000;
 let activeTimer: NodeJS.Timeout | null = null;
 let activePromptRpcId: number | string | null = null;
 let stubbornNoCancel = false;
-let receivedMcpServers: any[] = [];
+let receivedMcpServers: unknown[] = [];
 let rememberedTag: string | null = null;
 const processSessionId = `acp-sess-${randomUUID().slice(0, 8)}`;
-let pendingPerm = new Map<number, (result: any) => void>();
+let pendingPerm = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
@@ -31,12 +32,8 @@ function sendChunk(sessionId: string, text: string) {
 }
 
 createInterface({ input: process.stdin }).on("line", line => {
-  let msg: any;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    return;
-  }
+  const msg = parseWireLine(line);
+  if (!msg) return;
   if (msg.id != null && !msg.method) {
     const fn = pendingPerm.get(Number(msg.id));
     if (fn) {
@@ -59,13 +56,14 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "session/new") {
-    receivedMcpServers = Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers : [];
+    const servers = field(msg.params, "mcpServers");
+    receivedMcpServers = Array.isArray(servers) ? servers : [];
     send({ id: msg.id, result: { sessionId: processSessionId } });
     return;
   }
 
   if (msg.method === "session/set_config_option") {
-    const val = String(msg.params?.value || "");
+    const val = String(field(msg.params, "value") || "");
     if (val === "reject-me") {
       send({ id: msg.id, error: { code: -32001, message: "Model 'reject-me' is not supported by agent" } });
       return;
@@ -108,13 +106,13 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "session/prompt") {
-    const sessionId = String(msg.params?.sessionId || "acp-sess-1");
-    const prompt = String(msg.params?.prompt?.[0]?.text || "");
-    activePromptRpcId = msg.id;
+    const sessionId = String(field(msg.params, "sessionId") || "acp-sess-1");
+    const prompt = String(field(msg.params, "prompt", 0, "text") || "");
+    activePromptRpcId = typeof msg.id === "number" || typeof msg.id === "string" ? msg.id : null;
     stubbornNoCancel = prompt.includes("[STUBBORN_SLOW]");
 
     if (prompt.includes("[CHECK_MCP]")) {
-      const names = receivedMcpServers.map((s: any) => s?.name || "").join(",");
+      const names = receivedMcpServers.map(s => field(s, "name") || "").join(",");
       sendChunk(sessionId, `MCP_COUNT=${receivedMcpServers.length}:${names}`);
       activePromptRpcId = null;
       send({ id: msg.id, result: { stopReason: "end_turn" } });
@@ -170,8 +168,8 @@ createInterface({ input: process.stdin }).on("line", line => {
         },
       });
       pendingPerm.set(reqId, result => {
-        const outcome = result?.outcome?.outcome;
-        const opt = result?.outcome?.optionId;
+        const outcome = field(result, "outcome", "outcome");
+        const opt = field(result, "outcome", "optionId");
         if (outcome === "selected" && (opt === "allow_once" || opt === "allow_always")) {
           sendChunk(sessionId, "APPROVED:" + opt);
         } else {

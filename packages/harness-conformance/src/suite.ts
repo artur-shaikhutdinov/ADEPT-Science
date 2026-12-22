@@ -26,6 +26,11 @@ export function resolveMockAgentScript(kind: "acp" | "codex"): string {
   );
 }
 
+/** With awaitCompletion, sendTurn resolves with the finished turn; the running shape only comes without it. */
+function finished(t: Awaited<ReturnType<HarnessManager["sendTurn"]>>) {
+  return "text" in t ? t : { outcome: undefined, text: "" };
+}
+
 export const MOCK_ACP_SCRIPT = (() => {
   try {
     return resolveMockAgentScript("acp");
@@ -94,11 +99,13 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
     const off = manager.onEvent((ev: NormalizedTurnEvent) => {
       if (ev.type === "text.delta") streamedDeltas.push(ev.text);
     });
-    const t1: any = await manager.sendTurn({
-      sessionId: session.sessionId,
-      prompt: "Reply with conformance marker",
-      awaitCompletion: true,
-    });
+    const t1 = finished(
+      await manager.sendTurn({
+        sessionId: session.sessionId,
+        prompt: "Reply with conformance marker",
+        awaitCompletion: true,
+      }),
+    );
     off();
     checks.push({
       check: "streaming",
@@ -115,8 +122,8 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
         pinnedModel: "different-model-v2",
         awaitCompletion: true,
       });
-    } catch (e: any) {
-      pinBlocked = e.failure?.code === "MODEL_PIN_VIOLATION";
+    } catch (e) {
+      pinBlocked = e instanceof ServiceError && e.failure.code === "MODEL_PIN_VIOLATION";
     }
     checks.push({
       check: "model-pinning",
@@ -133,8 +140,8 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
         parentSessionId: session.sessionId,
         allowUnverifiedAuth: true,
       });
-    } catch (e: any) {
-      ceilingEnforced = e.failure?.code === "SANDBOX_DENIED";
+    } catch (e) {
+      ceilingEnforced = e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED";
     }
     checks.push({
       check: "permission-ceiling",
@@ -150,11 +157,13 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
         manager.decideApproval({ approvalId: ev.approvalId, decision: "deny", reason: "Conformance deny" });
       }
     });
-    const t2: any = await manager.sendTurn({
-      sessionId: session.sessionId,
-      prompt: "[APPROVAL] test deny",
-      awaitCompletion: true,
-    });
+    const t2 = finished(
+      await manager.sendTurn({
+        sessionId: session.sessionId,
+        prompt: "[APPROVAL] test deny",
+        awaitCompletion: true,
+      }),
+    );
     offApp();
     checks.push({
       check: "approval-deny",
@@ -169,12 +178,14 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
         revokedIds = manager.revokePendingApprovals({ ownerClientId: "client-a" }, "Client disconnected");
       }
     });
-    const t3: any = await manager.sendTurn({
-      sessionId: session.sessionId,
-      prompt: "[APPROVAL] test revoke on disconnect",
-      ownerClientId: "client-a",
-      awaitCompletion: true,
-    });
+    const t3 = finished(
+      await manager.sendTurn({
+        sessionId: session.sessionId,
+        prompt: "[APPROVAL] test revoke on disconnect",
+        ownerClientId: "client-a",
+        awaitCompletion: true,
+      }),
+    );
     offRev();
     checks.push({
       check: "approval-revoke-on-disconnect",
@@ -189,7 +200,7 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
       awaitCompletion: false,
     });
     await new Promise(r => setTimeout(r, 150));
-    const cancelled = await manager.cancelTurn(session.sessionId, (slow as any).turnId);
+    const cancelled = await manager.cancelTurn(session.sessionId, slow.turnId);
     checks.push({
       check: "cancellation",
       passed: cancelled.outcome === "cancelled",

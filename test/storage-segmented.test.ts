@@ -156,3 +156,95 @@ test("incremental SQLite UPSERT touches O(1) rows and O(Delta) warm open falls b
     p3.close();
   }
 });
+
+test("R1 (#61): dataset and library events without a nested data object commit and replay", t => {
+  // epistemicNodeRecordSchema defaults `data` to {}, so these events are valid without it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-r1-nodata-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
+  const p1 = new Project(root);
+  try {
+    const h = p1.json({ rows: 1 });
+    p1.commit({
+      requestId: "ds-1",
+      type: "DatasetRegistered",
+      data: { nodeId: "dataset:no-data", kind: "dataset", label: "No data", digest: h },
+    });
+    p1.commit({
+      requestId: "lib-1",
+      type: "LibraryAttachmentRegistered",
+      data: { nodeId: "paper:material:no-data", kind: "evidence", label: "No data", digest: h },
+    });
+    assert.ok(p1.reachableHashes().has(h));
+  } finally {
+    p1.close();
+  }
+  fs.rmSync(path.join(root, ".adept", "snapshot-head.json"));
+  const p2 = new Project(root);
+  try {
+    assert.equal(p2.warmStartMethod, "full-replay");
+    assert.equal(p2.events.length, 2);
+    assert.ok(p2.graphSnapshot().nodes.some(n => n.id === "dataset:no-data"));
+  } finally {
+    p2.close();
+  }
+});
+
+test("R1 (#61): a checkpoint from an older build opens warm; a checkpoint of the wrong shape falls back to full replay", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-r1-snap-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
+  const snapshotPath = path.join(root, ".adept", "snapshot-head.json");
+  let expected = "";
+  const p1 = new Project(root);
+  try {
+    const h = p1.json({ val: 1 });
+    for (let i = 1; i <= 3; i++) {
+      p1.commit({
+        requestId: `snap-${i}`,
+        type: "GraphNodeUpserted",
+        data: { id: `claim:s-${i}`, kind: "claim", label: `Claim ${i}`, digest: h },
+      });
+    }
+    expected = JSON.stringify(p1.graphSnapshot());
+  } finally {
+    p1.close();
+  }
+  const written = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  const open = (state: unknown) => {
+    fs.writeFileSync(snapshotPath, JSON.stringify({ ...written, state }));
+    const p = new Project(root);
+    try {
+      return { method: p.warmStartMethod, graph: JSON.stringify(p.graphSnapshot()), events: p.events.length };
+    } finally {
+      p.close();
+    }
+  };
+
+  // Fields that older builds did not write (V-06.1 and later) are optional.
+  const { resultMeta, staleReasons, reproducibilityVerifications, plans, ...old } = written.state;
+  assert.ok(resultMeta && staleReasons && reproducibilityVerifications && plans);
+  assert.deepEqual(open(old), { method: "snapshot-delta", graph: expected, events: 3 });
+  assert.deepEqual(open({ ...old, plans: null }), { method: "snapshot-delta", graph: expected, events: 3 });
+
+  // A wrong shape is never taken as state: the journal is replayed and gives the same graph.
+  const { nodes, ...noNodes } = written.state;
+  assert.ok(Array.isArray(nodes) && nodes.length >= 3);
+  for (const bad of [
+    null,
+    noNodes,
+    { ...written.state, nodes: { "claim:s-1": {} } },
+    { ...written.state, nodes: [["claim:s-1"]] },
+    { ...written.state, nodes: [[1, {}]] },
+    { ...written.state, chunks: [["a", {}]] },
+    { ...written.state, decisions: [["R1", "Maybe"]] },
+    { ...written.state, events: [{ seq: "1" }] },
+    { ...written.state, accepted: 1 },
+  ]) {
+    assert.deepEqual(
+      open(bad),
+      { method: "full-replay", graph: expected, events: 3 },
+      JSON.stringify(bad)?.slice(0, 80),
+    );
+  }
+  // The checkpoint written by the last open is valid again.
+  assert.deepEqual(open(written.state), { method: "snapshot-delta", graph: expected, events: 3 });
+});

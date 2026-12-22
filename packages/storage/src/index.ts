@@ -16,6 +16,7 @@ import {
   ServiceError,
   type Command,
   type ComparisonReport,
+  type Decision,
   type EpistemicNodeRecord,
   type EventRecord,
   type FrozenFileEntry,
@@ -93,31 +94,15 @@ function segmentFileName(index: number): string {
   return `seg-${String(index).padStart(6, "0")}.ndjson`;
 }
 
-type SerializedProjectState = {
-  projectId: string;
-  target: string;
-  accepted: string | null;
-  events: EventRecord[];
-  jobs: Array<[string, any]>;
-  results: Array<[string, any]>;
-  decisions: Array<[string, any]>;
-  reviews: Array<[string, any]>;
-  requests: Array<[string, any]>;
-  chunks: Array<[string, any]>;
-  terminals: Array<[string, any]>;
-  sessions: Array<[string, any]>;
-  turns: Array<[string, any]>;
-  approvals: Array<[string, any]>;
-  bindings: Array<[string, any]>;
-  nodes: Array<[string, any]>;
-  edges: Array<[string, any]>;
-  verifications: Array<[string, any]>;
-  adversarialReviews: Array<[string, any]>;
-  objections: Array<[string, any]>;
-  resultMeta?: Array<[string, { ts?: string; seq: number }]>;
-  staleReasons?: Array<[string, StaleExplanation]>;
-  reproducibilityVerifications?: Array<[string, ReproducibilityVerification[]]>;
-  plans?: Array<[string, any]>;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+type MapField = {
+  [K in keyof ProjectState]: ProjectState[K] extends Map<string, unknown> ? K : never;
+}[keyof ProjectState];
+type MapValue<M> = M extends Map<string, infer V> ? V : never;
+/** ProjectState as the checkpoint stores it: every Map as its list of entries. */
+type SerializedProjectState = Omit<ProjectState, MapField> & {
+  [K in MapField]: Array<[string, MapValue<ProjectState[K]>]>;
 };
 
 function serializeProjectState(s: ProjectState): SerializedProjectState {
@@ -149,32 +134,83 @@ function serializeProjectState(s: ProjectState): SerializedProjectState {
   };
 }
 
-function deserializeProjectState(raw: SerializedProjectState): ProjectState {
+function invalidCheckpoint(field: string): never {
+  throw new Error("Invalid checkpoint state: " + field);
+}
+
+/** How a checkpoint value is checked, derived from its type in ProjectState so that the two cannot disagree. */
+type ValueKind<V> = V extends Decision ? "decision" : V extends readonly unknown[] ? "list" : "object";
+
+function isValueOfKind(v: unknown, kind: "decision" | "list" | "object"): boolean {
+  if (kind === "decision") return v === "Accepted" || v === "Rejected";
+  if (kind === "list") return Array.isArray(v) && v.every(isRecord);
+  return isRecord(v);
+}
+
+/**
+ * One Map of a checkpoint read back from disk. Its shape is checked: string keys, and per value a decision, an object
+ * or a list of objects, as ProjectState declares it. The records themselves are not checked field by field (the domain
+ * has no schemas for them); the checkpoint is written by checkpoint() below and only used when its head matches the
+ * journal. A wrong shape throws, and the caller then replays the journal instead.
+ */
+function checkpointEntries<F extends MapField>(
+  raw: Record<string, unknown>,
+  field: F,
+  kind: ValueKind<MapValue<ProjectState[F]>>,
+  optional = false,
+): Map<string, MapValue<ProjectState[F]>> {
+  const list = raw[field];
+  // Optional: fields that checkpoints of older builds did not write.
+  if (optional && list == null) return new Map();
+  if (!Array.isArray(list)) return invalidCheckpoint(field);
+  const map = new Map<string, MapValue<ProjectState[F]>>();
+  for (const entry of list) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") return invalidCheckpoint(field);
+    const v: unknown = entry[1];
+    if (!isValueOfKind(v, kind)) return invalidCheckpoint(field);
+    // The one unchecked step: a value of the right shape is taken as the record type it was written as.
+    map.set(entry[0], v as MapValue<ProjectState[F]>);
+  }
+  return map;
+}
+
+function deserializeProjectState(raw: unknown): ProjectState {
+  if (!isRecord(raw)) return invalidCheckpoint("state");
+  const { projectId, target, accepted, events } = raw;
+  if (typeof projectId !== "string") return invalidCheckpoint("projectId");
+  if (typeof target !== "string") return invalidCheckpoint("target");
+  if (typeof accepted !== "string" && accepted !== null) return invalidCheckpoint("accepted");
+  if (
+    !Array.isArray(events) ||
+    !events.every(e => isRecord(e) && typeof e.seq === "number" && typeof e.type === "string")
+  )
+    return invalidCheckpoint("events");
   return {
-    projectId: raw.projectId,
-    target: raw.target,
-    accepted: raw.accepted,
-    events: raw.events,
-    jobs: new Map(raw.jobs),
-    results: new Map(raw.results),
-    decisions: new Map(raw.decisions),
-    reviews: new Map(raw.reviews),
-    requests: new Map(raw.requests),
-    chunks: new Map(raw.chunks),
-    terminals: new Map(raw.terminals),
-    sessions: new Map(raw.sessions),
-    turns: new Map(raw.turns),
-    approvals: new Map(raw.approvals),
-    bindings: new Map(raw.bindings),
-    nodes: new Map(raw.nodes),
-    edges: new Map(raw.edges),
-    verifications: new Map(raw.verifications),
-    adversarialReviews: new Map(raw.adversarialReviews),
-    objections: new Map(raw.objections),
-    resultMeta: new Map(raw.resultMeta ?? []),
-    staleReasons: new Map(raw.staleReasons ?? []),
-    reproducibilityVerifications: new Map(raw.reproducibilityVerifications ?? []),
-    plans: new Map(raw.plans ?? []),
+    projectId,
+    target,
+    accepted,
+    // Checked for shape like the Map values below.
+    events: events as EventRecord[],
+    jobs: checkpointEntries(raw, "jobs", "object"),
+    results: checkpointEntries(raw, "results", "object"),
+    decisions: checkpointEntries(raw, "decisions", "decision"),
+    reviews: checkpointEntries(raw, "reviews", "object"),
+    requests: checkpointEntries(raw, "requests", "object"),
+    chunks: checkpointEntries(raw, "chunks", "list"),
+    terminals: checkpointEntries(raw, "terminals", "object"),
+    sessions: checkpointEntries(raw, "sessions", "object"),
+    turns: checkpointEntries(raw, "turns", "object"),
+    approvals: checkpointEntries(raw, "approvals", "object"),
+    bindings: checkpointEntries(raw, "bindings", "object"),
+    nodes: checkpointEntries(raw, "nodes", "object"),
+    edges: checkpointEntries(raw, "edges", "object"),
+    verifications: checkpointEntries(raw, "verifications", "list"),
+    adversarialReviews: checkpointEntries(raw, "adversarialReviews", "object"),
+    objections: checkpointEntries(raw, "objections", "object"),
+    resultMeta: checkpointEntries(raw, "resultMeta", "object", true),
+    staleReasons: checkpointEntries(raw, "staleReasons", "object", true),
+    reproducibilityVerifications: checkpointEntries(raw, "reproducibilityVerifications", "list", true),
+    plans: checkpointEntries(raw, "plans", "object", true),
   };
 }
 
@@ -235,10 +271,10 @@ function collectEventHashes(e: EventRecord): string[] {
   } else if (e.type === "TurnCompleted") {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
   } else if (["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)) {
-    if ((d.data as any).packaged) hashes.push(String(d.digest));
+    if (isRecord(d.data) && d.data.packaged) hashes.push(String(d.digest));
   } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
-    if (e.type === "LibraryAttachmentRegistered" && !(d.data as any).materialKind)
-      hashes.push(String((d.data as any).pdfDigest));
+    if (e.type === "LibraryAttachmentRegistered" && isRecord(d.data) && !d.data.materialKind)
+      hashes.push(String(d.data.pdfDigest));
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;
@@ -1260,11 +1296,20 @@ export class Project {
     return buildProjectSummary(this.state);
   }
 
-  async artifact(p: Record<string, any>) {
+  /** graph.artifact.get: `p` comes from a client, so every field is checked here. */
+  async artifact(p: {
+    attemptId?: unknown;
+    artifactId?: unknown;
+    part?: unknown;
+    expectedDigest?: unknown;
+    offset?: unknown;
+    length?: unknown;
+    encoding?: unknown;
+  }) {
     const fail = (msg: string): never => {
       throw new ServiceError("INVALID_REQUEST", msg);
     };
-    const m = this.results.get(p.attemptId);
+    const m = typeof p.attemptId === "string" ? this.results.get(p.attemptId) : undefined;
     if (!m) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt");
     const a = m.artifacts.find(a => a.artifactId === p.artifactId);
     const part = p.part ?? "content";
@@ -1292,13 +1337,15 @@ export class Project {
       length = p.length ?? 262144,
       encoding = p.encoding ?? "base64";
     if (
+      typeof offset !== "number" ||
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
+      typeof length !== "number" ||
       !Number.isSafeInteger(length) ||
       length <= 0 ||
-      !["base64", "utf8"].includes(encoding)
+      (encoding !== "base64" && encoding !== "utf8")
     )
-      fail("Invalid byte range or encoding");
+      return fail("Invalid byte range or encoding");
     if (length > 8 * 1024 * 1024) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Block exceeds 8 MiB");
     const mediaType =
       part === "content"
