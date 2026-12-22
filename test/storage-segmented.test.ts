@@ -156,3 +156,35 @@ test("incremental SQLite UPSERT touches O(1) rows and O(Delta) warm open falls b
     p3.close();
   }
 });
+
+test("R1 (#61): dataset and library events without a nested data object commit and replay", t => {
+  // epistemicNodeRecordSchema defaults `data` to {}, so these events are valid without it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-r1-nodata-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
+  const p1 = new Project(root);
+  try {
+    const h = p1.json({ rows: 1 });
+    p1.commit({
+      requestId: "ds-1",
+      type: "DatasetRegistered",
+      data: { nodeId: "dataset:no-data", kind: "dataset", label: "No data", digest: h },
+    });
+    p1.commit({
+      requestId: "lib-1",
+      type: "LibraryAttachmentRegistered",
+      data: { nodeId: "paper:material:no-data", kind: "evidence", label: "No data", digest: h },
+    });
+    assert.ok(p1.reachableHashes().has(h));
+  } finally {
+    p1.close();
+  }
+  fs.rmSync(path.join(root, ".adept", "snapshot-head.json"));
+  const p2 = new Project(root);
+  try {
+    assert.equal(p2.warmStartMethod, "full-replay");
+    assert.equal(p2.events.length, 2);
+    assert.ok(p2.graphSnapshot().nodes.some(n => n.id === "dataset:no-data"));
+  } finally {
+    p2.close();
+  }
+});

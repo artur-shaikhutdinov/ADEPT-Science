@@ -93,6 +93,8 @@ function segmentFileName(index: number): string {
   return `seg-${String(index).padStart(6, "0")}.ndjson`;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 type SerializedProjectState = {
   projectId: string;
   target: string;
@@ -235,10 +237,10 @@ function collectEventHashes(e: EventRecord): string[] {
   } else if (e.type === "TurnCompleted") {
     if (typeof d.responseDigest === "string") hashes.push(d.responseDigest);
   } else if (["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type)) {
-    if ((d.data as any).packaged) hashes.push(String(d.digest));
+    if (isRecord(d.data) && d.data.packaged) hashes.push(String(d.digest));
   } else if (publicationEvents.includes(e.type) || e.type === "EpistemicNodeRecorded") {
-    if (e.type === "LibraryAttachmentRegistered" && !(d.data as any).materialKind)
-      hashes.push(String((d.data as any).pdfDigest));
+    if (e.type === "LibraryAttachmentRegistered" && isRecord(d.data) && !d.data.materialKind)
+      hashes.push(String(d.data.pdfDigest));
     if (typeof d.digest === "string") hashes.push(d.digest);
   }
   return hashes;
