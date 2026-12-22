@@ -89,6 +89,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         return;
       }
       this.onWireSink?.("in", pkt);
+      // JSON that is not an object (null, a number, a string, an array) is not a JSON-RPC message: ignore it.
+      if (typeof pkt !== "object" || pkt === null) return;
       if (pkt.id != null && !pkt.method) {
         const entry = this.pending.get(Number(pkt.id));
         if (entry) {
@@ -168,7 +170,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
 
   private handleNotificationOrRequest(pkt: Wire) {
     const turn = this.activeTurn;
-    const method = pkt.method || "";
+    // A method that is not a string matches no handler (it used to crash endsWith below).
+    const method = typeof pkt.method === "string" ? pkt.method : "";
     if (method === "item/agentMessage/delta" && turn) {
       const delta = String(pkt.params?.delta || "");
       if (delta) {
@@ -277,7 +280,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       return;
     }
     if (pkt.id != null) {
-      this.send({ id: pkt.id, error: { code: -32601, message: "Client does not support " + method } });
+      this.send({ id: pkt.id, error: { code: -32601, message: "Client does not support " + String(pkt.method) } });
     }
   }
 

@@ -632,3 +632,52 @@ test("R1 (#61): ACP model discovery reads odd initialize and session/new replies
     { id: "m1", label: "1", isDefault: true },
   ]);
 });
+
+test("R1 (#61): a null line from an ACP agent is ignored instead of crashing the host", async t => {
+  const { script } = fakeAgent(t, {
+    rpc: {
+      initialize: { before: ["null"], result: {} },
+      "session/new": { result: { sessionId: "s-null" } },
+      "session/prompt": {
+        before: ["null", update({ sessionUpdate: "agent_message_chunk", content: { text: "ok" } })],
+        result: { stopReason: "end_turn" },
+      },
+    },
+  });
+  const acp = new AcpTransport(script, [], process.env);
+  t.after(() => acp.close());
+  assert.equal((await acp.start(os.tmpdir(), null, "supervised")).remoteSessionId, "s-null");
+  const { opts, rec } = turnOptions([]);
+  assert.deepEqual(await acp.runTurn(opts), { outcome: "completed", text: "ok" });
+  assert.ok(rec.wireIn.includes(null), "the null line still reaches the wire log");
+});
+
+test("R1 (#61): a null line or a non-string method from Codex is ignored instead of crashing the host", async t => {
+  const { script } = fakeAgent(t, {
+    rpc: {
+      initialize: { before: ["null"], result: {} },
+      "thread/start": { result: { thread: { id: "th-null" } } },
+      "turn/start": {
+        result: { turn: { id: "1" } },
+        after: [
+          "null",
+          line({ jsonrpc: "2.0", id: 5, method: 5 }),
+          line({ jsonrpc: "2.0", method: ["item/agentMessage/delta"], params: { delta: "not a method" } }),
+          line({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { delta: "ok" } }),
+          50,
+          line({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { status: "completed" } } }),
+        ],
+      },
+    },
+  });
+  const codex = new CodexAppServerTransport(script, [], process.env);
+  t.after(() => codex.close());
+  assert.equal((await codex.start(os.tmpdir(), null, "supervised")).remoteSessionId, "th-null");
+  const { opts, rec } = turnOptions([]);
+  const res = await codex.runTurn(opts);
+  assert.equal(res.outcome, "completed");
+  assert.equal(res.text, "ok");
+  assert.ok(rec.wireIn.includes(null), "the null line still reaches the wire log");
+  // A request whose method is not a string gets the same "not supported" error as an unknown method.
+  assert.deepEqual(replyTo(rec.wireOut, 5), { error: { code: -32601, message: "Client does not support 5" } });
+});

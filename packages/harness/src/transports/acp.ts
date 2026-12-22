@@ -112,6 +112,8 @@ export class AcpTransport implements HarnessTransportHandle {
         return;
       }
       this.onWireSink?.("in", pkt);
+      // JSON that is not an object (null, a number, a string, an array) is not a JSON-RPC message: ignore it.
+      if (typeof pkt !== "object" || pkt === null) return;
       if (pkt.id != null && !pkt.method) {
         const entry = this.pending.get(Number(pkt.id));
         if (entry) {
