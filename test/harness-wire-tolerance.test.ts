@@ -297,7 +297,12 @@ test("R1 (#61): Codex transport reads odd items, diffs, errors, usage and approv
           line({ jsonrpc: "2.0", id: 999, result: {} }),
           150,
           notify("turn/completed", {
-            turn: { status: "failed", error: "str", usage: { input_tokens: "2", inputTokens: 3, output_tokens: 4 } },
+            turn: {
+              status: "failed",
+              error: "str",
+              // "9" is not a number: it is left out (before R1 it was passed on as the CLI wrote it).
+              usage: { input_tokens: "2", inputTokens: 3, output_tokens: 4, totalTokens: "9" },
+            },
           }),
         ],
       },
