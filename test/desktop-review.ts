@@ -379,7 +379,7 @@ try {
       return true;
     };
     await screen().run("rejectHold", { reason: "wrong input revision" });
-    await screen().run("click", `project-item-${opened.projectId}`);
+    await screen().run("click", `project-select-${opened.projectId}`);
     s = await screen().state(
       s => s.decisionHold === null && s.status.some((t: string) => t.includes("not sent because you switched project")),
       "held decision dropped with a notice",
