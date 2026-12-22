@@ -9,6 +9,19 @@ import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
 import { spawnHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
+import { arrayOrNull, field, isRecord } from "./json-field.ts";
+
+// Model catalogs come from vendor CLIs and their cache files, whose formats change between versions. Nothing is
+// validated up front: each value stays `unknown` and is read with `field()`, and a missing or differently typed field
+// falls back as it always has.
+//
+// - `~/.codex/models_cache.json`: `{ models: [{ slug, display_name?, description?, visibility?, priority?,
+//   supported_reasoning_levels?: [{ effort } | string], default_reasoning_level?, additional_speed_tiers? }] }`.
+// - Codex app-server `model/list` result: `{ data | models: [{ id | model | slug, displayName | display_name | name?,
+//   description?, supportedReasoningEfforts?: [{ reasoningEffort | effort } | string] }] }`.
+// - ACP `session/new` result: `{ models?: { currentModelId?, availableModels?: [{ modelId | id, name | label?,
+//   description?, reasoningEfforts?, thinkingVariants?, contextWindow (and spellings)? }] }, configOptions?: [{ id?,
+//   category?, options?: [{ value | id, name | label? }] }] }`.
 
 export type DiscoverModelsOptions = {
   keychain?: KeychainBackend | null;
@@ -61,25 +74,29 @@ function readCodexModelsCache(homeDir: string): DiscoveredModel[] | null {
   const file = path.join(homeDir, ".codex", "models_cache.json");
   if (!fs.existsSync(file)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!Array.isArray(raw?.models) || raw.models.length === 0) return null;
-    const visible = raw.models
-      .filter((m: any) => m && typeof m.slug === "string" && m.visibility !== "hide")
-      .sort((a: any, b: any) => Number(a.priority ?? 999) - Number(b.priority ?? 999));
+    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    const cached = arrayOrNull(field(raw, "models"));
+    if (!cached || cached.length === 0) return null;
+    const visible = cached
+      .filter(isRecord)
+      .filter(m => typeof m.slug === "string" && m.visibility !== "hide")
+      .sort((a, b) => Number(a.priority ?? 999) - Number(b.priority ?? 999));
     if (visible.length === 0) return null;
     const out: DiscoveredModel[] = [
       { id: "", label: "Codex Default", isDefault: true },
-      ...visible.map((m: any) => {
-        const efforts = Array.isArray(m.supported_reasoning_levels)
-          ? m.supported_reasoning_levels.map((r: any) => String(r?.effort || r || "").trim()).filter(Boolean)
-          : undefined;
+      ...visible.map(m => {
+        const efforts = arrayOrNull(m.supported_reasoning_levels)
+          ?.map(r => String(field(r, "effort") || r || "").trim())
+          .filter(Boolean);
+        const description = m.description;
+        const defaultReasoning = m.default_reasoning_level;
         return {
           id: String(m.slug),
           label: String(m.display_name || m.slug),
-          ...(typeof m.description === "string" ? { description: m.description } : {}),
+          ...(typeof description === "string" ? { description } : {}),
           ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-          ...(typeof m.default_reasoning_level === "string" ? { defaultReasoning: m.default_reasoning_level } : {}),
-          supportsFast: Array.isArray(m.additional_speed_tiers) && m.additional_speed_tiers.includes("fast"),
+          ...(typeof defaultReasoning === "string" ? { defaultReasoning } : {}),
+          supportsFast: arrayOrNull(m.additional_speed_tiers)?.includes("fast") ?? false,
         };
       }),
     ];
@@ -120,27 +137,40 @@ async function queryCodexAppServerModels(
     child.on("close", () => finish(null));
     rl.on("line", line => {
       try {
-        const msg = JSON.parse(line);
-        if (msg.id === 1 && !msg.error) {
+        const msg: unknown = JSON.parse(line);
+        const id = field(msg, "id");
+        if (id === 1 && !field(msg, "error")) {
           send({ jsonrpc: "2.0", method: "initialized" });
           send({ jsonrpc: "2.0", id: 2, method: "model/list", params: { limit: 40 } });
-        } else if (msg.id === 2) {
-          const items = msg.result?.data ?? msg.result?.models ?? [];
-          if (!Array.isArray(items) || items.length === 0) return finish(null);
+        } else if (id === 2) {
+          const items = arrayOrNull(field(msg, "result", "data") ?? field(msg, "result", "models") ?? []);
+          if (!items || items.length === 0) return finish(null);
+          // An entry of null or undefined made this reply unreadable before R1 (#61): it is ignored, as it was then.
+          if (items.some(m => m == null)) return;
           const models: DiscoveredModel[] = [
             { id: "", label: "Codex Default", isDefault: true },
-            ...items.map((m: any) => ({
-              id: String(m.id || m.model || m.slug),
-              label: String(m.displayName || m.display_name || m.name || m.id || m.model),
-              ...(typeof m.description === "string" ? { description: m.description } : {}),
-              ...(Array.isArray(m.supportedReasoningEfforts)
-                ? {
-                    reasoningEfforts: m.supportedReasoningEfforts
-                      .map((e: any) => String(e?.reasoningEffort || e?.effort || e || ""))
-                      .filter(Boolean),
-                  }
-                : {}),
-            })),
+            ...items.map(m => {
+              const description = field(m, "description");
+              const efforts = arrayOrNull(field(m, "supportedReasoningEfforts"));
+              return {
+                id: String(field(m, "id") || field(m, "model") || field(m, "slug")),
+                label: String(
+                  field(m, "displayName") ||
+                    field(m, "display_name") ||
+                    field(m, "name") ||
+                    field(m, "id") ||
+                    field(m, "model"),
+                ),
+                ...(typeof description === "string" ? { description } : {}),
+                ...(efforts
+                  ? {
+                      reasoningEfforts: efforts
+                        .map(e => String(field(e, "reasoningEffort") || field(e, "effort") || e || ""))
+                        .filter(Boolean),
+                    }
+                  : {}),
+              };
+            }),
           ];
           finish(models);
         }
@@ -174,57 +204,57 @@ function queryOpenCodeModels(executable: string, env: NodeJS.ProcessEnv): Discov
   return [{ id: "", label: "OpenCode Default", isDefault: true }, ...unique.map(id => ({ id, label: id }))];
 }
 
-function extractContextWindow(m: any): number | undefined {
+function extractContextWindow(m: unknown): number | undefined {
   const raw =
-    m?.contextWindow ??
-    m?.context_window ??
-    m?.maxContextTokens ??
-    m?.max_context_tokens ??
-    m?.contextLength ??
-    m?.context_length ??
-    m?.meta?.contextWindow ??
-    m?.meta?.context_window;
+    field(m, "contextWindow") ??
+    field(m, "context_window") ??
+    field(m, "maxContextTokens") ??
+    field(m, "max_context_tokens") ??
+    field(m, "contextLength") ??
+    field(m, "context_length") ??
+    field(m, "meta", "contextWindow") ??
+    field(m, "meta", "context_window");
   const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
   return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 }
 
 export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: unknown): HarnessModelsResult {
-  const result = (sessionResult && typeof sessionResult === "object" ? sessionResult : {}) as any;
+  const configOptions = arrayOrNull(field(sessionResult, "configOptions"));
   const models: DiscoveredModel[] = [{ id: "", label: `${profile.name} Default`, isDefault: true }];
   const seen = new Set<string>([""]);
   let sharedEfforts: string[] | undefined;
   let sharedThinking: string[] | undefined;
 
-  if (Array.isArray(result.configOptions)) {
-    for (const opt of result.configOptions) {
-      const idStr = String(opt?.id || "");
-      const cat = String(opt?.category || "");
-      if ((cat === "thought_level" || /reason|effort/i.test(idStr)) && Array.isArray(opt.options)) {
-        sharedEfforts = opt.options.map((o: any) => String(o?.value || o?.id || "")).filter(Boolean);
+  if (configOptions) {
+    for (const opt of configOptions) {
+      const idStr = String(field(opt, "id") || "");
+      const cat = String(field(opt, "category") || "");
+      const options = arrayOrNull(field(opt, "options"));
+      if ((cat === "thought_level" || /reason|effort/i.test(idStr)) && options) {
+        sharedEfforts = options.map(o => String(field(o, "value") || field(o, "id") || "")).filter(Boolean);
       }
-      if (/think/i.test(idStr) && Array.isArray(opt.options)) {
-        sharedThinking = opt.options.map((o: any) => String(o?.name || o?.value || o?.id || "")).filter(Boolean);
+      if (/think/i.test(idStr) && options) {
+        sharedThinking = options
+          .map(o => String(field(o, "name") || field(o, "value") || field(o, "id") || ""))
+          .filter(Boolean);
       }
     }
   }
 
-  const avail = result.models?.availableModels;
-  const currentId = String(result.models?.currentModelId || "").trim();
-  const pushModel = (m: any, rawId: string, rawLabel: string) => {
+  const avail = arrayOrNull(field(sessionResult, "models", "availableModels"));
+  const currentId = String(field(sessionResult, "models", "currentModelId") || "").trim();
+  const pushModel = (m: unknown, rawId: string, rawLabel: string) => {
     const id = rawId.trim();
     if (!id || seen.has(id)) return;
     seen.add(id);
     const ctx = extractContextWindow(m);
-    const modelEfforts = Array.isArray(m?.reasoningEfforts)
-      ? m.reasoningEfforts.map(String).filter(Boolean)
-      : sharedEfforts;
-    const modelThinking = Array.isArray(m?.thinkingVariants)
-      ? m.thinkingVariants.map(String).filter(Boolean)
-      : sharedThinking;
+    const modelEfforts = arrayOrNull(field(m, "reasoningEfforts"))?.map(String).filter(Boolean) ?? sharedEfforts;
+    const modelThinking = arrayOrNull(field(m, "thinkingVariants"))?.map(String).filter(Boolean) ?? sharedThinking;
+    const description = field(m, "description");
     models.push({
       id,
       label: rawLabel.trim() || id,
-      ...(typeof m?.description === "string" && m.description.trim() ? { description: m.description.trim() } : {}),
+      ...(typeof description === "string" && description.trim() ? { description: description.trim() } : {}),
       ...(id === currentId ? { isDefault: true } : {}),
       ...(ctx ? { contextWindow: ctx } : {}),
       ...(modelEfforts && modelEfforts.length > 0 ? { reasoningEfforts: modelEfforts } : {}),
@@ -232,17 +262,20 @@ export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: un
     });
   };
 
-  if (Array.isArray(avail)) {
+  if (avail) {
     for (const m of avail) {
-      pushModel(m, String(m?.modelId || m?.id || ""), String(m?.name || m?.label || m?.modelId || m?.id || ""));
+      const modelId = field(m, "modelId") || field(m, "id");
+      pushModel(m, String(modelId || ""), String(field(m, "name") || field(m, "label") || modelId || ""));
     }
   }
 
-  if (Array.isArray(result.configOptions)) {
-    for (const opt of result.configOptions) {
-      if ((opt?.category === "model" || opt?.id === "model") && Array.isArray(opt.options)) {
-        for (const o of opt.options) {
-          pushModel(o, String(o?.value || o?.id || ""), String(o?.name || o?.label || o?.value || o?.id || ""));
+  if (configOptions) {
+    for (const opt of configOptions) {
+      const options = arrayOrNull(field(opt, "options"));
+      if ((field(opt, "category") === "model" || field(opt, "id") === "model") && options) {
+        for (const o of options) {
+          const value = field(o, "value") || field(o, "id");
+          pushModel(o, String(value || ""), String(field(o, "name") || field(o, "label") || value || ""));
         }
       }
     }
@@ -318,21 +351,23 @@ async function queryAcpModels(
 
     rl.on("line", line => {
       try {
-        const msg = JSON.parse(line);
-        if (msg.id === 1) {
-          if (msg.error) {
-            const em = String(msg.error.message || "");
+        const msg: unknown = JSON.parse(line);
+        const id = field(msg, "id");
+        const error = field(msg, "error");
+        if (id === 1) {
+          if (error) {
+            const em = String(field(error, "message") || "");
             return finish(defaultOnly(profile, /auth|login|unauth/i.test(em) ? "auth_required" : "default_only", em));
           }
           send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
-        } else if (msg.id === 2) {
-          if (msg.error) {
-            const em = String(msg.error.message || "");
+        } else if (id === 2) {
+          if (error) {
+            const em = String(field(error, "message") || "");
             return finish(
               defaultOnly(profile, /auth|login|unauth|-32000/i.test(em) ? "auth_required" : "default_only", em),
             );
           }
-          finish(parseAcpSessionModels(profile, msg.result));
+          finish(parseAcpSessionModels(profile, field(msg, "result")));
         }
       } catch {
         // Not a JSON-RPC line (for example a log line): ignore it and wait for the next one.

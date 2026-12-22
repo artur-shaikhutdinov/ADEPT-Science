@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { UnavailableModelEntry } from "../../contracts/src/index.ts";
+import { field } from "./json-field.ts";
 
 export type ModelHealthBucket = {
   lastVerifiedModel: string | null;
@@ -19,14 +20,22 @@ const DEFAULT_UNAVAILABLE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 /**
  * Computes a non-secret account key for Codex from ~/.codex/auth.json (without exposing tokens).
+ * The file is Codex's own, so its fields are read without validation: `auth_mode` (or `authMode`), and the first of
+ * `tokens.account_id`, `account_id`, `user.email` and `email` that is set.
  */
 export function resolveCodexAccountKey(homeDir: string): string {
   const authPath = path.join(homeDir, ".codex", "auth.json");
   try {
     if (fs.existsSync(authPath)) {
-      const raw = JSON.parse(fs.readFileSync(authPath, "utf8")) as Record<string, any>;
-      const mode = String(raw?.auth_mode || raw?.authMode || "default");
-      const sub = String(raw?.tokens?.account_id || raw?.account_id || raw?.user?.email || raw?.email || mode);
+      const raw: unknown = JSON.parse(fs.readFileSync(authPath, "utf8"));
+      const mode = String(field(raw, "auth_mode") || field(raw, "authMode") || "default");
+      const sub = String(
+        field(raw, "tokens", "account_id") ||
+          field(raw, "account_id") ||
+          field(raw, "user", "email") ||
+          field(raw, "email") ||
+          mode,
+      );
       const digest = createHash("sha256").update(`${mode}:${sub}`).digest("hex").slice(0, 12);
       return `${mode}:${digest}`;
     }
