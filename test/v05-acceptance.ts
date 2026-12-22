@@ -204,6 +204,8 @@ try {
         s.inlineApprovalIds.length === 0 &&
         s.approvalRecords.includes(`${railApprovalId}:allow-once`) &&
         s.streamText.includes("APPROVED:allow_once") &&
+        // The reply is shown before the turn ends; until then the composer has no Send button for the next step.
+        s.hasSendButton &&
         !s.alert,
       "Needs You Allow once resolved approval cleanly, and the chat keeps a record",
     );

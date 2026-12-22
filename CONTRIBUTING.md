@@ -72,9 +72,10 @@ retry it until it passes and stay silent.
   and app, and `src/`, `scripts/` and `test/`, has its own `tsconfig.json` with project references, and the root
   `tsconfig.json` lists them all. Strictness is raised the same way as the lint rules: a project that reached it sets
   `"strict": true` in its own `tsconfig.json` (now every package and `apps/desktop`), so CI fails if it regresses.
-  Such a project also moves the lint rules above to `error`: `no-empty` is an error in all of them, and
-  `typescript/no-explicit-any` in all but `harness`, which still has `any` to replace. A new folder of TypeScript
-  files needs a project of its own, or it is not checked. `tsc -b` writes only declarations, to
+  Such a project also moves the lint rules above to `error`: `no-empty` and `typescript/no-explicit-any` are errors in
+  all of them. Output from vendor CLIs and the files they write is untrusted and changes between versions: parse it
+  as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without casting it to a type. A
+  new folder of TypeScript files needs a project of its own, or it is not checked. `tsc -b` writes only declarations, to
   `node_modules/.cache/tsc`; nothing reads them at runtime.
 
 ## Pull requests
