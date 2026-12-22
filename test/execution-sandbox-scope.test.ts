@@ -8,6 +8,7 @@ import {
   ADEPT_SCOPE_SLICE,
   classifyScopedExit,
   LINUX_WRAPPER_TASKS,
+  needsOomConfirmation,
   isScopeStartedLine,
   probeResourceScope,
   ResourceScopeMonitor,
@@ -84,7 +85,6 @@ test("probe enforces the caps only after reading the limits back from a real sco
   for (const want of [
     "--user",
     "--scope",
-    "--collect",
     `--slice=${ADEPT_SCOPE_SLICE}`,
     "MemoryMax=64M",
     "MemorySwapMax=0",
@@ -93,7 +93,8 @@ test("probe enforces the caps only after reading the limits back from a real sco
   ]) {
     assert.ok(args.includes(want), "probe passes " + want);
   }
-  assert.ok(!args.includes("--quiet"), "the scope-started marker must stay on");
+  assert.ok(!args.includes("--quiet"), "the scope-started line must stay on");
+  assert.ok(!args.includes("--collect"), "--collect would drop systemd's Result=oom-kill");
 });
 
 test("probe degrades with a precise reason", () => {
@@ -219,7 +220,6 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
   for (const want of [
     "--user",
     "--scope",
-    "--collect",
     `--slice=${ADEPT_SCOPE_SLICE}`,
     "MemoryMax=256M",
     "MemorySwapMax=0",
@@ -380,6 +380,13 @@ test("scoped exits are classified conservatively", () => {
   assert.equal(oom?.kind, "mem-limit");
   assert.match((oom as { reason: string }).reason, /maxMemoryMiB=64, cgroup oom_kill=2/);
   assert.equal(kind({ signal: "SIGKILL" })?.kind, "unexplained-sigkill");
+  const bySystemd = kind({ signal: "SIGKILL", observation: obs({ systemdOomKill: true }) });
+  assert.equal(bySystemd?.kind, "mem-limit");
+  assert.match((bySystemd as { reason: string }).reason, /maxMemoryMiB=64, systemd Result=oom-kill\)$/);
+  assert.equal(needsOomConfirmation(obs(), "SIGKILL", false), true);
+  assert.equal(needsOomConfirmation(obs(), "SIGKILL", true), false);
+  assert.equal(needsOomConfirmation(obs(), null, false), false);
+  assert.equal(needsOomConfirmation(obs({ started: false }), "SIGKILL", false), false);
   // A kill the host sent itself is never blamed on the payload.
   assert.equal(kind({ signal: "SIGKILL", hostKilled: true, observation: obs({ oomKills: 1 }) }), null);
   const proc = kind({ exitCode: 3, observation: obs({ pidsMaxHits: 1 }) });

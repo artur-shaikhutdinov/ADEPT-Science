@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 
 /** Slice that holds every ADEPT scope (a child of the user manager's app.slice). */
 export const ADEPT_SCOPE_SLICE = "app-adept.slice";
@@ -100,9 +100,11 @@ export function scopeLimits(maxMemoryMiB: number, maxProcesses: number): ScopeLi
  */
 export function systemdRunScopeArgs(unit: string, maxMemoryMiB: number, tasksMax: number): string[] {
   return [
+    // No --collect: it unloads an OOM-killed unit at once, and systemd's Result=oom-kill is the one reliable OOM
+    // record (the scope's own memory.events often disappears with the cgroup before the host can read it).
+    // Scopes that end normally are unloaded anyway; an OOM-killed one is reset by confirmOomKill().
     "--user",
     "--scope",
-    "--collect",
     `--slice=${ADEPT_SCOPE_SLICE}`,
     `--unit=${unit}`,
     "-p",
@@ -191,6 +193,8 @@ export type ScopeObservation = {
   oomKills: number;
   /** Highest `pids.events` `max` seen (fork or thread creation refused at TasksMax). */
   pidsMaxHits: number;
+  /** systemd recorded `Result=oom-kill` for the unit (see confirmOomKill). */
+  systemdOomKill?: boolean;
 };
 
 type FsLike = Pick<typeof fs, "readFileSync" | "existsSync" | "watch">;
@@ -328,14 +332,66 @@ export class ResourceScopeMonitor {
   }
 }
 
-/** SIGKILL every process of a scope by unit name (safe against PID reuse after a host restart). */
+/**
+ * SIGKILL every process of a scope by unit name (safe against PID reuse after a host restart), then clear the
+ * unit if it was left failed (an OOM kill).
+ */
 export function killScopeUnit(unit: string): boolean {
   if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return false;
   const res = spawnSync("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], {
     stdio: "ignore",
     timeout: 3000,
   });
+  spawnSync("systemctl", ["--user", "reset-failed", unit], { stdio: "ignore", timeout: 3000 });
   return res.status === 0;
+}
+
+/** True when the run's end may have been an OOM kill that has to be confirmed with systemd. */
+export function needsOomConfirmation(obs: ScopeObservation, signal: string | null, hostKilled: boolean): boolean {
+  return obs.started && !obs.violation && signal === "SIGKILL" && !hostKilled;
+}
+
+function systemctlShow(unit: string): Promise<Record<string, string>> {
+  return new Promise(resolve => {
+    execFile(
+      "systemctl",
+      ["--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "Result"],
+      { encoding: "utf8", timeout: 2000 },
+      (_err, stdout) => {
+        const props: Record<string, string> = {};
+        for (const line of String(stdout ?? "").split("\n")) {
+          const i = line.indexOf("=");
+          if (i > 0) props[line.slice(0, i)] = line.slice(i + 1).trim();
+        }
+        resolve(props);
+      },
+    );
+  });
+}
+
+/**
+ * Waits (up to `timeoutMs`) for systemd to finish the unit after an unexplained SIGKILL and reports whether it
+ * recorded `Result=oom-kill`; then clears the failed unit. Measured: 60/60 OOM kills were recorded 100 ms after
+ * the child closed, only 24/60 at the moment it closed.
+ */
+export async function confirmOomKill(unit: string, timeoutMs = 1500): Promise<boolean> {
+  if (!/^adept-[A-Za-z0-9._-]+\.scope$/.test(unit)) return false;
+  const deadline = Date.now() + timeoutMs;
+  let oom = false;
+  for (;;) {
+    const p = await systemctlShow(unit);
+    if (p.Result === "oom-kill") {
+      oom = true;
+      break;
+    }
+    const settled = p.LoadState === "not-found" || p.ActiveState === "inactive" || p.ActiveState === "failed";
+    if (settled || !p.LoadState || Date.now() > deadline) break;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  await new Promise<void>(resolve =>
+    execFile("systemctl", ["--user", "reset-failed", unit], { timeout: 2000 }, () => resolve()),
+  );
+  return oom;
 }
 
 export type ScopedExitVerdict =
@@ -372,10 +428,14 @@ export function classifyScopedExit(input: {
     };
   }
   if (signal === "SIGKILL" && !hostKilled) {
-    if (obs.oomKills > 0) {
+    if (obs.oomKills > 0 || obs.systemdOomKill) {
+      const evidence = [
+        ...(obs.oomKills > 0 ? [`cgroup oom_kill=${obs.oomKills}`] : []),
+        ...(obs.systemdOomKill ? ["systemd Result=oom-kill"] : []),
+      ];
       return {
         kind: "mem-limit",
-        reason: `Resource limit exceeded: mem-limit (maxMemoryMiB=${input.maxMemoryMiB}, cgroup oom_kill=${obs.oomKills})`,
+        reason: `Resource limit exceeded: mem-limit (maxMemoryMiB=${input.maxMemoryMiB}, ${evidence.join(", ")})`,
       };
     }
     return {

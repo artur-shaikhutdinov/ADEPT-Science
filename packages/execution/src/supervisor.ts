@@ -18,7 +18,15 @@ import {
 import type { Project } from "../../storage/src/index.ts";
 import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
-import { classifyScopedExit, killScopeUnit, procCapNote, ResourceScopeMonitor } from "./resource-scope.ts";
+import {
+  classifyScopedExit,
+  confirmOomKill,
+  killScopeUnit,
+  needsOomConfirmation,
+  procCapNote,
+  ResourceScopeMonitor,
+  type ScopeObservation,
+} from "./resource-scope.ts";
 
 const CHUNK_FLUSH_BYTES = 32 * 1024;
 
@@ -466,13 +474,15 @@ export class ScriptSupervisor {
     run.timeoutTimer.unref();
 
     let finalized = false;
-    const finalize = (exitCode: number | null, signal: NodeJS.Signals | null, spawnErr?: Error) => {
+    const finalize = (
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+      spawnErr?: Error,
+      observation?: ScopeObservation,
+    ) => {
       if (finalized) return;
       finalized = true;
       if (run.timeoutTimer) clearTimeout(run.timeoutTimer);
-      const scope = run.scopeMonitor?.finish();
-      if (scope?.leftover.length) onOutput("stderr", scope.leftover);
-      const observation = scope?.observation;
       try {
         this.flushStream(run, "stdout", true);
         this.flushStream(run, "stderr", true);
@@ -563,8 +573,26 @@ export class ScriptSupervisor {
       resolveDone();
     };
 
-    child.on("error", err => finalize(null, null, err));
-    child.on("close", (code, sig) => finalize(code, sig));
+    // Ends the scope monitor once; its observation goes into the terminal record.
+    const finishScope = (): ScopeObservation | undefined => {
+      const scope = run.scopeMonitor?.finish();
+      if (scope?.leftover.length) onOutput("stderr", scope.leftover);
+      return scope?.observation;
+    };
+    child.on("error", err => finalize(null, null, err, finishScope()));
+    child.on("close", (code, sig) => {
+      const observation = finishScope();
+      const unit = spawnSpec.resourceScope?.unit;
+      if (!unit || !observation || !needsOomConfirmation(observation, sig, run.hostKilled)) {
+        finalize(code, sig, undefined, observation);
+        return;
+      }
+      // An unexplained SIGKILL: ask systemd whether it was the OOM killer before recording the outcome.
+      void confirmOomKill(unit).then(
+        oom => finalize(code, sig, undefined, { ...observation, systemdOomKill: oom }),
+        () => finalize(code, sig, undefined, observation),
+      );
+    });
 
     return {
       attemptId: spec.attemptId,

@@ -9,7 +9,7 @@ import {
   type ScriptRuntime,
 } from "../../contracts/src/index.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
-import { classifyScopedExit, ResourceScopeMonitor } from "./resource-scope.ts";
+import { classifyScopedExit, confirmOomKill, needsOomConfirmation, ResourceScopeMonitor } from "./resource-scope.ts";
 import { cleanupDirectory } from "./snapshot.ts";
 
 export type SandboxedScriptRunOptions = {
@@ -159,12 +159,15 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         reject(err);
       });
 
-      child.on("close", (code, sig) => {
+      child.on("close", async (code, sig) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         const scope = scopeMonitor?.finish();
         if (scope?.leftover.length) onChunk(stderrChunks, scope.leftover);
+        if (scope && spec.resourceScope && needsOomConfirmation(scope.observation, sig, hostKilled)) {
+          scope.observation.systemdOomKill = await confirmOomKill(spec.resourceScope.unit).catch(() => false);
+        }
         const verdict =
           scope && !timedOut && !outputLimitExceeded
             ? classifyScopedExit({
