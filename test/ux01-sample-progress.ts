@@ -26,6 +26,21 @@ try {
   try {
     const idle = (s: View) =>
       s.tutorials?.length === 3 && s.tutorials.every((t: Card) => t.disabled === false && !t.busy && t.stage === null);
+    // Run at 1024 px, the window size of the Windows CI runner. There the Projects panel is an overlay that closes on
+    // select while the inspector is open (opening a sample opens the inspector), and the driver reads the active project
+    // from that panel. So dock the panel, with the inspector closed, before each use of its rows.
+    const layout = await win.run("setContentSize", [1024, 740]);
+    assert.ok(layout.viewportWidth >= 1000 && layout.viewportWidth < 1280, "medium width: " + layout.viewportWidth);
+    const dockRail = async () => {
+      if ((await win.run("read")).rightRailVisible) await win.run("click", "toggle-right-rail");
+      if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
+      await win.state(s => s.leftRailVisible && !s.rightRailVisible, "Projects panel docked, inspector closed");
+    };
+    const clickRow = async (testId: string) => {
+      await dockRail();
+      await win.run("click", testId);
+    };
+    await dockRail();
     const start = await win.state(s => idle(s) && s.activeProject, "welcome with idle tutorials");
     const userProject = start.activeProject;
     await win.run("click", "lang-en");
@@ -57,7 +72,7 @@ try {
 
     // 2. Oscillator on a fresh host: real stages reach the card; the other Open buttons and the isolated oscillator run
     //    are blocked; Verify and Import data stay usable.
-    await win.run("click", "project-select-" + userProject);
+    await clickRow("project-select-" + userProject);
     await win.state(s => s.activeProject === userProject && idle(s), "back to the empty project");
     await win.run("click", "btn-open-sample-project");
     const computing = await win.state(
@@ -78,7 +93,7 @@ try {
     assert.deepEqual(menu.runOscillator, { disabled: true, reason: BLOCKED });
     await win.run("click", "btn-scientific-actions");
     // 3. The user moves on while it builds: switching to another project leaves the sample to finish in the background.
-    await win.run("click", "project-select-" + manuscriptProject);
+    await clickRow("project-select-" + manuscriptProject);
     const background = await win.state(s => s.sampleReadyNotice, "sample ready in the background");
     assert.equal(background.activeProject, manuscriptProject, "the sample did not take the window back");
     assert.ok(
@@ -87,6 +102,8 @@ try {
     );
     assert.equal(background.projectItems, 3, "the sample is listed");
     await win.run("click", "notice-open-sample");
+    // The attempt cards are in the inspector.
+    if (!(await win.run("read")).rightRailVisible) await win.run("click", "toggle-right-rail");
     const sample = await win.state(
       s => s.cards === 4 && s.streamText.includes("Harmonic Oscillator Sample"),
       "oscillator with its guided card",
@@ -105,7 +122,7 @@ try {
     const good = fs.readFileSync(marker, "utf8");
     fs.writeFileSync(marker, JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: false }));
     try {
-      await win.run("click", "project-select-" + userProject);
+      await clickRow("project-select-" + userProject);
       await win.state(s => s.activeProject === userProject && idle(s), "back to the empty project again");
       await win.run("click", "btn-open-sample-project");
       const failedOpen = await win.state(s => s.alert?.includes("Unmanaged sample"), "host error shown");
@@ -120,7 +137,7 @@ try {
 
     // 5. A closed sample reopened from Recent projects opens like its card: progress on the card, and a double click
     //    sends one host.sample.open, not two.
-    await win.run("click", "project-close-" + manuscriptProject);
+    await clickRow("project-close-" + manuscriptProject);
     await win.state(
       s =>
         s.activeProject === userProject &&
