@@ -2,6 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import path from "node:path";
+import {
+  countInlineLocale,
+  inlineLocaleByFile,
+  INLINE_LOCALE_KINDS,
+  type InlineLocaleCounts,
+} from "./web-inline-locale.ts";
 
 function placeholders(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
@@ -34,4 +40,60 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
     }
   }
   assert.deepEqual(violations, [], `Hardcoded English JSX labels found: ${violations.join(", ")}`);
+});
+
+// UX-10 (#81): strings that bypass the catalog may only go down. Each count is per file; a file not listed has none.
+// When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
+const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
+  // The (key, en) helper that passes catalog keys to Plot; a ternary on locale, not text.
+  "components/ComparisonPanel.tsx": { localeTernary: 1 },
+  "components/ComparisonRefresh.tsx": { ruTernary: 14, cyrillic: 20 },
+  "components/DataTableViewer/Workbench.tsx": { localeTernary: 2, inlinePair: 52, cyrillic: 52 },
+  "components/PaperConflict.tsx": { ruTernary: 9, cyrillic: 9 },
+  "components/PaperLibrary.tsx": { ruTernary: 32, cyrillic: 35 },
+  "components/Papers.tsx": { ruTernary: 68, cyrillic: 78 },
+  "components/PdfReader.tsx": { ruTernary: 11, cyrillic: 11 },
+  "components/ProvenanceGraph.tsx": { ruTernary: 21, cyrillic: 24 },
+  "components/ScientificPlot/Plot.tsx": { inlinePair: 21, cyrillic: 21 },
+  "components/ScientificWorkspace.tsx": { localeTernary: 1, inlinePair: 1, cyrillic: 1 },
+  "components/ZoteroBatch.tsx": { ruTernary: 14, cyrillic: 14 },
+  "components/ZoteroMaterials.tsx": { ruTernary: 14, cyrillic: 14 },
+  "components/ZoteroPanel.tsx": { ruTernary: 49, cyrillic: 47 },
+};
+
+test("UX-10: inline-locale strings never grow, per file (ratchet)", () => {
+  const actual = inlineLocaleByFile(path.resolve("apps/web/src"));
+  const problems: string[] = [];
+  for (const file of new Set([...Object.keys(actual), ...Object.keys(INLINE_LOCALE_BASELINE)])) {
+    for (const kind of INLINE_LOCALE_KINDS) {
+      const now = actual[file]?.[kind] ?? 0;
+      const allowed = INLINE_LOCALE_BASELINE[file]?.[kind] ?? 0;
+      if (now > allowed) problems.push(`${file}: ${kind} ${now} > ${allowed}; put the text in en.json/ru.json`);
+      if (now < allowed) problems.push(`${file}: ${kind} went down to ${now}; lower the baseline from ${allowed}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("UX-10: the inline-locale counter sees each form, also across lines, and skips className toggles", () => {
+  const n = (src: string) => countInlineLocale(src);
+  assert.deepEqual(n(`label: locale === "ru" ? "Да" : "Yes"`), {
+    localeTernary: 1,
+    ruTernary: 0,
+    inlinePair: 0,
+    cyrillic: 1,
+  });
+  assert.equal(n(`{props.locale === "ru"\n  ? "Импорт"\n  : "Import"}`).localeTernary, 1);
+  assert.equal(n(`className={props.locale === "ru" ? "active" : ""}`).localeTernary, 0);
+  // The ProvenanceGraph form this change removed: a ternary on locale over a hardcoded RU map.
+  const map = `const m = { question: "Вопрос", run: "Запуск" };\nreturn locale === "ru" ? m[kind] : kind;`;
+  assert.deepEqual(n(map), { localeTernary: 1, ruTernary: 0, inlinePair: 0, cyrillic: 2 });
+  assert.equal(n(`locale === "en" ? "Save" : "Сохранить"`).localeTernary, 1);
+  assert.equal(n(`locale !== "ru" ? "Save" : "Сохранить"`).localeTernary, 1);
+  assert.equal(n(`({ ru: "Да", en: "Yes" })[locale]`).cyrillic, 1);
+  assert.equal(n(`isRu ? "Да" : "Yes"`).ruTernary, 1);
+  assert.equal(n(`{locale === "ru" ? <b>Да</b> : <b>Yes</b>}`).cyrillic, 1);
+  assert.equal(n(`{ru ? "Сохранить" : "Save"} {ru\n ? "a" : "b"} x?.ru ?? y`).ruTernary, 2);
+  assert.equal(n(`t("Данные", "Data") + t("data.dataset") + at("a", "b")`).inlinePair, 1);
+  assert.equal(n(`// русский комментарий\nconst url = "https://example.org"; /* и тут */`).cyrillic, 0);
 });

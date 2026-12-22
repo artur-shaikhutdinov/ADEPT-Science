@@ -649,7 +649,14 @@ export function Desk({ children }) {
             {!current.compare && current.left.kind !== "manuscript" && (
               <button onClick={() => open(current.left, true)}>{t("stand.Compare")}</button>
             )}
-            <button onClick={() => show(!menu)}>•••</button>
+            <button
+              aria-label={t("a11y.moreActions")}
+              title={t("a11y.moreActions")}
+              aria-expanded={!!menu}
+              onClick={() => show(!menu)}
+            >
+              •••
+            </button>
           </div>
           {menu && (
             <div className="sc-row">
@@ -757,7 +764,7 @@ function Picker({ side, item, select }: any) {
       </strong>
       <div className="sc-row">
         <select
-          aria-label={side + " project"}
+          aria-label={t(side === "A" ? "stand.projectA" : "stand.projectB")}
           value={id}
           onChange={e => {
             set(e.target.value);
@@ -773,6 +780,7 @@ function Picker({ side, item, select }: any) {
         <input type="search" placeholder="ID · SHA-256" value={filter} onChange={e => search(e.target.value)} />
         {value ? (
           <select
+            aria-label={t(side === "A" ? "stand.artifactA" : "stand.artifactB")}
             data-testid={"pick-" + side}
             value={item ? keyOf(item) : ""}
             onChange={e => select(value.find(a => keyOf(a) === e.target.value))}
@@ -924,7 +932,12 @@ function TableOptions({ sides, apply, params, t }) {
   const [columns, mapColumns] = useState(params?.columns ?? null);
   function pair(k, onChange) {
     return [a, b].map((cols, i) => (
-      <select key={i} value={k[i]} onChange={e => onChange(k.map((v, j) => (j === i ? e.target.value : v)))}>
+      <select
+        key={i}
+        aria-label={t(i ? "stand.columnB" : "stand.columnA")}
+        value={k[i]}
+        onChange={e => onChange(k.map((v, j) => (j === i ? e.target.value : v)))}
+      >
         {cols.map(c => (
           <option value={c.id} key={c.id}>
             {c.label} · {c.id} {c.unit}
@@ -939,7 +952,13 @@ function TableOptions({ sides, apply, params, t }) {
       {keys.map((k, i) => (
         <div key={i} className="sc-row">
           {pair(k, v => change(keys.map((o, j) => (i === j ? v : o))))}
-          <button onClick={() => change(keys.filter((_, j) => i !== j))}>−</button>
+          <button
+            aria-label={t("stand.removeKey")}
+            title={t("stand.removeKey")}
+            onClick={() => change(keys.filter((_, j) => i !== j))}
+          >
+            −
+          </button>
         </div>
       ))}
       <div className="sc-row">
@@ -983,10 +1002,22 @@ function TableOptions({ sides, apply, params, t }) {
         {(columns ?? []).map((c, i) => (
           <div key={i} className="sc-row">
             {pair(c, v => mapColumns(columns.map((x, j) => (i === j ? v : x))))}
-            <button onClick={() => mapColumns(columns.filter((_, j) => j !== i))}>−</button>
+            <button
+              aria-label={t("stand.removeColumnPair")}
+              title={t("stand.removeColumnPair")}
+              onClick={() => mapColumns(columns.filter((_, j) => j !== i))}
+            >
+              −
+            </button>
           </div>
         ))}
-        <button onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}>+</button>
+        <button
+          aria-label={t("stand.addColumnPair")}
+          title={t("stand.addColumnPair")}
+          onClick={() => mapColumns([...(columns ?? []), [a[0].id, b[0].id]])}
+        >
+          +
+        </button>
         <button onClick={() => mapColumns(null)}>{t("stand.Automatic")}</button>
       </details>
       <div className="sc-row">
@@ -1120,16 +1151,13 @@ function Report({ refs }) {
             onClick={async () => {
               try {
                 const snapshot = await rpc("comparison.snapshot.create", { refs, query: params, confirmed });
-                setNotice(
-                  (locale === "ru" ? "Снимок A/B сохранён · " : "A/B snapshot saved · ") +
-                    snapshot.snapshotId.slice(0, 12),
-                );
+                setNotice(t("stand.snapshotSaved") + " · " + snapshot.snapshotId.slice(0, 12));
               } catch (e) {
                 setNotice(e.message);
               }
             }}
           >
-            {locale === "ru" ? "Сохранить снимок A/B" : "Save A/B snapshot"}
+            {t("stand.saveSnapshot")}
           </button>
         )}
         <button onClick={() => refresh(n => n + 1)}>{t("stand.Refresh")}</button>
@@ -1293,11 +1321,21 @@ function Rows({ table, t, rpc, apply, params }) {
           </table>
         )}
       </div>
-      <button disabled={offset === 0} onClick={() => page(offset - 100)}>
+      <button
+        aria-label={t("a11y.previousPage")}
+        title={t("a11y.previousPage")}
+        disabled={offset === 0}
+        onClick={() => page(offset - 100)}
+      >
         ←
       </button>{" "}
       {offset} / {table.counts.diff}{" "}
-      <button disabled={offset + 100 >= table.counts.diff} onClick={() => page(offset + 100)}>
+      <button
+        aria-label={t("a11y.nextPage")}
+        title={t("a11y.nextPage")}
+        disabled={offset + 100 >= table.counts.diff}
+        onClick={() => page(offset + 100)}
+      >
         →
       </button>
     </>

@@ -2,6 +2,7 @@ import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import type { ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
+import { translate } from "../i18n/index.ts";
 type Source = {
   revision: number;
   citationId: string;
@@ -316,7 +317,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           <button onClick={() => group(true)}>{ru ? "Выбрать несколько" : "Select multiple"}</button>
         )}
         <select
-          aria-label="Zotero item"
+          aria-label={translate(ru ? "ru" : "en", "zotero.itemSelect")}
           value={key}
           style={{ maxWidth: "100%" }}
           onChange={e => {
@@ -335,7 +336,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           ))}
         </select>
         <select
-          aria-label="ADEPT"
+          aria-label={translate(ru ? "ru" : "en", "zotero.citationSelect")}
           value={current}
           style={{ maxWidth: "100%" }}
           onChange={e => {

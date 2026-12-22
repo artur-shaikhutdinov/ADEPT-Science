@@ -432,6 +432,125 @@ try {
     await win.run("setZoom", 1.0);
     await win.run("click", "pill-run-R2");
     await win.state(s => s.canAccept, "R2 inspector open and ready to accept after zoom check");
+
+    // UX-03 / UX-04 (#81): on the main screen with R2 open and the inspector at its default width, in EN and RU: every
+    // visible control has an accessible name, the inspector tabs fit, keyboard focus draws a ring on the composer, and
+    // mouse focus looks as before. Checked at a wide and a medium window. A display that cannot give the wide one (the
+    // Windows CI runner is 1024 px wide) gets the medium one only; ADEPT_TEST_DISPLAY=1024x740 simulates it.
+    const sized = await win.run("read");
+    const a11y: Record<string, unknown> = {};
+    for (const size of [
+      [1440, 900],
+      [1024, 740],
+    ]) {
+      const reached = await win.run("resizeSettled", size);
+      const width: number = reached.viewportWidth;
+      assert.ok(width >= 1000 && width <= size[0], "window width: " + JSON.stringify(reached.contentSize));
+      if (a11y[width]) continue;
+      if (!reached.rightRailVisible) await win.run("click", "toggle-right-rail");
+      const measured: Record<string, unknown> = { height: reached.contentSize[1] };
+      for (const locale of ["en", "ru"]) {
+        // The language buttons are in the sidebar. Below 1280 px it lies over the center while the inspector is open:
+        // scan it open, then close it, so that the composer is really on screen for the focus checks.
+        if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
+        await win.state(s => s.leftRailVisible && s.rightRailVisible, "sidebar and inspector open");
+        await win.run("click", "lang-" + locale);
+        const at = `(${locale}, ${width} px)`;
+        const shown = await win.state(
+          s => s.connection === (locale === "ru" ? "Подключено" : "Connected") && s.canAccept,
+          "main screen with R2 " + at,
+        );
+        assert.equal(shown.leftRailOverlay, width < 1280, "sidebar over the center only at medium width " + at);
+        assert.ok(Math.abs(shown.inspectorWidth - 420) <= 1, `inspector at its default width: ${shown.inspectorWidth}`);
+        const unnamed = await win.run("a11yScan");
+        assert.deepEqual(unnamed, [], `unnamed controls ${at}: ${JSON.stringify(unnamed)}`);
+        if (shown.leftRailOverlay) {
+          await win.run("click", "toggle-left-rail");
+          await win.state(s => !s.leftRailVisible, "sidebar closed " + at);
+        }
+        // A tab that does not fit is cut off by the tab strip (tabsOverflowPx); a label that shrinks is cut off by its
+        // button (tabLabelsClipped). Both must be clear.
+        assert.ok(shown.tabsOverflowPx <= 2, `inspector tabs overflow by ${shown.tabsOverflowPx}px ${at}`);
+        assert.deepEqual(shown.tabLabelsClipped, [], "clipped inspector tab labels " + at);
+        const rings: Record<string, unknown> = {};
+        for (const id of ["composer-input", "composer-mode"]) {
+          const focus = await win.run("tabFocus", id);
+          const seen = `${id} ${at}: ${JSON.stringify(focus)}`;
+          assert.equal(focus.focusSource, "keyboard", "Tab is keyboard focus, " + seen);
+          assert.ok(focus.onTop && focus.focusVisible, "focused by Tab and not covered, " + seen);
+          const ring = id === "composer-input" ? focus.island : focus.own;
+          assert.ok(ring && ring.width >= 2 && !ring.clippedBy, "a whole focus ring, " + seen);
+          rings[id] = ring;
+        }
+        measured[locale] = { unnamed: unnamed.length, tabsOverflowPx: shown.tabsOverflowPx, rings };
+      }
+
+      // The checks above can fail at this size: a label too long for the strip and a control without a name are both
+      // reported, and both are clear again afterwards.
+      const { previous } = await win.run("setTabLabel", {
+        id: "tab-evidence",
+        text: "Evidence, results, checks, figures and provenance of every run",
+      });
+      const long = await win.run("read");
+      assert.ok(
+        long.tabsOverflowPx > 2 || long.tabLabelsClipped.length > 0,
+        `a too-long tab label is detected at ${width} px: ${JSON.stringify([long.tabsOverflowPx, long.tabLabelsClipped])}`,
+      );
+      await win.run("setTabLabel", { id: "tab-evidence", text: previous });
+      const clear = await win.run("read");
+      assert.ok(clear.tabsOverflowPx <= 2 && clear.tabLabelsClipped.length === 0, "tab strip clear again");
+      const name = await win.run("setName", { id: "composer-mode", label: null, title: null });
+      const nameless = await win.run("a11yScan");
+      assert.ok(
+        nameless.length === 1 && nameless[0].includes("composer-mode"),
+        `a control without a name is detected at ${width} px: ${JSON.stringify(nameless)}`,
+      );
+      await win.run("setName", { id: "composer-mode", ...name });
+      assert.deepEqual(await win.run("a11yScan"), [], "names restored");
+
+      // Mouse focus looks as before #81: a click into the composer shows the island's border and glow, no outline.
+      const clicked = await win.run("pointerFocus", "composer-input");
+      const seen = `at ${width} px: ${JSON.stringify(clicked)}`;
+      assert.ok(clicked.onTop && clicked.focusSource === "pointer", "clicked composer " + seen);
+      assert.equal(clicked.own.width, 0, "no outline on the clicked composer " + seen);
+      assert.equal(clicked.island.width, 0, "no ring round the clicked composer island " + seen);
+      // A shortcut that opens the palette focuses its input from a script: keyboard focus, so the ring shows, inside
+      // the palette box (it clips overflow).
+      const palette = await win.run("keyFocus", {
+        key: "K",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+        id: "cmd-palette-input",
+      });
+      assert.equal(palette.focusSource, "keyboard");
+      assert.ok(
+        palette.onTop && palette.own.width >= 2 && !palette.own.clippedBy,
+        `palette input shows a whole ring at ${width} px: ${JSON.stringify(palette)}`,
+      );
+      await win.run("sendKey", "Escape");
+      await win.state(s => !s.paletteOpen, "palette closed");
+      a11y[width] = {
+        ...measured,
+        longLabelOverflowPx: long.tabsOverflowPx,
+        pointer: { composer: clicked.island, palette: palette.own },
+      };
+    }
+    assert.ok(
+      Object.keys(a11y).some(w => Number(w) < 1280),
+      "checked at a medium width: " + Object.keys(a11y),
+    );
+
+    // Back to EN, the window width and the sidebar as they were.
+    if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
+    await win.state(s => s.leftRailVisible, "sidebar open to switch back");
+    await win.run("click", "lang-en");
+    const restored = await win.run("resizeSettled", [sized.viewportWidth, 860]);
+    assert.equal(restored.viewportWidth, sized.viewportWidth, "window width restored after the a11y check");
+    if (!sized.leftRailVisible) await win.run("click", "toggle-left-rail");
+    await win.state(
+      s => s.connection === "Connected" && s.canAccept && s.leftRailVisible === sized.leftRailVisible,
+      "EN and the sidebar restored",
+    );
+    record("ux03-ux04-a11y-main-screen", a11y);
     record("pr-b2-empty-filter-and-overlay", {
       emptyFilterPassed: true,
       overlayRendered: true,

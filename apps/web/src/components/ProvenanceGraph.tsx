@@ -48,22 +48,22 @@ function localizeNodeKind(locale: Locale, kind: string): string {
     review: "graph.kindReview",
     objection: "graph.kindObjection",
   };
-  const scientific: Record<string, string> = {
-    question: "Вопрос",
-    hypothesis: "Гипотеза",
-    evidence: "Основание",
-    claim: "Утверждение",
-    experiment: "Эксперимент",
-    derivation: "Вывод",
-    run: "Запуск",
-    citation: "Источник",
-    manuscript_fragment: "Фрагмент",
-    publication: "Публикация",
-    dataset: "Данные",
-    dead_end: "Тупик",
+  // Scientific node kinds (UX-10): moved from an inline RU map to the catalog.
+  const scientific: Record<string, Parameters<typeof translate>[1]> = {
+    question: "graph.kindQuestion",
+    hypothesis: "graph.kindHypothesis",
+    evidence: "graph.kindEvidence",
+    claim: "graph.kindClaim",
+    experiment: "graph.kindExperiment",
+    derivation: "graph.kindDerivation",
+    run: "graph.kindRun",
+    citation: "graph.kindCitation",
+    manuscript_fragment: "graph.kindManuscriptFragment",
+    publication: "graph.kindPublication",
+    dataset: "graph.kindDataset",
+    dead_end: "graph.kindDeadEnd",
   };
-  if (scientific[kind]) return locale === "ru" ? scientific[kind] : kind.replaceAll("_", " ");
-  const key = map[kind];
+  const key = map[kind] ?? scientific[kind];
   return key ? translate(locale, key) : kind;
 }
 

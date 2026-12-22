@@ -108,11 +108,21 @@ function TextView({ raw, display, t }: any) {
               .map(([i, l]) => i + "  " + l)
               .join("\n")}
           </pre>
-          <button disabled={!page} onClick={() => jump(page - 200)}>
+          <button
+            aria-label={t("a11y.previousPage")}
+            title={t("a11y.previousPage")}
+            disabled={!page}
+            onClick={() => jump(page - 200)}
+          >
             ←
           </button>{" "}
           {page + 1} / {lines.length}{" "}
-          <button disabled={page + 200 >= lines.length} onClick={() => jump(page + 200)}>
+          <button
+            aria-label={t("a11y.nextPage")}
+            title={t("a11y.nextPage")}
+            disabled={page + 200 >= lines.length}
+            onClick={() => jump(page + 200)}
+          >
             →
           </button>
         </>

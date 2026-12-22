@@ -425,9 +425,7 @@ export function CenterStage(props: Props) {
                   </article>
                 </div>
                 <div className="project-tools">
-                  <button onClick={props.openImport}>
-                    ＋ {props.locale === "ru" ? "Импортировать данные" : "Import data"}
-                  </button>
+                  <button onClick={props.openImport}>＋ {t("common.importData")}</button>
                   <button
                     type="button"
                     className="ghost"

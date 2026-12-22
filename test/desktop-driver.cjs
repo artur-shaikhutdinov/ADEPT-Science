@@ -115,6 +115,51 @@ function controls(action, payload) {
     }
     window.__sampleWatch.stages = [];
     window.__sampleWatch.opens = 0;
+  } else if (action === "a11yScan") {
+    // UX-03 (#81): visible form controls and buttons whose accessible name is empty. A short form of the accname
+    // rules: aria-labelledby, aria-label, an associated <label>, the text content (buttons), title, placeholder.
+    const text = el => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const name = el =>
+      (el.getAttribute("aria-labelledby") ?? "")
+        .split(/\s+/)
+        .map(id => text(document.getElementById(id)))
+        .join(" ")
+        .trim() ||
+      (el.getAttribute("aria-label") ?? "").trim() ||
+      [...(el.labels ?? [])].map(text).join(" ").trim() ||
+      // A button's text names it only if it has a letter or digit: "×", "▧" or "σ" alone say nothing (C11).
+      (el.tagName === "BUTTON" || el.getAttribute("role") === "button"
+        ? (/[\p{L}\p{N}]/u.test(text(el)) ? text(el) : "") ||
+          [...el.querySelectorAll("img[alt]")]
+            .map(i => i.alt)
+            .join(" ")
+            .trim()
+        : "") ||
+      (el.getAttribute("title") ?? "").trim() ||
+      (el.getAttribute("placeholder") ?? "").trim();
+    return [...document.querySelectorAll('button, select, textarea, input:not([type="hidden"]), [role="button"]')]
+      .filter(el => el.checkVisibility() && !name(el))
+      .map(el => el.outerHTML.slice(0, 160));
+  } else if (action === "setName") {
+    // UX-03 (#81) self-check: set or remove (null) the aria-label and title of a control, so the suite can show that
+    // a11yScan reports it. Returns the previous values.
+    const el = byId(payload.id);
+    const previous = { label: el.getAttribute("aria-label"), title: el.getAttribute("title") };
+    for (const [attr, value] of [
+      ["aria-label", payload.label],
+      ["title", payload.title],
+    ])
+      if (value === null) el.removeAttribute(attr);
+      else el.setAttribute(attr, value);
+    return previous;
+  } else if (action === "setTabLabel") {
+    // UX-04 (#81) self-check: put a long text in the visible label of an inspector tab (React does not touch it until
+    // that tab re-renders), so the suite can show that its clipping checks fail. Returns the previous text.
+    const label = [...(byId(payload.id)?.querySelectorAll(".tab-label") ?? [])].find(el => el.checkVisibility());
+    if (!label) throw Error("No visible label in " + payload.id);
+    const previous = label.textContent;
+    label.textContent = payload.text;
+    return { previous };
   } else if (action === "focus") {
     const el = byId(payload);
     if (!el) throw Error("Control unavailable: " + payload);
@@ -231,6 +276,8 @@ function controls(action, payload) {
     leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
+    // Below 1280 px with the inspector open, the sidebar lies over the center with a backdrop.
+    leftRailOverlay: Boolean(byId("left-rail")?.matches(".pane-overlay-left, .pane-fullscreen-left")),
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     pageUrl: location.href,
     pageOrigin: location.origin,
@@ -331,9 +378,29 @@ function controls(action, payload) {
       disabled: el.disabled,
     })),
     restoreNotice: byId("restore-notice")?.textContent ?? null,
+    // UX-04 (#81): a visible inspector tab label cut off by its box (ellipsis).
+    // UX-04 (#81): inspector tabs whose label is cut off. The label is an inline span (no box of its own to measure),
+    // so the cut shows on the tab button, which hides its overflow: its content is wider than its box.
+    tabLabelsClipped: [...document.querySelectorAll(".right-pane .tabs > button")]
+      .filter(el => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.textContent),
+    inspectorWidth: Math.round(document.querySelector(".right-pane")?.getBoundingClientRect().width ?? 0),
+    paletteOpen: !!byId("command-palette"),
+    focusSource: document.documentElement.dataset.focus ?? null,
+    // How far the inspector tabs reach past what is visible: the strip's own hidden overflow, or tabs past the edge of
+    // the strip or the pane (when the strip itself grows, the pane clips it and the strip has no overflow of its own).
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
-      return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;
+      const pane = document.querySelector(".right-pane");
+      if (!nav || !pane) return 0;
+      const edge = Math.min(nav.getBoundingClientRect().right, pane.getBoundingClientRect().right);
+      const right = Math.max(
+        edge,
+        ...[...nav.querySelectorAll("button")]
+          .filter(b => b.checkVisibility())
+          .map(b => b.getBoundingClientRect().right),
+      );
+      return Math.max(0, nav.scrollWidth - nav.clientWidth, Math.ceil(right - edge));
     })(),
   };
 }
@@ -483,6 +550,117 @@ async function drive() {
         win.setContentSize(Number(w), Number(h));
         await pause(200);
         response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else if (parsed.action === "sendKey") {
+        // A real key press (trusted, reaches document listeners), e.g. Escape to close a dialog.
+        win.webContents.sendInputEvent({ type: "keyDown", keyCode: String(parsed.payload) });
+        win.webContents.sendInputEvent({ type: "keyUp", keyCode: String(parsed.payload) });
+        await pause(30);
+        response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else if (parsed.action === "resizeSettled") {
+        // UX-03 (#81): ask for a content size and wait until the page has the size the window really got. A runner
+        // display may be smaller than the request (the Windows runner is 1024 px wide), so the result says what was
+        // reached instead of the caller waiting for an exact width.
+        const [w, h] = parsed.payload;
+        win.setContentSize(Number(w), Number(h));
+        let previous = null;
+        for (let i = 0; i < 100; i++) {
+          await pause(50);
+          const [cw, ch] = win.getContentSize();
+          const page = await win.webContents.executeJavaScript("[innerWidth, innerHeight, devicePixelRatio]");
+          const zoom = win.webContents.getZoomFactor();
+          const now = JSON.stringify([cw, ch, page]);
+          if (Math.abs(page[0] * zoom - cw) <= 1 && now === previous) break;
+          previous = now;
+        }
+        response = {
+          ...(await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`)),
+          requested: [Number(w), Number(h)],
+          contentSize: win.getContentSize(),
+        };
+      } else if (["tabFocus", "pointerFocus", "keyFocus"].includes(parsed.action)) {
+        // UX-03 (#81): move focus to a control with real input events and report the ring the page draws there.
+        // - tabFocus <id>: Shift+Tab then Tab back onto the control, as a keyboard user reaches it.
+        // - pointerFocus <id>: a mouse click in the middle of the control.
+        // - keyFocus {key, modifiers, id}: a shortcut that opens something which focuses <id> from a script.
+        // Each waits until <id> has focus (no fixed delays), then reads the computed outline of the control and of its
+        // composer island, the focus source on <html>, and whether an ancestor that clips overflow cuts the ring.
+        const id = String(parsed.action === "keyFocus" ? parsed.payload.id : parsed.payload);
+        const js = code => win.webContents.executeJavaScript(code);
+        const activeId = () => js("document.activeElement?.dataset?.testid ?? null");
+        const until = async (test, label) => {
+          for (let i = 0; i < 100; i++) {
+            if (await test()) return;
+            await pause(30);
+          }
+          throw Error(label + " timed out; focus is on " + (await activeId()));
+        };
+        const key = (keyCode, modifiers = []) => {
+          win.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+          win.webContents.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+        };
+        const sel = JSON.stringify(`[data-testid="${id}"]`);
+        win.webContents.focus();
+        if (parsed.action === "tabFocus") {
+          await js(`document.querySelector(${sel})?.focus()`);
+          await until(async () => (await activeId()) === id, "focus " + id);
+          key("Tab", ["shift"]);
+          await until(async () => (await activeId()) !== id, "Shift+Tab away from " + id);
+          key("Tab");
+        } else if (parsed.action === "pointerFocus") {
+          const box = await js(`(() => {
+            const el = document.querySelector(${sel});
+            el.scrollIntoView({ block: "nearest" });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          })()`);
+          const zoom = win.webContents.getZoomFactor();
+          const at = { x: Math.round(box.x * zoom), y: Math.round(box.y * zoom) };
+          win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...at });
+          win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...at });
+        } else {
+          key(parsed.payload.key, parsed.payload.modifiers ?? []);
+        }
+        await until(async () => (await activeId()) === id, parsed.action + " onto " + id);
+        // With reduced motion (the Windows CI runner) app.css gives every property a 0.01 ms transition, so until the next
+        // frame the computed outline still has its start values. Read it once the transitions are over.
+        await js(`Promise.allSettled(
+          document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished),
+        ).then(() => null)`);
+        response = await js(`(() => {
+          const el = document.activeElement;
+          const ring = node => {
+            if (!node) return null;
+            const css = getComputedStyle(node);
+            const width = css.outlineStyle === "none" ? 0 : parseFloat(css.outlineWidth);
+            const out = width ? width + parseFloat(css.outlineOffset) : 0;
+            const r = node.getBoundingClientRect();
+            const box = { l: r.left - out, t: r.top - out, r: r.right + out, b: r.bottom + out };
+            // The first ancestor that clips overflow and cuts the ring box, if any.
+            let clippedBy = null;
+            for (let p = node.parentElement; width && p && !clippedBy; p = p.parentElement) {
+              const pc = getComputedStyle(p);
+              if (pc.overflowX === "visible" && pc.overflowY === "visible") continue;
+              const pr = p.getBoundingClientRect();
+              const inner = { l: pr.left + p.clientLeft, t: pr.top + p.clientTop };
+              inner.r = inner.l + p.clientWidth;
+              inner.b = inner.t + p.clientHeight;
+              if (box.l < inner.l - 0.5 || box.t < inner.t - 0.5 || box.r > inner.r + 0.5 || box.b > inner.b + 0.5)
+                clippedBy = p.className || p.tagName;
+            }
+            return { style: css.outlineStyle, width, offset: parseFloat(css.outlineOffset), color: css.outlineColor, clippedBy };
+          };
+          const mid = el.getBoundingClientRect();
+          const top = document.elementFromPoint(mid.left + mid.width / 2, mid.top + mid.height / 2);
+          return {
+            // False when something (an overlay pane, its backdrop) lies over the control, so nobody sees the ring.
+            onTop: !!top && (top === el || el.contains(top)),
+            focused: el?.dataset?.testid ?? null,
+            focusVisible: !!el?.matches(":focus-visible"),
+            focusSource: document.documentElement.dataset.focus ?? null,
+            own: ring(el),
+            island: ring(el?.closest(".composer-island")),
+          };
+        })()`);
       } else if (parsed.action === "setZoom") {
         win.webContents.setZoomFactor(Number(parsed.payload ?? 1));
         await pause(120);
@@ -531,14 +709,32 @@ async function drive() {
   }
 }
 
-app.once("browser-window-created", (_, win) =>
+// Windows only: Chromium may decide that the test window is covered and stop its animation frames, although the page still
+// reports itself visible. Closed dialogs then never finish their exit animation and stay in the DOM.
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// ADEPT_TEST_REDUCED_MOTION=1 runs a suite as on a system with animations turned off, like the Windows CI runner.
+if (process.env.ADEPT_TEST_REDUCED_MOTION) app.commandLine.appendSwitch("force-prefers-reduced-motion");
+
+// ADEPT_TEST_DISPLAY=1024x740 runs a suite as on a display that cannot give a bigger window (the Windows CI runner is
+// 1024 px wide): the window starts within that size and every later resize is limited to it.
+function limitToDisplay(win) {
+  const [maxW, maxH] = (process.env.ADEPT_TEST_DISPLAY ?? "").split("x").map(Number);
+  if (!maxW || !maxH) return;
+  const resize = win.setContentSize.bind(win);
+  win.setContentSize = (w, h) => resize(Math.min(w, maxW), Math.min(h, maxH));
+  const [w, h] = win.getContentSize();
+  win.setContentSize(w, h);
+}
+
+app.once("browser-window-created", (_, win) => {
+  limitToDisplay(win);
   win.webContents.once("did-finish-load", () =>
     drive().catch(err => {
       console.error(err);
       app.exit(1);
     }),
-  ),
-);
+  );
+});
 import("../dist/main.mjs").catch(err => {
   console.error(err);
   app.exit(1);

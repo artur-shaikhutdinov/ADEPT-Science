@@ -389,7 +389,13 @@ export function ComparisonPanel(props: Props) {
             props.rightEvidence?.plot?.series.some(s => s.role === "data") ? (
               <div data-testid="compare-svg-overlay">
                 <Plot
-                  t={(ru, en) => (props.locale === "ru" ? ru : en)}
+                  t={(key: string, en?: string) =>
+                    en === undefined
+                      ? translate(props.locale, key as Parameters<typeof translate>[1])
+                      : props.locale === "ru"
+                        ? key
+                        : en
+                  }
                   identity={JSON.stringify([props.leftEvidence.manifest.attempt, props.rightEvidence.manifest.attempt])}
                   source={{
                     A: props.leftEvidence.manifest.attempt,

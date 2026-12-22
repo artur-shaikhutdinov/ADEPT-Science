@@ -2410,8 +2410,7 @@ function AppInner() {
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
-        const list = await client.request<{ projects: ProjectSummaryItem[] }>("host.projects.list");
-        setProjects(list.projects ?? []);
+        applyProjectList(await client.request<ProjectsListResult>("host.projects.list"));
         setNoticeBanner({
           projectId: null,
           text: t("welcome.sampleReadyBackground"),
@@ -2487,7 +2486,7 @@ function AppInner() {
     {
       id: "import-data",
       group: "commands",
-      label: locale === "ru" ? "Импортировать данные" : "Import data",
+      label: t("common.importData"),
       run: openImport,
     },
     {
@@ -2746,7 +2745,13 @@ function AppInner() {
           {alertBanner && (!alertBanner.projectId || alertBanner.projectId === activeProjectId) && (
             <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }}>
               <span>{alertBanner.text}</span>
-              <button type="button" className="ghost" onClick={() => setAlert("")}>
+              <button
+                type="button"
+                className="ghost"
+                aria-label={t("a11y.dismiss")}
+                title={t("a11y.dismiss")}
+                onClick={() => setAlert("")}
+              >
                 ×
               </button>
             </div>
@@ -2815,7 +2820,13 @@ function AppInner() {
                   {noticeBanner.action.label}
                 </button>
               )}
-              <button type="button" className="ghost" onClick={() => setNotice("")}>
+              <button
+                type="button"
+                className="ghost"
+                aria-label={t("a11y.dismiss")}
+                title={t("a11y.dismiss")}
+                onClick={() => setNotice("")}
+              >
                 ×
               </button>
             </div>
