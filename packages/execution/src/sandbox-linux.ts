@@ -2,6 +2,20 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import type { SandboxControl, SandboxDegradedControl, SandboxGrant, SandboxReport } from "../../contracts/src/index.ts";
+import {
+  defaultScopeProbeDeps,
+  gatedScopeCommand,
+  probeResourceScope,
+  runSliceName,
+  scopeDescription,
+  scopeLimits,
+  scopeUnitName,
+  systemdRunScopeArgs,
+  type LinuxScopeHost,
+  type ResourceScopeSpec,
+  type ScopeProbeDeps,
+  type ScopeProbeResult,
+} from "./resource-scope.ts";
 
 export type SandboxSpawnSpec = {
   command: string;
@@ -11,7 +25,48 @@ export type SandboxSpawnSpec = {
   detached: boolean;
   controlViaStdin: boolean;
   report: SandboxReport;
+  /**
+   * Linux only: the systemd user scope that caps memory and tasks for this attempt (SEC-06). The command then waits
+   * on SCOPE_GATE_FD: the host must open that pipe and write a line once ResourceScopeMonitor confirms the limits.
+   */
+  resourceScope?: ResourceScopeSpec;
 };
+
+export type LinuxSandboxProbe = { report: SandboxReport; scope: LinuxScopeHost | null };
+
+export type LinuxProbeDeps = ScopeProbeDeps & {
+  /** Runs the bwrap and prlimit checks; returns the exit status and, on failure, a reason. */
+  check: (command: string, args: string[]) => { status: number | null; reason: string };
+};
+
+const defaultLinuxProbeDeps: LinuxProbeDeps = {
+  ...defaultScopeProbeDeps,
+  check: (command, args) => {
+    const res = spawnSync(command, args, { encoding: "utf8", timeout: 5000 });
+    return {
+      status: res.status,
+      reason: (res.error?.message || res.stderr?.trim() || command + " check exited " + res.status).slice(0, 300),
+    };
+  },
+};
+
+// The scope probe spawns one transient unit (~5-8 ms). It is cached per process; a host whose user manager goes
+// away in between is still caught per run, because the run's scope must announce itself before the payload starts.
+const SCOPE_PROBE_TTL_MS = 60_000;
+let scopeProbeCache: { at: number; result: ScopeProbeResult } | null = null;
+
+export function resetLinuxProbeCache() {
+  scopeProbeCache = null;
+}
+
+function cachedScopeProbe(deps: LinuxProbeDeps): ScopeProbeResult {
+  if (deps !== defaultLinuxProbeDeps) return probeResourceScope(deps);
+  const now = Date.now();
+  if (!scopeProbeCache || now - scopeProbeCache.at > SCOPE_PROBE_TTL_MS) {
+    scopeProbeCache = { at: now, result: probeResourceScope(deps) };
+  }
+  return scopeProbeCache.result;
+}
 
 function runtimeRoots(runtimeExe: string): string[] {
   const roots = new Set<string>();
@@ -46,15 +101,11 @@ function systemRoDirs(): string[] {
   return candidates.filter(p => fs.existsSync(p));
 }
 
-export function probeLinuxSandbox(): SandboxReport {
+export function probeLinuxSandbox(deps: LinuxProbeDeps = defaultLinuxProbeDeps): LinuxSandboxProbe {
   const sysBinds: string[] = [];
   for (const dir of systemRoDirs()) sysBinds.push("--ro-bind", dir, dir);
-  const check = spawnSync("bwrap", ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"], {
-    encoding: "utf8",
-    timeout: 5000,
-  });
+  const check = deps.check("bwrap", ["--unshare-all", "--die-with-parent", "--new-session", ...sysBinds, "/bin/true"]);
   if (check.status === 0) {
-    const hasPrlimit = spawnSync("prlimit", ["--version"], { encoding: "utf8" }).status === 0;
     const enforced: SandboxControl[] = [
       "fs-ro-inputs",
       "fs-staging-only",
@@ -64,34 +115,36 @@ export function probeLinuxSandbox(): SandboxReport {
       "timeout",
       "output-limit",
     ];
-    const degraded: SandboxDegradedControl[] = [
-      {
-        control: "mem-limit",
-        reason: hasPrlimit
-          ? "prlimit enforces CPU/fsize only; cgroup v2 memory cap pending"
-          : "prlimit binary not available",
-      },
-      {
-        control: "proc-limit",
-        reason: hasPrlimit
-          ? "prlimit enforces CPU/fsize only; cgroup v2 pids cap pending"
-          : "prlimit binary not available",
-      },
-    ];
-    return { platform: "linux", driver: "bwrap", enforcedControls: enforced, degradedControls: degraded };
+    const degraded: SandboxDegradedControl[] = [];
+    const scope = cachedScopeProbe(deps);
+    if (scope.ok) {
+      enforced.push("mem-limit", "proc-limit");
+    } else {
+      degraded.push(
+        { control: "mem-limit", reason: "cgroup v2 memory cap unavailable: " + scope.reason },
+        { control: "proc-limit", reason: "cgroup v2 pids cap unavailable: " + scope.reason },
+      );
+    }
+    return {
+      report: { platform: "linux", driver: "bwrap", enforcedControls: enforced, degradedControls: degraded },
+      scope: scope.ok ? scope.host : null,
+    };
   }
-  const reason = (check.error?.message || check.stderr?.trim() || "bwrap check exited " + check.status).slice(0, 300);
+  const reason = check.reason;
   return {
-    platform: "linux",
-    driver: "none",
-    enforcedControls: ["env-scrub", "proc-tree-kill", "timeout", "output-limit"],
-    degradedControls: [
-      { control: "fs-ro-inputs", reason },
-      { control: "fs-staging-only", reason },
-      { control: "net-deny", reason },
-      { control: "mem-limit", reason },
-      { control: "proc-limit", reason },
-    ],
+    report: {
+      platform: "linux",
+      driver: "none",
+      enforcedControls: ["env-scrub", "proc-tree-kill", "timeout", "output-limit"],
+      degradedControls: [
+        { control: "fs-ro-inputs", reason },
+        { control: "fs-staging-only", reason },
+        { control: "net-deny", reason },
+        { control: "mem-limit", reason },
+        { control: "proc-limit", reason },
+      ],
+    },
+    scope: null,
   };
 }
 
@@ -106,6 +159,10 @@ export function buildLinuxSpawn(opts: {
   grant: SandboxGrant;
   env: Record<string, string>;
   probe: SandboxReport;
+  /** From `probeLinuxSandbox().scope`; null or absent runs bwrap without the cgroup caps, as before SEC-06. */
+  scope?: LinuxScopeHost | null;
+  /** Names the scope unit (the attempt ID). */
+  attemptTag?: string;
 }): SandboxSpawnSpec {
   const {
     runtimeExe,
@@ -191,13 +248,50 @@ export function buildLinuxSpawn(opts: {
       grant.network === "deny" ? probe.enforcedControls : probe.enforcedControls.filter(c => c !== "net-deny"),
   };
 
+  const capped =
+    opts.scope && probe.enforcedControls.includes("mem-limit") && probe.enforcedControls.includes("proc-limit");
+  if (!capped) {
+    return {
+      command: "bwrap",
+      args: bwrapArgs,
+      cwd: attemptOut,
+      env: {},
+      detached: true,
+      controlViaStdin: false,
+      report,
+    };
+  }
+
+  // TasksMax counts threads as well as processes, plus the two bwrap processes of the wrapper.
+  const tag = opts.attemptTag ?? "attempt";
+  const unit = scopeUnitName(tag);
+  const sliceDir = "/sys/fs/cgroup" + opts.scope!.sliceCgroup + "/" + runSliceName(unit);
+  const expect = scopeLimits(grant.maxMemoryMiB, grant.maxProcesses);
   return {
-    command: "bwrap",
-    args: bwrapArgs,
+    command: "systemd-run",
+    args: [
+      ...systemdRunScopeArgs({
+        unit,
+        description: scopeDescription(tag),
+        maxMemoryMiB: grant.maxMemoryMiB,
+        tasksMax: expect.pidsMax,
+        expandFlag: opts.scope!.expandFlag,
+      }),
+      ...gatedScopeCommand("bwrap", bwrapArgs),
+    ],
     cwd: attemptOut,
-    env: {},
+    // Only for systemd-run, which needs PATH and the user bus; bwrap starts with an empty environment, as before.
+    env: { ...opts.scope!.clientEnv },
     detached: true,
     controlViaStdin: false,
     report,
+    resourceScope: {
+      unit,
+      cgroupDir: sliceDir + "/" + unit,
+      sliceDir,
+      expect,
+      maxMemoryMiB: grant.maxMemoryMiB,
+      maxProcesses: grant.maxProcesses,
+    },
   };
 }

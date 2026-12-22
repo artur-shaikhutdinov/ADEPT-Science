@@ -76,7 +76,7 @@ import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { runSandboxedScriptOnce, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import { runSandboxedScriptOnce, sandboxedRunError, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -2830,6 +2830,8 @@ export class HostServer {
     let runsValid = 0;
     let runsFailed = 0;
     let sandboxDriver: string | undefined;
+    /** Resource-scope outcomes of the reruns (SEC-06), added to the verification details. */
+    const sandboxNotes = new Set<string>();
     const stagingRoot = path.join(project.dir, "runtime", "rerun");
     const entrypointName =
       ev.manifest.schema === 2 && ev.manifest.execution?.entrypoint
@@ -2896,18 +2898,10 @@ export class HostServer {
 
       // P1-3: Independently compute SHA-256 over actual raw stdout bytes (NEVER trust script-reported digest)
       const outDigest = digest(runRes.stdout);
-      if (runRes.exitCode !== 0 || runRes.timedOut || runRes.outputLimitExceeded) {
-        return {
-          valid: false,
-          value: null,
-          outDigest,
-          error: runRes.timedOut
-            ? "Timed out in OS sandbox"
-            : runRes.outputLimitExceeded
-              ? "Exceeded output limit in OS sandbox"
-              : `Exited with code ${runRes.exitCode}`,
-        };
-      }
+      // Kept for valid runs too: a clean exit after hitting the process cap may have degraded results.
+      if (runRes.resourceNote) sandboxNotes.add(runRes.resourceNote);
+      const error = sandboxedRunError(runRes);
+      if (error) return { valid: false, value: null, outDigest, error };
 
       const trimmed = runRes.stdout.toString("utf8").trim();
       let parsedVal: number | null = null;
@@ -3027,6 +3021,8 @@ export class HostServer {
           : `Statistical equivalence failed (${eq.method}, n=${eq.n}/${runsRequested}, CI=[${eq.ciLow.toFixed(6)}, ${eq.ciHigh.toFixed(6)}]${pInfo}, margin=±${stat.equivalenceMargin})`;
       }
     }
+
+    if (sandboxNotes.size) details += `; sandbox: ${[...sandboxNotes].join("; ")}`;
 
     const verificationId = `repro-${attemptId}-${randomUUID().slice(0, 8)}`;
     const record: ReproducibilityVerification = {

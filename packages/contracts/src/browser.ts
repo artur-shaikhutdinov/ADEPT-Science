@@ -438,27 +438,42 @@ export type FrozenSnapshot = {
 
 export type SandboxNetworkPolicy = "deny" | "loopback";
 
-export type SandboxControl =
-  | "fs-ro-inputs"
-  | "fs-staging-only"
-  | "net-deny"
-  | "env-scrub"
-  | "proc-tree-kill"
-  | "mem-limit"
-  | "proc-limit"
-  | "timeout"
-  | "output-limit";
+export const SANDBOX_CONTROLS = [
+  "fs-ro-inputs",
+  "fs-staging-only",
+  "net-deny",
+  "env-scrub",
+  "proc-tree-kill",
+  "mem-limit",
+  "proc-limit",
+  "timeout",
+  "output-limit",
+] as const;
+
+export type SandboxControl = (typeof SANDBOX_CONTROLS)[number];
 
 export type SandboxDriverKind = "bwrap" | "seatbelt" | "win-job-appcontainer" | "win-job" | "none";
 
 export type SandboxGrant = {
   network: SandboxNetworkPolicy;
   timeoutMs: number;
+  /** Memory cap. Linux: cgroup `memory.max` with swap off (`memory.swap.max` 0); Windows: Job Object memory limit. */
   maxMemoryMiB: number;
+  /**
+   * Process cap. Windows counts processes (Job Object `ActiveProcessLimit`). Linux counts tasks, so every thread
+   * counts too (cgroup `pids.max`, set to this value plus the two bwrap processes). To keep thread pools inside the
+   * cap, the sandbox sets OPENBLAS/OMP/MKL thread counts and `NUMEXPR_MAX_THREADS` to
+   * `max(1, min(nproc, floor(maxProcesses / 2)))` unless `allowEnv` passes the host's value through.
+   */
   maxProcesses: number;
   maxOutputBytes: number;
   allowEnv: string[];
   requireOsSandbox: boolean;
+  /**
+   * Controls the caller cannot run without (SEC-06). When one of them is not in the platform's `enforcedControls`,
+   * the run is refused with `SANDBOX_DENIED` instead of running with it in `degradedControls`. Absent means `[]`.
+   */
+  requiredControls?: SandboxControl[];
 };
 
 export type SandboxDegradedControl = {
@@ -545,6 +560,13 @@ export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxG
   if (typeof requireOsSandbox !== "boolean") {
     throw new ServiceError("INVALID_REQUEST", "requireOsSandbox must be boolean");
   }
+  const requiredControls = partial.requiredControls ?? [];
+  if (
+    !Array.isArray(requiredControls) ||
+    requiredControls.some(c => typeof c !== "string" || !(SANDBOX_CONTROLS as readonly string[]).includes(c))
+  ) {
+    throw new ServiceError("INVALID_REQUEST", "requiredControls must contain known sandbox controls");
+  }
   return {
     network,
     timeoutMs,
@@ -553,6 +575,8 @@ export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxG
     maxOutputBytes,
     allowEnv: [...new Set(allowEnv)].sort(),
     requireOsSandbox,
+    // Omitted when empty, so grants recorded before SEC-06 keep the same shape and digest.
+    ...(requiredControls.length ? { requiredControls: [...new Set(requiredControls)].sort() } : {}),
   };
 }
 
