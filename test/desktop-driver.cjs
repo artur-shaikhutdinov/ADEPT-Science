@@ -686,6 +686,10 @@ async function drive() {
   }
 }
 
+// Windows only: Chromium may decide that the test window is covered and stop its animation frames, although the page still
+// reports itself visible. Closed dialogs then never finish their exit animation and stay in the DOM.
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+
 app.once("browser-window-created", (_, win) =>
   win.webContents.once("did-finish-load", () =>
     drive().catch(err => {
