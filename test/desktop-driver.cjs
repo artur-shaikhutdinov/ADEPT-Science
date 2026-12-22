@@ -140,6 +140,18 @@ function controls(action, payload) {
     return [...document.querySelectorAll('button, select, textarea, input:not([type="hidden"]), [role="button"]')]
       .filter(el => el.checkVisibility() && !name(el))
       .map(el => el.outerHTML.slice(0, 160));
+  } else if (action === "setName") {
+    // UX-03 (#81) self-check: set or remove (null) the aria-label and title of a control, so the suite can show that
+    // a11yScan reports it. Returns the previous values.
+    const el = byId(payload.id);
+    const previous = { label: el.getAttribute("aria-label"), title: el.getAttribute("title") };
+    for (const [attr, value] of [
+      ["aria-label", payload.label],
+      ["title", payload.title],
+    ])
+      if (value === null) el.removeAttribute(attr);
+      else el.setAttribute(attr, value);
+    return previous;
   } else if (action === "setTabLabel") {
     // UX-04 (#81) self-check: put a long text in the visible label of an inspector tab (React does not touch it until
     // that tab re-renders), so the suite can show that its clipping checks fail. Returns the previous text.
@@ -264,6 +276,8 @@ function controls(action, payload) {
     leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
+    // Below 1280 px with the inspector open, the sidebar lies over the center with a backdrop.
+    leftRailOverlay: Boolean(byId("left-rail")?.matches(".pane-overlay-left, .pane-fullscreen-left")),
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
     pageUrl: location.href,
     pageOrigin: location.origin,
@@ -630,7 +644,11 @@ async function drive() {
             }
             return { style: css.outlineStyle, width, offset: parseFloat(css.outlineOffset), color: css.outlineColor, clippedBy };
           };
+          const mid = el.getBoundingClientRect();
+          const top = document.elementFromPoint(mid.left + mid.width / 2, mid.top + mid.height / 2);
           return {
+            // False when something (an overlay pane, its backdrop) lies over the control, so nobody sees the ring.
+            onTop: !!top && (top === el || el.contains(top)),
             focused: el?.dataset?.testid ?? null,
             focusVisible: !!el?.matches(":focus-visible"),
             focusSource: document.documentElement.dataset.focus ?? null,
@@ -690,14 +708,26 @@ async function drive() {
 // reports itself visible. Closed dialogs then never finish their exit animation and stay in the DOM.
 app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 
-app.once("browser-window-created", (_, win) =>
+// ADEPT_TEST_DISPLAY=1024x740 runs a suite as on a display that cannot give a bigger window (the Windows CI runner is
+// 1024 px wide): the window starts within that size and every later resize is limited to it.
+function limitToDisplay(win) {
+  const [maxW, maxH] = (process.env.ADEPT_TEST_DISPLAY ?? "").split("x").map(Number);
+  if (!maxW || !maxH) return;
+  const resize = win.setContentSize.bind(win);
+  win.setContentSize = (w, h) => resize(Math.min(w, maxW), Math.min(h, maxH));
+  const [w, h] = win.getContentSize();
+  win.setContentSize(w, h);
+}
+
+app.once("browser-window-created", (_, win) => {
+  limitToDisplay(win);
   win.webContents.once("did-finish-load", () =>
     drive().catch(err => {
       console.error(err);
       app.exit(1);
     }),
-  ),
-);
+  );
+});
 import("../dist/main.mjs").catch(err => {
   console.error(err);
   app.exit(1);
