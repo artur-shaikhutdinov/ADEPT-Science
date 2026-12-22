@@ -438,16 +438,19 @@ export type FrozenSnapshot = {
 
 export type SandboxNetworkPolicy = "deny" | "loopback";
 
-export type SandboxControl =
-  | "fs-ro-inputs"
-  | "fs-staging-only"
-  | "net-deny"
-  | "env-scrub"
-  | "proc-tree-kill"
-  | "mem-limit"
-  | "proc-limit"
-  | "timeout"
-  | "output-limit";
+export const SANDBOX_CONTROLS = [
+  "fs-ro-inputs",
+  "fs-staging-only",
+  "net-deny",
+  "env-scrub",
+  "proc-tree-kill",
+  "mem-limit",
+  "proc-limit",
+  "timeout",
+  "output-limit",
+] as const;
+
+export type SandboxControl = (typeof SANDBOX_CONTROLS)[number];
 
 export type SandboxDriverKind = "bwrap" | "seatbelt" | "win-job-appcontainer" | "win-job" | "none";
 
@@ -459,6 +462,11 @@ export type SandboxGrant = {
   maxOutputBytes: number;
   allowEnv: string[];
   requireOsSandbox: boolean;
+  /**
+   * Controls the caller cannot run without (SEC-06). When one of them is not in the platform's `enforcedControls`,
+   * the run is refused with `SANDBOX_DENIED` instead of running with it in `degradedControls`. Absent means `[]`.
+   */
+  requiredControls?: SandboxControl[];
 };
 
 export type SandboxDegradedControl = {
@@ -545,6 +553,13 @@ export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxG
   if (typeof requireOsSandbox !== "boolean") {
     throw new ServiceError("INVALID_REQUEST", "requireOsSandbox must be boolean");
   }
+  const requiredControls = partial.requiredControls ?? [];
+  if (
+    !Array.isArray(requiredControls) ||
+    requiredControls.some(c => typeof c !== "string" || !(SANDBOX_CONTROLS as readonly string[]).includes(c))
+  ) {
+    throw new ServiceError("INVALID_REQUEST", "requiredControls must contain known sandbox controls");
+  }
   return {
     network,
     timeoutMs,
@@ -553,6 +568,8 @@ export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxG
     maxOutputBytes,
     allowEnv: [...new Set(allowEnv)].sort(),
     requireOsSandbox,
+    // Omitted when empty, so grants recorded before SEC-06 keep the same shape and digest.
+    ...(requiredControls.length ? { requiredControls: [...new Set(requiredControls)].sort() } : {}),
   };
 }
 

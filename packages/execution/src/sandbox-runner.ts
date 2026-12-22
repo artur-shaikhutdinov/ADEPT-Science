@@ -9,6 +9,7 @@ import {
   type ScriptRuntime,
 } from "../../contracts/src/index.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+import { classifyScopedExit, ResourceScopeMonitor } from "./resource-scope.ts";
 import { cleanupDirectory } from "./snapshot.ts";
 
 export type SandboxedScriptRunOptions = {
@@ -28,6 +29,10 @@ export type SandboxedScriptRunResult = {
   signal: string | null;
   timedOut: boolean;
   outputLimitExceeded: boolean;
+  /** Linux resource scope (SEC-06): the cgroup confirmed that the run hit its memory or process cap. */
+  limitExceeded?: "mem-limit" | "proc-limit";
+  /** Explains a scope outcome: the limit hit, a scope that failed, or a process cap reached by a clean exit. */
+  resourceNote?: string;
   sandbox: SandboxReport;
   runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string };
 };
@@ -37,7 +42,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
     network: "deny",
     timeoutMs: 30_000,
     maxMemoryMiB: 1024,
-    maxProcesses: 32,
+    maxProcesses: 64,
     maxOutputBytes: 4 * 1024 * 1024,
     allowEnv: [],
     requireOsSandbox: true,
@@ -88,6 +93,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         windowsHide: true,
         stdio: [spec.controlViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
       });
+      let hostKilled = false;
 
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
@@ -97,6 +103,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
       let settled = false;
 
       const killTree = () => {
+        hostKilled = true;
         try {
           if (spec.controlViaStdin && child.stdin && !child.stdin.destroyed) {
             child.stdin.write("KILL\n");
@@ -120,6 +127,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         }
       };
 
+      const scopeMonitor = spec.resourceScope ? new ResourceScopeMonitor(spec.resourceScope, () => killTree()) : null;
+
       const timer = setTimeout(() => {
         timedOut = true;
         killTree();
@@ -137,12 +146,16 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
       };
 
       child.stdout?.on("data", (c: Buffer) => onChunk(stdoutChunks, c));
-      child.stderr?.on("data", (c: Buffer) => onChunk(stderrChunks, c));
+      child.stderr?.on("data", (c: Buffer) => {
+        const bytes = scopeMonitor ? scopeMonitor.filterStderr(c) : c;
+        if (bytes.length) onChunk(stderrChunks, bytes);
+      });
 
       child.on("error", err => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        scopeMonitor?.finish();
         reject(err);
       });
 
@@ -150,6 +163,19 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        const scope = scopeMonitor?.finish();
+        if (scope?.leftover.length) onChunk(stderrChunks, scope.leftover);
+        const verdict =
+          scope && !timedOut && !outputLimitExceeded
+            ? classifyScopedExit({
+                exitCode: code,
+                signal: sig,
+                hostKilled: hostKilled && !scope.observation.violation,
+                observation: scope.observation,
+                maxMemoryMiB: grant.maxMemoryMiB,
+                maxProcesses: grant.maxProcesses,
+              })
+            : null;
         resolve({
           stdout: Buffer.concat(stdoutChunks),
           stderr: Buffer.concat(stderrChunks),
@@ -157,6 +183,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           signal: sig,
           timedOut,
           outputLimitExceeded,
+          ...(verdict?.kind === "mem-limit" || verdict?.kind === "proc-limit" ? { limitExceeded: verdict.kind } : {}),
+          ...(verdict ? { resourceNote: verdict.kind === "proc-cap-warning" ? verdict.note : verdict.reason } : {}),
           sandbox: spec.report,
           runtimeInfo: spec.runtimeInfo,
         });

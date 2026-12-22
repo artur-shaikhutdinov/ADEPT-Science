@@ -1,6 +1,13 @@
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { ServiceError, type SandboxGrant, type SandboxReport, type ScriptRuntime } from "../../contracts/src/index.ts";
+import {
+  ServiceError,
+  type SandboxControl,
+  type SandboxGrant,
+  type SandboxReport,
+  type ScriptRuntime,
+} from "../../contracts/src/index.ts";
 import { buildLinuxSpawn, probeLinuxSandbox, type SandboxSpawnSpec } from "./sandbox-linux.ts";
 import { buildMacosSpawn, probeMacosSandbox } from "./sandbox-macos.ts";
 import { buildWindowsSpawn, probeWindowsSandbox } from "./sandbox-win.ts";
@@ -8,7 +15,7 @@ import { buildWindowsSpawn, probeWindowsSandbox } from "./sandbox-win.ts";
 export type { SandboxSpawnSpec };
 
 export function probeSandbox(): SandboxReport {
-  if (process.platform === "linux") return probeLinuxSandbox();
+  if (process.platform === "linux") return probeLinuxSandbox().report;
   if (process.platform === "darwin") return probeMacosSandbox();
   if (process.platform === "win32") return probeWindowsSandbox().report;
   return {
@@ -61,7 +68,29 @@ export function buildScrubbedEnv(grant: SandboxGrant): Record<string, string> {
     const val = process.env[key];
     if (typeof val === "string") env[key] = val;
   }
+  // BLAS/OpenMP pools start one thread per CPU. On Linux every thread counts against the task cap (SEC-06), and a
+  // fixed pool size also keeps floating-point reduction order the same across machines.
+  const threads = String(threadPoolSize(grant.maxProcesses));
+  for (const key of THREAD_POOL_ENV) {
+    if (!(key in env)) env[key] = threads;
+  }
   return env;
+}
+
+/** Thread-pool variables set in every sandbox unless the grant passes the host's own value through `allowEnv`. */
+export const THREAD_POOL_ENV = ["OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS"];
+
+export function threadPoolSize(maxProcesses: number, cpus = os.availableParallelism()): number {
+  return Math.max(1, Math.min(cpus, Math.floor(maxProcesses / 2)));
+}
+
+/** Fails closed when the grant requires a control that this platform does not enforce for the run (SEC-06). */
+export function assertRequiredControls(grant: SandboxGrant, report: SandboxReport) {
+  const required: SandboxControl[] = grant.requiredControls ?? [];
+  const missing = required.filter(c => !report.enforcedControls.includes(c));
+  if (missing.length) {
+    throw new ServiceError("SANDBOX_DENIED", "Required sandbox controls not enforced: " + missing.join(", "), report);
+  }
 }
 
 export function prepareSandboxSpawn(opts: {
@@ -74,6 +103,8 @@ export function prepareSandboxSpawn(opts: {
   attemptTmp: string;
   grant: SandboxGrant;
   extraEnv?: Record<string, string>;
+  /** Names the Linux resource scope (the attempt ID). */
+  attemptTag?: string;
 }): SandboxSpawnSpec & { runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string } } {
   const rt = resolveRuntime(opts.runtime);
   const env: Record<string, string> = {
@@ -83,9 +114,11 @@ export function prepareSandboxSpawn(opts: {
 
   let spec: SandboxSpawnSpec | null = null;
   if (process.platform === "linux") {
-    const probe = probeLinuxSandbox();
+    const { report: probe, scope } = probeLinuxSandbox();
     if (probe.driver !== "none") {
       spec = buildLinuxSpawn({
+        scope,
+        attemptTag: opts.attemptTag ?? path.basename(opts.attemptDir),
         runtimeExe: rt.exe,
         runtimeArgs: rt.baseArgs,
         entrypointLogical: opts.entrypointLogical,
@@ -165,5 +198,6 @@ export function prepareSandboxSpawn(opts: {
     };
   }
 
+  assertRequiredControls(opts.grant, spec.report);
   return { ...spec, runtimeInfo: { runtime: opts.runtime, exe: rt.exe, version: rt.version } };
 }

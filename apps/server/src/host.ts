@@ -2905,7 +2905,9 @@ export class HostServer {
             ? "Timed out in OS sandbox"
             : runRes.outputLimitExceeded
               ? "Exceeded output limit in OS sandbox"
-              : `Exited with code ${runRes.exitCode}`,
+              : runRes.resourceNote
+                ? runRes.resourceNote
+                : `Exited with code ${runRes.exitCode}`,
         };
       }
 

@@ -18,6 +18,7 @@ import {
 import type { Project } from "../../storage/src/index.ts";
 import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+import { classifyScopedExit, killScopeUnit, procCapNote, ResourceScopeMonitor } from "./resource-scope.ts";
 
 const CHUNK_FLUSH_BYTES = 32 * 1024;
 
@@ -28,6 +29,8 @@ type RuntimeStateFile = {
   startedAt: string;
   finishedAt?: string;
   sandbox: SandboxReport;
+  /** Linux systemd scope of the attempt (SEC-06); reconcile kills by unit name, never by a possibly reused PID. */
+  scopeUnit?: string;
 };
 
 type ActiveAttempt = {
@@ -58,6 +61,9 @@ type ActiveAttempt = {
   totalOutputBytes: number;
   cancelled: boolean;
   limitExceeded?: string;
+  /** The host signalled the process tree itself (cancel, timeout, output limit, scope violation). */
+  hostKilled: boolean;
+  scopeMonitor?: ResourceScopeMonitor;
   timeoutTimer?: NodeJS.Timeout;
   done: Promise<void>;
 };
@@ -146,7 +152,9 @@ export class ScriptSupervisor {
       if (this.project.terminals.has(attemptId) || this.project.results.has(attemptId)) continue;
       if (this.active.has(attemptId)) continue;
 
-      if (rtState?.pid && isProcessAlive(rtState.pid)) {
+      if (rtState?.scopeUnit && process.platform === "linux") {
+        killScopeUnit(rtState.scopeUnit);
+      } else if (rtState?.pid && isProcessAlive(rtState.pid)) {
         try {
           if (process.platform === "win32") {
             spawnSync("taskkill", ["/PID", String(rtState.pid), "/T", "/F"], { windowsHide: true });
@@ -223,6 +231,7 @@ export class ScriptSupervisor {
   }
 
   private terminateTree(run: ActiveAttempt, force = false) {
+    run.hostKilled = true;
     if (run.controlViaStdin) {
       try {
         if (run.child.stdin && !run.child.stdin.destroyed) {
@@ -300,6 +309,7 @@ export class ScriptSupervisor {
         attemptOut,
         attemptTmp,
         grant,
+        attemptTag: spec.attemptId,
       });
     } catch (error) {
       cleanupDirectory(attemptDir);
@@ -345,6 +355,7 @@ export class ScriptSupervisor {
       state: "starting",
       startedAt,
       sandbox: spawnSpec.report,
+      ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
     });
 
     const child = spawn(spawnSpec.command, spawnSpec.args, {
@@ -362,6 +373,7 @@ export class ScriptSupervisor {
       state: "running",
       startedAt,
       sandbox: spawnSpec.report,
+      ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
     });
 
     let resolveDone!: () => void;
@@ -396,8 +408,13 @@ export class ScriptSupervisor {
       stderrChunkIndex: 0,
       totalOutputBytes: 0,
       cancelled: false,
+      hostKilled: false,
       done,
     };
+    if (spawnSpec.resourceScope) {
+      // A scope that cannot be confirmed (or with limits other than the grant's) must not run the payload.
+      run.scopeMonitor = new ResourceScopeMonitor(spawnSpec.resourceScope, () => this.terminateTree(run, true));
+    }
     this.active.set(spec.attemptId, run);
 
     const onOutput = (stream: LogStreamName, chunk: Buffer) => {
@@ -429,7 +446,10 @@ export class ScriptSupervisor {
     };
 
     child.stdout?.on("data", (d: Buffer) => onOutput("stdout", d));
-    child.stderr?.on("data", (d: Buffer) => onOutput("stderr", d));
+    child.stderr?.on("data", (d: Buffer) => {
+      const bytes = run.scopeMonitor ? run.scopeMonitor.filterStderr(d) : d;
+      if (bytes.length) onOutput("stderr", bytes);
+    });
     child.stdin?.on("error", () => {});
 
     // Watchdog timeout (slightly above helper timeout on Windows so helper reports 124 cleanly first).
@@ -450,6 +470,9 @@ export class ScriptSupervisor {
       if (finalized) return;
       finalized = true;
       if (run.timeoutTimer) clearTimeout(run.timeoutTimer);
+      const scope = run.scopeMonitor?.finish();
+      if (scope?.leftover.length) onOutput("stderr", scope.leftover);
+      const observation = scope?.observation;
       try {
         this.flushStream(run, "stdout", true);
         this.flushStream(run, "stderr", true);
@@ -459,6 +482,16 @@ export class ScriptSupervisor {
       let outcome: AttemptOutcome = "failed";
       let reason = "";
       let limitExceeded = run.limitExceeded;
+      const scoped = observation
+        ? classifyScopedExit({
+            exitCode,
+            signal,
+            hostKilled: run.hostKilled,
+            observation,
+            maxMemoryMiB: run.grant.maxMemoryMiB,
+            maxProcesses: run.grant.maxProcesses,
+          })
+        : null;
 
       if (spawnErr) {
         outcome = "failed";
@@ -469,13 +502,18 @@ export class ScriptSupervisor {
       } else if (limitExceeded) {
         outcome = "failed";
         reason = "Resource limit exceeded: " + limitExceeded;
+        if (observation?.pidsMaxHits) reason += "; " + procCapNote(observation, run.grant.maxProcesses);
       } else if (process.platform === "win32" && exitCode === 124) {
         outcome = "failed";
         limitExceeded = "timeout";
         reason = "Resource limit exceeded: timeout";
+      } else if (scoped && scoped.kind !== "proc-cap-warning") {
+        outcome = "failed";
+        reason = scoped.reason;
+        if (scoped.kind === "mem-limit" || scoped.kind === "proc-limit") limitExceeded = scoped.kind;
       } else if (exitCode === 0 && !signal) {
         outcome = "completed";
-        reason = "Exited cleanly";
+        reason = scoped?.kind === "proc-cap-warning" ? "Exited cleanly; " + scoped.note : "Exited cleanly";
         try {
           outputs = collectOutputFiles(this.project, run.attemptOut);
         } catch (err) {
@@ -518,6 +556,7 @@ export class ScriptSupervisor {
         startedAt,
         finishedAt: new Date().toISOString(),
         sandbox: run.sandbox,
+        ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
       });
 
       this.active.delete(run.attemptId);

@@ -11,12 +11,16 @@ export {
   type GitRunOptions,
 } from "./git.ts";
 export {
+  assertRequiredControls,
   buildScrubbedEnv,
   prepareSandboxSpawn,
   probeSandbox,
   resolveRuntime,
+  THREAD_POOL_ENV,
+  threadPoolSize,
   type SandboxSpawnSpec,
 } from "./sandbox.ts";
+export { resetLinuxProbeCache } from "./sandbox-linux.ts";
 export { resetWinSandboxCache } from "./sandbox-win.ts";
 export {
   runSandboxedScriptOnce,
