@@ -1,8 +1,12 @@
 // SEC-06 unit tests: Linux resource scope probe, spawn arguments, cgroup monitor, outcome classifier,
-// requiredControls and thread-pool variables. Pure logic with injected dependencies, so it runs on every OS.
+// requiredControls and thread-pool variables. Runs on every OS: pure logic with injected dependencies, plus one
+// refused start through the platform's own sandbox.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { normalizeSandboxGrant, ServiceError, type SandboxReport } from "../packages/contracts/src/index.ts";
 import {
   ADEPT_SCOPE_SLICE,
@@ -11,6 +15,7 @@ import {
   needsOomConfirmation,
   isScopeStartedLine,
   probeResourceScope,
+  reportForObservation,
   ResourceScopeMonitor,
   scopeLimits,
   scopeUnitName,
@@ -19,19 +24,24 @@ import {
   type ScopeProbeDeps,
 } from "../packages/execution/src/resource-scope.ts";
 import { buildLinuxSpawn, probeLinuxSandbox, type LinuxProbeDeps } from "../packages/execution/src/sandbox-linux.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { ScriptSupervisor } from "../packages/execution/src/supervisor.ts";
+import { sandboxedRunError } from "../packages/execution/src/sandbox-runner.ts";
 import {
   assertRequiredControls,
   buildScrubbedEnv,
+  probeSandbox,
   THREAD_POOL_ENV,
   threadPoolSize,
 } from "../packages/execution/src/sandbox.ts";
 
 const SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice/" + ADEPT_SCOPE_SLICE;
 const CLIENT_ENV = { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: "/run/user/1000" };
-const HOST = { sliceCgroup: SLICE, clientEnv: CLIENT_ENV };
+const HOST = { sliceCgroup: SLICE, clientEnv: CLIENT_ENV, expandFlag: true };
 // No XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS and no logind runtime dir either.
 const NO_BUS: Partial<ScopeProbeDeps> = { env: {}, existsSync: p => !p.startsWith("/run/user/") };
 // What systemd 259 prints on stderr before it execs the command (measured in WSL2 Ubuntu 26.04).
+const VERBATIM = "$ADEPT_PROBE ${ADEPT_PROBE} $$";
 const started = (unit: string) => `Running as unit: ${unit}; invocation ID: 9f2c3e46e01b434eb1db41d9405825c0\n`;
 
 function unitFrom(args: string[]): string {
@@ -50,7 +60,7 @@ function fakeScopeDeps(over: Partial<ScopeProbeDeps> & { stdout?: (unit: string)
     run: (command, args) => {
       calls.push([command, ...args]);
       const unit = unitFrom(args);
-      const stdout = over.stdout ? over.stdout(unit) : `${SLICE}/${unit}\n67108864\n0\n8\n1\n`;
+      const stdout = over.stdout ? over.stdout(unit) : `${VERBATIM}\n${SLICE}/${unit}\n67108864\n0\n8\n1\n`;
       return { status: 0, stdout, stderr: started(unit) };
     },
     ...over,
@@ -95,11 +105,45 @@ test("probe enforces the caps only after reading the limits back from a real sco
     "MemorySwapMax=0",
     "TasksMax=8",
     "OOMPolicy=kill",
+    "--expand-environment=no",
+    "--description=ADEPT sandbox probe",
   ]) {
     assert.ok(args.includes(want), "probe passes " + want);
   }
   assert.ok(!args.includes("--quiet"), "the scope-started line must stay on");
   assert.ok(!args.includes("--collect"), "--collect would drop systemd's Result=oom-kill");
+});
+
+test("probe falls back without --expand-environment only when systemd-run rejects the option (before 254)", () => {
+  const old = fakeScopeDeps() as ScopeProbeDeps & { calls: string[][] };
+  const run = old.run;
+  old.run = (c, a, env) =>
+    a.includes("--expand-environment=no")
+      ? { status: 1, stdout: "", stderr: "systemd-run: unrecognized option '--expand-environment=no'\n" }
+      : run(c, a, env);
+  const res = probeResourceScope(old);
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.host?.expandFlag, false);
+  assert.equal(old.calls.length, 1);
+
+  // Any other failure is not retried.
+  let calls = 0;
+  const broken = fakeScopeDeps({
+    run: () => (calls++, { status: 1, stdout: "", stderr: "Failed to connect to bus: No medium found\n" }),
+  });
+  assert.equal(probeResourceScope(broken).ok, false);
+  assert.equal(calls, 1);
+});
+
+test("probe accepts systemd-run's own warnings before the scope line (254-257 print one for `$`)", () => {
+  const deps = fakeScopeDeps();
+  const run = deps.run;
+  deps.run = (c, a, env) => {
+    const r = run(c, a, env);
+    return { ...r, stderr: "Scope command line contains environment variable, which is not expanded.\n" + r.stderr };
+  };
+  const res = probeResourceScope(deps);
+  assert.equal(res.ok, true, res.reason);
 });
 
 test("probe degrades with a precise reason", () => {
@@ -141,19 +185,32 @@ test("probe degrades with a precise reason", () => {
     [
       "scope not announced",
       fakeScopeDeps({
-        run: (_command, args) => ({ status: 0, stdout: `${SLICE}/${unitFrom(args)}\n67108864\n0\n8\n1\n`, stderr: "" }),
+        run: (_command, args) => ({
+          status: 0,
+          stdout: `${VERBATIM}\n${SLICE}/${unitFrom(args)}\n67108864\n0\n8\n1\n`,
+          stderr: "",
+        }),
       }),
       /systemd-run did not announce the scope: no output on stderr/,
     ],
     [
       "pids not delegated",
-      fakeScopeDeps({ stdout: unit => `${SLICE}/${unit}\n67108864\n0\nmax\n1\n` }),
+      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${SLICE}/${unit}\n67108864\n0\nmax\n1\n` }),
       /cgroup limits not applied .*67108864, 0, max, 1/,
     ],
-    ["memory not delegated", fakeScopeDeps({ stdout: unit => `${SLICE}/${unit}\n8\n` }), /cgroup limits not applied/],
+    [
+      "memory not delegated",
+      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n${SLICE}/${unit}\n8\n` }),
+      /cgroup limits not applied/,
+    ],
+    [
+      "arguments expanded",
+      fakeScopeDeps({ stdout: unit => ` $\n${SLICE}/${unit}\n67108864\n0\n8\n1\n` }),
+      /changes the command's arguments: got "\$"/,
+    ],
     [
       "wrong slice",
-      fakeScopeDeps({ stdout: unit => `/user.slice/other.slice/${unit}\n67108864\n0\n8\n1\n` }),
+      fakeScopeDeps({ stdout: unit => `${VERBATIM}\n/user.slice/other.slice/${unit}\n67108864\n0\n8\n1\n` }),
       /landed outside app-adept\.slice/,
     ],
   ];
@@ -219,12 +276,12 @@ function spawnOpts(probe: SandboxReport, scope: typeof HOST | null) {
     runtimeExe: "/usr/bin/python3",
     runtimeArgs: ["-s"],
     entrypointLogical: "main.py",
-    scriptArgs: ["/work/in/input.json"],
+    scriptArgs: ["/work/in/input.json", "$x", "${HOME}", "$$"],
     attemptIn: "/tmp/a/in",
     attemptOut: "/tmp/a/out",
     attemptTmp: "/tmp/a/tmp",
     grant: normalizeSandboxGrant({ maxMemoryMiB: 256, maxProcesses: 10 }),
-    env: { LANG: "C.UTF-8" },
+    env: { LANG: "C.UTF-8", API_KEY: "s3cret-value" },
     probe,
     scope,
     attemptTag: "att/1",
@@ -250,11 +307,20 @@ test("buildLinuxSpawn wraps the unchanged bwrap command in a capped scope", () =
     "MemorySwapMax=0",
     "TasksMax=12",
     "OOMPolicy=kill",
+    "--expand-environment=no",
+    "--description=ADEPT attempt att-1",
   ]) {
     assert.ok(head.includes(want), "scope gets " + want);
   }
-  assert.equal(capped.args[sep + 1], "bwrap");
-  assert.deepEqual(capped.args.slice(sep + 2), plain.args, "bwrap arguments are unchanged");
+  assert.ok(!head.join(" ").includes("s3cret-value"), "no environment value reaches the unit's properties");
+  // The gate waits for the host, then execs bwrap with an empty environment.
+  const gate = capped.args.slice(sep + 1, sep + 5);
+  assert.deepEqual(gate.slice(0, 2), ["/bin/sh", "-c"]);
+  assert.equal(gate[2], 'IFS= read -r _ <&3 && exec env -i "$@" 3<&-');
+  assert.equal(capped.args[sep + 5], "bwrap");
+  assert.deepEqual(capped.args.slice(sep + 6), plain.args, "bwrap arguments are unchanged");
+  const old = buildLinuxSpawn(spawnOpts(probe, { ...HOST, expandFlag: false }));
+  assert.ok(!old.args.some(a => a.startsWith("--expand-environment")), "systemd before 254 rejects the option");
   const unit = unitFrom(head);
   assert.match(unit, /^adept-att-1-[0-9a-f]{8}\.scope$/);
   assert.deepEqual(capped.resourceScope, {
@@ -306,6 +372,8 @@ const SCOPE: ResourceScopeSpec = {
   maxProcesses: 8,
 };
 
+const CAPS = { maxMemoryMiB: 64, maxProcesses: 8 };
+
 function cgroupFiles(over: Record<string, string> = {}) {
   const d = SCOPE.cgroupDir + "/";
   return {
@@ -318,17 +386,31 @@ function cgroupFiles(over: Record<string, string> = {}) {
   };
 }
 
+/** A monitor with recorded hooks; `alive` stands for the spawned process. */
+function monitor(impl: ReturnType<typeof fakeFs>["impl"], alive = true) {
+  const calls = { violations: [] as string[], confirmed: 0 };
+  const mon = new ResourceScopeMonitor(
+    SCOPE,
+    {
+      onViolation: r => calls.violations.push(r),
+      onConfirmed: () => calls.confirmed++,
+      isChildAlive: () => alive,
+    },
+    impl,
+  );
+  return { mon, calls };
+}
+
 test("monitor strips the scope marker split across chunks and tracks the cgroup counters", () => {
   const { impl, watchers, files } = fakeFs(cgroupFiles());
-  const violations: string[] = [];
-  const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
+  const { mon, calls } = monitor(impl);
   const marker = Buffer.from(started(SCOPE.unit));
   assert.equal(mon.filterStderr(marker.subarray(0, 5)).length, 0);
   assert.equal(mon.filterStderr(marker.subarray(5, 20)).length, 0);
   const rest = mon.filterStderr(Buffer.concat([marker.subarray(20), Buffer.from("Traceback ...\n")]));
   assert.equal(rest.toString(), "Traceback ...\n");
   assert.equal(mon.filterStderr(Buffer.from("more\n")).toString(), "more\n");
-  assert.deepEqual(violations, []);
+  assert.deepEqual(calls, { violations: [], confirmed: 1 });
   assert.equal(watchers.length, 2);
 
   files[SCOPE.cgroupDir + "/pids.events"] = "max 3\n";
@@ -340,72 +422,178 @@ test("monitor strips the scope marker split across chunks and tracks the cgroup 
     for (const k of Object.keys(files)) delete files[k];
     return mon.finish();
   })();
-  assert.deepEqual(observation, { started: true, oomKills: 1, pidsMaxHits: 3 });
+  assert.deepEqual(observation, {
+    started: true,
+    limitsConfirmed: true,
+    oomKills: 1,
+    oomAtCap: 1,
+    pidsMaxHits: 3,
+  });
   assert.equal(leftover.length, 0);
   assert.ok(watchers.every(w => w.closed));
 });
 
 test("monitor kills the run when the scope is not confirmed or its limits differ", () => {
   {
-    const { impl } = fakeFs(cgroupFiles());
-    const violations: string[] = [];
-    const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
-    const out = mon.filterStderr(Buffer.from("Failed to start transient scope unit: Unit already exists.\n"));
-    assert.equal(out.toString(), "Failed to start transient scope unit: Unit already exists.\n");
-    assert.equal(violations.length, 1);
-    assert.match(violations[0], /did not confirm the resource scope: Failed to start transient scope unit/);
-    assert.equal(mon.finish().observation.started, false);
-  }
-  {
     const { impl } = fakeFs(cgroupFiles({ [SCOPE.cgroupDir + "/pids.max"]: "max\n" }));
-    const violations: string[] = [];
-    const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
+    const { mon, calls } = monitor(impl);
     mon.filterStderr(Buffer.from(`Running scope as unit: ${SCOPE.unit}\n`));
-    assert.equal(violations.length, 1);
-    assert.match(violations[0], /resource limits not applied: memory.max=67108864 memory.swap.max=0 pids.max=max/);
-    assert.ok(mon.finish().observation.violation);
+    assert.equal(calls.violations.length, 1);
+    assert.match(
+      calls.violations[0],
+      /resource limits not applied: memory.max=67108864 memory.swap.max=0 pids.max=max/,
+    );
+    assert.equal(calls.confirmed, 0, "the gate stays closed");
+    const { observation } = mon.finish();
+    assert.ok(observation.violation);
+    assert.equal(observation.limitsConfirmed, false);
   }
   {
-    // A run that ends before the whole line arrived: the held bytes are given back, the scope never started.
+    // systemd-run fails: nothing is announced, its message is kept, and the gate stays closed.
     const { impl } = fakeFs(cgroupFiles());
-    const mon = new ResourceScopeMonitor(SCOPE, () => {}, impl);
-    mon.filterStderr(Buffer.from("Running as unit: adept-a"));
+    const { mon, calls } = monitor(impl);
+    const message = "Failed to start transient scope unit: Unit already exists.\n";
+    assert.equal(mon.filterStderr(Buffer.from(message)).length, 0);
     const { observation, leftover } = mon.finish();
     assert.equal(observation.started, false);
-    assert.equal(leftover.toString(), "Running as unit: adept-a");
+    assert.equal(leftover.toString(), message);
+    assert.equal(calls.confirmed, 0);
   }
   {
-    // Another unit's line, or one that never ends, is not accepted.
+    // systemd-run's own warning before the line is passed on and does not reject the run.
     const { impl } = fakeFs(cgroupFiles());
-    const violations: string[] = [];
-    const mon = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
-    mon.filterStderr(Buffer.from("Running as unit: adept-b-00000000.scope; invocation ID: 1\n"));
-    const long = new ResourceScopeMonitor(SCOPE, r => violations.push(r), impl);
-    long.filterStderr(Buffer.from("Running as unit: " + "x".repeat(600)));
-    assert.equal(violations.length, 2);
+    const { mon, calls } = monitor(impl);
+    assert.equal(mon.filterStderr(Buffer.from("some systemd-run warning\nRunning as")).length, 0);
+    const out = mon.filterStderr(Buffer.from(started(SCOPE.unit).slice("Running as".length) + "payload\n"));
+    assert.equal(out.toString(), "some systemd-run warning\npayload\n");
+    assert.deepEqual(calls, { violations: [], confirmed: 1 });
+    mon.finish();
   }
+  {
+    // Another unit's line is not accepted, and endless output without the line is a violation.
+    const { impl } = fakeFs(cgroupFiles());
+    const { mon, calls } = monitor(impl);
+    mon.filterStderr(Buffer.from("Running as unit: adept-b-00000000.scope; invocation ID: 1\n"));
+    assert.equal(calls.confirmed, 0);
+    mon.filterStderr(Buffer.from("x".repeat(5000)));
+    assert.match(calls.violations[0], /did not confirm the resource scope: Running as unit: adept-b/);
+    mon.finish();
+  }
+});
+
+test("a cgroup that is already gone is not a violation; one that is unreadable while the child lives is", async () => {
+  {
+    const { impl } = fakeFs({});
+    const { mon, calls } = monitor(impl, false);
+    mon.filterStderr(Buffer.from(started(SCOPE.unit)));
+    await new Promise(r => setTimeout(r, 200));
+    const { observation } = mon.finish();
+    assert.deepEqual(calls, { violations: [], confirmed: 0 });
+    assert.equal(observation.started, true);
+    assert.equal(observation.limitsConfirmed, false);
+    // The exit status decides the outcome.
+    assert.equal(
+      classifyScopedExit({ ...{ exitCode: 0, signal: null, hostKilled: false }, observation, ...CAPS }),
+      null,
+    );
+  }
+  {
+    const { impl } = fakeFs({});
+    const { mon, calls } = monitor(impl, true);
+    mon.filterStderr(Buffer.from(started(SCOPE.unit)));
+    assert.deepEqual(calls.violations, [], "looked at again before it counts");
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal(calls.violations.length, 1);
+    assert.match(calls.violations[0], /could not be read: memory.max=unreadable/);
+    assert.equal(calls.confirmed, 0);
+    mon.finish();
+  }
+  {
+    // Readable on the second look: the run goes on.
+    const { impl, files } = fakeFs({});
+    const { mon, calls } = monitor(impl, true);
+    mon.filterStderr(Buffer.from(started(SCOPE.unit)));
+    Object.assign(files, cgroupFiles());
+    await new Promise(r => setTimeout(r, 200));
+    assert.deepEqual(calls, { violations: [], confirmed: 1 });
+    mon.finish();
+  }
+});
+
+test("a run whose caps were not confirmed never reports them as enforced", () => {
+  const report = probeLinuxSandbox(linuxDeps(fakeScopeDeps())).report;
+  const ok: ScopeObservation = { started: true, limitsConfirmed: true, oomKills: 0, oomAtCap: 0, pidsMaxHits: 0 };
+  assert.equal(reportForObservation(report, undefined), report);
+  assert.equal(reportForObservation(report, ok), report);
+  const cases: [Partial<ScopeObservation>, RegExp][] = [
+    [{ limitsConfirmed: false, violation: "resource limits not applied: pids.max=max" }, /pids\.max=max/],
+    [{ limitsConfirmed: false }, /ended before its resource limits could be read back/],
+    [{ started: false, limitsConfirmed: false }, /not created or not announced/],
+  ];
+  for (const [over, reason] of cases) {
+    const r = reportForObservation(report, { ...ok, ...over });
+    assert.ok(!r.enforcedControls.includes("mem-limit") && !r.enforcedControls.includes("proc-limit"));
+    assert.ok(r.enforcedControls.includes("net-deny"), "other controls are untouched");
+    assert.deepEqual(
+      r.degradedControls.map(d => d.control),
+      ["mem-limit", "proc-limit"],
+    );
+    for (const d of r.degradedControls) assert.match(d.reason, reason);
+  }
+});
+
+test("a one-shot run with a failed scope check is invalid even if it exited 0; a cap warning is not an error", () => {
+  const base = { exitCode: 0, timedOut: false, outputLimitExceeded: false };
+  assert.equal(sandboxedRunError(base), null);
+  assert.equal(sandboxedRunError({ ...base, resourceNote: "process/thread cap was reached 2 times" }), null);
+  assert.equal(sandboxedRunError({ ...base, scopeFailed: true, resourceNote: "scope failed: x" }), "scope failed: x");
+  assert.match(sandboxedRunError({ ...base, scopeFailed: true })!, /resource scope failed/);
+  assert.equal(sandboxedRunError({ ...base, exitCode: 3 }), "Exited with code 3");
+  assert.equal(sandboxedRunError({ ...base, exitCode: null, limitExceeded: "mem-limit", resourceNote: "oom" }), "oom");
+  assert.match(sandboxedRunError({ ...base, timedOut: true })!, /Timed out/);
+  assert.match(sandboxedRunError({ ...base, outputLimitExceeded: true })!, /output limit/);
 });
 
 test("scoped exits are classified conservatively", () => {
   const obs = (o: Partial<ScopeObservation> = {}): ScopeObservation => ({
     started: true,
+    limitsConfirmed: true,
     oomKills: 0,
+    oomAtCap: 0,
     pidsMaxHits: 0,
     ...o,
   });
-  const base = { exitCode: null, signal: null, hostKilled: false, maxMemoryMiB: 64, maxProcesses: 8 };
+  const base = { exitCode: null, signal: null, hostKilled: false, ...CAPS };
   const kind = (input: Partial<Parameters<typeof classifyScopedExit>[0]>) =>
     classifyScopedExit({ ...base, observation: obs(), ...input });
 
   assert.equal(kind({ exitCode: 0 }), null);
   assert.equal(kind({ exitCode: 1 }), null);
-  const oom = kind({ signal: "SIGKILL", observation: obs({ oomKills: 2 }) });
+  const oom = kind({ signal: "SIGKILL", observation: obs({ oomKills: 2, oomAtCap: 1 }) });
   assert.equal(oom?.kind, "mem-limit");
-  assert.match((oom as { reason: string }).reason, /maxMemoryMiB=64, cgroup oom_kill=2/);
+  assert.match((oom as { reason: string }).reason, /maxMemoryMiB=64, cgroup oom=1, oom_kill=2\)$/);
   assert.equal(kind({ signal: "SIGKILL" })?.kind, "unexplained-sigkill");
-  const bySystemd = kind({ signal: "SIGKILL", observation: obs({ systemdOomKill: true }) });
+  const bySystemd = kind({
+    signal: "SIGKILL",
+    observation: obs({ systemd: { oomKill: true, memoryPeak: 67108864 } }),
+  });
   assert.equal(bySystemd?.kind, "mem-limit");
-  assert.match((bySystemd as { reason: string }).reason, /maxMemoryMiB=64, systemd Result=oom-kill\)$/);
+  assert.match((bySystemd as { reason: string }).reason, /systemd Result=oom-kill, MemoryPeak=67108864\)$/);
+  // An OOM kill without proof that this run's own cap was hit (host-wide OOM, systemd-oomd) is not mem-limit.
+  for (const o of [
+    { oomKills: 1 },
+    { oomKills: 1, systemd: { oomKill: true, memoryPeak: 67108864 } },
+    { systemd: { oomKill: true, memoryPeak: 42156032 } },
+    { systemd: { oomKill: true, memoryPeak: null } },
+  ]) {
+    const r = kind({ signal: "SIGKILL", observation: obs(o) });
+    assert.equal(r?.kind, "external-oom", JSON.stringify(o));
+    assert.match((r as { reason: string }).reason, /own memory cap was not confirmed as the cause/);
+  }
+  assert.equal(
+    kind({ signal: "SIGKILL", observation: obs({ systemd: { oomKill: false, memoryPeak: null } }) })?.kind,
+    "unexplained-sigkill",
+  );
   assert.equal(needsOomConfirmation(obs(), "SIGKILL", false), true);
   assert.equal(needsOomConfirmation(obs(), "SIGKILL", true), false);
   assert.equal(needsOomConfirmation(obs(), null, false), false);
@@ -455,6 +643,33 @@ test("a required control that is not enforced fails closed with SANDBOX_DENIED",
     (e: unknown) =>
       e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED" && /not enforced: mem-limit$/.test(e.message),
   );
+});
+
+test("a run start is refused on every OS when a required control is off for that run", t => {
+  if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec06-required-"));
+  const project = new Project(ws);
+  t.after(() => {
+    project.close();
+    fs.rmSync(ws, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  });
+  fs.writeFileSync(path.join(ws, "a.mjs"), "console.log('ran')\n");
+  const sup = new ScriptSupervisor(project, ws);
+  // Loopback turns net-deny off on all three platforms.
+  assert.throws(
+    () =>
+      sup.start({
+        attemptId: "denied",
+        requestId: "r",
+        entrypointPath: "a.mjs",
+        runtime: "node",
+        grant: { network: "loopback", requiredControls: ["net-deny"] },
+      }),
+    (e: unknown) =>
+      e instanceof ServiceError && e.failure.code === "SANDBOX_DENIED" && /not enforced: net-deny$/.test(e.message),
+  );
+  assert.equal(project.jobs.has("denied"), false, "nothing is journaled");
+  assert.equal(sup.hasActive(), false);
 });
 
 test("thread-pool variables follow maxProcesses unless the grant passes the host value through", () => {

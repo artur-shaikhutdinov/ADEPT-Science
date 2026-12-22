@@ -18,12 +18,15 @@ import {
 import type { Project } from "../../storage/src/index.ts";
 import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
+import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
   classifyScopedExit,
   confirmOomKill,
   killScopeUnit,
   needsOomConfirmation,
+  openScopeGate,
   procCapNote,
+  reportForObservation,
   ResourceScopeMonitor,
   type ScopeObservation,
 } from "./resource-scope.ts";
@@ -71,6 +74,8 @@ type ActiveAttempt = {
   limitExceeded?: string;
   /** The host signalled the process tree itself (cancel, timeout, output limit, scope violation). */
   hostKilled: boolean;
+  /** The child has closed (its PID may be reused): nothing is signalled and the outcome no longer changes. */
+  closed: boolean;
   scopeMonitor?: ResourceScopeMonitor;
   timeoutTimer?: NodeJS.Timeout;
   done: Promise<void>;
@@ -239,6 +244,7 @@ export class ScriptSupervisor {
   }
 
   private terminateTree(run: ActiveAttempt, force = false) {
+    if (run.closed) return;
     run.hostKilled = true;
     if (run.controlViaStdin) {
       try {
@@ -370,7 +376,12 @@ export class ScriptSupervisor {
       cwd: spawnSpec.cwd,
       env: spawnSpec.env,
       detached: spawnSpec.detached,
-      stdio: [spawnSpec.controlViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
+      stdio: [
+        spawnSpec.controlViaStdin ? "pipe" : "ignore",
+        "pipe",
+        "pipe",
+        ...(spawnSpec.resourceScope ? (["pipe"] as const) : []),
+      ],
       windowsHide: true,
     });
 
@@ -417,11 +428,16 @@ export class ScriptSupervisor {
       totalOutputBytes: 0,
       cancelled: false,
       hostKilled: false,
+      closed: false,
       done,
     };
     if (spawnSpec.resourceScope) {
-      // A scope that cannot be confirmed (or with limits other than the grant's) must not run the payload.
-      run.scopeMonitor = new ResourceScopeMonitor(spawnSpec.resourceScope, () => this.terminateTree(run, true));
+      // A scope that cannot be confirmed (or with limits other than the grant's) never gets to start bwrap.
+      run.scopeMonitor = new ResourceScopeMonitor(spawnSpec.resourceScope, {
+        onViolation: () => this.terminateTree(run, true),
+        onConfirmed: () => openScopeGate(child),
+        isChildAlive: () => !run.closed && isProcessAlive(pid),
+      });
     }
     this.active.set(spec.attemptId, run);
 
@@ -492,6 +508,9 @@ export class ScriptSupervisor {
       let outcome: AttemptOutcome = "failed";
       let reason = "";
       let limitExceeded = run.limitExceeded;
+      const sandbox = reportForObservation(run.sandbox, observation);
+      // Something changed since the probe: do not let the next run rely on the cached result.
+      if (sandbox !== run.sandbox) resetLinuxProbeCache();
       const scoped = observation
         ? classifyScopedExit({
             exitCode,
@@ -547,7 +566,7 @@ export class ScriptSupervisor {
               signal,
               reason,
               ...(limitExceeded ? { limitExceeded } : {}),
-              sandbox: run.sandbox,
+              sandbox,
               ...(outputs.length ? { outputs } : {}),
             },
           });
@@ -565,7 +584,7 @@ export class ScriptSupervisor {
         state: outcome,
         startedAt,
         finishedAt: new Date().toISOString(),
-        sandbox: run.sandbox,
+        sandbox,
         ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
       });
 
@@ -573,14 +592,24 @@ export class ScriptSupervisor {
       resolveDone();
     };
 
+    // Confirming an OOM kill takes a while after the close; the watchdog and cancel() must not act in between.
+    const markClosed = () => {
+      run.closed = true;
+      if (run.timeoutTimer) clearTimeout(run.timeoutTimer);
+    };
     // Ends the scope monitor once; its observation goes into the terminal record.
     const finishScope = (): ScopeObservation | undefined => {
       const scope = run.scopeMonitor?.finish();
       if (scope?.leftover.length) onOutput("stderr", scope.leftover);
       return scope?.observation;
     };
-    child.on("error", err => finalize(null, null, err, finishScope()));
+    child.on("error", err => {
+      // Also emitted when a signal cannot be sent; only a failed spawn has no PID.
+      if (!child.pid) markClosed();
+      finalize(null, null, err, finishScope());
+    });
     child.on("close", (code, sig) => {
+      markClosed();
       const observation = finishScope();
       const unit = spawnSpec.resourceScope?.unit;
       if (!unit || !observation || !needsOomConfirmation(observation, sig, run.hostKilled)) {
@@ -589,7 +618,7 @@ export class ScriptSupervisor {
       }
       // An unexplained SIGKILL: ask systemd whether it was the OOM killer before recording the outcome.
       void confirmOomKill(unit).then(
-        oom => finalize(code, sig, undefined, { ...observation, systemdOomKill: oom }),
+        oom => finalize(code, sig, undefined, { ...observation, systemd: oom }),
         () => finalize(code, sig, undefined, observation),
       );
     });
@@ -611,6 +640,11 @@ export class ScriptSupervisor {
     if (!run) {
       if (this.project.jobs.has(attemptId)) return this.status(attemptId);
       throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt: " + attemptId);
+    }
+    if (run.closed) {
+      // The run has already ended; its outcome is being recorded.
+      await run.done;
+      return this.status(attemptId);
     }
     run.cancelled = true;
     run.state = "cancelling";

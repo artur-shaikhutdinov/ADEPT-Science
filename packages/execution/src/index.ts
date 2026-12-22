@@ -24,6 +24,7 @@ export { resetLinuxProbeCache } from "./sandbox-linux.ts";
 export { resetWinSandboxCache } from "./sandbox-win.ts";
 export {
   runSandboxedScriptOnce,
+  sandboxedRunError,
   type SandboxedScriptRunOptions,
   type SandboxedScriptRunResult,
 } from "./sandbox-runner.ts";

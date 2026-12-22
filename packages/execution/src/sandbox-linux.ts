@@ -4,7 +4,9 @@ import { spawnSync } from "node:child_process";
 import type { SandboxControl, SandboxDegradedControl, SandboxGrant, SandboxReport } from "../../contracts/src/index.ts";
 import {
   defaultScopeProbeDeps,
+  gatedScopeCommand,
   probeResourceScope,
+  scopeDescription,
   scopeLimits,
   scopeUnitName,
   systemdRunScopeArgs,
@@ -22,7 +24,10 @@ export type SandboxSpawnSpec = {
   detached: boolean;
   controlViaStdin: boolean;
   report: SandboxReport;
-  /** Linux only: the systemd user scope that caps memory and tasks for this attempt (SEC-06). */
+  /**
+   * Linux only: the systemd user scope that caps memory and tasks for this attempt (SEC-06). The command then waits
+   * on SCOPE_GATE_FD: the host must open that pipe and write a line once ResourceScopeMonitor confirms the limits.
+   */
   resourceScope?: ResourceScopeSpec;
 };
 
@@ -257,13 +262,23 @@ export function buildLinuxSpawn(opts: {
   }
 
   // TasksMax counts threads as well as processes, plus the two bwrap processes of the wrapper.
-  const unit = scopeUnitName(opts.attemptTag ?? "attempt");
+  const tag = opts.attemptTag ?? "attempt";
+  const unit = scopeUnitName(tag);
   const expect = scopeLimits(grant.maxMemoryMiB, grant.maxProcesses);
   return {
     command: "systemd-run",
-    args: [...systemdRunScopeArgs(unit, grant.maxMemoryMiB, expect.pidsMax), "bwrap", ...bwrapArgs],
+    args: [
+      ...systemdRunScopeArgs({
+        unit,
+        description: scopeDescription(tag),
+        maxMemoryMiB: grant.maxMemoryMiB,
+        tasksMax: expect.pidsMax,
+        expandFlag: opts.scope!.expandFlag,
+      }),
+      ...gatedScopeCommand("bwrap", bwrapArgs),
+    ],
     cwd: attemptOut,
-    // systemd-run needs PATH and the user bus; bwrap's --clearenv still gives the payload a clean environment.
+    // Only for systemd-run, which needs PATH and the user bus; bwrap starts with an empty environment, as before.
     env: { ...opts.scope!.clientEnv },
     detached: true,
     controlViaStdin: false,

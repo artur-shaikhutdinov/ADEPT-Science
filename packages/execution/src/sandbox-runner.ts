@@ -9,8 +9,17 @@ import {
   type ScriptRuntime,
 } from "../../contracts/src/index.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
-import { classifyScopedExit, confirmOomKill, needsOomConfirmation, ResourceScopeMonitor } from "./resource-scope.ts";
+import { resetLinuxProbeCache } from "./sandbox-linux.ts";
+import {
+  classifyScopedExit,
+  confirmOomKill,
+  needsOomConfirmation,
+  openScopeGate,
+  reportForObservation,
+  ResourceScopeMonitor,
+} from "./resource-scope.ts";
 import { cleanupDirectory } from "./snapshot.ts";
+import { isProcessAlive } from "./supervisor.ts";
 
 export type SandboxedScriptRunOptions = {
   runtime: ScriptRuntime;
@@ -31,11 +40,28 @@ export type SandboxedScriptRunResult = {
   outputLimitExceeded: boolean;
   /** Linux resource scope (SEC-06): the cgroup confirmed that the run hit its memory or process cap. */
   limitExceeded?: "mem-limit" | "proc-limit";
+  /** The resource scope was not created or its limits were wrong: the run is invalid whatever its exit code. */
+  scopeFailed?: true;
   /** Explains a scope outcome: the limit hit, a scope that failed, or a process cap reached by a clean exit. */
   resourceNote?: string;
   sandbox: SandboxReport;
   runtimeInfo: { runtime: ScriptRuntime; exe: string; version: string };
 };
+
+/** Why a one-shot run's output must not be used, or null when the run is valid. */
+export function sandboxedRunError(
+  res: Pick<
+    SandboxedScriptRunResult,
+    "exitCode" | "timedOut" | "outputLimitExceeded" | "scopeFailed" | "limitExceeded" | "resourceNote"
+  >,
+): string | null {
+  if (res.timedOut) return "Timed out in OS sandbox";
+  if (res.outputLimitExceeded) return "Exceeded output limit in OS sandbox";
+  // A run outside the confirmed caps is invalid even if it exited 0.
+  if (res.scopeFailed) return res.resourceNote ?? "Sandbox resource scope failed";
+  if (res.exitCode !== 0) return res.resourceNote ?? `Exited with code ${res.exitCode}`;
+  return null;
+}
 
 export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): Promise<SandboxedScriptRunResult> {
   const grant = normalizeSandboxGrant({
@@ -91,7 +117,12 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         env: spec.env,
         detached: spec.detached,
         windowsHide: true,
-        stdio: [spec.controlViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
+        stdio: [
+          spec.controlViaStdin ? "pipe" : "ignore",
+          "pipe",
+          "pipe",
+          ...(spec.resourceScope ? (["pipe"] as const) : []),
+        ],
       });
       let hostKilled = false;
 
@@ -103,6 +134,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
       let settled = false;
 
       const killTree = () => {
+        // After the close the PID may belong to another process.
+        if (settled) return;
         hostKilled = true;
         try {
           if (spec.controlViaStdin && child.stdin && !child.stdin.destroyed) {
@@ -127,7 +160,13 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         }
       };
 
-      const scopeMonitor = spec.resourceScope ? new ResourceScopeMonitor(spec.resourceScope, () => killTree()) : null;
+      const scopeMonitor = spec.resourceScope
+        ? new ResourceScopeMonitor(spec.resourceScope, {
+            onViolation: () => killTree(),
+            onConfirmed: () => openScopeGate(child),
+            isChildAlive: () => !settled && isProcessAlive(child.pid ?? 0),
+          })
+        : null;
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -166,7 +205,7 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
         const scope = scopeMonitor?.finish();
         if (scope?.leftover.length) onChunk(stderrChunks, scope.leftover);
         if (scope && spec.resourceScope && needsOomConfirmation(scope.observation, sig, hostKilled)) {
-          scope.observation.systemdOomKill = await confirmOomKill(spec.resourceScope.unit).catch(() => false);
+          scope.observation.systemd = await confirmOomKill(spec.resourceScope.unit).catch(() => undefined);
         }
         const verdict =
           scope && !timedOut && !outputLimitExceeded
@@ -179,6 +218,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
                 maxProcesses: grant.maxProcesses,
               })
             : null;
+        const sandbox = reportForObservation(spec.report, scope?.observation);
+        if (sandbox !== spec.report) resetLinuxProbeCache();
         resolve({
           stdout: Buffer.concat(stdoutChunks),
           stderr: Buffer.concat(stderrChunks),
@@ -187,8 +228,9 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
           timedOut,
           outputLimitExceeded,
           ...(verdict?.kind === "mem-limit" || verdict?.kind === "proc-limit" ? { limitExceeded: verdict.kind } : {}),
+          ...(verdict?.kind === "scope-failed" ? { scopeFailed: true as const } : {}),
           ...(verdict ? { resourceNote: verdict.kind === "proc-cap-warning" ? verdict.note : verdict.reason } : {}),
-          sandbox: spec.report,
+          sandbox,
           runtimeInfo: spec.runtimeInfo,
         });
       });
