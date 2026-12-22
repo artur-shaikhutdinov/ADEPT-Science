@@ -1296,11 +1296,20 @@ export class Project {
     return buildProjectSummary(this.state);
   }
 
-  async artifact(p: Record<string, any>) {
+  /** graph.artifact.get: `p` comes from a client, so every field is checked here. */
+  async artifact(p: {
+    attemptId?: unknown;
+    artifactId?: unknown;
+    part?: unknown;
+    expectedDigest?: unknown;
+    offset?: unknown;
+    length?: unknown;
+    encoding?: unknown;
+  }) {
     const fail = (msg: string): never => {
       throw new ServiceError("INVALID_REQUEST", msg);
     };
-    const m = this.results.get(p.attemptId);
+    const m = typeof p.attemptId === "string" ? this.results.get(p.attemptId) : undefined;
     if (!m) throw new ServiceError("ATTEMPT_NOT_FOUND", "Unknown attempt");
     const a = m.artifacts.find(a => a.artifactId === p.artifactId);
     const part = p.part ?? "content";
@@ -1328,13 +1337,15 @@ export class Project {
       length = p.length ?? 262144,
       encoding = p.encoding ?? "base64";
     if (
+      typeof offset !== "number" ||
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
+      typeof length !== "number" ||
       !Number.isSafeInteger(length) ||
       length <= 0 ||
-      !["base64", "utf8"].includes(encoding)
+      (encoding !== "base64" && encoding !== "utf8")
     )
-      fail("Invalid byte range or encoding");
+      return fail("Invalid byte range or encoding");
     if (length > 8 * 1024 * 1024) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Block exceeds 8 MiB");
     const mediaType =
       part === "content"
