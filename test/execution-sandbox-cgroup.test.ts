@@ -121,7 +121,7 @@ test("SEC-06: a run over maxMemoryMiB is OOM-killed as a whole and reported as m
   assert.equal(r.terminal.outcome, "failed", JSON.stringify(r.terminal));
   assert.equal(r.terminal.limitExceeded, "mem-limit", r.terminal.reason);
   assert.equal(r.terminal.signal, "SIGKILL");
-  assert.match(r.terminal.reason, /maxMemoryMiB=64, cgroup oom_kill=\d+/);
+  assert.match(r.terminal.reason, /maxMemoryMiB=64, (cgroup oom_kill=\d+|systemd Result=oom-kill)/);
   assert.ok(!r.stdout.includes("survived"), r.stdout);
   assert.doesNotMatch(r.stderr, /Running (scope )?as unit/, "the scope-started line is not part of the run's stderr");
   await assertScopeGone(r.scopeUnit);
