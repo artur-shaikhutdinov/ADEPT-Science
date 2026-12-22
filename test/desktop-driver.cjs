@@ -115,6 +115,30 @@ function controls(action, payload) {
     }
     window.__sampleWatch.stages = [];
     window.__sampleWatch.opens = 0;
+  } else if (action === "a11yScan") {
+    // UX-03 (#81): visible form controls and buttons whose accessible name is empty. A short form of the accname
+    // rules: aria-labelledby, aria-label, an associated <label>, the text content (buttons), title, placeholder.
+    const text = el => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const name = el =>
+      (el.getAttribute("aria-labelledby") ?? "")
+        .split(/\s+/)
+        .map(id => text(document.getElementById(id)))
+        .join(" ")
+        .trim() ||
+      (el.getAttribute("aria-label") ?? "").trim() ||
+      [...(el.labels ?? [])].map(text).join(" ").trim() ||
+      (el.tagName === "BUTTON" || el.getAttribute("role") === "button"
+        ? text(el) ||
+          [...el.querySelectorAll("img[alt]")]
+            .map(i => i.alt)
+            .join(" ")
+            .trim()
+        : "") ||
+      (el.getAttribute("title") ?? "").trim() ||
+      (el.getAttribute("placeholder") ?? "").trim();
+    return [...document.querySelectorAll('button, select, textarea, input:not([type="hidden"]), [role="button"]')]
+      .filter(el => el.checkVisibility() && !name(el))
+      .map(el => el.outerHTML.slice(0, 160));
   } else if (action === "focus") {
     const el = byId(payload);
     if (!el) throw Error("Control unavailable: " + payload);
@@ -331,6 +355,10 @@ function controls(action, payload) {
       disabled: el.disabled,
     })),
     restoreNotice: byId("restore-notice")?.textContent ?? null,
+    // UX-04 (#81): a visible inspector tab label cut off by its box (ellipsis).
+    tabLabelsClipped: [...document.querySelectorAll(".right-pane .tabs .tab-label")]
+      .filter(el => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.textContent),
     tabsOverflowPx: (() => {
       const nav = document.querySelector(".right-pane .tabs");
       return nav ? Math.max(0, nav.scrollWidth - nav.clientWidth) : 0;
@@ -483,6 +511,35 @@ async function drive() {
         win.setContentSize(Number(w), Number(h));
         await pause(200);
         response = await win.webContents.executeJavaScript(`(${controls.toString()})("state", null)`);
+      } else if (parsed.action === "tabFocus") {
+        // UX-03 (#81): bring keyboard focus to a control with real key presses (Shift+Tab, then Tab back onto it), so
+        // the browser marks it :focus-visible, and report the ring it draws (its own, or its composer island's).
+        const id = JSON.stringify(String(parsed.payload));
+        const key = modifiers => {
+          win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab", modifiers });
+          win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab", modifiers });
+        };
+        win.webContents.focus();
+        await win.webContents.executeJavaScript(
+          `document.querySelector('[data-testid=' + ${JSON.stringify(id)} + ']')?.focus()`,
+        );
+        key(["shift"]);
+        await pause(60);
+        key([]);
+        await pause(120);
+        response = await win.webContents.executeJavaScript(`(() => {
+          const el = document.activeElement;
+          const ring = node => {
+            const css = node && getComputedStyle(node);
+            return css ? { style: css.outlineStyle, width: parseFloat(css.outlineWidth), color: css.outlineColor } : null;
+          };
+          return {
+            focused: el?.dataset?.testid ?? null,
+            focusVisible: !!el?.matches(":focus-visible"),
+            own: ring(el),
+            island: ring(el?.closest(".composer-island")),
+          };
+        })()`);
       } else if (parsed.action === "setZoom") {
         win.webContents.setZoomFactor(Number(parsed.payload ?? 1));
         await pause(120);

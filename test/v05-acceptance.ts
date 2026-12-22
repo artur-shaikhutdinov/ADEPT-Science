@@ -432,6 +432,51 @@ try {
     await win.run("setZoom", 1.0);
     await win.run("click", "pill-run-R2");
     await win.state(s => s.canAccept, "R2 inspector open and ready to accept after zoom check");
+
+    // UX-03 / UX-04 (#81): on the main screen with R2 open, at 1440×900, in EN and RU: every visible control has an
+    // accessible name, no inspector tab label is cut off, and keyboard focus draws a ring on the composer.
+    const a11y: Record<string, unknown> = {};
+    const sized = await win.run("read");
+    await win.run("setContentSize", [1440, 900]);
+    await win.state(s => s.viewportWidth === 1440 && s.rightRailVisible, "1440×900 with the inspector");
+    // The language buttons are in the sidebar; open it for the check and leave it as it was afterwards.
+    if (!sized.leftRailVisible) await win.run("click", "toggle-left-rail");
+    await win.state(s => s.leftRailVisible, "sidebar open for the a11y check");
+    for (const locale of ["en", "ru"]) {
+      await win.run("click", "lang-" + locale);
+      const shown = await win.state(
+        s => s.connection === (locale === "ru" ? "Подключено" : "Connected") && s.canAccept,
+        "main screen with R2 in " + locale,
+      );
+      const unnamed = await win.run("a11yScan");
+      assert.deepEqual(unnamed, [], `unnamed controls (${locale}): ${JSON.stringify(unnamed)}`);
+      assert.deepEqual(shown.tabLabelsClipped, [], `clipped inspector tab labels (${locale})`);
+      const rings: Record<string, unknown> = {};
+      for (const id of ["composer-input", "composer-mode"]) {
+        const focus = await win.run("tabFocus", id);
+        assert.equal(focus.focused, id, `keyboard focus reaches ${id}`);
+        assert.ok(focus.focusVisible, `${id} is :focus-visible after Tab`);
+        const ring = id === "composer-input" ? focus.island : focus.own;
+        assert.ok(
+          ring && ring.style !== "none" && ring.width >= 2,
+          `${id} shows a focus ring: ${JSON.stringify(focus)}`,
+        );
+        rings[id] = ring;
+      }
+      a11y[locale] = { unnamed: unnamed.length, clipped: shown.tabLabelsClipped.length, rings };
+    }
+    await win.run("click", "lang-en");
+    if (!sized.leftRailVisible) await win.run("click", "toggle-left-rail");
+    await win.run("setContentSize", [sized.viewportWidth, 860]);
+    await win.state(
+      s =>
+        s.connection === "Connected" &&
+        s.canAccept &&
+        s.viewportWidth === sized.viewportWidth &&
+        s.leftRailVisible === sized.leftRailVisible,
+      "EN and the window width restored after the a11y check",
+    );
+    record("ux03-ux04-a11y-main-screen", { size: [1440, 900], ...a11y });
     record("pr-b2-empty-filter-and-overlay", {
       emptyFilterPassed: true,
       overlayRendered: true,
