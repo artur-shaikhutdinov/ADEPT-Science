@@ -17,7 +17,28 @@ module.exports = {
     "!.p0/**",
     "!comparison/**",
   ],
-  win: { target: "nsis", signAndEditExecutable: false },
-  mac: { target: "dmg", identity: "-", category: "public.app-category.education" },
-  linux: { target: "AppImage", category: "Science" },
+  win: {
+    target: [
+      { target: "nsis", arch: ["x64"] },
+      { target: "portable", arch: ["x64"] },
+    ],
+    signAndEditExecutable: false,
+  },
+  nsis: {
+    artifactName: "ADEPT-Science-Setup-${version}-win-x64.${ext}",
+  },
+  portable: {
+    artifactName: "ADEPT-Science-${version}-win-x64-portable.${ext}",
+  },
+  mac: {
+    target: [{ target: "dmg", arch: ["arm64", "x64"] }],
+    identity: "-",
+    category: "public.app-category.education",
+    artifactName: "ADEPT-Science-${version}-macos-${arch}.${ext}",
+  },
+  linux: {
+    target: [{ target: "AppImage", arch: ["x64"] }],
+    category: "Science",
+    artifactName: "ADEPT-Science-${version}-linux-x64.${ext}",
+  },
 };

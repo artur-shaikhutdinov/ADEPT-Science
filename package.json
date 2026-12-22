@@ -1,9 +1,9 @@
 {
   "name": "adept-science",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "ADEPT Science local P0 prototype",
+  "description": "ADEPT Science — local-first, multi-harness Agent Development Environment for the Physical and Technical Sciences",
   "author": "Artur Shaikhutdinov",
   "license": "MIT",
   "main": "dist/main.mjs",
