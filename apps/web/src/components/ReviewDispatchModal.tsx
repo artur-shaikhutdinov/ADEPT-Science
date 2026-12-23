@@ -1,23 +1,9 @@
 import React from "react";
 import { AlertTriangle, Scale, ShieldCheck, X } from "lucide-react";
 import type { HarnessModelsResult, HarnessProfile } from "../../../../packages/contracts/src/browser.ts";
+import type { EvidencePacketPreview } from "../../../../packages/contracts/src/rpc.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
-
-export type EvidencePacketPreview = {
-  attemptId: string;
-  bindingId: string;
-  digest: string;
-  artifactDigest: string;
-  sourceDigest: string;
-  inputRevision: string;
-  sourceLength: number;
-  sourceTruncated: boolean;
-  maxSourceChars: number;
-  checksCount: number;
-  includedSections: string[];
-  excludedSections: string[];
-};
 
 type Props = {
   locale: Locale;
