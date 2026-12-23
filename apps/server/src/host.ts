@@ -89,7 +89,16 @@ import {
   type ComparisonReport,
 } from "./comparisonSnapshot.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
-import type { HandlerClient, ProjectRuntime, RpcCall, RpcHandlers, UnmappedHandlers } from "./handlers/shared.ts";
+import { execHandlers } from "./handlers/exec.ts";
+import {
+  unsubscribe,
+  type HandlerClient,
+  type ProjectRuntime,
+  type RpcCall,
+  type RpcHandlers,
+  type UnmappedHandlers,
+} from "./handlers/shared.ts";
+import { workspaceHandlers } from "./handlers/workspace.ts";
 import { forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
@@ -117,7 +126,6 @@ import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
-import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "./workspace.ts";
 import { createLoopbackWsServer, MAX_FRAME_BYTES, PRE_AUTH_MAX_FRAME_BYTES, type WsPeer } from "./ws.ts";
 import { sessionTokenMatches } from "./session-token.ts";
 
@@ -945,6 +953,11 @@ export class HostServer {
     return { closed: rt.projectId };
   }
 
+  /** What the handler modules may use of this host; each names the parts it needs. */
+  private readonly handlerHost = { requireProject: (id: unknown) => this.requireProject(id) };
+  private readonly exec = execHandlers(this.handlerHost);
+  private readonly workspace = workspaceHandlers(this.handlerHost);
+
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers = {
     "host.projects.list": () => {
@@ -1064,21 +1077,14 @@ export class HostServer {
         requestId || `objection/${decision.objectionId}/${decision.status}`,
         { ...decision, ...(resolvedByAttempt ? { resolvedByAttempt } : {}) },
       ),
-    "exec.run.start": ({ projectId, spec, workspaceRoot }) =>
-      this.requireProject(projectId).supervisor.start(spec, workspaceRoot ?? undefined),
-    "exec.run.status": ({ projectId, attemptId }) => this.requireProject(projectId).supervisor.status(attemptId),
-    "exec.run.logs": ({ projectId, attemptId, stream, byteOffset, maxBytes }) =>
-      this.requireProject(projectId).supervisor.logs(
-        attemptId,
-        stream ?? undefined,
-        byteOffset ?? undefined,
-        maxBytes ?? undefined,
-      ),
-    "exec.run.cancel": ({ projectId, attemptId }) => this.requireProject(projectId).supervisor.cancel(attemptId),
+    ...this.exec.mapped,
   };
 
   /** The methods of `handlers/` that are not in the map yet. */
-  private readonly unmappedHandlers: UnmappedHandlers = {};
+  private readonly unmappedHandlers: UnmappedHandlers = {
+    ...this.exec.unmapped,
+    ...this.workspace.unmapped,
+  };
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
@@ -2039,106 +2045,6 @@ export class HostServer {
       }
       case "graph.artifact.get":
         return this.requireProject(projectId).project.artifact(p);
-      case "workspace.files.list": {
-        const rt = this.requireProject(projectId);
-        return { files: listWorkspaceFiles(rt.root, typeof p.dir === "string" ? p.dir : "") };
-      }
-      case "workspace.files.read": {
-        const rt = this.requireProject(projectId);
-        return readWorkspaceFile(rt.root, String(p.path || ""));
-      }
-      case "workspace.git.status": {
-        const rt = this.requireProject(projectId);
-        return getGitStatus(rt.root);
-      }
-      case "workspace.diff.turn": {
-        const rt = this.requireProject(projectId);
-        return getTurnDiff(rt.root, typeof p.path === "string" ? p.path : undefined);
-      }
-
-      // --- Interactive Terminal (V-05) ---
-      case "terminal.open": {
-        const rt = this.requireProject(projectId);
-        return rt.terminals.open({
-          ...(typeof p.cwd === "string" ? { cwd: p.cwd } : {}),
-          ...(typeof p.cols === "number" ? { cols: p.cols } : {}),
-          ...(typeof p.rows === "number" ? { rows: p.rows } : {}),
-        });
-      }
-      case "terminal.list": {
-        const rt = this.requireProject(projectId);
-        return { terminals: rt.terminals.list() };
-      }
-      case "terminal.input": {
-        const rt = this.requireProject(projectId);
-        return rt.terminals.input(String(p.terminalId || ""), String(p.data ?? ""));
-      }
-      case "terminal.resize": {
-        const rt = this.requireProject(projectId);
-        return rt.terminals.resize(String(p.terminalId || ""), Number(p.cols ?? 80), Number(p.rows ?? 24));
-      }
-      case "terminal.close": {
-        const rt = this.requireProject(projectId);
-        return rt.terminals.close(String(p.terminalId || ""));
-      }
-      case "terminal.subscribe": {
-        const rt = this.requireProject(projectId);
-        const filterTerm = typeof p.terminalId === "string" ? p.terminalId : null;
-        const streamId = randomUUID();
-        const fn = (ev: TerminalDataEvent) => {
-          if (filterTerm && ev.terminalId !== filterTerm) return;
-          conn.send({
-            kind: "evt",
-            streamId,
-            topic: "terminal.data",
-            seq: ev.seq,
-            provisional: true,
-            payload: ev,
-          });
-        };
-        rt.terminalSubs.set(streamId, fn);
-        conn.cleanups.set(streamId, () => rt.terminalSubs.delete(streamId));
-        const initial = filterTerm ? rt.terminals.getBuffer(filterTerm) : { buffer: "", seq: 0 };
-        return { streamId, ...initial };
-      }
-
-      // --- Log Jobs (P0/V-07 Benchmark Compatibility) ---
-      case "jobs.load": {
-        const rt = this.requireProject(projectId);
-        return rt.jobs.start(Number(p.count ?? 100000), Number(p.delay ?? 5));
-      }
-      case "jobs.status": {
-        const rt = this.requireProject(projectId);
-        return rt.jobs.status();
-      }
-      case "jobs.lines": {
-        const rt = this.requireProject(projectId);
-        return rt.jobs.lines(String(p.jobId || ""), Number(p.from ?? 0), Number(p.limit ?? 2000));
-      }
-      case "jobs.cancel": {
-        const rt = this.requireProject(projectId);
-        return rt.jobs.cancel(String(p.jobId || ""));
-      }
-
-      // --- Out-of-Journal StreamHub (T3 CommandOutputHub pattern) ---
-      case "stream.read": {
-        const rt = this.requireProject(projectId);
-        const sid = String(p.streamId || "");
-        if (!sid) throw new ServiceError("INVALID_REQUEST", "streamId is required");
-        return rt.streams.readTail(sid, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
-      }
-      case "stream.subscribe": {
-        const rt = this.requireProject(projectId);
-        const targetStream = String(p.streamId || "");
-        if (!targetStream) throw new ServiceError("INVALID_REQUEST", "streamId is required");
-        const subId = randomUUID();
-        const unsub = rt.streams.subscribe(targetStream, ev => {
-          conn.send({ kind: "evt", streamId: subId, topic: "stream.chunk", provisional: true, payload: ev });
-        });
-        conn.cleanups.set(subId, unsub);
-        const initial = rt.streams.readTail(targetStream, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
-        return { subscriptionId: subId, ...initial };
-      }
 
       // --- Journal & Review ---
       case "journal.subscribe": {
@@ -2212,18 +2118,9 @@ export class HostServer {
         };
       }
       case "journal.unsubscribe":
-      case "stream.unsubscribe":
       case "harness.events.unsubscribe":
       case "harness.wire.unsubscribe":
-      case "terminal.unsubscribe": {
-        const streamId = String(p.streamId || p.subscriptionId || "");
-        const fn = conn.cleanups.get(streamId);
-        if (fn) {
-          fn();
-          conn.cleanups.delete(streamId);
-        }
-        return { unsubscribed: Boolean(fn) };
-      }
+        return unsubscribe({ conn, p, projectId });
       case "thread.list": {
         const rt = this.requireProject(projectId);
         return { threads: rt.threads.list(Boolean(p.includeArchived)) };
@@ -2414,12 +2311,6 @@ export class HostServer {
         if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.science.calibration")
           return rerunCalibration(rt.project, attemptId, requestId || randomUUID());
         return await this.rerunVerifyAttempt(rt.project, attemptId, requestId);
-      }
-
-      // --- Execution ---
-      case "exec.sandbox.probe": {
-        const rt = this.requireProject(projectId);
-        return rt.supervisor.probe();
       }
 
       // --- Harnesses ---

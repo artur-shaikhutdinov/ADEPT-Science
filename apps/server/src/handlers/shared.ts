@@ -75,3 +75,14 @@ export type RpcCall = { conn: HandlerClient; req: RpcReqFrame };
 export type UnmappedCall = { conn: HandlerClient; p: RpcParams; projectId: unknown };
 
 export type UnmappedHandlers = Record<string, (call: UnmappedCall) => unknown>;
+
+/** Ends a subscription of this client. */
+export function unsubscribe({ conn, p }: UnmappedCall) {
+  const streamId = String(p.streamId || p.subscriptionId || "");
+  const fn = conn.cleanups.get(streamId);
+  if (fn) {
+    fn();
+    conn.cleanups.delete(streamId);
+  }
+  return { unsubscribed: Boolean(fn) };
+}

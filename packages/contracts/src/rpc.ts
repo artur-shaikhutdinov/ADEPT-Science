@@ -36,8 +36,8 @@ import {
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, never
  *    refused, so older and newer clients keep working. Declare `projectId` and `requestId` only if the method uses them;
  *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
- * 3. Move its `case` in `apps/server/src/host.ts` to `rpcHandlers`. The compiler reports a missing handler, and a
- *    result that does not match.
+ * 3. Move its `case` in `apps/server/src/host.ts` to `rpcHandlers`, or its handler in `apps/server/src/handlers/` from
+ *    `unmapped` to `mapped`. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
  */
 
