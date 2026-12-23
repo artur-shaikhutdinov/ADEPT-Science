@@ -1130,7 +1130,7 @@ export class Project {
     payload: {
       reviewId: string;
       attempt: string;
-      bindingId?: string;
+      bindingId?: string | null;
       origin?: "harness_dispatch" | "manual_import";
       reviewerProfileId: string;
       reviewerModel?: string | null;
@@ -1139,16 +1139,16 @@ export class Project {
       modelSelectionVerified?: boolean;
       reviewerSessionId?: string | null;
       reviewerTurnId?: string | null;
-      evidencePacketDigest?: string;
+      evidencePacketDigest?: string | null;
       verdict: "approve" | "request-changes" | "reject" | "inconclusive" | "invalid";
       summary: string;
-      evidenceDigests?: string[];
+      evidenceDigests?: string[] | null;
       objections?: Array<{
         objectionId: string;
         severity: "blocking" | "major" | "minor" | "note";
         category: "units" | "math" | "numerical" | "provenance" | "methodology";
         summary: string;
-      }>;
+      }> | null;
     },
   ) {
     const summaryDigest = this.put(Buffer.from(payload.summary, "utf8"));

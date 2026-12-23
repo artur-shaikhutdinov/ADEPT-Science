@@ -551,7 +551,8 @@ async function runCommand(cmd: string, args: string[]) {
       case "review-submit": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept review-submit PROJECT JSON");
-        let payload: RpcParams;
+        // The user's JSON: the host checks it.
+        let payload: Omit<RpcParamsOf<"review.submit">, "projectId"> & { projectId?: string };
         try {
           payload = JSON.parse(jsonArg);
         } catch {

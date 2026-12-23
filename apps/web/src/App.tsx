@@ -27,7 +27,7 @@ import {
   type WorkspaceFileEntry,
   type WorkspaceGitStatus,
 } from "../../../packages/contracts/src/browser.ts";
-import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
+import type { EvidencePacketPreview, HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import {
@@ -53,7 +53,7 @@ import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
-import { ReviewDispatchModal, type EvidencePacketPreview } from "./components/ReviewDispatchModal.tsx";
+import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
@@ -1188,7 +1188,7 @@ function AppInner() {
         await saveOutboxEntry(entry);
         setOutbox(await listOutboxEntries(entry.projectId));
       }
-      const receipt = await client.request<Receipt>(
+      const receipt = await client.request(
         "review.submit",
         {
           projectId: entry.projectId,
@@ -1403,7 +1403,7 @@ function AppInner() {
     setLoadingReviewPreview(true);
     setReviewPreview(null);
     try {
-      const prev = await client.request<EvidencePacketPreview>(
+      const prev = await client.request(
         "review.packet.preview",
         {
           attempt: targetAttempt,
@@ -3208,7 +3208,7 @@ function AppInner() {
                           activeProjectRef.current === pid &&
                           (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
                         if (!stillHere()) throw conflict();
-                        const approved = await client.request<ProposedPlan>(
+                        const approved = await client.request(
                           "harness.plan.approve",
                           {
                             planId,
@@ -3245,7 +3245,7 @@ function AppInner() {
                           approvedPlanDigest: approved.planDigest,
                         });
                         const latestPlans = await client
-                          .request<{ plans: ProposedPlan[] }>("harness.plan.list", {}, { projectId: pid })
+                          .request("harness.plan.list", {}, { projectId: pid })
                           .catch(() => null);
                         const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
                         if (!stillHere()) return;
@@ -3273,7 +3273,7 @@ function AppInner() {
                     const client = clientRef.current;
                     if (!pid || !client) return;
                     void client
-                      .request<ProposedPlan>("harness.plan.reject", { planId }, { projectId: pid })
+                      .request("harness.plan.reject", { planId }, { projectId: pid })
                       .then(updated => {
                         setStreamItems(prev => {
                           const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: updated } : it));
@@ -3289,7 +3289,7 @@ function AppInner() {
                     const client = clientRef.current;
                     if (!pid || !client) return;
                     void client
-                      .request<ProposedPlan>(
+                      .request(
                         "harness.plan.revise",
                         { planId, steps, ...(summary ? { summary } : {}) },
                         { projectId: pid },

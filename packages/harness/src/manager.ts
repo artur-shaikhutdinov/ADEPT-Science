@@ -17,6 +17,7 @@ import {
   type NormalizedTurnEvent,
   type PermissionMode,
   type PlanApprovalScope,
+  type PlanStepInput,
   type ProposedPlan,
   type ProposedPlanRevision,
   type ProposedPlanStep,
@@ -1438,7 +1439,7 @@ export class HarnessManager {
     return { ...updated };
   }
 
-  revisePlan(planId: string, steps: ProposedPlanStep[], summary?: string, title?: string): ProposedPlan {
+  revisePlan(planId: string, steps: PlanStepInput[], summary?: string, title?: string): ProposedPlan {
     this.project.assertHealthy();
     const existing = this.project.plans.get(planId);
     if (!existing) throw new ServiceError("INVALID_REQUEST", "Unknown planId: " + planId);

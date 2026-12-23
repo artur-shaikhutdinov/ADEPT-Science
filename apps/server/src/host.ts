@@ -39,8 +39,8 @@ import {
   parseRpcParams,
   PROTOCOL_VERSION,
   provenance,
-  reviewDispatchCommandSchema,
   reviewObjectionInputSchema,
+  rpcMethods,
   ServiceError,
   SUPPORTED_EXECUTION_ENGINES,
   SUPPORTED_STATISTICAL_METHODS,
@@ -61,6 +61,7 @@ import {
   type ScientificCheckIdentity,
   type ReproducibilitySpec,
   type ReproducibilityVerification,
+  type ReviewDispatchResult,
   type RpcEvtFrame,
   type RpcFrame,
   type RpcMethod,
@@ -143,8 +144,11 @@ function extractFirstJsonObject(raw: string): unknown | null {
 
 /** One handler per method of the RPC method map, with checked params and a result of the declared type. */
 type RpcHandlers = {
-  [M in RpcMethod]: (params: RpcParamsOf<M>) => RpcResultOf<M> | Promise<RpcResultOf<M>>;
+  [M in RpcMethod]: (params: RpcParamsOf<M>, call: RpcCall) => RpcResultOf<M> | Promise<RpcResultOf<M>>;
 };
+
+/** Where the params came from: the request as it was sent, and the client that sent it. */
+type RpcCall = { conn: ClientConn; req: RpcReqFrame };
 
 export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
@@ -983,11 +987,285 @@ export class HostServer {
         ...(requestId ? { requestId } : {}),
         ...(reason ? { reason } : {}),
       }),
+    "harness.plan.list": ({ projectId, sessionId, threadId }) => ({
+      plans: this.requireProject(projectId).harness.listPlans(sessionId ?? undefined, threadId ?? undefined),
+    }),
+    "harness.plan.approve": ({ projectId, planId, ...given }, { conn }) => {
+      const { harness } = this.requireProject(projectId);
+      const approved = harness.approvePlan(planId, {
+        expectedRevision: given.expectedRevision ?? undefined,
+        expectedDigest: given.expectedDigest ?? undefined,
+        approvedBy: given.approvedBy ?? undefined,
+        reason: given.reason ?? undefined,
+        sessionId: given.sessionId || undefined,
+      });
+      if (approved.approvalScope) harness.acquireLease(approved.approvalScope.sessionId, conn.clientId);
+      this.broadcastInbox();
+      return approved;
+    },
+    "harness.plan.reject": ({ projectId, planId, reason }) => {
+      const rejected = this.requireProject(projectId).harness.rejectPlan(planId, reason ?? undefined);
+      this.broadcastInbox();
+      return rejected;
+    },
+    "harness.plan.revise": ({ projectId, planId, steps, summary, title }) => {
+      const { harness } = this.requireProject(projectId);
+      const revised = harness.revisePlan(planId, steps, summary ?? undefined, title ?? undefined);
+      this.broadcastInbox();
+      return revised;
+    },
+    "review.submit": ({ projectId, ...command }, { req }) => {
+      const rt = this.requireProject(projectId);
+      // The command names its project and request itself: here `params` win over `meta`, and another project in them is
+      // refused instead of ignored.
+      const own = req.params ?? {};
+      return rt.project.reviewBinding({
+        ...command,
+        projectId: own.projectId ?? rt.projectId,
+        requestId: own.requestId ?? command.requestId,
+      });
+    },
+    "review.record": ({ projectId, requestId, origin, ...review }) => {
+      if (origin === "harness_dispatch") {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          "Client RPC review.record cannot assert origin 'harness_dispatch'; use review.dispatch instead",
+        );
+      }
+      return this.requireProject(projectId).project.recordAdversarialReview(requestId || `review/${review.reviewId}`, {
+        ...review,
+        origin: "manual_import",
+      });
+    },
+    "review.packet.preview": ({ projectId, attempt, bindingId }) => {
+      const { project } = this.requireProject(projectId);
+      const bId = bindingId?.trim() || defaultBindingId;
+      const built = this.buildFrozenEvidencePacket(project, attempt, bId);
+      return {
+        attemptId: attempt,
+        bindingId: bId,
+        digest: built.digest,
+        artifactDigest: built.packet.artifactDigest,
+        sourceDigest: built.packet.sourceDigest,
+        inputRevision: built.packet.inputRevision,
+        sourceLength: built.sourceLength,
+        sourceTruncated: built.sourceTruncated,
+        maxSourceChars: built.maxSourceChars,
+        checksCount: built.packet.checks.length,
+        includedSections: built.includedSections,
+        excludedSections: built.excludedSections,
+      };
+    },
+    "review.dispatch": (params, { conn }) => this.dispatchReview(params, conn),
+    "review.objection.decide": ({ projectId, requestId, resolvedByAttempt, ...decision }) =>
+      this.requireProject(projectId).project.decideObjection(
+        requestId || `objection/${decision.objectionId}/${decision.status}`,
+        { ...decision, ...(resolvedByAttempt ? { resolvedByAttempt } : {}) },
+      ),
   };
 
-  private callMapped<M extends RpcMethod>(method: M, req: RpcReqFrame) {
+  private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
+    const { params, meta } = call.req;
+    // PROJECT_NOT_OPEN comes before INVALID_REQUEST: the web client keeps a review for a closed project in its outbox and
+    // sends it again later, but drops one that the host calls invalid.
+    if ("projectId" in rpcMethods[method].params.shape) this.requireProject(meta?.projectId ?? params?.projectId);
     const handler: RpcHandlers[M] = this.rpcHandlers[method];
-    return handler(parseRpcParams(method, req.params, req.meta));
+    return handler(parseRpcParams(method, params, meta), call);
+  }
+
+  private async dispatchReview(
+    params: RpcParamsOf<"review.dispatch">,
+    conn: ClientConn,
+  ): Promise<ReviewDispatchResult> {
+    const rt = this.requireProject(params.projectId);
+    const cfg = this.config.get();
+    const cmd = {
+      ...params,
+      reviewerProfileId: params.reviewerProfileId || cfg.reviewerHarness,
+      // null asks for the reviewer's default model.
+      reviewerModel: params.reviewerModel === undefined ? cfg.reviewerModelPin : params.reviewerModel,
+    };
+    const prof = this.profiles.get(cmd.reviewerProfileId);
+    if (!prof) {
+      throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown reviewer profile: " + cmd.reviewerProfileId);
+    }
+    const probe = probeHarnessProfile(prof, {
+      ...this.probeEnv,
+      keychainRefs: this.getKeychainRefsSafe(),
+      checkVersion: false,
+    });
+    if (probe.cliStatus === "missing") {
+      throw new ServiceError(
+        "HARNESS_UNAVAILABLE",
+        `Reviewer harness '${prof.name}' CLI is not installed on this machine`,
+      );
+    }
+    if (probe.authStatus === "needs-login") {
+      throw new ServiceError(
+        "HARNESS_UNAVAILABLE",
+        `Reviewer harness '${prof.name}' requires authentication before dispatching a blind review (${probe.authHint})`,
+      );
+    }
+
+    const built = this.buildFrozenEvidencePacket(rt.project, cmd.attempt, cmd.bindingId);
+    if (cmd.expectedPacketDigest && cmd.expectedPacketDigest !== built.digest) {
+      throw new ServiceError(
+        "REVIEW_CONFLICT",
+        "EvidencePacket changed since preview; please re-confirm before dispatching",
+        { expectedPacketDigest: cmd.expectedPacketDigest, currentPacketDigest: built.digest },
+      );
+    }
+    const evidencePacket = built.packet;
+    const evidencePacketDigest = built.digest;
+
+    const sess = await rt.harness.startSession({
+      profileId: prof.id,
+      model: cmd.reviewerModel ?? null,
+      permissionMode: "supervised",
+      isBlindReview: true,
+      ownerClientId: conn.clientId,
+      allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
+    });
+
+    const blindPrompt = [
+      "[ADEPT_BLIND_REVIEW]",
+      ...(cmd.testDirective ? [cmd.testDirective] : []),
+      "You are an independent blind scientific reviewer auditing a frozen evidence packet.",
+      "Do NOT call any tools or modify files. Reply with ONLY a strict JSON object matching:",
+      '{"verdict":"approve"|"request-changes"|"reject","summary":"<1-2 sentence audit>","objections":[{"objectionId":"<id>","severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
+      "Frozen EvidencePacket:",
+      JSON.stringify(evidencePacket),
+    ].join("\n");
+
+    const reviewId = `rev-${prof.id.replace(/[^a-z0-9_-]/gi, "-")}-${randomUUID().slice(0, 8)}`;
+    let reviewerTurnId = `turn-failed-${randomUUID().slice(0, 8)}`;
+    let verdict: "approve" | "request-changes" | "reject" | "inconclusive" | "invalid" = "invalid";
+    let summary = "";
+    let objections: Array<{
+      objectionId: string;
+      severity: "blocking" | "major" | "minor" | "note";
+      category: "units" | "math" | "numerical" | "provenance" | "methodology";
+      summary: string;
+    }> = [];
+
+    let turnTimer: NodeJS.Timeout | undefined;
+    try {
+      const turn = await Promise.race([
+        rt.harness.sendTurn({
+          sessionId: sess.sessionId,
+          prompt: blindPrompt,
+          ...(cmd.reviewerModel ? { pinnedModel: cmd.reviewerModel } : {}),
+          ownerClientId: conn.clientId,
+          awaitCompletion: true,
+        }),
+        new Promise<never>((_, rej) => {
+          turnTimer = setTimeout(() => rej(new Error("Blind reviewer turn timed out (60s)")), 60_000);
+        }),
+      ]);
+      reviewerTurnId = turn.turnId;
+      const turnOutcome = "outcome" in turn ? turn.outcome : "failed";
+      const turnError = "error" in turn ? turn.error : undefined;
+      const turnText = "text" in turn ? turn.text : "";
+
+      if (turnOutcome === "cancelled") {
+        verdict = "inconclusive";
+        summary = "Blind review turn was cancelled before producing a verdict.";
+        objections = [
+          {
+            objectionId: `obj-cancelled-${randomUUID().slice(0, 8)}`,
+            severity: "blocking",
+            category: "provenance",
+            summary,
+          },
+        ];
+      } else if (turnOutcome === "failed" || turnOutcome === "stop_unconfirmed") {
+        verdict = "invalid";
+        summary = `Blind review turn failed: ${turnError || "unknown error"}`;
+        objections = [
+          {
+            objectionId: `obj-failed-${randomUUID().slice(0, 8)}`,
+            severity: "blocking",
+            category: "provenance",
+            summary,
+          },
+        ];
+      } else {
+        const rawObj = extractFirstJsonObject(String(turnText || ""));
+        const validated = blindReviewResponseSchema.safeParse(rawObj);
+        if (validated.success) {
+          verdict = validated.data.verdict;
+          summary = validated.data.summary;
+          objections = validated.data.objections.map((o, idx) => ({
+            ...o,
+            objectionId: `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`,
+          }));
+        } else {
+          // Fail closed: malformed or unknown verdict is NEVER coerced to approve.
+          verdict = "invalid";
+          summary = "Blind reviewer response failed structured schema validation (fail-closed).";
+          objections = [
+            {
+              objectionId: `obj-invalid-${randomUUID().slice(0, 8)}`,
+              severity: "blocking",
+              category: "provenance",
+              summary,
+            },
+          ];
+        }
+      }
+    } catch (err) {
+      verdict = "inconclusive";
+      summary = `Blind review execution failed: ${(err as Error).message}`;
+      objections = [
+        {
+          objectionId: `obj-err-${randomUUID().slice(0, 8)}`,
+          severity: "blocking",
+          category: "provenance",
+          summary,
+        },
+      ];
+    } finally {
+      // Without this the process stays alive for a minute after a turn that finished in time.
+      clearTimeout(turnTimer);
+    }
+
+    const reqId = cmd.requestId || `review-dispatch/${reviewId}`;
+    rt.project.recordAdversarialReview(reqId, {
+      reviewId,
+      attempt: cmd.attempt,
+      bindingId: cmd.bindingId,
+      origin: "harness_dispatch",
+      reviewerProfileId: prof.id,
+      reviewerModel: sess.resolvedModel ?? cmd.reviewerModel ?? sess.model ?? null,
+      requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
+      resolvedModel: sess.resolvedModel ?? null,
+      modelSelectionVerified: sess.modelSelectionVerified ?? false,
+      reviewerSessionId: sess.sessionId,
+      reviewerTurnId,
+      evidencePacketDigest,
+      verdict,
+      summary,
+      evidenceDigests: [evidencePacketDigest, built.packet.artifactDigest, built.packet.sourceDigest],
+      objections,
+    });
+
+    return {
+      reviewId,
+      attempt: cmd.attempt,
+      bindingId: cmd.bindingId,
+      origin: "harness_dispatch",
+      reviewerProfileId: prof.id,
+      requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
+      resolvedModel: sess.resolvedModel ?? null,
+      modelSelectionVerified: sess.modelSelectionVerified ?? false,
+      reviewerSessionId: sess.sessionId,
+      reviewerTurnId,
+      evidencePacketDigest,
+      sourceTruncated: built.sourceTruncated,
+      verdict,
+      summary,
+      objections,
+    };
   }
 
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
@@ -1020,7 +1298,7 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
-    if (isRpcMethod(req.method)) return await this.callMapped(req.method, req);
+    if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
 
     if (req.method === "graph.artifact.lineage") {
       const project = this.requireProject(projectId).project;
@@ -1965,251 +2243,6 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         return rt.project.verify();
       }
-      case "review.submit": {
-        const rt = this.requireProject(projectId);
-        return rt.project.reviewBinding({ ...p, projectId: p.projectId ?? rt.projectId });
-      }
-      case "review.record": {
-        const rt = this.requireProject(projectId);
-        if (p.origin === "harness_dispatch") {
-          throw new ServiceError(
-            "INVALID_REQUEST",
-            "Client RPC review.record cannot assert origin 'harness_dispatch'; use review.dispatch instead",
-          );
-        }
-        const reqId = requestId || `review/${p.reviewId || randomUUID()}`;
-        return rt.project.recordAdversarialReview(reqId, {
-          ...forwardParams<Parameters<Project["recordAdversarialReview"]>[1]>(p),
-          origin: "manual_import",
-        });
-      }
-      case "review.packet.preview": {
-        const rt = this.requireProject(projectId);
-        const attempt = String(p.attempt || "");
-        const bId = typeof p.bindingId === "string" && p.bindingId.trim() ? p.bindingId.trim() : defaultBindingId;
-        if (!attempt) throw new ServiceError("INVALID_REQUEST", "attempt is required");
-        const built = this.buildFrozenEvidencePacket(rt.project, attempt, bId);
-        return {
-          attemptId: attempt,
-          bindingId: bId,
-          digest: built.digest,
-          artifactDigest: built.packet.artifactDigest,
-          sourceDigest: built.packet.sourceDigest,
-          inputRevision: built.packet.inputRevision,
-          sourceLength: built.sourceLength,
-          sourceTruncated: built.sourceTruncated,
-          maxSourceChars: built.maxSourceChars,
-          checksCount: built.packet.checks.length,
-          includedSections: built.includedSections,
-          excludedSections: built.excludedSections,
-        };
-      }
-      case "review.dispatch": {
-        const rt = this.requireProject(projectId);
-        const cfg = this.config.get();
-        const mergedInput = {
-          ...p,
-          reviewerProfileId:
-            typeof p.reviewerProfileId === "string" && p.reviewerProfileId.trim()
-              ? p.reviewerProfileId
-              : cfg.reviewerHarness,
-          ...(p.reviewerModel === undefined && cfg.reviewerModelPin ? { reviewerModel: cfg.reviewerModelPin } : {}),
-        };
-        const parsedCmd = reviewDispatchCommandSchema.safeParse(mergedInput);
-        if (!parsedCmd.success) {
-          throw new ServiceError("INVALID_REQUEST", "Invalid review.dispatch fields", parsedCmd.error.issues);
-        }
-        const cmd = parsedCmd.data;
-        const prof = this.profiles.get(cmd.reviewerProfileId);
-        if (!prof) {
-          throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown reviewer profile: " + cmd.reviewerProfileId);
-        }
-        const probe = probeHarnessProfile(prof, {
-          ...this.probeEnv,
-          keychainRefs: this.getKeychainRefsSafe(),
-          checkVersion: false,
-        });
-        if (probe.cliStatus === "missing") {
-          throw new ServiceError(
-            "HARNESS_UNAVAILABLE",
-            `Reviewer harness '${prof.name}' CLI is not installed on this machine`,
-          );
-        }
-        if (probe.authStatus === "needs-login") {
-          throw new ServiceError(
-            "HARNESS_UNAVAILABLE",
-            `Reviewer harness '${prof.name}' requires authentication before dispatching a blind review (${probe.authHint})`,
-          );
-        }
-
-        const built = this.buildFrozenEvidencePacket(rt.project, cmd.attempt, cmd.bindingId);
-        if (cmd.expectedPacketDigest && cmd.expectedPacketDigest !== built.digest) {
-          throw new ServiceError(
-            "REVIEW_CONFLICT",
-            "EvidencePacket changed since preview; please re-confirm before dispatching",
-            { expectedPacketDigest: cmd.expectedPacketDigest, currentPacketDigest: built.digest },
-          );
-        }
-        const evidencePacket = built.packet;
-        const evidencePacketDigest = built.digest;
-
-        const sess = await rt.harness.startSession({
-          profileId: prof.id,
-          model: cmd.reviewerModel ?? null,
-          permissionMode: "supervised",
-          isBlindReview: true,
-          ownerClientId: conn.clientId,
-          allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
-        });
-
-        const blindPrompt = [
-          "[ADEPT_BLIND_REVIEW]",
-          ...(cmd.testDirective ? [cmd.testDirective] : []),
-          "You are an independent blind scientific reviewer auditing a frozen evidence packet.",
-          "Do NOT call any tools or modify files. Reply with ONLY a strict JSON object matching:",
-          '{"verdict":"approve"|"request-changes"|"reject","summary":"<1-2 sentence audit>","objections":[{"objectionId":"<id>","severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
-          "Frozen EvidencePacket:",
-          JSON.stringify(evidencePacket),
-        ].join("\n");
-
-        const reviewId = `rev-${prof.id.replace(/[^a-z0-9_-]/gi, "-")}-${randomUUID().slice(0, 8)}`;
-        let reviewerTurnId = `turn-failed-${randomUUID().slice(0, 8)}`;
-        let verdict: "approve" | "request-changes" | "reject" | "inconclusive" | "invalid" = "invalid";
-        let summary = "";
-        let objections: Array<{
-          objectionId: string;
-          severity: "blocking" | "major" | "minor" | "note";
-          category: "units" | "math" | "numerical" | "provenance" | "methodology";
-          summary: string;
-        }> = [];
-
-        try {
-          const turn = await Promise.race([
-            rt.harness.sendTurn({
-              sessionId: sess.sessionId,
-              prompt: blindPrompt,
-              ...(cmd.reviewerModel ? { pinnedModel: cmd.reviewerModel } : {}),
-              ownerClientId: conn.clientId,
-              awaitCompletion: true,
-            }),
-            new Promise<never>((_, rej) =>
-              setTimeout(() => rej(new Error("Blind reviewer turn timed out (60s)")), 60_000),
-            ),
-          ]);
-          reviewerTurnId = turn.turnId;
-          const turnOutcome = "outcome" in turn ? turn.outcome : "failed";
-          const turnError = "error" in turn ? turn.error : undefined;
-          const turnText = "text" in turn ? turn.text : "";
-
-          if (turnOutcome === "cancelled") {
-            verdict = "inconclusive";
-            summary = "Blind review turn was cancelled before producing a verdict.";
-            objections = [
-              {
-                objectionId: `obj-cancelled-${randomUUID().slice(0, 8)}`,
-                severity: "blocking",
-                category: "provenance",
-                summary,
-              },
-            ];
-          } else if (turnOutcome === "failed" || turnOutcome === "stop_unconfirmed") {
-            verdict = "invalid";
-            summary = `Blind review turn failed: ${turnError || "unknown error"}`;
-            objections = [
-              {
-                objectionId: `obj-failed-${randomUUID().slice(0, 8)}`,
-                severity: "blocking",
-                category: "provenance",
-                summary,
-              },
-            ];
-          } else {
-            const rawObj = extractFirstJsonObject(String(turnText || ""));
-            const validated = blindReviewResponseSchema.safeParse(rawObj);
-            if (validated.success) {
-              verdict = validated.data.verdict;
-              summary = validated.data.summary;
-              objections = validated.data.objections.map((o, idx) => ({
-                ...o,
-                objectionId: `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`,
-              }));
-            } else {
-              // Fail closed: malformed or unknown verdict is NEVER coerced to approve.
-              verdict = "invalid";
-              summary = "Blind reviewer response failed structured schema validation (fail-closed).";
-              objections = [
-                {
-                  objectionId: `obj-invalid-${randomUUID().slice(0, 8)}`,
-                  severity: "blocking",
-                  category: "provenance",
-                  summary,
-                },
-              ];
-            }
-          }
-        } catch (err) {
-          verdict = "inconclusive";
-          summary = `Blind review execution failed: ${(err as Error).message}`;
-          objections = [
-            {
-              objectionId: `obj-err-${randomUUID().slice(0, 8)}`,
-              severity: "blocking",
-              category: "provenance",
-              summary,
-            },
-          ];
-        }
-
-        const reqId = requestId || `review-dispatch/${reviewId}`;
-        rt.project.recordAdversarialReview(reqId, {
-          reviewId,
-          attempt: cmd.attempt,
-          bindingId: cmd.bindingId,
-          origin: "harness_dispatch",
-          reviewerProfileId: prof.id,
-          reviewerModel: sess.resolvedModel ?? cmd.reviewerModel ?? sess.model ?? null,
-          requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
-          resolvedModel: sess.resolvedModel ?? null,
-          modelSelectionVerified: sess.modelSelectionVerified ?? false,
-          reviewerSessionId: sess.sessionId,
-          reviewerTurnId,
-          evidencePacketDigest,
-          verdict,
-          summary,
-          evidenceDigests: [evidencePacketDigest, built.packet.artifactDigest, built.packet.sourceDigest],
-          objections,
-        });
-
-        return {
-          reviewId,
-          attempt: cmd.attempt,
-          bindingId: cmd.bindingId,
-          origin: "harness_dispatch",
-          reviewerProfileId: prof.id,
-          requestedModel: sess.requestedModel ?? cmd.reviewerModel ?? null,
-          resolvedModel: sess.resolvedModel ?? null,
-          modelSelectionVerified: sess.modelSelectionVerified ?? false,
-          reviewerSessionId: sess.sessionId,
-          reviewerTurnId,
-          evidencePacketDigest,
-          sourceTruncated: built.sourceTruncated,
-          verdict,
-          summary,
-          objections,
-        };
-      }
-      case "review.objection.decide": {
-        const rt = this.requireProject(projectId);
-        const reqId = requestId || `objection/${p.objectionId || randomUUID()}/${p.status || "decide"}`;
-        return rt.project.decideObjection(reqId, {
-          objectionId: String(p.objectionId || ""),
-          reviewId: String(p.reviewId || ""),
-          status: p.status,
-          reason: String(p.reason || ""),
-          ...(p.resolvedByAttempt ? { resolvedByAttempt: String(p.resolvedByAttempt) } : {}),
-        });
-      }
-
       // --- Research Graph & Provenance (V-04) ---
       case "graph.impact": {
         const { nodeId } = z.strictObject({ nodeId: z.string().min(1).max(1024) }).parse(p);
@@ -2739,48 +2772,6 @@ export class HostServer {
           p.turnId,
           typeof p.timeoutMs === "number" ? p.timeoutMs : 4000,
         );
-      }
-      case "harness.plan.list": {
-        const rt = this.requireProject(projectId);
-        return {
-          plans: rt.harness.listPlans(
-            typeof p.sessionId === "string" ? p.sessionId : undefined,
-            typeof p.threadId === "string" ? p.threadId : undefined,
-          ),
-        };
-      }
-      case "harness.plan.approve": {
-        const rt = this.requireProject(projectId);
-        const approved = rt.harness.approvePlan(String(p.planId || ""), {
-          ...(typeof p.reason === "string" ? { reason: p.reason } : {}),
-          ...(typeof p.approvedBy === "string" ? { approvedBy: p.approvedBy } : {}),
-          ...(typeof p.expectedRevision === "number" ? { expectedRevision: p.expectedRevision } : {}),
-          ...(typeof p.expectedDigest === "string" ? { expectedDigest: p.expectedDigest } : {}),
-          ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
-        });
-        if (approved.approvalScope) rt.harness.acquireLease(approved.approvalScope.sessionId, conn.clientId);
-        this.broadcastInbox();
-        return approved;
-      }
-      case "harness.plan.reject": {
-        const rt = this.requireProject(projectId);
-        const rejected = rt.harness.rejectPlan(
-          String(p.planId || ""),
-          typeof p.reason === "string" ? p.reason : undefined,
-        );
-        this.broadcastInbox();
-        return rejected;
-      }
-      case "harness.plan.revise": {
-        const rt = this.requireProject(projectId);
-        const revised = rt.harness.revisePlan(
-          String(p.planId || ""),
-          Array.isArray(p.steps) ? p.steps : [],
-          typeof p.summary === "string" ? p.summary : undefined,
-          typeof p.title === "string" ? p.title : undefined,
-        );
-        this.broadcastInbox();
-        return revised;
       }
       case "harness.lease.acquire": {
         const rt = this.requireProject(projectId);
