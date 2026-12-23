@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { HostServer, resolveHostDir } from "./host.ts";
 
 function resolveStaticWebDir(): string | undefined {
@@ -33,8 +34,9 @@ try {
   process.disconnect?.();
 } catch (error) {
   const message = (error as Error).message;
-  if (process.send && !/database is (locked|busy)/i.test(message)) process.send(message);
+  const locked = /database is (locked|busy)/i.test(message);
+  if (process.send && !locked) process.send(message);
   console.error(message);
-  process.exitCode = 1;
+  process.exitCode = locked ? DAEMON_EXIT.locked : DAEMON_EXIT.failed;
   process.disconnect?.();
 }
