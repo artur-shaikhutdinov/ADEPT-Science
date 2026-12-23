@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { probeSandbox } from "../packages/execution/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, type Row } from "./rpc-fixture.ts";
 
@@ -64,6 +65,7 @@ async function runHost(t: { after: (fn: () => unknown) => void }) {
 }
 
 test("exec.run.start: the specification, flat or in `spec`, and the workspace", async t => {
+  if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
   const { base, root, projectId, meta, check, send, journal, settled } = await runHost(t);
   let n = 0;
   /** A valid specification with new IDs. */
@@ -268,6 +270,7 @@ test("exec.run.logs: attempt, stream and range", async t => {
 });
 
 test("exec.run.cancel: only the attempt that was named", async t => {
+  if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
   const { root, projectId, meta, check, send, settled } = await runHost(t);
   fs.writeFileSync(path.join(root, "sleep.py"), "import time\ntime.sleep(60)\n");
   const start = (attemptId: string) =>
