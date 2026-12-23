@@ -3165,6 +3165,7 @@ export class HostServer {
       rt.unsubTerminalData();
       rt.terminals.closeAll();
       await rt.harness.closeAll().catch(() => {});
+      await rt.streams.close().catch(() => {});
       try {
         rt.project.close();
       } catch {
