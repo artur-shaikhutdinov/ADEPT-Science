@@ -277,7 +277,7 @@ test("exec.run.logs: attempt, stream and range", async t => {
     ...projectRows(logs()),
   ]);
   assert.equal((await send("exec.run.logs", logs({ byteOffset: 3, maxBytes: 4 }), meta)).text, "3456");
-  // `adept run-logs PROJECT ATTEMPT stdout abc xyz`: JSON has no NaN, so the host gets null and reads from the start.
+  // JSON has no NaN: the host gets null, which means left out. The CLI refuses such text itself (cli-numbers.test.ts).
   const page = await send("exec.run.logs", logs({ stream: "stdout", byteOffset: NaN, maxBytes: NaN }), meta);
   assert.equal(page.text, LOG);
 });

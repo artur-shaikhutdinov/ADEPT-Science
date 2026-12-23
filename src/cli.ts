@@ -51,6 +51,61 @@ function assertNoProjectWriter(root: string) {
   }
 }
 
+/**
+ * A number from the command line; an empty argument means that it is left out. Other text is refused here: JSON has no
+ * NaN or Infinity, so the host would get null and use its default without a warning.
+ */
+function numberArg(name: string, value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const n = value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(n)) throw new ServiceError("INVALID_REQUEST", `${name} must be a number: ${value}`);
+  return n;
+}
+
+/** The numbers among the arguments of a command, by the names in its usage line. */
+function numberArgs(cmd: string, args: string[]): Record<string, number | undefined> {
+  const read = (names: Record<string, number>) =>
+    Object.fromEntries(Object.entries(names).map(([name, i]) => [name, numberArg(name, args[i])]));
+  switch (cmd) {
+    case "run-logs":
+      return read({ OFFSET: 3, MAX: 4 });
+    case "subscribe":
+      return read({ AFTER_SEQ: 1 });
+    case "harness-wire":
+      return read({ AFTER_SEQ: 2 });
+    case "load":
+      return read({ COUNT: 1, DELAY: 2 });
+    case "lines":
+      return read({ FROM: 2, LIMIT: 3 });
+    case "manuscript":
+      return args[0] === "diff" ? read({ REVISION_A: 3, REVISION_B: 4 }) : {};
+    default:
+      return {};
+  }
+}
+
+/** The `--name value` options of the artifact and manuscript export commands. */
+function readOptions(cmd: string, args: string[]): Record<string, unknown> {
+  const first = new Map([
+    ["artifact-get", 3],
+    ["manuscript-export", 2],
+    ["manuscript-export-preview", 1],
+  ]).get(cmd);
+  const list = first === undefined ? [] : args.slice(first);
+  const flags: Record<string, unknown> = {};
+  for (let i = 0; i < list.length; i += 2) {
+    const flag = list[i].slice(2);
+    if (
+      !list[i].startsWith("--") ||
+      !["mode", "format", "offset", "length", "part", "encoding"].includes(flag) ||
+      list[i + 1] === undefined
+    )
+      throw new ServiceError("INVALID_REQUEST", "Unknown or incomplete option");
+    flags[flag] = ["length", "offset"].includes(flag) ? numberArg(list[i], list[i + 1]) : list[i + 1];
+  }
+  return flags;
+}
+
 async function runCommand(cmd: string, args: string[]) {
   if (cmd === "publication" && args[0] === "verify" && args[1]) return verifyPublication(args[1]);
   if (cmd === "restore") {
@@ -88,6 +143,9 @@ async function runCommand(cmd: string, args: string[]) {
     };
   }
 
+  // Before the host is contacted, and started if it is not running.
+  const numbers = numberArgs(cmd, args);
+  const options = readOptions(cmd, args);
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
     if (cmd === "citation" && (args[0] === "import" || args[0] === "export")) {
@@ -206,7 +264,8 @@ async function runCommand(cmd: string, args: string[]) {
       if (!manuscriptId) throw Error("Missing document ID");
       if (action === "validate") return await call("validate", { manuscriptId });
       if (action === "history") return await call("revision.list", { manuscriptId });
-      if (action === "diff") return await call("revision.diff", { manuscriptId, a: Number(a), b: Number(b) });
+      if (action === "diff")
+        return await call("revision.diff", { manuscriptId, a: numbers.REVISION_A, b: numbers.REVISION_B });
       if (action === "export" && a) {
         const doc = await call("document.get", { manuscriptId });
         return await call("export", {
@@ -234,7 +293,7 @@ async function runCommand(cmd: string, args: string[]) {
       return await client.request(args[1], JSON.parse(args[2] || "{}"), { projectId, requestId: randomUUID() });
     }
     if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
-      const [root, first, second, ...rest] = args;
+      const [root, first, second] = args;
       if (!root) throw new ServiceError("INVALID_REQUEST", "Project path required");
       const { projectId } = await openProject(client, root);
       const methods: Record<string, string> = {
@@ -256,27 +315,13 @@ async function runCommand(cmd: string, args: string[]) {
       };
       const method = methods[cmd];
       if (!method) throw new ServiceError("INVALID_REQUEST", "Unknown command");
-      const opts = (list: string[]) => {
-        const flags: Record<string, unknown> = {};
-        for (let i = 0; i < list.length; i += 2) {
-          const flag = list[i].slice(2);
-          if (
-            !list[i].startsWith("--") ||
-            !["mode", "format", "offset", "length", "part", "encoding"].includes(flag) ||
-            list[i + 1] === undefined
-          )
-            throw new ServiceError("INVALID_REQUEST", "Unknown or incomplete option");
-          flags[flag] = ["length", "offset"].includes(flag) ? Number(list[i + 1]) : list[i + 1];
-        }
-        return flags;
-      };
       const params =
         cmd === "artifact-get"
-          ? { attemptId: first, artifactId: second, ...opts(rest) }
+          ? { attemptId: first, artifactId: second, ...options }
           : cmd === "manuscript-export"
-            ? { dest: first && path.resolve(first), ...opts(args.slice(2)) }
+            ? { dest: first && path.resolve(first), ...options }
             : cmd === "manuscript-export-preview"
-              ? opts(args.slice(1))
+              ? options
               : /-(get|history)$/.test(cmd)
                 ? { [cmd.startsWith("epistemic") ? "nodeId" : "fragmentId"]: first }
                 : JSON.parse(first ?? "{}");
@@ -377,14 +422,14 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("harness.turn.cancel", { sessionId, turnId }, { projectId: opened.projectId });
       }
       case "harness-wire": {
-        const [root, sessionId, afterSeq] = args;
+        const [root, sessionId] = args;
         if (!root || !sessionId) {
           throw new ServiceError("INVALID_REQUEST", "adept harness-wire PROJECT SESSION_ID [AFTER_SEQ]");
         }
         const opened = await openProject(client, root);
         return await client.request(
           "harness.wire.read",
-          { sessionId, afterSeq: afterSeq ? Number(afterSeq) : 0 },
+          { sessionId, afterSeq: numbers.AFTER_SEQ ?? 0 },
           { projectId: opened.projectId },
         );
       }
@@ -598,7 +643,7 @@ async function runCommand(cmd: string, args: string[]) {
         }
         return await client.request(
           "journal.subscribe",
-          { afterSequence: Number(afterArg) },
+          { afterSequence: numbers.AFTER_SEQ },
           { projectId: opened.projectId },
         );
       }
@@ -634,7 +679,7 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("exec.run.status", { attemptId }, { projectId: opened.projectId });
       }
       case "run-logs": {
-        const [root, attemptId, stream, byteOffset, maxBytes] = args;
+        const [root, attemptId, stream] = args;
         if (!root || !attemptId)
           throw new ServiceError("INVALID_REQUEST", "adept run-logs PROJECT ATTEMPT_ID [STREAM] [OFFSET] [MAX]");
         const opened = await openProject(client, root);
@@ -644,8 +689,8 @@ async function runCommand(cmd: string, args: string[]) {
             attemptId,
             // The host refuses any other name.
             stream: (stream || "stdout") as LogStreamName,
-            byteOffset: byteOffset !== undefined ? Number(byteOffset) : 0,
-            maxBytes: maxBytes !== undefined ? Number(maxBytes) : 65536,
+            byteOffset: numbers.OFFSET ?? 0,
+            maxBytes: numbers.MAX ?? 65536,
           },
           { projectId: opened.projectId },
         );
@@ -659,12 +704,12 @@ async function runCommand(cmd: string, args: string[]) {
 
       // --- Log Benchmark Jobs (P0/V-07) ---
       case "load": {
-        const [root, count, delay] = args;
+        const [root] = args;
         if (!root) throw new ServiceError("INVALID_REQUEST", "adept load PROJECT [COUNT] [DELAY]");
         const opened = await openProject(client, root);
         return await client.request(
           "jobs.load",
-          { count: count ? Number(count) : 100000, delay: delay ? Number(delay) : 5 },
+          { count: numbers.COUNT ?? 100000, delay: numbers.DELAY ?? 5 },
           { projectId: opened.projectId },
         );
       }
@@ -674,12 +719,12 @@ async function runCommand(cmd: string, args: string[]) {
         return await client.request("jobs.status", {}, { projectId: opened.projectId });
       }
       case "lines": {
-        const [root, jobId, from, limit] = args;
+        const [root, jobId] = args;
         if (!root || !jobId) throw new ServiceError("INVALID_REQUEST", "adept lines PROJECT JOB_ID [FROM] [LIMIT]");
         const opened = await openProject(client, root);
         return await client.request(
           "jobs.lines",
-          { jobId, from: from ? Number(from) : 0, limit: limit ? Number(limit) : 2000 },
+          { jobId, from: numbers.FROM ?? 0, limit: numbers.LIMIT ?? 2000 },
           { projectId: opened.projectId },
         );
       }
