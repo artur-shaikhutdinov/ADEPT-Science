@@ -1,4 +1,13 @@
-import type { RpcEvtFrame, RpcFrame, Failure } from "../../../../packages/contracts/src/index.ts";
+import type {
+  Failure,
+  RpcEvtFrame,
+  RpcFrame,
+  RpcMeta,
+  RpcMethod,
+  RpcRequestArgs,
+  RpcResultOf,
+  UnmappedRpcMethod,
+} from "../../../../packages/contracts/src/index.ts";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
@@ -221,11 +230,15 @@ export class WsTransportClient {
     return this.authenticated && this.ws?.readyState === WebSocket.OPEN;
   }
 
-  request<T = any>(
-    method: string,
-    params: Record<string, unknown> = {},
-    meta?: { projectId?: string; requestId?: string },
-  ): Promise<T> {
+  /** A method of the RPC method map (R2, #62), with typed params and result. */
+  request<M extends RpcMethod>(method: M, ...args: RpcRequestArgs<M>): Promise<RpcResultOf<M>>;
+  /** Any other method, untyped until it moves to the map. */
+  request<T = any, M extends string = string>(
+    method: UnmappedRpcMethod<M>,
+    params?: Record<string, unknown>,
+    meta?: RpcMeta,
+  ): Promise<T>;
+  request(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<unknown> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.authenticated) {
       return Promise.reject(
         new ClientRpcError({
@@ -235,14 +248,10 @@ export class WsTransportClient {
         }),
       );
     }
-    return this.send<T>(method, params, meta);
+    return this.send(method, params, meta);
   }
 
-  private send<T>(
-    method: string,
-    params: Record<string, unknown> = {},
-    meta?: { projectId?: string; requestId?: string },
-  ): Promise<T> {
+  private send(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<unknown> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(
         new ClientRpcError({

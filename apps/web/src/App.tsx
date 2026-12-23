@@ -27,6 +27,7 @@ import {
   type WorkspaceFileEntry,
   type WorkspaceGitStatus,
 } from "../../../packages/contracts/src/browser.ts";
+import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import {
@@ -103,13 +104,6 @@ type ThreadModelPref = {
 const THREAD_MODEL_PREFS_KEY = "adept.threadModelPrefs.v1";
 /** The restore report (`restore.at`) whose notice the user dismissed (FUN-03). */
 const RESTORE_NOTICE_DISMISSED_KEY = "adept.restoreNoticeDismissedAt";
-
-type ProjectsListResult = {
-  projects?: ProjectSummaryItem[];
-  recent?: HostRecentProject[];
-  restore?: HostRestoreReport;
-  registryError?: string;
-};
 
 function formatRootName(root: string): string {
   const parts = root.split(/[\\/]+/).filter(Boolean);
@@ -214,7 +208,7 @@ function AppInner() {
       return null;
     }
   });
-  const applyProjectList = React.useCallback((list: ProjectsListResult) => {
+  const applyProjectList = React.useCallback((list: HostProjectsListResult) => {
     setProjects(list.projects ?? []);
     setRecentProjects(list.recent ?? []);
     setRestoreReport(list.restore ?? null);
@@ -561,7 +555,7 @@ function AppInner() {
     const [sum, gSnap, projList] = await Promise.all([
       client.request("project.inspect", {}, { projectId }),
       client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
-      client.request<ProjectsListResult>("host.projects.list"),
+      client.request("host.projects.list"),
     ]);
     setSummary(sum);
     setGraph(gSnap);
@@ -623,11 +617,7 @@ function AppInner() {
     const threadId = useAppStore.getState().getSlice(projectId).activeThreadId;
     if (!threadId) return;
     try {
-      const res = await client.request<{ approvals: ApprovalHistoryItem[] }>(
-        "harness.approval.list",
-        { threadId },
-        { projectId },
-      );
+      const res = await client.request("harness.approval.list", { threadId }, { projectId });
       if (activeProjectRef.current !== projectId) return;
       if (useAppStore.getState().getSlice(projectId).activeThreadId !== threadId) return;
       setApprovalHistory({ projectId, threadId, items: res?.approvals ?? [] });
@@ -1153,7 +1143,7 @@ function AppInner() {
             targetProjectId = opened.projectId;
           }
           if (!targetProjectId) {
-            const list = await client.request<ProjectsListResult>("host.projects.list");
+            const list = await client.request("host.projects.list");
             applyProjectList(list);
             targetProjectId = list.projects?.[0]?.projectId ?? null;
           }
@@ -2005,7 +1995,7 @@ function AppInner() {
     const client = clientRef.current;
     if (!client) return;
     try {
-      applyProjectList(await client.request<ProjectsListResult>("host.projects.list"));
+      applyProjectList(await client.request("host.projects.list"));
     } catch {
       // The next refresh picks the list up again.
     }
@@ -2031,7 +2021,7 @@ function AppInner() {
       return;
     }
     try {
-      const opened = await client.request<{ projectId: string }>("host.projects.open", {
+      const opened = await client.request("host.projects.open", {
         root: entry.root,
         mustExist: true,
         expectedProjectId: entry.projectId,
@@ -2064,7 +2054,7 @@ function AppInner() {
     seqByProjectRef.current.delete(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
     pendingSampleLoadsRef.current.delete(projectId);
-    const list = await client.request<ProjectsListResult>("host.projects.list").catch(() => null);
+    const list = await client.request("host.projects.list").catch(() => null);
     if (list) applyProjectList(list);
     if (activeProjectRef.current !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
@@ -2410,7 +2400,7 @@ function AppInner() {
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
-        applyProjectList(await client.request<ProjectsListResult>("host.projects.list"));
+        applyProjectList(await client.request("host.projects.list"));
         setNoticeBanner({
           projectId: null,
           text: t("welcome.sampleReadyBackground"),

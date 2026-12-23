@@ -1016,6 +1016,9 @@ export class Project {
 
   commit({ requestId, type, data }: Command) {
     this.assertHealthy();
+    // The ID can come from a client unchecked. One that the SQLite index cannot store would fail after the event is in
+    // the journal, and the project could not be opened again.
+    if (typeof requestId !== "string") throw new ServiceError("INVALID_REQUEST", "requestId must be a string");
     const fingerprint = digest(canonical({ type, data }));
     const prior = this.state.requests.get(requestId);
     if (prior) {

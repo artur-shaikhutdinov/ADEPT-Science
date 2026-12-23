@@ -9,6 +9,11 @@ import {
   ServiceError,
   type RpcEvtFrame,
   type RpcFrame,
+  type RpcMeta,
+  type RpcMethod,
+  type RpcRequestArgs,
+  type RpcResultOf,
+  type UnmappedRpcMethod,
 } from "../../../packages/contracts/src/index.ts";
 import { hostIpcAddress, resolveHostDir } from "./host.ts";
 import type { RpcResult } from "./rpc-params.ts";
@@ -51,7 +56,7 @@ export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
 
 export class HostClient {
   private nextId = 0;
-  // Results are untyped until R2 (#62): see rpc-params.ts.
+  // The result of a method that is not in the RPC method map (R2, #62) is untyped: see rpc-params.ts.
   private pending = new Map<string, { ok: (v: RpcResult) => void; fail: (e: Error) => void }>();
   private eventHandlers = new Map<string, (ev: RpcEvtFrame) => void>();
   private anyEventHandlers = new Set<(ev: RpcEvtFrame) => void>();
@@ -198,11 +203,15 @@ export class HostClient {
     return () => this.anyEventHandlers.delete(fn);
   }
 
-  request<T = RpcResult>(
-    method: string,
-    params: Record<string, unknown> = {},
-    meta?: { projectId?: string; requestId?: string },
-  ): Promise<T> {
+  /** A method of the RPC method map, with typed params and result. */
+  request<M extends RpcMethod>(method: M, ...args: RpcRequestArgs<M>): Promise<RpcResultOf<M>>;
+  /** Any other method, untyped until it moves to the map. */
+  request<T = RpcResult, M extends string = string>(
+    method: UnmappedRpcMethod<M>,
+    params?: Record<string, unknown>,
+    meta?: RpcMeta,
+  ): Promise<T>;
+  request(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<RpcResult> {
     if (this.closed) {
       return Promise.reject(new ServiceError("TRANSPORT_ERROR", "Host client is closed"));
     }
