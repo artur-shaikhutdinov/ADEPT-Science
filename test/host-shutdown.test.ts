@@ -1,11 +1,12 @@
 // What HostServer.close() leaves behind in the process.
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { HostServer } from "../apps/server/src/index.ts";
+import { Zotero } from "../apps/server/src/zotero.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
 
@@ -31,4 +32,20 @@ test("close() writes what the streams still hold and stops their notifications",
   const atClose = notified;
   await pause(200);
   assert.equal(notified, atClose, "no subscriber is called after close()");
+});
+
+test("close() releases the host lock when the Zotero store fails to close", async t => {
+  const hostDir = path.join(tempDir(t), "host");
+  const server = new HostServer(hostDir);
+  const close = Zotero.prototype.close;
+  const failing = mock.method(Zotero.prototype, "close", function (this: Zotero) {
+    close.call(this);
+    throw new Error("disk I/O error");
+  });
+  await server.close();
+  assert.equal(failing.mock.callCount(), 1);
+  failing.mock.restore();
+
+  const next = new HostServer(hostDir);
+  await next.close();
 });

@@ -3184,9 +3184,13 @@ export class HostServer {
     });
     try {
       this.zotero.close();
+    } catch {
+      // Shutting down: the process exits next and the OS releases the database.
+    }
+    try {
       this.lock.close();
     } catch {
-      // Shutting down: the process exits next and the OS releases the database and the lock file.
+      // Shutting down: the process exits next and the OS releases the lock file.
     }
   }
 }
