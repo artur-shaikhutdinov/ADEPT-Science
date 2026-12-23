@@ -517,6 +517,13 @@ export function killScopeUnit(unit: string): boolean {
   return res.status === 0;
 }
 
+/** Like `killScopeUnit`, but only sends the SIGKILL and does not wait for systemd. */
+export function requestScopeKill(unit: string) {
+  const env = scopeClientEnv(defaultScopeProbeDeps);
+  if (!runSliceName(unit) || !env) return;
+  execFile("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], { timeout: 3000, env }, () => {});
+}
+
 export type ScopedExitVerdict =
   | { kind: "scope-failed"; reason: string }
   | { kind: "mem-limit"; reason: string }
