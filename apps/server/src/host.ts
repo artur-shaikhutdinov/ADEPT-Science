@@ -228,6 +228,8 @@ type ProjectRuntime = {
   threads: ThreadStore;
   jobs: LogJobs;
   demoBusy: boolean;
+  /** Running requests of `WRITES_AFTER_WAIT`. */
+  lateWrites: number;
   unsubCommit: () => void;
   unsubHarnessEvent: () => void;
   unsubHarnessWire: () => void;
@@ -237,6 +239,19 @@ type ProjectRuntime = {
   harnessWireSubs: Map<string, (rec: WireRecord) => void>;
   terminalSubs: Map<string, (ev: TerminalDataEvent) => void>;
 };
+
+/**
+ * Requests that wait for a script or the network and then write to the project, and that no other busy check knows. The
+ * project stays open until they end. All have a time limit, unlike the start of an agent, which is not in the list.
+ */
+const WRITES_AFTER_WAIT = new Set([
+  "project.rerunVerify",
+  "science.oscillator.run",
+  "comparison.snapshot.create",
+  "library.attachment.import",
+  "zotero.pdf.import",
+  "zotero.sync.apply",
+]);
 
 type ClientConn = {
   clientId: string;
@@ -498,7 +513,7 @@ export class HostServer {
       return;
     }
     try {
-      const result = await this.dispatch(conn, frame);
+      const result = await this.holdProject(conn, frame);
       const res: RpcResFrame = { kind: "res", id: frame.id, ok: true, result };
       conn.send(res);
     } catch (err) {
@@ -506,6 +521,22 @@ export class HostServer {
       conn.send(res);
       // A failed host.hello (wrong token or protocol) ends an unauthenticated WebSocket connection.
       if (preAuthWs && !conn.authenticated) conn.close(WS_POLICY_VIOLATION);
+    }
+  }
+
+  /** Dispatches the request. A project it writes to after a wait counts as active until the request ends. */
+  private async holdProject(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
+    const id = req.meta?.projectId ?? req.params?.projectId;
+    const rt =
+      WRITES_AFTER_WAIT.has(req.method) && typeof id === "string"
+        ? (this.projects.get(id) ?? this.projects.get(this.rootToId.get(this.normalizeRootKey(id)) ?? ""))
+        : undefined;
+    if (!rt) return await this.dispatch(conn, req);
+    rt.lateWrites++;
+    try {
+      return await this.dispatch(conn, req);
+    } finally {
+      rt.lateWrites--;
     }
   }
 
@@ -896,6 +927,7 @@ export class HostServer {
       threads,
       jobs,
       demoBusy: false,
+      lateWrites: 0,
       unsubCommit,
       unsubHarnessEvent,
       unsubHarnessWire,
@@ -917,6 +949,7 @@ export class HostServer {
     if (
       hasActiveData(rt.project) ||
       rt.demoBusy ||
+      rt.lateWrites > 0 ||
       rt.supervisor.hasActive() ||
       rt.harness.hasActiveTurns() ||
       ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
@@ -1929,6 +1962,7 @@ export class HostServer {
           if (
             hasActiveData(rt.project) ||
             rt.demoBusy ||
+            rt.lateWrites > 0 ||
             rt.supervisor.hasActive() ||
             rt.harness.hasActiveTurns() ||
             ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
