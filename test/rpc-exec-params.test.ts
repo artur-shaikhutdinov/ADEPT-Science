@@ -16,7 +16,13 @@ function seedRun(project: Project) {
   const source = project.put(Buffer.from("print(1)"));
   const target = project.json({ k: 4 });
   const environment = project.json({ runtime: "test" });
-  project.commit({ requestId: "old/run", type: "RunRequested", data: { attempt: "old", target, source, environment } });
+  // A grant in the journal is not checked again: this field is refused in a new request.
+  const grant = { ...DEFAULT_GRANT, later: 1 };
+  project.commit({
+    requestId: "old/run",
+    type: "RunRequested",
+    data: { attempt: "old", target, source, environment, grant },
+  });
   const digest = project.put(Buffer.from(LOG));
   project.commit({
     requestId: "old/chunk",
@@ -86,8 +92,7 @@ test("exec.run.start: the specification, flat or in `spec`, and the workspace", 
     ],
     ["null fields", { spec: spec({ inputPaths: null, args: null, runtime: null, grant: null }) }, meta, "ok"],
     ["null spec means flat", { ...spec(), spec: null }, meta, "ok"],
-    ["false as grant", { spec: spec({ grant: false }) }, meta, "ok"],
-    ["unknown grant field", { spec: spec({ grant: { requiredControl: ["net-deny"] } }) }, meta, "ok"],
+    ["empty grant", { spec: spec({ grant: {} }) }, meta, "ok"],
     [
       "other IDs in meta and beside the spec",
       { spec: spec(), attemptId: 5, requestId: 5 },
@@ -163,7 +168,7 @@ test("exec.run.start: the specification, flat or in `spec`, and the workspace", 
   const full = await run({
     entrypointPath: "./sub\\b.py",
     inputPaths: ["a.py", "sub//b.py", "./a.py"],
-    grant: { network: null, timeoutMs: 5000, allowEnv: ["B_1", "A", "B_1"], requiredControls: [], x: 1 },
+    grant: { network: null, timeoutMs: 5000, allowEnv: ["B_1", "A", "B_1"], requiredControls: [] },
   });
   assert.deepEqual(full.grant, { ...DEFAULT_GRANT, timeoutMs: 5000, allowEnv: ["A", "B_1"] });
   const snapshot = full.snapshot as { entrypoint: { logicalPath: string }; inputs: { logicalPath: string }[] };
@@ -191,6 +196,13 @@ test("exec.run.start: every limit of the sandbox grant is checked", async t => {
     row("text", "deny"),
     row("number", 5),
     row("array", []),
+    row("false", false),
+    row("zero", 0),
+    row("empty text", ""),
+    row("misspelled field", { requiredControl: ["net-deny"] }),
+    row("unknown field beside valid ones", { network: "deny", timeoutMs: 5000, x: null }),
+    row("name of an object method", { toString: 1 }),
+    row("__proto__ from JSON", JSON.parse('{"__proto__": {"network": "loopback"}}')),
     row("network", { network: "allow" }),
     row("network of another type", { network: ["deny"] }),
     ...outside("timeoutMs", 100, 600_000),
@@ -227,6 +239,7 @@ test("exec.run.status: attempt", async t => {
   const status = await send("exec.run.status", { attemptId: "old" }, meta);
   assert.equal(status.lifecycle, "unknown");
   assert.equal(status.stdoutCommittedBytes, LOG.length);
+  assert.deepEqual(status.grant, { ...DEFAULT_GRANT, later: 1 });
 });
 
 test("exec.run.logs: attempt, stream and range", async t => {
