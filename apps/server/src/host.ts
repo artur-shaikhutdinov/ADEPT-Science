@@ -33,8 +33,10 @@ import {
   deduplicateScientificChecks,
   digest,
   failureOf,
+  isRpcMethod,
   MAX_STATISTICAL_RERUN_RUNS,
   normalizeResultManifest,
+  parseRpcParams,
   PROTOCOL_VERSION,
   provenance,
   reviewDispatchCommandSchema,
@@ -61,8 +63,11 @@ import {
   type ReproducibilityVerification,
   type RpcEvtFrame,
   type RpcFrame,
+  type RpcMethod,
+  type RpcParamsOf,
   type RpcReqFrame,
   type RpcResFrame,
+  type RpcResultOf,
   type SampleProjectKind,
   type TerminalDataEvent,
   PERMISSION_RANK,
@@ -135,6 +140,11 @@ function extractFirstJsonObject(raw: string): unknown | null {
     return null;
   }
 }
+
+/** One handler per method of the RPC method map, with checked params and a result of the declared type. */
+type RpcHandlers = {
+  [M in RpcMethod]: (params: RpcParamsOf<M>) => RpcResultOf<M> | Promise<RpcResultOf<M>>;
+};
 
 export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
@@ -929,6 +939,57 @@ export class HostServer {
     return { closed: rt.projectId };
   }
 
+  /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
+  private readonly rpcHandlers: RpcHandlers = {
+    "host.projects.list": () => {
+      const registryError = this.registry.error;
+      return {
+        projects: this.listProjectsSummary(),
+        recent: this.listRecentProjects(),
+        restore: this.restoreReport,
+        ...(registryError ? { registryError } : {}),
+      };
+    },
+    "host.projects.open": ({ root, mustExist, expectedProjectId }) => {
+      let rt: ProjectRuntime;
+      try {
+        rt = this.openProject(root, { mustExist: mustExist === true, expectedProjectId });
+      } catch (error) {
+        // A recent that turned out to be gone or replaced is shown as unavailable from now on.
+        const code = failureOf(error).code;
+        if (expectedProjectId && (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH")) {
+          this.setRecentAvailability(root, expectedProjectId, false);
+        }
+        throw error;
+      }
+      return {
+        projectId: rt.projectId,
+        root: rt.root,
+        sequence: rt.project.events.length,
+        summary: rt.project.summary(),
+      };
+    },
+    "host.projects.close": ({ projectId }) => this.closeProject(projectId),
+    "harness.approval.list": ({ projectId, threadId, sessionId }) => ({
+      approvals: this.requireProject(projectId).harness.listApprovals({
+        ...(threadId ? { threadId } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      }),
+    }),
+    "harness.approval.decide": ({ projectId, requestId, approvalId, decision, reason }) =>
+      this.requireProject(projectId).harness.decideApproval({
+        approvalId,
+        decision,
+        ...(requestId ? { requestId } : {}),
+        ...(reason ? { reason } : {}),
+      }),
+  };
+
+  private callMapped<M extends RpcMethod>(method: M, req: RpcReqFrame) {
+    const handler: RpcHandlers[M] = this.rpcHandlers[method];
+    return handler(parseRpcParams(method, req.params, req.meta));
+  }
+
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
     const p: RpcParams = req.params ?? {};
     const projectId = req.meta?.projectId ?? p.projectId;
@@ -958,6 +1019,8 @@ export class HostServer {
     if (!conn.authenticated) {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
+
+    if (isRpcMethod(req.method)) return await this.callMapped(req.method, req);
 
     if (req.method === "graph.artifact.lineage") {
       const project = this.requireProject(projectId).project;
@@ -1382,15 +1445,6 @@ export class HostServer {
           : null;
         return { deleted, envRef, fallbackWarning, status: this.buildKeychainStatus() };
       }
-      case "host.projects.list": {
-        const registryError = this.registry.error;
-        return {
-          projects: this.listProjectsSummary(),
-          recent: this.listRecentProjects(),
-          restore: this.restoreReport,
-          ...(registryError ? { registryError } : {}),
-        };
-      }
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
         if (kind !== "oscillator" && kind !== "gallery" && kind !== "manuscript") {
@@ -1569,33 +1623,6 @@ export class HostServer {
           alreadyInitialized: Boolean(opened.alreadyInitialized),
         };
       }
-      case "host.projects.open": {
-        if (typeof p.root !== "string" || !p.root.trim()) {
-          throw new ServiceError("INVALID_REQUEST", "root path is required");
-        }
-        if (p.expectedProjectId !== undefined && typeof p.expectedProjectId !== "string") {
-          throw new ServiceError("INVALID_REQUEST", "expectedProjectId must be a string");
-        }
-        let rt: ProjectRuntime;
-        try {
-          rt = this.openProject(p.root, { mustExist: p.mustExist === true, expectedProjectId: p.expectedProjectId });
-        } catch (error) {
-          // A recent that turned out to be gone or replaced is shown as unavailable from now on.
-          const code = failureOf(error).code;
-          if (p.expectedProjectId && (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH")) {
-            this.setRecentAvailability(p.root, p.expectedProjectId, false);
-          }
-          throw error;
-        }
-        return {
-          projectId: rt.projectId,
-          root: rt.root,
-          sequence: rt.project.events.length,
-          summary: rt.project.summary(),
-        };
-      }
-      case "host.projects.close":
-        return await this.closeProject(projectId);
       case "host.inbox.list":
         return { items: this.listInbox() };
       case "host.inbox.subscribe": {
@@ -2762,24 +2789,6 @@ export class HostServer {
       case "harness.lease.release": {
         const rt = this.requireProject(projectId);
         return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
-      }
-      case "harness.approval.list": {
-        const rt = this.requireProject(projectId);
-        return {
-          approvals: rt.harness.listApprovals({
-            ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-            ...(typeof p.sessionId === "string" && p.sessionId ? { sessionId: p.sessionId } : {}),
-          }),
-        };
-      }
-      case "harness.approval.decide": {
-        const rt = this.requireProject(projectId);
-        return rt.harness.decideApproval({
-          approvalId: String(p.approvalId || ""),
-          requestId,
-          decision: p.decision,
-          reason: p.reason,
-        });
       }
       case "harness.events.subscribe": {
         const rt = this.requireProject(projectId);

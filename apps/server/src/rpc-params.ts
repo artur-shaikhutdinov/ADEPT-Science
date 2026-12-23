@@ -1,11 +1,12 @@
 /**
- * The params and results of host RPC methods, untyped until R2.
+ * The params and results of the host RPC methods that are not in the RPC method map yet
+ * (`packages/contracts/src/rpc.ts`, R2, #62). They are untyped.
  *
  * Most methods read their params without a schema: a field is passed on as it came, and the code that uses it checks
  * it (a zod parse, a lookup that fails, a `typeof` test) or does not. Typing the params as `unknown` would need a
  * check at each of these places, and a check that is not there today changes which requests fail and with which error
  * code. The results go back to the client as they are, and the clients and tests read them without checks. Both are
- * the host-client RPC contract of R2 (#62), which gives each method a schema for its params and its result.
+ * the host-client RPC contract of R2, which gives each method a schema for its params and a type for its result.
  *
  * Until then these two types are the only `any` in the server. Code that validates its params takes
  * `Record<string, unknown>` instead, and code inside a method uses real types.
