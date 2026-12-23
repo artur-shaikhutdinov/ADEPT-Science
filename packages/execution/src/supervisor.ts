@@ -75,6 +75,8 @@ type ActiveAttempt = {
   /** The child has closed (its PID may be reused): nothing is signalled and the outcome no longer changes. */
   closed: boolean;
   scopeMonitor?: ResourceScopeMonitor;
+  /** The Linux scope that holds every process of the run. */
+  scopeUnit?: string;
   timeoutTimer?: NodeJS.Timeout;
   done: Promise<void>;
 };
@@ -264,7 +266,13 @@ export class ScriptSupervisor {
       }
       return;
     }
-    const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+    this.signalChild(run, force ? "SIGKILL" : "SIGTERM");
+    // A bwrap that is killed while it sets up the sandbox can leave a process in a session of its own, which the signal
+    // to the process group does not reach. The scope still holds it.
+    if (force && run.scopeUnit) killScopeUnit(run.scopeUnit);
+  }
+
+  private signalChild(run: ActiveAttempt, sig: NodeJS.Signals) {
     if (run.detached && process.platform !== "win32" && run.pid) {
       try {
         process.kill(-run.pid, sig);
@@ -440,6 +448,7 @@ export class ScriptSupervisor {
       done,
     };
     if (spawnSpec.resourceScope) {
+      run.scopeUnit = spawnSpec.resourceScope.unit;
       // A scope that cannot be confirmed (or with limits other than the grant's) never gets to start bwrap.
       run.scopeMonitor = new ResourceScopeMonitor(spawnSpec.resourceScope, {
         onViolation: () => this.terminateTree(run, true),

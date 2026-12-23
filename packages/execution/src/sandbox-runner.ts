@@ -10,7 +10,13 @@ import {
 } from "../../contracts/src/index.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
-import { classifyScopedExit, openScopeGate, reportForObservation, ResourceScopeMonitor } from "./resource-scope.ts";
+import {
+  classifyScopedExit,
+  killScopeUnit,
+  openScopeGate,
+  reportForObservation,
+  ResourceScopeMonitor,
+} from "./resource-scope.ts";
 import { cleanupDirectory } from "./snapshot.ts";
 import { isProcessAlive } from "./supervisor.ts";
 
@@ -155,6 +161,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
             // The process may already have exited; the exit handler settles the run.
           }
         }
+        // A process outside the process group, as in ScriptSupervisor.terminateTree().
+        if (spec.resourceScope) killScopeUnit(spec.resourceScope.unit);
       };
 
       const scopeMonitor = spec.resourceScope

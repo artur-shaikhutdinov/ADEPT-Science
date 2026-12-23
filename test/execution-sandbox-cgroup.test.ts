@@ -157,13 +157,17 @@ function wrapTool(t: TestContext, tool: "systemd-run" | "systemctl", script: str
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 }
 
-/** Puts another bwrap first on PATH, outside the system directories, and returns the command lines it was given. */
-function bwrapElsewhere(t: TestContext) {
+/**
+ * Puts another bwrap first on PATH, outside the system directories, and returns the command lines it was given. It runs
+ * `before` and then the real one.
+ */
+function bwrapElsewhere(t: TestContext, before = ":") {
   const real = spawnSync("which", ["bwrap"], { encoding: "utf8" }).stdout.trim();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec06-bwrap-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const log = path.join(dir, "calls");
-  fs.writeFileSync(path.join(dir, "bwrap"), `#!/bin/sh\necho "$*" >> ${log}\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const script = `#!/bin/sh\necho "$*" >> ${log}\n${before}\nexec ${real} "$@"\n`;
+  fs.writeFileSync(path.join(dir, "bwrap"), script, { mode: 0o755 });
   setPath(t, dir + ":" + process.env.PATH);
   return () => fs.readFileSync(log, "utf8").split("\n");
 }
@@ -478,6 +482,23 @@ test("SEC-06: cancel stops the scope", async t => {
   await assertScopeGone(state.scopeUnit);
 });
 
+// A signal right after the start can hit bwrap while it sets up the sandbox and leave a process in a session of its own,
+// which holds the output pipes open. With this, bwrap always leaves one for a script named stray.py.
+const LEAVE_STRAY = 'case "$*" in *stray.py*) /usr/bin/setsid /bin/sleep 20 & ;; esac';
+
+test("SEC-06: cancel also stops a process that left bwrap's process group", async t => {
+  if (!cgroupReady(t)) return;
+  bwrapElsewhere(t, LEAVE_STRAY);
+  const { sup, project } = setup(t);
+  fs.writeFileSync(path.join(project.root, "stray.py"), "import time\nprint('up', flush=True)\ntime.sleep(60)\n");
+  sup.start({ attemptId: "stray", requestId: "req-stray", entrypointPath: "stray.py", runtime: "python" });
+  await waitFor("the script to start", () => sup.logs("stray").text.includes("up"));
+  const st = await sup.cancel("stray");
+  assert.equal(st.lifecycle, "cancelled");
+  const stateFile = path.join(project.dir, "runtime", "attempts", "stray", "state.json");
+  await assertScopeGone((JSON.parse(fs.readFileSync(stateFile, "utf8")) as { scopeUnit?: string }).scopeUnit);
+});
+
 test("SEC-06: a run starts the bwrap from PATH that the probe checked, with and without the caps", async t => {
   if (!cgroupReady(t)) return;
   const calls = bwrapElsewhere(t);
@@ -508,6 +529,25 @@ test("SEC-06: the one-shot runner reports a memory cap hit", async t => {
   });
   assert.equal(res.limitExceeded, "mem-limit", JSON.stringify({ ...res, stdout: "", stderr: res.stderr.toString() }));
   assert.match(res.resourceNote ?? "", /mem-limit/);
+});
+
+test("SEC-06: the timeout of the one-shot runner also stops a process that left bwrap's process group", async t => {
+  if (!cgroupReady(t)) return;
+  bwrapElsewhere(t, LEAVE_STRAY);
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "adept-sec06-runner-"));
+  t.after(() => fs.rmSync(staging, { recursive: true, force: true }));
+  const started = Date.now();
+  const res = await runSandboxedScriptOnce({
+    runtime: "python",
+    source: "import time\ntime.sleep(60)\n",
+    inputJson: {},
+    stagingRoot: staging,
+    entrypointName: "stray.py",
+    grant: { timeoutMs: 1000 },
+  });
+  assert.equal(res.timedOut, true);
+  // The stray process lives for 20 s.
+  assert.ok(Date.now() - started < 12_000, `took ${Date.now() - started} ms`);
 });
 
 // Forks past any cap up to 200, waits for the host to read pids.events, then prints a value and exits 0.
