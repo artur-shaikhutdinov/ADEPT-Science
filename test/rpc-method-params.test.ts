@@ -226,6 +226,10 @@ test("an object as request ID is refused and does not break the project", async 
   assert.equal(await outcome("host.projects.open", { root }), "ok");
 });
 
+/** Values of a whole number that are outside its limits, a fraction, or a text. */
+const outside = (name: string, min: number, max: number): [string, unknown][] =>
+  [min - 1, max + 1, min + 0.5, String(min)].map(v => [name, v]);
+
 type InvalidRow = [label: string, params: unknown, message: RegExp, meta?: Meta];
 type InvalidContext = { root: string; fresh: string; projectId: string; target: string };
 
@@ -422,6 +426,73 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["resolvedByAttempt", { ...valid, resolvedByAttempt: ["R1"] }, message],
     ];
   },
+  "exec.run.start": ({ projectId, root }) => {
+    const spec = { attemptId: "x1", requestId: "x1", entrypointPath: "a.py" };
+    const start = (more: object, params = {}) => ({ projectId, spec: { ...spec, ...more }, ...params });
+    const grant = (label: string, value: unknown, message: RegExp): InvalidRow => [
+      `grant: ${label}`,
+      start({ grant: value }),
+      message,
+    ];
+    const limits: InvalidRow[] = [
+      ...outside("timeoutMs", 100, 600_000),
+      ...outside("maxMemoryMiB", 32, 65_536),
+      ...outside("maxProcesses", 1, 512),
+      ...outside("maxOutputBytes", 256, 64 * 1024 * 1024),
+    ].map(([name, value]) => grant(`${name} ${JSON.stringify(value)}`, { [name]: value }, new RegExp(`^${name} `)));
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { spec }, /projectId is required/],
+      ["no spec", { projectId }, /attemptId and requestId are required/],
+      ["spec", { projectId, spec: [spec] }, /Expected a script run specification/],
+      ["workspaceRoot", start({}, { workspaceRoot: [root] }), /workspaceRoot must be a string/],
+      ["empty workspaceRoot", start({}, { workspaceRoot: "" }), /workspaceRoot must not be empty/],
+      ["attemptId", start({ attemptId: 5 }), /attemptId and requestId are required/],
+      ["attemptId leaves the folder", start({ attemptId: "../x" }), /unsupported characters/],
+      ["requestId", start({ requestId: { q: 1 } }), /attemptId and requestId are required/],
+      ["requestId only in meta", start({ requestId: undefined }), /are required/, { requestId: "x1" }],
+      ["flat, requestId", { ...spec, projectId, requestId: 5 }, /attemptId and requestId are required/],
+      ["flat, grant", { ...spec, projectId, grant: 5 }, /Invalid sandbox grant/],
+      ["entrypointPath", start({ entrypointPath: ["a.py"] }), /Invalid relative path/],
+      ["entrypointPath outside", start({ entrypointPath: "../a.py" }), /Path traversal/],
+      ["inputPaths", start({ inputPaths: "a.py" }), /inputPaths must be an array/],
+      ["an entry of inputPaths", start({ inputPaths: [5] }), /Invalid relative path/],
+      ["args", start({ args: "x" }), /args must be an array of strings/],
+      ["an entry of args", start({ args: [5] }), /args must be an array of strings/],
+      ["runtime", start({ runtime: "ruby" }), /Unsupported script runtime/],
+      grant("text", "deny", /Invalid sandbox grant/),
+      grant("network", { network: "allow" }, /network policy/),
+      ...limits,
+      grant("allowEnv", { allowEnv: ["A=1"] }, /allowEnv/),
+      grant("requireOsSandbox", { requireOsSandbox: "false" }, /requireOsSandbox must be boolean/),
+      grant("requiredControls", { requiredControls: ["net-deny", "x"] }, /requiredControls/),
+    ];
+  },
+  "exec.run.status": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { attemptId: "R0" }, /projectId is required/],
+    ["no attempt", { projectId }, /attemptId is required/],
+    ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
+  ],
+  "exec.run.logs": ({ projectId }) => {
+    const valid = { projectId, attemptId: "R0" };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { attemptId: "R0" }, /projectId is required/],
+      ["attempt", { ...valid, attemptId: ["R0"] }, /attemptId is required/],
+      ["stream", { ...valid, stream: "stdin" }, /Stream must be stdout or stderr/],
+      ["byteOffset", { ...valid, byteOffset: "3" }, /byteOffset must be a number/],
+      ["negative byteOffset", { ...valid, byteOffset: -1 }, /Invalid byteOffset/],
+      ["maxBytes", { ...valid, maxBytes: true }, /maxBytes must be a number/],
+      ["maxBytes out of range", { ...valid, maxBytes: 0 }, /Invalid maxBytes/],
+    ];
+  },
+  "exec.run.cancel": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { attemptId: "R0" }, /projectId is required/],
+    ["no attempt", { projectId }, /attemptId is required/],
+    ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
+  ],
 };
 
 /** Every file and folder below `dir` with its size and time of change. */
@@ -442,6 +513,7 @@ test("invalid params of every method in the map are refused before any side effe
     seedResults(project);
   });
   const { target } = await send("project.inspect", {}, { projectId });
+  fs.writeFileSync(path.join(root, "a.py"), "print(1)\n");
   const started: string[] = [];
   for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const) {
     t.mock.method(childProcess, name, () => {

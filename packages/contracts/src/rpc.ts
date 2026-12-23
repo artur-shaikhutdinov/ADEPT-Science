@@ -5,17 +5,25 @@ import {
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
   ServiceError,
+  validateScriptRunSpec,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type AttemptLifecycle,
+  type AttemptTerminalRecord,
   type EventRecord,
   type FailureCode,
+  type FrozenSnapshot,
   type HostRecentProject,
   type HostRestoreReport,
+  type LogStreamName,
   type ProposedPlan,
   type Receipt,
   type reviewObjectionInputSchema,
   type ReviewVerdict,
   type RpcReqFrame,
+  type SandboxGrant,
+  type SandboxReport,
+  type ScriptRunSpec,
 } from "./browser.ts";
 
 /**
@@ -38,6 +46,8 @@ type ResultType<R> = { readonly type: R };
 
 export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly params: P;
+  /** Turns another accepted form of the params into the one of `params`, before they are checked. */
+  readonly normalize?: (fields: Record<string, unknown>) => Record<string, unknown>;
   /** The message of `INVALID_REQUEST`, for a schema whose own messages do not name the field. `details` has the issues. */
   readonly invalid?: string;
   /** The codes a client may want to handle, besides `RPC_COMMON_ERRORS`. */
@@ -55,7 +65,7 @@ export const RPC_COMMON_ERRORS: readonly FailureCode[] = [
 
 const returns =
   <R>() =>
-  <P extends z.ZodObject>(spec: { params: P; invalid?: string; errors: readonly FailureCode[] }): RpcMethodSpec<P, R> =>
+  <P extends z.ZodObject>(spec: Omit<RpcMethodSpec<P, R>, "result">): RpcMethodSpec<P, R> =>
     spec;
 
 /** A field that may be left out. `null` counts as left out: the host has always read it that way. */
@@ -73,6 +83,18 @@ const asSent = <T extends z.ZodType>(schema: T) =>
   z.custom<z.input<T>>().superRefine((value, ctx) => {
     for (const { message, path } of schema.safeParse(value).error?.issues ?? []) {
       ctx.addIssue({ code: "custom", message, path: [...path] });
+    }
+  });
+
+/** A field that a function of the domain checks and normalizes. Its `ServiceError` becomes the issue. */
+const checkedBy = <T>(validate: (value: unknown) => T) =>
+  z.custom<T>().transform((value, ctx): T => {
+    try {
+      return validate(value);
+    } catch (error) {
+      if (!(error instanceof ServiceError)) throw error;
+      ctx.addIssue({ code: "custom", message: error.message });
+      return z.NEVER;
     }
   });
 
@@ -95,6 +117,8 @@ const noSteps = "Revised plan must contain at least one step";
 
 const review = adversarialReviewSchema.shape;
 const objection = objectionDecisionSchema.shape;
+
+const attemptId = requiredText("attemptId");
 
 const approvalDecisions = ["allow-once", "allow-session", "deny", "revoked"] as const satisfies ApprovalDecision[];
 
@@ -168,6 +192,48 @@ export type ReviewDispatchResult = {
   verdict: ReviewVerdict;
   summary: string;
   objections: z.output<typeof reviewObjectionInputSchema>[];
+};
+
+export type ExecRunStartResult = {
+  attemptId: string;
+  /** The journal event that recorded the request, before the process started. */
+  seq: number;
+  lifecycle: AttemptLifecycle;
+  pid: number;
+  snapshot: FrozenSnapshot;
+  grant: SandboxGrant;
+  sandbox: SandboxReport;
+};
+
+export type ExecRunStatus = {
+  attemptId: string;
+  lifecycle: AttemptLifecycle;
+  /** Null when the attempt is not running. */
+  pid: number | null;
+  target: string;
+  source: string;
+  environment: string;
+  snapshot: FrozenSnapshot | null;
+  grant: SandboxGrant | null;
+  sandbox: SandboxReport | null;
+  terminal: AttemptTerminalRecord | null;
+  stdoutBytes: number;
+  stderrBytes: number;
+  stdoutCommittedBytes: number;
+  stderrCommittedBytes: number;
+  chunkCount: number;
+};
+
+export type ExecRunLogs = {
+  attemptId: string;
+  stream: LogStreamName;
+  byteOffset: number;
+  nextOffset: number;
+  totalBytes: number;
+  committedBytes: number;
+  /** The page ends after the bytes that are in the journal. */
+  provisional: boolean;
+  text: string;
 };
 
 export const rpcMethods = {
@@ -333,6 +399,47 @@ export const rpcMethods = {
     invalid: "Invalid ObjectionDecided payload",
     errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
   }),
+  /**
+   * The specification names its attempt and request itself: a `requestId` in `meta` or beside `spec` is not looked at. It
+   * may also come flat, its fields beside `projectId`; the types only offer `spec`.
+   */
+  "exec.run.start": returns<ExecRunStartResult>()({
+    params: z.object({
+      projectId,
+      spec: checkedBy<ScriptRunSpec>(validateScriptRunSpec),
+      /** Left out: the project folder. Empty is refused: it would be the working directory of the host. */
+      workspaceRoot: optional(text("workspaceRoot").min(1, { error: "workspaceRoot must not be empty" })),
+    }),
+    normalize: fields => ({ ...fields, spec: fields.spec ?? fields }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_UNCERTAIN",
+      "ATTEMPT_ACTIVE",
+      "SANDBOX_DENIED",
+      "REQUEST_ID_REUSED",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "exec.run.status": returns<ExecRunStatus>()({
+    params: z.object({ projectId, attemptId }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  /** The host refuses a range outside its limits with INVALID_REQUEST too. */
+  "exec.run.logs": returns<ExecRunLogs>()({
+    params: z.object({
+      projectId,
+      attemptId,
+      stream: optional(z.enum(["stdout", "stderr"], { error: "Stream must be stdout or stderr" })),
+      byteOffset: optional(z.number({ error: "byteOffset must be a number" })),
+      maxBytes: optional(z.number({ error: "maxBytes must be a number" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  }),
+  "exec.run.cancel": returns<ExecRunStatus>()({
+    params: z.object({ projectId, attemptId }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
+  }),
 };
 
 type RpcMethodMap = typeof rpcMethods;
@@ -378,8 +485,9 @@ export function parseRpcParams<M extends RpcMethod>(
   if (typeof given !== "object" || Array.isArray(given)) {
     throw new ServiceError("INVALID_REQUEST", `${method}: params must be an object`);
   }
-  const fields = given as Record<string, unknown>;
   const spec: RpcMethodSpec<z.ZodObject, unknown> = rpcMethods[method];
+  const sent = given as Record<string, unknown>;
+  const fields = spec.normalize?.(sent) ?? sent;
   const parsed = spec.params.safeParse({
     ...fields,
     projectId: meta?.projectId ?? fields.projectId,

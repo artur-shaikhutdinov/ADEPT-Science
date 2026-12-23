@@ -7,7 +7,7 @@ import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
-import type { RpcParamsOf } from "../packages/contracts/src/index.ts";
+import type { LogStreamName, RpcParamsOf, ScriptRunSpec } from "../packages/contracts/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -613,7 +613,8 @@ async function runCommand(cmd: string, args: string[]) {
         const [root, specArg, workspaceRoot] = args;
         if (!root || !specArg)
           throw new ServiceError("INVALID_REQUEST", "adept run PROJECT SPEC_JSON [WORKSPACE_ROOT]");
-        let spec: RpcParams;
+        // The user's JSON: the host checks it.
+        let spec: ScriptRunSpec;
         try {
           spec = JSON.parse(specArg);
         } catch {
@@ -641,7 +642,8 @@ async function runCommand(cmd: string, args: string[]) {
           "exec.run.logs",
           {
             attemptId,
-            stream: stream || "stdout",
+            // The host refuses any other name.
+            stream: (stream || "stdout") as LogStreamName,
             byteOffset: byteOffset !== undefined ? Number(byteOffset) : 0,
             maxBytes: maxBytes !== undefined ? Number(maxBytes) : 65536,
           },

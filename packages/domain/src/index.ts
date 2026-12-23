@@ -19,6 +19,7 @@ import {
   type AdversarialReview,
   type ApprovalDecision,
   type AttemptOutcome,
+  type AttemptTerminalRecord,
   type BindingRevision,
   type BindingState,
   type ComparisonAttemptSide,
@@ -114,16 +115,6 @@ export type JobRecord = {
   grant?: SandboxGrant;
   sandbox?: SandboxReport;
   runtime?: string;
-};
-
-export type AttemptTerminalRecord = {
-  outcome: AttemptOutcome;
-  exitCode: number | null;
-  signal: string | null;
-  reason: string;
-  limitExceeded?: string;
-  sandbox?: SandboxReport;
-  outputs?: FrozenFileEntry[];
 };
 
 export type ProjectState = {
