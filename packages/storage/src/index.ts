@@ -295,6 +295,7 @@ export class Project {
   lastSyncRowsWritten = 0;
   private state: ProjectState;
   private needsRecovery = false;
+  private closed = false;
   private lock: DatabaseSync;
   private index!: DatabaseSync;
   private boundary: (b: Boundary, kind: string) => void;
@@ -722,6 +723,10 @@ export class Project {
   }
 
   checkpoint() {
+    if (!this.closed) this.writeCheckpoint();
+  }
+
+  private writeCheckpoint() {
     if (this.needsRecovery) return;
     try {
       const head = this.state.events.at(-1);
@@ -755,10 +760,23 @@ export class Project {
     }
   }
 
+  /** Late reads still work after this, but nothing is written any more: the lock is free for another process. */
   close() {
-    this.checkpoint();
-    this.index.close();
-    this.lock.close();
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.writeCheckpoint();
+      this.index.close();
+    } finally {
+      this.lock.close();
+    }
+  }
+
+  /** Without the lock an event would get a sequence number that the next owner of the project also uses. */
+  private assertOpen() {
+    if (this.closed) {
+      throw new ServiceError("PROJECT_NOT_OPEN", "Project was closed before this could be saved: " + this.root);
+    }
   }
 
   assertHealthy() {
@@ -786,6 +804,7 @@ export class Project {
     if (fs.existsSync(file)) {
       if (digest(fs.readFileSync(file)) !== hash) throw Error("Corrupt local object " + hash);
     } else {
+      this.assertOpen();
       publishFile(file, bytes);
     }
     return hash;
@@ -1041,6 +1060,7 @@ export class Project {
   }
 
   private append(e: EventRecord) {
+    this.assertOpen();
     const { type } = e;
     const resolvedManifest = this.validate(e, true);
     try {

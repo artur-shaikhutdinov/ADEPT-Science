@@ -11,6 +11,7 @@ import {
   validatePermissionMode,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type EventRecord,
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
@@ -718,22 +719,31 @@ export class HarnessManager {
       this.acquireLease(sessionId, input.ownerClientId);
     }
 
-    const event = this.project.commit({
-      requestId,
-      type: "SessionStarted",
-      data: {
-        sessionId,
-        profileId: profile.id,
-        provider: profile.id,
-        model,
-        permissionMode,
-        parentSessionId,
-        effectiveTransport: probe.effectiveTransport,
-        capabilities: probe.capabilities,
-        cliVersion: probe.cliVersion,
-        bridgeVersion: probe.bridgeVersion,
-      },
-    });
+    let event: EventRecord;
+    try {
+      event = this.project.commit({
+        requestId,
+        type: "SessionStarted",
+        data: {
+          sessionId,
+          profileId: profile.id,
+          provider: profile.id,
+          model,
+          permissionMode,
+          parentSessionId,
+          effectiveTransport: probe.effectiveTransport,
+          capabilities: probe.capabilities,
+          cliVersion: probe.cliVersion,
+          bridgeVersion: probe.bridgeVersion,
+        },
+      });
+    } catch (err) {
+      // The project may have closed while the agent started: nobody would stop the agent of this session.
+      this.sessions.delete(sessionId);
+      this.leases.delete(sessionId);
+      await transport.close().catch(() => {});
+      throw err;
+    }
 
     this.emitEvent({
       type: "session.started",
@@ -1154,6 +1164,8 @@ export class HarnessManager {
     if (input.awaitCompletion) {
       return await runPromise;
     }
+    // Nobody waits for this turn: if its end cannot be saved, the rejection must not stop the process.
+    runPromise.catch(() => {});
     return { sessionId: live.sessionId, turnId, status: "running" };
   }
 
