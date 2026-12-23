@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
 import { HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
+import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 
 test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path with OS sandbox, multi-file Python, notebook, and SymPy/Pint", async t => {
   const distDaemon = path.resolve("dist/host-daemon.mjs");
@@ -77,7 +78,8 @@ test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path 
   }
 
   // 2. Run multi-file Python script in sandbox (verifying PYTHONPATH=/work/in and non--I execution).
-  await client.request("exec.run.start", {
+  // The flat form without `spec`, which the host accepts too, is not in the types: hence the explicit result type.
+  await client.request<RpcResult>("exec.run.start", {
     projectId: opened.projectId,
     requestId: "clean-room-req-1",
     attemptId: "clean-room-py-1",
@@ -100,8 +102,7 @@ test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path 
     projectId: opened.projectId,
     attemptId: "clean-room-py-1",
   });
-  const combinedLogs = String(logs.text || (logs.chunks ?? []).map((c: any) => c.text || "").join(""));
-  assert.match(combinedLogs, /MULTI_FILE_OK=43/);
+  assert.match(logs.text, /MULTI_FILE_OK=43/);
 
   // 3. Verify project.notebook resolves relative to dist/app root without ENOENT!
   const notebook = await client.request("project.notebook");

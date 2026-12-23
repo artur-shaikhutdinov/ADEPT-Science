@@ -1062,6 +1062,17 @@ export class HostServer {
         requestId || `objection/${decision.objectionId}/${decision.status}`,
         { ...decision, ...(resolvedByAttempt ? { resolvedByAttempt } : {}) },
       ),
+    "exec.run.start": ({ projectId, spec, workspaceRoot }) =>
+      this.requireProject(projectId).supervisor.start(spec, workspaceRoot ?? undefined),
+    "exec.run.status": ({ projectId, attemptId }) => this.requireProject(projectId).supervisor.status(attemptId),
+    "exec.run.logs": ({ projectId, attemptId, stream, byteOffset, maxBytes }) =>
+      this.requireProject(projectId).supervisor.logs(
+        attemptId,
+        stream ?? undefined,
+        byteOffset ?? undefined,
+        maxBytes ?? undefined,
+      ),
+    "exec.run.cancel": ({ projectId, attemptId }) => this.requireProject(projectId).supervisor.cancel(attemptId),
   };
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
@@ -2400,27 +2411,6 @@ export class HostServer {
       case "exec.sandbox.probe": {
         const rt = this.requireProject(projectId);
         return rt.supervisor.probe();
-      }
-      case "exec.run.start": {
-        const rt = this.requireProject(projectId);
-        return rt.supervisor.start(p.spec ?? p, p.workspaceRoot);
-      }
-      case "exec.run.status": {
-        const rt = this.requireProject(projectId);
-        return rt.supervisor.status(String(p.attemptId || ""));
-      }
-      case "exec.run.logs": {
-        const rt = this.requireProject(projectId);
-        return rt.supervisor.logs(
-          String(p.attemptId || ""),
-          (p.stream ?? "stdout") as "stdout" | "stderr",
-          Number(p.byteOffset ?? 0),
-          Number(p.maxBytes ?? 65536),
-        );
-      }
-      case "exec.run.cancel": {
-        const rt = this.requireProject(projectId);
-        return await rt.supervisor.cancel(String(p.attemptId || ""));
       }
 
       // --- Harnesses ---

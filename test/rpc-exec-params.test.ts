@@ -126,34 +126,24 @@ test("exec.run.start: the specification, flat or in `spec`, and the workspace", 
     ["missing entrypoint", { spec: spec({ entrypointPath: "zz.py" }) }, meta, "INVALID_REQUEST"],
     ["input outside", { spec: spec({ inputPaths: ["sub/../../x"] }) }, meta, "INVALID_REQUEST"],
     ["input of another type", { spec: spec({ inputPaths: [5] }) }, meta, "INVALID_REQUEST"],
-    ["inputs as text", { spec: spec({ inputPaths: "sub/b.py" }) }, meta, "SERVICE_ERROR"],
-    ["inputs as an object", { spec: spec({ inputPaths: { 0: "sub/b.py" } }) }, meta, "SERVICE_ERROR"],
+    ["inputs as text", { spec: spec({ inputPaths: "sub/b.py" }) }, meta, "INVALID_REQUEST"],
+    ["inputs as an object", { spec: spec({ inputPaths: { 0: "sub/b.py" } }) }, meta, "INVALID_REQUEST"],
     ["args as text", { spec: spec({ args: "x" }) }, meta, "INVALID_REQUEST"],
     ["arg of another type", { spec: spec({ args: [5] }) }, meta, "INVALID_REQUEST"],
     ["unknown runtime", { spec: spec({ runtime: "ruby" }) }, meta, "INVALID_REQUEST"],
     ["used attempt, unknown outcome", { spec: spec({ attemptId: "old" }) }, meta, "ATTEMPT_UNCERTAIN"],
     ["used attempt and a wrong grant", { spec: spec({ attemptId: "old", grant: 5 }) }, meta, "INVALID_REQUEST"],
     ["missing workspace", { spec: spec(), workspaceRoot: path.join(base, "zz") }, meta, "SERVICE_ERROR"],
-    ["workspace of another type", { spec: spec(), workspaceRoot: 5 }, meta, "SERVICE_ERROR"],
-    ["workspace in an array", { spec: spec(), workspaceRoot: [root] }, meta, "SERVICE_ERROR"],
+    // It would be the working directory of the host.
+    ["empty workspace", { spec: spec(), workspaceRoot: "" }, meta, "INVALID_REQUEST"],
+    ["workspace of another type", { spec: spec(), workspaceRoot: 5 }, meta, "INVALID_REQUEST"],
+    ["workspace in an array", { spec: spec(), workspaceRoot: [root] }, meta, "INVALID_REQUEST"],
     ...projectRows({ spec: spec() }),
     ["unknown project, wrong spec", { spec: 5 }, { projectId: "nope" }, "PROJECT_NOT_OPEN"],
   ]);
   await settled();
   // The attempt has a result now.
   await check("exec.run.start", [["used attempt", { spec: spec({ attemptId: "a1" }) }, meta, "ATTEMPT_ACTIVE"]]);
-
-  // An empty workspace is the working directory of the host, not of the project.
-  const cwd = process.cwd();
-  process.chdir(other);
-  try {
-    await check("exec.run.start", [
-      ["empty workspace", { spec: spec({ entrypointPath: "c.py" }), workspaceRoot: "" }, meta, "ok"],
-    ]);
-  } finally {
-    process.chdir(cwd);
-  }
-  await settled();
 
   // What the journal keeps of a request: normalized paths, the full grant, and the request ID of the specification.
   const run = async (more = {}) => {
@@ -225,11 +215,11 @@ test("exec.run.status: attempt", async t => {
     ["unknown fields, project by root", { attemptId: "old", later: 1, requestId: 5 }, { projectId: root }, "ok"],
     ["unknown attempt", { attemptId: "zz" }, meta, "ATTEMPT_NOT_FOUND"],
     ["blank around", { attemptId: " old " }, meta, "ATTEMPT_NOT_FOUND"],
-    ["no attempt", {}, meta, "ATTEMPT_NOT_FOUND"],
-    ["empty attempt", { attemptId: "" }, meta, "ATTEMPT_NOT_FOUND"],
-    ["attempt of another type", { attemptId: 5 }, meta, "ATTEMPT_NOT_FOUND"],
-    ["params that are not an object", "x", meta, "ATTEMPT_NOT_FOUND"],
-    ["attempt in an array", { attemptId: ["old"] }, meta, "ok"],
+    ["no attempt", {}, meta, "INVALID_REQUEST"],
+    ["empty attempt", { attemptId: "" }, meta, "INVALID_REQUEST"],
+    ["attempt of another type", { attemptId: 5 }, meta, "INVALID_REQUEST"],
+    ["params that are not an object", "x", meta, "INVALID_REQUEST"],
+    ["attempt in an array", { attemptId: ["old"] }, meta, "INVALID_REQUEST"],
     ...projectRows({ attemptId: "old" }),
   ]);
   const status = await send("exec.run.status", { attemptId: "old" }, meta);
@@ -251,10 +241,10 @@ test("exec.run.logs: attempt, stream and range", async t => {
       "ok",
     ],
     ["unknown attempt", logs({ attemptId: "zz" }), meta, "ATTEMPT_NOT_FOUND"],
-    ["no attempt", {}, meta, "ATTEMPT_NOT_FOUND"],
-    ["attempt of another type", logs({ attemptId: 5 }), meta, "ATTEMPT_NOT_FOUND"],
-    ["params that are not an object", "x", meta, "ATTEMPT_NOT_FOUND"],
-    ["unknown attempt and a wrong stream", { attemptId: "zz", stream: "x" }, meta, "ATTEMPT_NOT_FOUND"],
+    ["no attempt", {}, meta, "INVALID_REQUEST"],
+    ["attempt of another type", logs({ attemptId: 5 }), meta, "INVALID_REQUEST"],
+    ["params that are not an object", "x", meta, "INVALID_REQUEST"],
+    ["unknown attempt and a wrong stream", { attemptId: "zz", stream: "x" }, meta, "INVALID_REQUEST"],
     ["unknown stream", logs({ stream: "stdin" }), meta, "INVALID_REQUEST"],
     ["empty stream", logs({ stream: "" }), meta, "INVALID_REQUEST"],
     ["negative offset", logs({ byteOffset: -1 }), meta, "INVALID_REQUEST"],
@@ -262,13 +252,13 @@ test("exec.run.logs: attempt, stream and range", async t => {
     ["offset that is not a number", logs({ byteOffset: "x" }), meta, "INVALID_REQUEST"],
     ["no bytes", logs({ maxBytes: 0 }), meta, "INVALID_REQUEST"],
     ["too many bytes", logs({ maxBytes: (1 << 20) + 1 }), meta, "INVALID_REQUEST"],
-    ["attempt in an array", logs({ attemptId: ["old"] }), meta, "ok"],
-    ["offset as text", logs({ byteOffset: "3" }), meta, "ok"],
-    ["offset as empty text", logs({ byteOffset: "" }), meta, "ok"],
-    ["offset as a flag", logs({ byteOffset: true }), meta, "ok"],
-    ["offset in an array", logs({ byteOffset: [3] }), meta, "ok"],
-    ["size as text", logs({ maxBytes: "3" }), meta, "ok"],
-    ["size as a flag", logs({ maxBytes: true }), meta, "ok"],
+    ["attempt in an array", logs({ attemptId: ["old"] }), meta, "INVALID_REQUEST"],
+    ["offset as text", logs({ byteOffset: "3" }), meta, "INVALID_REQUEST"],
+    ["offset as empty text", logs({ byteOffset: "" }), meta, "INVALID_REQUEST"],
+    ["offset as a flag", logs({ byteOffset: true }), meta, "INVALID_REQUEST"],
+    ["offset in an array", logs({ byteOffset: [3] }), meta, "INVALID_REQUEST"],
+    ["size as text", logs({ maxBytes: "3" }), meta, "INVALID_REQUEST"],
+    ["size as a flag", logs({ maxBytes: true }), meta, "INVALID_REQUEST"],
     ...projectRows(logs()),
   ]);
   assert.equal((await send("exec.run.logs", logs({ byteOffset: 3, maxBytes: 4 }), meta)).text, "3456");
@@ -286,22 +276,21 @@ test("exec.run.cancel: only the attempt that was named", async t => {
   await start("5");
   await start("run");
   await check("exec.run.cancel", [
-    ["no attempt", {}, meta, "ATTEMPT_NOT_FOUND"],
-    ["params that are not an object", "x", meta, "ATTEMPT_NOT_FOUND"],
+    ["no attempt", {}, meta, "INVALID_REQUEST"],
+    ["params that are not an object", "x", meta, "INVALID_REQUEST"],
+    ["attempt of another type", { attemptId: 5 }, meta, "INVALID_REQUEST"],
+    ["attempt in an array", { attemptId: ["run"] }, meta, "INVALID_REQUEST"],
     ["unknown attempt", { attemptId: "zz" }, meta, "ATTEMPT_NOT_FOUND"],
     ["blank around", { attemptId: " run" }, meta, "ATTEMPT_NOT_FOUND"],
     ["an ended attempt", { attemptId: "old" }, meta, "ok"],
     ...projectRows({ attemptId: "run" }),
   ]);
-  assert.equal(await lifecycle("run"), "running");
   assert.equal(await lifecycle("5"), "running");
-  await check("exec.run.cancel", [["attempt of another type", { attemptId: 5 }, meta, "ok"]]);
-  assert.equal(await lifecycle("5"), "cancelled");
   assert.equal(await lifecycle("run"), "running");
-  await check("exec.run.cancel", [["attempt in an array", { attemptId: ["run"] }, meta, "ok"]]);
+  await check("exec.run.cancel", [["as the CLI sends it", { attemptId: "run" }, meta, "ok"]]);
   assert.equal(await lifecycle("run"), "cancelled");
-  await start("run-2");
-  const cancelled = await send("exec.run.cancel", { projectId, attemptId: "run-2", later: 1 });
+  assert.equal(await lifecycle("5"), "running");
+  const cancelled = await send("exec.run.cancel", { projectId, attemptId: "5", later: 1 });
   assert.equal(cancelled.lifecycle, "cancelled");
   await settled();
 });

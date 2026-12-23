@@ -491,6 +491,17 @@ export type SandboxReport = {
 
 export type AttemptOutcome = "completed" | "failed" | "cancelled" | "unknown";
 
+/** How an attempt ended, from its AttemptTerminal event. */
+export type AttemptTerminalRecord = {
+  outcome: AttemptOutcome;
+  exitCode: number | null;
+  signal: string | null;
+  reason: string;
+  limitExceeded?: string;
+  sandbox?: SandboxReport;
+  outputs?: FrozenFileEntry[];
+};
+
 export type AttemptLifecycle = "requested" | "running" | "cancelling" | AttemptOutcome;
 
 export type LogStreamName = "stdout" | "stderr";
@@ -608,7 +619,11 @@ export function validateScriptRunSpec(value: unknown): ScriptRunSpec {
     throw new ServiceError("INVALID_REQUEST", "attemptId contains unsupported characters");
   }
   const entrypointPath = normalizeLogicalPath(s.entrypointPath);
-  const inputPaths = (s.inputPaths ?? []).map(p => normalizeLogicalPath(p));
+  const rawInputs = s.inputPaths ?? [];
+  if (!Array.isArray(rawInputs)) {
+    throw new ServiceError("INVALID_REQUEST", "inputPaths must be an array of relative paths");
+  }
+  const inputPaths = rawInputs.map(p => normalizeLogicalPath(p));
   const args = s.args ?? [];
   if (!Array.isArray(args) || args.some(a => typeof a !== "string" || a.length > 4096)) {
     throw new ServiceError("INVALID_REQUEST", "args must be an array of strings");
