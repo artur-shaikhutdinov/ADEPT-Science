@@ -1148,6 +1148,7 @@ export class HostServer {
       summary: string;
     }> = [];
 
+    let turnTimer: NodeJS.Timeout | undefined;
     try {
       const turn = await Promise.race([
         rt.harness.sendTurn({
@@ -1157,7 +1158,9 @@ export class HostServer {
           ownerClientId: conn.clientId,
           awaitCompletion: true,
         }),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Blind reviewer turn timed out (60s)")), 60_000)),
+        new Promise<never>((_, rej) => {
+          turnTimer = setTimeout(() => rej(new Error("Blind reviewer turn timed out (60s)")), 60_000);
+        }),
       ]);
       reviewerTurnId = turn.turnId;
       const turnOutcome = "outcome" in turn ? turn.outcome : "failed";
@@ -1221,6 +1224,9 @@ export class HostServer {
           summary,
         },
       ];
+    } finally {
+      // Without this the process stays alive for a minute after a turn that finished in time.
+      clearTimeout(turnTimer);
     }
 
     const reqId = cmd.requestId || `review-dispatch/${reviewId}`;
