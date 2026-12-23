@@ -8,93 +8,37 @@ import { once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { HostClient, HostServer } from "../apps/server/src/index.ts";
-import type { RpcResult } from "../apps/server/src/rpc-params.ts";
-import {
-  RPC_COMMON_ERRORS,
-  rpcMethods,
-  type ApprovalHistoryItem,
-  type EventRecord,
-  type RpcMethod,
-  type ServiceError,
-} from "../packages/contracts/src/index.ts";
-import { Project } from "../packages/storage/src/index.ts";
-
-type Meta = { projectId?: unknown; requestId?: unknown };
-type Row = [label: string, params: unknown, meta: Meta | undefined, outcome: string];
+import type { ApprovalHistoryItem, RpcMethod, ServiceError } from "../packages/contracts/src/index.ts";
+import { rpcHost, seedTurn, type Meta } from "./rpc-fixture.ts";
 
 const APPROVALS = 40;
 
 /** A host with one open project whose journal holds approvals `a0`, `a1`, … without a decision. */
 async function fixture(t: { after: (fn: () => unknown) => void }) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-rpc-params-"));
-  const root = path.join(base, "proj");
-  const seed = new Project(root);
-  seed.commit({
-    requestId: "session",
-    type: "SessionStarted",
-    data: { sessionId: "s1", profileId: "acp:mock", permissionMode: "supervised" },
-  });
-  const promptDigest = seed.put(Buffer.from("prompt"));
-  seed.commit({ requestId: "turn", type: "TurnStarted", data: { sessionId: "s1", turnId: "t1", promptDigest } });
-  for (let i = 0; i < APPROVALS; i++) {
-    seed.commit({
-      requestId: `approval/a${i}/request`,
-      type: "ApprovalRequested",
-      data: {
-        sessionId: "s1",
-        turnId: "t1",
-        approvalId: `a${i}`,
-        toolName: "Write",
-        summary: "",
-        permissionMode: "supervised",
-        threadId: "thread-a",
-      },
-    });
-  }
-  seed.close();
-
-  const hostDir = path.join(base, "host");
-  const server = new HostServer(hostDir);
-  await server.listen();
-  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  t.after(async () => {
-    client.close();
-    await server.close();
-    fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
-  });
-  // A client can send any JSON: the helper skips the types of HostClient.request on purpose.
-  const send = (method: string, params: unknown, meta?: Meta): Promise<RpcResult> =>
-    client.request<RpcResult>(method, params as Record<string, unknown>, meta as { projectId?: string });
-  const outcome = (method: string, params: unknown, meta?: Meta): Promise<string> =>
-    send(method, params, meta).then(
-      () => "ok",
-      (err: ServiceError) => err.failure.code,
-    );
-  const check = async (method: RpcMethod, rows: Row[]) => {
-    const declared: string[] = ["ok", ...RPC_COMMON_ERRORS, ...rpcMethods[method].errors];
-    for (const [label, params, meta, expected] of rows) {
-      const actual = await outcome(method, params, meta);
-      assert.equal(actual, expected, `${method}: ${label}`);
-      assert.ok(declared.includes(actual), `${method} does not declare ${actual}`);
+  const host = await rpcHost(t, project => {
+    seedTurn(project);
+    for (let i = 0; i < APPROVALS; i++) {
+      project.commit({
+        requestId: `approval/a${i}/request`,
+        type: "ApprovalRequested",
+        data: {
+          sessionId: "s1",
+          turnId: "t1",
+          approvalId: `a${i}`,
+          toolName: "Write",
+          summary: "",
+          permissionMode: "supervised",
+          threadId: "thread-a",
+        },
+      });
     }
-  };
-  const { projectId } = await send("host.projects.open", { root });
+  });
   const approval = async (id: string): Promise<ApprovalHistoryItem> => {
-    const { approvals } = await send("harness.approval.list", {}, { projectId });
+    const { approvals } = await host.send("harness.approval.list", {}, { projectId: host.projectId });
     return approvals.find((a: ApprovalHistoryItem) => a.approvalId === id);
   };
-  const journal = (): EventRecord[] => {
-    const dir = path.join(root, ".adept", "events");
-    return fs
-      .readdirSync(dir)
-      .sort()
-      .flatMap(name => fs.readFileSync(path.join(dir, name), "utf8").trim().split("\n"))
-      .map(line => JSON.parse(line));
-  };
-  return { base, root, projectId: projectId as string, send, outcome, check, approval, journal };
+  return { ...host, approval };
 }
 
 test("host.projects.list needs no params and ignores what it does not know", async t => {
