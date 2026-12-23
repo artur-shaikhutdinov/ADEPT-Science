@@ -10,30 +10,33 @@ import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import type { ApprovalHistoryItem, RpcMethod, ServiceError } from "../packages/contracts/src/index.ts";
-import { rpcHost, seedTurn, type Meta } from "./rpc-fixture.ts";
+import type { Project } from "../packages/storage/src/index.ts";
+import { rpcHost, seedPlans, seedResults, seedTurn, STEPS, type Meta, type TestContext } from "./rpc-fixture.ts";
 
 const APPROVALS = 40;
 
-/** A host with one open project whose journal holds approvals `a0`, `a1`, … without a decision. */
-async function fixture(t: { after: (fn: () => unknown) => void }) {
-  const host = await rpcHost(t, project => {
-    seedTurn(project);
-    for (let i = 0; i < APPROVALS; i++) {
-      project.commit({
-        requestId: `approval/a${i}/request`,
-        type: "ApprovalRequested",
-        data: {
-          sessionId: "s1",
-          turnId: "t1",
-          approvalId: `a${i}`,
-          toolName: "Write",
-          summary: "",
-          permissionMode: "supervised",
-          threadId: "thread-a",
-        },
-      });
-    }
-  });
+/** Commits approvals `a0`, `a1`, … without a decision. */
+function seedApprovals(project: Project) {
+  seedTurn(project);
+  for (let i = 0; i < APPROVALS; i++) {
+    project.commit({
+      requestId: `approval/a${i}/request`,
+      type: "ApprovalRequested",
+      data: {
+        sessionId: "s1",
+        turnId: "t1",
+        approvalId: `a${i}`,
+        toolName: "Write",
+        summary: "",
+        permissionMode: "supervised",
+        threadId: "thread-a",
+      },
+    });
+  }
+}
+
+async function fixture(t: TestContext) {
+  const host = await rpcHost(t, seedApprovals);
   const approval = async (id: string): Promise<ApprovalHistoryItem> => {
     const { approvals } = await host.send("harness.approval.list", {}, { projectId: host.projectId });
     return approvals.find((a: ApprovalHistoryItem) => a.approvalId === id);
@@ -133,7 +136,7 @@ test("harness.approval.list: the project and the optional filters", async t => {
     ["no project", { threadId: "thread-a" }, undefined, "INVALID_REQUEST"],
     ["project of another type", { projectId: [] }, undefined, "INVALID_REQUEST"],
     ["unknown project", { projectId: "nope" }, undefined, "PROJECT_NOT_OPEN"],
-    ["unknown project and a wrong filter", { projectId: "nope", threadId: 5 }, undefined, "INVALID_REQUEST"],
+    ["unknown project and a wrong filter", { projectId: "nope", threadId: 5 }, undefined, "PROJECT_NOT_OPEN"],
     ["threadId of another type", { threadId: 5 }, meta, "INVALID_REQUEST"],
     ["sessionId of another type", { sessionId: ["s1"] }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
@@ -167,7 +170,7 @@ test("harness.approval.decide: project, approval, decision, reason and request I
     ],
     ["no project", { approvalId: "a9", decision: "deny" }, undefined, "INVALID_REQUEST"],
     ["unknown project", { projectId: "nope", approvalId: "a9", decision: "deny" }, undefined, "PROJECT_NOT_OPEN"],
-    ["unknown project, wrong decision", { projectId: "nope", decision: 5 }, undefined, "INVALID_REQUEST"],
+    ["unknown project, wrong decision", { projectId: "nope", decision: 5 }, undefined, "PROJECT_NOT_OPEN"],
     ["no params", undefined, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
     ["no approval", { decision: "deny" }, meta, "INVALID_REQUEST"],
@@ -224,10 +227,11 @@ test("an object as request ID is refused and does not break the project", async 
 });
 
 type InvalidRow = [label: string, params: unknown, message: RegExp, meta?: Meta];
-type InvalidContext = { root: string; fresh: string; projectId: string };
+type InvalidContext = { root: string; fresh: string; projectId: string; target: string };
 
 /**
- * Requests that break the schema of their method in one place; without that they would succeed or change something.
+ * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
+ * approval and a dispatch would also need a live session and a reviewer).
  * `fresh` is a directory that does not exist. A method in the map without rows does not compile.
  */
 const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
@@ -271,6 +275,153 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["requestId in meta", valid, /requestId must be a string/, { requestId: { q: 1 } }],
     ];
   },
+  "harness.plan.list": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["threadId", { projectId, threadId: 5 }, /threadId must be a string/],
+    ["sessionId", { projectId, sessionId: { id: "s1" } }, /sessionId must be a string/],
+  ],
+  "harness.plan.approve": ({ projectId }) => {
+    const valid = { projectId, planId: "p0" };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { planId: "p0" }, /projectId is required/],
+      ["no plan", { projectId }, /planId is required/],
+      ["plan", { ...valid, planId: ["p0"] }, /planId is required/],
+      ["sessionId", { ...valid, sessionId: ["s1"] }, /sessionId must be a string/],
+      ["expectedRevision", { ...valid, expectedRevision: "1" }, /expectedRevision must be a number/],
+      ["expectedDigest", { ...valid, expectedDigest: { x: 1 } }, /expectedDigest must be a string/],
+      ["approvedBy", { ...valid, approvedBy: 5 }, /approvedBy must be a string/],
+      ["reason", { ...valid, reason: 5 }, /reason must be a string/],
+    ];
+  },
+  "harness.plan.reject": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { planId: "p0" }, /projectId is required/],
+    ["no plan", { projectId }, /planId is required/],
+    ["plan", { projectId, planId: ["p0"] }, /planId is required/],
+    ["reason", { projectId, planId: "p0", reason: 5 }, /reason must be a string/],
+  ],
+  "harness.plan.revise": ({ projectId }) => {
+    const valid = { projectId, planId: "p0", steps: STEPS };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["plan", { ...valid, planId: ["p0"] }, /planId is required/],
+      ["no steps", { ...valid, steps: undefined }, /at least one step/],
+      ["empty steps", { ...valid, steps: [] }, /at least one step/],
+      ["a step", { ...valid, steps: ["Change k"] }, /Each step must be an object/],
+      ["step id", { ...valid, steps: [{ id: 1 }] }, /step id must be a string/],
+      ["step description", { ...valid, steps: [{ description: 5 }] }, /step description must be a string/],
+      ["step targetFiles", { ...valid, steps: [{ targetFiles: "a.py" }] }, /targetFiles must be a list of strings/],
+      ["an entry of targetFiles", { ...valid, steps: [{ targetFiles: [5] }] }, /targetFiles entry must be a string/],
+      ["summary", { ...valid, summary: 5 }, /summary must be a string/],
+      ["title", { ...valid, title: ["x"] }, /title must be a string/],
+    ];
+  },
+  "review.submit": ({ projectId, target }) => {
+    const valid = {
+      projectId,
+      requestId: "q0",
+      bindingId: "oscillator.period",
+      candidate: "R0",
+      decision: "Rejected",
+      expectedAccepted: null,
+      expectedTarget: target,
+      reason: "NaN",
+    };
+    const message = /Invalid binding review fields/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["project in params", { ...valid, projectId: 5 }, message, { projectId }],
+      ["no request ID", { ...valid, requestId: undefined }, message],
+      ["request ID", { ...valid, requestId: { q: 1 } }, message],
+      ["request ID in params", { ...valid, requestId: 5 }, message, { requestId: "q0" }],
+      ["binding", { ...valid, bindingId: "A B" }, message],
+      ["candidate", { ...valid, candidate: ["R0"] }, message],
+      ["decision", { ...valid, decision: "rejected" }, message],
+      ["no expectedAccepted", { ...valid, expectedAccepted: undefined }, message],
+      ["expectedTarget", { ...valid, expectedTarget: 5 }, message],
+      ["a rejection without a reason", { ...valid, reason: undefined }, message],
+      ["a reason to accept", { ...valid, decision: "Accepted" }, message],
+      ["unknown field", { ...valid, later: 1 }, message],
+    ];
+  },
+  "review.record": ({ projectId }) => {
+    const valid = {
+      projectId,
+      reviewId: "r1",
+      attempt: "R0",
+      reviewerProfileId: "human",
+      verdict: "approve",
+      summary: "Not stored",
+    };
+    const entry = { objectionId: "n1", severity: "note", category: "units", summary: "Unit" };
+    const message = /Invalid AdversarialReview payload/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["a forged dispatch", { ...valid, origin: "harness_dispatch" }, /cannot assert origin 'harness_dispatch'/],
+      ["requestId", { ...valid, requestId: 5 }, message],
+      ["requestId in meta", valid, message, { requestId: { q: 1 } }],
+      ["no review ID", { ...valid, reviewId: undefined }, message],
+      ["attempt", { ...valid, attempt: ["R0"] }, message],
+      ["binding", { ...valid, bindingId: "A B" }, message],
+      ["blank reviewer", { ...valid, reviewerProfileId: " " }, message],
+      ["reviewerModel", { ...valid, reviewerModel: 5 }, message],
+      ["requestedModel", { ...valid, requestedModel: 5 }, message],
+      ["resolvedModel", { ...valid, resolvedModel: 5 }, message],
+      ["modelSelectionVerified", { ...valid, modelSelectionVerified: "true" }, message],
+      ["reviewerSessionId", { ...valid, reviewerSessionId: 5 }, message],
+      ["reviewerTurnId", { ...valid, reviewerTurnId: 5 }, message],
+      ["evidencePacketDigest", { ...valid, evidencePacketDigest: "x" }, message],
+      ["verdict", { ...valid, verdict: "ok" }, message],
+      ["no summary", { ...valid, summary: undefined }, message],
+      ["blank summary", { ...valid, summary: " " }, message],
+      ["evidenceDigests", { ...valid, evidenceDigests: ["x"] }, message],
+      ["objections", { ...valid, objections: [{ ...entry, severity: "x" }] }, message],
+    ];
+  },
+  "review.packet.preview": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { attempt: "R0" }, /projectId is required/],
+    ["no attempt", { projectId }, /attempt is required/],
+    ["attempt", { projectId, attempt: ["R0"] }, /attempt is required/],
+    ["bindingId", { projectId, attempt: "R0", bindingId: 5 }, /bindingId must be a string/],
+  ],
+  "review.dispatch": ({ projectId }) => {
+    const valid = { projectId, attempt: "R0", reviewerProfileId: "kimi" };
+    const message = /Invalid review.dispatch fields/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["requestId", { ...valid, requestId: 5 }, message],
+      ["no attempt", { ...valid, attempt: undefined }, message],
+      ["binding", { ...valid, bindingId: "A B" }, message],
+      ["reviewer", { ...valid, reviewerProfileId: ["kimi"] }, message],
+      ["model", { ...valid, reviewerModel: 5 }, message],
+      ["expectedPacketDigest", { ...valid, expectedPacketDigest: "x" }, message],
+      ["testDirective", { ...valid, testDirective: 5 }, message],
+    ];
+  },
+  "review.objection.decide": ({ projectId }) => {
+    const valid = { projectId, reviewId: "rev-0", objectionId: "o0", status: "waived", reason: "Known" };
+    const message = /Invalid ObjectionDecided payload/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["requestId", { ...valid, requestId: 5 }, message],
+      ["requestId in meta", valid, message, { requestId: { q: 1 } }],
+      ["objection", { ...valid, objectionId: ["o0"] }, message],
+      ["no review", { ...valid, reviewId: undefined }, message],
+      ["status", { ...valid, status: "open" }, message],
+      ["reason", { ...valid, reason: 5 }, message],
+      ["blank reason", { ...valid, reason: " " }, message],
+      ["blank resolvedByAttempt", { ...valid, resolvedByAttempt: " " }, message],
+      ["resolvedByAttempt", { ...valid, resolvedByAttempt: ["R1"] }, message],
+    ];
+  },
 };
 
 /** Every file and folder below `dir` with its size and time of change. */
@@ -285,7 +436,12 @@ function tree(dir: string): string[] {
 }
 
 test("invalid params of every method in the map are refused before any side effect", async t => {
-  const { base, root, projectId, send, journal } = await fixture(t);
+  const { base, root, projectId, send, journal } = await rpcHost(t, project => {
+    seedApprovals(project);
+    seedPlans(project);
+    seedResults(project);
+  });
+  const { target } = await send("project.inspect", {}, { projectId });
   const started: string[] = [];
   for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const) {
     t.mock.method(childProcess, name, () => {
@@ -296,7 +452,7 @@ test("invalid params of every method in the map are refused before any side effe
   // The host imports these functions by name: this updates the names too, now and after the mocks are gone.
   syncBuiltinESMExports();
 
-  const context = { root, projectId, fresh: path.join(base, "fresh") };
+  const context = { root, projectId, target, fresh: path.join(base, "fresh") };
   const files = tree(base);
   const events = journal();
   const projects = await send("host.projects.list", {});

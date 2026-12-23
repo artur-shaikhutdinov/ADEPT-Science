@@ -1,11 +1,20 @@
 import { z } from "zod";
 import {
+  adversarialReviewSchema,
+  bindingReviewCommandSchema,
+  objectionDecisionSchema,
+  reviewDispatchCommandSchema,
   ServiceError,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type EventRecord,
   type FailureCode,
   type HostRecentProject,
   type HostRestoreReport,
+  type ProposedPlan,
+  type Receipt,
+  type reviewObjectionInputSchema,
+  type ReviewVerdict,
   type RpcReqFrame,
 } from "./browser.ts";
 
@@ -17,7 +26,8 @@ import {
  * add one:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, never
- *    refused, so older and newer clients keep working. Declare `projectId` and `requestId` only if the method uses them.
+ *    refused, so older and newer clients keep working. Declare `projectId` and `requestId` only if the method uses them;
+ *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
  * 3. Move its `case` in `apps/server/src/host.ts` to `rpcHandlers`. The compiler reports a missing handler, and a
  *    result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
@@ -26,8 +36,10 @@ import {
 /** Marks the result type of a method. It is never set: results are not checked at runtime. */
 type ResultType<R> = { readonly type: R };
 
-export type RpcMethodSpec<P extends z.ZodType, R> = {
+export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly params: P;
+  /** The message of `INVALID_REQUEST`, for a schema whose own messages do not name the field. `details` has the issues. */
+  readonly invalid?: string;
   /** The codes a client may want to handle, besides `RPC_COMMON_ERRORS`. */
   readonly errors: readonly FailureCode[];
   readonly result?: ResultType<R>;
@@ -43,7 +55,7 @@ export const RPC_COMMON_ERRORS: readonly FailureCode[] = [
 
 const returns =
   <R>() =>
-  <P extends z.ZodType>(spec: { params: P; errors: readonly FailureCode[] }): RpcMethodSpec<P, R> =>
+  <P extends z.ZodObject>(spec: { params: P; invalid?: string; errors: readonly FailureCode[] }): RpcMethodSpec<P, R> =>
     spec;
 
 /** A field that may be left out. `null` counts as left out: the host has always read it that way. */
@@ -53,10 +65,36 @@ const text = (name: string) => z.string({ error: `${name} must be a string` });
 const requiredText = (name: string) =>
   z.string({ error: `${name} is required` }).refine(value => value.trim().length > 0, { error: `${name} is required` });
 
+/**
+ * Checks a field with a domain schema and keeps it as it came. The journal stores these fields untrimmed, and its
+ * fingerprint of a request must not change, or a command repeated with the same `requestId` would be refused.
+ */
+const asSent = <T extends z.ZodType>(schema: T) =>
+  z.custom<z.input<T>>().superRefine((value, ctx) => {
+    for (const { message, path } of schema.safeParse(value).error?.issues ?? []) {
+      ctx.addIssue({ code: "custom", message, path: [...path] });
+    }
+  });
+
 /** The ID of an open project, or its root directory (`adept host-close PROJECT`). */
 const projectId = requiredText("projectId");
 /** Identifies a retried command. Empty means that the host picks the ID. */
 const requestId = optional(text("requestId"));
+
+const planId = requiredText("planId");
+const planStep = z.object(
+  {
+    /** Empty or left out: the host numbers the step. */
+    id: optional(text("step id")),
+    description: optional(text("step description")),
+    targetFiles: optional(z.array(text("targetFiles entry"), { error: "step targetFiles must be a list of strings" })),
+  },
+  { error: "Each step must be an object" },
+);
+const noSteps = "Revised plan must contain at least one step";
+
+const review = adversarialReviewSchema.shape;
+const objection = objectionDecisionSchema.shape;
 
 const approvalDecisions = ["allow-once", "allow-session", "deny", "revoked"] as const satisfies ApprovalDecision[];
 
@@ -93,6 +131,43 @@ export type ApprovalDecideResult = {
   turnId: string;
   decision: ApprovalDecision;
   seq: number;
+};
+
+/** A step of a revised plan as a client sends it. */
+export type PlanStepInput = z.output<typeof planStep>;
+
+/** What a reviewer would get from `review.dispatch`, shown to the user before it is sent. */
+export type EvidencePacketPreview = {
+  attemptId: string;
+  bindingId: string;
+  digest: string;
+  artifactDigest: string;
+  sourceDigest: string;
+  inputRevision: string;
+  sourceLength: number;
+  sourceTruncated: boolean;
+  maxSourceChars: number;
+  checksCount: number;
+  includedSections: string[];
+  excludedSections: string[];
+};
+
+export type ReviewDispatchResult = {
+  reviewId: string;
+  attempt: string;
+  bindingId: string;
+  origin: "harness_dispatch";
+  reviewerProfileId: string;
+  requestedModel: string | null;
+  resolvedModel: string | null;
+  modelSelectionVerified: boolean;
+  reviewerSessionId: string;
+  reviewerTurnId: string;
+  evidencePacketDigest: string;
+  sourceTruncated: boolean;
+  verdict: ReviewVerdict;
+  summary: string;
+  objections: z.output<typeof reviewObjectionInputSchema>[];
 };
 
 export const rpcMethods = {
@@ -140,6 +215,124 @@ export const rpcMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "APPROVAL_REVOKED", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
   }),
+  "harness.plan.list": returns<{ plans: ProposedPlan[] }>()({
+    params: z.object({
+      projectId,
+      /** Empty means no filter, here and in `threadId`. */
+      sessionId: optional(text("sessionId")),
+      threadId: optional(text("threadId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** The host computes the scope of the approval itself: a scope, digest or permission sent by a client is dropped. */
+  "harness.plan.approve": returns<ProposedPlan>()({
+    params: z.object({
+      projectId,
+      planId,
+      /** The live session that will execute the plan. Empty means the session that proposed it. */
+      sessionId: optional(text("sessionId")),
+      /** The revision and digest that the user saw: another one is a REVIEW_CONFLICT. */
+      expectedRevision: optional(z.number({ error: "expectedRevision must be a number" })),
+      expectedDigest: optional(text("expectedDigest")),
+      approvedBy: optional(text("approvedBy")),
+      reason: optional(text("reason")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "RECOVERY_REQUIRED"],
+  }),
+  "harness.plan.reject": returns<ProposedPlan>()({
+    params: z.object({ projectId, planId, reason: optional(text("reason")) }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "harness.plan.revise": returns<ProposedPlan>()({
+    params: z.object({
+      projectId,
+      planId,
+      steps: z.array(planStep, { error: noSteps }).min(1, { error: noSteps }),
+      /** Blank keeps the current one, here and in `title`. */
+      summary: optional(text("summary")),
+      title: optional(text("title")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** The one method that refuses unknown fields, as before the map. */
+  "review.submit": returns<Receipt>()({
+    params: bindingReviewCommandSchema,
+    invalid: "Invalid binding review fields",
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "PROJECT_MISMATCH",
+      "REVIEW_CONFLICT",
+      "CANDIDATE_INELIGIBLE",
+      "REQUEST_ID_REUSED",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "review.record": returns<EventRecord>()({
+    params: z.object({
+      projectId,
+      requestId,
+      reviewId: asSent(review.reviewId),
+      attempt: asSent(review.attempt),
+      bindingId: optional(asSent(review.bindingId)),
+      /** Only looked at to refuse "harness_dispatch": the host records every review of this method as "manual_import". */
+      origin: z.unknown().optional(),
+      reviewerProfileId: asSent(review.reviewerProfileId),
+      reviewerModel: optional(asSent(review.reviewerModel)),
+      requestedModel: optional(asSent(review.requestedModel)),
+      resolvedModel: optional(asSent(review.resolvedModel)),
+      modelSelectionVerified: review.modelSelectionVerified,
+      reviewerSessionId: optional(asSent(review.reviewerSessionId)),
+      reviewerTurnId: optional(asSent(review.reviewerTurnId)),
+      /** Empty counts as left out. */
+      evidencePacketDigest: optional(z.literal("").or(review.evidencePacketDigest.unwrap())),
+      verdict: review.verdict,
+      summary: asSent(review.summary),
+      evidenceDigests: optional(review.evidenceDigests.unwrap()),
+      objections: optional(asSent(review.objections.unwrap())),
+    }),
+    invalid: "Invalid AdversarialReview payload",
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
+  }),
+  "review.packet.preview": returns<EvidencePacketPreview>()({
+    params: z.object({
+      projectId,
+      attempt: requiredText("attempt"),
+      /** Blank means the default binding. */
+      bindingId: optional(text("bindingId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  }),
+  "review.dispatch": returns<ReviewDispatchResult>()({
+    params: reviewDispatchCommandSchema.extend({
+      projectId,
+      requestId,
+      /** Blank or left out: the reviewer in the host settings. */
+      reviewerProfileId: optional(z.string().trim().max(128)),
+    }),
+    invalid: "Invalid review.dispatch fields",
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "HARNESS_UNAVAILABLE",
+      "REVIEW_CONFLICT",
+      "REQUEST_ID_REUSED",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "review.objection.decide": returns<EventRecord>()({
+    params: z.object({
+      projectId,
+      requestId,
+      objectionId: asSent(objection.objectionId),
+      reviewId: asSent(objection.reviewId),
+      status: objection.status,
+      reason: asSent(objection.reason),
+      /** Empty counts as left out. */
+      resolvedByAttempt: optional(z.literal("").or(asSent(objection.resolvedByAttempt.unwrap()))),
+    }),
+    invalid: "Invalid ObjectionDecided payload",
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
+  }),
 };
 
 type RpcMethodMap = typeof rpcMethods;
@@ -186,14 +379,15 @@ export function parseRpcParams<M extends RpcMethod>(
     throw new ServiceError("INVALID_REQUEST", `${method}: params must be an object`);
   }
   const fields = given as Record<string, unknown>;
-  const parsed = rpcMethods[method].params.safeParse({
+  const spec: RpcMethodSpec<z.ZodObject, unknown> = rpcMethods[method];
+  const parsed = spec.params.safeParse({
     ...fields,
     projectId: meta?.projectId ?? fields.projectId,
     requestId: meta?.requestId ?? fields.requestId,
   });
   if (!parsed.success) {
     const { issues } = parsed.error;
-    throw new ServiceError("INVALID_REQUEST", issues[0].message, issues);
+    throw new ServiceError("INVALID_REQUEST", spec.invalid ?? issues[0].message, issues);
   }
   return parsed.data as RpcParamsOf<M>;
 }

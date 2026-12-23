@@ -2,117 +2,25 @@
 // send, and odd input. A row is one request and its outcome, "ok" or the failure code.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import type { ReviewObjection } from "../packages/contracts/src/index.ts";
-import type { Project } from "../packages/storage/src/index.ts";
-import { rpcHost, seedTurn, type Meta, type Row } from "./rpc-fixture.ts";
+import {
+  PLANS,
+  rpcHost,
+  seedPlans,
+  seedResults,
+  seedTurn,
+  STEPS,
+  type Meta,
+  type Row,
+  type TestContext,
+} from "./rpc-fixture.ts";
 
-type TestContext = { after: (fn: () => unknown) => void };
-
-const STEPS = [{ id: "step-1", description: "Change k" }];
-const PLANS = 30;
-const OBJECTIONS = 20;
-
-/** Pending plans `p0`, `p1`, … of session `s1` in `thread-a`. */
-function seedPlans(project: Project) {
-  seedTurn(project);
-  for (let i = 0; i < PLANS; i++) {
-    project.commit({
-      requestId: `plan/p${i}/rev-1`,
-      type: "PlanProposed",
-      data: {
-        plan: {
-          planId: `p${i}`,
-          threadId: "thread-a",
-          sessionId: "s1",
-          turnId: "t1",
-          taskId: "task-1",
-          taskPrompt: "Change k",
-          taskPromptDigest: "d".repeat(64),
-          planDigest: "e".repeat(64),
-          revision: 1,
-          title: "Plan",
-          summary: "Summary",
-          steps: STEPS,
-          status: "pending",
-          createdAt: "2026-12-23T00:00:00.000Z",
-        },
-      },
-    });
-  }
-}
-
-/** Results `R0`, `R1`, … without a decision, and review `rev-0` of `R0` with open objections `o0`, `o1`, … */
-function seedResults(project: Project) {
-  const source = project.put(Buffer.from("dummy solver"));
-  const target = project.json({ k: 4 });
-  const environment = project.json({ runtime: "test" });
-  project.commit({ requestId: "target", type: "TargetChanged", data: { target } });
-  for (let i = 0; i < 6; i++) {
-    const attempt = `R${i}`;
-    project.commit({
-      requestId: `${attempt}/run`,
-      type: "RunRequested",
-      data: { attempt, target, source, environment },
-    });
-    project.finishV2(`${attempt}/finish`, {
-      schema: 2,
-      attempt: { attemptId: attempt, inputRevision: target, source, environment },
-      bindingId: "oscillator.period",
-      sourceDigest: source,
-      environmentDigest: environment,
-      inputDigests: {},
-      primaryArtifactId: "T",
-      artifacts: [
-        {
-          artifactSchemaVersion: 2,
-          artifactId: "T",
-          kind: "quantity",
-          label: "T",
-          unit: "s",
-          value: Math.PI,
-          digest: project.put(Buffer.from("<svg/>")),
-        },
-      ],
-      execution: {
-        engineId: "adept.script.node",
-        engineVersion: process.version,
-        entrypoint: "fixture.mjs",
-        sourceDigest: source,
-        environmentDigest: environment,
-      },
-      reproducibility: {
-        criterion: "numerical",
-        atol: 1e-9,
-        rtol: 1e-9,
-        conditions: ["deterministic_local"],
-        environmentDigest: environment,
-        seeds: {},
-        knownNondeterminism: [],
-      },
-      checks: [{ name: "reference", criterion: "absolute error", observed: 0, passed: true }],
-    });
-  }
-  project.recordAdversarialReview("rev-0/record", {
-    reviewId: "rev-0",
-    attempt: "R0",
-    reviewerProfileId: "human",
-    verdict: "request-changes",
-    summary: "Look again",
-    objections: Array.from({ length: OBJECTIONS }, (_, i) => ({
-      objectionId: `o${i}`,
-      severity: "note" as const,
-      category: "units" as const,
-      summary: "Unit",
-    })),
+const plansHost = (t: TestContext) =>
+  rpcHost(t, project => {
+    seedTurn(project);
+    seedPlans(project);
   });
-}
-
-const fileCount = (root: string) =>
-  fs.readdirSync(path.join(root, ".adept", "objects"), { recursive: true, withFileTypes: true }).filter(e => e.isFile())
-    .length;
 
 const mockProfile = (id: string) => ({
   profile: {
@@ -135,7 +43,7 @@ const projectRows = (valid: Record<string, unknown>): Row[] => [
 ];
 
 test("harness.plan.list: the project and the optional filters", async t => {
-  const { root, projectId, check, send } = await rpcHost(t, seedPlans);
+  const { root, projectId, check, send } = await plansHost(t);
   const meta = { projectId };
   await check("harness.plan.list", [
     ["as the web sends it", {}, meta, "ok"],
@@ -143,9 +51,9 @@ test("harness.plan.list: the project and the optional filters", async t => {
     ["project in params", { projectId }, undefined, "ok"],
     ["project by root", { projectId: root }, undefined, "ok"],
     ["unknown fields", { later: 1, projectId: 5 }, meta, "ok"],
-    ["sessionId of another type", { sessionId: 5 }, meta, "ok"],
-    ["threadId of another type", { threadId: ["thread-a"] }, meta, "ok"],
-    ["params that are not an object", "x", meta, "ok"],
+    ["sessionId of another type", { sessionId: 5 }, meta, "INVALID_REQUEST"],
+    ["threadId of another type", { threadId: ["thread-a"] }, meta, "INVALID_REQUEST"],
+    ["params that are not an object", "x", meta, "INVALID_REQUEST"],
     ...projectRows({}),
   ]);
   const count = async (params: unknown) => (await send("harness.plan.list", params, meta)).plans.length;
@@ -156,7 +64,7 @@ test("harness.plan.list: the project and the optional filters", async t => {
 });
 
 test("harness.plan.approve: plan, expected revision and digest, session, reason", async t => {
-  const { projectId, check, send, journal } = await rpcHost(t, seedPlans);
+  const { projectId, check, send, journal } = await plansHost(t);
   const meta = { projectId };
   await send("harness.profile.register", mockProfile("acp:mock"));
   const { sessionId } = await send(
@@ -177,17 +85,17 @@ test("harness.plan.approve: plan, expected revision and digest, session, reason"
     ["another revision", { planId: "p6", sessionId, expectedRevision: 2 }, meta, "REVIEW_CONFLICT"],
     ["another digest", { planId: "p6", sessionId, expectedDigest: "x" }, meta, "REVIEW_CONFLICT"],
     ["approved before", { planId: "p0", sessionId }, meta, "REVIEW_CONFLICT"],
-    ["approved before, wrong reason", { planId: "p0", sessionId, reason: 5 }, meta, "REVIEW_CONFLICT"],
+    ["approved before, wrong reason", { planId: "p0", sessionId, reason: 5 }, meta, "INVALID_REQUEST"],
     ["no plan", { sessionId }, meta, "INVALID_REQUEST"],
     ["unknown plan", { planId: "zz", sessionId }, meta, "INVALID_REQUEST"],
     ["plan of another type", { planId: 5, sessionId }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
-    ["plan in an array", { planId: ["p7"], sessionId }, meta, "ok"],
-    ["revision as text, wrong", { planId: "p8", sessionId, expectedRevision: "2" }, meta, "ok"],
-    ["digest of another type", { planId: "p9", sessionId, expectedDigest: ["x"] }, meta, "ok"],
-    ["reason of another type", { planId: "p10", sessionId, reason: { x: 1 } }, meta, "ok"],
-    ["approvedBy of another type", { planId: "p11", sessionId, approvedBy: 5 }, meta, "ok"],
-    ["session of another type", { planId: "p12", sessionId: [sessionId] }, meta, "REVIEW_CONFLICT"],
+    ["plan in an array", { planId: ["p7"], sessionId }, meta, "INVALID_REQUEST"],
+    ["revision as text, wrong", { planId: "p8", sessionId, expectedRevision: "2" }, meta, "INVALID_REQUEST"],
+    ["digest of another type", { planId: "p9", sessionId, expectedDigest: ["x"] }, meta, "INVALID_REQUEST"],
+    ["reason of another type", { planId: "p10", sessionId, reason: { x: 1 } }, meta, "INVALID_REQUEST"],
+    ["approvedBy of another type", { planId: "p11", sessionId, approvedBy: 5 }, meta, "INVALID_REQUEST"],
+    ["session of another type", { planId: "p12", sessionId: [sessionId] }, meta, "INVALID_REQUEST"],
     ...projectRows({ planId: "p12" }),
   ]);
 
@@ -232,7 +140,7 @@ test("harness.plan.approve: plan, expected revision and digest, session, reason"
 });
 
 test("harness.plan.reject: plan and reason", async t => {
-  const { projectId, check, send, journal } = await rpcHost(t, seedPlans);
+  const { projectId, check, send, journal } = await plansHost(t);
   const meta = { projectId };
   await check("harness.plan.reject", [
     ["as the web sends it", { planId: "p0" }, meta, "ok"],
@@ -241,8 +149,8 @@ test("harness.plan.reject: plan and reason", async t => {
     ["unknown plan", { planId: "zz" }, meta, "INVALID_REQUEST"],
     ["plan of another type", { planId: 5 }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
-    ["plan in an array", { planId: ["p2"] }, meta, "ok"],
-    ["reason of another type", { planId: "p3", reason: 5 }, meta, "ok"],
+    ["plan in an array", { planId: ["p2"] }, meta, "INVALID_REQUEST"],
+    ["reason of another type", { planId: "p3", reason: 5 }, meta, "INVALID_REQUEST"],
     ...projectRows({ planId: "p4" }),
   ]);
   const rejected = await send("harness.plan.reject", { planId: "p5", reason: " no " }, meta);
@@ -251,7 +159,7 @@ test("harness.plan.reject: plan and reason", async t => {
 });
 
 test("harness.plan.revise: plan, steps, summary and title", async t => {
-  const { projectId, check, send } = await rpcHost(t, seedPlans);
+  const { projectId, check, send } = await plansHost(t);
   const meta = { projectId };
   await check("harness.plan.revise", [
     ["as the web sends it", { planId: "p0", steps: STEPS }, meta, "ok"],
@@ -277,13 +185,13 @@ test("harness.plan.revise: plan, steps, summary and title", async t => {
     ["empty steps", { planId: "p2", steps: [] }, meta, "INVALID_REQUEST"],
     ["steps of another type", { planId: "p2", steps: "Change k" }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
-    ["a null step", { planId: "p2", steps: [null] }, meta, "SERVICE_ERROR"],
-    ["steps as texts", { planId: "p3", steps: ["Change k"] }, meta, "ok"],
-    ["step ID of another type", { planId: "p4", steps: [{ id: 1, description: "x" }] }, meta, "ok"],
-    ["description of another type", { planId: "p5", steps: [{ id: "a", description: 5 }] }, meta, "ok"],
-    ["files of another type", { planId: "p6", steps: [{ ...STEPS[0], targetFiles: "a.py" }] }, meta, "ok"],
-    ["summary of another type", { planId: "p7", steps: STEPS, summary: 5 }, meta, "ok"],
-    ["title of another type", { planId: "p8", steps: STEPS, title: ["x"] }, meta, "ok"],
+    ["a null step", { planId: "p2", steps: [null] }, meta, "INVALID_REQUEST"],
+    ["steps as texts", { planId: "p3", steps: ["Change k"] }, meta, "INVALID_REQUEST"],
+    ["step ID of another type", { planId: "p4", steps: [{ id: 1, description: "x" }] }, meta, "INVALID_REQUEST"],
+    ["description of another type", { planId: "p5", steps: [{ id: "a", description: 5 }] }, meta, "INVALID_REQUEST"],
+    ["files of another type", { planId: "p6", steps: [{ ...STEPS[0], targetFiles: "a.py" }] }, meta, "INVALID_REQUEST"],
+    ["summary of another type", { planId: "p7", steps: STEPS, summary: 5 }, meta, "INVALID_REQUEST"],
+    ["title of another type", { planId: "p8", steps: STEPS, title: ["x"] }, meta, "INVALID_REQUEST"],
     ...projectRows({ planId: "p9", steps: STEPS }),
   ]);
   const revised = await send(
@@ -339,7 +247,7 @@ test("review.submit: the command names its project and request itself", async t 
     ["no expected target", without("expectedTarget"), meta, "INVALID_REQUEST"],
     ["no expected accepted", without("expectedAccepted"), meta, "INVALID_REQUEST"],
     ["no request ID", without("requestId"), meta, "INVALID_REQUEST"],
-    ["request ID only in meta", without("requestId"), { projectId, requestId: "x" }, "INVALID_REQUEST"],
+    ["request ID only in meta", command("R6", "q6", { requestId: undefined }), { projectId, requestId: "q6" }, "ok"],
     ["project of another type in params", command("R5", "x", { projectId: 5 }), meta, "INVALID_REQUEST"],
     ["another project in params", command("R5", "x", { projectId: "other" }), meta, "PROJECT_MISMATCH"],
     ["project by root in params", command("R5", "x", { projectId: root }), undefined, "PROJECT_MISMATCH"],
@@ -361,7 +269,7 @@ test("review.submit: the command names its project and request itself", async t 
 });
 
 test("review.record: a review made outside the host", async t => {
-  const { root, projectId, check, send, journal } = await rpcHost(t, seedResults);
+  const { projectId, check, send, journal } = await rpcHost(t, seedResults);
   const meta = { projectId };
   const review = (reviewId: string, more = {}) => ({
     reviewId,
@@ -402,12 +310,12 @@ test("review.record: a review made outside the host", async t => {
       "request ID used before, wrong verdict",
       review("x", { requestId: "target", verdict: 5 }),
       meta,
-      "REQUEST_ID_REUSED",
+      "INVALID_REQUEST",
     ],
     ["empty summary", review("x", { summary: " " }), meta, "INVALID_REQUEST"],
-    ["no summary", review("x", { summary: undefined }), meta, "SERVICE_ERROR"],
-    ["summary of another type", review("x", { summary: 5 }), meta, "SERVICE_ERROR"],
-    ["params that are not an object", "x", meta, "SERVICE_ERROR"],
+    ["no summary", review("x", { summary: undefined }), meta, "INVALID_REQUEST"],
+    ["summary of another type", review("x", { summary: 5 }), meta, "INVALID_REQUEST"],
+    ["params that are not an object", "x", meta, "INVALID_REQUEST"],
     ...projectRows(review("x")),
   ]);
   // The journal keeps the fields as they came: a retry after an update must have the same fingerprint.
@@ -422,12 +330,6 @@ test("review.record: a review made outside the host", async t => {
   assert.equal(event.data.origin, "manual_import");
   assert.deepEqual(event.data.objections, [{ ...objection, objectionId: " n2 ", note: "x" }]);
   assert.deepEqual(journal().at(-1), event);
-  // The summary is stored before the review is checked.
-  const files = fileCount(root);
-  await check("review.record", [
-    ["wrong", review("x", { verdict: "ok", summary: "Not stored" }), meta, "INVALID_REQUEST"],
-  ]);
-  assert.equal(fileCount(root), files + 1);
 });
 
 test("review.packet.preview: attempt and binding", async t => {
@@ -441,11 +343,11 @@ test("review.packet.preview: attempt and binding", async t => {
     ["no attempt", {}, meta, "INVALID_REQUEST"],
     ["empty attempt", { attempt: "" }, meta, "INVALID_REQUEST"],
     ["unknown attempt", { attempt: "zz" }, meta, "SERVICE_ERROR"],
-    ["blank attempt", { attempt: " " }, meta, "SERVICE_ERROR"],
+    ["blank attempt", { attempt: " " }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
-    ["attempt in an array", { attempt: ["R0"] }, meta, "ok"],
-    ["attempt of another type", { attempt: 5 }, meta, "SERVICE_ERROR"],
-    ["binding of another type", { attempt: "R0", bindingId: 5 }, meta, "ok"],
+    ["attempt in an array", { attempt: ["R0"] }, meta, "INVALID_REQUEST"],
+    ["attempt of another type", { attempt: 5 }, meta, "INVALID_REQUEST"],
+    ["binding of another type", { attempt: "R0", bindingId: 5 }, meta, "INVALID_REQUEST"],
     ...projectRows({ attempt: "R0" }),
   ]);
   const preview = await send("review.packet.preview", { attempt: "R0", bindingId: " oscillator.period " }, meta);
@@ -467,11 +369,13 @@ test("review.dispatch: attempt, reviewer and the previewed packet", async t => {
     ["wrong binding", dispatch({ bindingId: "A B" }), meta, "INVALID_REQUEST"],
     ["null binding", dispatch({ bindingId: null }), meta, "INVALID_REQUEST"],
     ["unknown reviewer", dispatch({ reviewerProfileId: "zz" }), meta, "HARNESS_UNAVAILABLE"],
+    ["reviewer of another type", dispatch({ reviewerProfileId: 5 }), meta, "INVALID_REQUEST"],
     ["reviewer name too long", dispatch({ reviewerProfileId: "z".repeat(129) }), meta, "INVALID_REQUEST"],
     ["model of another type", dispatch({ reviewerModel: 5 }), meta, "INVALID_REQUEST"],
     ["another packet", dispatch({ expectedPacketDigest: "0".repeat(64) }), meta, "REVIEW_CONFLICT"],
     ["wrong packet digest", dispatch({ expectedPacketDigest: "x" }), meta, "INVALID_REQUEST"],
     ["null packet digest", dispatch({ expectedPacketDigest: null }), meta, "INVALID_REQUEST"],
+    ["request ID of another type", dispatch({ requestId: 5 }), meta, "INVALID_REQUEST"],
     ["directive of another type", dispatch({ testDirective: 5 }), meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
     ...projectRows(dispatch()),
@@ -494,17 +398,8 @@ test("review.dispatch: attempt, reviewer and the previewed packet", async t => {
   await configured("no reviewer", { attempt: "R0" }, "acp:reviewer");
   await configured("blank reviewer", dispatch({ reviewerProfileId: " " }), "acp:reviewer");
   await configured("null reviewer", dispatch({ reviewerProfileId: null }), "acp:reviewer");
-  await configured("reviewer of another type", dispatch({ reviewerProfileId: 5 }), "acp:reviewer");
   await send("review.dispatch", dispatch(), { projectId, requestId: "dispatch-1" });
   assert.equal(journal().at(-1)?.requestId, "dispatch-1");
-});
-
-test("review.dispatch checks its request ID only after the reviewer ran", async t => {
-  const { projectId, check, send, journal } = await rpcHost(t, seedResults);
-  await send("harness.profile.register", mockProfile("acp:reviewer"));
-  const params = { attempt: "R0", reviewerProfileId: "acp:reviewer", requestId: 5 };
-  await check("review.dispatch", [["request ID of another type", params, { projectId }, "INVALID_REQUEST"]]);
-  assert.equal(journal().filter(e => e.type === "TurnStarted").length, 1);
 });
 
 test("review.objection.decide: objection, status, reason and the attempt that resolves it", async t => {
@@ -531,7 +426,7 @@ test("review.objection.decide: objection, status, reason and the attempt that re
       "request ID used, wrong status",
       decide("o4", { status: 5 }),
       { projectId, requestId: "target" },
-      "REQUEST_ID_REUSED",
+      "INVALID_REQUEST",
     ],
     ["no objection", decide(undefined), meta, "INVALID_REQUEST"],
     ["unknown objection", decide("zz"), meta, "INVALID_REQUEST"],
@@ -541,9 +436,9 @@ test("review.objection.decide: objection, status, reason and the attempt that re
     ["blank reason", decide("o4", { reason: " " }), meta, "INVALID_REQUEST"],
     ["request ID of another type", decide("o4", { requestId: 5 }), meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
-    ["objection in an array", decide(["o5"]), meta, "ok"],
-    ["reason of another type", decide("o6", { reason: 5 }), meta, "ok"],
-    ["attempt in an array", decide("o7", { resolvedByAttempt: ["R1"] }), meta, "ok"],
+    ["objection in an array", decide(["o5"]), meta, "INVALID_REQUEST"],
+    ["reason of another type", decide("o6", { reason: 5 }), meta, "INVALID_REQUEST"],
+    ["attempt in an array", decide("o7", { resolvedByAttempt: ["R1"] }), meta, "INVALID_REQUEST"],
     ...projectRows(decide("o8")),
   ]);
   // The journal keeps the fields as they came.

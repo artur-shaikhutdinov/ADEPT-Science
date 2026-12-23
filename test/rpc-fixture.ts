@@ -20,7 +20,7 @@ export type Meta = { projectId?: unknown; requestId?: unknown };
 /** One request and its outcome: "ok" or the failure code. */
 export type Row = [label: string, params: unknown, meta: Meta | undefined, outcome: string];
 
-type TestContext = { after: (fn: () => unknown) => void };
+export type TestContext = { after: (fn: () => unknown) => void };
 
 /** Commits session `s1` (profile `acp:mock`, supervised) with turn `t1`. */
 export function seedTurn(project: Project) {
@@ -31,6 +31,105 @@ export function seedTurn(project: Project) {
   });
   const promptDigest = project.put(Buffer.from("prompt"));
   project.commit({ requestId: "turn", type: "TurnStarted", data: { sessionId: "s1", turnId: "t1", promptDigest } });
+}
+
+/** The steps of every seeded plan. */
+export const STEPS = [{ id: "step-1", description: "Change k" }];
+export const PLANS = 30;
+const OBJECTIONS = 20;
+
+/** Commits pending plans `p0`, `p1`, … of session `s1` in `thread-a`. Needs `seedTurn`. */
+export function seedPlans(project: Project) {
+  for (let i = 0; i < PLANS; i++) {
+    project.commit({
+      requestId: `plan/p${i}/rev-1`,
+      type: "PlanProposed",
+      data: {
+        plan: {
+          planId: `p${i}`,
+          threadId: "thread-a",
+          sessionId: "s1",
+          turnId: "t1",
+          taskId: "task-1",
+          taskPrompt: "Change k",
+          taskPromptDigest: "d".repeat(64),
+          planDigest: "e".repeat(64),
+          revision: 1,
+          title: "Plan",
+          summary: "Summary",
+          steps: STEPS,
+          status: "pending",
+          createdAt: "2026-12-23T00:00:00.000Z",
+        },
+      },
+    });
+  }
+}
+
+/** Commits results `R0`, `R1`, … without a decision, and review `rev-0` of `R0` with open objections `o0`, `o1`, … */
+export function seedResults(project: Project) {
+  const source = project.put(Buffer.from("dummy solver"));
+  const target = project.json({ k: 4 });
+  const environment = project.json({ runtime: "test" });
+  project.commit({ requestId: "target", type: "TargetChanged", data: { target } });
+  for (let i = 0; i < 7; i++) {
+    const attempt = `R${i}`;
+    project.commit({
+      requestId: `${attempt}/run`,
+      type: "RunRequested",
+      data: { attempt, target, source, environment },
+    });
+    project.finishV2(`${attempt}/finish`, {
+      schema: 2,
+      attempt: { attemptId: attempt, inputRevision: target, source, environment },
+      bindingId: "oscillator.period",
+      sourceDigest: source,
+      environmentDigest: environment,
+      inputDigests: {},
+      primaryArtifactId: "T",
+      artifacts: [
+        {
+          artifactSchemaVersion: 2,
+          artifactId: "T",
+          kind: "quantity",
+          label: "T",
+          unit: "s",
+          value: Math.PI,
+          digest: project.put(Buffer.from("<svg/>")),
+        },
+      ],
+      execution: {
+        engineId: "adept.script.node",
+        engineVersion: process.version,
+        entrypoint: "fixture.mjs",
+        sourceDigest: source,
+        environmentDigest: environment,
+      },
+      reproducibility: {
+        criterion: "numerical",
+        atol: 1e-9,
+        rtol: 1e-9,
+        conditions: ["deterministic_local"],
+        environmentDigest: environment,
+        seeds: {},
+        knownNondeterminism: [],
+      },
+      checks: [{ name: "reference", criterion: "absolute error", observed: 0, passed: true }],
+    });
+  }
+  project.recordAdversarialReview("rev-0/record", {
+    reviewId: "rev-0",
+    attempt: "R0",
+    reviewerProfileId: "human",
+    verdict: "request-changes",
+    summary: "Look again",
+    objections: Array.from({ length: OBJECTIONS }, (_, i) => ({
+      objectionId: `o${i}`,
+      severity: "note" as const,
+      category: "units" as const,
+      summary: "Unit",
+    })),
+  });
 }
 
 /** Opens a new project seeded by `seed` in a new host. */
