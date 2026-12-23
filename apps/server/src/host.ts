@@ -342,6 +342,8 @@ export class HostServer {
       path.join(this.hostDir, "zotero-receipts.sqlite"),
     );
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
+
+    this.unmappedHandlers = { ...this.exec.unmapped, ...this.workspace.unmapped };
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -1088,10 +1090,7 @@ export class HostServer {
   };
 
   /** The methods of `handlers/` that are not in the map yet. */
-  private readonly unmappedHandlers: UnmappedHandlers = {
-    ...this.exec.unmapped,
-    ...this.workspace.unmapped,
-  };
+  private readonly unmappedHandlers: UnmappedHandlers;
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
