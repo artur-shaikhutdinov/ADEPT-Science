@@ -538,11 +538,31 @@ export function defaultSandboxGrant(): SandboxGrant {
   };
 }
 
-export function normalizeSandboxGrant(partial?: Partial<SandboxGrant>): SandboxGrant {
+/** Every field of a grant; one that is missing here does not compile. */
+const GRANT_FIELDS: Record<keyof SandboxGrant, true> = {
+  network: true,
+  timeoutMs: true,
+  maxMemoryMiB: true,
+  maxProcesses: true,
+  maxOutputBytes: true,
+  allowEnv: true,
+  requireOsSandbox: true,
+  requiredControls: true,
+};
+
+/**
+ * Checks a requested grant and fills in the defaults; undefined or null means the default grant. An unknown field is
+ * refused: a misspelled `requiredControls` would otherwise run without the control the caller asked for.
+ */
+export function normalizeSandboxGrant(partial?: Partial<SandboxGrant> | null): SandboxGrant {
   const base = defaultSandboxGrant();
-  if (!partial) return base;
+  if (partial === undefined || partial === null) return base;
   if (typeof partial !== "object" || Array.isArray(partial)) {
     throw new ServiceError("INVALID_REQUEST", "Invalid sandbox grant");
+  }
+  const unknown = Object.keys(partial).find(key => !Object.hasOwn(GRANT_FIELDS, key));
+  if (unknown !== undefined) {
+    throw new ServiceError("INVALID_REQUEST", "Unknown sandbox grant field: " + unknown);
   }
   const network = partial.network ?? base.network;
   if (network !== "deny" && network !== "loopback") {

@@ -461,6 +461,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["an entry of args", start({ args: [5] }), /args must be an array of strings/],
       ["runtime", start({ runtime: "ruby" }), /Unsupported script runtime/],
       grant("text", "deny", /Invalid sandbox grant/),
+      grant("false", false, /Invalid sandbox grant/),
+      grant("misspelled field", { requiredControl: ["net-deny"] }, /Unknown sandbox grant field: requiredControl$/),
       grant("network", { network: "allow" }, /network policy/),
       ...limits,
       grant("allowEnv", { allowEnv: ["A=1"] }, /allowEnv/),
