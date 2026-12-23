@@ -15,8 +15,40 @@ function resolveStaticWebDir(): string | undefined {
 }
 
 const hostDir = resolveHostDir(process.argv[2]);
+let server: HostServer | undefined;
+let markStarted!: () => void;
+const started = new Promise<void>(resolve => {
+  markStarted = resolve;
+});
+
+/** Ends the process, but not before the host has stopped: a run that does not end would keep the process alive. */
+async function stopAndExit() {
+  // A host that is still starting would open its ports after close().
+  await started;
+  try {
+    await server?.close();
+  } catch (error) {
+    console.error("Host stopped with an error: " + (error as Error).message);
+    process.exit(DAEMON_EXIT.failed);
+  }
+  process.exit(process.exitCode ?? DAEMON_EXIT.stopped);
+}
+
+let stopping = false;
+let stopSignals = 0;
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+  process.on(signal, () => {
+    // With a second one the user does not want to wait any longer. SIGHUP does not count: systemd sends it together with
+    // the SIGTERM when a login session ends, and the two can arrive in any order.
+    if (signal !== "SIGHUP" && ++stopSignals > 1) process.exit(DAEMON_EXIT.failed);
+    if (stopping) return;
+    stopping = true;
+    void stopAndExit();
+  });
+}
+
 try {
-  const server = new HostServer(
+  server = new HostServer(
     hostDir,
     {},
     {
@@ -39,4 +71,6 @@ try {
   console.error(message);
   process.exitCode = locked ? DAEMON_EXIT.locked : DAEMON_EXIT.failed;
   process.disconnect?.();
+} finally {
+  markStarted();
 }
