@@ -210,7 +210,11 @@ for (const snapshot of [true, false]) {
 test("odd attempt IDs run in a folder of their own, or are refused before anything is written", async t => {
   const { root, project, sup, attempts, start } = setup(t);
   fs.writeFileSync(path.join(root, "a.py"), "import sys\nprint('out of', sys.argv[1])\n");
-  const ids = ["NUL", "nul.txt", "con", "COM1", "aux.x", "...", "two..", ".dot", "-dash"];
+  const ids = ["...", "two..", ".dot", "-dash"];
+  // Before Windows 11 (build 22000) these are devices in every folder.
+  if (process.platform !== "win32" || Number(os.release().split(".")[2]) >= 22_000) {
+    ids.push("NUL", "nul.txt", "con", "COM1", "aux.x");
+  }
   // Windows reads `solo.` in the middle of a path as `solo`, so the run could not start.
   if (process.platform === "win32") {
     assert.deepEqual(
