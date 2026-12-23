@@ -95,6 +95,15 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+/**
+ * Attempt IDs with the same key can end up in one folder: Windows and macOS ignore case, and Windows drops dots at the
+ * end of a name. IDs of script runs are ASCII, so lower case is enough. The key is the same on every OS, because a
+ * project can move to another one.
+ */
+function attemptFolderKey(attemptId: string): string {
+  return attemptId.toLowerCase().replace(/\.+$/, "");
+}
+
 function collectOutputFiles(project: Project, outDir: string): FrozenFileEntry[] {
   if (!fs.existsSync(outDir)) return [];
   const entries: FrozenFileEntry[] = [];
@@ -141,13 +150,49 @@ export class ScriptSupervisor {
     fs.renameSync(tmp, file);
   }
 
-  private readStateFile(attemptId: string): RuntimeStateFile | null {
+  /** The state in the folder that the attempt ID leads to. It can be of another attempt: see `readStateFile`. */
+  private readFolderState(attemptId: string): RuntimeStateFile | null {
     const file = this.stateFilePath(attemptId);
     if (!fs.existsSync(file)) return null;
     try {
       return JSON.parse(fs.readFileSync(file, "utf8")) as RuntimeStateFile;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * The state of this attempt, or null if its folder is gone or holds another attempt. Older builds let a run take over
+   * the folder of an attempt whose ID differs only in case, and folders can merge when a project is copied from Linux.
+   */
+  private readStateFile(attemptId: string): RuntimeStateFile | null {
+    const state = this.readFolderState(attemptId);
+    return state?.attemptId === attemptId ? state : null;
+  }
+
+  /** The output file of the attempt, or null if there is none: the journal and the object store still have the output. */
+  private spoolFile(attemptId: string, stream: LogStreamName): string | null {
+    if (!this.active.has(attemptId) && !this.readStateFile(attemptId)) return null;
+    const file = path.join(this.attemptsRoot, attemptId, `spool.${stream}`);
+    return fs.existsSync(file) ? file : null;
+  }
+
+  /** Refuses an attempt ID whose folder is, or on another OS would be, the folder of an earlier script run. */
+  private assertOwnFolder(attemptId: string) {
+    const key = attemptFolderKey(attemptId);
+    for (const [other, job] of this.project.jobs) {
+      // Attempts without a snapshot are not script runs and have no folder.
+      if (!job.snapshot || attemptFolderKey(other) !== key) continue;
+      throw new ServiceError(
+        "ATTEMPT_ACTIVE",
+        `Attempt ID differs from "${other}" only in case or in dots at its end, so both would use one folder; use a new attempt ID`,
+        { attemptId, existingAttemptId: other },
+      );
+    }
+    // Win32 drops a single dot at the end of a folder name inside a path, Node does not: the run would start in a folder
+    // that does not exist.
+    if (process.platform === "win32" && /[^.]\.$/.test(attemptId)) {
+      throw new ServiceError("INVALID_REQUEST", "attemptId must not end with a dot on Windows", { attemptId });
     }
   }
 
@@ -184,9 +229,11 @@ export class ScriptSupervisor {
       }
 
       const attemptDir = path.join(this.attemptsRoot, attemptId);
-      cleanupDirectory(path.join(attemptDir, "in"));
-      cleanupDirectory(path.join(attemptDir, "tmp"));
-      cleanupDirectory(path.join(attemptDir, "electron-runtime"));
+      if (rtState || !this.readFolderState(attemptId)) {
+        cleanupDirectory(path.join(attemptDir, "in"));
+        cleanupDirectory(path.join(attemptDir, "tmp"));
+        cleanupDirectory(path.join(attemptDir, "electron-runtime"));
+      }
 
       this.project.commit({
         requestId: `reconcile/${attemptId}/unknown`,
@@ -314,6 +361,8 @@ export class ScriptSupervisor {
         outcome: existingTerminal?.outcome ?? "incomplete",
       });
     }
+
+    this.assertOwnFolder(spec.attemptId);
 
     // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
     const snapshot = captureFrozenSnapshot(this.project, wsRoot, spec.entrypointPath, spec.inputPaths ?? []);
@@ -690,16 +739,12 @@ export class ScriptSupervisor {
     else if (result) lifecycle = "completed";
     else lifecycle = "requested";
 
-    const stdoutPath = path.join(this.attemptsRoot, attemptId, "spool.stdout");
-    const stderrPath = path.join(this.attemptsRoot, attemptId, "spool.stderr");
+    const stdoutPath = this.spoolFile(attemptId, "stdout");
+    const stderrPath = this.spoolFile(attemptId, "stderr");
     const stdoutCommitted = chunks.filter(c => c.stream === "stdout").reduce((s, c) => s + c.byteLength, 0);
     const stderrCommitted = chunks.filter(c => c.stream === "stderr").reduce((s, c) => s + c.byteLength, 0);
-    const stdoutBytes = fs.existsSync(stdoutPath)
-      ? Math.max(fs.statSync(stdoutPath).size, stdoutCommitted)
-      : stdoutCommitted;
-    const stderrBytes = fs.existsSync(stderrPath)
-      ? Math.max(fs.statSync(stderrPath).size, stderrCommitted)
-      : stderrCommitted;
+    const stdoutBytes = stdoutPath ? Math.max(fs.statSync(stdoutPath).size, stdoutCommitted) : stdoutCommitted;
+    const stderrBytes = stderrPath ? Math.max(fs.statSync(stderrPath).size, stderrCommitted) : stderrCommitted;
 
     return {
       attemptId,
@@ -737,9 +782,9 @@ export class ScriptSupervisor {
 
     const chunks = (this.project.chunks.get(attemptId) ?? []).filter(c => c.stream === stream);
     const committedBytes = chunks.reduce((s, c) => s + c.byteLength, 0);
-    const spoolPath = path.join(this.attemptsRoot, attemptId, `spool.${stream}`);
+    const spoolPath = this.spoolFile(attemptId, stream);
 
-    if (fs.existsSync(spoolPath)) {
+    if (spoolPath) {
       const totalBytes = fs.statSync(spoolPath).size;
       const toRead = Math.min(maxBytes, Math.max(0, totalBytes - byteOffset));
       const buf = Buffer.alloc(toRead);
@@ -764,7 +809,7 @@ export class ScriptSupervisor {
       };
     }
 
-    // Restored or cleaned-up attempt: reconstruct exact byte slice from CAS-backed committed chunks.
+    // Restored, cleaned-up or overwritten attempt: reconstruct exact byte slice from CAS-backed committed chunks.
     const parts: Buffer[] = [];
     let collected = 0;
     const endTarget = byteOffset + maxBytes;
