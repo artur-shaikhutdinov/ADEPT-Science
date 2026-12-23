@@ -68,7 +68,6 @@ import {
   type RpcParamsOf,
   type RpcReqFrame,
   type RpcResFrame,
-  type RpcResultOf,
   type SampleProjectKind,
   type TerminalDataEvent,
   PERMISSION_RANK,
@@ -90,6 +89,7 @@ import {
   type ComparisonReport,
 } from "./comparisonSnapshot.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
+import type { HandlerClient, ProjectRuntime, RpcCall, RpcHandlers, UnmappedHandlers } from "./handlers/shared.ts";
 import { forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
@@ -141,14 +141,6 @@ function extractFirstJsonObject(raw: string): unknown | null {
     return null;
   }
 }
-
-/** One handler per method of the RPC method map, with checked params and a result of the declared type. */
-type RpcHandlers = {
-  [M in RpcMethod]: (params: RpcParamsOf<M>, call: RpcCall) => RpcResultOf<M> | Promise<RpcResultOf<M>>;
-};
-
-/** Where the params came from: the request as it was sent, and the client that sent it. */
-type RpcCall = { conn: ClientConn; req: RpcReqFrame };
 
 export type HostServerOptions = {
   projectFactory?: (root: string) => Project;
@@ -215,29 +207,6 @@ const SAMPLE_DIRS: Record<SampleProjectKind, string> = {
   oscillator: "oscillator",
   manuscript: "linked-manuscript-lab",
   gallery: "scientific-artifact-gallery",
-};
-
-type ProjectRuntime = {
-  projectId: string;
-  root: string;
-  project: Project;
-  supervisor: ScriptSupervisor;
-  harness: HarnessManager;
-  terminals: TerminalManager;
-  streams: StreamHub;
-  threads: ThreadStore;
-  jobs: LogJobs;
-  demoBusy: boolean;
-  /** Running requests of `WRITES_AFTER_WAIT`. */
-  lateWrites: number;
-  unsubCommit: () => void;
-  unsubHarnessEvent: () => void;
-  unsubHarnessWire: () => void;
-  unsubTerminalData: () => void;
-  journalSubs: Map<string, (e: EventRecord) => void>;
-  harnessEventSubs: Map<string, (ev: NormalizedTurnEvent) => void>;
-  harnessWireSubs: Map<string, (rec: WireRecord) => void>;
-  terminalSubs: Map<string, (ev: TerminalDataEvent) => void>;
 };
 
 /**
@@ -1108,6 +1077,9 @@ export class HostServer {
     "exec.run.cancel": ({ projectId, attemptId }) => this.requireProject(projectId).supervisor.cancel(attemptId),
   };
 
+  /** The methods of `handlers/` that are not in the map yet. */
+  private readonly unmappedHandlers: UnmappedHandlers = {};
+
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
     // PROJECT_NOT_OPEN comes before INVALID_REQUEST: the web client keeps a review for a closed project in its outbox and
@@ -1119,7 +1091,7 @@ export class HostServer {
 
   private async dispatchReview(
     params: RpcParamsOf<"review.dispatch">,
-    conn: ClientConn,
+    conn: HandlerClient,
   ): Promise<ReviewDispatchResult> {
     const rt = this.requireProject(params.projectId);
     const cfg = this.config.get();
@@ -1343,6 +1315,9 @@ export class HostServer {
     }
 
     if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
+    if (Object.hasOwn(this.unmappedHandlers, req.method)) {
+      return this.unmappedHandlers[req.method]({ conn, p, projectId });
+    }
 
     if (req.method === "graph.artifact.lineage") {
       const project = this.requireProject(projectId).project;
