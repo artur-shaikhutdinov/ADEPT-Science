@@ -5,7 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as pause } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import type { ServiceError } from "../packages/contracts/src/index.ts";
+import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { HarnessManager, ProfileStore } from "../packages/harness/src/index.ts";
+import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { seedResults } from "./rpc-fixture.ts";
 
@@ -79,4 +84,59 @@ test("close() reports that the index failed to close, but releases the project l
   assert.throws(() => project.close(), /not open/);
 
   open();
+});
+
+/** A manager for the project with one agent, whose process ID is written to `pidFile`. */
+function mockHarness(project: Project) {
+  const dir = path.dirname(project.root);
+  const pidFile = path.join(dir, "agent.pid");
+  const script = path.join(dir, "agent.mjs");
+  fs.writeFileSync(
+    script,
+    `import fs from "node:fs";
+if (!process.argv.includes("--version")) fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+await import(${JSON.stringify(pathToFileURL(MOCK_ACP_SCRIPT).href)});\n`,
+  );
+  const profiles = new ProfileStore(path.join(dir, "host"));
+  profiles.register({
+    id: "acp:mock",
+    name: "Mock ACP",
+    builtin: false,
+    tier: "experimental",
+    transport: "acp",
+    executable: process.execPath,
+    arguments: [script],
+    envRefs: [],
+  });
+  const harness = new HarnessManager(project, profiles);
+  const start = () =>
+    harness.startSession({ profileId: "acp:mock", permissionMode: "supervised", allowUnverifiedAuth: true });
+  return { harness, start, agentPid: () => Number(fs.readFileSync(pidFile, "utf8")) };
+}
+
+test("an agent that starts while its project closes is stopped", async t => {
+  const { open } = tempProject(t);
+  const project = open();
+  const { start, agentPid } = mockHarness(project);
+  const session = start();
+  project.close();
+  await assert.rejects(session, notOpen);
+  const pid = agentPid();
+  const alive = isProcessAlive(pid);
+  if (alive) process.kill(pid);
+  assert.equal(alive, false);
+});
+
+// The test runner reports an unhandled rejection as a failure of the test; in the host it would end the process.
+test("a turn that ends after its project closed does not end the process", async t => {
+  const { open } = tempProject(t);
+  const project = open();
+  const { harness, start } = mockHarness(project);
+  const { sessionId } = await start();
+  await harness.sendTurn({ sessionId, prompt: "Reply with OK" });
+  project.close();
+  for (let i = 0; i < 200 && harness.hasActiveTurns(); i++) await pause(50);
+  assert.equal(harness.hasActiveTurns(), false);
+  assert.equal(project.events.at(-1)?.type, "TurnStarted");
+  await harness.closeAll();
 });
