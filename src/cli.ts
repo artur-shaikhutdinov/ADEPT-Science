@@ -7,6 +7,7 @@ import { Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
+import type { RpcParamsOf } from "../packages/contracts/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -357,7 +358,8 @@ async function runCommand(cmd: string, args: string[]) {
       case "harness-approve": {
         const [root, jsonArg] = args;
         if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-approve PROJECT JSON");
-        let payload: RpcParams;
+        // The user's JSON, sent on as it is: the host checks it.
+        let payload: Omit<RpcParamsOf<"harness.approval.decide">, "projectId">;
         try {
           payload = JSON.parse(jsonArg);
         } catch {
