@@ -1,5 +1,11 @@
 # ADEPT Science
 
+<p>
+  <a href="https://github.com/artur-shaikhutdinov/ADEPT-Science/releases"><img src="https://img.shields.io/github/v/release/artur-shaikhutdinov/ADEPT-Science?include_prereleases&style=flat-square&labelColor=4a5160&color=2563eb" alt="Latest release" /></a>
+  <a href="https://github.com/artur-shaikhutdinov/ADEPT-Science/blob/main/LICENSE"><img src="https://img.shields.io/github/license/artur-shaikhutdinov/ADEPT-Science?style=flat-square&labelColor=4a5160&color=34d399" alt="License" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25546839"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25546839-f87171?style=flat-square&labelColor=4a5160" alt="DOI 10.5281/zenodo.25546839" /></a>
+</p>
+
 **ADEPT Science** is a local-first, multi-harness <strong><ins>A</ins></strong>gent <strong><ins>D</ins></strong>evelopment <strong><ins>E</ins></strong>nvironment for the <strong><ins>P</ins></strong>hysical and <strong><ins>T</ins></strong>echnical Sciences (physics, engineering, computer science, and mathematics).
 
 It provides a single host control plane for orchestrating AI coding/research agents alongside verifiable scientific computation (SymPy CAS, SciPy ODE, Pint SI units, MCP tools), OS-level sandboxes, immutable SHA-256 provenance, blind cross-harness adversarial review, and a shell-agnostic React web & Electron desktop workbench.
