@@ -11,6 +11,7 @@ import type { ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive, probeSandbox, ScriptSupervisor } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
+import { LogJobs } from "../src/jobs.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
 
@@ -397,5 +398,74 @@ test("runs that do not end hold close() for one limit, and the next host marks t
     const { outcome, reason } = readAttempt(root, "run-" + path.basename(root));
     assert.equal(outcome, "unknown");
     assert.match(reason ?? "", /Service restarted/);
+  }
+});
+
+/** Starts a log job of 40 s; returns once its worker writes and has reported its own child. */
+async function startLogJob(server: HostServer, root: string) {
+  const { jobs } = server.openProject(root);
+  const job = jobs.start(100_000, 100);
+  await until("the job writes", () => job.grandchild && jobs.lines(job.id, 0).total);
+  return job;
+}
+
+const readJob = (root: string) =>
+  JSON.parse(fs.readFileSync(path.join(root, ".adept", "load", "latest.json"), "utf8")) as LogJob;
+type LogJob = Awaited<ReturnType<typeof startLogJob>>;
+
+test("close() cancels an active log job and keeps its lines and state", async t => {
+  const base = tempDir(t);
+  const root = path.join(base, "proj");
+  const server = new HostServer(path.join(base, "host"));
+  let job: LogJob;
+  try {
+    job = await startLogJob(server, root);
+  } finally {
+    await server.close();
+  }
+  assert.equal(isProcessAlive(job.pid), false, "the worker ended before close() did");
+  await until("the child of the worker ends", () => !isProcessAlive(job.grandchild));
+  const saved = readJob(root);
+  assert.equal(saved.state, "cancelled");
+  assert.ok(saved.lines > 0);
+
+  const next = new HostServer(path.join(base, "host"));
+  try {
+    assert.deepEqual(next.openProject(root).jobs.status(), saved);
+  } finally {
+    await next.close();
+  }
+});
+
+test("a log job that does not end holds close() for the limit, and the next host reads it as unknown", async t => {
+  const base = tempDir(t);
+  const root = path.join(base, "proj");
+  const server = new HostServer(path.join(base, "host"));
+  type Target = { requestKill: (pid: number) => void };
+  let stub: { mock: { restore: () => void } } | undefined;
+  let job: LogJob | undefined;
+  try {
+    job = await startLogJob(server, root);
+    const timers = activeTimers();
+    stub = mock.method(LogJobs.prototype as unknown as Target, "requestKill", () => {});
+    const started = performance.now();
+    await server.close();
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed > 4900 && elapsed < 9500, `close() took ${Math.round(elapsed)} ms`);
+    assert.ok(activeTimers() <= timers, `${activeTimers() - timers} timers left`);
+    assert.equal(isProcessAlive(job.pid), true, "the job is stuck");
+
+    const next = new HostServer(path.join(base, "host"));
+    try {
+      assert.equal(next.openProject(root).jobs.status()?.state, "unknown");
+    } finally {
+      await next.close();
+    }
+  } finally {
+    await server.close();
+    stub?.mock.restore();
+    for (const pid of job ? [job.pid, job.grandchild] : []) if (isProcessAlive(pid)) process.kill(pid);
+    // The worker's end is saved by the old host; only then can the folder be removed.
+    await until("the old host sees the end of its job", () => !/running|cancelling/.test(readJob(root).state));
   }
 });

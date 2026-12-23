@@ -3075,7 +3075,12 @@ export class HostServer {
     this.clients.clear();
     // The last output and the outcome of a run go into the journal, so the runs end while the projects are open.
     const deadline = performance.now() + HOST_STOP_LIMIT_MS;
-    await Promise.all([...this.projects.values()].map(rt => rt.supervisor.cancelAllForHostStop(deadline)));
+    await Promise.all(
+      [...this.projects.values()].flatMap(rt => [
+        rt.supervisor.cancelAllForHostStop(deadline),
+        rt.jobs.cancelForHostStop(deadline),
+      ]),
+    );
     for (const rt of [...this.projects.values()]) {
       rt.unsubCommit();
       rt.unsubHarnessEvent();
