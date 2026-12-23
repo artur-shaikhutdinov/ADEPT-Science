@@ -2478,10 +2478,11 @@ export class HostServer {
             };
         const timeoutMs =
           typeof p.timeoutMs === "number" && p.timeoutMs >= 1000 ? Math.min(p.timeoutMs, 60_000) : 30_000;
+        let suiteTimer: NodeJS.Timeout | undefined;
         const report = await Promise.race([
           runHarnessConformance(conformanceProfile),
-          new Promise<never>((_, rej) =>
-            setTimeout(
+          new Promise<never>((_, rej) => {
+            suiteTimer = setTimeout(
               () =>
                 rej(
                   new ServiceError(
@@ -2490,9 +2491,9 @@ export class HostServer {
                   ),
                 ),
               timeoutMs,
-            ),
-          ),
-        ]);
+            );
+          }),
+        ]).finally(() => clearTimeout(suiteTimer)); // Without this the process stays alive until the timeout.
         const record = this.diagnostics.recordConformance({
           profileId: prof.id,
           cliVersion: probe.cliVersion,
@@ -2522,6 +2523,7 @@ export class HostServer {
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
         });
+        let probeTimer: NodeJS.Timeout | undefined;
         const turn = await Promise.race([
           rt.harness.sendTurn({
             sessionId: sess.sessionId,
@@ -2530,8 +2532,10 @@ export class HostServer {
             ownerClientId: conn.clientId,
             awaitCompletion: true,
           }),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000)),
-        ]);
+          new Promise<never>((_, rej) => {
+            probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
+          }),
+        ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
         // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
         if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
         const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;

@@ -1,12 +1,13 @@
-// What HostServer.close() leaves behind in the process.
+// What HostServer.close() and the harness probes leave behind in the process.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { HostServer } from "../apps/server/src/index.ts";
+import { HostClient, HostServer } from "../apps/server/src/index.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
+import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
 
@@ -49,3 +50,42 @@ test("close() releases the host lock when the Zotero store fails to close", asyn
   const next = new HostServer(hostDir);
   await next.close();
 });
+
+/** The timers that keep the process alive. */
+const activeTimers = () => process.getActiveResourcesInfo().filter(name => name === "Timeout").length;
+
+for (const method of ["harness.conformance.run", "harness.live.probe"]) {
+  test(`${method} leaves no timer that keeps the process alive`, async t => {
+    const before = activeTimers();
+    const base = tempDir(t);
+    const hostDir = path.join(base, "host");
+    const server = new HostServer(hostDir);
+    t.after(() => server.close());
+    await server.listen();
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+    t.after(() => client.close());
+    const { projectId } = server.openProject(path.join(base, "proj"));
+    await client.request("harness.profile.register", {
+      profile: {
+        id: "acp:mock",
+        name: "Mock ACP",
+        builtin: false,
+        tier: "experimental",
+        transport: "acp",
+        executable: process.execPath,
+        arguments: [MOCK_ACP_SCRIPT],
+        envRefs: [],
+      },
+    });
+    const answer = await client.request<{
+      diagnostic: { conformancePassed?: boolean; liveVerified?: boolean };
+    }>(method, { profileId: "acp:mock", timeoutMs: 60_000 }, { projectId });
+    const { conformancePassed, liveVerified } = answer.diagnostic;
+    assert.equal(method === "harness.live.probe" ? liveVerified : conformancePassed, true, JSON.stringify(answer));
+    client.close();
+    await server.close();
+    // Closing an agent may take a few seconds; the timers under test run for 45 s and 60 s.
+    for (let i = 0; i < 50 && activeTimers() > before; i++) await pause(200);
+    assert.ok(activeTimers() <= before, `${activeTimers() - before} timers left`);
+  });
+}
