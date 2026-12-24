@@ -97,10 +97,10 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.live.probe", {}, "HARNESS_UNAVAILABLE"],
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
-  ["graph.impact", {}, "SERVICE_ERROR"],
+  ["graph.impact", {}, "INVALID_REQUEST"],
   ["plot.convertAxes", {}, "SERVICE_ERROR"],
-  ["library.search", { limit: 0 }, "SERVICE_ERROR"],
-  ["citation.verify", {}, "SERVICE_ERROR"],
+  ["library.search", { limit: 0 }, "INVALID_REQUEST"],
+  ["citation.verify", {}, "INVALID_REQUEST"],
   ["tex.status", {}, "ok"],
 ];
 
