@@ -298,6 +298,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
               </button>
             )}
             <button
+              data-testid="paper-attachments"
               onClick={async () => {
                 try {
                   const items = await rpc("library.attachment.list", {
@@ -338,6 +339,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
             {files[c.citationId]?.map(file => (
               <button
                 key={file.attachmentId}
+                data-testid="paper-open-pdf"
                 onClick={async () => {
                   try {
                     const { attachmentId, pdfDigest, size } = file;

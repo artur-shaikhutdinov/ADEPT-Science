@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
+import { pdfFixture } from "./pdf-fixture.ts";
 import { HostClient, ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
@@ -135,6 +136,23 @@ try {
   assert.equal((await hostCall(host, "host.sample.open", { kind: "manuscript" })).projectId, lab.projectId);
   const rpc = (m, p = {}) => hostCall(host, m, p, id);
   const info = readHostConnectionInfo(host)!;
+  const lockedPdf = path.join(dir, "locked.pdf");
+  fs.writeFileSync(lockedPdf, pdfFixture(true));
+  const { client: importer } = await HostClient.connect({ hostDir: host, transport: "ipc", clientKind: "test" });
+  try {
+    await importer.request(
+      "citation.create",
+      { citationId: "locked", expectedRevision: 0, source: { title: "Locked source", citeKey: "locked" } },
+      { projectId: id, requestId: "locked-source" },
+    );
+    await importer.request(
+      "library.attachment.import",
+      { citationId: "locked", expectedRevision: 1, file: lockedPdf },
+      { projectId: id, requestId: "locked-pdf" },
+    );
+  } finally {
+    importer.close();
+  }
   const win = await desktop(path.join(dir, "profile"), sample.root, dir, {
     hostDir: host,
     wsUrl: info.wsUrl,
@@ -153,6 +171,15 @@ try {
     assert.equal(list.find(d => d.manuscriptId === "snapshot-test")?.revision, 1);
     assert.equal(list.find(d => d.manuscriptId !== "snapshot-test")?.revision, 2);
     console.log("PASS editor open, save and host readback");
+    // One attachment button: the library has no other source yet.
+    await win.run("click", "paper-attachments");
+    await win.state(s => s.pdfFiles === 1, "attached PDF");
+    await win.run("click", "paper-open-pdf");
+    await win.state(s => s.pdfError, "protected PDF");
+    // pdf.js used to replace the message a moment later.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal((await win.state(s => s.pdfError, "protected PDF")).pdfError, "Password-protected PDF");
+    console.log("PASS password-protected PDF names the reason");
     const target = list.find(d => d.manuscriptId !== "snapshot-test");
     const manuscriptId = target.manuscriptId;
     const base = await rpc("manuscript.document.get", { manuscriptId });

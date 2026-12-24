@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
 import type { Translate } from "../i18n/index.ts";
+import { pdfError } from "../lib/pdfError.ts";
 
 const clean = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
@@ -50,10 +51,7 @@ export function PdfReader({
         maxImageSize: 16_000_000,
         stopAtErrors: true,
       });
-      task.onPassword = () => {
-        if (!disposed) fail(t("paper.pdfPassword"));
-        void task?.destroy();
-      };
+      // Without an onPassword handler a protected file rejects the promise, so there is one place that sets the message.
       const documentPdf = await task.promise;
       if (disposed) return;
       try {
@@ -66,7 +64,7 @@ export function PdfReader({
       loaded(documentPdf);
     }
     open().catch(e => {
-      if (!disposed) fail(e.message);
+      if (!disposed) fail(pdfError(t, e));
     });
     return () => {
       disposed = true;
