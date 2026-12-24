@@ -171,6 +171,32 @@ export async function desktop(
 }
 
 /**
+ * Copy what can be copied. A host that is still closing deletes files meanwhile (SQLite's -wal, the lock) and holds others
+ * open; one such file must not cost the rest. Returns what was left out.
+ */
+function copyTree(from: string, to: string): string[] {
+  const skipped: string[] = [];
+  const attempt = (source: string, copy: () => void) => {
+    try {
+      copy();
+    } catch (err) {
+      skipped.push(`${source} (${(err as NodeJS.ErrnoException).code})`);
+    }
+  };
+  attempt(from, () => {
+    fs.mkdirSync(to, { recursive: true });
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const source = path.join(from, entry.name);
+      const target = path.join(to, entry.name);
+      if (entry.isDirectory()) skipped.push(...copyTree(source, target));
+      else if (entry.isSymbolicLink()) attempt(source, () => fs.symlinkSync(fs.readlinkSync(source), target));
+      else if (entry.isFile()) attempt(source, () => fs.copyFileSync(source, target));
+    }
+  });
+  return skipped;
+}
+
+/**
  * Remove a suite's temporary directory. When the suite failed and ADEPT_FAILED_ARTIFACTS names a directory (CI sets it),
  * copy it there first, so the Electron profile (IndexedDB, Local Storage, logs), the host directory and the project can
  * be inspected after the run (FUN-01, #57).
@@ -180,13 +206,20 @@ export function removeTestDir(dir: string, failed: boolean) {
   if (failed && keep) {
     try {
       const target = path.join(keep, path.basename(dir));
-      fs.cpSync(dir, target, { recursive: true, force: true, verbatimSymlinks: true });
+      const skipped = copyTree(dir, target);
       console.error(`Kept the failed suite's files in ${target}`);
+      if (skipped.length) console.error(`Not kept: ${skipped.join(", ")}`);
     } catch (err) {
       console.error(`Could not keep the failed suite's files: ${(err as Error).message}`);
     }
   }
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  } catch (err) {
+    // Thrown from the suite's `finally`, this would replace the error that failed the suite.
+    if (!failed) throw err;
+    console.error(`Could not remove ${dir}: ${(err as Error).message}`);
+  }
 }
 
 // Protocol-v1 WS + IPC relay forwarding frames to the real HostServer in hostDir.
