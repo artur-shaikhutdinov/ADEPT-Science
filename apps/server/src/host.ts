@@ -88,6 +88,7 @@ import {
 import { field } from "../../../packages/harness/src/json-field.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import {
+  mergeUnmapped,
   unsubscribe,
   type HandlerClient,
   type ProjectRuntime,
@@ -354,7 +355,7 @@ export class HostServer {
       broadcastConfig: cfg => this.broadcastConfig(cfg),
       broadcastInbox: () => this.broadcastInbox(),
     });
-    this.unmappedHandlers = { ...this.exec.unmapped, ...this.workspace.unmapped, ...settings.unmapped };
+    this.unmappedHandlers = mergeUnmapped(this.exec.unmapped, this.workspace.unmapped, settings.unmapped);
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
