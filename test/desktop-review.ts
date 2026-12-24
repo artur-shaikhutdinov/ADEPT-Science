@@ -363,18 +363,30 @@ try {
     // A second, empty project (a restored copy of the archive would share the project ID).
     new Project(other).close();
     const opened = await hostCall(hostDir, "host.projects.open", { root: other });
+    // The review is visible before the project has finished loading. Hold the reply to its last subscription until the
+    // switch, so the switch always comes during the load: the streams opened by then, and the late one, must all end.
+    const streams = new Set<string>();
+    const switched = Promise.withResolvers<void>();
+    wire.hooks.after = async (r, res, src) => {
+      if (!res.ok || src !== "ws" || r.meta?.projectId === opened.projectId) return true;
+      if (["journal.subscribe", "harness.events.subscribe", "harness.wire.subscribe"].includes(r.method)) {
+        streams.add(String((res.result as any).streamId));
+        if (r.method === "harness.wire.subscribe") await switched.promise;
+      }
+      return true;
+    };
     await reopen();
     let s = await screen().state(s => s.sequence === "Event 19" && s.canAccept, "review visible");
     if (!s.leftRailVisible) await screen().run("click", "toggle-left-rail");
     await screen().state(s => s.leftRailVisible, "left rail open");
 
     let submits = 0;
-    let unsubscribes = 0;
+    const unsubscribed = new Set<string>();
     wire.hooks.before = async (r, src) => {
       if (src === "ws" && r.method === "review.submit") submits++;
       // Hold the switch past the end of the 10 s hold: the timer must not fire for the old project meanwhile.
       if (src === "ws" && r.method === "journal.unsubscribe") {
-        unsubscribes++;
+        unsubscribed.add(String((r.params as any).streamId));
         await new Promise(resolve => setTimeout(resolve, 11_000));
       }
       return true;
@@ -385,8 +397,10 @@ try {
       s => s.decisionHold === null && s.status.some((t: string) => t.includes("not sent because you switched project")),
       "held decision dropped with a notice",
     );
+    switched.resolve();
     await new Promise(resolve => setTimeout(resolve, 12_000));
-    assert.ok(unsubscribes > 0, "the switch went through the delayed unsubscribe");
+    assert.equal(streams.size, 3);
+    assert.deepEqual(unsubscribed, streams, "the switch went through the delayed unsubscribe of every stream");
     assert.equal(submits, 0, "nothing was sent for the old project");
     const a = (await cli(hostDir, projectDir, "inspect")).value;
     assert.equal(a.sequence, 19);
