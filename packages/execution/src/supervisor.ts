@@ -375,6 +375,11 @@ export class ScriptSupervisor {
     }
 
     this.assertOwnFolder(spec.attemptId);
+    // The attempt is new, so an event with this request ID is of another command. The commit below would refuse it too,
+    // but only after the attempt folder and the inputs are on disk.
+    if (this.project.hasRequest(spec.requestId)) {
+      throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict for " + spec.requestId);
+    }
 
     // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
     const snapshot = captureFrozenSnapshot(this.project, wsRoot, spec.entrypointPath, spec.inputPaths ?? []);

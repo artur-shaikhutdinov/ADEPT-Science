@@ -206,6 +206,21 @@ test("exec.run.start: a workspace that depends on the working directory of the h
   assert.deepEqual(files(), before, "a refused request writes nothing");
 });
 
+test("exec.run.start: a request ID that was used before is refused before anything is written", async t => {
+  const { root, meta, check, journal } = await runHost(t);
+  const events = journal().length;
+  const files = () => fs.readdirSync(path.join(root, ".adept"), { recursive: true }).sort();
+  const before = files();
+  const run = (attemptId: string, requestId: string) => ({ spec: { attemptId, requestId, entrypointPath: "a.py" } });
+  await check("exec.run.start", [
+    ["request ID of another run", run("new", "old/run"), meta, "REQUEST_ID_REUSED"],
+    ["request ID of another kind of event", run("new", "old/chunk"), meta, "REQUEST_ID_REUSED"],
+    ["the same run again", run("old", "old/run"), meta, "ATTEMPT_UNCERTAIN"],
+  ]);
+  assert.deepEqual(files(), before);
+  assert.equal(journal().length, events);
+});
+
 test("adept run: a relative workspace is resolved from the working directory of the CLI", async t => {
   const { base, root } = await runHost(t);
   fs.mkdirSync(path.join(base, "other"));
