@@ -9,7 +9,7 @@ import {
   type HostProjectRegistryRecentEntry,
   type SampleProjectKind,
 } from "../../../packages/contracts/src/index.ts";
-import { writeAtomicJson } from "./config.ts";
+import { moveInvalidAside, writeAtomicJson } from "./config.ts";
 
 /** Path key used to compare project roots: resolved, and case-insensitive on Windows. */
 export function normalizeRootKey(root: string): string {
@@ -121,9 +121,8 @@ export class ProjectRegistryStore {
     } catch (error) {
       reason = (error as Error).message;
     }
-    const kept = `${this.path}.invalid-${this.now().replace(/[:.]/g, "-")}`;
     try {
-      fs.renameSync(this.path, kept);
+      const kept = moveInvalidAside(this.path, this.now());
       this.loadError = `Project registry was invalid (${reason}); kept as ${path.basename(kept)}, nothing was restored`;
     } catch (error) {
       this.readOnly = true;

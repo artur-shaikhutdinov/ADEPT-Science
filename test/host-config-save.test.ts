@@ -1,5 +1,6 @@
 // When host-config.json cannot be saved, the request fails and nothing changes: the file, the config in memory and the
-// permission modes of the live sessions stay the same.
+// permission modes of the live sessions stay the same. When it cannot be used at the start, the host runs with the
+// defaults and does not overwrite the file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { HostConfigStore } from "../apps/server/src/config.ts";
-import type { HostConfig } from "../packages/contracts/src/index.ts";
+import { defaultHostConfig, type HostConfig } from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { rpcHost } from "./rpc-fixture.ts";
 
@@ -98,5 +99,68 @@ for (const step of ["writeFileSync", "fsyncSync", "renameSync"] as const) {
     assert.equal(fs.readFileSync(store.path, "utf8"), text);
     assert.deepEqual(fs.readdirSync(dir), [path.basename(store.path)]);
     assert.equal(store.update({ maxPermissionCeiling: "supervised" }).ceilingLowered, true);
+  });
+}
+
+/** A folder with this content in host-config.json. */
+function hostDirWith(t: { after: (fn: () => void) => void }, content: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-config-load-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "host-config.json");
+  fs.writeFileSync(file, content);
+  return { dir, file };
+}
+/** Settings that give more rights than the defaults. */
+const LOOSE = { ...defaultHostConfig(), maxPermissionCeiling: "auto", defaultPermissionMode: "auto" };
+const modes = ({ maxPermissionCeiling, defaultPermissionMode }: HostConfig) => [
+  maxPermissionCeiling,
+  defaultPermissionMode,
+];
+
+for (const [what, content] of [
+  ["is not JSON", JSON.stringify(LOOSE).slice(0, -1)],
+  ["is empty", ""],
+  ["has a wrong value", JSON.stringify({ ...LOOSE, maxPermissionCeiling: "everything" })],
+]) {
+  test(`a host-config.json that ${what} is moved aside, and the host starts with the defaults`, t => {
+    const { dir, file } = hostDirWith(t, content);
+    const store = new HostConfigStore(dir);
+    assert.deepEqual(modes(store.get()), ["supervised", "supervised"]);
+    const [kept, ...others] = fs.readdirSync(dir);
+    assert.deepEqual(others, []);
+    assert.match(kept, /^host-config\.json\.invalid-\d{4}-\d{2}-\d{2}T[\d-]+Z$/);
+
+    store.update({ reviewerHarness: "codex" });
+    assert.equal(fs.readFileSync(path.join(dir, kept), "utf8"), content);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).reviewerHarness, "codex");
+    assert.equal(new HostConfigStore(dir).get().reviewerHarness, "codex");
+    assert.equal(fs.readdirSync(dir).length, 2, "a valid file stays where it is");
+  });
+}
+
+for (const [step, content] of [
+  ["readFileSync", JSON.stringify(LOOSE)],
+  ["renameSync", "{"],
+] as const) {
+  test(`a host-config.json is not overwritten when ${step} fails at the start`, t => {
+    const { dir, file } = hostDirWith(t, content);
+    const failing = t.mock.method(fs, step, () => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    });
+    syncBuiltinESMExports();
+    let store: HostConfigStore;
+    try {
+      store = new HostConfigStore(dir);
+    } finally {
+      failing.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(modes(store.get()), ["supervised", "supervised"]);
+    const before = store.get();
+    assert.throws(() => store.update({ reviewerHarness: "codex" }), /not saved.*EACCES/);
+    assert.throws(() => store.migrateFromLocalStorage({ reviewerHarness: "codex" }), /not saved.*EACCES/);
+    assert.deepEqual(store.get(), before);
+    assert.equal(fs.readFileSync(file, "utf8"), content);
+    assert.deepEqual(fs.readdirSync(dir), ["host-config.json"]);
   });
 }
