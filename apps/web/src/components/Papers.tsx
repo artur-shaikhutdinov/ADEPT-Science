@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { Locale, Translate } from "../i18n/index.ts";
+import type { Locale } from "../i18n/index.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
@@ -16,6 +16,7 @@ import {
   scan,
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
+import { bindingStatus, manuscriptAction, manuscriptIssue } from "../lib/paperLabels.ts";
 import { PdfReader } from "./PdfReader.tsx";
 import { PaperConflict } from "./PaperConflict.tsx";
 import { PaperLibrary } from "./PaperLibrary.tsx";
@@ -125,7 +126,7 @@ export function Papers({ desk: d }: { desk: any }) {
       </div>
       {list.map(v => (
         <article key={v.manuscriptId}>
-          <strong>{v.title}</strong> · rev {v.revision} {v.archived && "· " + t("paper.archived")}
+          <strong>{v.title}</strong> · {t("common.rev", { rev: v.revision })} {v.archived && "· " + t("paper.archived")}
           <details>
             <summary>{t("paper.manageDocument")}</summary>
             <form
@@ -278,14 +279,9 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
   }
   return <div className="p-preview">{render(manuscriptTree(source), 0)}</div>;
 });
-/**
- * Why the offline build is unavailable. The host's reason is in English; RU gets a translated summary. The EN texts of
- * these two keys are not shown yet: EN shows the host's reason as it is.
- */
-function texUnavailable(locale: Locale, t: Translate, reason?: string) {
-  if (locale !== "ru") return reason;
-  return t(reason?.includes("configuration directory") ? "paper.texConfigDenied" : "paper.texUnavailable");
-}
+/** Why the offline build is unavailable. The host's own reason is technical English; it is shown in the title. */
+const texUnavailable = (reason?: string) =>
+  reason?.includes("configuration directory") ? "paper.texConfigDenied" : "paper.texUnavailable";
 function PaperPdf({
   projectId,
   v,
@@ -323,7 +319,7 @@ function PaperPdf({
       const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), n =>
         n.toString(16).padStart(2, "0"),
       ).join("");
-      if (sum !== result.digest) throw Error("PDF SHA-256 mismatch");
+      if (sum !== result.digest) throw Error(t("paper.pdfDigestMismatch"));
       setPdf({
         bytes,
         url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })),
@@ -344,8 +340,8 @@ function PaperPdf({
           {t("paper.checkOfflineCompilation")}
         </button>
         {status && (
-          <span role="status">
-            {status.available ? t("paper.texAvailable") : texUnavailable(locale, t, status.reason)}
+          <span role="status" title={status.available ? undefined : status.reason}>
+            {t(status.available ? "paper.texAvailable" : texUnavailable(status.reason))}
           </span>
         )}
         {status?.available &&
@@ -366,7 +362,7 @@ function PaperPdf({
         {failure && <span role="alert">{failure}</span>}
         {pdf && (
           <a href={pdf.url} download={"manuscript-r" + pdf.revision + "-" + pdf.mode + ".pdf"}>
-            ↓ PDF · rev {pdf.revision} · {pdf.mode}
+            ↓ PDF · {t("common.rev", { rev: pdf.revision })} · {t(pdf.mode === "draft" ? "paper.draft" : "paper.final")}
           </a>
         )}
       </div>
@@ -652,7 +648,8 @@ export function Editor({ desk: d }: { desk: any }) {
       <div className="p-actions">
         <strong>{v.title}</strong>
         <small>
-          {v.revision === 0 ? t("paper.importedUnsaved") : "rev " + v.revision} {text !== v.text ? "●" : "✓"}
+          {v.revision === 0 ? t("paper.importedUnsaved") : t("common.rev", { rev: v.revision })}{" "}
+          {text !== v.text ? "●" : "✓"}
         </small>
         <button disabled={busy} data-testid="paper-save" onClick={() => save.current()}>
           {t("common.save")}
@@ -875,8 +872,8 @@ export function Editor({ desk: d }: { desk: any }) {
         {["preview", "both"].includes(mode) && <Preview source={preview} />}
         {mode === "history" &&
           history.map(h => (
-            <button key={h.revision} onClick={() => act("revision.restore", { revision: h.revision })}>
-              {t("paper.restore")} rev {h.revision} · {h.action}
+            <button key={h.revision} title={h.action} onClick={() => act("revision.restore", { revision: h.revision })}>
+              {t("paper.restore")} {t("common.rev", { rev: h.revision })} · {manuscriptAction(t, h.action)}
             </button>
           ))}
       </div>
@@ -917,7 +914,9 @@ export function Editor({ desk: d }: { desk: any }) {
         const next = v.proposals.find((x: any) => x.key === b.key);
         return (
           <div className="p-actions" key={b.key}>
-            {b.attemptId} · {b.value} · {b.status}
+            <span title={b.status} data-binding-status={b.status}>
+              {b.attemptId} · {b.value} · {bindingStatus(t, b.status)}
+            </span>
             {next && (
               <>
                 {" "}
@@ -954,6 +953,7 @@ export function Editor({ desk: d }: { desk: any }) {
         v.issues.map((e: any) => (
           <div className="p-actions" key={e.at + ":" + e.code}>
             <button
+              title={e.code}
               onClick={() => {
                 show("source");
                 cm.current?.dispatch({
@@ -963,7 +963,7 @@ export function Editor({ desk: d }: { desk: any }) {
                 cm.current?.focus();
               }}
             >
-              ⚠ {e.code} · {e.label}
+              ⚠ {manuscriptIssue(t, e.code)} · {e.label}
             </button>
             {e.code === "CITATION_CONFLICT" && (
               <button onClick={() => act("citation.refresh", { at: e.at })}>{t("paper.bindCurrentVersion")}</button>

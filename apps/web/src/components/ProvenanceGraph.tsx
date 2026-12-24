@@ -607,7 +607,8 @@ export function ProvenanceGraph(props: Props) {
             {!roots.length && <option value="">{t("graph.noRoots")}</option>}
             {roots.map(n => (
               <option key={n.id} value={n.id}>
-                {localizeNodeKind(locale, n.kind)} · {n.label} · {n.data.revision ? "rev " + n.data.revision : n.id}
+                {localizeNodeKind(locale, n.kind)} · {n.label} ·{" "}
+                {n.data.revision ? t("common.rev", { rev: String(n.data.revision) }) : n.id}
               </option>
             ))}
           </select>

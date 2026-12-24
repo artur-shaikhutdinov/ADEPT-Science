@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { previewBatch, applyBatch, type BatchItem, type ZoteroRow, type LibraryCall } from "../lib/zoteroBatch.ts";
 import type { Translate } from "../i18n/index.ts";
+import { citationField } from "../lib/paperLabels.ts";
 
 type Props = {
   reviewingChanges?: boolean;
@@ -49,6 +50,7 @@ export function ZoteroBatch({
         start(false);
       }
     });
+  const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   const count = rows.filter(x => x.decision).length;
   const fields = (plan: any) =>
     Object.entries(plan.change).filter(([field, value]) => {
@@ -138,12 +140,12 @@ export function ZoteroBatch({
                   <div>{row.source.title}</div>
                   {!!row.plan.skipped?.length && (
                     <p>
-                      {t("zotero.keptInZotero")} · {row.plan.skipped.join(", ")}
+                      {t("zotero.keptInZotero")} · {names(row.plan.skipped)}
                     </p>
                   )}
                   {!!row.plan.retained?.length && (
                     <p>
-                      {t("zotero.keptLocalBatch")} · {row.plan.retained.join(", ")}
+                      {t("zotero.keptLocal")} · {names(row.plan.retained)}
                     </p>
                   )}
                   {!fields(row.plan).length && <p>{t("zotero.noChanges")}</p>}
@@ -152,7 +154,7 @@ export function ZoteroBatch({
                       const before = row.plan.before?.[field];
                       return (
                         <React.Fragment key={field}>
-                          <dt>{field}</dt>
+                          <dt title={field}>{citationField(t, field)}</dt>
                           <dd>
                             {before && (
                               <>
@@ -167,7 +169,7 @@ export function ZoteroBatch({
                   </dl>
                   {!!row.plan.conflicts?.length && (
                     <p role="alert">
-                      {t("zotero.conflict")} · {row.plan.conflicts.join(", ")}
+                      {t("zotero.conflict")} · {names(row.plan.conflicts)}
                     </p>
                   )}
                   <label>

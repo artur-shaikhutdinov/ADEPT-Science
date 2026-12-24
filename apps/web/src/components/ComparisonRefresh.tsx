@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import type { MessageKey, Translate } from "../i18n/index.ts";
+import type { Translate } from "../i18n/index.ts";
+import { snapshotSourceState } from "../lib/paperLabels.ts";
 
 type Snapshot = { snapshotId: string; report: any };
 type Side = { state: string; ref?: { attemptId: string; artifactId: string; digest: string } };
@@ -9,19 +10,6 @@ type Props = {
   rpc: (method: string, p: any) => Promise<any>;
   replace: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
 };
-const STATUS: Record<string, MessageKey> = {
-  current: "binding.current",
-  stale: "binding.stale",
-  candidate_pending: "binding.candidatePending",
-  failed_checks: "binding.failedChecks",
-  update_available: "binding.updateAvailable",
-  missing_source: "binding.missingSource",
-  unresolved: "binding.unresolved",
-};
-function statusText(state: string, t: Translate) {
-  const key = STATUS[state];
-  return key ? t(key) : state;
-}
 function description(s: Snapshot, t: Translate) {
   const r = s.report;
   return (
@@ -73,7 +61,7 @@ export function ComparisonRefresh({ id, t, rpc, replace }: Props) {
           <p>{description(check.old, t)}</p>
           {check.sides.map((s, i) => (
             <div key={i}>
-              {i ? "B" : "A"} · {statusText(s.state, t)}
+              {i ? "B" : "A"} · {snapshotSourceState(t, s.state)}
               {s.ref && " → " + s.ref.attemptId + " · " + s.ref.artifactId + " · " + s.ref.digest.slice(0, 12)}
             </div>
           ))}

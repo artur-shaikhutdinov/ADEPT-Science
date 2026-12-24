@@ -8,15 +8,16 @@ import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
 import { save } from "../lib/plot/sample.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
+import type { Translate } from "../i18n/index.ts";
 import "./desk.css";
 
 import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
 type State = { tabs: Tab[]; active: string };
 export const Context = React.createContext<any>(null);
-function displayName(item?: Ref) {
+function displayName(t: Translate, item?: Ref) {
   if (!item) return "";
   if (item.kind === "manuscript") return item.label;
-  const id = item.attemptId ?? "rev " + item.revision;
+  const id = item.attemptId ?? t("common.rev", { rev: item.revision! });
   return id === item.label ? id : id + " · " + item.label;
 }
 const keyOf = (a: Ref) =>
@@ -587,7 +588,7 @@ export function Desk({ children }) {
               <div className="desk-tab" key={tab.key} aria-current={current === tab}>
                 <button
                   className="desk-tab-title"
-                  title={displayName(tab.left)}
+                  title={displayName(t, tab.left)}
                   aria-pressed={current === tab}
                   draggable
                   onDragStart={() => move(tab.key)}
@@ -613,7 +614,7 @@ export function Desk({ children }) {
                   }}
                 >
                   {tab.pin ? "◆ " : ""}
-                  {displayName(tab.left)}
+                  {displayName(t, tab.left)}
                   {tab.compare ? " ↔ " + (tab.right?.label || "B") : ""}
                 </button>
                 <button
@@ -622,7 +623,7 @@ export function Desk({ children }) {
                   data-testid={tab.compare ? "close-comparison" : "close-artifact"}
                   aria-label={[
                     t("stand.Close"),
-                    displayName(tab.left),
+                    displayName(t, tab.left),
                     tab.compare ? "↔ " + (tab.right?.label || "B") : "",
                   ]
                     .join(" ")
@@ -723,7 +724,7 @@ function Resource({ item }: { item: Ref }) {
   if (!a || value.manifest.attempt.inputRevision !== item.inputRevision) return <strong>ARTIFACT_NOT_FOUND</strong>;
   return (
     <>
-      <h3>{displayName(item)}</h3>
+      <h3>{displayName(t, item)}</h3>
       {value.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
       {value.staleExplanation && <Fields data={{ stale: value.staleExplanation }} />}
       <Viewer key={keyOf(item)} {...{ a, client, pid, t, rpc, locale, ev: value, onOpen: openAttempt }} />
@@ -760,7 +761,7 @@ function Picker({ side, item, select }: any) {
   return (
     <section>
       <strong>
-        {side} · {displayName(item)}
+        {side} · {displayName(t, item)}
       </strong>
       <div className="sc-row">
         <select
@@ -788,7 +789,7 @@ function Picker({ side, item, select }: any) {
             <option value="">{t("stand.Select")}</option>
             {value.map(a => (
               <option key={keyOf(a)} value={keyOf(a)}>
-                {displayName(a)} · {a.artifactId || a.kind}
+                {displayName(t, a)} · {a.artifactId || a.kind}
               </option>
             ))}
           </select>
@@ -864,7 +865,7 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
   const { value, waiting } = useLoad<any>(figure.seriesDigest, async () => {
     if (!figure.seriesDigest) return [];
     const ref = refs[index];
-    const raw = await artifact(wrap(client, ref.projectId), { ...ref, digest: figure.seriesDigest }, "series");
+    const raw = await artifact(wrap(client, ref.projectId), { ...ref, digest: figure.seriesDigest }, t, "series");
     return (typeof raw === "string" ? JSON.parse(raw) : raw).series.map(({ id, label }) => ({ id, label }));
   });
   if (!value) return waiting;
@@ -1286,8 +1287,8 @@ function Rows({ table, t, rpc, apply, params }) {
       </div>
       {params.time && (
         <div className="sc-row">
-          <input type="number" placeholder="A row" value={a} onChange={e => setA(e.target.value)} />
-          <input type="number" placeholder="B row" value={b} onChange={e => setB(e.target.value)} />
+          <input type="number" placeholder={t("stand.rowA")} value={a} onChange={e => setA(e.target.value)} />
+          <input type="number" placeholder={t("stand.rowB")} value={b} onChange={e => setB(e.target.value)} />
           <button
             disabled={!a || !b}
             onClick={() => apply({ ...params, manual: { ...params.manual, [a]: Number(b) } })}
@@ -1349,6 +1350,7 @@ function Overlay({ sides, refs, t, client, rpc }) {
         const raw = await artifact(
           wrap(client, refs[i].projectId),
           { ...refs[i], digest },
+          t,
           s.seriesDigest ? "series" : "curves",
         );
         return typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -1453,12 +1455,14 @@ export function ContextInspector() {
 }
 
 function TextDiff({ refs, sides, client }) {
+  const { t } = useContext(Context);
   const { value, waiting } = useLoad<any>(JSON.stringify(refs), async () => {
     const [a, b] = await Promise.all(
       sides.map((s, i) =>
         artifact(
           wrap(client, refs[i].projectId),
           { ...refs[i], digest: s.sourceDigest || s.digest },
+          t,
           s.kind === "proof" ? "source" : "content",
         ),
       ),

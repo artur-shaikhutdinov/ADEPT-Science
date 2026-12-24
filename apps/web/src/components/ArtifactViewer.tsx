@@ -138,9 +138,9 @@ function JsonPreview({ raw }) {
     return <pre>{raw}</pre>;
   }
 }
-function Part({ rpc, source, part, digest, render }: any) {
+function Part({ rpc, source, part, digest, render, t }: any) {
   const { value, waiting } = useLoad(JSON.stringify([source, part, digest]), () =>
-    artifact(rpc, { ...source, digest }, part),
+    artifact(rpc, { ...source, digest }, t, part),
   );
   return value === undefined ? waiting : render(value);
 }
@@ -151,7 +151,7 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
     artifactId: a.artifactId,
     digest: a.digest,
   };
-  const read = (part, digest, render) => <Part {...{ part, digest, rpc, source, render }} />;
+  const read = (part, digest, render) => <Part {...{ part, digest, rpc, source, render, t }} />;
   switch ((a as TypedArtifactRef).kind) {
     case "figure":
       return (

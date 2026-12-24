@@ -5,7 +5,7 @@ import { initialScienceView, registerScienceView } from "../../lib/scientificSel
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
 const desktop = () => (window as any).adeptDesktop;
-export async function artifact(rpc, s, part = "series") {
+export async function artifact(rpc, s, t: Translate, part = "series") {
   const chunks: Uint8Array[] = [];
   let offset = 0,
     length;
@@ -20,7 +20,7 @@ export async function artifact(rpc, s, part = "series") {
       encoding: "base64",
     });
     if (res.digest !== s.digest || res.offset !== offset || res.totalBytes > 64 * 1024 * 1024)
-      throw Error("Artifact size or digest");
+      throw Error(t("data.artifactMismatch"));
     chunks.push(Uint8Array.from(atob(res.data), c => c.charCodeAt(0)));
     offset = res.nextOffset;
     length = Math.min(8 * 1024 * 1024, res.totalBytes - offset);
@@ -133,18 +133,18 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
       {s.step === 1 && (
         <div className="sc-row">
           {s.label}
-          {Object.entries({
-            format: ["csv", "tsv", "json"],
-            separator: [",", ";", "\t"],
-            encoding: ["utf8", "cp1251"],
-            decimal: [".", ","],
-          }).map(([k, vals]) => (
+          {[
+            { k: "format", name: t("data.format"), vals: ["csv", "tsv", "json"] },
+            { k: "separator", name: t("data.separator"), vals: [",", ";", "\t"] },
+            { k: "encoding", name: t("data.encoding"), vals: ["utf8", "cp1251"] },
+            { k: "decimal", name: t("data.decimal"), vals: [".", ","] },
+          ].map(({ k, name, vals }) => (
             <label key={k}>
-              {k}
+              {name}
               <select value={s[k]} onChange={e => set({ [k]: e.target.value })}>
                 {vals.map(x => (
                   <option key={x} value={x}>
-                    {x === "\t" ? "Tab" : x}
+                    {x === "\t" ? t("data.tab") : x}
                   </option>
                 ))}
               </select>
@@ -173,16 +173,18 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
                         value={c.type}
                         onChange={e => update({ type: e.target.value })}
                       >
-                        {["number", "integer", "boolean", "string", "datetime"].map(k => (
-                          <option key={k}>{k}</option>
-                        ))}
+                        <option value="number">{t("data.typeNumber")}</option>
+                        <option value="integer">{t("data.typeInteger")}</option>
+                        <option value="boolean">{t("data.typeBoolean")}</option>
+                        <option value="string">{t("data.typeString")}</option>
+                        <option value="datetime">{t("data.typeDatetime")}</option>
                       </select>
                     </td>
                     <td>
                       {["unit", "semanticId"].map(k => (
                         <input
                           key={k}
-                          placeholder={k}
+                          placeholder={t(k === "unit" ? "data.unit" : "data.semanticId")}
                           value={c[k] || ""}
                           onChange={e => update({ [k]: e.target.value || undefined })}
                         />
@@ -195,7 +197,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
                           checked={c.nullable}
                           onChange={() => update({ nullable: !c.nullable })}
                         />
-                        null
+                        {t("data.nullable")}
                       </label>
                     </td>
                   </tr>
@@ -404,7 +406,9 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
               </button>
             )}
             <OpenData d={active} />
-            <button onClick={() => add(list.find(d => d.datasetId === active.datasetId))}>+ rev</button>
+            <button onClick={() => add(list.find(d => d.datasetId === active.datasetId))}>
+              + {t("data.newRevision")}
+            </button>
             <button aria-label={t("data.closeDataset")} title={t("data.closeDataset")} onClick={() => select(null)}>
               ✕
             </button>
@@ -605,7 +609,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
           offset: start,
           columns: rangeCols.map(c => c.id),
         });
-        if (!result.rows.length) throw Error("Empty selection");
+        if (!result.rows.length) throw Error(t("data.emptySelection"));
         for (const row of result.rows.slice(0, bounds[1] - start + 1)) {
           const line = row
             .slice(1)
@@ -615,7 +619,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
             })
             .join("\t");
           size += line.length;
-          if (size > 8000000) throw Error("Use CSV");
+          if (size > 8000000) throw Error(t("data.copyTooLarge"));
           lines.push(line);
         }
         start += result.rows.length;
@@ -680,7 +684,9 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
             </select>
             <select aria-label={t("data.filterOperator")} value={f.op} onChange={e => updateF({ op: e.target.value })}>
               {["=", "!=", ">", ">=", "<", "<=", "null", "present"].map(x => (
-                <option key={x}>{x}</option>
+                <option key={x} value={x}>
+                  {x === "null" ? t("data.opNull") : x === "present" ? t("data.opPresent") : x}
+                </option>
               ))}
             </select>
             <input
@@ -901,8 +907,8 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
                   {c.label}
                 </label>
               ))}
-            {choose("low", "Low", true)}
-            {choose("high", "High", true)}
+            {choose("low", t("data.lowerBound"), true)}
+            {choose("high", t("data.upperBound"), true)}
             <label>
               <input type="checkbox" checked={!!q.original} onChange={() => set({ original: !q.original })} />
               {t("data.rowOrder")}
@@ -988,8 +994,8 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         </select>
         {scope === "x" && (
           <div className="sc-row">
-            <input aria-label="X min" type="number" value={xmin} onChange={e => setMin(e.target.value)} />
-            <input aria-label="X max" type="number" value={xmax} onChange={e => setMax(e.target.value)} />
+            <input aria-label={t("data.csvXMin")} type="number" value={xmin} onChange={e => setMin(e.target.value)} />
+            <input aria-label={t("data.csvXMax")} type="number" value={xmax} onChange={e => setMax(e.target.value)} />
           </div>
         )}
         {["safe", "bom"].map((k, i) => (
@@ -1097,7 +1103,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
       const get =
         original && inline
           ? Promise.resolve(inline)
-          : artifact(rpc, { ...source, mediaType: a.mediaType }, original ? "content" : "series");
+          : artifact(rpc, { ...source, mediaType: a.mediaType }, t, original ? "content" : "series");
       get
         .then(data => {
           if (ok) show({ digest: source.digest, data });

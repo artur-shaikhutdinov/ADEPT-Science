@@ -95,7 +95,7 @@ export function PdfReader({
       if (disposed) return;
       const bounds = p.getViewport({ scale: 1 });
       if (!Number.isFinite(bounds.width + bounds.height) || bounds.width <= 0 || bounds.height <= 0)
-        throw Error("Invalid PDF page");
+        throw Error(t("paper.pdfPageInvalid"));
       const factor = Math.min(
         (zoom * width * Math.min(2, window.devicePixelRatio || 1)) / bounds.width,
         4096 / Math.max(bounds.width, bounds.height),

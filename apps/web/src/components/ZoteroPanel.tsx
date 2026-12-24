@@ -3,6 +3,7 @@ import type { ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 import type { Translate } from "../i18n/index.ts";
+import { citationField } from "../lib/paperLabels.ts";
 type Source = {
   revision: number;
   citationId: string;
@@ -65,6 +66,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     [notice, notify] = useState("");
   const call = (method: string, params = {}) => (window as any).adeptDesktop.library(projectId, method, params);
   const connection = { channel, library };
+  const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   function reset() {
     delta(null);
     setFiles([]);
@@ -180,8 +182,8 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
               type="password"
               autoComplete="off"
               required
-              placeholder="Zotero Web API key"
-              aria-label="Zotero Web API key"
+              placeholder={t("zotero.apiKey")}
+              aria-label={t("zotero.apiKey")}
             />
             <button type="submit">{t("zotero.connect")}</button>
           </form>
@@ -191,7 +193,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
             onClick={() =>
               run(async () => {
                 const status = await call("status");
-                notify(status.available ? "Zotero API v" + status.version : "API unavailable");
+                notify(status.available ? "Zotero API v" + status.version : t("zotero.apiUnavailable"));
               })
             }
           >
@@ -358,7 +360,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                   onClick={() =>
                     run(async () => {
                       const source = sources.find(x => x.citationId === current) ?? (await lookup(current));
-                      if (!source) throw Error("Select citation");
+                      if (!source) throw Error(t("zotero.sourceNotFound"));
                       const result = await call("pdf.import", {
                         connection,
                         parent: key,
@@ -434,18 +436,18 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
           )}
           {!!plan.skipped?.length && (
             <p>
-              {t("zotero.keptInZotero")} · {plan.skipped.join(", ")}
+              {t("zotero.keptInZotero")} · {names(plan.skipped)}
             </p>
           )}
           {!!plan.retained?.length && (
             <p>
-              {t("zotero.keptLocal")} · {plan.retained.join(", ")}
+              {t("zotero.keptLocal")} · {names(plan.retained)}
             </p>
           )}
           {!!plan.conflicts?.length && (
             <div role="alert">
               <strong>
-                {t("zotero.fieldConflict")} · {plan.conflicts.join(", ")}
+                {t("zotero.fieldConflict")} · {names(plan.conflicts)}
               </strong>
               <label>
                 <input

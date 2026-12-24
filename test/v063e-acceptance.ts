@@ -301,7 +301,7 @@ try {
     await editor.run("click", "paper-open-oscillation");
     await editor.state(s => s.paperEditor?.includes("3.14159"), "accepted R1");
     await editor.run("click", "lab-edit");
-    await editor.state(s => s.paperEditor?.includes("stale"), "stale before calculation");
+    await editor.state(s => s.paperBindings.includes("stale"), "stale before calculation");
     await expectTasks("stale");
     assert.equal((await read()).rendered, original.rendered);
     await assert.rejects(command("export", { dest: out2 }));
@@ -310,7 +310,7 @@ try {
     assert.match(fs.readFileSync(path.join(draft, "manuscript.md"), "utf8"), /^DRAFT/);
     const { target } = await labCall("project.inspect");
     await editor.run("click", "lab-run");
-    await editor.state(s => s.paperEditor?.includes("candidate_pending"), "pending R2");
+    await editor.state(s => s.paperBindings.includes("candidate_pending"), "pending R2");
     const r2 = await labCall("graph.evidence.get", { attemptId: "R2" });
     assert.equal(r2.manifest.attempt.inputRevision, target);
     assert.ok(r2.verifications.every(v => v.passed));
@@ -318,17 +318,17 @@ try {
     await editor.run("click", "lab-review");
     await editor.state(s => s.canAccept, "review R2");
     await editor.run("accept");
-    await editor.state(s => s.paperEditor?.includes("update_available"), "update available");
+    await editor.state(s => s.paperBindings.includes("update_available"), "update available");
     await expectTasks("replacement");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "toggle-right-rail");
     await editor.run("click", "paper-propose-all");
-    await editor.state(s => s.paperEditor?.includes("proposal_pending") && s.paperEditor.includes("2.094"), "diff");
+    await editor.state(s => s.paperBindings.includes("proposal_pending") && s.paperEditor?.includes("2.094"), "diff");
     await expectTasks("proposal");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "paper-confirm-all");
     await editor.state(
-      s => s.paperEditor?.includes("2.094") && !s.paperEditor.includes("proposal_pending"),
+      s => s.paperEditor?.includes("2.094") && !s.paperBindings.includes("proposal_pending"),
       "R2 applied",
     );
     await expectTasks();

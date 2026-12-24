@@ -4,6 +4,7 @@ import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
 import type { Translate } from "../i18n/index.ts";
+import { citationField } from "../lib/paperLabels.ts";
 type Entry = CitationRecord & {
   citationId: string;
   revision: number;
@@ -185,7 +186,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
       <details>
         <summary>{t("paper.addReference")}</summary>
         <div className="p-actions">
-          <input value={key} placeholder="citeKey" onChange={e => setKey(e.target.value)} />
+          <input value={key} placeholder={t("paper.citeKey")} onChange={e => setKey(e.target.value)} />
           <input value={title} placeholder={t("common.title")} onChange={e => name(e.target.value)} />
           <input value={authors} placeholder={t("paper.authors")} onChange={e => author(e.target.value)} />
           <input value={year} placeholder={t("paper.year")} onChange={e => date(e.target.value)} />
@@ -242,7 +243,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
       )}
       {records.map(c => (
         <article key={c.citationId}>
-          <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} · rev {c.revision}
+          <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} · {t("common.rev", { rev: c.revision })}
           {(c.doi || c.arxiv) && (
             <details>
               <summary>{t("paper.compareMetadata")}</summary>
@@ -262,18 +263,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                   </strong>
                   {comparison.comparisons.map(x => (
                     <p key={x.field} style={{ overflowWrap: "anywhere" }}>
-                      <b>
-                        {
-                          (
-                            {
-                              title: t("paper.metadataTitle"),
-                              year: t("paper.metadataYear"),
-                              authors: t("paper.metadataAuthors"),
-                              journal: t("paper.metadataJournal"),
-                            } as Record<string, string>
-                          )[x.field]
-                        }
-                      </b>
+                      <b title={x.field}>{citationField(t, x.field)}</b>
                       {" · "}
                       {x.status === "match" ? "✓ " + x.local : (x.local || "—") + " → " + (x.remote || "—")}
                     </p>
@@ -330,8 +320,8 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
             {materials[c.citationId]?.items.map(material => (
               <details key={material.attachmentId}>
                 <summary>
-                  {material.kind === "note" ? t("paper.materialNote") : t("paper.materialHighlight")} · {material.key} ·
-                  rev {material.citationRevision}
+                  {material.kind === "note" ? t("paper.materialNote") : t("paper.materialHighlight")} · {material.key} ·{" "}
+                  {t("common.rev", { rev: material.citationRevision })}
                 </summary>
                 {material.change.page && (
                   <button onClick={() => locate("p. " + material.change.page)}>
@@ -351,7 +341,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                 onClick={async () => {
                   try {
                     const { attachmentId, pdfDigest, size } = file;
-                    if (size > 64 * 1024 * 1024) throw Error("PDF exceeds 64 MiB viewer limit");
+                    if (size > 64 * 1024 * 1024) throw Error(t("paper.pdfTooLarge"));
                     const out = new Uint8Array(size);
                     for (let offset = 0; offset < size;) {
                       const chunk = await rpc("library.attachment.open", {
@@ -359,7 +349,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                         pdfDigest,
                         offset,
                       });
-                      if (chunk.next <= offset || chunk.next > size) throw Error("Invalid PDF range");
+                      if (chunk.next <= offset || chunk.next > size) throw Error(t("paper.pdfIncomplete"));
                       out.set(
                         Uint8Array.from(atob(chunk.bytes), x => x.charCodeAt(0)),
                         offset,
@@ -371,14 +361,14 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                         n.toString(16).padStart(2, "0"),
                       ).join("") !== pdfDigest
                     )
-                      throw Error("PDF SHA-256 mismatch");
+                      throw Error(t("paper.pdfDigestMismatch"));
                     openPdf({ citationId: c.citationId, digest: pdfDigest, bytes: out });
                   } catch (e: any) {
                     report(e.message);
                   }
                 }}
               >
-                {t("paper.openPdf")} · rev {file.citationRevision} · {file.pdfDigest.slice(0, 8)}
+                {t("paper.openPdf")} · {t("common.rev", { rev: file.citationRevision })} · {file.pdfDigest.slice(0, 8)}
               </button>
             ))}
             <button
