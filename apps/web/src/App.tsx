@@ -559,9 +559,11 @@ function AppInner() {
       client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
       client.request("host.projects.list"),
     ]);
+    applyProjectList(projList);
+    // The user may have switched project meanwhile: a late reply must not show this project's results in that one.
+    if (activeProjectRef.current !== projectId) return;
     setSummary(sum);
     setGraph(gSnap);
-    applyProjectList(projList);
     setLastSyncedAt(new Date().toISOString());
     seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
 
@@ -730,11 +732,15 @@ function AppInner() {
     }
   }, []);
 
+  // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
+  const projectLoadRef = React.useRef(0);
   const subscribeToProject = React.useCallback(
     async (projectId: string) => {
       dropHeldDecisionForSwitch(projectId);
       const client = clientRef.current;
       if (!client) return;
+      const load = ++projectLoadRef.current;
+      const stale = () => projectLoadRef.current !== load;
       const prevPid = activeProjectRef.current;
       if (prevPid) {
         const prevSubs = useAppStore.getState().getSlice(prevPid).activeStreamIds;
@@ -744,9 +750,22 @@ function AppInner() {
               client.request("journal.unsubscribe", { streamId: sid }, { projectId: prevPid }).catch(() => {}),
             ),
           );
+          if (stale()) return;
           useAppStore.getState().setProjectStreamIds(prevPid, []);
         }
       }
+      // Each stream is recorded when its own reply arrives: the project is already on screen while the rest loads, and
+      // a switch at that moment must find it. A reply that comes after the switch ends its stream here.
+      const keepStream = (sub: { streamId?: string } | null) => {
+        const streamId = sub?.streamId;
+        if (!streamId) return;
+        if (stale()) {
+          void client.request("journal.unsubscribe", { streamId }, { projectId }).catch(() => {});
+          return;
+        }
+        const { getSlice, setProjectStreamIds } = useAppStore.getState();
+        setProjectStreamIds(projectId, [...getSlice(projectId).activeStreamIds, streamId]);
+      };
       if (prevPid !== projectId) {
         setGraphView(undefined);
         setGraphFocusedNodeId(null);
@@ -788,21 +807,20 @@ function AppInner() {
         { afterSequence: after, includeSnapshot: true },
         { projectId },
       );
+      keepStream(sub);
+      if (stale()) return;
       if (sub.snapshot) {
         setSummary(sub.snapshot);
         seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
       }
-      const [evSub, wireSub, threadsRes] = await Promise.all([
-        client.request("harness.events.subscribe", {}, { projectId }).catch(() => null),
-        client.request("harness.wire.subscribe", {}, { projectId }).catch(() => null),
+      const [, , threadsRes] = await Promise.all([
+        client.request("harness.events.subscribe", {}, { projectId }).then(keepStream, () => {}),
+        client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
         client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).catch(() => ({ threads: [] })),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
-      const streamIds = [sub?.streamId, evSub?.streamId, wireSub?.streamId].filter(
-        (x): x is string => typeof x === "string" && x.length > 0,
-      );
-      useAppStore.getState().setProjectStreamIds(projectId, streamIds);
+      if (stale()) return;
       const loadedThreads = threadsRes?.threads ?? [];
       useAppStore.getState().setProjectThreads(projectId, loadedThreads);
       const curSlice = useAppStore.getState().getSlice(projectId);
