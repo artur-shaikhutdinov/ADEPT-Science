@@ -8,7 +8,7 @@ import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { ServiceError } from "../packages/contracts/src/index.ts";
+import { validateScriptRunSpec, type ServiceError } from "../packages/contracts/src/index.ts";
 import { isFullPath, probeSandbox } from "../packages/execution/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, type Row } from "./rpc-fixture.ts";
@@ -219,6 +219,33 @@ test("exec.run.start: a request ID that was used before is refused before anythi
   ]);
   assert.deepEqual(files(), before);
   assert.equal(journal().length, events);
+});
+
+test("exec.run.start: an attempt ID that is too long for its folder is refused before anything is written", async t => {
+  const { root, meta, check, journal, settled } = await runHost(t);
+  const attempts = path.join(root, ".adept", "runtime", "attempts");
+  // Windows also limits the whole path of the folder in which the run starts.
+  const longest = process.platform === "win32" ? 258 - path.join(attempts, "x", "out").length + 1 : 255;
+  const run = (length: number) => ({
+    spec: { attemptId: "a".repeat(length), requestId: `q${length}`, entrypointPath: "a.py" },
+  });
+  const events = journal().length;
+  await check("exec.run.start", [
+    ["one character too many", run(longest + 1), meta, "INVALID_REQUEST"],
+    ["longer than any folder name", run(256), meta, "INVALID_REQUEST"],
+    ["longer than any request ID", run(513), meta, "INVALID_REQUEST"],
+  ]);
+  // The limit of the contract, which on Windows is never reached: the path is too long before.
+  assert.doesNotThrow(() => validateScriptRunSpec(run(255).spec));
+  assert.throws(() => validateScriptRunSpec(run(256).spec), /attemptId must have at most 255 characters/);
+  assert.equal(journal().length, events);
+  assert.deepEqual(fs.readdirSync(attempts), []);
+
+  if (probeSandbox().driver === "none") return;
+  await check("exec.run.start", [["the longest that works", run(longest), meta, "ok"]]);
+  await settled();
+  const end = journal().find(e => e.type === "AttemptTerminal" && e.data.attempt === "a".repeat(longest));
+  assert.equal(end?.data.outcome, "completed", String(end?.data.reason));
 });
 
 test("adept run: a relative workspace is resolved from the working directory of the CLI", async t => {

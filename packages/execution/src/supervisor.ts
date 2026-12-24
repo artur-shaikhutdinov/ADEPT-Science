@@ -31,6 +31,8 @@ import {
 } from "./resource-scope.ts";
 
 const CHUNK_FLUSH_BYTES = 32 * 1024;
+/** The longest working directory of a new process on Windows: MAX_PATH without the last backslash and the final zero. */
+const WINDOWS_MAX_CWD = 258;
 /** How long a cancelled run may take to end by itself before it is killed. */
 const CANCEL_GRACE_MS = 2500;
 
@@ -198,6 +200,15 @@ export class ScriptSupervisor {
     // that does not exist.
     if (process.platform === "win32" && /[^.]\.$/.test(attemptId)) {
       throw new ServiceError("INVALID_REQUEST", "attemptId must not end with a dot on Windows", { attemptId });
+    }
+    // The run starts in out/. Windows starts no process in a longer path, and the failed start could end the host.
+    const excess = path.join(this.attemptsRoot, attemptId, "out").length - WINDOWS_MAX_CWD;
+    if (process.platform === "win32" && excess > 0) {
+      throw new ServiceError(
+        "INVALID_REQUEST",
+        `The path of the attempt folder is ${excess} characters too long for Windows; use a shorter attemptId or a project folder with a shorter path`,
+        { attemptId },
+      );
     }
   }
 
