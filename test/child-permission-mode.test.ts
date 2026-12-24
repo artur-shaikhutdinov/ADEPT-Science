@@ -209,3 +209,26 @@ test("an agent restarted for another model gets the mode the session has now", a
     ["read-only", "on-request"],
   ]);
 });
+
+test("Codex is told that its session was lowered", async t => {
+  const { manager, setCeiling } = setup(t);
+  const { sessionId } = await start(manager, { profileId: "codex", permissionMode: "auto" });
+  const send = () => manager.sendTurn({ sessionId, prompt: "go", awaitCompletion: true });
+  await send();
+  setCeiling("auto-edit");
+  await send();
+  await send();
+  setCeiling("supervised");
+  await send();
+
+  const overrides = sent(manager, sessionId, "turn/start").map(p => [
+    field(p, "approvalPolicy"),
+    field(p, "sandboxPolicy", "type"),
+  ]);
+  assert.deepEqual(overrides, [
+    [undefined, undefined],
+    ["on-request", "workspaceWrite"],
+    [undefined, undefined], // An override also holds for the turns after it.
+    ["on-request", "readOnly"],
+  ]);
+});
