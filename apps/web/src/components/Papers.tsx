@@ -859,7 +859,6 @@ export function Editor({ desk: d }: { desk: any }) {
         projectId={d.pid}
         rpc={rpc}
         t={t}
-        ru={d.locale === "ru"}
         refresh={() => {
           if (latest.current === v.text) void load();
         }}

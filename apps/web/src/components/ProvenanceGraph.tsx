@@ -14,7 +14,8 @@ import {
 } from "@xyflow/react";
 import { Maximize2, Minimize2, ScanSearch } from "lucide-react";
 import type { GraphSnapshot } from "../../../../packages/contracts/src/browser.ts";
-import { translate, type Locale } from "../i18n/index.ts";
+import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
+import { useTranslate } from "../hooks/useTranslate.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
 
@@ -38,8 +39,15 @@ type Props = {
   onSelectAttempt: (attemptId: string) => void;
 };
 
+const FRESHNESS: [string, MessageKey][] = [
+  ["all", "graph.freshAll"],
+  ["current", "graph.freshCurrent"],
+  ["stale", "graph.freshStale"],
+  ["unknown", "graph.freshUnknown"],
+];
+
 function localizeNodeKind(locale: Locale, kind: string): string {
-  const map: Record<string, Parameters<typeof translate>[1]> = {
+  const map: Record<string, MessageKey> = {
     project: "graph.kindProject",
     binding: "graph.kindBinding",
     attempt: "graph.kindAttempt",
@@ -49,7 +57,7 @@ function localizeNodeKind(locale: Locale, kind: string): string {
     objection: "graph.kindObjection",
   };
   // Scientific node kinds (UX-10): moved from an inline RU map to the catalog.
-  const scientific: Record<string, Parameters<typeof translate>[1]> = {
+  const scientific: Record<string, MessageKey> = {
     question: "graph.kindQuestion",
     hypothesis: "graph.kindHypothesis",
     evidence: "graph.kindEvidence",
@@ -144,7 +152,7 @@ function collectSubgraphIds(graph: GraphSnapshot, anchorNodeId: string | null, d
 
 export function ProvenanceGraph(props: Props) {
   const { locale, graph, selectedAttemptId, savedViewport, onViewportChange, onSelectAttempt } = props;
-  const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v);
+  const t = useTranslate(locale);
 
   const [localDepth, setLocalDepth] = React.useState<GraphDepth>(2);
   const [localFullscreen, setLocalFullscreen] = React.useState(false);
@@ -412,7 +420,6 @@ export function ProvenanceGraph(props: Props) {
   if (!graph || graph.nodes.length === 0) return null;
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
-  const ru = locale === "ru";
   const labels = new Map(graph.nodes.map(n => [n.id, n.label]));
   const anchor = graph.nodes.find(n => n.id === anchorId && (!scope || scope.ids.has(n.id))) ?? root;
   const filteredNodeList = graph.nodes.filter(
@@ -558,20 +565,16 @@ export function ProvenanceGraph(props: Props) {
       )}
 
       <div className="p-actions">
-        <input
-          value={search}
-          onChange={e => find(e.target.value)}
-          placeholder={ru ? "Название, ID, тип или статус" : "Name, ID, type or status"}
-        />
-        <select aria-label={ru ? "Актуальность" : "Freshness"} value={fresh} onChange={e => filter(e.target.value)}>
-          {["all", "current", "stale", "unknown"].map((x, i) => (
-            <option value={x} key={x}>
-              {ru ? ["Все", "Актуальные", "Устаревшие", "Неизвестно"][i] : x}
+        <input value={search} onChange={e => find(e.target.value)} placeholder={t("graph.searchPlaceholder")} />
+        <select aria-label={t("graph.freshness")} value={fresh} onChange={e => filter(e.target.value)}>
+          {FRESHNESS.map(([value, key]) => (
+            <option value={value} key={value}>
+              {t(key)}
             </option>
           ))}
         </select>
         <select
-          aria-label={ru ? "Режим графа" : "Graph mode"}
+          aria-label={t("graph.modeLabel")}
           data-testid="graph-mode"
           value={mode}
           onChange={e => {
@@ -582,26 +585,26 @@ export function ProvenanceGraph(props: Props) {
             if (selected) setFocusedNodeId(selected.id);
           }}
         >
-          <option value="overview">{ru ? "Общий граф" : "Overview"}</option>
-          <option value="result">{ru ? "Происхождение результата" : "Result provenance"}</option>
-          <option value="manuscript">{ru ? "Рукопись" : "Manuscript"}</option>
-          <option value="hypotheses">{ru ? "Дерево гипотез" : "Hypothesis tree"}</option>
-          <option value="history">{ru ? "История ревизий" : "Revision history"}</option>
-          <option value="impact">{ru ? "Влияние изменения" : "Change impact"}</option>
+          <option value="overview">{t("graph.modeOverview")}</option>
+          <option value="result">{t("graph.modeResult")}</option>
+          <option value="manuscript">{t("graph.modeManuscript")}</option>
+          <option value="hypotheses">{t("graph.modeHypotheses")}</option>
+          <option value="history">{t("graph.modeHistory")}</option>
+          <option value="impact">{t("graph.modeImpact")}</option>
         </select>
         {scope && (
           <select
             data-testid="graph-root"
             style={{ maxWidth: "100%" }}
             disabled={!roots.length}
-            aria-label={ru ? "Объект графа" : "Graph root"}
+            aria-label={t("graph.rootLabel")}
             value={root?.id ?? ""}
             onChange={e => {
               changeView({ mode, rootId: e.target.value });
               setFocusedNodeId(e.target.value);
             }}
           >
-            {!roots.length && <option value="">{ru ? "Нет подходящих объектов" : "No matching objects"}</option>}
+            {!roots.length && <option value="">{t("graph.noRoots")}</option>}
             {roots.map(n => (
               <option key={n.id} value={n.id}>
                 {localizeNodeKind(locale, n.kind)} · {n.label} · {n.data.revision ? "rev " + n.data.revision : n.id}
@@ -610,7 +613,7 @@ export function ProvenanceGraph(props: Props) {
           </select>
         )}
         <span className="muted" role="status">
-          {ru ? "Видимые узлы" : "Visible nodes"} {nodes.length} · {ru ? "связи" : "edges"} {edges.length}
+          {t("graph.visibleNodes")} {nodes.length} · {t("graph.visibleEdges")} {edges.length}
         </span>
         <button onClick={() => download()}>↓ JSON</button>
         <button onClick={() => download(true)}>↓ SVG</button>
@@ -618,7 +621,7 @@ export function ProvenanceGraph(props: Props) {
       {mode === "impact" && anchor && (
         <details open>
           <summary>
-            {ru ? "Влияние изменения" : "Change impact"} · {anchor.label} · {impact.length}
+            {t("graph.modeImpact")} · {anchor.label} · {impact.length}
           </summary>
           <ol style={{ overflowWrap: "anywhere" }}>
             {impact.map(s => {
@@ -635,14 +638,7 @@ export function ProvenanceGraph(props: Props) {
       {anchor && props.onBranch && ["dead_end", "hypothesis"].includes(anchor.kind) && (
         <details key={anchor.id}>
           <summary>
-            {anchor.kind === "dead_end"
-              ? ru
-                ? "Создать новую ветвь"
-                : "New branch"
-              : ru
-                ? "Завершить ветвь"
-                : "Record dead end"}{" "}
-            · {anchor.label}
+            {anchor.kind === "dead_end" ? t("graph.newBranch") : t("graph.recordDeadEnd")} · {anchor.label}
           </summary>
           <form
             className="p-actions"
@@ -657,25 +653,15 @@ export function ProvenanceGraph(props: Props) {
                 });
                 explain("");
                 name("");
-                notify(ru ? "Сохранено" : "Saved");
+                notify(t("common.saved"));
               } catch (e) {
                 notify(String(e));
               }
             }}
           >
-            <input
-              required
-              placeholder={ru ? "Название" : "Title"}
-              value={title}
-              onChange={e => name(e.target.value)}
-            />
-            <input
-              required
-              placeholder={ru ? "Основание" : "Reason"}
-              value={reason}
-              onChange={e => explain(e.target.value)}
-            />
-            <button>{ru ? "Сохранить" : "Save"}</button>
+            <input required placeholder={t("common.title")} value={title} onChange={e => name(e.target.value)} />
+            <input required placeholder={t("paper.reason")} value={reason} onChange={e => explain(e.target.value)} />
+            <button>{t("common.save")}</button>
             <span role="status">{message}</span>
           </form>
         </details>

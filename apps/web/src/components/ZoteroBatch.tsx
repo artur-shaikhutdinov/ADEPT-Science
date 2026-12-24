@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { previewBatch, applyBatch, type BatchItem, type ZoteroRow, type LibraryCall } from "../lib/zoteroBatch.ts";
+import type { Translate } from "../i18n/index.ts";
 
 type Props = {
   reviewingChanges?: boolean;
   records: ZoteroRow[];
-  ru: boolean;
+  t: Translate;
   call: LibraryCall;
   connection: { channel: string; library: string };
   pending: (id: string | null) => void;
@@ -16,7 +17,7 @@ type Props = {
 export function ZoteroBatch({
   reviewingChanges,
   records,
-  ru,
+  t,
   call,
   connection,
   pending,
@@ -65,14 +66,11 @@ export function ZoteroBatch({
     <section className="zotero-batch" ref={panel}>
       <div className="p-actions batch-actions">
         {active ? (
-          <button onClick={() => controller.current?.abort()}>
-            {ru ? "Остановить после записи" : "Stop after current item"}
-          </button>
+          <button onClick={() => controller.current?.abort()}>{t("zotero.stopAfterItem")}</button>
         ) : (
           <>
             <button disabled={blocked || !(stage ? count : rows.length)} onClick={() => execute(stage)}>
-              {stage ? (ru ? "Применить выбранное" : "Apply selected") : ru ? "Предпросмотр" : "Preview"} ·{" "}
-              {stage ? count : rows.length}
+              {stage ? t("zotero.applySelected") : t("zotero.previewSelected")} · {stage ? count : rows.length}
             </button>
             <button
               onClick={() => {
@@ -82,20 +80,16 @@ export function ZoteroBatch({
                 close();
               }}
             >
-              {ru ? "Закрыть" : "Close"}
+              {t("common.close")}
             </button>
           </>
         )}
       </div>
 
       <strong>
-        {ru ? "Выбранные записи" : "Selected records"} · {connection.library}
+        {t("zotero.selectedRecords")} · {connection.library}
       </strong>
-      <p>
-        {ru
-          ? "Проверьте заголовок, год, журнал, DOI и URL. Отметьте записи для отправки."
-          : "Review title, year, journal, DOI and URL. Select records to send."}
-      </p>
+      <p>{t("zotero.batchNote")}</p>
       <div>
         {!stage &&
           records.map(source => {
@@ -138,21 +132,21 @@ export function ZoteroBatch({
               ) : row.error ? (
                 <p role="alert">{row.error}</p>
               ) : !row.plan ? (
-                <p>{ru ? "Не проверено" : "Not reviewed"}</p>
+                <p>{t("zotero.notReviewed")}</p>
               ) : (
                 <>
                   <div>{row.source.title}</div>
                   {!!row.plan.skipped?.length && (
                     <p>
-                      {ru ? "Сохранены в Zotero" : "Kept in Zotero"} · {row.plan.skipped.join(", ")}
+                      {t("zotero.keptInZotero")} · {row.plan.skipped.join(", ")}
                     </p>
                   )}
                   {!!row.plan.retained?.length && (
                     <p>
-                      {ru ? "Сохранены локальные правки" : "Retained local changes"} · {row.plan.retained.join(", ")}
+                      {t("zotero.keptLocalBatch")} · {row.plan.retained.join(", ")}
                     </p>
                   )}
-                  {!fields(row.plan).length && <p>{ru ? "Нет изменений" : "No changes"}</p>}
+                  {!fields(row.plan).length && <p>{t("zotero.noChanges")}</p>}
                   <dl>
                     {fields(row.plan).map(([field, value]) => {
                       const before = row.plan.before?.[field];
@@ -173,7 +167,7 @@ export function ZoteroBatch({
                   </dl>
                   {!!row.plan.conflicts?.length && (
                     <p role="alert">
-                      {ru ? "Конфликт" : "Conflict"} · {row.plan.conflicts.join(", ")}
+                      {t("zotero.conflict")} · {row.plan.conflicts.join(", ")}
                     </p>
                   )}
                   <label>
@@ -188,16 +182,10 @@ export function ZoteroBatch({
                       onChange={e => update({ ...row, decision: e.target.checked })}
                     />
                     {reviewingChanges && !fields(row.plan).length && row.direction === "import"
-                      ? ru
-                        ? "Подтвердить сверку"
-                        : "Acknowledge reviewed version"
+                      ? t("zotero.acknowledge")
                       : row.plan.conflicts?.length
-                        ? ru
-                          ? "Заменить конфликтующие поля"
-                          : "Overwrite conflicting fields"
-                        : ru
-                          ? "Применить изменение"
-                          : "Apply change"}
+                        ? t("zotero.overwriteFields")
+                        : t("zotero.applyChange")}
                   </label>
                 </>
               )}

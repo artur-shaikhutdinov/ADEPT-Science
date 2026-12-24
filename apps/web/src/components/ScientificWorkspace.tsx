@@ -7,7 +7,7 @@ import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactView
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
 import { save } from "../lib/plot/sample.ts";
-import { translate } from "../i18n/index.ts";
+import { useTranslate } from "../hooks/useTranslate.ts";
 import "./desk.css";
 
 import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
@@ -119,8 +119,7 @@ export function DeskProvider({
   const [msg, error] = useState("");
   const { tabs, active } = state;
   const current = tabs.find(x => x.key === active);
-  // A string as the second argument is the older inline (ru, en) pair (UX-10); otherwise a catalog key and its values.
-  const t = (key, arg?) => (typeof arg === "string" ? (locale === "ru" ? key : arg) : translate(locale, key, arg));
+  const t = useTranslate(locale);
   useEffect(() => {
     try {
       localStorage.setItem(storage, JSON.stringify(state));
@@ -1117,8 +1116,7 @@ function Report({ refs }) {
     // Recheck both projects without running a second table join.
     const latest = await rpc("graph.compare.v2", { refs, confirmed });
     if (latest.reason === "open_blocking_objections") throw Error(t("inspector.compareObjection"));
-    if (JSON.stringify(latest.statuses) !== JSON.stringify(report.statuses))
-      throw Error(t("Статус результатов изменился. Обновите сравнение.", "Results changed. Refresh the comparison."));
+    if (JSON.stringify(latest.statuses) !== JSON.stringify(report.statuses)) throw Error(t("stand.resultsChanged"));
     const { table, ...summary } = report;
     const data = {
       ...summary,

@@ -45,14 +45,7 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
 
 // UX-10 (#81): strings that bypass the catalog may only go down. Each count is per file; a file not listed has none.
 // When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
-const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
-  "components/ComparisonRefresh.tsx": { ruTernary: 14, cyrillic: 20 },
-  "components/ProvenanceGraph.tsx": { ruTernary: 21, cyrillic: 24 },
-  "components/ScientificWorkspace.tsx": { localeTernary: 1, inlinePair: 1, cyrillic: 1 },
-  "components/ZoteroBatch.tsx": { ruTernary: 14, cyrillic: 14 },
-  "components/ZoteroMaterials.tsx": { ruTernary: 14, cyrillic: 14 },
-  "components/ZoteroPanel.tsx": { ruTernary: 49, cyrillic: 47 },
-};
+const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {};
 
 test("UX-10: inline-locale strings never grow, per file (ratchet)", () => {
   const actual = inlineLocaleByFile(path.resolve("apps/web/src"));

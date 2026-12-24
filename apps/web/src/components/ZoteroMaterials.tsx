@@ -1,9 +1,10 @@
 import React, { useState } from "react";
+import type { Translate } from "../i18n/index.ts";
 
 type Child = { key: string; version: number; summary: string };
 type Page = { items: Child[]; next: number | null; server: string };
 type Props = {
-  ru: boolean;
+  t: Translate;
   kind: "note" | "annotation";
   parent: string;
   citationId: string;
@@ -13,7 +14,7 @@ type Props = {
   show: (plan: unknown) => void;
 };
 
-export function ZoteroMaterials({ ru, kind, parent, citationId, connection, call, run, show }: Props) {
+export function ZoteroMaterials({ t, kind, parent, citationId, connection, call, run, show }: Props) {
   const [page, setPage] = useState<Page>();
   const [selected, select] = useState("");
   const [text, edit] = useState("");
@@ -39,22 +40,20 @@ export function ZoteroMaterials({ ru, kind, parent, citationId, connection, call
   return (
     <details className="paper-materials">
       <summary>
-        {notes ? (ru ? "Заметки" : "Notes") : ru ? "Выделения PDF" : "PDF highlights"} · {parent}
+        {notes ? t("zotero.notes") : t("zotero.highlights")} · {parent}
       </summary>
       <div className="p-actions">
-        <button onClick={() => list(0)}>{ru ? "Получить список" : "Load list"}</button>
-        {page?.next != null && <button onClick={() => list(page.next!)}>{ru ? "Далее" : "Next"}</button>}
-        {page && !page.items.length && <span>{ru ? "Здесь нет записей" : "No items here"}</span>}
+        <button onClick={() => list(0)}>{t("zotero.loadList")}</button>
+        {page?.next != null && <button onClick={() => list(page.next!)}>{t("common.next")}</button>}
+        {page && !page.items.length && <span>{t("zotero.noItems")}</span>}
         {!!page?.items.length && (
           <select
-            aria-label={ru ? "Материал Zotero" : "Zotero material"}
+            aria-label={t("zotero.materialSelect")}
             style={{ maxWidth: "100%" }}
             value={selected}
             onChange={e => select(e.target.value)}
           >
-            <option value="">
-              {notes ? (ru ? "Новая заметка" : "New note") : ru ? "Выберите выделение" : "Choose highlight"}
-            </option>
+            <option value="">{notes ? t("zotero.newNote") : t("zotero.chooseHighlight")}</option>
             {page.items.map(item => (
               <option key={item.key} value={item.key}>
                 {item.key} · {item.summary}
@@ -63,7 +62,7 @@ export function ZoteroMaterials({ ru, kind, parent, citationId, connection, call
           </select>
         )}
         <button disabled={!selected} onClick={() => preview("import")}>
-          {ru ? "Просмотр импорта" : "Preview import"}
+          {t("zotero.previewImport")}
         </button>
       </div>
       {notes && (
@@ -74,24 +73,12 @@ export function ZoteroMaterials({ ru, kind, parent, citationId, connection, call
             style={{ width: "100%", minWidth: 0 }}
             value={text}
             onChange={e => edit(e.target.value)}
-            aria-label={ru ? "Текст заметки" : "Note text"}
-            placeholder={ru ? "Обычный текст" : "Plain text"}
+            aria-label={t("zotero.noteText")}
+            placeholder={t("zotero.plainText")}
           />
-          {selected && (
-            <p>
-              {ru
-                ? "Замена всего содержимого выбранной заметки, включая форматирование."
-                : "Replaces the entire selected note, including formatting."}
-            </p>
-          )}
+          {selected && <p>{t("zotero.replaceNoteWarning")}</p>}
           <button disabled={!text.trim()} onClick={() => preview("send")}>
-            {selected
-              ? ru
-                ? "Просмотр замены"
-                : "Preview replacement"
-              : ru
-                ? "Просмотр создания"
-                : "Preview creation"}
+            {selected ? t("zotero.previewReplacement") : t("zotero.previewCreation")}
           </button>
         </>
       )}

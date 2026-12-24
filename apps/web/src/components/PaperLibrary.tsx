@@ -12,14 +12,12 @@ type Entry = CitationRecord & {
 type Props = {
   projectId: string;
   t: Translate;
-  /** Only for ZoteroPanel and ComparisonRefresh, until their texts are in the catalog too (UX-10). */
-  ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
   replaceSnapshot: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
   refresh: () => void;
 };
-export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
+export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading, openPdf] = useState<{ citationId: string; digest: string; bytes: Uint8Array }>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{ snapshotId: string; sequence: number; label: string }[]>([]);
@@ -153,7 +151,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
             >
               ↓ JSON
             </button>
-            <ComparisonRefresh id={s.snapshotId} ru={ru} rpc={rpc} replace={replaceSnapshot} />
+            <ComparisonRefresh id={s.snapshotId} t={t} rpc={rpc} replace={replaceSnapshot} />
           </div>
         ))}
       </details>
@@ -178,7 +176,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
         <ZoteroPanel
           key={projectId}
           projectId={projectId}
-          ru={ru}
+          t={t}
           sources={records}
           lookup={citationId => rpc("citation.get", { citationId })}
           reload={load}
