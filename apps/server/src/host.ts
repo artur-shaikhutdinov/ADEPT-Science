@@ -87,6 +87,7 @@ import {
 } from "./comparisonSnapshot.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
 import { execHandlers } from "./handlers/exec.ts";
+import { graphHandlers } from "./handlers/graph.ts";
 import {
   mergeUnmapped,
   unsubscribe,
@@ -100,7 +101,6 @@ import { settingsHandlers } from "./handlers/settings.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
 import { checkedParams, forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
-import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
 import {
@@ -360,7 +360,12 @@ export class HostServer {
       broadcastConfig: cfg => this.broadcastConfig(cfg),
       broadcastInbox: () => this.broadcastInbox(),
     });
-    this.unmappedHandlers = mergeUnmapped(this.exec.unmapped, this.workspace.unmapped, settings.unmapped);
+    this.unmappedHandlers = mergeUnmapped(
+      this.exec.unmapped,
+      this.workspace.unmapped,
+      graphHandlers(this.handlerHost).unmapped,
+      settings.unmapped,
+    );
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -932,7 +937,10 @@ export class HostServer {
   }
 
   /** What the handler modules may use of this host; each names the parts it needs. */
-  private readonly handlerHost = { requireProject: (id: unknown) => this.requireProject(id) };
+  private readonly handlerHost = {
+    requireProject: (id: unknown) => this.requireProject(id),
+    science: this.science,
+  };
   private readonly exec = execHandlers(this.handlerHost);
   private readonly workspace = workspaceHandlers(this.handlerHost);
 
@@ -1302,41 +1310,8 @@ export class HostServer {
       return this.unmappedHandlers[req.method]({ conn, p, projectId });
     }
 
-    if (req.method === "graph.artifact.lineage") {
-      const project = this.requireProject(projectId).project;
-      const m = project.results.get(p.attemptId);
-      if (!m?.artifacts.some(a => a.artifactId === p.artifactId && a.digest === p.digest))
-        throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact");
-      return project.lineage("artifact:" + encodeURIComponent(p.attemptId) + ":" + encodeURIComponent(p.artifactId));
-    }
     if (req.method === "comparison.cancel")
       return dataRpc(this.requireProject(projectId).project, "data.operation.cancel", p);
-    if (req.method === "graph.artifacts.list" || req.method === "graph.artifact.describe") {
-      const project = this.requireProject(projectId).project;
-      const items = [];
-      for (const [attemptId, m] of project.results) {
-        if (p.attemptId && attemptId !== p.attemptId) continue;
-        for (const a of m.artifacts) {
-          if (req.method === "graph.artifact.describe") {
-            if (attemptId === p.attemptId && a.artifactId === p.artifactId && a.digest === p.digest)
-              return { artifact: a, lineage: project.lineage(attemptId) };
-            continue;
-          }
-          items.push({
-            projectId: project.projectId,
-            attemptId,
-            inputRevision: m.attempt.inputRevision,
-            artifactId: a.artifactId,
-            digest: a.digest,
-            label: a.label,
-            kind: a.kind,
-          });
-        }
-      }
-      if (req.method === "graph.artifact.describe") throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown artifact");
-      const offset = Math.max(0, Number(p.offset) || 0);
-      return { items: items.slice(offset, offset + 200), total: items.length };
-    }
     if (["comparison.page", "comparison.export", "comparison.release"].includes(req.method))
       return compareTables(this.requireProject(projectId).project, [], req.method, p, conn.transport === "ipc");
     if (req.method === "comparison.snapshot.list") {
@@ -1908,21 +1883,6 @@ export class HostServer {
         const trace: CellExecution[] = JSON.parse(raw);
         return trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
       }
-      case "project.evidence":
-      case "graph.evidence.get": {
-        const project = this.requireProject(projectId).project;
-        const id = String(p.attemptId || p.resultId || "");
-        const ev = project.evidence(id);
-        const fig = ev.manifest.artifacts.find(a => a.kind === "figure" && a.mediaType === "image/svg+xml");
-        return {
-          ...ev,
-          svg: fig ? ev.artifactPayloads[fig.artifactId] : undefined,
-          lineage: project.lineage(id),
-        };
-      }
-      case "graph.artifact.get":
-        return this.requireProject(projectId).project.artifact(p);
-
       // --- Journal & Review ---
       case "journal.subscribe": {
         const rt = this.requireProject(projectId);
@@ -2037,76 +1997,6 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         return rt.project.verify();
       }
-      // --- Research Graph & Provenance (V-04) ---
-      case "graph.impact": {
-        const { nodeId } = checkedParams(z.strictObject({ nodeId: z.string().min(1).max(1024) }), p);
-        const graph = this.requireProject(projectId).project.graphSnapshot();
-        if (!graph.nodes.some(n => n.id === nodeId)) throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
-        return { projectId, sequence: graph.sequence, nodeId, affected: previewImpact(graph, nodeId) };
-      }
-      case "graph.snapshot": {
-        const rt = this.requireProject(projectId);
-        return rt.project.graphSnapshot();
-      }
-      case "graph.query": {
-        const rt = this.requireProject(projectId);
-        return {
-          nodes: rt.project.queryGraph({
-            ...(p.kind ? { kind: p.kind } : {}),
-            ...(p.freshness ? { freshness: p.freshness } : {}),
-            ...(p.status ? { status: p.status } : {}),
-            ...(p.bindingId ? { bindingId: p.bindingId } : {}),
-          }),
-        };
-      }
-      case "graph.node.get": {
-        const rt = this.requireProject(projectId);
-        const snap = rt.project.graphSnapshot();
-        const nodeId = String(p.nodeId || "");
-        const node = snap.nodes.find(n => n.id === nodeId);
-        if (!node) throw new ServiceError("INVALID_REQUEST", "Unknown graph node: " + nodeId);
-        const edges = snap.edges.filter(e => e.from === nodeId || e.to === nodeId);
-        return { node, edges };
-      }
-      case "graph.lineage.get": {
-        const rt = this.requireProject(projectId);
-        return rt.project.lineage(String(p.nodeId || p.bindingId || p.digest || p.attemptId || ""));
-      }
-      case "graph.compare": {
-        const rt = this.requireProject(projectId);
-        const report = rt.project.compare(String(p.leftId || ""), String(p.rightId || ""));
-        const rows = (report.scalarDiffs ?? []).filter(r => !r.reason || r.reason === "conversion_required");
-        if (rows.length) {
-          const pairs = rows.map(r => [
-            // A row without a reason has a quantity on both sides, so both results exist.
-            rt.project.results.get(p.leftId)?.artifacts.find(a => a.artifactId === r.leftId),
-            rt.project.results.get(p.rightId)?.artifacts.find(a => a.artifactId === r.rightId),
-          ]);
-          try {
-            const { items } = await this.science.call<{ items: Record<string, unknown>[] }>("quantity.compare", {
-              pairs,
-            });
-            rows.forEach((r, i) =>
-              Object.assign(r, { reason: undefined, delta: null, ratio: null, unitsCompatible: false }, items[i]),
-            );
-          } catch {
-            for (const r of rows)
-              Object.assign(r, {
-                reason: "conversion_unavailable",
-                delta: null,
-                ratio: null,
-                unitsCompatible: false,
-              });
-          }
-          const q = report.primaryComparison;
-          report.primaryDelta = q?.delta ?? null;
-          report.primaryRatio = q?.ratio ?? null;
-          report.primaryUnit = q?.deltaUnit ?? q?.leftUnit ?? null;
-          report.unitsCompatible = !!q?.unitsCompatible;
-        }
-        return report;
-      }
-
       // --- Science Worker (V-04) ---
       case "science.env":
         return await this.science.environment();
