@@ -2795,6 +2795,8 @@ export class HostServer {
     let sandboxDriver: string | undefined;
     /** Resource-scope outcomes of the reruns (SEC-06), added to the verification details. */
     const sandboxNotes = new Set<string>();
+    /** Why reruns failed, added to the verification details. */
+    const failureReasons = new Set<string>();
     const stagingRoot = path.join(project.dir, "runtime", "rerun");
     const entrypointName =
       ev.manifest.schema === 2 && ev.manifest.execution?.entrypoint
@@ -2866,7 +2868,11 @@ export class HostServer {
       // Kept for valid runs too: a clean exit after hitting the process cap may have degraded results.
       if (runRes.resourceNote) sandboxNotes.add(runRes.resourceNote);
       const error = sandboxedRunError(runRes);
-      if (error) return { valid: false, value: null, outDigest, error };
+      if (error) {
+        // A sandbox helper that could not start the script says why on stderr, and so does a script that crashed.
+        const lastLine = runRes.stderr.toString("utf8").trim().split(/\r?\n/).pop()?.slice(0, 200);
+        return { valid: false, value: null, outDigest, error: lastLine ? `${error}: ${lastLine}` : error };
+      }
 
       const trimmed = runRes.stdout.toString("utf8").trim();
       let parsedVal: number | null = null;
@@ -2898,9 +2904,11 @@ export class HostServer {
           if (r.value !== null) observedValues.push(r.value);
         } else {
           runsFailed++;
+          failureReasons.add(r.error ?? "invalid output or failed checks");
         }
-      } catch {
+      } catch (err) {
         runsFailed++;
+        failureReasons.add(err instanceof Error ? err.message : String(err));
       }
     }
 
@@ -2987,6 +2995,7 @@ export class HostServer {
       }
     }
 
+    if (failureReasons.size) details += `; reason: ${[...failureReasons].join("; ")}`;
     if (sandboxNotes.size) details += `; sandbox: ${[...sandboxNotes].join("; ")}`;
 
     const verificationId = `repro-${attemptId}-${randomUUID().slice(0, 8)}`;

@@ -1033,7 +1033,7 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
 
       // P0-2: Partial / null statistical runs (4 requested, 2 valid + 2 null) MUST FAIL CLOSED
       const partialSrc = Buffer.from(
-        "const idx = Number(process.env.ADEPT_RERUN_INDEX || '0');\nconsole.log(JSON.stringify({ value: idx < 2 ? 10.0 : null }));\n",
+        "const idx = Number(process.env.ADEPT_RERUN_INDEX || '0');\nif (idx === 3) { console.error('solver diverged'); process.exit(3); }\nconsole.log(JSON.stringify({ value: idx < 2 ? 10.0 : null }));\n",
         "utf8",
       );
       const partialSrcHash = p.put(partialSrc);
@@ -1228,14 +1228,15 @@ test("V-06.1.1 P0-2, P0-3, P1-1, P1-2, P1-3: statistical integrity, sandboxed re
         `Expected OS sandbox driver, got ${engRec.sandboxDriver}`,
       );
 
-      // P0-2 check: 2 valid + 2 null MUST FAIL with REPRODUCIBILITY_FAILED and accurate counts
+      // P0-2 check: 2 valid + 1 null + 1 crashed MUST FAIL with REPRODUCIBILITY_FAILED, accurate counts and the reasons
       await assert.rejects(
         () => client.request("project.rerunVerify", { attemptId: "STAT_PARTIAL" }, { projectId: opened.projectId }),
         (err: any) =>
           err?.failure?.code === "REPRODUCIBILITY_FAILED" &&
           err?.failure?.details?.runsRequested === 4 &&
           err?.failure?.details?.runsValid === 2 &&
-          err?.failure?.details?.runsFailed === 2,
+          err?.failure?.details?.runsFailed === 2 &&
+          /reason: invalid output or failed checks; Exited with code 3: solver diverged/.test(err?.failure?.message),
       );
 
       // P1-3a check: forged digest in stdout JSON MUST FAIL bitwise
