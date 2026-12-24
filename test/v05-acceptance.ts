@@ -286,15 +286,16 @@ try {
     assert.equal(userInspect.attempts.length, 0, "User project must remain clean after opening oscillator sample");
 
     // Verify re-opening the oscillator sample does NOT duplicate the sample summary card
+    // The cards are on screen before the open has ended, and a second open is blocked until then (UX-01, #80).
     await win.run("click", "btn-scientific-actions");
+    await win.state(s => s.runOscillator?.disabled === false, "first open of the sample ended");
     await win.run("click", "btn-run-oscillator");
-    const reopenState = await win.state(s => {
-      const matches = s.streamText.match(/Harmonic Oscillator Sample/g) ?? [];
-      return s.composerReady && s.cards === 4 && matches.length === 1;
-    }, "re-opening oscillator sample does not duplicate summary card");
+    await win.run("click", "btn-scientific-actions");
+    const reopenState = await win.state(s => s.runOscillator?.disabled === false, "second open of the sample ended");
+    assert.equal(reopenState.cards, 4);
+    assert.equal(reopenState.streamText.match(/Harmonic Oscillator Sample/g)?.length, 1, "no duplicate summary card");
     record("sample-reopen-no-duplicate", { cards: reopenState.cards });
 
-    await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-checks");
     const checkState = await win.state(
       s => s.streamText.includes("SymPy") && s.streamText.includes("Pint") && !s.needsYouText.includes("No data"),
