@@ -1640,13 +1640,18 @@ export class HarnessManager {
     await live.transport.cancelTurn(targetTurn);
     let settled = false;
     if (live.activeTurnPromise) {
+      let timer: NodeJS.Timeout | undefined;
       settled = await Promise.race([
         live.activeTurnPromise.then(
           () => true,
           () => true,
         ),
-        new Promise<boolean>(r => setTimeout(() => r(false), Math.max(50, timeoutMs))),
+        new Promise<boolean>(r => {
+          timer = setTimeout(() => r(false), Math.max(50, timeoutMs));
+        }),
       ]);
+      // Otherwise it would keep a process that has nothing else to do alive.
+      clearTimeout(timer);
     } else {
       settled = true;
     }
