@@ -16,6 +16,7 @@ import {
 } from "../../contracts/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
+import { identifyChild, isSameProcess, type ProcessIdentity } from "./process-identity.ts";
 import { assertFullPath, captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
@@ -45,6 +46,8 @@ type RuntimeStateFile = {
   sandbox: SandboxReport;
   /** Linux systemd scope of the attempt (SEC-06); reconcile kills by unit name, never by a possibly reused PID. */
   scopeUnit?: string;
+  /** Tells whether `pid` is still the process of the run. Without it reconcile ends no process by PID. */
+  process?: ProcessIdentity;
 };
 
 type ActiveAttempt = {
@@ -228,7 +231,7 @@ export class ScriptSupervisor {
 
       if (rtState?.scopeUnit && process.platform === "linux") {
         killScopeUnit(rtState.scopeUnit);
-      } else if (rtState?.pid && isProcessAlive(rtState.pid)) {
+      } else if (rtState && isProcessAlive(rtState.pid) && isSameProcess(rtState.pid, rtState.process)) {
         try {
           if (process.platform === "win32") {
             spawnSync("taskkill", ["/PID", String(rtState.pid), "/T", "/F"], { windowsHide: true });
@@ -240,7 +243,7 @@ export class ScriptSupervisor {
             }
           }
         } catch {
-          // The process may already have exited, or may not be ours; the attempt is marked unknown below either way.
+          // The process may already have exited; the attempt is marked unknown below either way.
         }
       }
 
@@ -460,6 +463,7 @@ export class ScriptSupervisor {
       ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
     });
 
+    const spawnedFrom = Date.now();
     const child = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: spawnSpec.cwd,
       env: spawnSpec.env,
@@ -474,6 +478,7 @@ export class ScriptSupervisor {
     });
 
     const pid = child.pid || 0;
+    const identity = identifyChild(pid, spawnedFrom);
     this.writeStateFile(spec.attemptId, {
       attemptId: spec.attemptId,
       pid,
@@ -481,6 +486,7 @@ export class ScriptSupervisor {
       startedAt,
       sandbox: spawnSpec.report,
       ...(spawnSpec.resourceScope ? { scopeUnit: spawnSpec.resourceScope.unit } : {}),
+      ...(identity ? { process: identity } : {}),
     });
 
     let resolveDone!: () => void;
@@ -675,6 +681,7 @@ export class ScriptSupervisor {
       cleanupDirectory(path.join(run.attemptDir, "electron-runtime"));
       cleanupDirectory(run.attemptOut);
 
+      // Without `process`: the child has ended, so its PID may already belong to another program.
       this.writeStateFile(run.attemptId, {
         attemptId: run.attemptId,
         pid: run.pid,
