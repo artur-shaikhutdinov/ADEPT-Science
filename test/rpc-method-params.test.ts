@@ -15,7 +15,7 @@ import { rpcHost, seedPlans, seedResults, seedTurn, STEPS, type Meta, type TestC
 
 const APPROVALS = 40;
 
-/** Commits approvals `a0`, `a1`, … without a decision. */
+/** Commits approvals `a0`, `a1`, …: the host revoked `a3`, the others have no decision. */
 function seedApprovals(project: Project) {
   seedTurn(project);
   for (let i = 0; i < APPROVALS; i++) {
@@ -33,6 +33,11 @@ function seedApprovals(project: Project) {
       },
     });
   }
+  project.commit({
+    requestId: "approval/a3/revoke",
+    type: "ApprovalResolved",
+    data: { sessionId: "s1", turnId: "t1", approvalId: "a3", decision: "revoked", reason: "Client disconnected" },
+  });
 }
 
 async function fixture(t: TestContext) {
@@ -157,7 +162,6 @@ test("harness.approval.decide: project, approval, decision, reason and request I
     ["as the web sends it", { approvalId: "a0", decision: "deny" }, meta, "ok"],
     ["all in params", { projectId, approvalId: "a1", decision: "allow-once", reason: "fine" }, undefined, "ok"],
     ["allow-session", { approvalId: "a2", decision: "allow-session" }, meta, "ok"],
-    ["revoked", { approvalId: "a3", decision: "revoked" }, meta, "ok"],
     ["unknown fields", { approvalId: "a4", decision: "deny", later: 1, projectId: 5 }, meta, "ok"],
     ["null reason and request ID", { approvalId: "a5", decision: "deny", reason: null, requestId: null }, meta, "ok"],
     ["empty reason and request ID", { approvalId: "a6", decision: "deny", reason: "", requestId: "" }, meta, "ok"],
@@ -178,6 +182,7 @@ test("harness.approval.decide: project, approval, decision, reason and request I
     ["approval of another type", { approvalId: 5, decision: "deny" }, meta, "INVALID_REQUEST"],
     ["approval in an array", { approvalId: ["a10"], decision: "deny" }, meta, "INVALID_REQUEST"],
     ["no decision", { approvalId: "a9" }, meta, "INVALID_REQUEST"],
+    ["revoked, which only the host may do", { approvalId: "a14", decision: "revoked" }, meta, "INVALID_REQUEST"],
     ["unknown decision", { approvalId: "a9", decision: "allow" }, meta, "INVALID_REQUEST"],
     ["decision of another type", { approvalId: "a9", decision: ["deny"] }, meta, "INVALID_REQUEST"],
     ["decided before", { approvalId: "a0", decision: "deny" }, meta, "REVIEW_CONFLICT"],
@@ -190,6 +195,7 @@ test("harness.approval.decide: project, approval, decision, reason and request I
   ]);
   assert.equal((await approval("a9")).decision, undefined, "a refused decision leaves the approval pending");
   assert.equal((await approval("a1")).reason, "fine");
+  assert.equal((await approval("a3")).decision, "revoked", "a revocation in the journal is still read");
   const resolved = new Map(
     journal()
       .filter(e => e.type === "ApprovalResolved")
@@ -200,7 +206,7 @@ test("harness.approval.decide: project, approval, decision, reason and request I
   assert.equal(resolved.get("a6")?.requestId, "approval/a6/resolve");
   assert.equal(resolved.get("a7")?.requestId, "in-params");
   assert.equal(resolved.get("a8")?.requestId, "in-meta");
-  for (const id of ["a9", "a10", "a11", "a12"]) assert.equal(resolved.has(id), false, `${id} was not decided`);
+  for (const id of ["a9", "a10", "a11", "a12", "a14"]) assert.equal(resolved.has(id), false, `${id} was not decided`);
 
   const result = await send("harness.approval.decide", { approvalId: "a13", decision: "deny" }, meta);
   assert.deepEqual(result, {

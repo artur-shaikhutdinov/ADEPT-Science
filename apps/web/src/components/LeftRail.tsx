@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type {
-  ApprovalDecision,
+  ClientApprovalDecision,
   ClientOutboxEntry,
   InboxItem,
   ProposedPlan,
@@ -63,7 +63,7 @@ type Props = {
   onUndoArchive: () => void;
   /** Approvals being decided, `projectId::approvalId`; shared with the chat card. */
   approvalBusy: ReadonlySet<string>;
-  onDecideApproval: (projectId: string, approvalId: string, decision: ApprovalDecision) => void;
+  onDecideApproval: (projectId: string, approvalId: string, decision: ClientApprovalDecision) => void;
   onInspectInboxItem: (item: InboxItem) => void;
   onOpenSettings: () => void;
   onSetLocale: (loc: Locale) => void;
@@ -360,7 +360,7 @@ export function LeftRail(props: Props) {
                   nextEl?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
                 }, 40);
               };
-              const triggerApproval = (decision: ApprovalDecision) => {
+              const triggerApproval = (decision: ClientApprovalDecision) => {
                 if (!rawApprovalId || !approvalKey || busyApproval) return;
                 props.onDecideApproval(item.projectId, rawApprovalId, decision);
                 focusNextCard();

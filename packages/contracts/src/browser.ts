@@ -793,7 +793,11 @@ export type HarnessProbeResult = {
   ready: boolean;
 };
 
-export type ApprovalDecision = "allow-once" | "allow-session" | "deny" | "revoked";
+/** What a client may decide about a harness approval. */
+export type ClientApprovalDecision = "allow-once" | "allow-session" | "deny";
+
+/** How an approval ended, as the journal records it. Only the host revokes one, when nobody may decide it any more. */
+export type ApprovalDecision = ClientApprovalDecision | "revoked";
 
 /** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
 export type ApprovalHistoryItem = {

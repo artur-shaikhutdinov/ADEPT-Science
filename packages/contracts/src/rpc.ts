@@ -6,10 +6,10 @@ import {
   reviewDispatchCommandSchema,
   ServiceError,
   validateScriptRunSpec,
-  type ApprovalDecision,
   type ApprovalHistoryItem,
   type AttemptLifecycle,
   type AttemptTerminalRecord,
+  type ClientApprovalDecision,
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
@@ -120,7 +120,7 @@ const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
 
-const approvalDecisions = ["allow-once", "allow-session", "deny", "revoked"] as const satisfies ApprovalDecision[];
+const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
 /** One open project in `host.projects.list`. */
 export type HostProjectListItem = {
@@ -153,7 +153,7 @@ export type ApprovalDecideResult = {
   approvalId: string;
   sessionId: string;
   turnId: string;
-  decision: ApprovalDecision;
+  decision: ClientApprovalDecision;
   seq: number;
 };
 

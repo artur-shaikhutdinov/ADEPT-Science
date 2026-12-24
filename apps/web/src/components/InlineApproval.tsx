@@ -1,6 +1,6 @@
 import React from "react";
 import { Check, ShieldAlert, ShieldCheck, ShieldX, X } from "lucide-react";
-import type { ApprovalDecision } from "../../../../packages/contracts/src/browser.ts";
+import type { ApprovalDecision, ClientApprovalDecision } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
 import type { ApprovalView } from "../lib/approvals.ts";
 
@@ -9,7 +9,7 @@ type Props = {
   approvals: ApprovalView[];
   busy: ReadonlySet<string>;
   connected: boolean;
-  onDecide: (approvalId: string, decision: ApprovalDecision) => void;
+  onDecide: (approvalId: string, decision: ClientApprovalDecision) => void;
 };
 
 const RECORD_KEY: Record<ApprovalDecision, MessageKey> = {
