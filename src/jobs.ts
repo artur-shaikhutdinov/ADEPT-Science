@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { endsWithin } from "../packages/execution/src/index.ts";
 import { field } from "../packages/harness/src/json-field.ts";
 
 function resolveLogWorker(): string {
@@ -114,5 +115,37 @@ export class LogJobs {
       process.kill(-this.active.pid, "SIGTERM");
     }
     return this.current;
+  }
+  /**
+   * Cancels the active job because the host stops, and waits for its end until `deadline` (`performance.now()` time). It
+   * never throws: a job that does not end in time stays "cancelling" on disk, which the next host reads as "unknown".
+   */
+  async cancelForHostStop(deadline: number): Promise<void> {
+    const { active: child, current: job } = this;
+    if (!child?.pid || !job) return;
+    // The listener of start() runs first and saves the end of the job.
+    const ended = new Promise<void>(resolve => child.once("close", () => resolve()));
+    job.state = "cancelling";
+    this.requestKill(child.pid);
+    try {
+      this.save();
+    } catch {
+      // The job still ends; the file keeps its last state, which the next host reads as "unknown".
+    }
+    await endsWithin(ended, deadline - performance.now());
+  }
+  /** Asks for the end of the worker and its child without waiting for `taskkill`, unlike cancel(). */
+  private requestKill(pid: number) {
+    if (process.platform === "win32") {
+      const kill = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      kill.on("error", () => {});
+      kill.unref();
+      return;
+    }
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      // The process group may already have ended.
+    }
   }
 }

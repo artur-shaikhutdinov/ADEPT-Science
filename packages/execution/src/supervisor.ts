@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   normalizeSandboxGrant,
   ServiceError,
@@ -16,12 +15,14 @@ import {
   type ScriptRunSpec,
 } from "../../contracts/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
+import { endsWithin } from "./ends-within.ts";
 import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
   classifyScopedExit,
   killScopeUnit,
+  requestScopeKill,
   openScopeGate,
   procCapNote,
   reportForObservation,
@@ -30,6 +31,8 @@ import {
 } from "./resource-scope.ts";
 
 const CHUNK_FLUSH_BYTES = 32 * 1024;
+/** How long a cancelled run may take to end by itself before it is killed. */
+const CANCEL_GRACE_MS = 2500;
 
 type RuntimeStateFile = {
   attemptId: string;
@@ -69,6 +72,8 @@ type ActiveAttempt = {
   stderrChunkIndex: number;
   totalOutputBytes: number;
   cancelled: boolean;
+  /** Why the run is cancelled, for its terminal event. */
+  cancelReason: string;
   limitExceeded?: string;
   /** The host signalled the process tree itself (cancel, timeout, output limit, scope violation). */
   hostKilled: boolean;
@@ -292,7 +297,8 @@ export class ScriptSupervisor {
     });
   }
 
-  private terminateTree(run: ActiveAttempt, force = false) {
+  /** With `wait` false a forced kill does not wait for systemd, which can take seconds for each run. */
+  private terminateTree(run: ActiveAttempt, force = false, wait = true) {
     if (run.closed) return;
     run.hostKilled = true;
     if (run.controlViaStdin) {
@@ -316,7 +322,7 @@ export class ScriptSupervisor {
     this.signalChild(run, force ? "SIGKILL" : "SIGTERM");
     // A bwrap that is killed while it sets up the sandbox can leave a process in a session of its own, which the signal
     // to the process group does not reach. The scope still holds it.
-    if (force && run.scopeUnit) killScopeUnit(run.scopeUnit);
+    if (force && run.scopeUnit) (wait ? killScopeUnit : requestScopeKill)(run.scopeUnit);
   }
 
   private signalChild(run: ActiveAttempt, sig: NodeJS.Signals) {
@@ -492,6 +498,7 @@ export class ScriptSupervisor {
       stderrChunkIndex: 0,
       totalOutputBytes: 0,
       cancelled: false,
+      cancelReason: "Cancelled by client request",
       hostKilled: false,
       closed: false,
       done,
@@ -598,7 +605,7 @@ export class ScriptSupervisor {
         reason = "Spawn failed: " + spawnErr.message;
       } else if (run.cancelled || (!limitExceeded && process.platform === "win32" && exitCode === 137)) {
         outcome = "cancelled";
-        reason = "Cancelled by client request";
+        reason = run.cancelReason;
       } else if (limitExceeded) {
         outcome = "failed";
         reason = "Resource limit exceeded: " + limitExceeded;
@@ -709,11 +716,9 @@ export class ScriptSupervisor {
     if (rt) this.writeStateFile(attemptId, { ...rt, state: "cancelling" });
 
     this.terminateTree(run, false);
-    const graceful = await Promise.race([run.done.then(() => true), delay(2500).then(() => false)]);
-    if (!graceful) {
+    if (!(await endsWithin(run.done, CANCEL_GRACE_MS))) {
       this.terminateTree(run, true);
-      const forced = await Promise.race([run.done.then(() => true), delay(5000).then(() => false)]);
-      if (!forced) {
+      if (!(await endsWithin(run.done, 5000))) {
         throw new ServiceError("CANCEL_BLOCKED", "Process tree did not exit after SIGKILL", {
           attemptId,
           pid: run.pid,
@@ -722,6 +727,27 @@ export class ScriptSupervisor {
       }
     }
     return this.status(attemptId);
+  }
+
+  /**
+   * Cancels every active run because the host stops, and waits for their terminal events until `deadline`
+   * (`performance.now()` time). A run that the host is already ending (cancelled by a client, over a limit) keeps its own
+   * reason. It never throws: a run that does not end in time gets no terminal event here, and the next `reconcile()`
+   * marks it unknown.
+   */
+  async cancelAllForHostStop(deadline: number): Promise<void> {
+    const runs = [...this.active.values()];
+    for (const run of runs) {
+      if (run.hostKilled) continue;
+      run.cancelled = true;
+      run.cancelReason = "Cancelled because the host stopped";
+      run.state = "cancelling";
+      this.terminateTree(run, false);
+    }
+    const ended = Promise.all(runs.map(run => run.done));
+    if (await endsWithin(ended, Math.min(CANCEL_GRACE_MS, deadline - performance.now()))) return;
+    for (const run of this.active.values()) this.terminateTree(run, true, false);
+    await endsWithin(ended, deadline - performance.now());
   }
 
   status(attemptId: string) {

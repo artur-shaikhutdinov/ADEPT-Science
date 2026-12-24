@@ -230,6 +230,12 @@ const WRITES_AFTER_WAIT = new Set([
   "zotero.sync.apply",
 ]);
 
+/**
+ * How long `close()` waits for the active work of all projects together. The first 2.5 s are the time a client's cancel
+ * gives a run to end by itself; the rest is for the end of a killed run.
+ */
+const HOST_STOP_LIMIT_MS = 5000;
+
 type ClientConn = {
   clientId: string;
   transport: "ipc" | "ws";
@@ -1291,6 +1297,7 @@ export class HostServer {
   }
 
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
+    if (this.closed) throw new ServiceError("TRANSPORT_ERROR", "The host is stopping");
     const p: RpcParams = req.params ?? {};
     const projectId = req.meta?.projectId ?? p.projectId;
     const requestId = req.meta?.requestId ?? p.requestId;
@@ -3060,8 +3067,20 @@ export class HostServer {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    // No new connection from here on; the servers have closed when the last connection has ended.
+    const serversClosed = [this.ipcServer, this.wsServer].map(
+      server => new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve())),
+    );
     for (const c of [...this.clients]) c.close();
     this.clients.clear();
+    // The last output and the outcome of a run go into the journal, so the runs end while the projects are open.
+    const deadline = performance.now() + HOST_STOP_LIMIT_MS;
+    await Promise.all(
+      [...this.projects.values()].flatMap(rt => [
+        rt.supervisor.cancelAllForHostStop(deadline),
+        rt.jobs.cancelForHostStop(deadline),
+      ]),
+    );
     for (const rt of [...this.projects.values()]) {
       rt.unsubCommit();
       rt.unsubHarnessEvent();
@@ -3078,14 +3097,7 @@ export class HostServer {
     }
     this.projects.clear();
     this.rootToId.clear();
-    await new Promise<void>(resolve => {
-      if (!this.ipcServer) return resolve();
-      this.ipcServer.close(() => resolve());
-    });
-    await new Promise<void>(resolve => {
-      if (!this.wsServer) return resolve();
-      this.wsServer.close(() => resolve());
-    });
+    await Promise.all(serversClosed);
     try {
       this.zotero.close();
     } catch {
