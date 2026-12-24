@@ -1,17 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
+import type { Translate } from "../i18n/index.ts";
 
 const clean = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
 export function PdfReader({
   bytes,
-  ru,
+  t,
   onLocate,
   positionKey,
 }: {
   positionKey: string;
   bytes: Uint8Array;
-  ru: boolean;
+  t: Translate;
   onLocate?: (page: number) => void;
 }) {
   const storageKey = "adept.pdfPosition.v1:" + positionKey;
@@ -50,7 +51,7 @@ export function PdfReader({
         stopAtErrors: true,
       });
       task.onPassword = () => {
-        if (!disposed) fail(ru ? "PDF защищён паролем" : "Password-protected PDF");
+        if (!disposed) fail(t("paper.pdfPassword"));
         void task?.destroy();
       };
       const documentPdf = await task.promise;
@@ -137,7 +138,7 @@ export function PdfReader({
           return;
         }
       }
-      show(ru ? "Не найдено" : "No matches");
+      show(t("paper.pdfNotFound"));
     } catch (e: any) {
       if (id === generation.current) fail(e.message);
     } finally {
@@ -152,15 +153,11 @@ export function PdfReader({
       data-pages={doc?.numPages}
     >
       <div className="p-actions">
-        <button
-          disabled={page <= 1}
-          onClick={() => go(page - 1)}
-          aria-label={ru ? "Предыдущая страница" : "Previous page"}
-        >
+        <button disabled={page <= 1} onClick={() => go(page - 1)} aria-label={t("a11y.previousPage")}>
           ‹
         </button>
         <input
-          aria-label={ru ? "Страница" : "Page"}
+          aria-label={t("paper.pdfPage")}
           style={{ width: 72 }}
           type="number"
           min={1}
@@ -176,11 +173,11 @@ export function PdfReader({
           data-testid="pdf-next"
           disabled={!doc || page >= doc.numPages}
           onClick={() => go(page + 1)}
-          aria-label={ru ? "Следующая страница" : "Next page"}
+          aria-label={t("a11y.nextPage")}
         >
           ›
         </button>
-        <select aria-label={ru ? "Масштаб" : "Zoom"} value={zoom} onChange={e => scale(Number(e.target.value))}>
+        <select aria-label={t("paper.pdfZoom")} value={zoom} onChange={e => scale(Number(e.target.value))}>
           {[1, 1.5, 2, 3].map(z => (
             <option key={z} value={z}>
               {z * 100}%
@@ -189,14 +186,14 @@ export function PdfReader({
         </select>
         {onLocate && (
           <button disabled={!doc} onClick={() => onLocate(page)}>
-            {ru ? "Указать страницу" : "Use page"}
+            {t("paper.usePage")}
           </button>
         )}
       </div>
       <div className="p-actions">
         <input
           type="search"
-          placeholder={ru ? "Найти в PDF" : "Find in PDF"}
+          placeholder={t("paper.pdfFind")}
           value={query}
           onChange={e => {
             generation.current++;
@@ -220,7 +217,7 @@ export function PdfReader({
             } else void search();
           }}
         >
-          {searching ? (ru ? "Отмена" : "Cancel") : ru ? "Найти далее" : "Find next"}
+          {searching ? t("common.cancel") : t("paper.pdfFindNext")}
         </button>
       </div>
       <span role="status">{result}</span>
@@ -229,7 +226,7 @@ export function PdfReader({
         <canvas
           ref={canvas}
           style={{ display: "block", width: zoom * 100 + "%", maxWidth: "none" }}
-          aria-label={(ru ? "Страница " : "Page ") + page}
+          aria-label={t("paper.pdfPageNumber", { page })}
         />
       </div>
     </div>

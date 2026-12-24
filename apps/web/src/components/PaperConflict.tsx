@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import type { Translate } from "../i18n/index.ts";
 
 type Snapshot = {
   base: string;
@@ -8,13 +9,13 @@ type Snapshot = {
 };
 
 export function PaperConflict({
-  ru,
+  t,
   snapshot,
   busy,
   apply,
   cancel,
 }: {
-  ru: boolean;
+  t: Translate;
   snapshot: Snapshot;
   busy: boolean;
   apply: (text: string) => void;
@@ -23,16 +24,16 @@ export function PaperConflict({
   const [merged, edit] = useState(snapshot.local);
   const { base, local, remote, draft } = snapshot;
   const choices = [
-    [ru ? "База" : "Base", base],
-    [ru ? "Локальный текст" : "Local text", local],
-    [(ru ? "Актуальная версия " : "Latest revision ") + remote.revision, remote.text],
+    [t("paper.baseText"), base],
+    [t("paper.localText"), local],
+    [t("paper.latestRevision", { revision: remote.revision }), remote.text],
   ];
   if (draft && draft.baseDigest === remote.baseDigest && draft.text !== remote.text && draft.text !== local)
-    choices.push([ru ? "Черновик на хосте" : "Host draft", draft.text]);
+    choices.push([t("paper.hostDraft"), draft.text]);
 
   return (
     <section className="paper-conflict" data-testid="paper-conflict">
-      <strong>{ru ? "Согласование правок" : "Resolve edits"}</strong>
+      <strong>{t("paper.resolveEdits")}</strong>
       <div className="paper-versions">
         {choices.map(([label, value]) => (
           <label key={label}>
@@ -42,7 +43,7 @@ export function PaperConflict({
         ))}
       </div>
       <label>
-        {ru ? "Итоговый черновик" : "Merged draft"}
+        {t("paper.mergedDraft")}
         <textarea
           data-testid="paper-merged"
           value={merged}
@@ -51,17 +52,13 @@ export function PaperConflict({
           disabled={busy}
         />
       </label>
-      <p>
-        {ru
-          ? "Сохранение заменит черновик на хосте. Для новой ревизии нажмите «Сохранить» в редакторе."
-          : "Saving replaces the host draft. Use Save in the editor to commit a revision."}
-      </p>
+      <p>{t("paper.mergeNote")}</p>
       <div className="p-actions">
         <button data-testid="paper-resolve" disabled={busy} onClick={() => apply(merged)}>
-          {ru ? "Сохранить черновик" : "Save merged draft"}
+          {t("paper.saveMergedDraft")}
         </button>
         <button disabled={busy} onClick={cancel}>
-          {ru ? "Отмена" : "Cancel"}
+          {t("common.cancel")}
         </button>
       </div>
     </section>

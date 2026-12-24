@@ -3,6 +3,7 @@ import { PdfReader } from "./PdfReader.tsx";
 import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
+import type { Translate } from "../i18n/index.ts";
 type Entry = CitationRecord & {
   citationId: string;
   revision: number;
@@ -10,13 +11,15 @@ type Entry = CitationRecord & {
 };
 type Props = {
   projectId: string;
+  t: Translate;
+  /** Only for ZoteroPanel and ComparisonRefresh, until their texts are in the catalog too (UX-10). */
   ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
   replaceSnapshot: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
   refresh: () => void;
 };
-export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
+export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading, openPdf] = useState<{ citationId: string; digest: string; bytes: Uint8Array }>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{ snapshotId: string; sequence: number; label: string }[]>([]);
@@ -110,7 +113,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
   return (
     <details className="paper-library">
       <summary>
-        {ru ? "Источники" : "References"} · {size}
+        {t("paper.references")} · {size}
       </summary>
       <details
         onToggle={e => {
@@ -120,28 +123,18 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
               .catch(e => report(e.message));
         }}
       >
-        <summary>{ru ? "Сравнения A/B" : "A/B comparisons"}</summary>
-        <p>
-          {ru
-            ? "Снимок фиксирует состояние при сравнении. Для финальной публикации обе попытки должны быть приняты до создания снимка."
-            : "Snapshots preserve the comparison at capture time. Both attempts require prior acceptance for final publication."}
-        </p>
-        <p>
-          {ru
-            ? "Для проверки актуальности откройте оба проекта. Исторический снимок сохраняет состояние на дату сравнения."
-            : "Keep both projects open for live checks. Historical snapshots retain the captured state."}
-        </p>
+        <summary>{t("paper.abComparisons")}</summary>
+        <p>{t("paper.snapshotNote")}</p>
+        <p>{t("paper.liveChecksNote")}</p>
         {snapshots.map(s => (
           <div className="p-actions" key={s.snapshotId}>
             <span title={s.snapshotId}>
               {s.label} · #{s.sequence}
             </span>
             <button onClick={() => insert("{{comparison-current:" + s.snapshotId + "}}")}>
-              {ru ? "Вставить с проверкой актуальности" : "Insert with live checks"}
+              {t("paper.insertLive")}
             </button>
-            <button onClick={() => insert("{{comparison:" + s.snapshotId + "}}")}>
-              {ru ? "Вставить как исторический" : "Insert as historical"}
-            </button>
+            <button onClick={() => insert("{{comparison:" + s.snapshotId + "}}")}>{t("paper.insertHistorical")}</button>
             <button
               onClick={async () => {
                 try {
@@ -179,7 +172,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
           }
         }}
       >
-        {ru ? "Скачать библиотеку" : "Download library"} · BibTeX
+        {t("paper.downloadLibrary")} · BibTeX
       </button>
       {native && (
         <ZoteroPanel
@@ -192,16 +185,16 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
         />
       )}
       <details>
-        <summary>{ru ? "Добавить источник" : "Add reference"}</summary>
+        <summary>{t("paper.addReference")}</summary>
         <div className="p-actions">
           <input value={key} placeholder="citeKey" onChange={e => setKey(e.target.value)} />
-          <input value={title} placeholder={ru ? "Название" : "Title"} onChange={e => name(e.target.value)} />
-          <input value={authors} placeholder={ru ? "Авторы" : "Authors"} onChange={e => author(e.target.value)} />
-          <input value={year} placeholder={ru ? "Год" : "Year"} onChange={e => date(e.target.value)} />
+          <input value={title} placeholder={t("common.title")} onChange={e => name(e.target.value)} />
+          <input value={authors} placeholder={t("paper.authors")} onChange={e => author(e.target.value)} />
+          <input value={year} placeholder={t("paper.year")} onChange={e => date(e.target.value)} />
           <input value={doi} placeholder="DOI" onChange={e => identify(e.target.value)} />
           <input placeholder="arXiv ID" value={arxiv} onChange={e => setArxiv(e.target.value)} />
           <button disabled={!key || !title} onClick={() => create({ citeKey: key, title, authors, year, doi, arxiv })}>
-            {ru ? "Добавить" : "Add"}
+            {t("paper.add")}
           </button>
         </div>
         <textarea placeholder="BibTeX" value={text} onChange={e => edit(e.target.value)} />
@@ -214,20 +207,18 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
               edit((await Promise.all(Array.from(e.target.files ?? []).map(f => f.text()))).join("\n"))
             }
           />
-          <button onClick={() => action("import.preview", { text })}>
-            {ru ? "Разобрать BibTeX" : "Preview BibTeX"}
-          </button>
+          <button onClick={() => action("import.preview", { text })}>{t("paper.previewBibtex")}</button>
         </div>
         {incoming.map((c, i) => (
           <p key={i}>
             {c.citeKey} · {c.title} · {c.authors} ({c.year}){" "}
-            <button onClick={() => create(c)}>＋ {ru ? "Импорт" : "Import"}</button>
+            <button onClick={() => create(c)}>＋ {t("common.import")}</button>
           </p>
         ))}
       </details>
       <div className="p-actions">
         <input
-          placeholder={ru ? "Поиск" : "Search"}
+          placeholder={t("common.search")}
           value={search}
           maxLength={512}
           onChange={e => {
@@ -235,23 +226,19 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
             page(0);
           }}
         />
-        <input
-          placeholder={ru ? "Место в источнике, например §5" : "Locator, e.g. §5"}
-          value={locator}
-          onChange={e => locate(e.target.value)}
-        />
+        <input placeholder={t("paper.locatorPlaceholder")} value={locator} onChange={e => locate(e.target.value)} />
       </div>
       {error && <p role="alert">{error}</p>}
       {(total > limit || search) && (
         <div className="p-actions">
           <button disabled={!offset} onClick={() => page(Math.max(0, offset - limit))}>
-            {ru ? "Назад" : "Previous"}
+            {t("common.previous")}
           </button>
           <span role="status">
             {total ? offset + 1 : 0}–{offset + records.length} / {total}
           </span>
           <button disabled={offset + limit >= total} onClick={() => page(offset + limit)}>
-            {ru ? "Далее" : "Next"}
+            {t("common.next")}
           </button>
         </div>
       )}
@@ -260,12 +247,8 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
           <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} · rev {c.revision}
           {(c.doi || c.arxiv) && (
             <details>
-              <summary>{ru ? "Сверить метаданные" : "Compare metadata"}</summary>
-              <p>
-                {ru
-                  ? "Сервис получит только DOI или arXiv ID. Сверка не подтверждает прочтение."
-                  : "Only the DOI or arXiv ID is sent. Reading confirmation is separate."}
-              </p>
+              <summary>{t("paper.compareMetadata")}</summary>
+              <p>{t("paper.metadataNote")}</p>
               <div className="p-actions">
                 {[...(c.doi ? ["Crossref", "DataCite"] : []), ...(c.arxiv ? ["arXiv"] : [])].map(provider => (
                   <button key={provider} disabled={!!pending} onClick={() => verify(c, provider)}>
@@ -282,14 +265,16 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                   {comparison.comparisons.map(x => (
                     <p key={x.field} style={{ overflowWrap: "anywhere" }}>
                       <b>
-                        {ru
-                          ? (
-                              { title: "Название", year: "Год", authors: "Авторы", journal: "Издание" } as Record<
-                                string,
-                                string
-                              >
-                            )[x.field]
-                          : x.field}
+                        {
+                          (
+                            {
+                              title: t("paper.metadataTitle"),
+                              year: t("paper.metadataYear"),
+                              authors: t("paper.metadataAuthors"),
+                              journal: t("paper.metadataJournal"),
+                            } as Record<string, string>
+                          )[x.field]
+                        }
                       </b>
                       {" · "}
                       {x.status === "match" ? "✓ " + x.local : (x.local || "—") + " → " + (x.remote || "—")}
@@ -337,22 +322,22 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                 }
               }}
             >
-              {ru ? "Вложения" : "Attachments"}
+              {t("paper.attachments")}
             </button>
             {materials[c.citationId]?.next != null && (
               <button onClick={() => void loadMaterials(c.citationId, materials[c.citationId]!.next!)}>
-                {ru ? "Далее · заметки и выделения" : "Next notes and highlights"}
+                {t("paper.nextMaterials")}
               </button>
             )}
             {materials[c.citationId]?.items.map(material => (
               <details key={material.attachmentId}>
                 <summary>
-                  {material.kind === "note" ? (ru ? "Заметка" : "Note") : ru ? "Выделение" : "Highlight"} ·{" "}
-                  {material.key} · rev {material.citationRevision}
+                  {material.kind === "note" ? t("paper.materialNote") : t("paper.materialHighlight")} · {material.key} ·
+                  rev {material.citationRevision}
                 </summary>
                 {material.change.page && (
                   <button onClick={() => locate("p. " + material.change.page)}>
-                    {ru ? "Указать страницу" : "Use page"} {material.change.page}
+                    {t("paper.useMaterialPage", { page: material.change.page })}
                   </button>
                 )}
                 <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -361,7 +346,7 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                 {material.change.comment && <p>{material.change.comment}</p>}
               </details>
             ))}
-            {files[c.citationId]?.length === 0 && <span>{ru ? "Нет PDF" : "No PDFs"}</span>}
+            {files[c.citationId]?.length === 0 && <span>{t("paper.noPdfs")}</span>}
             {files[c.citationId]?.map(file => (
               <button
                 key={file.attachmentId}
@@ -395,14 +380,14 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                   }
                 }}
               >
-                {ru ? "Открыть" : "Open"} PDF · rev {file.citationRevision} · {file.pdfDigest.slice(0, 8)}
+                {t("paper.openPdf")} · rev {file.citationRevision} · {file.pdfDigest.slice(0, 8)}
               </button>
             ))}
             <button
               disabled={!location || /[\]\n]/.test(location)}
               onClick={() => insert("[@" + c.citeKey + ", " + location + "]")}
             >
-              {ru ? "Вставить ссылку" : "Insert citation"}
+              {t("paper.insertCitation")}
             </button>
             <button
               disabled={!location || c.read.includes(location)}
@@ -414,13 +399,13 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                 })
               }
             >
-              {ru ? "Подтверждаю прочтение" : "I have read this passage"} {location}
+              {t("paper.confirmReading")} {location}
             </button>
           </div>
           {reading?.citationId === c.citationId && (
             <>
               <div className="p-actions">
-                <button onClick={() => openPdf(undefined)}>{ru ? "Закрыть PDF" : "Close PDF"}</button>
+                <button onClick={() => openPdf(undefined)}>{t("paper.closePdf")}</button>
                 <button
                   onClick={() => {
                     const a = document.createElement("a");
@@ -437,8 +422,8 @@ export function PaperLibrary({ projectId, ru, rpc, insert, refresh, replaceSnaps
                 key={reading.digest}
                 positionKey={JSON.stringify([projectId, reading.digest])}
                 bytes={reading.bytes}
-                ru={ru}
-                onLocate={n => locate((ru ? "с. " : "p. ") + n)}
+                t={t}
+                onLocate={n => locate(t("paper.pageLocator", { page: n }))}
               />
             </>
           )}

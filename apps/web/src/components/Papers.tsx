@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { translate } from "../i18n/index.ts";
+import type { Locale, Translate } from "../i18n/index.ts";
+import { useTranslate } from "../hooks/useTranslate.ts";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { autocompletion } from "@codemirror/autocomplete";
@@ -50,7 +51,7 @@ const fields = ({ title, authors, template, language, text }: any) => ({
 });
 export function Papers({ desk: d }: { desk: any }) {
   const rpc = api(d),
-    ru = d.locale === "ru";
+    t = useTranslate(d.locale);
   const [list, set] = useState<any[]>([]),
     [title, name] = useState(""),
     [err, error] = useState(""),
@@ -68,7 +69,7 @@ export function Papers({ desk: d }: { desk: any }) {
   }, [d.pid, d.current?.key, d.client]);
   async function create(text?: string, filename?: string) {
     const manuscriptId = crypto.randomUUID(),
-      label = title.trim() || filename || (ru ? "Новая рукопись" : "New manuscript");
+      label = title.trim() || filename || t("paper.newManuscript");
     try {
       await rpc("manuscript.document.create", {
         manuscriptId,
@@ -79,10 +80,12 @@ export function Papers({ desk: d }: { desk: any }) {
           text:
             text ??
             (imrad
-              ? (ru
-                  ? ["Введение", "Методы", "Результаты", "Обсуждение"]
-                  : ["Introduction", "Methods", "Results", "Discussion"]
-                )
+              ? [
+                  t("paper.imradIntroduction"),
+                  t("paper.imradMethods"),
+                  t("paper.imradResults"),
+                  t("paper.imradDiscussion"),
+                ]
                   .map(s => "# " + s + "\n\n")
                   .join("")
               : ""),
@@ -98,11 +101,11 @@ export function Papers({ desk: d }: { desk: any }) {
   const a = d.current?.left;
   return (
     <section className="papers" data-testid="papers">
-      <h3>{ru ? "Рукописи" : "Manuscripts"}</h3>
-      <input placeholder={ru ? "Название" : "Title"} value={title} onChange={e => name(e.target.value)} />
+      <h3>{t("paper.manuscripts")}</h3>
+      <input placeholder={t("common.title")} value={title} onChange={e => name(e.target.value)} />
       <div className="p-actions">
         <button data-testid="paper-create" onClick={() => create()}>
-          ＋ {ru ? "Создать" : "Create"}
+          ＋ {t("paper.create")}
         </button>
         <label>
           <input type="checkbox" checked={imrad} onChange={e => outline(e.target.checked)} /> IMRaD
@@ -122,9 +125,9 @@ export function Papers({ desk: d }: { desk: any }) {
       </div>
       {list.map(v => (
         <article key={v.manuscriptId}>
-          <strong>{v.title}</strong> · rev {v.revision} {v.archived && (ru ? "· В архиве" : "· Archived")}
+          <strong>{v.title}</strong> · rev {v.revision} {v.archived && "· " + t("paper.archived")}
           <details>
-            <summary>{ru ? "Управление документом" : "Manage document"}</summary>
+            <summary>{t("paper.manageDocument")}</summary>
             <form
               className="p-actions"
               onSubmit={async e => {
@@ -138,13 +141,13 @@ export function Papers({ desk: d }: { desk: any }) {
                   });
                   if (doc.revision !== v.revision) {
                     await refresh();
-                    throw Error(ru ? "Ревизия изменилась" : "Revision changed");
+                    throw Error(t("paper.revisionChanged"));
                   }
                   const draft = await rpc("manuscript.draft.get", {
                     manuscriptId: v.manuscriptId,
                   });
                   if (draft?.baseDigest === doc.baseDigest && draft.text !== doc.text)
-                    throw Error(ru ? "Сначала сохраните текст" : "Save edits first");
+                    throw Error(t("paper.saveEditsFirst"));
                   const values = {
                     ...fields(doc),
                     title: String(form.get("title")),
@@ -166,18 +169,18 @@ export function Papers({ desk: d }: { desk: any }) {
                 }
               }}
             >
-              <input name="title" required defaultValue={v.title} aria-label={ru ? "Название" : "Title"} />
-              <input name="authors" defaultValue={v.authors} placeholder={ru ? "Авторы" : "Authors"} />
-              <button value="update">{ru ? "Сохранить" : "Save"}</button>
-              <button value="duplicate">{ru ? "Дублировать" : "Duplicate"}</button>
+              <input name="title" required defaultValue={v.title} aria-label={t("common.title")} />
+              <input name="authors" defaultValue={v.authors} placeholder={t("paper.authors")} />
+              <button value="update">{t("common.save")}</button>
+              <button value="duplicate">{t("paper.duplicate")}</button>
               <button value={v.archived ? "restore" : "archive"}>
-                {v.archived ? (ru ? "Восстановить" : "Restore") : ru ? "В архив" : "Archive"}
+                {v.archived ? t("paper.restore") : t("paper.archive")}
               </button>
             </form>
           </details>
           <div className="p-actions">
             <button data-testid={"paper-open-" + v.manuscriptId} onClick={() => openDoc(d, v.manuscriptId, v.title)}>
-              {ru ? "Открыть в центре" : "Open in center"} ↗
+              {t("stand.Openincenter")} ↗
             </button>
             {a?.attemptId && a?.artifactId && a.projectId === d.pid && (
               <button
@@ -190,7 +193,7 @@ export function Papers({ desk: d }: { desk: any }) {
                       manuscriptId: v.manuscriptId,
                     });
                     if (draft?.baseDigest === doc.baseDigest && draft.text !== doc.text)
-                      throw Error(ru ? "Сначала сохраните черновик" : "Save the draft first");
+                      throw Error(t("paper.saveDraftFirst"));
                     await rpc("manuscript.bind", {
                       ...meta(doc),
                       binding: {
@@ -275,19 +278,28 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
   }
   return <div className="p-preview">{render(manuscriptTree(source), 0)}</div>;
 });
+/**
+ * Why the offline build is unavailable. The host's reason is in English; RU gets a translated summary. The EN texts of
+ * these two keys are not shown yet: EN shows the host's reason as it is.
+ */
+function texUnavailable(locale: Locale, t: Translate, reason?: string) {
+  if (locale !== "ru") return reason;
+  return t(reason?.includes("configuration directory") ? "paper.texConfigDenied" : "paper.texUnavailable");
+}
 function PaperPdf({
   projectId,
   v,
   rpc,
-  ru,
+  locale,
   dirty,
 }: {
   v: any;
   rpc: RPC;
-  ru: boolean;
+  locale: Locale;
   dirty: boolean;
   projectId: string;
 }) {
+  const t = useTranslate(locale);
   const [status, setStatus] = useState<any>(),
     [working, start] = useState(""),
     [failure, report] = useState(""),
@@ -329,19 +341,11 @@ function PaperPdf({
       <summary data-testid="paper-pdf-toggle">PDF · Tectonic</summary>
       <div className="p-actions">
         <button data-testid="paper-pdf-status" disabled={!!working} onClick={() => perform("status")}>
-          {ru ? "Проверить автономную сборку" : "Check offline compilation"}
+          {t("paper.checkOfflineCompilation")}
         </button>
         {status && (
           <span role="status">
-            {status.available
-              ? ru
-                ? "Доступно"
-                : "Available"
-              : ru
-                ? status.reason?.includes("configuration directory")
-                  ? "AppContainer не разрешает доступ к каталогу конфигурации TeX."
-                  : "Изолированная сборка TeX недоступна."
-                : status.reason}
+            {status.available ? t("paper.texAvailable") : texUnavailable(locale, t, status.reason)}
           </span>
         )}
         {status?.available &&
@@ -352,12 +356,12 @@ function PaperPdf({
               disabled={!!working || dirty || (mode === "final" && !v.allowed)}
               onClick={() => perform(mode)}
             >
-              {ru ? ["Черновик PDF", "Финальный PDF"][i] : ["Draft PDF", "Final PDF"][i]}
+              {[t("paper.draftPdf"), t("paper.finalPdf")][i]}
             </button>
           ))}
-        {working === "status" && <span role="status">{ru ? "Проверка…" : "Checking…"}</span>}
+        {working === "status" && <span role="status">{t("paper.checking")}</span>}
         {working && working !== "status" && (
-          <button onClick={() => rpc("tex.cancel").catch(e => report(e.message))}>{ru ? "Отменить" : "Cancel"}</button>
+          <button onClick={() => rpc("tex.cancel").catch(e => report(e.message))}>{t("common.cancelOperation")}</button>
         )}
         {failure && <span role="alert">{failure}</span>}
         {pdf && (
@@ -371,7 +375,7 @@ function PaperPdf({
           key={pdf.url}
           positionKey={JSON.stringify([projectId, v.manuscriptId, pdf.revision, pdf.mode])}
           bytes={pdf.bytes}
-          ru={ru}
+          t={t}
         />
       )}
     </details>
@@ -380,7 +384,7 @@ function PaperPdf({
 export function Editor({ desk: d }: { desk: any }) {
   const id = d.current.left.digest,
     rpc = api(d),
-    ru = d.locale === "ru",
+    t = useTranslate(d.locale),
     who = { manuscriptId: id };
   const [v, set] = useState<any>(),
     [text, edit] = useState(""),
@@ -432,12 +436,7 @@ export function Editor({ desk: d }: { desk: any }) {
             latest.current = snapshot.text;
             set(snapshot);
             edit(snapshot.text);
-          } else if (!busy)
-            error(
-              ru
-                ? "Появилась новая ревизия. Ваш текст сохранён в редакторе."
-                : "New revision available. Your local text is still in the editor.",
-            );
+          } else if (!busy) error(t("paper.newRevisionAvailable"));
         } catch (e: any) {
           if (!disposed) error(e.message);
         }
@@ -507,7 +506,7 @@ export function Editor({ desk: d }: { desk: any }) {
                           ? [{ label: "{{" + b.kind + ":" + b.key + "}}" }, { label: "{{ref:" + b.key + "}}" }]
                           : [{ label: "{{result:" + b.key + "}}" }],
                       ),
-                      { label: "{{equation:key}}", detail: ru ? "В конце формулы $$…$$" : "At the end of $$…$$" },
+                      { label: "{{equation:key}}", detail: t("paper.equationKeyHint") },
                       ...scan(ctx.state.doc.toString())
                         .filter(t => t.type === "equation")
                         .map(t => ({ label: "{{eqref:" + t.key + "}}" })),
@@ -580,9 +579,9 @@ export function Editor({ desk: d }: { desk: any }) {
     try {
       flush();
       await queue.current;
-      if (dirty.current) throw Error(ru ? "Конфликт сохранения" : "Save conflict");
+      if (dirty.current) throw Error(t("paper.saveConflict"));
       const s = latest.current;
-      if (method !== "revision.save" && s !== v.text) throw Error(ru ? "Сначала сохраните текст" : "Save edits first");
+      if (method !== "revision.save" && s !== v.text) throw Error(t("paper.saveEditsFirst"));
       const res = await rpc("manuscript." + method, {
         ...meta(v),
         ...params,
@@ -601,7 +600,7 @@ export function Editor({ desk: d }: { desk: any }) {
         show("history");
         return;
       }
-      if (latest.current !== s) throw Error(ru ? "Текст изменился во время сохранения" : "Edits changed during save");
+      if (latest.current !== s) throw Error(t("paper.editsChangedDuringSave"));
       await load();
     } catch (e: any) {
       error(e.message);
@@ -619,13 +618,13 @@ export function Editor({ desk: d }: { desk: any }) {
         compare({ base: v.text, local: latest.current, remote, draft });
         return;
       }
-      if (!merge || merge.local !== latest.current) throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      if (!merge || merge.local !== latest.current) throw Error(t("paper.localTextChanged"));
       const saved = await rpc("manuscript.draft.save", {
         ...meta(merge.remote),
         text: merged,
         previous: merge.draft?.fp,
       });
-      if (merge.local !== latest.current) throw Error(ru ? "Изменён локальный текст" : "Local text changed");
+      if (merge.local !== latest.current) throw Error(t("paper.localTextChanged"));
       fp.current = saved.fp;
       dirty.current = false;
       latest.current = merged;
@@ -653,18 +652,13 @@ export function Editor({ desk: d }: { desk: any }) {
       <div className="p-actions">
         <strong>{v.title}</strong>
         <small>
-          {v.revision === 0
-            ? ru
-              ? "Импорт · сохраните первую версию"
-              : "Imported · save first revision"
-            : "rev " + v.revision}{" "}
-          {text !== v.text ? "●" : "✓"}
+          {v.revision === 0 ? t("paper.importedUnsaved") : "rev " + v.revision} {text !== v.text ? "●" : "✓"}
         </small>
         <button disabled={busy} data-testid="paper-save" onClick={() => save.current()}>
-          {ru ? "Сохранить" : "Save"}
+          {t("common.save")}
         </button>
         <select
-          aria-label={translate(d.locale, "paper.templateLabel")}
+          aria-label={t("paper.templateLabel")}
           value={v.template}
           onChange={e =>
             act("document.update", {
@@ -682,15 +676,15 @@ export function Editor({ desk: d }: { desk: any }) {
           projectId={d.pid}
           key={id}
           v={v}
-          ru={ru}
+          locale={d.locale}
           rpc={rpc}
           dirty={v.revision === 0 || text !== v.text || busy}
         />
         <details>
-          <summary>{ru ? "Выгрузить исходник" : "Download source"}</summary>
+          <summary>{t("paper.downloadSource")}</summary>
           {["draft", "final"].map(group => (
             <div key={group} className="p-actions">
-              {group === "draft" ? (ru ? "Черновик" : "Draft") : ru ? "Финал" : "Final"}
+              {group === "draft" ? t("paper.draft") : t("paper.final")}
               {(window as any).adeptDesktop?.library &&
                 [false, true].map(includePdf => (
                   <button
@@ -704,7 +698,7 @@ export function Editor({ desk: d }: { desk: any }) {
                           mode: group,
                           includePdf,
                         });
-                        if (receipt) error((ru ? "Сохранено · " : "Saved · ") + receipt.publicationId.slice(0, 12));
+                        if (receipt) error(t("paper.published", { id: receipt.publicationId.slice(0, 12) }));
                       } catch (e: any) {
                         error(e.message);
                       } finally {
@@ -712,7 +706,7 @@ export function Editor({ desk: d }: { desk: any }) {
                       }
                     }}
                   >
-                    {ru ? "Каталог" : "Folder"}
+                    {t("paper.folder")}
                     {includePdf ? " + PDF" : ""}
                   </button>
                 ))}
@@ -733,7 +727,7 @@ export function Editor({ desk: d }: { desk: any }) {
         {outline.headings.length > 0 && (
           <select
             value=""
-            aria-label={ru ? "Оглавление" : "Contents"}
+            aria-label={t("paper.contents")}
             disabled={deferredText !== text}
             style={{ maxWidth: "min(14rem,100%)" }}
             onChange={event => {
@@ -745,7 +739,7 @@ export function Editor({ desk: d }: { desk: any }) {
             }}
           >
             <option value="">
-              {ru ? "Оглавление" : "Contents"} · {outline.headings.length}
+              {t("paper.contents")} · {outline.headings.length}
             </option>
             {outline.headings.map(h => (
               <option value={h.at} key={h.at}>
@@ -756,7 +750,7 @@ export function Editor({ desk: d }: { desk: any }) {
         )}
         {["source", "both", "preview", "history"].map((k, i) => (
           <button key={k} aria-pressed={mode === k} onClick={() => (k === "history" ? act("revision.list") : show(k))}>
-            {(ru ? ["Исходник", "Вместе", "Просмотр", "История"] : ["Source", "Split", "Preview", "History"])[i]}
+            {[t("paper.viewSource"), t("paper.viewSplit"), t("paper.viewPreview"), t("paper.viewHistory")][i]}
           </button>
         ))}
       </div>
@@ -765,7 +759,7 @@ export function Editor({ desk: d }: { desk: any }) {
           {err}
           <div className="p-actions">
             <button data-testid="paper-compare-edits" disabled={busy} onClick={() => void reconcile()}>
-              {merge ? (ru ? "Обновить сравнение" : "Refresh comparison") : ru ? "Сравнить правки" : "Compare edits"}
+              {merge ? t("paper.refreshComparison") : t("paper.compareEdits")}
             </button>
             <button
               onClick={() => {
@@ -776,14 +770,14 @@ export function Editor({ desk: d }: { desk: any }) {
                 setTimeout(() => URL.revokeObjectURL(link.href), 1000);
               }}
             >
-              {ru ? "Скачать локальный текст" : "Download local text"}
+              {t("paper.downloadLocalText")}
             </button>
           </div>
         </div>
       )}
       {merge && (
         <PaperConflict
-          ru={ru}
+          t={t}
           snapshot={merge}
           busy={busy}
           apply={value => void reconcile(value)}
@@ -794,7 +788,7 @@ export function Editor({ desk: d }: { desk: any }) {
         d.projects.some((p: any) => p.projectId === d.pid && p.linkedManuscriptLab) &&
         v.bindings[0] && (
           <div className="p-actions">
-            <strong>{ru ? "Учебный сценарий" : "Teaching example"}</strong>
+            <strong>{t("paper.teachingExample")}</strong>
             {v.bindings[0].attemptId === "R1" && v.bindings[0].status === "current" && (
               <button
                 data-testid="lab-edit"
@@ -813,7 +807,7 @@ export function Editor({ desk: d }: { desk: any }) {
                   }
                 }}
               >
-                {ru ? "Изменить жёсткость" : "Change stiffness"} · 4 → 9 N/m
+                {t("paper.changeStiffness")} · 4 → 9 N/m
               </button>
             )}
             {v.bindings[0].status === "stale" && (
@@ -835,35 +829,23 @@ export function Editor({ desk: d }: { desk: any }) {
                   }
                 }}
               >
-                {ru ? "Пересчитать" : "Recalculate"} · R2
+                {t("paper.recalculate")} · R2
               </button>
             )}
             {v.bindings[0].status === "candidate_pending" && (
               <button data-testid="lab-review" onClick={() => d.openAttempt("R2")}>
-                {ru ? "Проверить R2 в инспекторе" : "Review R2 in Evidence"} →
+                {t("paper.reviewR2")} →
               </button>
             )}
-            {v.bindings[0].status === "update_available" && (
-              <span>
-                {ru
-                  ? "Сравните предложения замены под редактором."
-                  : "Review the proposed replacements below the editor."}
-              </span>
-            )}
-            {v.bindings[0].attemptId === "R2" && (
-              <span>
-                {ru
-                  ? "Рукопись обновлена. Проверьте замечания перед экспортом."
-                  : "Manuscript updated. Check remaining issues before export."}
-              </span>
-            )}
+            {v.bindings[0].status === "update_available" && <span>{t("paper.reviewReplacements")}</span>}
+            {v.bindings[0].attemptId === "R2" && <span>{t("paper.manuscriptUpdated")}</span>}
           </div>
         )}
       <PaperLibrary
         key={v.manuscriptId}
         replaceSnapshot={(from, to, mode, freeze) => {
           const editor = cm.current;
-          if (!editor || busy) throw Error(ru ? "Редактор занят" : "Editor busy");
+          if (!editor || busy) throw Error(t("paper.editorBusy"));
           const changes = scan(editor.state.doc.toString())
             .filter(t => t.type === mode && t.key === from)
             .map(t => ({
@@ -876,7 +858,8 @@ export function Editor({ desk: d }: { desk: any }) {
         }}
         projectId={d.pid}
         rpc={rpc}
-        ru={ru}
+        t={t}
+        ru={d.locale === "ru"}
         refresh={() => {
           if (latest.current === v.text) void load();
         }}
@@ -894,14 +877,14 @@ export function Editor({ desk: d }: { desk: any }) {
         {mode === "history" &&
           history.map(h => (
             <button key={h.revision} onClick={() => act("revision.restore", { revision: h.revision })}>
-              {ru ? "Восстановить" : "Restore"} rev {h.revision} · {h.action}
+              {t("paper.restore")} rev {h.revision} · {h.action}
             </button>
           ))}
       </div>
       <small className="paper-counts">
-        {ru ? "Слов" : "Words"} {outline.words} · {ru ? "Рисунков" : "Figures"} {outline.figures} ·{" "}
-        {ru ? "Таблиц" : "Tables"} {outline.tables} · {ru ? "Цитирований" : "Citations"} {outline.citations}
-        {text === v.text && " · " + (ru ? "Замечаний " : "Issues ") + v.issues.length}
+        {t("paper.wordCount", { count: outline.words })} · {t("paper.figureCount", { count: outline.figures })} ·{" "}
+        {t("paper.tableCount", { count: outline.tables })} · {t("paper.citationCount", { count: outline.citations })}
+        {text === v.text && " · " + t("paper.issueCount", { count: v.issues.length })}
       </small>
       <div className="p-actions">
         {v.bindings.some((b: any) => b.status === "update_available") && (
@@ -914,7 +897,7 @@ export function Editor({ desk: d }: { desk: any }) {
               })
             }
           >
-            {ru ? "Предложить все замены" : "Propose all updates"}
+            {t("paper.proposeAllUpdates")}
           </button>
         )}
         {v.proposals.length > 0 && (
@@ -927,7 +910,7 @@ export function Editor({ desk: d }: { desk: any }) {
               })
             }
           >
-            {ru ? "Подтвердить все замены" : "Confirm all updates"} ({v.proposals.length})
+            {t("paper.confirmAllUpdates")} ({v.proposals.length})
           </button>
         )}
       </div>
@@ -940,15 +923,13 @@ export function Editor({ desk: d }: { desk: any }) {
               <>
                 {" "}
                 → {next.attemptId} · {next.value}
-                <button onClick={() => act("acceptUpdate", { key: b.key })}>{ru ? "Подтвердить" : "Confirm"}</button>
-                <button onClick={() => act("keepPrevious", { key: b.key })}>
-                  {ru ? "Оставить прежнее" : "Keep previous"}
-                </button>
+                <button onClick={() => act("acceptUpdate", { key: b.key })}>{t("common.confirm")}</button>
+                <button onClick={() => act("keepPrevious", { key: b.key })}>{t("paper.keepPrevious")}</button>
               </>
             )}
             {b.reviewEventId && !b.historical && (
               <details>
-                <summary>{ru ? "Историческая ссылка" : "Historical reference"}</summary>
+                <summary>{t("paper.historicalReference")}</summary>
                 <form
                   className="p-actions"
                   onSubmit={e => {
@@ -959,15 +940,13 @@ export function Editor({ desk: d }: { desk: any }) {
                     });
                   }}
                 >
-                  <input name="reason" required placeholder={ru ? "Основание" : "Reason"} />
-                  <button disabled={busy}>{ru ? "Сохранить как историческую" : "Mark historical"}</button>
+                  <input name="reason" required placeholder={t("paper.reason")} />
+                  <button disabled={busy}>{t("paper.markHistorical")}</button>
                 </form>
               </details>
             )}
             {b.status === "update_available" && (
-              <button onClick={() => act("proposeUpdate", { key: b.key })}>
-                {ru ? "Предложить замену" : "Propose update"}
-              </button>
+              <button onClick={() => act("proposeUpdate", { key: b.key })}>{t("paper.proposeUpdate")}</button>
             )}
           </div>
         );
@@ -988,13 +967,11 @@ export function Editor({ desk: d }: { desk: any }) {
               ⚠ {e.code} · {e.label}
             </button>
             {e.code === "CITATION_CONFLICT" && (
-              <button onClick={() => act("citation.refresh", { at: e.at })}>
-                {ru ? "Привязать текущую версию" : "Bind current version"}
-              </button>
+              <button onClick={() => act("citation.refresh", { at: e.at })}>{t("paper.bindCurrentVersion")}</button>
             )}
             {e.code === "UNBOUND_NUMBER" && v.verifiedLocators?.length > 0 && (
               <select
-                aria-label={(ru ? "Источник числа " : "Source for ") + e.label}
+                aria-label={t("paper.numberSource", { number: e.label })}
                 disabled={busy}
                 value=""
                 onChange={event => {
@@ -1006,7 +983,7 @@ export function Editor({ desk: d }: { desk: any }) {
                     });
                 }}
               >
-                <option value="">{ru ? "Связать с цитатой…" : "Link to citation…"}</option>
+                <option value="">{t("paper.linkToCitation")}</option>
                 {v.verifiedLocators.map((s: any) => (
                   <option key={s.at} value={s.at}>
                     @{s.key} · {s.locator} · {s.at}
@@ -1017,7 +994,7 @@ export function Editor({ desk: d }: { desk: any }) {
             {e.code === "UNBOUND_NUMBER" &&
               ["constant", "example", "structural"].map((role, i) => (
                 <button key={role} onClick={() => act("classify", { role, at: e.at })}>
-                  {ru ? ["Константа", "Пример", "Служебное"][i] : role}
+                  {[t("paper.roleConstant"), t("paper.roleExample"), t("paper.roleStructural")][i]}
                 </button>
               ))}
           </div>
