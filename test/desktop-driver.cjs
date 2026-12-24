@@ -302,6 +302,11 @@ function controls(action, payload) {
     hasTerminalInput: Boolean(document.querySelector(".xterm-helper-textarea")),
     terminalText: byId("terminal-output")?.textContent ?? "",
     streamText: byId("turn-stream")?.textContent ?? "",
+    // Only while the model picker is open.
+    permission: byId("composer-permission")?.value ?? null,
+    permissionsAllowed: Array.from(byId("composer-permission")?.options ?? [])
+      .filter(o => !o.disabled)
+      .map(o => o.value),
     graphText: byId("graph-panel")?.textContent ?? "",
     bodyText: document.body.innerText.slice(0, 600),
     hasReviewModal: Boolean(byId("review-dispatch-modal")),

@@ -187,6 +187,41 @@ try {
     );
     record("thread-session-isolation", { thread2GotNone: t2State.streamText.includes("NONE") });
 
+    // 2a2. The ceiling is lowered and raised again: the composer never shows "auto" for the session that was lowered.
+    const setCeiling = async (mode: string, allowed: string) => {
+      await hostCall(hostDir, "host.config.update", { patch: { maxPermissionCeiling: mode } });
+      return await win.state(s => s.permissionsAllowed.join() === allowed, `ceiling ${mode} in the picker`);
+    };
+    const tag = "KILO-4471-R";
+    const tagCount = (s: { streamText: string }) => s.streamText.split(tag).length - 1;
+    const send = async (value: string) => {
+      await win.run("type", { id: "composer-input", value });
+      await win.run("click", "composer-send");
+    };
+    await win.run("click", "btn-new-thread");
+    await win.state(s => !s.streamText.includes("NONE"), "Switched to empty Thread 3");
+    await win.run("click", "model-picker-trigger");
+    await setCeiling("auto", "supervised,auto-edit,auto");
+    await win.run("select", { id: "composer-permission", value: "auto" });
+    await win.state(s => s.permission === "auto", "auto selected");
+    await send(`[MEM_SET:${tag}]`);
+    await win.state(s => s.hasSendButton && s.streamText.includes("OK"), "the auto session stored the tag");
+    assert.equal((await setCeiling("supervised", "supervised")).permission, "supervised");
+    assert.equal((await setCeiling("auto", "supervised,auto-edit,auto")).permission, "supervised");
+    await send("[MEM_GET]");
+    await win.state(s => s.hasSendButton && tagCount(s) === 2, "the lowered session goes on as supervised");
+    await win.run("select", { id: "composer-permission", value: "auto" });
+    await win.state(s => s.permission === "auto", "auto selected again");
+    await send("[MEM_GET]");
+    await win.state(s => s.hasSendButton && s.streamText.includes("NONE"), "auto is another session, really in auto");
+    const { projects } = await hostCall(hostDir, "host.projects.list");
+    const { sessions } = await hostCall(hostDir, "harness.session.list", {}, projects[0].projectId);
+    const modes = sessions.slice(-2).map((s: { permissionMode: string }) => s.permissionMode);
+    assert.deepEqual(modes, ["supervised", "auto"]);
+    await setCeiling("supervised", "supervised");
+    await win.run("click", "model-picker-trigger");
+    record("composer-shows-real-permission-mode", { modes });
+
     // 2b. Verify Needs You approval card buttons actually work end-to-end (Allow once -> APPROVED:allow_once).
     await win.run("type", { id: "composer-input", value: "[APPROVAL] Verify Needs You Allow once button" });
     await win.run("click", "composer-send");

@@ -1627,6 +1627,13 @@ function AppInner() {
     setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
 
     try {
+      if (!opts.approvedSessionId && sessionRegistryRef.current.hasSessions(originProjectId, originThreadId)) {
+        // The turn must go to a session that really has the mode the composer shows.
+        const { sessions } = await client.request<{
+          sessions: Array<{ sessionId: string; permissionMode: PermissionMode }>;
+        }>("harness.session.list", {}, { projectId: originProjectId });
+        sessionRegistryRef.current.refileThread(originProjectId, originThreadId, sessions);
+      }
       let sid = opts.approvedSessionId ?? sessionRegistryRef.current.getSession(sessionKey);
       if (!sid) {
         const started = await client.request(
