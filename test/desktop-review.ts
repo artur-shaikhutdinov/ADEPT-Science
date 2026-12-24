@@ -408,11 +408,14 @@ try {
 
     // A state reply that arrives after a switch belongs to the project that was left, and must not be shown in this one.
     const main = a.projectId;
-    const shown = (id: string, sequence: string) =>
-      screen().state(x => x.activeProject === id && x.sequence === sequence, sequence + " shown");
     const showRail = async () => {
       if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
       await screen().state(x => x.leftRailVisible, "left rail open");
+    };
+    // The active project is read from the left rail, which a narrow window closes when a project is selected.
+    const shown = async (id: string, sequence: string) => {
+      await showRail();
+      await screen().state(x => x.activeProject === id && x.sequence === sequence, sequence + " shown");
     };
     wire.hooks.before = async () => true;
     let asked = false;
