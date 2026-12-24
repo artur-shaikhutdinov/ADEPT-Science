@@ -9,6 +9,7 @@ import { Project } from "../packages/storage/src/index.ts";
 import { demo } from "../src/science.ts";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import { cli, desktop, hostCall, relay, removeTestDir, until } from "./desktop-fixture.ts";
+import { appendRecord } from "./journal-record.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V01 проект "));
 const archive = path.join(tmp, "baseline.json");
@@ -513,16 +514,17 @@ try {
   });
 
   // FUN-03: projects that were open come back after a host restart; a closed one stays in recents, a deleted
-  // one is reported in the restore notice and is not recreated.
+  // one is reported in the restore notice and is not recreated. So is one that a newer build wrote.
   await scenario("host-restart-restores-projects", async ({ hostDir, projectDir, screen, close, reopen }) => {
     const base = path.dirname(projectDir);
     const roots = {
       second: path.join(base, "second"),
       closed: path.join(base, "closed"),
       gone: path.join(base, "gone"),
+      newer: path.join(base, "newer"),
     };
     const main = (await hostCall(hostDir, "host.projects.open", { root: projectDir })).projectId as string;
-    const ids: Record<keyof typeof roots, string> = { second: "", closed: "", gone: "" };
+    const ids: Record<keyof typeof roots, string> = { second: "", closed: "", gone: "", newer: "" };
     for (const key of Object.keys(roots) as (keyof typeof roots)[]) {
       ids[key] = (await hostCall(hostDir, "host.projects.open", { root: roots[key] })).projectId;
     }
@@ -548,25 +550,39 @@ try {
       s => !s.projectRows.includes(ids.closed) && s.projectRows.includes(ids.second),
       "closed project left the rail",
     );
-    await close();
 
-    const pid = JSON.parse(fs.readFileSync(path.join(hostDir, "ws.json"), "utf8")).pid as number;
-    assert.equal((await cli(hostDir, projectDir, "host-shutdown")).status, 0);
-    await until(
-      async () => {
-        try {
-          process.kill(pid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      Boolean,
-      "host stopped",
-    );
-    fs.rmSync(roots.gone, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
-    await ensureHost(hostDir);
-    await reopen();
+    /** Restarts the host and the window; `change` runs while no program has the projects open. */
+    const restart = async (change: () => void) => {
+      await close();
+      const pid = JSON.parse(fs.readFileSync(path.join(hostDir, "ws.json"), "utf8")).pid as number;
+      assert.equal((await cli(hostDir, projectDir, "host-shutdown")).status, 0);
+      await until(
+        async () => {
+          try {
+            process.kill(pid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        },
+        Boolean,
+        "host stopped",
+      );
+      change();
+      await ensureHost(hostDir);
+      await reopen();
+    };
+    await restart(() => {
+      fs.rmSync(roots.gone, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+      const newer = new Project(roots.newer);
+      newer.commit({
+        requestId: "s1",
+        type: "SessionStarted",
+        data: { sessionId: "s1", profileId: "acp:mock", permissionMode: "supervised" },
+      });
+      newer.close();
+      appendRecord(roots.newer, { type: "FromTheFuture" });
+    });
     await medium();
     await showRail();
 
@@ -583,16 +599,20 @@ try {
     assert.ok(!restored.projectRows.includes(ids.gone));
     assert.match(restored.restoreNotice, /gone/);
     assert.match(restored.restoreNotice, /not found/);
+    assert.match(restored.restoreNotice, /newer — saved by a newer version of ADEPT Science/);
 
     await showRail();
     await screen().run("click", "btn-new-thread");
-    const welcome = await screen().state(s => s.recentProjects.length >= 4, "welcome recents");
+    const welcome = await screen().state(s => s.recentProjects.length >= 5, "welcome recents");
     const recent = Object.fromEntries(welcome.recentProjects.map((r: any) => [r.id, r]));
     assert.equal(recent[ids.second]?.open, true);
     assert.equal(recent[ids.closed]?.open, false);
     assert.equal(recent[ids.closed]?.available, true);
     assert.equal(recent[ids.gone]?.available, false);
     assert.equal(recent[ids.gone]?.disabled, true);
+    assert.equal(recent[ids.newer]?.available, true);
+    await screen().run("click", `recent-project-${ids.newer}`);
+    await screen().state(s => /newer version.*Update ADEPT Science/.test(s.alert ?? ""), "newer project explained");
 
     // A closed recent reopens on click; the notice can be dismissed.
     await screen().run("click", `recent-project-${ids.closed}`);
@@ -603,8 +623,19 @@ try {
     const list = await hostCall(hostDir, "host.projects.list");
     assert.deepEqual(
       list.restore.skipped.map((x: any) => [x.projectId, x.code]),
-      [[ids.gone, "PROJECT_NOT_FOUND"]],
+      [
+        [ids.gone, "PROJECT_NOT_FOUND"],
+        [ids.newer, "PROJECT_TOO_NEW"],
+      ],
     );
+    // The window opens this project at startup. Without it the window is still connected and shows another one.
+    await restart(() => appendRecord(projectDir, { type: "FromTheFuture" }));
+    const without = await screen().state(
+      s => /newer version/.test(s.alert ?? "") && s.projectRows.includes(ids.second),
+      "window without its first project",
+    );
+    assert.ok(!without.projectRows.includes(main));
+    assert.ok(!without.status.some((text: string) => text.includes("Reconnecting")));
     record({
       scenario: "host-restart-restores-projects",
       restored: restored.projectRows,

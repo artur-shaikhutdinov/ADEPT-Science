@@ -354,6 +354,9 @@ const VALID_OUTCOMES: ReadonlySet<string> = new Set(["completed", "failed", "can
 const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "cancelled", "failed", "stop_unconfirmed"]);
 const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["allow-once", "allow-session", "deny", "revoked"]);
 
+/** An event that this build does not know. In a journal with valid checksums it comes from a newer build. */
+export class UnknownEventError extends Error {}
+
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
@@ -748,7 +751,7 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       break;
     }
     default:
-      throw Error("Unknown event type " + e.type);
+      throw new UnknownEventError("unknown event type " + e.type);
   }
 }
 

@@ -85,6 +85,8 @@ const TERMINAL_CONFLICT_CODES = new Set([
   "PROJECT_MISMATCH",
 ]);
 
+const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
+
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
     const v = window.localStorage.getItem(key);
@@ -1139,8 +1141,14 @@ function AppInner() {
 
           let targetProjectId = activeProjectRef.current;
           if (!targetProjectId && cfg.initialProject) {
-            const opened = await client.request("host.projects.open", { root: cfg.initialProject });
-            targetProjectId = opened.projectId;
+            try {
+              const opened = await client.request("host.projects.open", { root: cfg.initialProject });
+              targetProjectId = opened.projectId;
+            } catch (err) {
+              // The host answered, so this is no lost connection: the other projects stay usable.
+              if (!isTooNew(err)) throw err;
+              setAlert(openFailureText(err, cfg.initialProject), null);
+            }
           }
           if (!targetProjectId) {
             const list = await client.request("host.projects.list");
@@ -1987,7 +1995,7 @@ function AppInner() {
       const opened = await client.request("host.projects.open", { root: picked });
       await subscribeToProject(opened.projectId);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(openFailureText(err, picked));
     }
   };
 
@@ -2028,7 +2036,7 @@ function AppInner() {
       });
       await subscribeToProject(opened.projectId);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(openFailureText(err, entry.root));
       await refreshProjectList();
     }
   };
@@ -2079,11 +2087,16 @@ function AppInner() {
     }
   };
 
+  /** The user can act on a project from a newer build, so that failure is translated. */
+  const openFailureText = (err: unknown, root: string): string =>
+    isTooNew(err) ? t("notice.projectTooNew", { name: formatRootName(root) }) : (err as Error).message;
+
   const restoreSkipReason = (code: string): string => {
     if (code === "PROJECT_NOT_FOUND") return t("restore.reasonNotFound");
     if (code === "PROJECT_MISMATCH") return t("restore.reasonMismatch");
     if (code === "PROJECT_LOCKED") return t("restore.reasonLocked");
     if (code === "RESOURCE_LIMIT_EXCEEDED") return t("restore.reasonTimeout");
+    if (code === "PROJECT_TOO_NEW") return t("restore.reasonTooNew");
     return t("restore.reasonOther", { code });
   };
 
