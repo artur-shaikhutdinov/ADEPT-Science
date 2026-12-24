@@ -2085,6 +2085,20 @@ export const hostConfigSchema = z.object({
 
 export type HostConfig = z.infer<typeof hostConfigSchema>;
 
+/**
+ * Why the host started with the default settings although there was a `host-config.json`: it was invalid and is kept as
+ * `file`, or `file` could not be read or moved aside, and then nothing is saved until the host restarts. `error` is the
+ * code of the system error. Never holds anything from the content of the file, which may contain a secret.
+ */
+export type HostConfigProblem =
+  { kind: "moved"; file: string } | { kind: "unreadable" | "unmovable"; file: string; error: string };
+
+export type HostConfigSubscribeResult = {
+  streamId: string;
+  config: HostConfig;
+  configProblem?: HostConfigProblem;
+};
+
 export function defaultHostConfig(now = new Date().toISOString()): HostConfig {
   return {
     meta: {

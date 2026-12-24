@@ -33,6 +33,7 @@ import {
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
+  type HostConfigProblem,
   type KeychainStatus,
   type PermissionMode,
 } from "../../../../packages/contracts/src/browser.ts";
@@ -62,6 +63,7 @@ type Props = {
   modelsByProfile?: Record<string, HarnessModelsResult>;
   diagnosticsByProfile?: Record<string, HarnessDiagnosticRecord | null>;
   hostConfig?: HostConfig | null;
+  hostConfigProblem?: HostConfigProblem | null;
   keychainStatus?: KeychainStatus | null;
   isDesktop?: boolean;
   loadingProfileId?: string | null;
@@ -274,6 +276,17 @@ export function SettingsView(props: Props) {
           </span>
         )}
       </header>
+
+      {props.hostConfigProblem && (
+        <div
+          role="status"
+          className="banner warn"
+          style={{ margin: "6px 12px", overflowWrap: "anywhere" }}
+          data-testid="settings-config-problem"
+        >
+          {t(`settings.configProblem.${props.hostConfigProblem.kind}`, props.hostConfigProblem)}
+        </div>
+      )}
 
       <div className="settings-body">
         <nav className="settings-nav" role="tablist" aria-orientation="vertical" aria-label={t("settings.title")}>

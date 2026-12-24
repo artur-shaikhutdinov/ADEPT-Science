@@ -13,6 +13,8 @@ import {
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
+  type HostConfigProblem,
+  type HostConfigSubscribeResult,
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
@@ -241,6 +243,7 @@ function AppInner() {
   >({});
   const [hostConfig, setHostConfig] = React.useState<HostConfig | null>(null);
   const hostConfigRef = React.useRef<HostConfig | null>(null);
+  const [hostConfigProblem, setHostConfigProblem] = React.useState<HostConfigProblem | null>(null);
   const [agreePlanFirst, setAgreePlanFirst] = React.useState(false);
   const [keychainStatus, setKeychainStatus] = React.useState<KeychainStatus | null>(null);
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
@@ -1112,7 +1115,7 @@ function AppInner() {
             client.request<{ items: InboxItem[] }>("host.inbox.subscribe"),
             client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"),
             client.request("project.notebook").catch(() => []),
-            client.request<{ streamId: string; config: HostConfig }>("host.config.subscribe").catch(() => null),
+            client.request<HostConfigSubscribeResult>("host.config.subscribe").catch(() => null),
             client.request<KeychainStatus>("keychain.status").catch(() => null),
             client
               .request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>("harness.diagnostics.list")
@@ -1124,6 +1127,8 @@ function AppInner() {
           setHarnesses(profs);
           if (kcStatus) setKeychainStatus(kcStatus);
           if (diagRes?.diagnostics) setDiagnosticsByProfile(diagRes.diagnostics);
+
+          setHostConfigProblem(cfgSub?.configProblem ?? null);
 
           // Idempotent one-time migration of legacy localStorage reviewer/language prefs to HostConfig
           if (cfgSub?.config) {
@@ -2672,6 +2677,7 @@ function AppInner() {
           modelsByProfile={modelsByProfile}
           diagnosticsByProfile={diagnosticsByProfile}
           hostConfig={hostConfig}
+          hostConfigProblem={hostConfigProblem}
           keychainStatus={keychainStatus}
           isDesktop={bootstrapRef.current?.clientKind === "desktop"}
           loadingProfileId={loadingProfileId}

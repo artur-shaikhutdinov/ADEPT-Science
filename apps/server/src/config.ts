@@ -7,6 +7,7 @@ import {
   ServiceError,
   type HarnessDiagnosticRecord,
   type HostConfig,
+  type HostConfigProblem,
   type PermissionMode,
   type ProfileCredentialGrant,
   type ProfileModelDefault,
@@ -55,6 +56,8 @@ export function moveInvalidAside(filePath: string, at = new Date().toISOString()
   return kept;
 }
 
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "unknown error";
+
 /**
  * Host-persisted configuration store with optimistic revision control (`expectedRevision`)
  * and trusted-local enforcement for security-sensitive policy elevations.
@@ -65,8 +68,7 @@ export function moveInvalidAside(filePath: string, at = new Date().toISOString()
 export class HostConfigStore {
   private readonly filePath: string;
   private config: HostConfig;
-  /** Why the file on disk must stay as it is: it could not be read, or not be moved aside. Every save fails with it. */
-  private keepFile: string | null = null;
+  private loadProblem: HostConfigProblem | null = null;
 
   constructor(hostDir: string) {
     this.filePath = path.join(path.resolve(hostDir), "host-config.json");
@@ -77,14 +79,18 @@ export class HostConfigStore {
     return this.filePath;
   }
 
+  /** Why the file on disk was not used at the start; null when it was, or when there is none. */
+  get problem(): HostConfigProblem | null {
+    return this.loadProblem;
+  }
+
   private load(): HostConfig {
     let raw: string;
     try {
       raw = fs.readFileSync(this.filePath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.keepFile = `host-config.json could not be read: ${(error as Error).message}`;
-      }
+      const code = errorCode(error);
+      if (code !== "ENOENT") this.loadProblem = { kind: "unreadable", file: this.filePath, error: code };
       return defaultHostConfig();
     }
     try {
@@ -94,19 +100,21 @@ export class HostConfigStore {
       // Not JSON: invalid too.
     }
     try {
-      moveInvalidAside(this.filePath);
+      this.loadProblem = { kind: "moved", file: moveInvalidAside(this.filePath) };
     } catch (error) {
-      this.keepFile = `host-config.json is invalid and could not be moved aside: ${(error as Error).message}`;
+      this.loadProblem = { kind: "unmovable", file: this.filePath, error: errorCode(error) };
     }
     return defaultHostConfig();
   }
 
   /** Saves first: a config that could not be saved must not apply in memory, where the host reads its policy. */
   private replace(next: HostConfig) {
-    if (this.keepFile) {
+    const problem = this.loadProblem;
+    if (problem && problem.kind !== "moved") {
+      const what = problem.kind === "unreadable" ? "could not be read" : "is invalid and could not be moved aside";
       throw new ServiceError(
         "SERVICE_ERROR",
-        `The settings were not saved, so that the file on disk is not overwritten. ${this.keepFile}. Repair or remove it and restart the host.`,
+        `The settings were not saved, so that the file on disk is not overwritten. ${problem.file} ${what}: ${problem.error}. Repair or remove it and restart the host.`,
       );
     }
     writeAtomicJson(this.filePath, next);
