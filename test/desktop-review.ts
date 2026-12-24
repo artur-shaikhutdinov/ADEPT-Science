@@ -405,6 +405,34 @@ try {
     const a = (await cli(hostDir, projectDir, "inspect")).value;
     assert.equal(a.sequence, 19);
     assert.equal(a.attempts.find((x: any) => x.id === "R2").review, "pending");
+
+    // A state reply that arrives after a switch belongs to the project that was left, and must not be shown in this one.
+    const main = a.projectId;
+    const shown = (id: string, sequence: string) =>
+      screen().state(x => x.activeProject === id && x.sequence === sequence, sequence + " shown");
+    const showRail = async () => {
+      if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+      await screen().state(x => x.leftRailVisible, "left rail open");
+    };
+    wire.hooks.before = async () => true;
+    let asked = false;
+    const left = Promise.withResolvers<void>();
+    wire.hooks.after = async (r, _res, src) => {
+      if (src === "ws" && r.method === "project.inspect" && r.meta?.projectId === main) {
+        asked = true;
+        await left.promise;
+      }
+      return true;
+    };
+    await showRail();
+    await screen().run("click", `project-select-${main}`);
+    await until(async () => asked, Boolean, "state of the first project requested");
+    await showRail();
+    await screen().run("click", `project-select-${opened.projectId}`);
+    await shown(opened.projectId, "Event 0");
+    left.resolve();
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal((await screen().run("read")).sequence, "Event 0", "the late reply of the first project is not shown");
     record({ scenario: "switch", sends: submits, notice: s.status });
   });
 

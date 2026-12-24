@@ -559,9 +559,11 @@ function AppInner() {
       client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
       client.request("host.projects.list"),
     ]);
+    applyProjectList(projList);
+    // The user may have switched project meanwhile: a late reply must not show this project's results in that one.
+    if (activeProjectRef.current !== projectId) return;
     setSummary(sum);
     setGraph(gSnap);
-    applyProjectList(projList);
     setLastSyncedAt(new Date().toISOString());
     seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
 
