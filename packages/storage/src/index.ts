@@ -1274,6 +1274,11 @@ export class Project {
     return compareAttempts(this.state, leftAttemptId, rightAttemptId, leftInput, rightInput);
   }
 
+  /** Whether the journal has an event with this request ID, so that a command with other data under it would be refused. */
+  hasRequest(requestId: string): boolean {
+    return this.state.requests.has(requestId);
+  }
+
   receipt(projectId: unknown, requestId: unknown): Receipt | null {
     this.assertHealthy();
     this.checkProject(projectId);

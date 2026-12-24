@@ -245,6 +245,8 @@ function normalizeEntry(p: string): string {
 
 /** The pause before another start when the lock of the folder is held. */
 const LOCK_RETRY_MS = 500;
+/** How long to wait after the daemon ended: its error message can still be on the way, or another host may answer. */
+const EXIT_GRACE_MS = 1000;
 
 export async function ensureHost(hostDir?: string): Promise<string> {
   const dir = resolveHostDir(hostDir);
@@ -288,6 +290,8 @@ export async function ensureHost(hostDir?: string): Promise<string> {
 
   let startupError = "";
   let retryAt = Infinity;
+  /** Set when the daemon ended before it answered. Nobody else starts one for this client, so it stops waiting then. */
+  let ended: { at: number; how: string } | undefined;
   const startDaemon = () => {
     retryAt = Infinity;
     const child = spawn(process.execPath, [expectedEntry, dir], {
@@ -303,8 +307,9 @@ export async function ensureHost(hostDir?: string): Promise<string> {
       if (typeof m === "string") startupError = m;
     });
     // The holder of the lock is either about to answer below, or it is stopping and the next daemon can take over.
-    child.on("exit", code => {
+    child.on("exit", (code, signal) => {
       if (code === DAEMON_EXIT.locked) retryAt = performance.now() + LOCK_RETRY_MS;
+      else ended = { at: performance.now(), how: signal ?? `exit code ${code}` };
     });
     child.unref();
     child.channel?.unref();
@@ -322,6 +327,9 @@ export async function ensureHost(hostDir?: string): Promise<string> {
       return dir;
     } catch {
       await wait(50);
+    }
+    if (ended && performance.now() >= ended.at + EXIT_GRACE_MS) {
+      throw Error(`The ADEPT host in ${dir} ended during its start (${ended.how})`);
     }
     if (performance.now() >= retryAt) startDaemon();
   }

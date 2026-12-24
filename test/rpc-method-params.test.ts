@@ -9,6 +9,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { ApprovalHistoryItem, RpcMethod, ServiceError } from "../packages/contracts/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, seedPlans, seedResults, seedTurn, STEPS, type Meta, type TestContext } from "./rpc-fixture.ts";
@@ -90,7 +92,7 @@ test("host.projects.open: root, mustExist and expectedProjectId", async t => {
     ["expectedProjectId, no project", { root: at("n4"), expectedProjectId: "x" }, undefined, "PROJECT_NOT_FOUND"],
     ["another project is open there", { root, expectedProjectId: "x" }, undefined, "PROJECT_MISMATCH"],
     ["mustExist, no project", { root: at("n5"), mustExist: true }, undefined, "PROJECT_NOT_FOUND"],
-    ["root with a NUL byte", { root: "a\0b" }, undefined, "SERVICE_ERROR"],
+    ["root with a NUL byte", { root: at("a\0b") }, undefined, "SERVICE_ERROR"],
     ["root is a file", { root: file }, undefined, "SERVICE_ERROR"],
     ["null mustExist", { root: at("made-null"), mustExist: null }, undefined, "ok"],
     ["mustExist of another type", { root: at("n6"), mustExist: "true" }, undefined, "INVALID_REQUEST"],
@@ -101,6 +103,35 @@ test("host.projects.open: root, mustExist and expectedProjectId", async t => {
     send("host.projects.open", { root, expectedProjectId: 5 }),
     /expectedProjectId must be a string/,
   );
+});
+
+test("host.projects.open: a root that depends on the working directory of the host is refused", async t => {
+  const { base, root, projectId, send } = await fixture(t);
+  const here = path.relative(process.cwd(), root);
+  // On another drive there is no relative path to the project.
+  const byCwd = path.isAbsolute(here) ? [] : [here];
+  const byDrive = process.platform === "win32" ? [root.slice(2), root.slice(2).replaceAll("\\", "/"), "C:proj"] : [];
+  // With mustExist, a host that accepts one of them creates nothing.
+  for (const relative of ["proj", "./proj", "..", projectId, ...byCwd, ...byDrive]) {
+    await assert.rejects(send("host.projects.open", { root: relative, mustExist: true }), (err: ServiceError) => {
+      assert.equal(err.failure.code, "INVALID_REQUEST", relative);
+      assert.match(err.failure.message, /^root path must be an absolute path/, relative);
+      return true;
+    });
+  }
+
+  // The CLI resolves its argument from its own working directory. Where a method takes the project, its ID still works.
+  const cli = async (...args: string[]) => {
+    const file = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+    const env = { ...process.env, ADEPT_HOST_DIR: path.join(base, "host") };
+    return JSON.parse(
+      (await promisify(childProcess.execFile)(process.execPath, [file, ...args], { cwd: base, env })).stdout,
+    );
+  };
+  assert.equal((await cli("host-open", "proj")).projectId, projectId);
+  assert.equal((await cli("host-close", projectId)).closed, projectId);
+  assert.equal((await cli("host-open", "./proj")).projectId, projectId);
+  assert.equal((await cli("host-close", root)).closed, projectId);
 });
 
 test("host.projects.close: the project comes from meta or from params, by ID or by root", async t => {

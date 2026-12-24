@@ -1,3 +1,6 @@
+import type { z } from "zod";
+import { ServiceError } from "../../../packages/contracts/src/index.ts";
+
 /**
  * The params and results of the host RPC methods that are not in the RPC method map yet
  * (`packages/contracts/src/rpc.ts`, R2, #62). They are untyped.
@@ -19,6 +22,15 @@ export type RpcParams = Record<string, any>;
 /** The result of a host RPC method, sent to the client as it is. */
 // oxlint-disable-next-line typescript/no-explicit-any -- method results get a schema per method in R2 (#62)
 export type RpcResult = any;
+
+/** Checks the params of a method that is not in the map with its own schema. A mistake is the client's, as in the map. */
+export function checkedParams<T extends z.ZodType>(schema: T, p: RpcParams): z.output<T> {
+  const parsed = schema.safeParse(p);
+  if (parsed.success) return parsed.data;
+  const { issues } = parsed.error;
+  const field = issues[0].path.join(".");
+  throw new ServiceError("INVALID_REQUEST", (field ? `${field}: ` : "") + issues[0].message, issues);
+}
 
 /**
  * The params, unchecked, for a function that declares the input it expects, where the host hands them on as they

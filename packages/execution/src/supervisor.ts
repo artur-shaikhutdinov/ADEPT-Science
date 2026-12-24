@@ -16,7 +16,7 @@ import {
 } from "../../contracts/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
-import { captureFrozenSnapshot, cleanupDirectory, isFullPath, materializeSnapshot } from "./snapshot.ts";
+import { assertFullPath, captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
@@ -31,6 +31,8 @@ import {
 } from "./resource-scope.ts";
 
 const CHUNK_FLUSH_BYTES = 32 * 1024;
+/** The longest working directory of a new process on Windows: MAX_PATH without the last backslash and the final zero. */
+const WINDOWS_MAX_CWD = 258;
 /** How long a cancelled run may take to end by itself before it is killed. */
 const CANCEL_GRACE_MS = 2500;
 
@@ -199,6 +201,15 @@ export class ScriptSupervisor {
     if (process.platform === "win32" && /[^.]\.$/.test(attemptId)) {
       throw new ServiceError("INVALID_REQUEST", "attemptId must not end with a dot on Windows", { attemptId });
     }
+    // The run starts in out/. Windows starts no process in a longer path, and the failed start could end the host.
+    const excess = path.join(this.attemptsRoot, attemptId, "out").length - WINDOWS_MAX_CWD;
+    if (process.platform === "win32" && excess > 0) {
+      throw new ServiceError(
+        "INVALID_REQUEST",
+        `The path of the attempt folder is ${excess} characters too long for Windows; use a shorter attemptId or a project folder with a shorter path`,
+        { attemptId },
+      );
+    }
   }
 
   hasActive(): boolean {
@@ -345,12 +356,7 @@ export class ScriptSupervisor {
     this.project.assertHealthy();
     const spec = validateScriptRunSpec(rawSpec);
     const grant = normalizeSandboxGrant(spec.grant);
-    // The client does not know the working directory of the host, so a relative path would name a folder by accident.
-    if (workspaceOverride !== undefined && !isFullPath(workspaceOverride)) {
-      const rule =
-        process.platform === "win32" ? "an absolute path with a drive or a network share" : "an absolute path";
-      throw new ServiceError("INVALID_REQUEST", `workspaceRoot must be ${rule}`);
-    }
+    if (workspaceOverride !== undefined) assertFullPath("workspaceRoot", workspaceOverride);
     const wsRoot = path.resolve(workspaceOverride ?? this.workspaceRoot);
 
     // Guard against silently relaunching an uncertain, active, or previously used attempt ID.
@@ -375,6 +381,11 @@ export class ScriptSupervisor {
     }
 
     this.assertOwnFolder(spec.attemptId);
+    // The attempt is new, so an event with this request ID is of another command. The commit below would refuse it too,
+    // but only after the attempt folder and the inputs are on disk.
+    if (this.project.hasRequest(spec.requestId)) {
+      throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict for " + spec.requestId);
+    }
 
     // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
     const snapshot = captureFrozenSnapshot(this.project, wsRoot, spec.entrypointPath, spec.inputPaths ?? []);

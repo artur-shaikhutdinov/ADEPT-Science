@@ -19,6 +19,13 @@ export function isFullPath(value: string, paths: typeof path.posix = path): bool
   return paths.isAbsolute(value) && (paths.sep === "/" || paths.parse(value).root.length > 1);
 }
 
+/** For a path that a client sends: it does not know the working directory of the host. `name` is the field for the error. */
+export function assertFullPath(name: string, value: string) {
+  if (isFullPath(value)) return;
+  const rule = process.platform === "win32" ? "an absolute path with a drive or a network share" : "an absolute path";
+  throw new ServiceError("INVALID_REQUEST", `${name} must be ${rule}`);
+}
+
 function isWithin(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));

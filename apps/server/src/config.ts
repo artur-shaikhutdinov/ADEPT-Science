@@ -48,13 +48,25 @@ export function writeAtomicJson(filePath: string, data: unknown) {
   }
 }
 
+/** Renames a file that cannot be used, so that the next save does not overwrite it. Returns the new path. */
+export function moveInvalidAside(filePath: string, at = new Date().toISOString()): string {
+  const kept = `${filePath}.invalid-${at.replace(/[:.]/g, "-")}`;
+  fs.renameSync(filePath, kept);
+  return kept;
+}
+
 /**
  * Host-persisted configuration store with optimistic revision control (`expectedRevision`)
  * and trusted-local enforcement for security-sensitive policy elevations.
+ *
+ * Without a usable file the host runs with the defaults (supervised). An invalid file is kept as
+ * `host-config.json.invalid-<timestamp>`.
  */
 export class HostConfigStore {
   private readonly filePath: string;
   private config: HostConfig;
+  /** Why the file on disk must stay as it is: it could not be read, or not be moved aside. Every save fails with it. */
+  private keepFile: string | null = null;
 
   constructor(hostDir: string) {
     this.filePath = path.join(path.resolve(hostDir), "host-config.json");
@@ -66,21 +78,37 @@ export class HostConfigStore {
   }
 
   private load(): HostConfig {
-    if (!fs.existsSync(this.filePath)) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.keepFile = `host-config.json could not be read: ${(error as Error).message}`;
+      }
       return defaultHostConfig();
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-      const parsed = hostConfigSchema.safeParse(raw);
+      const parsed = hostConfigSchema.safeParse(JSON.parse(raw));
       if (parsed.success) return parsed.data;
     } catch {
-      // An unreadable or invalid config file falls back to the defaults below (supervised mode).
+      // Not JSON: invalid too.
+    }
+    try {
+      moveInvalidAside(this.filePath);
+    } catch (error) {
+      this.keepFile = `host-config.json is invalid and could not be moved aside: ${(error as Error).message}`;
     }
     return defaultHostConfig();
   }
 
   /** Saves first: a config that could not be saved must not apply in memory, where the host reads its policy. */
   private replace(next: HostConfig) {
+    if (this.keepFile) {
+      throw new ServiceError(
+        "SERVICE_ERROR",
+        `The settings were not saved, so that the file on disk is not overwritten. ${this.keepFile}. Repair or remove it and restart the host.`,
+      );
+    }
     writeAtomicJson(this.filePath, next);
     this.config = next;
   }

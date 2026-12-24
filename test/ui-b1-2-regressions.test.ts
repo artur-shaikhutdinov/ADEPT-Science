@@ -171,3 +171,32 @@ test("PR-B1.2 P1: project.demo is unconditionally rejected on non-sample project
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   }
 });
+
+test("a session that the host lowered is filed under the mode it really has", () => {
+  const reg = new ThreadSessionRegistry();
+  const key = (thread: string, model: string, mode: "supervised" | "auto") =>
+    makeSessionKey("projA", thread, "codex", model, mode);
+  reg.setSession(key("t1", "", "auto"), "lowered");
+  reg.setSession(key("t1", "org::model", "auto"), "lowered-pinned");
+  reg.setSession(key("t2", "", "auto"), "lowered-too");
+  reg.setSession(key("t2", "", "supervised"), "supervised");
+  reg.setSession(key("t3", "", "auto"), "unknown to the host");
+  assert.equal(reg.hasSessions("projA", "t1"), true);
+  assert.equal(reg.hasSessions("projA", "t"), false);
+
+  const sessions = ["lowered", "lowered-pinned", "lowered-too", "supervised"].map(sessionId => ({
+    sessionId,
+    permissionMode: "supervised" as const,
+  }));
+  reg.refileThread("projA", "t1", sessions);
+  assert.equal(reg.getSession(key("t1", "", "auto")), undefined);
+  assert.equal(reg.getSession(key("t1", "", "supervised")), "lowered");
+  assert.equal(reg.getSession(key("t1", "org::model", "supervised")), "lowered-pinned");
+  assert.equal(reg.getSession(key("t2", "", "auto")), "lowered-too", "another thread is not touched");
+
+  reg.refileThread("projA", "t2", sessions);
+  assert.equal(reg.getSession(key("t2", "", "auto")), undefined);
+  assert.equal(reg.getSession(key("t2", "", "supervised")), "supervised", "the session filed there keeps its place");
+  reg.refileThread("projA", "t3", sessions);
+  assert.equal(reg.getSession(key("t3", "", "auto")), "unknown to the host");
+});

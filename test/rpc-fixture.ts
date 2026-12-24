@@ -134,7 +134,8 @@ export function seedResults(project: Project) {
 
 /** Opens a new project seeded by `seed` in a new host. */
 export async function rpcHost(t: TestContext, seed: (project: Project) => void) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-rpc-params-"));
+  // The real path: on macOS the temporary folder is behind a symlink, and a CLI started in it reports the real one.
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adept-rpc-params-")));
   const root = path.join(base, "proj");
   const project = new Project(root);
   seed(project);

@@ -98,12 +98,17 @@ import {
 } from "./handlers/shared.ts";
 import { settingsHandlers } from "./handlers/settings.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
-import { forwardParams, type RpcParams } from "./rpc-params.ts";
+import { checkedParams, forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { runSandboxedScriptOnce, sandboxedRunError, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import {
+  assertFullPath,
+  runSandboxedScriptOnce,
+  sandboxedRunError,
+  ScriptSupervisor,
+} from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -943,6 +948,7 @@ export class HostServer {
       };
     },
     "host.projects.open": ({ root, mustExist, expectedProjectId }) => {
+      assertFullPath("root path", root);
       let rt: ProjectRuntime;
       try {
         rt = this.openProject(root, { mustExist: mustExist === true, expectedProjectId });
@@ -1570,13 +1576,13 @@ export class HostServer {
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project, req.method, p, requestId, conn.transport === "ipc");
     if (req.method === "library.search" && p.limit !== undefined) {
-      const input = pageInput.parse(p);
+      const input = checkedParams(pageInput, p);
       const project = this.requireProject(projectId).project;
       if (input.search.trim()) await prepareLibrarySearch(project);
       return paperRpc(project, req.method, input);
     }
     if (req.method === "citation.verify") {
-      const { citationId, expectedRevision, provider } = metadataRequest.parse(p);
+      const { citationId, expectedRevision, provider } = checkedParams(metadataRequest, p);
       const project = this.requireProject(projectId).project;
       const read = () => paperRpc(project, "citation.get", { citationId });
       const source = read();
@@ -2033,7 +2039,7 @@ export class HostServer {
       }
       // --- Research Graph & Provenance (V-04) ---
       case "graph.impact": {
-        const { nodeId } = z.strictObject({ nodeId: z.string().min(1).max(1024) }).parse(p);
+        const { nodeId } = checkedParams(z.strictObject({ nodeId: z.string().min(1).max(1024) }), p);
         const graph = this.requireProject(projectId).project.graphSnapshot();
         if (!graph.nodes.some(n => n.id === nodeId)) throw new ServiceError("INVALID_REQUEST", "Unknown graph node");
         return { projectId, sequence: graph.sequence, nodeId, affected: previewImpact(graph, nodeId) };

@@ -42,6 +42,32 @@ export class ThreadSessionRegistry {
     return this.sessionByKey.delete(key);
   }
 
+  hasSessions(projectId: string, threadId: string): boolean {
+    const prefix = `${projectId}::${threadId}::`;
+    return [...this.sessionByKey.keys()].some(k => k.startsWith(prefix));
+  }
+
+  /**
+   * The host may have lowered a session since it was filed here. File each session of the thread under the mode that the
+   * host reports. A session that is already filed under that mode keeps its place.
+   */
+  refileThread(
+    projectId: string,
+    threadId: string,
+    sessions: ReadonlyArray<{ sessionId: string; permissionMode: PermissionMode }>,
+  ): void {
+    const prefix = `${projectId}::${threadId}::`;
+    const modes = new Map(sessions.map(s => [s.sessionId, s.permissionMode]));
+    for (const [key, sid] of [...this.sessionByKey]) {
+      const mode = modes.get(sid);
+      if (!mode || !key.startsWith(prefix)) continue;
+      const actual = key.slice(0, key.lastIndexOf("::") + 2) + mode;
+      if (actual === key) continue;
+      this.sessionByKey.delete(key);
+      if (!this.sessionByKey.has(actual)) this.sessionByKey.set(actual, sid);
+    }
+  }
+
   deleteByThread(projectId: string, threadId: string): string[] {
     const prefix = `${projectId}::${threadId}::`;
     const removed: string[] = [];

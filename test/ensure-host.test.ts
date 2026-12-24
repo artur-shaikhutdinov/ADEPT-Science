@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { ensureHost, HostClient, HostServer, readHostConnectionInfo } from "../apps/server/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
@@ -59,6 +60,42 @@ test("clients that start a host while the old one still holds the lock get one w
     daemons.filter(running).map(daemon => daemon.pid),
     [pid],
   );
+});
+
+/** Makes every Node process that starts during the test wait before it loads its script, like a slow computer. */
+function slowStart(t: TestContext, dir: string, ms: number) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "slow.mjs");
+  fs.writeFileSync(file, `await new Promise(resolve => setTimeout(resolve, ${ms}));\n`);
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `--import ${pathToFileURL(file).href}`;
+  t.after(() => {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+  });
+}
+
+test("a daemon that is stopped during its start is reported soon, not after the full 30 s", async t => {
+  const { hostDir, daemons } = setUp(t);
+  slowStart(t, path.dirname(hostDir), 60_000);
+  const client = ensureHost(hostDir);
+  client.catch(() => {});
+  while (daemons.length === 0) await pause(10);
+  const stopped = performance.now();
+  daemons[0].kill();
+  await assert.rejects(client, /ended during its start \((SIGTERM|exit code \d+)\)/);
+  assert.ok(performance.now() - stopped < 10_000);
+  assert.equal(daemons.length, 1, "it is not started again: somebody stopped it");
+});
+
+test("a daemon that starts slowly is waited for", async t => {
+  const { hostDir, daemons } = setUp(t);
+  slowStart(t, path.dirname(hostDir), 4_000);
+  await ensureHost(hostDir);
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  assert.equal((await client.request<{ pid: number }>("host.ping")).pid, daemons[0].pid);
+  client.close();
+  assert.equal(daemons.length, 1);
 });
 
 test("an error of the starting host is reported at once, without another try", async t => {
