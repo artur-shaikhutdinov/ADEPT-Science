@@ -17,7 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
-  ApprovalDecision,
+  ClientApprovalDecision,
   HarnessModelsResult,
   HarnessProfile,
   HostRecentProject,
@@ -79,7 +79,7 @@ type Props = {
   /** Approvals of the active thread (UX-02): pending ones with actions, decided ones as records. */
   approvals: ApprovalView[];
   approvalBusy: ReadonlySet<string>;
-  onDecideApproval: (approvalId: string, decision: ApprovalDecision) => void;
+  onDecideApproval: (approvalId: string, decision: ClientApprovalDecision) => void;
   onSelectProject: (projectId: string) => void;
   onOpenProject: () => void;
   /** Selects an open recent, or reopens a closed one (it must still exist). */

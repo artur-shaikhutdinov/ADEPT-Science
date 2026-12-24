@@ -25,17 +25,27 @@ export type HostConfigPatch = {
   languages?: Partial<HostConfig["languages"]>;
 };
 
+/** Replaces the file or, when it throws, leaves the old one as it was. */
 export function writeAtomicJson(filePath: string, data: unknown) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const fd = fs.openSync(tmp, "w", 0o600);
   try {
-    fs.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n", "utf8");
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+    try {
+      fs.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n", "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // The caller needs the first error; the file that stays is never read.
+    }
+    throw error;
   }
-  fs.renameSync(tmp, filePath);
 }
 
 /**
@@ -69,8 +79,10 @@ export class HostConfigStore {
     return defaultHostConfig();
   }
 
-  private save() {
-    writeAtomicJson(this.filePath, this.config);
+  /** Saves first: a config that could not be saved must not apply in memory, where the host reads its policy. */
+  private replace(next: HostConfig) {
+    writeAtomicJson(this.filePath, next);
+    this.config = next;
   }
 
   get(): HostConfig {
@@ -175,8 +187,7 @@ export class HostConfigStore {
     if (!parsed.success) {
       throw new ServiceError("INVALID_REQUEST", "Invalid host configuration patch", parsed.error.issues);
     }
-    this.config = parsed.data;
-    this.save();
+    this.replace(parsed.data);
     return {
       config: this.get(),
       ceilingLowered: PERMISSION_RANK[nextCeiling] < PERMISSION_RANK[prevCeiling],
@@ -231,8 +242,7 @@ export class HostConfigStore {
     if (!parsed.success) {
       throw new ServiceError("INVALID_REQUEST", "Invalid localStorage migration payload", parsed.error.issues);
     }
-    this.config = parsed.data;
-    this.save();
+    this.replace(parsed.data);
     return { migrated: true, config: this.get() };
   }
 }

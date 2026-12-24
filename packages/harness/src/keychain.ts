@@ -7,9 +7,13 @@ import { digest, ServiceError, type KeychainBackendKind } from "../../contracts/
 
 const ENV_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
+/** The message never repeats the input: it may be a secret that was entered in place of the name. */
 export function validateEnvRef(envRef: unknown): string {
   if (typeof envRef !== "string" || !ENV_REF_RE.test(envRef)) {
-    throw new ServiceError("INVALID_REQUEST", "Invalid envRef name: " + String(envRef));
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "envRef must be the name of an environment variable: 1-128 letters, digits and underscores, not starting with a digit",
+    );
   }
   return envRef;
 }

@@ -3,7 +3,7 @@ import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
   PERMISSION_RANK,
-  type ApprovalDecision,
+  type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type ClientOutboxEntry,
   type ComparisonReport,
@@ -632,7 +632,7 @@ function AppInner() {
 
   // One handler for Needs You and the chat card, so both act on the same host approval and are busy together.
   const decideApproval = React.useCallback(
-    (projectId: string, approvalId: string, decision: ApprovalDecision) => {
+    (projectId: string, approvalId: string, decision: ClientApprovalDecision) => {
       const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
       if (!client || approvalBusyRef.current.has(key)) return;

@@ -2,10 +2,14 @@
 // row is one request and its outcome, "ok" or the failure code.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { probeSandbox } from "../packages/execution/src/index.ts";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
+import { isFullPath, probeSandbox } from "../packages/execution/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, type Row } from "./rpc-fixture.ts";
 
@@ -177,6 +181,71 @@ test("exec.run.start: the specification, flat or in `spec`, and the workspace", 
     snapshot.inputs.map(i => i.logicalPath),
     ["a.py"],
   );
+});
+
+test("exec.run.start: a workspace that depends on the working directory of the host is refused", async t => {
+  const { root, meta, send, journal } = await runHost(t);
+  const events = journal().length;
+  const files = () => fs.readdirSync(path.join(root, ".adept"), { recursive: true }).sort();
+  const before = files();
+  // The entrypoint exists in the working directory of this process, which is the host here.
+  const spec = { attemptId: "x", requestId: "x", entrypointPath: "package.json" };
+  assert.ok(fs.existsSync(spec.entrypointPath));
+  const cwd = process.cwd();
+  const { root: drive } = path.parse(cwd);
+  const byDrive = [drive.slice(0, 2), drive.slice(0, 2) + ".", cwd.slice(2), cwd.slice(2).replaceAll("\\", "/")];
+  const relative = [".", "./", "test/..", " " + cwd, ...(process.platform === "win32" ? byDrive : ["C:\\x", "C:/x"])];
+  for (const workspaceRoot of relative) {
+    await assert.rejects(send("exec.run.start", { spec, workspaceRoot }, meta), (err: ServiceError) => {
+      assert.equal(err.failure.code, "INVALID_REQUEST", workspaceRoot);
+      assert.match(err.failure.message, /^workspaceRoot must be an absolute path/, workspaceRoot);
+      return true;
+    });
+  }
+  assert.equal(journal().length, events, "a refused request is not in the journal");
+  assert.deepEqual(files(), before, "a refused request writes nothing");
+});
+
+test("adept run: a relative workspace is resolved from the working directory of the CLI", async t => {
+  const { base, root } = await runHost(t);
+  fs.mkdirSync(path.join(base, "other"));
+  // The attempt was used before, so nothing starts: this answer comes after the check of the workspace.
+  const spec = JSON.stringify({ attemptId: "old", requestId: "q", entrypointPath: "a.py" });
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const env = { ...process.env, ADEPT_HOST_DIR: path.join(base, "host") };
+  const run = promisify(execFile)(process.execPath, [cli, "run", root, spec, "other"], { cwd: base, env });
+  await assert.rejects(run, (err: { stderr: string }) => JSON.parse(err.stderr).code === "ATTEMPT_UNCERTAIN");
+});
+
+test("isFullPath: the same place for every working directory and drive", () => {
+  const rows: [value: string, windows: boolean, posix: boolean][] = [
+    ["C:\\x", true, false],
+    ["c:/x", true, false],
+    ["C:\\", true, false],
+    ["C:\\a\\..\\b", true, false],
+    ["\\\\server\\share", true, false],
+    ["\\\\server\\share\\x", true, false],
+    ["//server/share/x", true, true],
+    ["\\\\?\\C:\\x", true, false],
+    ["C:", false, false],
+    ["C:x", false, false],
+    ["\\x", false, false],
+    ["/x", false, true],
+    ["/", false, true],
+    ["\\", false, false],
+    ["\\\\server", false, false],
+    ["///x", false, true],
+    ["x", false, false],
+    ["./x", false, false],
+    ["../x", false, false],
+    ["~/x", false, false],
+    [" /x", false, false],
+    ["", false, false],
+  ];
+  for (const [value, windows, posix] of rows) {
+    assert.equal(isFullPath(value, path.win32), windows, `Windows: ${value}`);
+    assert.equal(isFullPath(value, path.posix), posix, `POSIX: ${value}`);
+  }
 });
 
 test("exec.run.start: every limit of the sandbox grant is checked", async t => {

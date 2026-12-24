@@ -10,6 +10,7 @@ import {
   ServiceError,
   validatePermissionMode,
   type ApprovalDecision,
+  type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type EventRecord,
   type HarnessModelsResult,
@@ -1225,7 +1226,7 @@ export class HarnessManager {
     return { sessionId: live.sessionId, turnId, status: "running" };
   }
 
-  decideApproval(input: { approvalId: string; requestId?: string; decision: ApprovalDecision; reason?: string }) {
+  decideApproval(input: { approvalId: string; requestId?: string; decision: ClientApprovalDecision; reason?: string }) {
     this.project.assertHealthy();
     const pending = this.pendingApprovals.get(input.approvalId);
     const stored = this.project.approvals.get(input.approvalId);

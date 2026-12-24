@@ -396,6 +396,48 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
   }
 });
 
+test("a secret entered in place of an envRef name is never repeated", async t => {
+  const tmp = makeTempDir("adept-envref-echo-");
+  const hostDir = path.join(tmp, "host");
+  const server = new HostServer(hostDir, {}, { keychain: new InMemoryKeychainBackend() });
+  await server.listen();
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc" });
+  t.after(async () => {
+    client.close();
+    await server.close();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+  });
+
+  const secret = "sk-pasted-0123456789";
+  const grant = { envRefs: [secret], executableDigest: null, grantedAt: new Date().toISOString() };
+  const requests: [method: string, params: Record<string, unknown>][] = [
+    ["keychain.setLocal", { envRef: secret, value: "x" }],
+    ["keychain.deleteLocal", { envRef: secret }],
+    ["host.config.update", { patch: { profileCredentialGrants: { "acp:test": grant } } }],
+  ];
+  for (const [method, params] of requests) {
+    await assert.rejects(client.request(method, params), (err: ServiceError) => {
+      assert.equal(err.failure.code, "INVALID_REQUEST", method);
+      assert.ok(!(JSON.stringify(err.failure) + err.stack).includes(secret), `${method} repeats the input`);
+      return true;
+    });
+  }
+
+  // The input of the CLI stays open here: `set` must refuse the name before it asks for the value.
+  for (const sub of ["set", "delete"]) {
+    const run = execFileAsync(process.execPath, [path.resolve("src/cli.ts"), "secret", sub, secret], {
+      env: { ...process.env, ADEPT_HOST_DIR: hostDir },
+      timeout: 30_000,
+    });
+    const { stdout, stderr } = await run.then(
+      () => assert.fail(`secret ${sub} accepted the name`),
+      (err: { stdout: string; stderr: string }) => err,
+    );
+    assert.ok(!(stdout + stderr).includes(secret), `secret ${sub} prints the input`);
+    assert.equal(JSON.parse(stderr).code, "INVALID_REQUEST", sub);
+  }
+});
+
 test("V-06.2: Unavailable OS Keychain fails closed with KEYCHAIN_UNAVAILABLE and zero plaintext files", async () => {
   const tmp = makeTempDir("adept-v062-no-kc-");
   const hostDir = path.join(tmp, "host");
