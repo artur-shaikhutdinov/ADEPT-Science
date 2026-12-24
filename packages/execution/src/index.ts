@@ -1,5 +1,5 @@
 export { endsWithin } from "./ends-within.ts";
-export { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
+export { captureFrozenSnapshot, cleanupDirectory, isFullPath, materializeSnapshot } from "./snapshot.ts";
 export {
   createGitRunner,
   GIT_UNAVAILABLE,

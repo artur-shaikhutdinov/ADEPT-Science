@@ -408,7 +408,10 @@ export const rpcMethods = {
     params: z.object({
       projectId,
       spec: checkedBy<ScriptRunSpec>(validateScriptRunSpec),
-      /** Left out: the project folder. Empty is refused: it would be the working directory of the host. */
+      /**
+       * Left out: the project folder. Otherwise an absolute path on the computer of the host, which refuses any other by
+       * the rules of its own platform: on Windows the drive or the network share must be there too.
+       */
       workspaceRoot: optional(text("workspaceRoot").min(1, { error: "workspaceRoot must not be empty" })),
     }),
     normalize: fields => ({ ...fields, spec: fields.spec ?? fields }),

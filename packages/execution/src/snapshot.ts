@@ -11,6 +11,14 @@ import {
 } from "../../contracts/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 
+/**
+ * Whether a path names the same place for every working directory. On Windows that takes a drive and a slash (`C:\x`) or
+ * a network share (`\\server\share`): `\x` and `/x` are absolute for Node, but belong to the current drive.
+ */
+export function isFullPath(value: string, paths: typeof path.posix = path): boolean {
+  return paths.isAbsolute(value) && (paths.sep === "/" || paths.parse(value).root.length > 1);
+}
+
 function isWithin(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));

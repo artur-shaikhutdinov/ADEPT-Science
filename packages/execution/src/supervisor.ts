@@ -16,7 +16,7 @@ import {
 } from "../../contracts/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
-import { captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
+import { captureFrozenSnapshot, cleanupDirectory, isFullPath, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
 import {
@@ -345,6 +345,12 @@ export class ScriptSupervisor {
     this.project.assertHealthy();
     const spec = validateScriptRunSpec(rawSpec);
     const grant = normalizeSandboxGrant(spec.grant);
+    // The client does not know the working directory of the host, so a relative path would name a folder by accident.
+    if (workspaceOverride !== undefined && !isFullPath(workspaceOverride)) {
+      const rule =
+        process.platform === "win32" ? "an absolute path with a drive or a network share" : "an absolute path";
+      throw new ServiceError("INVALID_REQUEST", `workspaceRoot must be ${rule}`);
+    }
     const wsRoot = path.resolve(workspaceOverride ?? this.workspaceRoot);
 
     // Guard against silently relaunching an uncertain, active, or previously used attempt ID.
