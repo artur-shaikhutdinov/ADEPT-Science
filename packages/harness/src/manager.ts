@@ -461,14 +461,31 @@ export class HarnessManager {
     return { ok: true, plan };
   }
 
+  /**
+   * The live session is lowered first and stays lowered when the journal write fails: the caller goes on with the other
+   * sessions. After such a failure the project needs recovery, and its journal may still hold the higher mode.
+   */
+  private lowerSession(live: LiveSession, mode: PermissionMode) {
+    live.permissionMode = mode;
+    live.allowSessionApproved = false;
+    try {
+      this.project.commit({
+        requestId: `session/${live.sessionId}/lower/${randomUUID()}`,
+        type: "SessionPermissionLowered",
+        data: { sessionId: live.sessionId, mode, reason: `Permission ceiling lowered to ${mode}` },
+      });
+    } catch {
+      // The next command for this project reports RECOVERY_REQUIRED.
+    }
+  }
+
   onPolicyCeilingChanged(newCeiling: PermissionMode): { downgradedSessions: string[]; revokedApprovals: string[] } {
     const downgradedSessions: string[] = [];
     const revokedApprovals: string[] = [];
     for (const live of this.sessions.values()) {
       const needsDowngrade = PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[newCeiling];
       if (needsDowngrade) {
-        live.permissionMode = newCeiling;
-        live.allowSessionApproved = false;
+        this.lowerSession(live, newCeiling);
         downgradedSessions.push(live.sessionId);
         revokedApprovals.push(
           ...this.revokePendingApprovals({ sessionId: live.sessionId }, `Permission ceiling lowered to ${newCeiling}`),
@@ -538,7 +555,7 @@ export class HarnessManager {
     return false;
   }
 
-  /** The journal keeps the mode a session started with; a lowered ceiling lowers only the live session. */
+  /** The live mode is below the recorded one only when the lowering could not be written to the journal. */
   private currentMode(session: SessionRecord): PermissionMode {
     const live = this.sessions.get(session.sessionId);
     return live && PERMISSION_RANK[live.permissionMode] < PERMISSION_RANK[session.permissionMode]
@@ -551,6 +568,9 @@ export class HarnessManager {
     if (this.sessions.has(sessionId)) {
       throw new ServiceError("INVALID_REQUEST", "Session is already live: " + sessionId);
     }
+    // Started again after a restart, a session keeps the limit of its journal.
+    const recorded = this.project.sessions.get(sessionId);
+    if (recorded) enforcePermissionCeiling(recorded.permissionMode, mode);
     const policy = this.getPolicy ? this.getPolicy() : null;
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, mode);
@@ -563,7 +583,8 @@ export class HarnessManager {
     if (this.sessions.has(parentSessionId)) {
       enforcePermissionCeiling(this.currentMode(parent), mode);
     } else if (mode !== "supervised") {
-      // The journal does not say whether the parent was lowered before the host restarted.
+      // A journal from before SessionPermissionLowered, or one whose write failed, does not show that the parent was
+      // lowered before the host restarted.
       throw new ServiceError(
         "SANDBOX_DENIED",
         `Parent session ${parentSessionId} is not live, so its current permission mode is unknown: its child can only be 'supervised', not '${mode}'`,
@@ -1295,8 +1316,7 @@ export class HarnessManager {
     if (live.steering || live.activeTurnId || live.turnQueue.length === 0) return;
     const policy = this.getPolicy ? this.getPolicy() : null;
     if (policy && PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[policy.maxPermissionCeiling]) {
-      live.permissionMode = policy.maxPermissionCeiling;
-      live.allowSessionApproved = false;
+      this.lowerSession(live, policy.maxPermissionCeiling);
     }
     const next = live.turnQueue.shift()!;
     void this.sendTurn({ ...next.input, awaitCompletion: false }).catch(() => {});

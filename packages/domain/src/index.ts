@@ -8,6 +8,7 @@ import {
   epistemicNodeRecordSchema,
   GRAPH_EDGE_KINDS,
   GRAPH_NODE_KINDS,
+  identifier,
   normalizeResultManifest,
   objectionDecisionSchema,
   PERMISSION_RANK,
@@ -58,6 +59,7 @@ export type SessionRecord = {
   profileId: string;
   provider: string;
   model: string | null;
+  /** The mode the session started with, or the last lower one (SessionPermissionLowered). It never goes up. */
   permissionMode: PermissionMode;
   parentSessionId: string | null;
   effectiveTransport: HarnessTransportKind;
@@ -644,6 +646,21 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
         if (!parent) throw new ServiceError("INVALID_REQUEST", "Unknown parent session: " + parentId);
         enforcePermissionCeiling(parent.permissionMode, mode);
       }
+      break;
+    }
+    case "SessionPermissionLowered": {
+      const session = state.sessions.get(String(d.sessionId || ""));
+      if (!session) throw new ServiceError("INVALID_REQUEST", "Unknown session: " + String(d.sessionId));
+      // validatePermissionMode reads a missing mode as the default one.
+      if (typeof d.mode !== "string") throw new ServiceError("INVALID_REQUEST", "Missing permission mode");
+      const mode = validatePermissionMode(d.mode);
+      if (PERMISSION_RANK[mode] >= PERMISSION_RANK[session.permissionMode]) {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          `Permission mode '${mode}' is not lower than '${session.permissionMode}' of session ${session.sessionId}`,
+        );
+      }
+      if (!identifier(d.reason)) throw new ServiceError("INVALID_REQUEST", "Missing reason for the lower mode");
       break;
     }
     case "TurnStarted": {
@@ -1245,6 +1262,9 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       cliVersion: typeof d.cliVersion === "string" ? d.cliVersion : null,
       bridgeVersion: typeof d.bridgeVersion === "string" ? d.bridgeVersion : null,
     });
+  } else if (e.type === "SessionPermissionLowered") {
+    const session = state.sessions.get(String(d.sessionId));
+    if (session) session.permissionMode = validatePermissionMode(d.mode);
   } else if (e.type === "TurnStarted") {
     const turnId = String(d.turnId);
     state.turns.set(turnId, {
