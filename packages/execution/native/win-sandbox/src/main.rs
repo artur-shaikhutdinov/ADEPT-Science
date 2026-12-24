@@ -41,6 +41,7 @@ const JOB_OBJECT_LIMIT_JOB_MEMORY: DWORD = 0x0000_0200;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
 
 const WAIT_OBJECT_0: DWORD = 0x0000_0000;
+const WAIT_ABANDONED: DWORD = 0x0000_0080;
 const WAIT_TIMEOUT: DWORD = 0x0000_0102;
 const INFINITE: DWORD = 0xFFFF_FFFF;
 
@@ -173,6 +174,8 @@ extern "system" {
         flags: DWORD,
         template: HANDLE,
     ) -> HANDLE;
+    fn CreateMutexW(sa: *const SECURITY_ATTRIBUTES, initial_owner: BOOL, name: LPCWSTR) -> HANDLE;
+    fn ReleaseMutex(mutex: HANDLE) -> BOOL;
     fn CreateJobObjectW(sa: *const SECURITY_ATTRIBUTES, name: LPCWSTR) -> HANDLE;
     fn SetInformationJobObject(job: HANDLE, class: i32, info: LPVOID, len: DWORD) -> BOOL;
     fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> BOOL;
@@ -296,11 +299,43 @@ fn build_env_block(pairs: &[(String, String)]) -> Vec<u16> {
     block
 }
 
+/// Simultaneous CreateAppContainerProfile calls destroy the profile, even one that exists, and every launch fails until
+/// it is back. One caller at a time per logon session. The lock proves nothing about isolation, so a lock that cannot be
+/// taken is no reason to refuse: the call itself or the launch then fails.
+struct ProfileLock {
+    mutex: HANDLE,
+    held: bool,
+}
+
+impl ProfileLock {
+    fn acquire() -> Self {
+        let name = wide("Local\\ADEPT.Science.Sandbox.Profile");
+        let mutex = unsafe { CreateMutexW(null(), FALSE, name.as_ptr()) };
+        let held = !mutex.is_null()
+            && matches!(unsafe { WaitForSingleObject(mutex, 5_000) }, WAIT_OBJECT_0 | WAIT_ABANDONED);
+        ProfileLock { mutex, held }
+    }
+}
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        unsafe {
+            if self.held {
+                ReleaseMutex(self.mutex);
+            }
+            if !self.mutex.is_null() {
+                CloseHandle(self.mutex);
+            }
+        }
+    }
+}
+
 fn ensure_appcontainer_sid(profile_name: &str) -> Result<PSID, String> {
     let name_w = wide(profile_name);
     let disp_w = wide("ADEPT Science Sandbox");
     let desc_w = wide("Least-privilege sandbox for ADEPT Science scripts");
     let mut sid: PSID = null_mut();
+    let _lock = ProfileLock::acquire();
     let hr = unsafe {
         CreateAppContainerProfile(
             name_w.as_ptr(),

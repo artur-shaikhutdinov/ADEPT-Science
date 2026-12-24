@@ -213,11 +213,38 @@ internal static class AdeptWinSandbox
         return sb.ToString();
     }
 
+    // Simultaneous CreateAppContainerProfile calls destroy the profile, even one that exists, and every launch fails
+    // until it is back. One caller at a time per logon session. The lock proves nothing about isolation, so a lock that
+    // cannot be taken is no reason to refuse: the call itself or the launch then fails.
+    private static int CreateProfileAlone(string profile, out IntPtr sid)
+    {
+        Mutex gate = null;
+        bool held = false;
+        try
+        {
+            try
+            {
+                gate = new Mutex(false, "Local\\ADEPT.Science.Sandbox.Profile");
+                held = gate.WaitOne(5000);
+            }
+            catch (AbandonedMutexException) { held = true; }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            catch (WaitHandleCannotBeOpenedException) { }
+            return CreateAppContainerProfile(profile, "ADEPT Science Sandbox", "Least-privilege sandbox", IntPtr.Zero, 0, out sid);
+        }
+        finally
+        {
+            if (held) gate.ReleaseMutex();
+            if (gate != null) gate.Dispose();
+        }
+    }
+
     private static IntPtr EnsureAppContainer(string profile, out string err)
     {
         err = "";
         IntPtr sid;
-        int hr = CreateAppContainerProfile(profile, "ADEPT Science Sandbox", "Least-privilege sandbox", IntPtr.Zero, 0, out sid);
+        int hr = CreateProfileAlone(profile, out sid);
         if (hr == 0 && sid != IntPtr.Zero) return sid;
         if (hr == HRESULT_ALREADY_EXISTS)
         {
