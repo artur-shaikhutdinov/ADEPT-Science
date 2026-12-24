@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as pause } from "node:timers/promises";
 import { isProcessAlive, ScriptSupervisor } from "../packages/execution/src/index.ts";
+import { identifyChild, isSameProcess } from "../packages/execution/src/process-identity.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 type State = Record<string, unknown> & { pid: number };
@@ -93,13 +94,16 @@ test("reconcile leaves a process alone when its recorded identity is unusable", 
   const { project, leaveState, journalRun, reconcile } = setup(t);
   const pid = startBystander(t);
   const now = Date.now();
+  const { platform } = process;
   const unusable = {
     text: "x",
     empty: {},
     // Any process of this century would fit.
-    wide: { spawnedFrom: 0, spawnedTo: now + 60_000 },
-    backwards: { spawnedFrom: now + 500, spawnedTo: now - 500 },
-    boot: { bootId: "another boot", startTicks: "1" },
+    wide: { platform, spawnedFrom: 0, spawnedTo: now + 60_000 },
+    backwards: { platform, spawnedFrom: now + 500, spawnedTo: now - 500 },
+    boot: { platform, bootId: "another boot", startTicks: "1" },
+    // It fits but for the OS, which is not named.
+    untagged: { spawnedFrom: now - 500, spawnedTo: now + 500 },
   };
   for (const [id, identity] of Object.entries(unusable)) {
     journalRun(id);
@@ -125,6 +129,23 @@ test("reconcile leaves a process alone that got the PID of a run later", async t
 
   assert.ok(reconcile().includes("ended"));
   assert.equal(project.terminals.get("ended")?.outcome, "unknown");
+  await pause(300);
+  assert.ok(isProcessAlive(pid), "the process still runs");
+});
+
+test("reconcile leaves a process alone when another OS recorded its identity", async t => {
+  const { project, leaveState, journalRun, reconcile } = setup(t);
+  const spawnedFrom = Date.now();
+  const pid = startBystander(t);
+  const identity = identifyChild(pid, spawnedFrom);
+  assert.ok(isSameProcess(pid, identity), "the identity fits the process");
+  // Only the name of the OS is different now.
+  const platform = process.platform === "darwin" ? "win32" : "darwin";
+  journalRun("copied");
+  leaveState("copied", { attemptId: "copied", pid, state: "running", process: { ...identity, platform } });
+
+  assert.deepEqual(reconcile(), ["copied"]);
+  assert.equal(project.terminals.get("copied")?.outcome, "unknown");
   await pause(300);
   assert.ok(isProcessAlive(pid), "the process still runs");
 });

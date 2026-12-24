@@ -10,8 +10,12 @@ import { spawnSync } from "node:child_process";
  * - Windows and macOS: the time right before and right after the spawn, between which the process was created. Node
  *   cannot read the start time of a process there. A system tool can (PowerShell needs about 0.3 s), but the host would
  *   wait for it at every start of a run. With the interval it is only asked when a PID is found alive in reconcile().
+ *
+ * `platform` is the OS that gave the PID: a project folder can be copied to a computer with another one.
  */
-export type ProcessIdentity = { bootId: string; startTicks: string } | { spawnedFrom: number; spawnedTo: number };
+export type ProcessIdentity = { platform: NodeJS.Platform } & (
+  { bootId: string; startTicks: string } | { spawnedFrom: number; spawnedTo: number }
+);
 
 /** `ps` on macOS gives whole seconds, and on Windows `Date.now()` is a few ms off the clock that stamps a process. */
 const START_TOLERANCE_MS = 1000;
@@ -66,7 +70,10 @@ function processStartMs(pid: number): number | null {
 export function identifyChild(pid: number, spawnedFrom: number): ProcessIdentity | undefined {
   const spawnedTo = Date.now();
   if (!pid) return undefined;
-  return process.platform === "linux" ? linuxIdentity(pid) : { spawnedFrom, spawnedTo };
+  const { platform } = process;
+  if (platform !== "linux") return { platform, spawnedFrom, spawnedTo };
+  const identity = linuxIdentity(pid);
+  return identity && { platform, ...identity };
 }
 
 /**
@@ -76,8 +83,9 @@ export function identifyChild(pid: number, spawnedFrom: number): ProcessIdentity
 export function isSameProcess(pid: number, identity: ProcessIdentity | undefined): boolean {
   // The state file is not validated, so the identity can be anything.
   if (typeof identity !== "object" || !identity || !Number.isInteger(pid) || pid <= 0) return false;
+  if (identity.platform !== process.platform) return false;
   if ("bootId" in identity) {
-    const now = process.platform === "linux" ? linuxIdentity(pid) : undefined;
+    const now = linuxIdentity(pid);
     return !!now && now.bootId === identity.bootId && now.startTicks === identity.startTicks;
   }
   const { spawnedFrom, spawnedTo } = identity;
