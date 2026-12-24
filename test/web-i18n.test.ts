@@ -47,10 +47,6 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
 // When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
 const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
   "components/ComparisonRefresh.tsx": { ruTernary: 14, cyrillic: 20 },
-  "components/PaperConflict.tsx": { ruTernary: 9, cyrillic: 9 },
-  "components/PaperLibrary.tsx": { ruTernary: 32, cyrillic: 35 },
-  "components/Papers.tsx": { ruTernary: 68, cyrillic: 78 },
-  "components/PdfReader.tsx": { ruTernary: 11, cyrillic: 11 },
   "components/ProvenanceGraph.tsx": { ruTernary: 21, cyrillic: 24 },
   "components/ScientificWorkspace.tsx": { localeTernary: 1, inlinePair: 1, cyrillic: 1 },
   "components/ZoteroBatch.tsx": { ruTernary: 14, cyrillic: 14 },
