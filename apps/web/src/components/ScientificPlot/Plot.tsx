@@ -4,6 +4,7 @@ import { initialScienceView, registerScienceView } from "../../lib/scientificSel
 import { createPortal } from "react-dom";
 import { sample, extent, save, sha } from "../../lib/plot/sample.ts";
 import { useLayer } from "../../hooks/useLayerStack.ts";
+import type { Translate } from "../../i18n/index.ts";
 export function useView(key: string, initial: any) {
   const [v, set] = state(() => {
     try {
@@ -25,7 +26,7 @@ export function useView(key: string, initial: any) {
       }),
   ] as const;
 }
-export function Frame({ children, t, name, tools, viewKey }: any) {
+export function Frame({ children, t, name, tools, viewKey }: { t: Translate; [prop: string]: any }) {
   const key = "full:" + viewKey;
   const [full, toggle] = state(() => !!(viewKey && initialScienceView(key)));
   React.useLayoutEffect(() => (viewKey ? registerScienceView(key, () => full) : undefined), [viewKey, full]);
@@ -41,11 +42,7 @@ export function Frame({ children, t, name, tools, viewKey }: any) {
       <div className="sc-row">
         <strong>{name}</strong>
         {tools}
-        <button
-          ref={button}
-          title={full ? t("Свернуть", "Collapse") : t("Развернуть", "Expand")}
-          onClick={() => toggle(!full)}
-        >
+        <button ref={button} title={full ? t("plot.collapse") : t("plot.expand")} onClick={() => toggle(!full)}>
           {full ? "✕" : "⤢"}
         </button>
       </div>
@@ -56,7 +53,19 @@ export function Frame({ children, t, name, tools, viewKey }: any) {
 }
 const colors = ["#3786ec", "#ed9137", "#1ca789", "#ad7cfa", "#d75480"];
 const fmt = (n: number) => Number(n.toPrecision(4)).toString();
-export function Plot({ data, t, identity, source, go, nearest, onRange, exportRows }: any) {
+export function Plot({
+  data,
+  t,
+  identity,
+  source,
+  go,
+  nearest,
+  onRange,
+  exportRows,
+}: {
+  t: Translate;
+  [prop: string]: any;
+}) {
   const [v, set] = useView(identity, { hidden: [], style: "line", bars: true, res: true });
   const [tip, hover] = state<any>(null),
     [drag, start] = state<any>(null),
@@ -370,7 +379,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       {hasR && (
         <>
           <text x={64} y={h + 38}>
-            {t("Остатки", "Residuals")} ±{fmt(rr)} {v.std ? "σ" : data.yAxis.unit}
+            {t("plot.residuals")} ±{fmt(rr)} {v.std ? "σ" : data.yAxis.unit}
           </text>
           <path stroke="currentColor" opacity=".5" d={"M64 " + (h + 76) + "h" + w} />
         </>
@@ -412,10 +421,8 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     const W = pub ? Math.round((options.mm * options.dpi) / 25.4) : Math.round(width * options.scale),
       height = H + 56 + (options.legend === "none" ? 0 : visible.length * 15),
       B = Math.round((height / width) * W);
-    if (!Number.isFinite(W) || W < 1 || !visible.length)
-      throw Error(t("Проверьте серии и размер", "Check series and size"));
-    if (format === "png" && (W * B > 32000000 || W < 100 || W > 16000))
-      throw Error(t("Проверьте размер", "Invalid size"));
+    if (!Number.isFinite(W) || W < 1 || !visible.length) throw Error(t("plot.checkSeriesAndSize"));
+    if (format === "png" && (W * B > 32000000 || W < 100 || W > 16000)) throw Error(t("plot.checkSize"));
     node.setAttribute("width", String(W));
     node.setAttribute("height", String(B));
     node.setAttribute("viewBox", "0 0 " + width + " " + height);
@@ -433,12 +440,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
       options.caption,
       ...legend.map(o => o.s.label),
       source?.attemptId || source?.datasetId || "",
-      (source?.warning || "") +
-        " " +
-        count +
-        " / " +
-        nTotal +
-        (count < nTotal ? t(" · показана часть точек", " · subset shown") : ""),
+      (source?.warning || "") + " " + count + " / " + nTotal + (count < nTotal ? " · " + t("plot.subsetShown") : ""),
     ];
     lines.forEach((l, i) => {
       const el = document.createElementNS(node.namespaceURI, "text");
@@ -504,14 +506,8 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
     const desktop = (window as any).adeptDesktop;
     if (desktop?.saveFigure) {
       const result = await desktop.saveFigure(format, new Uint8Array(await blob.arrayBuffer()), metadata);
-      if (result === "exists")
-        throw Error(
-          t(
-            "Файл или его паспорт уже существует. Выберите другое имя.",
-            "Figure or provenance file exists. Choose a new name.",
-          ),
-        );
-      if (result === "extension") throw Error(t("Проверьте расширение файла", "Check the file extension"));
+      if (result === "exists") throw Error(t("plot.fileExists"));
+      if (result === "extension") throw Error(t("plot.checkExtension"));
       edit({ ...options, error: "" });
       return;
     }
@@ -535,7 +531,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
           data-testid="plot-export"
           onClick={() => edit(options ? null : { pub: false, mm: 160, dpi: 300, scale: 2, caption: data.title })}
         >
-          {t("Экспорт", "Export")}
+          {t("plot.export")}
         </button>
       }
     >
@@ -546,7 +542,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
         <button aria-label={t("plot.zoomOut")} title={t("plot.zoomOut")} onClick={() => zoom(1.4)}>
           −
         </button>
-        <button onClick={() => set({ x: null, y: null, pin: null })}>{t("Вписать", "Fit")}</button>
+        <button onClick={() => set({ x: null, y: null, pin: null })}>{t("plot.fit")}</button>
         <select aria-label={t("plot.zoomAxis")} value={v.axis || "xy"} onChange={e => set({ axis: e.target.value })}>
           {["xy", "x", "y"].map(x => (
             <option key={x}>{x}</option>
@@ -571,10 +567,10 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
         {items.some(o => o.s.yErr || o.s.yLow) && (
           <>
             {button("bars", "±", t("plot.errorBars"))}
-            {button("band", t("Полоса", "Band"))}
+            {button("band", t("plot.band"))}
           </>
         )}
-        {items.some(o => o.r) && button("res", t("Остатки", "Residuals"))}
+        {items.some(o => o.r) && button("res", t("plot.residuals"))}
         {hasR && items[0].s.yErr && button("std", "σ", t("plot.residualsSigma"))}
       </div>
       <div ref={box}>{svg}</div>
@@ -599,8 +595,8 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
         ))}
       </div>
       <small>
-        {count} / {visible.reduce((n, o) => n + (data.total || o.s.x.length), 0)} · {t("исключено", "excluded")}{" "}
-        {excluded} {source?.warning}
+        {count} / {visible.reduce((n, o) => n + (data.total || o.s.x.length), 0)} ·{" "}
+        {t("plot.excludedCount", { count: excluded })} {source?.warning}
       </small>
       {point && (
         <div className="sc-row">
@@ -614,7 +610,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
           >
             ⧉
           </button>
-          {go && <button onClick={() => go(j, exact?.[0])}>↗ {t("Строка", "Row")}</button>}
+          {go && <button onClick={() => go(j, exact?.[0])}>↗ {t("plot.goToRow")}</button>}
         </div>
       )}
       {options && (
@@ -625,7 +621,7 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
               if (!options.pub) set({ x: null, y: null, hidden: [] });
             }}
           >
-            {options.pub ? t("Для публикации", "Publication") : t("Текущий вид", "Current view")}
+            {options.pub ? t("plot.viewPublication") : t("plot.viewCurrent")}
           </button>
           <input value={options.caption} onChange={e => edit({ ...options, caption: e.target.value })} />
           {options.pub ? (
@@ -652,16 +648,16 @@ export function Plot({ data, t, identity, source, go, nearest, onRange, exportRo
             </select>
           )}
           <button onClick={() => edit({ ...options, clear: !options.clear })} aria-pressed={!!options.clear}>
-            {t("Прозрачный", "Transparent")}
+            {t("plot.transparent")}
           </button>
           <select
-            aria-label={t("Легенда", "Legend")}
+            aria-label={t("plot.legend")}
             value={options.legend || "bottom"}
             onChange={e => edit({ ...options, legend: e.target.value })}
           >
-            <option value="bottom">{t("Легенда внизу", "Legend below")}</option>
-            <option value="top">{t("Легенда вверху", "Legend above")}</option>
-            <option value="none">{t("Без легенды", "No legend")}</option>
+            <option value="bottom">{t("plot.legendBottom")}</option>
+            <option value="top">{t("plot.legendTop")}</option>
+            <option value="none">{t("plot.legendNone")}</option>
           </select>
           {["svg", "png", "pdf", "csv"].map(f => (
             <button

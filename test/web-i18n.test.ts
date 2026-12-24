@@ -46,16 +46,12 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
 // UX-10 (#81): strings that bypass the catalog may only go down. Each count is per file; a file not listed has none.
 // When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
 const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
-  // The (key, en) helper that passes catalog keys to Plot; a ternary on locale, not text.
-  "components/ComparisonPanel.tsx": { localeTernary: 1 },
   "components/ComparisonRefresh.tsx": { ruTernary: 14, cyrillic: 20 },
-  "components/DataTableViewer/Workbench.tsx": { localeTernary: 2, inlinePair: 52, cyrillic: 52 },
   "components/PaperConflict.tsx": { ruTernary: 9, cyrillic: 9 },
   "components/PaperLibrary.tsx": { ruTernary: 32, cyrillic: 35 },
   "components/Papers.tsx": { ruTernary: 68, cyrillic: 78 },
   "components/PdfReader.tsx": { ruTernary: 11, cyrillic: 11 },
   "components/ProvenanceGraph.tsx": { ruTernary: 21, cyrillic: 24 },
-  "components/ScientificPlot/Plot.tsx": { inlinePair: 21, cyrillic: 21 },
   "components/ScientificWorkspace.tsx": { localeTernary: 1, inlinePair: 1, cyrillic: 1 },
   "components/ZoteroBatch.tsx": { ruTernary: 14, cyrillic: 14 },
   "components/ZoteroMaterials.tsx": { ruTernary: 14, cyrillic: 14 },

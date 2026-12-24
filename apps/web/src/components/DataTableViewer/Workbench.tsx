@@ -1,5 +1,5 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
-import { translate } from "../../i18n/index.ts";
+import { translate, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
@@ -35,7 +35,7 @@ export async function artifact(rpc, s, part = "series") {
   const raw = await new Blob(chunks as BlobPart[]).text();
   return part === "series" ? scientificPlotSchema.parse(JSON.parse(raw)) : raw;
 }
-function Importer({ rpc, t, pid, done, prior }: any) {
+function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: any }) {
   const [s, change] = useState<any>({
     step: 0,
     format: "csv",
@@ -63,7 +63,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
         let chosen;
         if (desktop()?.pickDataset) chosen = await desktop().pickDataset(pid);
         else {
-          if (!s.file) throw Error(t("Выберите файл", "Select file"));
+          if (!s.file) throw Error(t("data.selectFile"));
           chosen = await rpc("dataset.import.begin", {});
           chosen.name = s.file.name;
           set({ token: chosen.token });
@@ -120,12 +120,12 @@ function Importer({ rpc, t, pid, done, prior }: any) {
     </label>
   );
   return (
-    <Frame name={t("Импорт", "Import") + " · " + (s.step + 1) + "/4"} t={t}>
+    <Frame name={t("data.importStep", { step: s.step + 1 })} t={t}>
       {s.step === 0 &&
         (desktop()?.pickDataset ? (
           <label>
             <input type="checkbox" checked={s.packaged} onChange={() => set({ packaged: !s.packaged })} />
-            {t("Копия в проекте", "Copy into project")}
+            {t("data.copyIntoProject")}
           </label>
         ) : (
           <input type="file" accept=".csv,.tsv,.json" onChange={e => set({ file: e.target.files[0] })} />
@@ -152,9 +152,9 @@ function Importer({ rpc, t, pid, done, prior }: any) {
           ))}
           <label>
             <input type="checkbox" checked={s.header} onChange={() => set({ header: !s.header })} />
-            {t("Заголовок", "Header")}
+            {t("data.headerRow")}
           </label>
-          {entry("missing", t("Пропуски через |", "Missing values |"))}
+          {entry("missing", t("data.missingValues"))}
         </div>
       )}
       {s.step === 2 && (
@@ -218,11 +218,11 @@ function Importer({ rpc, t, pid, done, prior }: any) {
       )}
       {s.step === 3 && (
         <div className="sc-row">
-          {entry("label", t("Название", "Title"))}
-          {entry("origin", t("Источник", "Source"))}
-          {entry("author", t("Автор", "Author"))}
-          {entry("method", t("Метод", "Method"))}
-          {entry("license", t("Лицензия", "License"))}
+          {entry("label", t("common.title"))}
+          {entry("origin", t("data.origin"))}
+          {entry("author", t("data.author"))}
+          {entry("method", t("data.method"))}
+          {entry("license", t("data.license"))}
         </div>
       )}
       <div className="sc-row">
@@ -243,13 +243,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
           </button>
         )}
         <button className="primary" disabled={s.busy} onClick={next}>
-          {s.busy
-            ? "…"
-            : !s.step
-              ? t("Выбрать файл", "Choose file")
-              : s.step === 3
-                ? t("Импортировать", "Import")
-                : t("Далее", "Next")}
+          {s.busy ? "…" : !s.step ? t("data.chooseFile") : s.step === 3 ? t("data.importFile") : t("common.next")}
         </button>
       </div>
       {s.error}
@@ -258,8 +252,7 @@ function Importer({ rpc, t, pid, done, prior }: any) {
 }
 
 export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
-  // One argument: a catalog key. Two: the older inline (ru, en) pair, being moved to the catalog (UX-10).
-  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
+  const t: Translate = (key, vars) => translate(locale, key, vars);
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
   const [list, show] = useState([]),
@@ -339,7 +332,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
   return (
     <div className="sci">
       <div className="sc-row">
-        <strong>{t("Данные", "Data")}</strong>
+        <strong>{t("data.title")}</strong>
         <select
           aria-label={t("data.dataset")}
           value={active?.datasetId || ""}
@@ -352,12 +345,12 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
             </option>
           ))}
         </select>
-        <button onClick={() => add(true)}>＋ {t("Импорт", "Import")}</button>
+        <button onClick={() => add(true)}>＋ {t("common.import")}</button>
         {active && (
           <>
             {versions.length > 1 && (
               <select
-                aria-label={t("Ревизия", "Revision")}
+                aria-label={t("data.revision")}
                 value={active.revision}
                 onChange={e => select(versions.find(d => d.revision === Number(e.target.value)))}
               >
@@ -407,7 +400,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                     .catch(e => fail(e.message))
                 }
               >
-                {t("Привязать файл", "Relink")}
+                {t("data.relink")}
               </button>
             )}
             <OpenData d={active} />
@@ -422,7 +415,9 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
         <div role="status" className="sc-row">
           <progress />
           {activity.rows}{" "}
-          <button onClick={() => rpc("data.operation.cancel", { id: activity.id })}>{t("Отменить", "Cancel")}</button>
+          <button onClick={() => rpc("data.operation.cancel", { id: activity.id })}>
+            {t("common.cancelOperation")}
+          </button>
         </div>
       )}
       {error}
@@ -451,7 +446,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     </div>
   );
 }
-export function Table({ d, source, t, rpc, pid, onOpen }: any) {
+export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop: string]: any }) {
   const cols = d.columns,
     nums = cols.filter(c => ["number", "integer"].includes(c.type));
   const key = pid + JSON.stringify(source);
@@ -601,8 +596,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
   async function copySelection() {
     if (!bounds) return;
     try {
-      if (bounds[1] - bounds[0] >= 10000)
-        throw Error(t("Для больших выделений используйте CSV", "Use CSV for larger selections"));
+      if (bounds[1] - bounds[0] >= 10000) throw Error(t("data.copyTooLarge"));
       const lines: string[] = [];
       let size = 0;
       for (let start = bounds[0]; start <= bounds[1];) {
@@ -636,10 +630,10 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
       !rawBytes &&
       ((scope === "cells" && !bounds) || (scope === "x" && (!xmin || !xmax || Number(xmin) > Number(xmax))))
     )
-      return patch({ error: t("Проверьте диапазон", "Check selection") });
+      return patch({ error: t("data.checkSelection") });
     if (!desktop()?.saveDataset)
       return patch({
-        error: t("Для потокового экспорта откройте Desktop", "Use Desktop for streaming export"),
+        error: t("data.exportNeedsDesktop"),
       });
     try {
       await desktop().saveDataset(pid, {
@@ -661,16 +655,16 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
       <div className="sc-row">
         <input
           type="search"
-          placeholder={t("Поиск", "Search")}
+          placeholder={t("common.search")}
           value={q.search}
           onChange={e => set({ search: e.target.value, offset: 0 })}
         />
         <button onClick={() => set({ filters: [...q.filters, { id: cols[0].id, op: "=", value: "" }], offset: 0 })}>
-          + {t("Фильтр", "Filter")}
+          + {t("data.addFilter")}
         </button>
         <button onClick={() => set({ full: !q.full })}>{q.full ? "1.23" : "1.23456…"}</button>
         <button disabled={state.busy} onClick={() => call("table.statistics")}>
-          {t("Статистика", "Statistics")}
+          {t("data.statistics")}
         </button>
       </div>
       {q.filters.map((f, i) => {
@@ -706,7 +700,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
       })}
       <details>
         <summary>
-          {t("Столбцы", "Columns")} · {d.digest.slice(0, 12)}
+          {t("data.columns")} · {d.digest.slice(0, 12)}
         </summary>
         {cols.map(c => (
           <label key={c.id}>
@@ -836,20 +830,20 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
       )}
       {state["table.statistics"] && (
         <div className="sc-scroll">
-          <table aria-label={t("Статистика", "Statistics")}>
+          <table aria-label={t("data.statistics")}>
             <thead>
               <tr>
-                <th>{t("Величина", "Variable")}</th>
+                <th>{t("data.statVariable")}</th>
                 {[
                   "N",
                   "n",
-                  t("Пропуски", "Missing"),
+                  t("data.statMissing"),
                   "min",
                   "Q1",
-                  t("Медиана", "Median"),
+                  t("data.statMedian"),
                   "Q3",
                   "max",
-                  t("Среднее", "Mean"),
+                  t("data.statMean"),
                   "s",
                   "σ",
                 ].map(k => (
@@ -886,11 +880,11 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
             {choose("y", "Y")}
             {choose("sigma", "±σ", true)}
             <button disabled={state.busy} onClick={() => call("plot.query", { ys: [q.y, ...(q.more || [])] })}>
-              {t("Построить", "Plot")}
+              {t("data.buildPlot")}
             </button>
           </div>
           <details>
-            <summary>{t("Серии и интервалы", "Series and intervals")}</summary>
+            <summary>{t("data.seriesAndIntervals")}</summary>
             {nums
               .filter(c => c.id !== q.y)
               .map(c => (
@@ -911,7 +905,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
             {choose("high", "High", true)}
             <label>
               <input type="checkbox" checked={!!q.original} onChange={() => set({ original: !q.original })} />
-              {t("Порядок строк", "Row order")}
+              {t("data.rowOrder")}
             </label>
           </details>
           {plot && (
@@ -948,7 +942,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
             />
           )}
           <details>
-            <summary>{t("Выполнить калибровку", "Run calibration")}</summary>
+            <summary>{t("data.runCalibration")}</summary>
             <div className="sc-row">
               <select
                 aria-label={t("data.calibrationModel")}
@@ -962,17 +956,19 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
                 ))}
               </select>
               <button disabled={state.busy} onClick={() => call("calibration.preview")}>
-                {t("Проверить выборку", "Preview selection")}
+                {t("data.previewSelection")}
               </button>
               {state["calibration.preview"] && (
                 <>
                   <span>
-                    {t("Допустимых", "Valid")} {state["calibration.preview"].valid} /{" "}
-                    {state["calibration.preview"].total} · {t("Пропуски", "Missing")}{" "}
-                    {state["calibration.preview"].excluded}
+                    {t("data.calibrationCounts", {
+                      valid: state["calibration.preview"].valid,
+                      total: state["calibration.preview"].total,
+                      excluded: state["calibration.preview"].excluded,
+                    })}
                   </span>
                   <button className="primary" disabled={state.busy} onClick={() => call("science.calibration.run")}>
-                    {t("Запустить расчёт", "Run fit")}
+                    {t("data.runFit")}
                   </button>
                 </>
               )}
@@ -981,14 +977,14 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
         </>
       )}
       <details>
-        <summary>{t("Экспорт CSV", "Export CSV")}</summary>
-        <select aria-label={t("Строки CSV", "CSV rows")} value={scope} onChange={e => setScope(e.target.value)}>
-          <option value="all">{t("Все строки", "All rows")}</option>
-          <option value="filter">{t("Текущий фильтр", "Current filter")}</option>
+        <summary>{t("data.exportCsv")}</summary>
+        <select aria-label={t("data.csvRows")} value={scope} onChange={e => setScope(e.target.value)}>
+          <option value="all">{t("data.csvAllRows")}</option>
+          <option value="filter">{t("data.csvCurrentFilter")}</option>
           <option value="cells" disabled={!bounds}>
-            {t("Выделение", "Selection")}
+            {t("data.csvSelection")}
           </option>
-          <option value="x">{t("Диапазон X", "X interval")}</option>
+          <option value="x">{t("data.csvXInterval")}</option>
         </select>
         {scope === "x" && (
           <div className="sc-row">
@@ -999,23 +995,23 @@ export function Table({ d, source, t, rpc, pid, onOpen }: any) {
         {["safe", "bom"].map((k, i) => (
           <label key={k}>
             <input type="checkbox" checked={q[k] ?? k === "safe"} onChange={e => set({ [k]: e.target.checked })} />
-            {[t("Безопасный CSV", "Safe CSV"), "BOM"][i]}
+            {[t("data.csvSafe"), "BOM"][i]}
           </label>
         ))}
         <select aria-label={t("data.csvSeparator")} onChange={e => set({ sep: e.target.value })}>
           <option>,</option>
           <option>;</option>
         </select>
-        <button onClick={() => exportRows(true)}>{t("Исходный файл", "Raw file")}</button>
+        <button onClick={() => exportRows(true)}>{t("data.rawFile")}</button>
         <button onClick={() => exportRows()}>↓ CSV</button>
       </details>
-      {state.busy && <button onClick={() => rpc("data.operation.cancel")}>… {t("Отменить", "Cancel")}</button>}
+      {state.busy && <button onClick={() => rpc("data.operation.cancel")}>… {t("common.cancelOperation")}</button>}
       {state.error}
     </Frame>
   );
 }
 
-function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) {
+function ObservationPlot({ data, observations, rpc, source, t, ...props }: { t: Translate; [prop: string]: any }) {
   const [slice, display] = useState<any>(null);
   const [error, fail] = useState("");
   const epoch = useRef(0);
@@ -1044,7 +1040,7 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) 
       const { rows, total } = await rpc("plot.query", { ...query, xRange });
       if (seq !== epoch.current) return;
       if (!rows.length) {
-        fail(t("Нет точек в диапазоне", "No observations in range"));
+        fail(t("data.noObservations"));
         return;
       }
       display({
@@ -1077,8 +1073,7 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: any) 
 }
 
 export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selected, initialId, onSelect }: any) {
-  // One argument: a catalog key. Two: the older inline (ru, en) pair, being moved to the catalog (UX-10).
-  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
+  const t: Translate = (key, vars) => translate(locale, key, vars);
   const attemptId = ev.manifest.attempt.attemptId;
   const rpc = (method, params = {}) =>
     client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
@@ -1121,8 +1116,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
   const Chart = observations && a.metadata?.total > 2000 ? ObservationPlot : Plot;
   const exportFull = async () => {
     try {
-      if (!desktop()?.saveDataset)
-        throw Error(t("Экспорт полной таблицы доступен в Desktop", "Use Desktop to export the full table"));
+      if (!desktop()?.saveDataset) throw Error(t("data.exportTableNeedsDesktop"));
       await desktop().saveDataset(pid, {
         source: { attemptId, artifactId: observations.artifactId, digest: observations.digest },
         safe: true,
@@ -1188,8 +1182,8 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
             <table>
               <thead>
                 <tr>
-                  <th>{t("Параметр", "Parameter")}</th>
-                  <th>{t("Оценка", "Estimate")}</th>
+                  <th>{t("data.fitParameter")}</th>
+                  <th>{t("data.fitEstimate")}</th>
                   <th>u</th>
                 </tr>
               </thead>
@@ -1212,7 +1206,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
             n = {report.n} · ν = {report.dof} · χ² = {report.chi2 ?? "—"} · {report.algorithm}
           </p>
           <details>
-            <summary>{t("Диагностика", "Diagnostics")}</summary>
+            <summary>{t("data.fitDiagnostics")}</summary>
             <pre>{JSON.stringify(report, null, 2)}</pre>
           </details>
         </details>

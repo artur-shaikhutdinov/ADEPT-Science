@@ -119,7 +119,8 @@ export function DeskProvider({
   const [msg, error] = useState("");
   const { tabs, active } = state;
   const current = tabs.find(x => x.key === active);
-  const t = (key, en?) => (en === undefined ? translate(locale, key) : locale === "ru" ? key : en);
+  // A string as the second argument is the older inline (ru, en) pair (UX-10); otherwise a catalog key and its values.
+  const t = (key, arg?) => (typeof arg === "string" ? (locale === "ru" ? key : arg) : translate(locale, key, arg));
   useEffect(() => {
     try {
       localStorage.setItem(storage, JSON.stringify(state));
