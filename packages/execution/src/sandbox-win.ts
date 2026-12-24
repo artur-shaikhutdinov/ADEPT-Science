@@ -27,6 +27,27 @@ const PROBE_PYTHON = [
   "print('AC_OK')",
 ].join("\n");
 
+// Fails when the Python folder still needs its grant. Windows grants the files first and the folder itself last, so a
+// folder that can be listed had a complete grant. Packages whose files were moved or hard-linked into site-packages
+// later (uv does this) did not inherit the grant: read one file of each.
+const RUNTIME_READABLE_PYTHON = [
+  "import os, sys",
+  "root = os.path.dirname(sys.executable)",
+  "os.listdir(root)",
+  "site = os.path.join(root, 'Lib', 'site-packages')",
+  "for e in os.scandir(site) if os.path.isdir(site) else ():",
+  "    f = e.path if e.is_file() else next((x.path for x in os.scandir(e.path) if x.is_file()), None)",
+  "    if f: open(f, 'rb').close()",
+].join("\n");
+
+/** Limit of the Python probe without a grant; the helper itself stops Python after 10 s. */
+const PYTHON_TIMEOUT_MS = 15_000;
+/**
+ * Extra time for the first grant of a Python folder. Windows rewrites the ACL of every file: 5 to 29 s were measured for
+ * 41 000 files. A grant that is killed starts from the beginning the next time, so a short limit would never let it end.
+ */
+const GRANT_TIMEOUT_MS = 60_000;
+
 const PROFILE_NAME = "ADEPT.Science.Sandbox.v1";
 
 // The Windows AppContainer launcher resolves LOCALAPPDATA before the
@@ -109,7 +130,7 @@ function findWinSandboxHelper(): string | null {
   return null;
 }
 
-// The successful Python probe already granted its runtime tree read/execute.
+// The successful Python probe proved that its runtime tree is readable in the AppContainer.
 // Reapplying the inherited ACL on every attempt can outlast short job timeouts.
 let probedPythonDir: string | undefined;
 let cachedProbe: { helper: string | null; report: SandboxReport } | null = null;
@@ -117,6 +138,73 @@ let cachedProbe: { helper: string | null; report: SandboxReport } | null = null;
 export function resetWinSandboxCache() {
   cachedProbe = null;
   probedPythonDir = undefined;
+}
+
+/**
+ * Starts Python in the AppContainer and checks its token. `timedOut` means that nothing was proven either way.
+ * The Python folder is granted only when Python cannot run without it: repeating the grant rewrites the ACL of every
+ * file and took longer than the whole limit on a busy computer.
+ */
+function verifyAppContainerPython(helper: string): { pyDir: string } | { error: string; timedOut: boolean } {
+  const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "adept-ac-probe-"));
+  try {
+    const pyRaw = process.env.ADEPT_PYTHON || "python";
+    let pyExe = pyRaw;
+    if (!path.isAbsolute(pyRaw)) {
+      const w = spawnSync("where.exe", [pyRaw], { encoding: "utf8", windowsHide: true });
+      if (w.status === 0) {
+        const first = w.stdout
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .find(Boolean);
+        if (first) pyExe = first;
+      }
+    }
+    if (!path.isAbsolute(pyExe)) throw new Error("Python executable not resolved");
+    const pyDir = path.dirname(pyExe);
+    const launch = (grant: boolean) => {
+      const res = spawnSync(
+        helper,
+        [
+          "--no-stdin-cancel",
+          "--appcontainer",
+          "--profile",
+          PROFILE_NAME,
+          "--cwd",
+          tmpCwd,
+          ...(grant ? ["--ro", pyDir] : []),
+          "--rw",
+          tmpCwd,
+          // Counts from the start of Python, after the grant.
+          "--timeout-ms",
+          "10000",
+          ...windowsEnvArgs({}, tmpCwd, true),
+          "--",
+          pyExe,
+          "-I",
+          "-c",
+          grant ? PROBE_PYTHON : RUNTIME_READABLE_PYTHON + "\n" + PROBE_PYTHON,
+        ],
+        { encoding: "utf8", windowsHide: true, timeout: PYTHON_TIMEOUT_MS + (grant ? GRANT_TIMEOUT_MS : 0) },
+      );
+      if (res.status === 0 && res.stdout.includes("AC_OK")) return { pyDir };
+      const timedOut = isTimeout(res) || res.status === 124;
+      const error = timedOut
+        ? "AppContainer Python probe timed out" + (grant ? " while granting access to the Python folder" : "")
+        : (res.stderr || "AppContainer Python probe exited " + res.status).trim();
+      return { error, timedOut };
+    };
+    const plain = launch(false);
+    return "pyDir" in plain || plain.timedOut ? plain : launch(true);
+  } catch (error) {
+    return { error: (error as Error).message, timedOut: false };
+  } finally {
+    fs.rmSync(tmpCwd, { recursive: true, force: true });
+  }
+}
+
+function isTimeout(res: { error?: Error }): boolean {
+  return (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
 }
 
 export function probeWindowsSandbox(): { helper: string | null; report: SandboxReport } {
@@ -146,6 +234,12 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
     windowsHide: true,
     timeout: 10_000,
   });
+  // A timeout proves nothing: report the controls as not enforced, but probe again at the next call.
+  let timedOut = isTimeout(probe);
+  const answer = (result: { helper: string | null; report: SandboxReport }) => {
+    if (!timedOut) cachedProbe = result;
+    return result;
+  };
   let jobObject = false;
   let appContainer = false;
   let appContainerError = "probe failed";
@@ -162,62 +256,18 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
 
   // Verify actual Python startup in AppContainer before claiming full AppContainer enforcement.
   if (jobObject && appContainer) {
-    const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "adept-ac-probe-"));
-    try {
-      const pyRaw = process.env.ADEPT_PYTHON || "python";
-      let pyExe = pyRaw;
-      if (!path.isAbsolute(pyRaw)) {
-        const w = spawnSync("where.exe", [pyRaw], { encoding: "utf8", windowsHide: true });
-        if (w.status === 0) {
-          const first = w.stdout
-            .split(/\r?\n/)
-            .map(s => s.trim())
-            .find(Boolean);
-          if (first) pyExe = first;
-        }
-      }
-      const pyDir = path.dirname(pyExe);
-      if (!path.isAbsolute(pyExe)) throw new Error("Python executable not resolved");
-      const testSpawn = spawnSync(
-        helper,
-        [
-          "--no-stdin-cancel",
-          "--appcontainer",
-          "--profile",
-          PROFILE_NAME,
-          "--cwd",
-          tmpCwd,
-          "--ro",
-          pyDir,
-          "--rw",
-          tmpCwd,
-          "--timeout-ms",
-          "10000",
-          ...windowsEnvArgs({}, tmpCwd, true),
-          "--",
-          pyExe,
-          "-I",
-          "-c",
-          PROBE_PYTHON,
-        ],
-        { encoding: "utf8", windowsHide: true, timeout: 15_000 },
-      );
-      if (testSpawn.status !== 0 || !testSpawn.stdout.includes("AC_OK")) {
-        appContainer = false;
-        appContainerError = (testSpawn.stderr || "AppContainer Python probe exited " + testSpawn.status).trim();
-      } else {
-        probedPythonDir = pyDir;
-      }
-    } catch (error) {
+    const verified = verifyAppContainerPython(helper);
+    if ("pyDir" in verified) {
+      probedPythonDir = verified.pyDir;
+    } else {
       appContainer = false;
-      appContainerError = (error as Error).message;
-    } finally {
-      fs.rmSync(tmpCwd, { recursive: true, force: true });
+      appContainerError = verified.error;
+      timedOut = verified.timedOut;
     }
   }
 
   if (jobObject && appContainer) {
-    cachedProbe = {
+    return answer({
       helper,
       report: {
         platform: "win32",
@@ -235,13 +285,12 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
         ],
         degradedControls: [],
       },
-    };
-    return cachedProbe;
+    });
   }
 
   if (jobObject) {
     const reason = appContainerError || "AppContainer unavailable in current session";
-    cachedProbe = {
+    return answer({
       helper,
       report: {
         platform: "win32",
@@ -253,12 +302,13 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
           { control: "net-deny", reason },
         ],
       },
-    };
-    return cachedProbe;
+    });
   }
 
-  const reason = (probe.stderr || "Win32 Job Object unavailable").trim();
-  cachedProbe = {
+  const reason = timedOut
+    ? "Windows sandbox helper timed out"
+    : (probe.stderr || "Win32 Job Object unavailable").trim();
+  return answer({
     helper: null,
     report: {
       platform: "win32",
@@ -273,8 +323,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
         { control: "net-deny", reason },
       ],
     },
-  };
-  return cachedProbe;
+  });
 }
 
 export function buildWindowsSpawn(opts: {

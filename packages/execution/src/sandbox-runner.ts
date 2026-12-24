@@ -89,9 +89,8 @@ export async function runSandboxedScriptOnce(opts: SandboxedScriptRunOptions): P
   fs.writeFileSync(path.join(attemptIn, inputFileName), JSON.stringify(opts.inputJson ?? {}), "utf8");
 
   // Resolve container-appropriate input.json path (Linux bwrap mounts attemptIn at /work/in)
-  const probe = probeSandbox();
   const containerInputPath =
-    process.platform === "linux" && probe.driver === "bwrap"
+    process.platform === "linux" && probeSandbox().driver === "bwrap"
       ? `/work/in/${inputFileName}`
       : path.join(attemptIn, inputFileName);
 
