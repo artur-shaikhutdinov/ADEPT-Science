@@ -243,6 +243,7 @@ export const rpcMethods = {
   }),
   "host.projects.open": returns<HostProjectsOpenResult>()({
     params: z.object({
+      /** An absolute path on the computer of the host, by the same rules as `workspaceRoot` of `exec.run.start`. */
       root: requiredText("root path"),
       /** Open only a directory that already holds a project; without it the host creates one. */
       mustExist: optional(z.boolean({ error: "mustExist must be a boolean" })),

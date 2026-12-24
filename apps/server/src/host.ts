@@ -103,7 +103,12 @@ import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { previewImpact } from "../../../packages/domain/src/impact.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { runSandboxedScriptOnce, sandboxedRunError, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import {
+  assertFullPath,
+  runSandboxedScriptOnce,
+  sandboxedRunError,
+  ScriptSupervisor,
+} from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -943,6 +948,7 @@ export class HostServer {
       };
     },
     "host.projects.open": ({ root, mustExist, expectedProjectId }) => {
+      assertFullPath("root path", root);
       let rt: ProjectRuntime;
       try {
         rt = this.openProject(root, { mustExist: mustExist === true, expectedProjectId });
