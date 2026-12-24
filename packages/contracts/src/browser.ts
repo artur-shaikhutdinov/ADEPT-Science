@@ -333,7 +333,9 @@ export type FailureCode =
   | "WORKTREE_ERROR"
   | "REPRODUCIBILITY_FAILED"
   | "CONFIG_CONFLICT"
-  | "PROJECT_NOT_FOUND";
+  | "PROJECT_NOT_FOUND"
+  /** The project is intact, but a newer build wrote it. */
+  | "PROJECT_TOO_NEW";
 
 export type Failure = {
   version: 1;

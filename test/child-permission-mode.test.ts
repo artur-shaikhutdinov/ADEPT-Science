@@ -1,5 +1,5 @@
-// "delegate <= parent" is about the mode the parent has now. The journal keeps the mode it started with, and a ceiling
-// that was lowered and raised again leaves the parent below it.
+// "delegate <= parent" is about the mode the parent has now: a ceiling that was lowered and raised again leaves it below
+// the one it started with. What the journal records of this is in session-permission-lowered.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -63,7 +63,7 @@ function setup(t: { after: (fn: () => unknown) => void }) {
     allowFallbackToVerifiedModel: true,
   };
   const managers: HarnessManager[] = [];
-  /** A second call stands for a restart of the host: the journal is the same, no session is live. */
+  /** A second call stands for a restart of the host: no session is live. */
   const open = () => {
     const manager = new HarnessManager(
       project,
@@ -140,10 +140,9 @@ test("a session that starts while the ceiling is lowered does not stay above it"
   assert.equal(project.sessions.size, 0);
 });
 
-test("after a restart the parent's mode is unknown, so its child can only be supervised", async t => {
-  const { manager, open, lowerAndRaise } = setup(t);
+test("a parent that is not live after a restart can only have a supervised child", async t => {
+  const { manager, open } = setup(t);
   const { sessionId: parentSessionId } = await start(manager, { permissionMode: "auto" });
-  lowerAndRaise();
   await manager.closeAll();
 
   const next = open();
@@ -169,13 +168,12 @@ test("starting a live session again does not give it its first mode back", async
 });
 
 test("the session list shows the mode a session has now", async t => {
-  const { project, manager, lowerAndRaise } = setup(t);
+  const { manager, lowerAndRaise } = setup(t);
   const { sessionId } = await start(manager, { permissionMode: "auto" });
   assert.equal(modeOf(manager, sessionId), "auto");
 
   lowerAndRaise();
   assert.equal(modeOf(manager, sessionId), "supervised");
-  assert.equal(project.sessions.get(sessionId)?.permissionMode, "auto", "the journal is unchanged");
 });
 
 test("the plan of a session that was lowered can be approved in that session", async t => {

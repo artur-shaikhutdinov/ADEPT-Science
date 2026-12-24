@@ -254,6 +254,7 @@ export const rpcMethods = {
       "PROJECT_MISMATCH",
       "PROJECT_LOCKED",
       "PROJECT_ID_CONFLICT",
+      "PROJECT_TOO_NEW",
       "CORRUPT_STORE",
       "RECOVERY_REQUIRED",
     ],

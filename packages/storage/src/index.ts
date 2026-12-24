@@ -43,6 +43,7 @@ import {
   listPendingInboxItems,
   queryGraphNodes,
   receiptFromEvent,
+  UnknownEventError,
   validateDomainEvent,
   type ProjectState,
 } from "../../domain/src/index.ts";
@@ -280,6 +281,14 @@ function collectEventHashes(e: EventRecord): string[] {
   return hashes;
 }
 
+/** The project is intact, but this build cannot read it. */
+function projectTooNew(found: string) {
+  return new ServiceError(
+    "PROJECT_TOO_NEW",
+    `This project was saved by a newer version of ADEPT Science (${found}). Update ADEPT Science to open it.`,
+  );
+}
+
 type LoadedEventEntry = {
   sourceLabel: string;
   event: EventRecord;
@@ -340,6 +349,8 @@ export class Project {
       }
     }
     this.lock = new DatabaseSync(path.join(this.dir, "writer.sqlite"));
+    const indexPath = path.join(this.dir, "index.sqlite");
+    let indexExisted = true;
     try {
       this.lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
       if (expectedId !== undefined) {
@@ -355,6 +366,7 @@ export class Project {
       const meta = fs.existsSync(identity)
         ? JSON.parse(fs.readFileSync(identity, "utf8"))
         : { schema: 2, projectId: archiveId ?? randomUUID(), journalFormat: "segmented" };
+      if (Number.isInteger(meta.schema) && meta.schema > 2) throw projectTooNew("project schema " + meta.schema);
       if (
         meta.schema !== 2 ||
         typeof meta.projectId !== "string" ||
@@ -365,8 +377,7 @@ export class Project {
       this.projectId = meta.projectId;
       this.state = createProjectState(this.projectId);
 
-      const indexPath = path.join(this.dir, "index.sqlite");
-      const indexExisted = fs.existsSync(indexPath);
+      indexExisted = fs.existsSync(indexPath);
       this.index = new DatabaseSync(indexPath);
       this.index.exec(`
         PRAGMA journal_mode=WAL;
@@ -538,7 +549,9 @@ export class Project {
               newlyIndexed++;
             }
           } catch (error) {
-            throw Error(`Cannot replay events/${entry.sourceLabel}: ${(error as Error).message}`);
+            const source = "events/" + entry.sourceLabel;
+            if (error instanceof UnknownEventError) throw projectTooNew(`${source}: ${error.message}`);
+            throw Error(`Cannot replay ${source}: ${(error as Error).message}`);
           }
         }
         if (!canIncremental) {
@@ -561,6 +574,12 @@ export class Project {
       if (!fs.existsSync(identity)) publishFile(identity, Buffer.from(JSON.stringify(meta)));
     } catch (e) {
       this.index?.close();
+      // A project that did not open stays as it was, without the cache that this attempt created.
+      try {
+        if (!indexExisted) fs.rmSync(indexPath, { force: true });
+      } catch {
+        // An empty index does no harm: the next open rebuilds it.
+      }
       this.lock.close();
       throw e;
     }
@@ -866,7 +885,8 @@ export class Project {
 
   private validate(e: EventRecord, verifyBytes: boolean): ResultManifest | undefined {
     if (e.seq !== this.state.events.length + 1) throw Error("Journal sequence mismatch");
-    if (e.schema !== 2) throw Error("Unsupported event schema");
+    const schema: number = e.schema;
+    if (!(Number.isInteger(schema) && schema >= 2)) throw Error("Unsupported event schema");
     {
       const { checksum, ...rest } = e;
       if (
@@ -878,6 +898,8 @@ export class Project {
         throw Error("Invalid event identity or checksum");
       }
     }
+    // After the checksum: only an intact record tells which build wrote it.
+    if (schema > 2) throw new UnknownEventError("event schema " + schema);
     const d = e.data;
     if (e.fingerprint !== digest(canonical({ type: e.type, data: d }))) {
       throw Error("Journal fingerprint mismatch");
@@ -1533,7 +1555,12 @@ export class Project {
           }
         }
         for (const event of data.events) {
-          p.append(event);
+          try {
+            p.append(event);
+          } catch (error) {
+            if (error instanceof UnknownEventError) throw projectTooNew(error.message);
+            throw error;
+          }
         }
       } finally {
         p.close();

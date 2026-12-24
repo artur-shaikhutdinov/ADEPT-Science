@@ -8,6 +8,7 @@ import {
   epistemicNodeRecordSchema,
   GRAPH_EDGE_KINDS,
   GRAPH_NODE_KINDS,
+  identifier,
   normalizeResultManifest,
   objectionDecisionSchema,
   PERMISSION_RANK,
@@ -58,6 +59,7 @@ export type SessionRecord = {
   profileId: string;
   provider: string;
   model: string | null;
+  /** The mode the session started with, or the last lower one (SessionPermissionLowered). It never goes up. */
   permissionMode: PermissionMode;
   parentSessionId: string | null;
   effectiveTransport: HarnessTransportKind;
@@ -351,6 +353,9 @@ export function evaluateCandidateEligibility(
 const VALID_OUTCOMES: ReadonlySet<string> = new Set(["completed", "failed", "cancelled", "unknown"]);
 const VALID_TURN_OUTCOMES: ReadonlySet<string> = new Set(["completed", "cancelled", "failed", "stop_unconfirmed"]);
 const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["allow-once", "allow-session", "deny", "revoked"]);
+
+/** An event that this build does not know. In a journal with valid checksums it comes from a newer build. */
+export class UnknownEventError extends Error {}
 
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
@@ -646,6 +651,21 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       }
       break;
     }
+    case "SessionPermissionLowered": {
+      const session = state.sessions.get(String(d.sessionId || ""));
+      if (!session) throw new ServiceError("INVALID_REQUEST", "Unknown session: " + String(d.sessionId));
+      // validatePermissionMode reads a missing mode as the default one.
+      if (typeof d.mode !== "string") throw new ServiceError("INVALID_REQUEST", "Missing permission mode");
+      const mode = validatePermissionMode(d.mode);
+      if (PERMISSION_RANK[mode] >= PERMISSION_RANK[session.permissionMode]) {
+        throw new ServiceError(
+          "INVALID_REQUEST",
+          `Permission mode '${mode}' is not lower than '${session.permissionMode}' of session ${session.sessionId}`,
+        );
+      }
+      if (!identifier(d.reason)) throw new ServiceError("INVALID_REQUEST", "Missing reason for the lower mode");
+      break;
+    }
     case "TurnStarted": {
       const sessionId = String(d.sessionId || "");
       const turnId = String(d.turnId || "");
@@ -731,7 +751,7 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       break;
     }
     default:
-      throw Error("Unknown event type " + e.type);
+      throw new UnknownEventError("unknown event type " + e.type);
   }
 }
 
@@ -1245,6 +1265,9 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       cliVersion: typeof d.cliVersion === "string" ? d.cliVersion : null,
       bridgeVersion: typeof d.bridgeVersion === "string" ? d.bridgeVersion : null,
     });
+  } else if (e.type === "SessionPermissionLowered") {
+    const session = state.sessions.get(String(d.sessionId));
+    if (session) session.permissionMode = validatePermissionMode(d.mode);
   } else if (e.type === "TurnStarted") {
     const turnId = String(d.turnId);
     state.turns.set(turnId, {
