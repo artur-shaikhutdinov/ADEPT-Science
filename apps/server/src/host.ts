@@ -44,7 +44,6 @@ import {
   ServiceError,
   SUPPORTED_EXECUTION_ENGINES,
   SUPPORTED_STATISTICAL_METHODS,
-  type AuthSourceKind,
   type EventRecord,
   type ExecutionEngineId,
   type HostConfig,
@@ -52,8 +51,6 @@ import {
   type HostRestoreReport,
   type HostRestoreSkip,
   type InboxItem,
-  type KeychainRefStatus,
-  type KeychainStatus,
   type NormalizedTurnEvent,
   type PermissionMode,
   type ComparisonAttemptSide,
@@ -91,6 +88,7 @@ import {
 import { field } from "../../../packages/harness/src/json-field.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import {
+  mergeUnmapped,
   unsubscribe,
   type HandlerClient,
   type ProjectRuntime,
@@ -98,6 +96,7 @@ import {
   type RpcHandlers,
   type UnmappedHandlers,
 } from "./handlers/shared.ts";
+import { settingsHandlers } from "./handlers/settings.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
 import { forwardParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
@@ -113,7 +112,6 @@ import {
   probeHarnessProfile,
   ProfileStore,
   resolveCodexAccountKey,
-  validateEnvRef,
   type KeychainBackend,
   type ProbeEnv,
   type WireRecord,
@@ -121,7 +119,7 @@ import {
 import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
 import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
-import { HarnessDiagnosticsStore, HostConfigStore, type HostConfigPatch } from "./config.ts";
+import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
@@ -342,6 +340,22 @@ export class HostServer {
       path.join(this.hostDir, "zotero-receipts.sqlite"),
     );
     this.keychain = options.keychain ?? new OsKeychainStore(this.hostDir);
+
+    // Last: a family gets the stores themselves, so all of them must be there.
+    const settings = settingsHandlers({
+      config: this.config,
+      keychain: this.keychain,
+      probeEnv: this.probeEnv,
+      profiles: this.profiles,
+      modelCache: this.modelCache,
+      modelHealth: this.modelHealth,
+      diagnostics: this.diagnostics,
+      projects: this.projects,
+      configSubs: this.configSubs,
+      broadcastConfig: cfg => this.broadcastConfig(cfg),
+      broadcastInbox: () => this.broadcastInbox(),
+    });
+    this.unmappedHandlers = mergeUnmapped(this.exec.unmapped, this.workspace.unmapped, settings.unmapped);
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -702,54 +716,6 @@ export class HostServer {
     }
   }
 
-  private invalidateProfilesForEnvRef(envRef: string) {
-    for (const prof of this.profiles.list()) {
-      if (prof.envRefs.includes(envRef)) {
-        this.modelCache.delete(prof.id);
-        this.modelHealth.invalidateProfile(prof.id);
-        this.diagnostics.invalidateProfile(prof.id, `Credential ${envRef} changed`);
-      }
-    }
-  }
-
-  private buildKeychainStatus(): KeychainStatus {
-    const probe = this.keychain.probe();
-    const storedRefs = new Set<string>();
-    if (probe.available) {
-      try {
-        for (const r of this.keychain.listRefs()) storedRefs.add(r);
-      } catch {
-        // An unreadable keychain lists no stored keys: the status then shows the keys as missing.
-      }
-    }
-    const env = this.probeEnv.env ?? process.env;
-    const refToProfiles = new Map<string, string[]>();
-    for (const prof of this.profiles.list()) {
-      for (const ref of prof.envRefs) {
-        const list = refToProfiles.get(ref) ?? [];
-        list.push(prof.id);
-        refToProfiles.set(ref, list);
-      }
-    }
-    for (const ref of storedRefs) {
-      if (!refToProfiles.has(ref)) refToProfiles.set(ref, []);
-    }
-    const refs: KeychainRefStatus[] = [...refToProfiles.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([envRef, assignedProfiles]) => {
-        const inKeychain = storedRefs.has(envRef);
-        const inEnv = typeof env[envRef] === "string" && env[envRef]!.trim().length > 0;
-        const activeSource: AuthSourceKind = inKeychain ? "keychain" : inEnv ? "env" : "none";
-        return { envRef, inKeychain, inEnv, activeSource, assignedProfiles };
-      });
-    return {
-      available: probe.available,
-      backend: probe.backend,
-      ...(probe.reason ? { reason: probe.reason } : {}),
-      refs,
-    };
-  }
-
   openProject(root: string, options: OpenProjectOptions = {}, remember = true): ProjectRuntime {
     const resolved = path.resolve(root);
     const key = this.normalizeRootKey(resolved);
@@ -1088,10 +1054,7 @@ export class HostServer {
   };
 
   /** The methods of `handlers/` that are not in the map yet. */
-  private readonly unmappedHandlers: UnmappedHandlers = {
-    ...this.exec.unmapped,
-    ...this.workspace.unmapped,
-  };
+  private readonly unmappedHandlers: UnmappedHandlers;
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
@@ -1656,106 +1619,6 @@ export class HostServer {
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
-      case "host.config.get":
-        return this.config.get();
-      case "host.config.update": {
-        // update() checks the merged config against hostConfigSchema and refuses "full" as the default.
-        const patch = forwardParams<HostConfigPatch>(p.patch ?? p);
-        const expectedRevision = typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
-        const result = this.config.update(patch, {
-          expectedRevision,
-          trustedLocal: conn.transport === "ipc",
-        });
-        if (result.ceilingLowered) {
-          let anyRevoked = false;
-          for (const rt of this.projects.values()) {
-            const res = rt.harness.onPolicyCeilingChanged(result.config.maxPermissionCeiling);
-            if (res.revokedApprovals.length > 0) anyRevoked = true;
-          }
-          if (anyRevoked) this.broadcastInbox();
-        }
-        this.broadcastConfig(result.config);
-        return result.config;
-      }
-      case "host.config.migrateLocalStorage": {
-        const languages: Partial<HostConfig["languages"]> = {
-          ...(p.uiLang === "en" || p.uiLang === "ru" ? { ui: p.uiLang } : {}),
-          ...(p.agentLang === "en" || p.agentLang === "ru" ? { agent: p.agentLang } : {}),
-          ...(p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? { manuscript: p.manuscriptLang } : {}),
-          ...(p.languages && typeof p.languages === "object" ? p.languages : {}),
-        };
-        const res = this.config.migrateFromLocalStorage({
-          ...(typeof p.reviewerHarness === "string" ? { reviewerHarness: p.reviewerHarness } : {}),
-          ...(typeof p.reviewerModelPin === "string" || p.reviewerModelPin === null
-            ? { reviewerModelPin: p.reviewerModelPin }
-            : {}),
-          ...(Object.keys(languages).length > 0 ? { languages } : {}),
-        });
-        if (res.migrated) {
-          this.broadcastConfig(res.config);
-        }
-        return res;
-      }
-      case "host.config.subscribe": {
-        const streamId = randomUUID();
-        let seq = 0;
-        const listener = (cfg: HostConfig) => {
-          conn.send({
-            kind: "evt",
-            streamId,
-            topic: "host.config.changed",
-            seq: ++seq,
-            payload: cfg,
-          });
-        };
-        this.configSubs.set(streamId, listener);
-        conn.cleanups.set(streamId, () => this.configSubs.delete(streamId));
-        return { streamId, config: this.config.get() };
-      }
-      case "host.config.unsubscribe": {
-        const streamId = String(p.streamId || "");
-        const fn = conn.cleanups.get(streamId);
-        if (fn) {
-          fn();
-          conn.cleanups.delete(streamId);
-        }
-        return { unsubscribed: Boolean(fn) };
-      }
-      case "keychain.status":
-        return this.buildKeychainStatus();
-      case "keychain.setLocal": {
-        if (conn.transport !== "ipc") {
-          throw new ServiceError(
-            "UNAUTHORIZED",
-            "Secret values cannot be written over WebSocket; use the desktop app or 'adept secret set <ENV_REF>'",
-          );
-        }
-        const envRef = validateEnvRef(String(p.envRef || ""));
-        const value = typeof p.value === "string" ? p.value : "";
-        if (!value.trim()) {
-          throw new ServiceError("INVALID_REQUEST", "Secret value must be non-empty");
-        }
-        this.keychain.set(envRef, value);
-        this.invalidateProfilesForEnvRef(envRef);
-        return { saved: true, envRef, status: this.buildKeychainStatus() };
-      }
-      case "keychain.deleteLocal": {
-        if (conn.transport !== "ipc") {
-          throw new ServiceError(
-            "UNAUTHORIZED",
-            "Secrets cannot be deleted over WebSocket; use the desktop app or 'adept secret delete <ENV_REF>'",
-          );
-        }
-        const envRef = validateEnvRef(String(p.envRef || ""));
-        const deleted = this.keychain.delete(envRef);
-        this.invalidateProfilesForEnvRef(envRef);
-        const env = this.probeEnv.env ?? process.env;
-        const inEnv = typeof env[envRef] === "string" && env[envRef]!.trim().length > 0;
-        const fallbackWarning = inEnv
-          ? `Environment variable ${envRef} is still set in your shell and will be used as fallback.`
-          : null;
-        return { deleted, envRef, fallbackWarning, status: this.buildKeychainStatus() };
-      }
       case "host.sample.open": {
         const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
         if (kind !== "oscillator" && kind !== "gallery" && kind !== "manuscript") {

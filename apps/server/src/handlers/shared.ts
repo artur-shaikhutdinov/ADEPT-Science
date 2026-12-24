@@ -6,15 +6,16 @@
  * returns the handlers by method name: `mapped` for the methods of the RPC method map (R2, #62), `unmapped` for those
  * that still take untyped params. When a method gets its schema, its handler moves from `unmapped` to `mapped`.
  */
-import type {
-  EventRecord,
-  NormalizedTurnEvent,
-  RpcFrame,
-  RpcMethod,
-  RpcParamsOf,
-  RpcReqFrame,
-  RpcResultOf,
-  TerminalDataEvent,
+import {
+  isRpcMethod,
+  type EventRecord,
+  type NormalizedTurnEvent,
+  type RpcFrame,
+  type RpcMethod,
+  type RpcParamsOf,
+  type RpcReqFrame,
+  type RpcResultOf,
+  type TerminalDataEvent,
 } from "../../../../packages/contracts/src/index.ts";
 import type { ScriptSupervisor } from "../../../../packages/execution/src/index.ts";
 import type { HarnessManager, WireRecord } from "../../../../packages/harness/src/index.ts";
@@ -75,6 +76,22 @@ export type RpcCall = { conn: HandlerClient; req: RpcReqFrame };
 export type UnmappedCall = { conn: HandlerClient; p: RpcParams; projectId: unknown };
 
 export type UnmappedHandlers = Record<string, (call: UnmappedCall) => unknown>;
+
+/**
+ * One table from the `unmapped` handlers of all families. A method in two families would silently lose one of its
+ * handlers, and one that is also in the RPC method map would never be called, so the host does not start with either.
+ */
+export function mergeUnmapped(...families: UnmappedHandlers[]): UnmappedHandlers {
+  const all: UnmappedHandlers = {};
+  for (const family of families) {
+    for (const [method, handler] of Object.entries(family)) {
+      if (Object.hasOwn(all, method)) throw new Error(`Two handlers for the method ${method}`);
+      if (isRpcMethod(method)) throw new Error(`${method} is in the RPC method map: its handler belongs in \`mapped\``);
+      all[method] = handler;
+    }
+  }
+  return all;
+}
 
 /** Ends a subscription of this client. */
 export function unsubscribe({ conn, p }: UnmappedCall) {
