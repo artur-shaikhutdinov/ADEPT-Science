@@ -1,0 +1,172 @@
+// Every method of the host still reaches its handler (R3, #63). `host.ts` is split into `handlers/` by command family: a
+// method that is lost on the way, or that another family takes, answers differently here. No project is open, so a
+// method answers before it does any work. The answers do not depend on this computer: nothing here asks Zotero or another
+// program, the network, the OS keychain or the user's profile.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { HostClient, HostServer } from "../apps/server/src/index.ts";
+import { Zotero } from "../apps/server/src/zotero.ts";
+import { InMemoryKeychainBackend } from "../packages/harness/src/index.ts";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
+
+const list = (names: string) => names.trim().split(/\s+/);
+
+/** Methods that look for their project first, over WebSocket and over IPC. */
+const NEEDS_PROJECT = list(`
+  host.projects.close
+  harness.approval.list harness.approval.decide harness.plan.list harness.plan.approve harness.plan.reject
+  harness.plan.revise harness.session.start harness.session.list harness.turn.send harness.turn.queue
+  harness.turn.steer harness.turn.interrupt harness.turn.cancel harness.lease.acquire harness.lease.release
+  harness.events.subscribe harness.wire.read harness.wire.subscribe
+  review.submit review.record review.packet.preview review.dispatch review.objection.decide
+  exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe
+  project.inspect project.demo project.export project.evidence project.rerunVerify
+  graph.evidence.get graph.artifact.get graph.snapshot graph.query graph.node.get graph.lineage.get graph.compare
+  graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.compare.v2 graph.branch.create
+  graph.deadEnd.record graph.epistemic.list graph.epistemic.record
+  workspace.files.list workspace.files.read workspace.git.status workspace.diff.turn
+  terminal.open terminal.list terminal.input terminal.resize terminal.close terminal.subscribe
+  jobs.load jobs.status jobs.lines jobs.cancel
+  stream.read stream.subscribe
+  journal.subscribe journal.receipt journal.verify
+  thread.list thread.history thread.create thread.update thread.archive thread.restore
+  science.oscillator.editStiffness science.oscillator.run science.verify.record science.calibration.run
+  comparison.cancel comparison.page comparison.export comparison.release comparison.snapshot.list
+  comparison.snapshot.sources comparison.snapshot.get comparison.snapshot.verify comparison.prepare comparison.resolve
+  comparison.snapshot.create
+  tex.compile tex.cancel
+  library.attachment.import library.attachment.list library.attachment.materials library.attachment.open
+  library.attachment.verify library.search
+  dataset.get dataset.history dataset.list dataset.relink dataset.verify dataset.import.begin dataset.import.append
+  dataset.import.preview dataset.import.commit dataset.import.cancel
+  table.describe table.query table.statistics
+  plot.nearest plot.query
+  data.export data.operation.get data.operation.cancel
+  calibration.preview
+  citation.confirmReading citation.create citation.exportBibTeX citation.get citation.history citation.import.apply
+  citation.import.preview citation.list citation.update
+  publication.get publication.list
+  manuscript.document.create manuscript.document.get manuscript.revision.save manuscript.draft.get
+  manuscript.binding.list manuscript.validate manuscript.applyChangeSet manuscript.impact manuscript.list
+  manuscript.bind
+`);
+
+/** Methods that refuse a WebSocket client before they look for the project. */
+const LOCAL_ONLY = list(`
+  project.exportDirectory
+  zotero.search zotero.collections zotero.changes zotero.material.list zotero.pdf.import zotero.pdf.list
+  zotero.sync.preview zotero.sync.apply zotero.sync.cancel zotero.sync.receipt
+  manuscript.export
+`);
+
+/** The other methods: params, and the outcome over WebSocket and over IPC. `host.shutdown` is not here: it stops the host. */
+const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
+  ["host.projects.list", {}, "ok"],
+  ["host.projects.open", {}, "INVALID_REQUEST"],
+  ["host.ping", {}, "ok"],
+  ["host.info", {}, "ok"],
+  ["host.config.get", {}, "ok"],
+  ["host.config.update", {}, "ok"],
+  ["host.config.migrateLocalStorage", {}, "ok"],
+  ["host.config.subscribe", {}, "ok"],
+  ["host.config.unsubscribe", {}, "ok"],
+  ["host.inbox.list", {}, "ok"],
+  ["host.inbox.subscribe", {}, "ok"],
+  ["host.sample.open", { kind: "none" }, "INVALID_REQUEST"],
+  ["keychain.status", {}, "ok"],
+  ["keychain.setLocal", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
+  ["keychain.deleteLocal", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
+  ["project.notebook", {}, "ok"],
+  ["project.importDirectory", {}, "UNAUTHORIZED", "SERVICE_ERROR"],
+  ["journal.unsubscribe", {}, "ok"],
+  ["stream.unsubscribe", {}, "ok"],
+  ["terminal.unsubscribe", {}, "ok"],
+  ["harness.events.unsubscribe", {}, "ok"],
+  ["harness.wire.unsubscribe", {}, "ok"],
+  ["harness.catalog.list", {}, "ok"],
+  ["harness.profile.register", {}, "INVALID_REQUEST"],
+  ["harness.profile.remove", {}, "ok"],
+  ["harness.profile.probe", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
+  ["harness.diagnostics.list", {}, "ok"],
+  ["harness.conformance.run", {}, "HARNESS_UNAVAILABLE"],
+  ["harness.live.probe", {}, "HARNESS_UNAVAILABLE"],
+  ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
+  ["harness.models.list", {}, "ok"],
+  ["graph.impact", {}, "SERVICE_ERROR"],
+  ["plot.convertAxes", {}, "SERVICE_ERROR"],
+  ["library.search", { limit: 0 }, "SERVICE_ERROR"],
+  ["citation.verify", {}, "SERVICE_ERROR"],
+  ["tex.status", {}, "ok"],
+];
+
+/** Methods that only ask the science worker, and what they call. The test answers instead of Python. */
+const SCIENCE = [
+  ["science.env", "environment"],
+  ["science.cas.verify", "verifyIdentityCas"],
+  ["science.units.check", "checkUnits"],
+  ["science.metrology.propagate", "propagateUncertainty"],
+  ["science.metrology.fit", "calibrationFit"],
+  ["science.metrology.auditUnits", "auditUnits"],
+] as const;
+
+/** Methods that only ask Zotero or its web service, and what they call. The test answers instead. */
+const ZOTERO = [
+  ["zotero.status", "status"],
+  ["zotero.connect", "connect"],
+] as const;
+
+test("every method reaches its handler, and an unknown one is refused", async t => {
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-routing-"));
+  // No PATH and an empty home: harness.diagnostics.list finds no CLI and no account.
+  const server = new HostServer(hostDir, { env: {}, homeDir: hostDir }, { keychain: new InMemoryKeychainBackend() });
+  await server.listen();
+  const { client: ws } = await HostClient.connect({ hostDir, transport: "ws" });
+  const { client: ipc } = await HostClient.connect({ hostDir, transport: "ipc" });
+  t.after(async () => {
+    ws.close();
+    ipc.close();
+    await server.close();
+    fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+  });
+  const failure = (client: HostClient, method: string, params: object) =>
+    client.request<unknown>(method, { projectId: "closed", ...params }).then(
+      () => null,
+      (err: ServiceError) => err.failure,
+    );
+  const code = async (client: HostClient, method: string, params = {}) =>
+    (await failure(client, method, params))?.code ?? "ok";
+
+  for (const method of NEEDS_PROJECT) {
+    assert.equal(await code(ws, method), "PROJECT_NOT_OPEN", `${method} over WebSocket`);
+    assert.equal(await code(ipc, method), "PROJECT_NOT_OPEN", `${method} over IPC`);
+  }
+  for (const method of LOCAL_ONLY) {
+    assert.equal(await code(ws, method), "UNAUTHORIZED", `${method} over WebSocket`);
+    assert.equal(await code(ipc, method), "PROJECT_NOT_OPEN", `${method} over IPC`);
+  }
+  // tex.status compiles a document if `pnpm build` was given a TeX kit; its manifest is not there for this test.
+  t.mock.method(fsp, "readFile", () => Promise.reject(new Error("No TeX kit")));
+  for (const [method, params, overWs, overIpc = overWs] of OTHERS) {
+    assert.equal(await code(ws, method, params), overWs, `${method} over WebSocket`);
+    assert.equal(await code(ipc, method, params), overIpc, `${method} over IPC`);
+  }
+  for (const [method, call] of SCIENCE) {
+    t.mock.method(ScienceWorkerClient.prototype, call, () => Promise.resolve({ called: call }));
+    assert.deepEqual(await ws.request<unknown>(method, {}), { called: call }, method);
+  }
+  for (const [method, call] of ZOTERO) {
+    t.mock.method(Zotero.prototype, call, () => Promise.resolve({ called: call }));
+    assert.equal(await code(ws, method), "UNAUTHORIZED", `${method} over WebSocket`);
+    assert.deepEqual(await ipc.request<unknown>(method, {}), { called: call }, method);
+  }
+  for (const method of ["terminal.nope", "exec.nope", "comparison.nope", "constructor", "__proto__", "toString", ""]) {
+    const refused = await failure(ipc, method, {});
+    assert.equal(refused?.code, "INVALID_REQUEST", method);
+    assert.equal(refused?.message, `Unsupported host method: ${method}`);
+  }
+});
