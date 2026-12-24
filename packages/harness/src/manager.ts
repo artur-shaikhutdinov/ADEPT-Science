@@ -1285,7 +1285,8 @@ export class HarnessManager {
       try {
         if (!this.project.approvals.get(id)?.decision) {
           this.project.commit({
-            requestId: `approval/${id}/revoke`,
+            // Not to be guessed: a client could use the ID for a command of its own, and this event would be refused.
+            requestId: `approval/${id}/revoke/${randomUUID()}`,
             type: "ApprovalResolved",
             data: {
               sessionId: pending.sessionId,
@@ -1297,7 +1298,8 @@ export class HarnessManager {
           });
         }
       } catch {
-        // Dropped from memory already; a revocation that cannot be recorded leaves it open in the journal.
+        // The project cannot be written any more, and its next command says so. The agent still gets its answer, and the
+        // other approvals are revoked too; the journal keeps this one open.
       }
       this.emitEvent({
         type: "approval.resolved",

@@ -38,7 +38,7 @@ function setup(t: { after: (fn: () => unknown) => void }) {
   });
   const start = async () =>
     (await manager.startSession({ profileId: profile.id, allowUnverifiedAuth: true })).sessionId;
-  return { root, project, manager, start, close };
+  return { root, manager, start, close };
 }
 
 test("cancelTurn leaves no timer behind when the turn ends in time", async t => {
@@ -65,4 +65,43 @@ test("cancelTurn leaves no timer behind when the turn ends in time", async t => 
   for (const timer of left) clearTimer(timer as NodeJS.Timeout);
   assert.equal(outcome, "cancelled");
   assert.equal(running, 0);
+});
+
+test("a client cannot stop a revocation of the host by using its request ID first", async t => {
+  const { root, manager, start, close } = setup(t);
+  /** Starts a turn that waits for an approval. */
+  const ask = async () => {
+    const sessionId = await start();
+    const asked = new Promise<string>(resolve => {
+      const off = manager.onEvent(ev => {
+        if (ev.type !== "approval.requested" || ev.sessionId !== sessionId) return;
+        off();
+        resolve(ev.approvalId);
+      });
+    });
+    await manager.sendTurn({ sessionId, prompt: "[APPROVAL] write", awaitCompletion: false });
+    return { sessionId, approvalId: await asked };
+  };
+  const first = await ask();
+  const second = await ask();
+  manager.decideApproval({
+    approvalId: first.approvalId,
+    decision: "deny",
+    requestId: `approval/${second.approvalId}/revoke`,
+  });
+
+  const revoke = () => manager.revokePendingApprovals({ sessionId: second.sessionId }, "Client disconnected");
+  assert.deepEqual(revoke(), [second.approvalId]);
+  assert.deepEqual(revoke(), [], "an approval is revoked once");
+  await close();
+
+  const reopened = new Project(root);
+  try {
+    assert.equal(reopened.approvals.get(first.approvalId)?.decision, "deny");
+    assert.equal(reopened.approvals.get(second.approvalId)?.decision, "revoked");
+    const events = reopened.events.filter(e => e.type === "ApprovalResolved");
+    assert.equal(events.length, 2);
+  } finally {
+    reopened.close();
+  }
 });
