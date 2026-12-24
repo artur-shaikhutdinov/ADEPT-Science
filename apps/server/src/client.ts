@@ -15,6 +15,7 @@ import {
   type RpcResultOf,
   type UnmappedRpcMethod,
 } from "../../../packages/contracts/src/index.ts";
+import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { hostIpcAddress, resolveHostDir } from "./host.ts";
 import type { RpcResult } from "./rpc-params.ts";
 
@@ -242,6 +243,9 @@ function normalizeEntry(p: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+/** The pause before another start when the lock of the folder is held. */
+const LOCK_RETRY_MS = 500;
+
 export async function ensureHost(hostDir?: string): Promise<string> {
   const dir = resolveHostDir(hostDir);
   fs.mkdirSync(dir, { recursive: true });
@@ -282,21 +286,30 @@ export async function ensureHost(hostDir?: string): Promise<string> {
     // No daemon answers in this folder, or the stale one has shut down: start a new one below.
   }
 
-  const child = spawn(process.execPath, [expectedEntry, dir], {
-    detached: true,
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
-    windowsHide: true,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-  });
   let startupError = "";
-  child.on("error", e => {
-    startupError = e.message;
-  });
-  child.on("message", m => {
-    if (typeof m === "string") startupError = m;
-  });
-  child.unref();
-  child.channel?.unref();
+  let retryAt = Infinity;
+  const startDaemon = () => {
+    retryAt = Infinity;
+    const child = spawn(process.execPath, [expectedEntry, dir], {
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      windowsHide: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    });
+    child.on("error", e => {
+      startupError = e.message;
+    });
+    child.on("message", m => {
+      if (typeof m === "string") startupError = m;
+    });
+    // The holder of the lock is either about to answer below, or it is stopping and the next daemon can take over.
+    child.on("exit", code => {
+      if (code === DAEMON_EXIT.locked) retryAt = performance.now() + LOCK_RETRY_MS;
+    });
+    child.unref();
+    child.channel?.unref();
+  };
+  startDaemon();
 
   // Startup includes loading the scientific adapters on cold machines. Allow
   // contention with concurrent launchers, but return as soon as IPC is ready.
@@ -310,6 +323,7 @@ export async function ensureHost(hostDir?: string): Promise<string> {
     } catch {
       await wait(50);
     }
+    if (performance.now() >= retryAt) startDaemon();
   }
   throw Error("Could not start ADEPT host server in " + dir);
 }

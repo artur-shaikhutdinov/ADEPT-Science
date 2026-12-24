@@ -311,6 +311,7 @@ export class HostServer {
   private ipcServer: net.Server | null = null;
   private wsServer: http.Server | null = null;
   private closed = false;
+  private closing?: Promise<void>;
 
   constructor(hostDir?: string, probeEnv: ProbeEnv = {}, options: HostServerOptions = {}) {
     this.hostDir = resolveHostDir(hostDir);
@@ -3064,8 +3065,12 @@ export class HostServer {
     };
   }
 
-  async close() {
-    if (this.closed) return;
+  /** Stops the host. Every call returns the same promise, which ends when the lock is released. */
+  close(): Promise<void> {
+    return (this.closing ??= this.stop());
+  }
+
+  private async stop() {
     this.closed = true;
     // No new connection from here on; the servers have closed when the last connection has ended.
     const serversClosed = [this.ipcServer, this.wsServer].map(
