@@ -8,6 +8,7 @@ import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
 import type { LogStreamName, RpcParamsOf, ScriptRunSpec } from "../packages/contracts/src/index.ts";
+import { validateEnvRef } from "../packages/harness/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -743,7 +744,8 @@ async function runCommand(cmd: string, args: string[]) {
         }
         if (sub === "set") {
           if (!envRef) throw new ServiceError("INVALID_REQUEST", "adept secret set ENV_REF");
-          const value = await readSecretFromStdin(envRef);
+          // The prompt shows the name, so it is checked first: it may be a secret entered in the wrong place.
+          const value = await readSecretFromStdin(validateEnvRef(envRef));
           if (!value) throw new ServiceError("INVALID_REQUEST", "Secret value must be non-empty");
           return await client.request("keychain.setLocal", { envRef, value });
         }
