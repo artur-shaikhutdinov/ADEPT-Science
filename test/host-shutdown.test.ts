@@ -284,7 +284,9 @@ function readAttempt(root: string, attemptId: string) {
   const project = new Project(root);
   try {
     const { outcome, reason } = project.terminals.get(attemptId) ?? {};
-    const output = (project.chunks.get(attemptId) ?? []).map(c => project.bytes(c.digest).toString("utf8")).join("");
+    // Only stdout: Python itself can complain on stderr, as it does in the Windows sandbox of the CI runner.
+    const chunks = (project.chunks.get(attemptId) ?? []).filter(c => c.stream === "stdout");
+    const output = chunks.map(c => project.bytes(c.digest).toString("utf8")).join("");
     return { outcome, reason, output: output.trim() };
   } finally {
     project.close();
