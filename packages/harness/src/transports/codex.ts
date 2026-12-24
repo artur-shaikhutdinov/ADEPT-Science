@@ -55,12 +55,32 @@ function mapCodexPolicy(mode: PermissionMode): { sandbox: string; approvalPolicy
   return { sandbox: "read-only", approvalPolicy: "on-request" };
 }
 
+/** The same policy as an override in `turn/start`, which spells the sandbox in another way than `thread/start`. */
+function codexTurnOverride(mode: PermissionMode) {
+  const { sandbox, approvalPolicy } = mapCodexPolicy(mode);
+  const sandboxPolicy =
+    sandbox === "danger-full-access"
+      ? { type: "dangerFullAccess" }
+      : sandbox === "workspace-write"
+        ? {
+            type: "workspaceWrite",
+            writableRoots: [],
+            networkAccess: false,
+            excludeTmpdirEnvVar: false,
+            excludeSlashTmp: false,
+          }
+        : { type: "readOnly", networkAccess: false };
+  return { approvalPolicy, sandboxPolicy };
+}
+
 export class CodexAppServerTransport implements HarnessTransportHandle {
   private readonly executable: string;
   private readonly args: string[];
   private readonly env: NodeJS.ProcessEnv;
   private child: ChildProcess | null = null;
   private threadId = "";
+  /** The mode Codex applies to the thread. */
+  private threadMode: PermissionMode | null = null;
   private activeRemoteTurnId = "";
   private nextId = 0;
   private pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
@@ -178,6 +198,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         ...(model ? { model } : {}),
       });
     }
+    this.threadMode = permissionMode;
     this.threadId = String(field(s, "thread", "id") || options?.resumeThreadId || randomUUID());
     const reported = String(field(s, "model") || field(s, "thread", "model") || "").trim() || null;
     this.resolvedModel = reported || "";
@@ -341,7 +362,10 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const started = await this.request("turn/start", {
         threadId: this.threadId,
         input: [{ type: "text", text: opts.prompt, text_elements: [] }],
+        // The session was lowered since the thread started. Codex keeps an override for the turns after this one.
+        ...(opts.permissionMode !== this.threadMode ? codexTurnOverride(opts.permissionMode) : {}),
       });
+      this.threadMode = opts.permissionMode;
       this.activeRemoteTurnId = String(field(started, "turn", "id") || "");
       const status = await done;
       const cancelled = this.cancelledTurn || ["interrupted", "cancelled", "canceled"].includes(status);

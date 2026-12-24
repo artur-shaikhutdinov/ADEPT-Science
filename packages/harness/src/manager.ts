@@ -26,7 +26,7 @@ import {
   type ThreadLease,
   type TurnOutcome,
 } from "../../contracts/src/index.ts";
-import { enforcePermissionCeiling } from "../../domain/src/index.ts";
+import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
 import type { KeychainBackend } from "./keychain.ts";
@@ -538,9 +538,44 @@ export class HarnessManager {
     return false;
   }
 
+  /** The journal keeps the mode a session started with; a lowered ceiling lowers only the live session. */
+  private currentMode(session: SessionRecord): PermissionMode {
+    const live = this.sessions.get(session.sessionId);
+    return live && PERMISSION_RANK[live.permissionMode] < PERMISSION_RANK[session.permissionMode]
+      ? live.permissionMode
+      : session.permissionMode;
+  }
+
+  private assertMayStart(sessionId: string, parentSessionId: string | null, mode: PermissionMode) {
+    // A second start would replace the live session and undo a lowering of its mode.
+    if (this.sessions.has(sessionId)) {
+      throw new ServiceError("INVALID_REQUEST", "Session is already live: " + sessionId);
+    }
+    const policy = this.getPolicy ? this.getPolicy() : null;
+    if (policy) {
+      enforcePermissionCeiling(policy.maxPermissionCeiling, mode);
+    }
+    if (!parentSessionId) return;
+    const parent = this.project.sessions.get(parentSessionId);
+    if (!parent) {
+      throw new ServiceError("INVALID_REQUEST", "Unknown parent session: " + parentSessionId);
+    }
+    if (this.sessions.has(parentSessionId)) {
+      enforcePermissionCeiling(this.currentMode(parent), mode);
+    } else if (mode !== "supervised") {
+      // The journal does not say whether the parent was lowered before the host restarted.
+      throw new ServiceError(
+        "SANDBOX_DENIED",
+        `Parent session ${parentSessionId} is not live, so its current permission mode is unknown: its child can only be 'supervised', not '${mode}'`,
+        { parentSessionId, requestedMode: mode },
+      );
+    }
+  }
+
   listSessions() {
     return [...this.project.sessions.values()].map(s => ({
       ...s,
+      permissionMode: this.currentMode(s),
       live: this.sessions.has(s.sessionId),
       activeTurnId: this.sessions.get(s.sessionId)?.activeTurnId ?? null,
     }));
@@ -560,17 +595,9 @@ export class HarnessManager {
       ? "supervised"
       : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
     const permissionMode = validatePermissionMode(rawPermissionMode);
-    if (policy) {
-      enforcePermissionCeiling(policy.maxPermissionCeiling, permissionMode);
-    }
+    const sessionId = input.sessionId || randomUUID();
     const parentSessionId = input.parentSessionId ?? null;
-    if (parentSessionId) {
-      const parent = this.project.sessions.get(parentSessionId);
-      if (!parent) {
-        throw new ServiceError("INVALID_REQUEST", "Unknown parent session: " + parentSessionId);
-      }
-      enforcePermissionCeiling(parent.permissionMode, permissionMode);
-    }
+    this.assertMayStart(sessionId, parentSessionId, permissionMode);
 
     const keychainRefs = this.keychain ? new Set(this.keychain.listRefs()) : undefined;
     const probe = probeHarnessProfile(profile, {
@@ -618,7 +645,6 @@ export class HarnessManager {
     }
     const secretValues = [...new Set([...profileSecrets, ...mcpEnvSecrets])];
 
-    const sessionId = input.sessionId || randomUUID();
     const requestId = input.requestId || `session/${sessionId}/start`;
     const cwd = path.resolve(input.cwd ?? this.project.root);
     const homeDir = this.probeEnv.homeDir ?? os.homedir();
@@ -646,7 +672,9 @@ export class HarnessManager {
         tr = new AcpTransport(resolvedBin, execArgs, env);
       }
       try {
-        const started = await tr.start(cwd, overrideModel, permissionMode, {
+        // An agent that is restarted for another model gets the mode the session has now.
+        const mode = this.sessions.get(sessionId)?.permissionMode ?? permissionMode;
+        const started = await tr.start(cwd, overrideModel, mode, {
           mcpServers: mcp.servers,
           mcpConfigPath: mcp.configPath,
           ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
@@ -681,6 +709,13 @@ export class HarnessManager {
     const initial = await createAndStartTransport(requestedModel, manualModelPin);
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
+    try {
+      // The ceiling or the parent may have been lowered while the agent started.
+      this.assertMayStart(sessionId, parentSessionId, permissionMode);
+    } catch (err) {
+      await transport.close().catch(() => {});
+      throw err;
+    }
     const configuredFallback = profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
     // Never treat requestedModel as proof of resolvedModel unless verified by transport.
     const verifiedResolved = initial.resolvedModel || null;
@@ -1392,7 +1427,7 @@ export class HarnessManager {
       (boundSessionId !== plan.sessionId && this.sessions.has(plan.sessionId)) ||
       target.profile.id !== source.profileId ||
       target.model !== source.model ||
-      target.permissionMode !== source.permissionMode ||
+      target.permissionMode !== this.currentMode(source) ||
       (target.threadId && target.threadId !== plan.threadId)
     ) {
       throw new ServiceError("REVIEW_CONFLICT", "Plan requires an idle, compatible session in its original thread");
