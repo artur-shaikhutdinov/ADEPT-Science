@@ -1,0 +1,631 @@
+// What the profiles of the agents, their diagnostics and their models must keep while they move out of `host.ts` (R3, #63):
+// `harness.catalog.list`, `harness.profile.*`, `harness.diagnostics.list`, `harness.conformance.run`, `harness.live.probe`
+// and `harness.models.*`. Which login and which home folder count, in which order a request is refused, what is recorded,
+// and which model is the default. No agent of this computer is started, looked for or asked for its login. The timers of
+// the two checks are in host-shutdown.test.ts, a model catalog that comes too late in keychain-settings.test.ts.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { HostClient } from "../apps/server/src/index.ts";
+import type { RpcResult } from "../apps/server/src/rpc-params.ts";
+import type { HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
+import { resolveMockAgentScript } from "../packages/harness-conformance/src/index.ts";
+import {
+  BUILTIN_HARNESS_PROFILES,
+  computeExecutableDigest,
+  HarnessManager,
+  InMemoryKeychainBackend,
+  probeHarnessProfile,
+  resolveCodexAccountKey,
+  type ModelHealthStore,
+} from "../packages/harness/src/index.ts";
+import { rpcHost, seedTurn } from "./rpc-fixture.ts";
+
+type StartInput = Parameters<HarnessManager["startSession"]>[0];
+
+const CODEX = BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!;
+const MOCK = resolveMockAgentScript("acp");
+
+/** A keychain that can be unreadable. */
+class TestKeychain extends InMemoryKeychainBackend {
+  broken = false;
+  override listRefs() {
+    if (this.broken) throw new Error("The keychain is locked");
+    return super.listRefs();
+  }
+}
+
+/** A host that finds only the programs in `bin` and the logins in `home` and `env`, with a client for each transport. */
+async function profilesHost(t: TestContext) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adept-profiles-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 }));
+  const [home, bin] = ["home", "bin"].map(name => path.join(dir, name));
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.mkdirSync(bin);
+  const env: NodeJS.ProcessEnv = { PATH: bin };
+  const keychain = new TestKeychain();
+  const probeEnv = { env, homeDir: home };
+  const host = await rpcHost(t, seedTurn, probeEnv, { keychain });
+  const { harness } = host.server.openProject(host.root);
+  const connect = async (transport: "ipc" | "ws") => {
+    const { client } = await HostClient.connect({ hostDir: path.join(host.base, "host"), transport });
+    t.after(() => client.close());
+    return client;
+  };
+  const clients = { ipc: await connect("ipc"), ws: await connect("ws") };
+  const call = (method: string, params: object = {}, projectId?: string, client = clients.ipc): Promise<RpcResult> =>
+    client.request<RpcResult>(method, params as Record<string, unknown>, projectId ? { projectId } : undefined);
+  /** The code and the message of a request that must fail. */
+  const refused = (method: string, params: object = {}, projectId?: string) =>
+    call(method, params, projectId).then(
+      () => assert.fail(`${method} must fail`),
+      (err: ServiceError) => [err.failure.code, err.failure.message],
+    );
+  const register = (id: string, more: object = {}): Promise<HarnessProfile> =>
+    call("harness.profile.register", {
+      profile: { id, name: "Mine", executable: process.execPath, arguments: [MOCK], envRefs: [], ...more },
+    });
+  /** Logs Codex in as this account. */
+  const logIn = (account: string) =>
+    fs.writeFileSync(
+      path.join(home, ".codex", "auth.json"),
+      JSON.stringify({ auth_mode: "chatgpt", account_id: account }),
+    );
+  const diagnostics = async () => (await call("harness.diagnostics.list")).diagnostics;
+  return {
+    ...host,
+    dir,
+    home,
+    bin,
+    env,
+    keychain,
+    probeEnv,
+    harness,
+    clients,
+    call,
+    refused,
+    register,
+    logIn,
+    diagnostics,
+  };
+}
+
+/** A program that only prints its version. */
+function fakeProgram(dir: string, name: string, version: string) {
+  const windows = process.platform === "win32";
+  const file = path.join(dir, windows ? `${name}.cmd` : name);
+  fs.writeFileSync(file, windows ? `@echo off\r\necho ${version}\r\n` : `#!/bin/sh\necho ${version}\n`, {
+    mode: 0o755,
+  });
+  return file;
+}
+
+/** The timers of exactly `ms` that were set and not cleared. `fire` ends them at once. */
+function timersOf(t: TestContext, ms: number) {
+  const running = new Map<unknown, () => void>();
+  const { setTimeout: setTimer, clearTimeout: clearTimer } = globalThis;
+  const set = t.mock.method(globalThis, "setTimeout", ((fn: () => void, after?: number, ...args: unknown[]) => {
+    const timer = (setTimer as (fn: () => void, ms?: number, ...args: unknown[]) => NodeJS.Timeout)(fn, after, ...args);
+    if (after === ms) running.set(timer, fn);
+    return timer;
+  }) as typeof setTimeout);
+  const clear = t.mock.method(globalThis, "clearTimeout", (timer?: NodeJS.Timeout) => {
+    running.delete(timer);
+    clearTimer(timer);
+  });
+  return {
+    running: () => running.size,
+    fire: () => {
+      for (const [timer, fn] of running) {
+        clearTimer(timer as NodeJS.Timeout);
+        fn();
+      }
+    },
+    restore: () => {
+      set.mock.restore();
+      clear.mock.restore();
+    },
+  };
+}
+
+async function until<T>(what: string, ready: () => T | undefined | null | false): Promise<T> {
+  const deadline = performance.now() + 20_000;
+  for (;;) {
+    const value = ready();
+    if (value) return value;
+    if (performance.now() > deadline) throw new Error(`Timed out: ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test("harness.catalog.list, profile.register and profile.remove: the built-in profiles stay, over IPC and WebSocket", async t => {
+  const { clients, call, refused } = await profilesHost(t);
+  const profile = { id: "acp:mine", name: " Mine ", executable: "mine", arguments: ["acp"], envRefs: ["MY_KEY"] };
+  const registered = { ...profile, name: "Mine", builtin: false, transport: "acp", tier: "experimental" };
+  for (const client of [clients.ipc, clients.ws]) {
+    const catalog = async () => (await call("harness.catalog.list", {}, undefined, client)).profiles;
+    assert.deepEqual(await catalog(), BUILTIN_HARNESS_PROFILES);
+    const added = await call("harness.profile.register", { profile }, undefined, client);
+    assert.deepEqual(added, { ...added, ...registered });
+    assert.deepEqual(await catalog(), [...BUILTIN_HARNESS_PROFILES, added]);
+    // The profile may also be the params themselves.
+    const flat = await call("harness.profile.register", { ...profile, name: "Flat" }, undefined, client);
+    assert.deepEqual(flat, { ...added, name: "Flat" });
+    assert.deepEqual(await catalog(), [...BUILTIN_HARNESS_PROFILES, flat]);
+    const remove = (params: object) => call("harness.profile.remove", params, undefined, client);
+    assert.deepEqual(await remove({ profileId: profile.id }), { removed: true });
+    assert.deepEqual(await remove({ profileId: profile.id }), { removed: false });
+    assert.deepEqual(await remove({}), { removed: false });
+  }
+  assert.deepEqual(await refused("harness.profile.remove", { profileId: "codex" }), [
+    "INVALID_REQUEST",
+    "Cannot remove built-in profile: codex",
+  ]);
+  assert.deepEqual(await refused("harness.profile.register", { profile: { ...profile, id: "codex" } }), [
+    "INVALID_REQUEST",
+    "Custom ACP profile id must match acp:<slug>",
+  ]);
+});
+
+test("harness.profile.probe: one profile or all, with the version unless it is refused, and the login of this host", async t => {
+  const { env, keychain, probeEnv, call, refused, register } = await profilesHost(t);
+  const profile = await register("acp:mine", { envRefs: ["PROBE_KEY"] });
+  const probe = (params: object = {}) => call("harness.profile.probe", { profileId: profile.id, ...params });
+  const login = async () => {
+    const { authStatus, activeSource } = await probe({ checkVersion: false });
+    return [authStatus, activeSource];
+  };
+
+  const plain = await probe();
+  assert.deepEqual(plain, probeHarnessProfile(profile, probeEnv));
+  assert.deepEqual([plain.cliPath, plain.cliVersion, plain.ready], [process.execPath, process.version, false]);
+  assert.equal((await probe({ checkVersion: false })).cliVersion, null);
+  for (const checkVersion of [null, 0, "no"]) assert.equal((await probe({ checkVersion })).cliVersion, process.version);
+
+  assert.deepEqual(await login(), ["needs-login", "none"]);
+  env.PROBE_KEY = "from-env";
+  assert.deepEqual(await login(), ["ready", "env"]);
+  keychain.set("PROBE_KEY", "from-keychain");
+  assert.deepEqual(await login(), ["ready", "keychain"]);
+  const all = async (params: object = {}) => (await call("harness.profile.probe", params)).results as RpcResult[];
+  assert.equal((await all()).at(-1).activeSource, "keychain");
+  // A keychain that cannot be read counts as an empty one.
+  keychain.broken = true;
+  assert.deepEqual(await login(), ["ready", "env"]);
+  assert.equal((await all()).at(-1).activeSource, "env");
+
+  const ids = [...BUILTIN_HARNESS_PROFILES.map(p => p.id), profile.id];
+  for (const profileId of [undefined, "", null]) {
+    assert.deepEqual(
+      (await all({ profileId })).map(r => r.profileId),
+      ids,
+    );
+  }
+  assert.equal((await all()).at(-1).cliVersion, process.version);
+  assert.equal((await all({ checkVersion: false })).at(-1).cliVersion, null);
+  assert.deepEqual(await refused("harness.profile.probe", { profileId: "none" }), [
+    "HARNESS_UNAVAILABLE",
+    "Unknown profile: none",
+  ]);
+});
+
+test("harness.conformance.run: the mock agent, unless a profile of the user asks for its own program", async t => {
+  const { call, refused, register, diagnostics } = await profilesHost(t);
+  const mine = await register("acp:mine", { envRefs: ["MY_KEY"], arguments: ["--mine"], nativeBinary: "mine" });
+  const started: { profile: HarnessProfile; input: StartInput }[] = [];
+  t.mock.method(HarnessManager.prototype, "startSession", async function (this: HarnessManager, input: StartInput) {
+    const { profiles } = this as unknown as { profiles: { get: (id: string) => HarnessProfile } };
+    started.push({ profile: profiles.get(input.profileId), input });
+    throw new Error("Stopped by the test");
+  });
+  const run = async (params: object) => {
+    assert.deepEqual(await refused("harness.conformance.run", params), ["SERVICE_ERROR", "Stopped by the test"]);
+    const [{ profile, input }] = started.splice(0);
+    assert.equal(input.permissionMode, "supervised");
+    const { executable, arguments: args, transport, envRefs, nativeBinary, fallbackExecutable } = profile;
+    return { executable, args, transport, envRefs, nativeBinary, fallbackExecutable };
+  };
+  const mock = (kind: "acp" | "codex") => ({
+    executable: process.execPath,
+    args: [resolveMockAgentScript(kind)],
+    transport: kind === "codex" ? "codex-app-server" : "acp",
+    envRefs: ["TEST_HARNESS_SECRET"],
+    nativeBinary: undefined,
+    fallbackExecutable: undefined,
+  });
+  assert.deepEqual(await run({ profileId: "codex" }), mock("codex"));
+  assert.deepEqual(await run({ profileId: "claude-code" }), mock("acp"));
+  // The program of a built-in profile is not started here, also when a client asks for it.
+  assert.deepEqual(await run({ profileId: "codex", useProfileExecutable: true }), mock("codex"));
+  assert.deepEqual(await run({ profileId: mine.id }), mock("acp"));
+  assert.deepEqual(await run({ profileId: mine.id, useProfileExecutable: 1 }), {
+    ...mock("acp"),
+    args: ["--mine"],
+    envRefs: ["MY_KEY"],
+    nativeBinary: "mine",
+  });
+  for (const params of [{}, { profileId: "none" }]) {
+    assert.deepEqual(await refused("harness.conformance.run", params), [
+      "HARNESS_UNAVAILABLE",
+      `Unknown profile: ${"profileId" in params ? "none" : ""}`,
+    ]);
+  }
+  assert.ok(
+    Object.values(await diagnostics()).every(record => record === null),
+    "a run that fails leaves no record",
+  );
+});
+
+test("harness.conformance.run: the time limit is 30 s, or what the client asks for between 1 and 60 s", async t => {
+  const { refused, register, diagnostics } = await profilesHost(t);
+  const { id: profileId } = await register("acp:mine");
+  let stop: (() => void) | undefined;
+  t.mock.method(
+    HarnessManager.prototype,
+    "startSession",
+    () => new Promise((_, reject) => (stop = () => reject(new Error("Stopped by the test")))),
+  );
+  for (const [timeoutMs, limit] of [
+    [undefined, 30_000],
+    [999, 30_000],
+    ["5000", 30_000],
+    [1000, 1000],
+    [1501, 1501],
+    [60_001, 60_000],
+  ] as const) {
+    stop = undefined;
+    const timers = timersOf(t, limit);
+    const run = refused("harness.conformance.run", { profileId, timeoutMs });
+    await until("the suite starts", () => stop);
+    assert.equal(timers.running(), 1, `${timeoutMs}: ${limit} ms`);
+    timers.fire();
+    assert.deepEqual(await run, [
+      "HARNESS_UNAVAILABLE",
+      `Conformance suite timed out after ${Math.round(limit / 1000)}s`,
+    ]);
+    timers.restore();
+    stop!();
+  }
+  assert.equal((await diagnostics())[profileId], null);
+});
+
+test("harness.conformance.run and harness.diagnostics.list: what is recorded, and when it is no longer true", async t => {
+  const { home, bin, keychain, call, register, logIn, diagnostics } = await profilesHost(t);
+  const { id } = await register("acp:mine");
+  logIn("alice");
+  const codexPath = fakeProgram(bin, "codex", "fake 1.0");
+  const run = async (profileId: string) => {
+    const { report, diagnostic, ...rest } = await call("harness.conformance.run", { profileId });
+    assert.deepEqual(rest, {});
+    assert.deepEqual([report.profileId, report.passed], [profileId, true], JSON.stringify(report));
+    assert.deepEqual([diagnostic.conformancePassed, diagnostic.conformanceChecks], [true, report.checks]);
+    assert.ok(Date.parse(diagnostic.conformanceAt));
+    // A check of the protocol says nothing about the real agent.
+    assert.equal(diagnostic.liveVerified, undefined);
+    return diagnostic;
+  };
+  // The report is about the mock agent, the record about the program of the profile.
+  const mine = await run(id);
+  assert.deepEqual(
+    [mine.cliVersion, mine.executablePath, mine.executableDigest, mine.transport, mine.accountKey],
+    [process.version, process.execPath, computeExecutableDigest(process.execPath), "acp", "default"],
+  );
+  const codex = await run("codex");
+  const accountKey = resolveCodexAccountKey(home);
+  assert.match(accountKey, /^chatgpt:/);
+  assert.deepEqual(
+    [codex.cliVersion, codex.executablePath, codex.executableDigest, codex.transport, codex.accountKey],
+    ["fake 1.0", codexPath, computeExecutableDigest(codexPath), "codex-app-server", accountKey],
+  );
+
+  const listed = await diagnostics();
+  assert.deepEqual(Object.keys(listed), [...BUILTIN_HARNESS_PROFILES.map(p => p.id), id]);
+  assert.deepEqual([listed.codex.stale, listed[id].stale, listed.qoder], [false, false, null]);
+  keychain.broken = true;
+  assert.deepEqual(await diagnostics(), listed);
+
+  const staleReason = async () => (await diagnostics()).codex.staleReason;
+  logIn("bob");
+  assert.equal(await staleReason(), "Account or credentials changed");
+  logIn("alice");
+  assert.equal(await staleReason(), undefined);
+  // The list does not start the program to ask for its version: it only sees another file.
+  fakeProgram(bin, "codex", "fake 2.0");
+  assert.equal(await staleReason(), "Harness executable changed");
+});
+
+test("harness.live.probe: one supervised turn in the name of the client, and what is recorded for each outcome", async t => {
+  const { server, projectId, home, harness, clients, call, refused, register, logIn, diagnostics } =
+    await profilesHost(t);
+  const { id: profileId } = await register("acp:mine");
+  await register("acp:login", { envRefs: ["PROBE_KEY"] });
+  logIn("alice");
+  // Even where new sessions get more rights, this one does not.
+  await call("host.config.update", { patch: { maxPermissionCeiling: "auto", defaultPermissionMode: "auto" } });
+  let session: object = {};
+  let turn: object = {};
+  const starts = t.mock.method(harness, "startSession", (async () => ({ sessionId: "s9", ...session })) as never);
+  const sends = t.mock.method(harness, "sendTurn", (async () => turn) as never);
+  const probe = (params: object = {}, client?: HostClient) =>
+    call("harness.live.probe", { profileId, ...params }, projectId, client);
+
+  turn = { outcome: "completed", text: "OK", resolvedModel: "m-turn", modelSelectionVerified: true };
+  const { clientId } = [...(server as unknown as { clients: Set<{ clientId: string }> }).clients].at(-1)!;
+  const { diagnostic, ...answer } = await probe({ permissionMode: "full", prompt: "Mine", model: "  " }, clients.ws);
+  assert.deepEqual(answer, {
+    verified: true,
+    outcome: "completed",
+    resolvedModel: "m-turn",
+    modelSelectionVerified: true,
+  });
+  assert.deepEqual(diagnostic, {
+    profileId,
+    cliVersion: process.version,
+    executablePath: process.execPath,
+    executableDigest: computeExecutableDigest(process.execPath),
+    transport: "acp",
+    accountKey: "default",
+    liveVerified: true,
+    liveModel: "m-turn",
+    liveError: null,
+    liveAt: diagnostic.liveAt,
+    stale: false,
+  });
+  const start = { model: null, permissionMode: "supervised", ownerClientId: clientId };
+  assert.deepEqual(starts.mock.calls.at(-1)!.arguments, [{ ...start, profileId, allowUnverifiedAuth: true }]);
+  const sent = { sessionId: "s9", prompt: "ADEPT live probe: reply with OK only.", ownerClientId: clientId };
+  assert.deepEqual(sends.mock.calls.at(-1)!.arguments, [{ ...sent, awaitCompletion: true }]);
+
+  await probe({ model: " m-pin " }, clients.ws);
+  assert.deepEqual(starts.mock.calls.at(-1)!.arguments, [
+    { ...start, profileId, model: "m-pin", allowUnverifiedAuth: true },
+  ]);
+  assert.deepEqual(sends.mock.calls.at(-1)!.arguments, [{ ...sent, pinnedModel: "m-pin", awaitCompletion: true }]);
+
+  // Only a profile of the user without a named key may start without a login.
+  for (const other of ["acp:login", "codex"]) {
+    const { accountKey } = (await probe({ profileId: other }, clients.ws)).diagnostic;
+    assert.equal(accountKey, other === "codex" ? resolveCodexAccountKey(home) : "default");
+    assert.deepEqual(starts.mock.calls.at(-1)!.arguments, [{ ...start, profileId: other, allowUnverifiedAuth: false }]);
+  }
+
+  const failed = { verified: false, resolvedModel: null, modelSelectionVerified: false };
+  for (const [ofSession, ofTurn, expected, error] of [
+    // The model of the turn, then of the session, then the one that the turn used.
+    [{ resolvedModel: "m-s" }, { outcome: "completed", text: "OK", effectiveModel: "m-e" }, { resolvedModel: "m-s" }],
+    [{}, { outcome: "completed", text: "OK", effectiveModel: "m-e" }, { resolvedModel: "m-e" }],
+    [{}, { outcome: "completed", text: "OK" }, {}],
+    [{}, { outcome: "completed", text: " \n" }, failed],
+    [{}, { outcome: "completed" }, failed],
+    [{}, { outcome: "failed", text: "OK", error: "No credit" }, failed, "No credit"],
+    [{}, { outcome: "cancelled", text: "OK" }, failed],
+  ] as [object, { outcome: string }, object, string?][]) {
+    session = ofSession;
+    turn = ofTurn;
+    const { diagnostic: record, ...outcome } = await probe();
+    const full = { ...failed, verified: true, outcome: ofTurn.outcome, ...expected };
+    assert.deepEqual(outcome, full, JSON.stringify(ofTurn));
+    assert.deepEqual(
+      [record.liveVerified, record.liveModel, record.liveError],
+      [full.verified, full.resolvedModel, error ?? null],
+    );
+    assert.equal(record.conformancePassed, undefined);
+  }
+
+  // From here on nothing may be recorded.
+  const recorded = await diagnostics();
+  turn = { status: "running" };
+  assert.deepEqual(await refused("harness.live.probe", { profileId }, projectId), [
+    "HARNESS_UNAVAILABLE",
+    "Live probe turn did not finish",
+  ]);
+  const before = starts.mock.callCount();
+  assert.deepEqual(await refused("harness.live.probe", { profileId: "none" }, "closed"), [
+    "HARNESS_UNAVAILABLE",
+    "Unknown profile: none",
+  ]);
+  assert.deepEqual(await refused("harness.live.probe", { profileId }, "closed"), [
+    "PROJECT_NOT_OPEN",
+    "Project is not open in host: closed",
+  ]);
+  assert.equal(starts.mock.callCount(), before);
+
+  let waiting = false;
+  sends.mock.mockImplementation((() => new Promise(() => (waiting = true))) as never);
+  const timers = timersOf(t, 45_000);
+  const slow = refused("harness.live.probe", { profileId }, projectId);
+  await until("the turn starts", () => waiting);
+  assert.equal(timers.running(), 1);
+  timers.fire();
+  assert.deepEqual(await slow, ["SERVICE_ERROR", "Live probe timed out (45s)"]);
+  starts.mock.mockImplementation((async () => {
+    throw new Error("Does not start");
+  }) as never);
+  assert.deepEqual(await refused("harness.live.probe", { profileId }, projectId), ["SERVICE_ERROR", "Does not start"]);
+  assert.deepEqual(await diagnostics(), recorded);
+});
+
+/** An agent that offers the models in the file next to it, and one named after its key and one after its folder. */
+const MODELS_AGENT = `
+import fs from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  console.log("models-agent 1.0");
+  process.exit(0);
+}
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") send(id, { protocolVersion: 1 });
+  if (method !== "session/new") return;
+  const models = JSON.parse(fs.readFileSync(new URL("./models.json", import.meta.url), "utf8"));
+  if (!models) {
+    process.stderr.write("No models today");
+    return setTimeout(() => process.exit(1), 50);
+  }
+  const [currentModelId] = models;
+  const availableModels = models.map(modelId => ({ modelId, name: modelId.toUpperCase() }));
+  availableModels.push({ modelId: "key", name: process.env.MODEL_KEY ?? "no key" }, { modelId: "cwd", name: params.cwd });
+  send(id, { sessionId: "x", models: models.length ? { currentModelId, availableModels } : undefined });
+});
+`;
+
+async function modelsHost(t: TestContext) {
+  const host = await profilesHost(t);
+  const agent = path.join(host.dir, "models-agent.mjs");
+  fs.writeFileSync(agent, MODELS_AGENT);
+  /** The models that the agent offers from now on, its default first. With null it ends instead. */
+  const offer = (models: string[] | null) =>
+    fs.writeFileSync(path.join(host.dir, "models.json"), JSON.stringify(models));
+  offer(["m1", "m2"]);
+  const { id: profileId } = await host.register("acp:models", { arguments: [agent], envRefs: ["MODEL_KEY"] });
+  /** The clock of the host stands still; `pass` moves it. */
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const pass = (ms: number) => void (now += ms);
+  const list = (params: object = {}): Promise<RpcResult> => host.call("harness.models.list", { profileId, ...params });
+  const cached = async () => (await host.call("harness.models.list")).byProfile;
+  const { modelHealth } = host.server as unknown as { modelHealth: ModelHealthStore };
+  return { ...host, profileId, offer, pass, list, cached, modelHealth };
+}
+
+const labels = (result: RpcResult) => result.models.map((m: { label: string }) => m.label);
+
+test("harness.models.list: a catalog is kept for 5 minutes, a failure for 15 s, and a good one outlives a bad refresh", async t => {
+  const { profileId, offer, pass, list, cached, refused, clients, call } = await modelsHost(t);
+  assert.deepEqual(await refused("harness.models.list", { profileId: "none" }), [
+    "HARNESS_UNAVAILABLE",
+    "Unknown profile: none",
+  ]);
+  assert.deepEqual(await cached(), {});
+
+  const live = await list();
+  assert.equal(live.status, "live");
+  assert.deepEqual(labels(live), ["Mine Default (M1)", "M1", "M2", "no key", process.cwd()]);
+  assert.deepEqual(await cached(), { [profileId]: live });
+
+  offer(["m3"]);
+  pass(5 * 60_000 - 1);
+  assert.deepEqual(labels(await list()), labels(live));
+  assert.deepEqual(await call("harness.models.list", { profileId }, undefined, clients.ws), await list());
+  // The age counts from the request that asked the agent.
+  pass(1);
+  const next = await list();
+  assert.deepEqual(labels(next).slice(0, 2), ["Mine Default (M3)", "M3"]);
+  offer(["m4"]);
+  const refreshed = await list({ refresh: 1 });
+  assert.equal(refreshed.configuredDefaultModel, "m4");
+
+  // The agent ends, or offers nothing: the client gets the last good catalog with the new status, and it gets no younger.
+  pass(60_000);
+  offer(null);
+  const kept = await list({ refresh: true });
+  assert.deepEqual([kept.status, kept.message], ["default_only", "No models today"]);
+  assert.deepEqual(labels(kept), labels(refreshed));
+  offer([]);
+  assert.deepEqual((await list({ refresh: true })).status, "default_only");
+  assert.deepEqual(await cached(), { [profileId]: refreshed });
+  pass(4 * 60_000 - 1);
+  assert.equal((await list()).status, "live");
+  pass(1);
+  offer(["m5"]);
+  assert.equal((await list()).configuredDefaultModel, "m5");
+
+  // Without a good catalog the failure is kept, and only for 15 s.
+  assert.deepEqual(await call("harness.models.resetHealth", { profileId }), { reset: true, profileId });
+  assert.deepEqual(await cached(), {});
+  offer(null);
+  assert.equal((await list()).status, "default_only");
+  offer(["m6"]);
+  pass(14_999);
+  assert.deepEqual([(await list()).status, (await list()).message], ["default_only", "No models today"]);
+  pass(1);
+  assert.equal((await list()).configuredDefaultModel, "m6");
+});
+
+test("harness.models.list: the default is the model that worked last, then the configured one, and never one that failed", async t => {
+  const { profileId, list, cached, call, refused, modelHealth } = await modelsHost(t);
+  const live = await list();
+  const summary = ({
+    models,
+    resolvedDefaultModel,
+    defaultModelWarning,
+    verifiedModels,
+    unavailableModels,
+  }: RpcResult) => ({
+    label: models[0].label,
+    resolvedDefaultModel,
+    defaultModelWarning,
+    verifiedModels: verifiedModels ?? [],
+    unavailable: (unavailableModels ?? []).map((u: { id: string }) => u.id),
+  });
+  /** The same from the kept catalog and from the agent. */
+  const both = async (expected: object) => {
+    assert.deepEqual(summary(await list()), expected);
+    assert.deepEqual(summary(await list({ refresh: true })), expected);
+  };
+  const plain = {
+    label: "Mine Default (M1)",
+    resolvedDefaultModel: "m1",
+    defaultModelWarning: undefined,
+    verifiedModels: [],
+    unavailable: [],
+  };
+  await both(plain);
+  modelHealth.recordSuccess(profileId, "default", "m2");
+  modelHealth.recordSuccess("acp:other", "default", "m9");
+  await both({ ...plain, label: "Mine Default (M2)", resolvedDefaultModel: "m2", verifiedModels: ["m2"] });
+  modelHealth.recordUnavailable(profileId, "default", "m2", "gone");
+  await both({ ...plain, unavailable: ["m2"] });
+  modelHealth.recordUnavailable(profileId, "default", "m1", "no access");
+  const none = { resolvedDefaultModel: undefined, defaultModelWarning: "m1: no access", verifiedModels: [] };
+  const unavailable = ["m2", "m1"];
+  // Known: the kept catalog drops the name of the model from the label, a new one keeps what the agent said.
+  assert.deepEqual(summary(await list()), { ...none, label: "Mine Default", unavailable });
+  assert.deepEqual(summary(await list({ refresh: true })), { ...none, label: "Mine Default (M1)", unavailable });
+  // A model that is not in the catalog is shown by its ID. Only the kept catalog still warns of the configured one.
+  modelHealth.recordSuccess(profileId, "default", "m-other");
+  const other = { label: "Mine Default (m-other)", resolvedDefaultModel: "m-other", verifiedModels: ["m-other"] };
+  assert.deepEqual(summary(await list()), { ...other, defaultModelWarning: "m1: no access", unavailable });
+  assert.deepEqual(summary(await list({ refresh: true })), { ...other, defaultModelWarning: undefined, unavailable });
+
+  // What a client gets without a profile is the catalog as it was kept.
+  assert.equal((await cached())[profileId].models.length, live.models.length);
+  for (const params of [{}, { profileId: "" }]) {
+    assert.deepEqual(await refused("harness.models.resetHealth", params), ["INVALID_REQUEST", "profileId is required"]);
+  }
+  assert.deepEqual(await call("harness.models.resetHealth", { profileId }), { reset: true, profileId });
+  await both(plain);
+  assert.equal(modelHealth.getSnapshot("acp:other", "default").lastVerifiedModel, "m9");
+});
+
+test("harness.models.list: the agent gets the key that the user granted, and Codex the health of its account", async t => {
+  const { bin, home, env, keychain, profileId, list, call, logIn, modelHealth } = await modelsHost(t);
+  env.MODEL_KEY = "from-env";
+  keychain.set("MODEL_KEY", "from-keychain");
+  const denied = await list();
+  assert.deepEqual(
+    [denied.status, denied.message],
+    ["auth_required", `Custom ACP profile '${profileId}' requires explicit credential grant for MODEL_KEY`],
+  );
+  const grant = { envRefs: ["MODEL_KEY"], executableDigest: null, grantedAt: new Date().toISOString() };
+  await call("host.config.update", { patch: { profileCredentialGrants: { [profileId]: grant } } });
+  assert.equal(labels(await list({ refresh: true }))[3], "from-keychain");
+  keychain.delete("MODEL_KEY");
+  assert.equal(labels(await list({ refresh: true }))[3], "from-env");
+
+  // Codex keeps its catalog in the home folder of the host's settings.
+  fakeProgram(bin, "codex", "fake 1.0");
+  const file = path.join(home, ".codex", "models_cache.json");
+  fs.writeFileSync(file, JSON.stringify({ models: ["c1", "c2"].map(slug => ({ slug, display_name: slug })) }));
+  logIn("alice");
+  modelHealth.recordSuccess(CODEX.id, resolveCodexAccountKey(home), "c1");
+  modelHealth.recordSuccess(CODEX.id, "default", "c2");
+  const codex = () => call("harness.models.list", { profileId: CODEX.id });
+  const alice = await codex();
+  assert.deepEqual([alice.status, alice.resolvedDefaultModel], ["cache", "c1"]);
+  logIn("bob");
+  assert.equal((await codex()).resolvedDefaultModel, undefined);
+});

@@ -1,0 +1,117 @@
+// What `thread.*` must keep while it moves out of `host.ts` (R3, #63): which params reach the thread store and in which
+// form, and what the store then answers. That threads survive a restart is in host-server-protocol.test.ts.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { HostClient } from "../apps/server/src/index.ts";
+import type { RpcResult } from "../apps/server/src/rpc-params.ts";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
+import { rpcHost, seedTurn } from "./rpc-fixture.ts";
+
+async function threadsHost(t: TestContext) {
+  const host = await rpcHost(t, seedTurn);
+  const meta = { projectId: host.projectId };
+  const call = (method: string, params: object = {}) => host.send(method, params, meta);
+  /** The code and the message of a request that must fail. */
+  const refused = (method: string, params: object = {}) =>
+    call(method, params).then(
+      () => assert.fail(`${method} must fail`),
+      (err: ServiceError) => [err.failure.code, err.failure.message],
+    );
+  return { ...host, meta, call, refused };
+}
+
+test("thread.*: what reaches the store, the same over IPC and WebSocket", async t => {
+  const { base, root, server, projectId } = await threadsHost(t);
+  const { threads } = server.openProject(root);
+  let reached: unknown[] = [];
+  for (const name of ["list", "history", "create", "update", "archive", "restore"] as const) {
+    t.mock.method(threads, name, (...args: unknown[]) => {
+      reached = [name, ...args];
+      return [name];
+    });
+  }
+  const items = [{ id: "m1" }];
+  const rows: [method: string, params: object, ...reached: unknown[]][] = [
+    ["thread.list", {}, "list", false],
+    ["thread.list", { includeArchived: true }, "list", true],
+    ["thread.list", { includeArchived: "no" }, "list", true],
+    ["thread.list", { includeArchived: 0 }, "list", false],
+    ["thread.history", {}, "history", ""],
+    ["thread.history", { threadId: "a" }, "history", "a"],
+    ["thread.history", { threadId: 5 }, "history", "5"],
+    ["thread.create", {}, "create", {}],
+    [
+      "thread.create",
+      { title: "T", triage: "pinned", items, threadId: "a" },
+      "create",
+      { title: "T", triage: "pinned" },
+    ],
+    ["thread.create", { title: "", triage: "" }, "create", { title: "" }],
+    ["thread.create", { title: 5, triage: 5 }, "create", { triage: 5 }],
+    ["thread.update", {}, "update", "", {}],
+    [
+      "thread.update",
+      { threadId: "a", title: "T", triage: "settled", items, archivedAt: "x" },
+      "update",
+      "a",
+      { title: "T", triage: "settled", items },
+    ],
+    ["thread.update", { threadId: "a", title: null, triage: null, items: "x" }, "update", "a", {}],
+    ["thread.update", { threadId: "a", title: "", items: [] }, "update", "a", { title: "", items: [] }],
+    ["thread.archive", {}, "archive", ""],
+    ["thread.archive", { threadId: "a", triage: "x" }, "archive", "a"],
+    ["thread.restore", {}, "restore", "", undefined],
+    ["thread.restore", { threadId: "a", triage: "pinned" }, "restore", "a", "pinned"],
+    ["thread.restore", { threadId: "a", triage: null }, "restore", "a", null],
+  ];
+  for (const transport of ["ipc", "ws"] as const) {
+    const { client } = await HostClient.connect({ hostDir: path.join(base, "host"), transport });
+    t.after(() => client.close());
+    for (const [method, params, ...expected] of rows) {
+      const answer = await client.request<RpcResult>(method, params as Record<string, unknown>, { projectId });
+      const label = `${method} ${JSON.stringify(params)} over ${transport}`;
+      assert.deepEqual(reached, expected, label);
+      assert.deepEqual(answer, method === "thread.list" ? { threads: ["list"] } : [expected[0]], label);
+    }
+  }
+});
+
+test("thread.*: the answers, the file and no journal event", async t => {
+  const { root, projectId, call, refused, journal } = await threadsHost(t);
+  const events = journal().length;
+  const saved = () => JSON.parse(fs.readFileSync(path.join(root, ".adept", "threads.json"), "utf8")).threads;
+  const [first] = (await call("thread.list")).threads;
+  assert.equal(first.title, "Research Session");
+
+  const created = await call("thread.create", { title: " Audit ", triage: "nope" });
+  const { threadId, createdAt } = created;
+  const plain = { threadId, projectId, title: "Audit", triage: "active", items: [], createdAt, archivedAt: null };
+  assert.deepEqual(created, { ...plain, updatedAt: createdAt });
+  assert.equal((await call("thread.create")).title, "New Research Thread");
+
+  const items = [{ id: "m1", kind: "user", title: "User", body: "Check R2" }];
+  const updated = await call("thread.update", { threadId, title: " ", triage: "settled", items });
+  assert.deepEqual(updated, { ...plain, triage: "settled", items, updatedAt: updated.updatedAt });
+  assert.deepEqual(await call("thread.history", { threadId }), updated);
+
+  const archived = await call("thread.archive", { threadId });
+  assert.equal(archived.triage, "archived");
+  assert.ok(archived.archivedAt);
+  const ids = async (params: object = {}) =>
+    (await call("thread.list", params)).threads.map((thread: { threadId: string }) => thread.threadId);
+  assert.ok(!(await ids()).includes(threadId));
+  assert.ok((await ids({ includeArchived: true })).includes(threadId));
+
+  const restored = await call("thread.restore", { threadId });
+  assert.deepEqual([restored.triage, restored.archivedAt], ["active", null]);
+  assert.equal((await call("thread.restore", { threadId, triage: "pinned" })).triage, "pinned");
+  assert.deepEqual(saved(), (await call("thread.list", { includeArchived: true })).threads);
+
+  for (const method of ["thread.history", "thread.update", "thread.archive", "thread.restore"]) {
+    assert.deepEqual(await refused(method, { threadId: "zz" }), ["INVALID_REQUEST", "Unknown threadId: zz"], method);
+    assert.deepEqual(await refused(method), ["INVALID_REQUEST", "Unknown threadId: "], method);
+  }
+  assert.equal(journal().length, events);
+});
