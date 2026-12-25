@@ -1,5 +1,6 @@
 {
   "app.title": "ADEPT Science",
+  "app.titleWaiting": "({count}) ADEPT Science",
   "app.subtitle": "Scientific Control Plane",
   "status.connected": "Connected",
   "status.connecting": "Connecting…",
@@ -630,6 +631,11 @@
   "center.waitingForApproval": "Waiting for your approval",
   "approval.inlineTitle": "The agent asks for your approval",
   "approval.inlineHint": "The agent is paused until you decide. The same request is in Needs You.",
+  "approval.noticeSeveral": "New approval requests: {count}",
+  "approval.kindCommand": "run a command",
+  "approval.kindFiles": "change files",
+  "approval.kindPermissions": "get additional permissions",
+  "approval.kindOther": "use a tool",
   "approval.recordAllowOnce": "Allowed once",
   "approval.recordAllowSession": "Allowed for the session",
   "approval.recordDeny": "Denied",

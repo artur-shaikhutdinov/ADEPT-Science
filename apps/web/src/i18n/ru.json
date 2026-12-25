@@ -1,5 +1,6 @@
 {
   "app.title": "ADEPT Science",
+  "app.titleWaiting": "({count}) ADEPT Science",
   "app.subtitle": "Научный пульт управления",
   "status.connected": "Подключено",
   "status.connecting": "Подключение…",
@@ -630,6 +631,11 @@
   "center.waitingForApproval": "Ждёт вашего одобрения",
   "approval.inlineTitle": "Агент просит вашего одобрения",
   "approval.inlineHint": "Агент ждёт вашего решения. Этот же запрос есть в блоке «Требует внимания».",
+  "approval.noticeSeveral": "Новые запросы на одобрение: {count}",
+  "approval.kindCommand": "выполнить команду",
+  "approval.kindFiles": "изменить файлы",
+  "approval.kindPermissions": "получить дополнительные права",
+  "approval.kindOther": "использовать инструмент",
   "approval.recordAllowOnce": "Разрешено один раз",
   "approval.recordAllowSession": "Разрешено на сессию",
   "approval.recordDeny": "Отклонено",

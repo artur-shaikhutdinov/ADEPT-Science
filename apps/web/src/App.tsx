@@ -59,10 +59,12 @@ import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
+import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
+import type { ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -224,7 +226,13 @@ function AppInner() {
   const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
   const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
-  const [inbox, setInbox] = React.useState<InboxItem[]>([]);
+  const {
+    inbox,
+    setInbox,
+    inboxLost,
+    waiting: pendingApprovalCount,
+    revealApproval,
+  } = useApprovalInbox({ locale, projects, open: target => void openApproval(target) });
   // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
   const [approvalHistory, setApprovalHistory] = React.useState<{
     projectId: string;
@@ -277,7 +285,9 @@ function AppInner() {
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
   const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
-  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection } | null>(null);
+  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection; keepThread?: boolean } | null>(
+    null,
+  );
   const [scienceEpoch, setScienceEpoch] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -669,7 +679,6 @@ function AppInner() {
     const prefix = `${activeProjectId}::`;
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
-  const pendingApprovalCount = React.useMemo(() => inbox.filter(i => i.kind === "approval").length, [inbox]);
 
   const persistThreadItems = React.useCallback(
     (
@@ -850,6 +859,57 @@ function AppInner() {
     [subscribeToProject, setAlert],
   );
 
+  const showThread = (projectId: string, threadId: string): boolean => {
+    const thread = useAppStore
+      .getState()
+      .getSlice(projectId)
+      .threads.find(th => th.threadId === threadId);
+    if (!thread) return false;
+    useAppStore.getState().setActiveThreadId(projectId, threadId);
+    setStreamItems(thread.items ?? []);
+    return true;
+  };
+
+  /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
+  const openApproval = async ({ projectId, threadId }: ApprovalTarget) => {
+    const client = clientRef.current;
+    if (!client) return;
+    setViewMode("workspace");
+    setGraphFullscreen(false);
+    try {
+      if (activeProjectRef.current !== projectId || (threadId && !showThread(projectId, threadId))) {
+        const list = await client.request("host.projects.list");
+        applyProjectList(list);
+        if (!list.projects.some(p => p.projectId === projectId)) return;
+        await selectProject(projectId);
+        // The user chose another project while this one was loading.
+        if (activeProjectRef.current !== projectId) return;
+      }
+      const target = selectionRef.current.select({
+        projectId,
+        threadId,
+        objectKind: "thread",
+        objectId: threadId ?? "root",
+        inspectorTab: "evidence",
+        mode: "compact",
+      });
+      setDeskRestore({ target, keepThread: true });
+      setNavVersion(v => v + 1);
+      if (rightIsOverlay) setRightRailOpen(false);
+      if (!threadId || !showThread(projectId, threadId)) {
+        // A request without a chat is only in Needs You.
+        setLeftRailOpen(true);
+        return;
+      }
+      if (leftIsOverlay) setLeftRailOpen(false);
+      // The earlier decisions of the chat stand above the approval and would push it out of view again.
+      await refreshApprovals(projectId);
+      revealApproval();
+    } catch (err) {
+      setAlert((err as Error).message);
+    }
+  };
+
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
     const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -1018,6 +1078,7 @@ function AppInner() {
         client.onStatus((st, reason) => {
           if (!mounted) return;
           setConnection(st);
+          if (st !== "connected") inboxLost();
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
@@ -3022,14 +3083,7 @@ function AppInner() {
                           await subscribeToProject(item.projectId);
                         }
                         if (item.kind === "plan") {
-                          if (item.targetThreadId) {
-                            const slice = useAppStore.getState().getSlice(item.projectId);
-                            const targetThread = slice.threads.find(th => th.threadId === item.targetThreadId);
-                            if (targetThread) {
-                              useAppStore.getState().setActiveThreadId(item.projectId, targetThread.threadId);
-                              setStreamItems(targetThread.items ?? []);
-                            }
-                          }
+                          if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
                           return;
                         }
                         setRightRailOpen(true);

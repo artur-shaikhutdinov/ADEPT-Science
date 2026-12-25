@@ -208,7 +208,7 @@ export function DeskProvider({
     request.current++;
     const tab = target.workspaceTab;
     if (!tab) {
-      if (current) chat(false);
+      if (current) chat(false, restore.keepThread);
       return;
     }
     restoreRail.current = window.innerWidth < 1280;
@@ -234,15 +234,16 @@ export function DeskProvider({
   useEffect(() => {
     inspect(null);
   }, [active]);
-  function chat(push = true) {
+  // `keepThread`: the caller chose the thread, so neither the tab's own thread nor the place in it comes back.
+  function chat(push = true, keepThread = false) {
     if (restoreRail.current) {
       setRailOpen(true);
       restoreRail.current = false;
     }
-    if (current?.thread) back(current.thread);
+    if (current?.thread && !keepThread) back(current.thread);
     if (push) navigate("");
     else set(s => ({ ...s, active: "" }));
-    const a = current?.anchor;
+    const a = keepThread ? undefined : current?.anchor;
     if (a)
       requestAnimationFrame(() => {
         const el = stream();

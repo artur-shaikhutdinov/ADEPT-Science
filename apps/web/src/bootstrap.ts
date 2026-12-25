@@ -1,3 +1,5 @@
+import type { ApprovalNotice, ApprovalTarget } from "./lib/approvalNotice.ts";
+
 export type BootstrapConfig = {
   wsUrl: string;
   token: string;
@@ -13,6 +15,8 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
+      approvalNotice?: (notice: ApprovalNotice) => Promise<void>;
+      onApprovalOpen?: (open: (target: ApprovalTarget) => void) => () => void;
       setSecret?: (envRef: string, value: string) => Promise<any>;
       deleteSecret?: (envRef: string) => Promise<any>;
       updateSecurityPolicy?: (patch: unknown, expectedRevision?: number) => Promise<any>;
