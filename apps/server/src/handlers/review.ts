@@ -8,11 +8,17 @@ import {
   normalizeResultManifest,
   reviewObjectionInputSchema,
   ServiceError,
+  type HarnessProfile,
   type ReviewDispatchResult,
   type RpcParamsOf,
   type ScientificCheckIdentity,
 } from "../../../../packages/contracts/src/index.ts";
-import { probeHarnessProfile, type ProbeEnv, type ProfileStore } from "../../../../packages/harness/src/index.ts";
+import {
+  probeHarnessProfile,
+  type HarnessManager,
+  type ProbeEnv,
+  type ProfileStore,
+} from "../../../../packages/harness/src/index.ts";
 import type { Project } from "../../../../packages/storage/src/index.ts";
 import type { HostConfigStore } from "../config.ts";
 import type { HandlerClient, ProjectHost, RpcHandlers } from "./shared.ts";
@@ -86,6 +92,16 @@ function buildFrozenEvidencePacket(project: Project, attemptId: string, bindingI
   };
 }
 
+/** A review that can start: all checks have passed, and the reviewer's session is there. */
+type StartedReview = {
+  rt: ReturnType<ReviewHost["requireProject"]>;
+  conn: HandlerClient;
+  cmd: Omit<RpcParamsOf<"review.dispatch">, "reviewerProfileId">;
+  prof: HarnessProfile;
+  built: ReturnType<typeof buildFrozenEvidencePacket>;
+  sess: Awaited<ReturnType<HarnessManager["startSession"]>>;
+};
+
 export function reviewHandlers(host: ReviewHost) {
   async function dispatchReview(
     params: RpcParamsOf<"review.dispatch">,
@@ -129,8 +145,6 @@ export function reviewHandlers(host: ReviewHost) {
         { expectedPacketDigest: cmd.expectedPacketDigest, currentPacketDigest: built.digest },
       );
     }
-    const evidencePacket = built.packet;
-    const evidencePacketDigest = built.digest;
 
     const sess = await rt.harness.startSession({
       profileId: prof.id,
@@ -140,7 +154,20 @@ export function reviewHandlers(host: ReviewHost) {
       ownerClientId: conn.clientId,
       allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
     });
+    try {
+      return await runReview({ rt, conn, cmd, prof, built, sess });
+    } finally {
+      // By now the review is in the journal, whatever happens to the reviewer. At the time limit its turn still runs.
+      await rt.harness.closeSession(sess.sessionId).catch((err: Error) => {
+        console.error("Blind reviewer could not be closed: " + err.message);
+      });
+    }
+  }
 
+  /** One turn of the reviewer, and the review that it gives, in the journal. */
+  async function runReview({ rt, conn, cmd, prof, built, sess }: StartedReview): Promise<ReviewDispatchResult> {
+    const evidencePacket = built.packet;
+    const evidencePacketDigest = built.digest;
     const blindPrompt = [
       "[ADEPT_BLIND_REVIEW]",
       ...(cmd.testDirective ? [cmd.testDirective] : []),

@@ -5,6 +5,7 @@ import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts
 import {
   canonicalModelMatches,
   spawnHarnessProcess,
+  stopHarnessProcess,
   type HarnessTransportHandle,
   type TransportStartOptions,
   type TransportStartResult,
@@ -174,21 +175,12 @@ export class StreamJsonTransport implements HarnessTransportHandle {
 
   async cancelTurn(_turnId: string): Promise<void> {
     this.cancelled = true;
-    try {
-      this.activeChild?.kill();
-    } catch {
-      // The process may already have exited.
-    }
+    await this.close();
   }
 
   async close(): Promise<void> {
-    if (this.activeChild) {
-      try {
-        this.activeChild.kill();
-      } catch {
-        // The process may already have exited.
-      }
-      this.activeChild = null;
-    }
+    const child = this.activeChild;
+    this.activeChild = null;
+    if (child) await stopHarnessProcess(child);
   }
 }

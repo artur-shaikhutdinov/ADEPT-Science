@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { ServiceError, type PermissionMode, type TokenUsage, type ToolKind } from "../../../contracts/src/index.ts";
 import {
   canonicalModelMatches,
   spawnHarnessProcess,
+  stopHarnessProcess,
   type HarnessTransportHandle,
   type TransportStartOptions,
   type TransportStartResult,
@@ -484,30 +484,6 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
   async close(): Promise<void> {
     const child = this.child;
     this.child = null;
-    if (!child) return;
-    try {
-      child.stdin?.end();
-    } catch {
-      // The stdin pipe may already be closed; the process is stopped below.
-    }
-    if (child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, "close");
-      if (process.platform === "win32" && child.pid) {
-        try {
-          spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
-            stdio: "ignore",
-            timeout: 2000,
-            windowsHide: true,
-          });
-        } catch {
-          // The process may already have exited.
-        }
-      }
-      child.kill();
-      await Promise.race([closed, new Promise(r => setTimeout(r, 1500))]).catch(() => {});
-    }
-    child.stdout?.destroy();
-    child.stderr?.destroy();
-    child.unref();
+    if (child) await stopHarnessProcess(child);
   }
 }
