@@ -542,8 +542,9 @@ try {
     );
   }
 
-  // #111: an approval that waits is visible outside the window: in its title, and in one OS notification when the window
-  // is not in front. A click opens the chat of that approval and decides nothing. The turns come from another client.
+  // #111: an approval that waits is visible outside the window: in its title, and in an OS notification when the window
+  // is not in front. A click opens the chat of that approval; on Windows its buttons decide, by the same way as the
+  // buttons in the window. The turns come from another client.
   await scenario("approval-outside-window", async ({ hostDir, projectDir, wire, screen, reopen }) => {
     const main = (await hostCall(hostDir, "host.projects.open", { root: projectDir })).projectId as string;
     const root = path.join(path.dirname(projectDir), "pendulum");
@@ -568,13 +569,16 @@ try {
         return {
           threadId: thread.threadId as string,
           pending,
-          async ask() {
+          async history() {
+            return (await client.request("harness.approval.list", {}, { projectId })).approvals;
+          },
+          async ask(title?: string) {
             await client.request(
               "harness.turn.send",
               {
                 sessionId: session.sessionId,
                 threadId: thread.threadId,
-                prompt: "[APPROVAL] rm -rf secret-path",
+                prompt: "[APPROVAL]" + (title ? "[TITLE]" + title : ""),
                 awaitCompletion: false,
               },
               { projectId },
@@ -596,6 +600,22 @@ try {
       };
       const titled = () => screen().state(s => s.title === "(1) ADEPT Science", "title with the number");
       const texts: unknown[] = [];
+      const TOOL = "Write verification artifact";
+      /** What a notification says on this system. */
+      const expected = (project: string, ru = false) => {
+        const title = ru ? "Агент просит вашего одобрения" : "The agent asks for your approval";
+        const request = ru ? "Запрос" : "Request";
+        const summary = `“[Plan Gate] ${TOOL}”`;
+        if (process.platform === "win32") {
+          return {
+            text: [title, `${project} · supervised`, request, summary],
+            buttons: ru ? ["Один раз", "На сессию", "Отклонить"] : ["Allow once", "Allow session", "Deny"],
+          };
+        }
+        const details = `${project} · supervised\n${request}: ${summary}`;
+        const brief = `${project}: ${ru ? "использовать инструмент" : "use a tool"}`;
+        return { text: [title, process.platform === "darwin" ? details : brief], buttons: [] };
+      };
 
       // In front: only the title, also for an approval of a project that is not on screen.
       await screen().run("windowFocus", true);
@@ -608,7 +628,7 @@ try {
       }
       id = await there.ask();
       await titled();
-      assert.deepEqual(await settled(), { notices: [], minimized: false, title: "(1) ADEPT Science" });
+      assert.deepEqual(await settled(), { notices: [], gone: [], minimized: false, title: "(1) ADEPT Science" });
       // It is not made up for later either, and not after a reconnect or a restart of the window.
       await screen().run("windowFocus", false);
       const before = wire.handshakes.length;
@@ -625,13 +645,13 @@ try {
       assert.deepEqual((await settled()).notices, []);
       await there.decide(id);
 
-      // Minimized: one notification, with the project and no content. The click opens that project and its thread.
+      // Minimized: one notification. The click opens that project and its thread.
       await screen().run("minimize");
       id = await there.ask();
       await titled();
       let seen = await settled();
       texts.push(...seen.notices);
-      assert.deepEqual(seen.notices, [{ title: "The agent asks for your approval", body: "pendulum: use a tool" }]);
+      assert.deepEqual(seen.notices, [expected("pendulum")]);
       await screen().run("clickNotice");
       let s = await screen().state(
         s => s.inlineApprovalIds.length === 1 && s.inlineApprovalOnScreen,
@@ -666,9 +686,7 @@ try {
       await titled();
       seen = await settled();
       texts.push(...seen.notices.slice(1));
-      assert.deepEqual(seen.notices.slice(1), [
-        { title: "Агент просит вашего одобрения", body: "project: использовать инструмент" },
-      ]);
+      assert.deepEqual(seen.notices.slice(1), [expected("project", true)]);
       await screen().run("clickNotice");
       s = await screen().state(
         s => !s.settingsOpen && s.chatActive && s.inlineApprovalIds.length === 1 && s.inlineApprovalOnScreen,
@@ -678,6 +696,68 @@ try {
       await onScreen(main, here.threadId);
       await here.decide(id);
       assert.equal((await settled()).notices.length, 2);
+
+      // Decided in the window or by another client: the notification goes. The window is not in front here.
+      id = await here.ask();
+      assert.deepEqual((await settled()).gone.slice(2), [false]);
+      await here.decide(id);
+      assert.deepEqual((await settled()).gone.slice(2), [true]);
+
+      // On a locked screen stands no content, and it comes back with the unlocking.
+      await screen().run("lockScreen", true);
+      id = await here.ask();
+      seen = await settled();
+      assert.deepEqual(seen.notices[3]!.buttons, []);
+      assert.deepEqual(seen.notices[3]!.text.filter(Boolean), ["Агент просит вашего одобрения"]);
+      await screen().run("lockScreen", false);
+      seen = await settled();
+      assert.deepEqual(seen.notices.slice(4), [expected("project", true)]);
+      assert.deepEqual(seen.gone.slice(3), [true, false]);
+
+      if (process.platform === "win32") {
+        const last = async () => {
+          const { notices, gone } = await settled();
+          texts.push(notices.at(-1));
+          assert.equal(gone.at(-1), false);
+          return notices.at(-1)!;
+        };
+        const decided = async (approvalId: string) => {
+          await screen().state(s => s.title === "ADEPT Science", "decided");
+          const { decision, reason } = (await here.history()).find(a => a.approvalId === approvalId)!;
+          return { decision, reason };
+        };
+        await screen().run("minimize");
+        await screen().run("pressNotice", ["Один раз", ""]);
+        assert.deepEqual(await decided(id), { decision: "allow-once", reason: undefined });
+        id = await here.ask();
+        await last();
+        await screen().run("pressNotice", ["Отклонить", " не этот датчик "]);
+        assert.deepEqual(await decided(id), { decision: "deny", reason: "не этот датчик" });
+        assert.equal((await settled()).minimized, true, "a decision does not bring the window");
+
+        // Nobody may allow what does not fit.
+        id = await here.ask("python fit.py " + "--input data/run-17/readings.csv ".repeat(20) + "&& rm -rf results");
+        const long = await last();
+        assert.deepEqual(long.buttons, ["Открыть", "Отклонить"]);
+        assert.equal(long.text[2], "Запрос (показан не полностью)");
+        assert.match(long.text[3]!, /^“.*”…$/);
+        assert.doesNotMatch(long.text[3]!, /rm -rf/);
+
+        // The connection breaks under the decision: nothing is decided, and the window comes and says so.
+        wire.hooks.before = async (r, src) => !(src === "ws" && r.method === "harness.approval.decide");
+        await screen().run("pressNotice", ["Отклонить", ""]);
+        await until(
+          () => screen().run("notices"),
+          s => !s.minimized,
+          "the window comes",
+        );
+        wire.hooks.before = async () => true;
+        await screen().state(s => !!s.alert && s.connection === "Подключено", "the error is shown");
+        assert.deepEqual(await here.pending(), [id]);
+        await here.decide(id);
+      } else {
+        await here.decide(id);
+      }
       record({ scenario: "approval-outside-window", notices: texts });
     } finally {
       client.close();

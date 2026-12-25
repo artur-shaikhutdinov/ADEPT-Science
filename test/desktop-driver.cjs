@@ -25,12 +25,28 @@ globalThis.adeptTestNotification = class extends require("node:events") {
   static isSupported() {
     return true;
   }
-  constructor({ title, body }) {
+  static handleActivation(report) {
+    this.report = report;
+  }
+  constructor({ title, body, toastXml }) {
     super();
-    Object.assign(this, { title, body });
+    const plain = s => s.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code)).replace(/&amp;/g, "&");
+    const all = pattern => [...(toastXml ?? "").matchAll(pattern)].map(m => m.slice(1).map(plain));
+    this.buttons = all(/<action content="([^"]*)" arguments="([^"]*)"/g);
+    // On Windows the XML replaces title and text.
+    this.text = toastXml ? all(/<text[^>]*>([^<]*)<\/text>/g).flat() : [title, body];
   }
   show() {
     notices.push(this);
+  }
+  close() {
+    this.gone = true;
+  }
+  /** What Electron does when a button is clicked: on Windows it reports it twice. */
+  press(label, reason) {
+    const args = this.buttons.find(([name]) => name === label)[1];
+    const details = { type: "action", arguments: args, userInputs: { reason } };
+    for (let i = 0; i < 2; i++) this.constructor.report(details);
   }
 };
 const TEST_ELECTRON = "test:electron";
@@ -577,12 +593,19 @@ async function drive() {
         response = {};
       } else if (parsed.action === "notices") {
         response = {
-          notices: notices.map(({ title, body }) => ({ title, body })),
+          notices: notices.map(({ text, buttons }) => ({ text, buttons: buttons.map(([name]) => name) })),
+          gone: notices.map(n => !!n.gone),
           minimized: win.isMinimized(),
           title: win.getTitle(),
         };
       } else if (parsed.action === "clickNotice") {
         notices.at(-1).emit("click", {});
+        response = {};
+      } else if (parsed.action === "pressNotice") {
+        notices.at(-1).press(...parsed.payload);
+        response = {};
+      } else if (parsed.action === "lockScreen") {
+        require("electron").powerMonitor.emit(parsed.payload ? "lock-screen" : "unlock-screen");
         response = {};
       } else if (parsed.action === "rendererMemory") {
         response = {

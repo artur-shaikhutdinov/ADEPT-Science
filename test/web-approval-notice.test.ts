@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { InboxItem } from "../packages/contracts/src/browser.ts";
-import { approvalKind, approvalNotice, ApprovalWatch, windowTitle } from "../apps/web/src/lib/approvalNotice.ts";
+import { approvalKind, approvalNotices, ApprovalWatch, windowTitle } from "../apps/web/src/lib/approvalNotice.ts";
+import { parseApprovalNotices } from "../apps/desktop/src/approval-notice.ts";
 import type { Translate } from "../apps/web/src/i18n/index.ts";
 
 // #111: which approvals are news for the user, and what an OS notification says about them.
@@ -95,47 +96,93 @@ test("#111: nothing is shown while the window has the focus, and nothing is made
   assert.equal(watch.receive([approval("a1")], START + 2000), false);
 });
 
-test("#111: one notification names the project and the kind of request, never the content, in EN and RU", () => {
-  const projects = [{ projectId: "p1", root: "C:\\work\\oscillator" }];
-  const en = approvalNotice(t("en"), [approval("a1")], projects);
-  assert.deepEqual(en, {
-    title: "The agent asks for your approval",
-    body: "oscillator: run a command",
-    projectId: "p1",
-    threadId: "thread-1",
-  });
-  const ru = approvalNotice(t("ru"), [approval("a1", { targetThreadId: undefined })], projects);
-  assert.deepEqual(ru, {
-    title: "Агент просит вашего одобрения",
-    body: "oscillator: выполнить команду",
-    projectId: "p1",
-    threadId: null,
-  });
-  assert.equal(approvalNotice(t("en"), [], projects), null);
-  // An ACP agent's own title is the tool name. It can hold the command, so it is not repeated.
-  const titled = approvalNotice(t("en"), [approval("a1", {}, "bash rm -rf /secret/path")], projects)!;
-  assert.equal(titled.body, "oscillator: use a tool");
+test("#111: after the unlocking, what the user was told about and still waits comes again", () => {
+  const watch = started();
+  const all = [approval("a1"), approval("a2"), approval("a3")];
+  watch.receive(all.slice(0, 2), START + 1000);
+  assert.deepEqual(ids(watch.take(false)), ["a1", "a2"]);
+  watch.receive(all, START + 2000);
+  watch.take(true); // a3 came while the user was looking
+  assert.deepEqual(ids(watch.waitingTold()), ["a1", "a2"]);
+  watch.receive(all.slice(1), START + 3000); // a1 is decided
+  assert.equal(watch.tellAgain(), true);
+  assert.deepEqual(ids(watch.take(false)), ["a2"]);
+  // Nobody was told: nothing comes.
+  watch.receive([approval("a3")], START + 4000);
+  assert.equal(watch.tellAgain(), false);
 });
 
-test("#111: several at once share one notification, which opens the first of them", () => {
-  const other = { projectId: "p2", projectRoot: "/home/u/pendulum", targetThreadId: "thread-2" };
-  const items = [
-    approval("a1"),
-    approval("a2"),
-    approval("a3", {}, "fileChange"),
-    approval("b1", { ...other, id: "p2::approval:b1" }),
-  ];
-  const notice = approvalNotice(t("en"), items, [])!;
-  assert.equal(notice.title, "New approval requests: 4");
-  assert.equal(notice.body, "oscillator: run a command, change files\npendulum: run a command");
-  assert.deepEqual([notice.projectId, notice.threadId], ["p1", "thread-1"]);
-  assert.equal(approvalNotice(t("ru"), items, [])!.title, "Новые запросы на одобрение: 4");
+const projects = [{ projectId: "p1", root: "C:\\work\\oscillator" }];
 
-  const many = ["a", "b", "c", "d", "e"].map(p => approval(p, { projectRoot: `/w/${p.repeat(300)}` }));
-  const lines = approvalNotice(t("ru"), many, [])!.body.split("\n");
-  assert.equal(lines.length, 4);
-  assert.equal(lines[3], "…");
-  assert.ok(lines[0].startsWith("a".repeat(59) + "…: "), lines[0]);
+test("#111: a notification has what the card in the chat has, in EN and RU", () => {
+  const item = approval("a1", {}, "Bash");
+  item.payload.permissionMode = "supervised";
+  const en = approvalNotices(t("en"), [item], [item], projects)!;
+  assert.deepEqual(en, {
+    notices: [
+      {
+        id: "p1::approval:a1",
+        projectId: "p1",
+        threadId: "thread-1",
+        approvalId: "a1",
+        title: "The agent asks for your approval",
+        context: "oscillator · supervised",
+        brief: "oscillator: run a command",
+        tool: "Bash",
+        summary: "rm -rf /secret/path",
+      },
+    ],
+    others: null,
+    locked: { title: "The agent asks for your approval", ids: ["p1::approval:a1"] },
+    labels: {
+      tool: "Tool",
+      request: "Request",
+      requestClipped: "Request (not shown in full)",
+      reason: "Reason (optional)",
+      "allow-once": "Allow once",
+      "allow-session": "Allow session",
+      deny: "Deny",
+      open: "Open",
+    },
+  });
+  const ru = approvalNotices(t("ru"), [item], [item], projects)!;
+  assert.equal(ru.notices[0]!.title, "Агент просит вашего одобрения");
+  assert.equal(ru.notices[0]!.brief, "oscillator: выполнить команду");
+  assert.deepEqual(
+    [ru.labels["allow-once"], ru.labels["allow-session"], ru.labels.deny],
+    ["Один раз", "На сессию", "Отклонить"],
+  );
+  assert.equal(approvalNotices(t("en"), [], [item], projects), null);
+  // The desktop side takes what this side makes.
+  for (const request of [en, ru]) assert.deepEqual(parseApprovalNotices(request), request);
+});
+
+test("#111: each request has its own notification; of more than three the rest share one", () => {
+  const items = ["a1", "a2", "a3", "a4", "a5"].map(x => approval(x));
+  const three = approvalNotices(t("en"), items.slice(0, 3), items, projects)!;
+  assert.equal(three.notices.length, 3);
+  assert.equal(three.others, null);
+  const five = approvalNotices(t("en"), items, items, projects)!;
+  assert.deepEqual(
+    five.notices.map(n => n.approvalId),
+    ["a1", "a2", "a3"],
+  );
+  assert.deepEqual(five.others, {
+    title: "And 2 more approval requests",
+    body: "All of them are in Needs You.",
+    ids: ["p1::approval:a4", "p1::approval:a5"],
+  });
+  assert.deepEqual(five.locked, { title: "New approval requests: 5", ids: items.map(i => i.id) });
+  assert.equal(approvalNotices(t("ru"), items, items, projects)!.others!.title, "И ещё запросов на одобрение: 2");
+});
+
+test("#111: very long names and texts stay within what the desktop side takes", () => {
+  const item = approval("a1", { projectRoot: `/w/${"p".repeat(300)}` }, "T".repeat(9000));
+  item.payload.scopeSummary = "s".repeat(100_000);
+  item.payload.permissionMode = "supervised";
+  const [notice] = parseApprovalNotices(approvalNotices(t("en"), [item], [item], [])).notices;
+  assert.equal(notice!.context, "p".repeat(39) + "… · supervised");
+  assert.equal(notice!.summary.length, 2000);
 });
 
 test("#111: kinds are matched by the whole tool name", () => {
