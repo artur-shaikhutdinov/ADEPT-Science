@@ -9,6 +9,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { HandlerClient, ProjectRuntime } from "../apps/server/src/handlers/shared.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import {
@@ -466,6 +467,56 @@ test("journal.subscribe: the answer, then the rest of the journal once and in or
     nextAfter: total + 2,
     snapshot: await call("project.inspect"),
   });
+});
+
+test("journal.subscribe: a refused subscription leaves nothing behind", async t => {
+  const { server, projectId, call, refused } = await projectHost(t);
+  const { projects, clients } = server as unknown as {
+    projects: Map<string, Pick<ProjectRuntime, "journalSubs">>;
+    clients: Set<Pick<HandlerClient, "cleanups">>;
+  };
+  const left = () => [projects.get(projectId)!.journalSubs.size, [...clients].map(c => c.cleanups.size)];
+  assert.deepEqual(left(), [0, [0]]);
+  for (const afterSequence of [-1, 0.5, 1e6])
+    assert.equal((await refused("journal.subscribe", { afterSequence }))[0], "INVALID_REQUEST");
+  assert.deepEqual(left(), [0, [0]], "a cursor outside the journal");
+  const unhealthy = t.mock.method(Project.prototype, "assertHealthy", () => {
+    throw new ServiceError("RECOVERY_REQUIRED", "Unhealthy");
+  });
+  assert.deepEqual(await refused("journal.subscribe"), ["RECOVERY_REQUIRED", "Unhealthy"]);
+  unhealthy.mock.restore();
+  assert.deepEqual(left(), [0, [0]], "a project that needs recovery");
+
+  const { streamId } = await call("journal.subscribe");
+  assert.deepEqual(left(), [1, [1]]);
+  assert.deepEqual(await call("journal.unsubscribe", { streamId }), { unsubscribed: true });
+  assert.deepEqual(left(), [0, [0]]);
+});
+
+test("journal.subscribe: an event committed right after the first page was read is sent, after the answer", async t => {
+  const { hostDir, meta, journal } = await projectHost(t);
+  const raw = await rawClient(t, hostDir);
+  const start = raw.frames.length;
+  const { subscribe } = Project.prototype;
+  const mock = t.mock.method(Project.prototype, "subscribe", function (this: Project, ...args: [unknown, number]) {
+    const page = subscribe.apply(this, args);
+    mock.mock.restore();
+    this.commit({
+      requestId: "late",
+      type: "GraphNodeUpserted",
+      data: { id: "claim:late", kind: "claim", label: "Late", digest: this.json({ k: 1 }) },
+    });
+    return page;
+  });
+  const { streamId, events, hasMore } = await raw.ok("journal.subscribe", {}, meta);
+  await raw.upTo(start + 2);
+  const late = journal().at(-1)!;
+  assert.equal(late.requestId, "late");
+  assert.deepEqual([events, hasMore], [journal().slice(0, -1), false]);
+  assert.equal(raw.frames[start].kind, "res");
+  assert.deepEqual(raw.frames.slice(start + 1), [
+    { kind: "evt", streamId, topic: "journal.event", seq: late.seq, payload: late },
+  ]);
 });
 
 test("journal.receipt and journal.verify: the request ID comes from the params, never from meta", async t => {

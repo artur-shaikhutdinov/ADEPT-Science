@@ -150,7 +150,15 @@ export function projectsHandlers(host: ProjectsHost) {
         rt.journalSubs.set(streamId, listener);
         conn.cleanups.set(streamId, () => rt.journalSubs.delete(streamId));
 
-        const firstPage = rt.project.subscribe(rt.projectId, after, 256);
+        let firstPage: ReturnType<ProjectRuntime["project"]["subscribe"]>;
+        try {
+          firstPage = rt.project.subscribe(rt.projectId, after, 256);
+        } catch (error) {
+          // The client gets no stream ID, so it could never end this subscription.
+          rt.journalSubs.delete(streamId);
+          conn.cleanups.delete(streamId);
+          throw error;
+        }
         lastSent = firstPage.events.at(-1)?.seq ?? after;
         let cursor = firstPage.nextAfter;
         const trailingPages: EventRecord[] = [];

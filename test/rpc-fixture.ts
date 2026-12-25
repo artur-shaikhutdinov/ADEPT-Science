@@ -177,5 +177,5 @@ export async function rpcHost(t: TestContext, seed: (project: Project) => void) 
       .flatMap(name => fs.readFileSync(path.join(dir, name), "utf8").trim().split("\n"))
       .map(line => JSON.parse(line));
   };
-  return { base, root, projectId: projectId as string, send, outcome, check, journal };
+  return { base, root, server, projectId: projectId as string, send, outcome, check, journal };
 }
