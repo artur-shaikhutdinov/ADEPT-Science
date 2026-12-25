@@ -1,0 +1,463 @@
+// What `project.*`, `journal.*`, `host.inbox.*` and `host.sample.open` must keep while they move out of `host.ts` (R3, #63):
+// which params they read, what they refuse and in which order, what they answer, and which frames their subscriptions
+// send. The rest of `host.projects.*` is in rpc-method-params.test.ts and host-project-registry.test.ts, the full run of each
+// sample in sample-open-progress.test.ts. The test answers instead of Python, so the results do not depend on this computer.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { HostClient } from "../apps/server/src/index.ts";
+import type { RpcResult } from "../apps/server/src/rpc-params.ts";
+import {
+  PROTOCOL_VERSION,
+  provenance,
+  ServiceError,
+  type CellExecution,
+  type RpcEvtFrame,
+  type RpcResFrame,
+} from "../packages/contracts/src/index.ts";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { rpcHost, seedPlans, seedResults, seedTurn, type Meta } from "./rpc-fixture.ts";
+
+const MARKER = path.join(".adept", "sample-project.json");
+const TEST_MARKER = JSON.stringify({ kind: "oscillator", testFixture: true });
+
+async function projectHost(t: TestContext, seed: (project: Project) => void = seedResults) {
+  const host = await rpcHost(t, seed);
+  const meta = { projectId: host.projectId };
+  const call = (method: string, params: object = {}) => host.send(method, params, meta);
+  /** The code and the message of a request that must fail. */
+  const refused = (method: string, params: object = {}, requestMeta: Meta | undefined = meta) =>
+    host.send(method, params, requestMeta).then(
+      () => assert.fail(`${method} must fail`),
+      (err: ServiceError) => [err.failure.code, err.failure.message],
+    );
+  return { ...host, hostDir: path.join(host.base, "host"), meta, call, refused };
+}
+
+/** A second client that keeps every frame in the order in which it came: the answers and the events. */
+async function rawClient(t: TestContext, hostDir: string) {
+  const read = (name: string) => fs.readFileSync(path.join(hostDir, name), "utf8").trim();
+  const socket = net.createConnection(read("endpoint"));
+  t.after(() => socket.destroy());
+  const frames: (RpcResFrame | RpcEvtFrame)[] = [];
+  const waiting = new Set<() => void>();
+  let rest = "";
+  socket.setEncoding("utf8").on("data", (chunk: string) => {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop()!;
+    frames.push(...lines.map(line => JSON.parse(line)));
+    for (const check of waiting) check();
+  });
+  /** Waits until `count` frames have come. */
+  const upTo = (count: number) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${frames.length} of ${count} frames came`)), 20_000);
+      const check = () => {
+        if (frames.length < count) return;
+        clearTimeout(timer);
+        waiting.delete(check);
+        resolve();
+      };
+      waiting.add(check);
+      check();
+    });
+  let id = 0;
+  const request = (method: string, params: object = {}, meta?: Meta) =>
+    new Promise<RpcResFrame>(resolve => {
+      const own = `r${++id}`;
+      const check = () => {
+        const answer = frames.find(f => f.kind === "res" && f.id === own);
+        if (!answer) return;
+        waiting.delete(check);
+        resolve(answer as RpcResFrame);
+      };
+      waiting.add(check);
+      socket.write(JSON.stringify({ kind: "req", id: own, method, params, ...(meta ? { meta } : {}) }) + "\n");
+    });
+  /** The result of a request that must succeed. */
+  const ok = async (method: string, params: object = {}, meta?: Meta) => {
+    const answer = await request(method, params, meta);
+    assert.ok(answer.ok, `${method}: ${JSON.stringify(answer)}`);
+    return answer.result as RpcResult;
+  };
+  await ok("host.hello", { protocolVersion: PROTOCOL_VERSION, token: read("session.key") });
+  return { frames, ok, upTo };
+}
+
+/** Answers for Python: an oscillator run that passes its check, or fails it with the seeded unit error. */
+function solver(t: TestContext, solve: () => Promise<unknown> = () => Promise.resolve()) {
+  const runs: { stiffnessNm?: number; seedUnitError?: boolean }[] = [];
+  t.mock.method(ScienceWorkerClient.prototype, "environment", () => Promise.resolve({ python: "test" }));
+  t.mock.method(
+    ScienceWorkerClient.prototype,
+    "solveOscillator",
+    async (input: Parameters<ScienceWorkerClient["solveOscillator"]>[0]) => {
+      runs.push({ stiffnessNm: input.stiffnessNm, seedUnitError: input.seedUnitError });
+      await solve();
+      return {
+        period: 3,
+        analyticalPeriod: 3,
+        samples: { t: [0, 1], x: [1, 0], v: [0, 0], reference: [1, 0], residual: [0, 0] },
+        formulaLatex: "T",
+        svg: "<svg/>",
+        checks: [
+          {
+            name: "reference",
+            engine: "ode",
+            criterion: "absolute error",
+            observed: 0,
+            passed: !input.seedUnitError,
+            blocking: true,
+          },
+        ],
+      };
+    },
+  );
+  return runs;
+}
+
+test("project.inspect, project.demo and project.export: an unhealthy project is refused first", async t => {
+  const { call, refused, send, root } = await projectHost(t);
+  const { summary } = await send("host.projects.open", { root });
+  assert.deepEqual(await call("project.inspect"), summary);
+  assert.deepEqual(await send("project.inspect", { projectId: root }), summary, "by root, from the params");
+
+  t.mock.method(Project.prototype, "assertHealthy", () => {
+    throw new ServiceError("CORRUPT_STORE", "Unhealthy");
+  });
+  // Without a sample marker and without `dest`: their own refusals come later.
+  for (const method of ["project.inspect", "project.demo", "project.export"])
+    assert.deepEqual(await refused(method), ["CORRUPT_STORE", "Unhealthy"], method);
+});
+
+test("host.projects.open: a remembered project that is gone or replaced is unavailable at once", async t => {
+  const { root, projectId, call, refused, send } = await projectHost(t);
+  const available = async () => {
+    const { recent } = await send("host.projects.list", {});
+    return recent.map((r: { projectId: string; available: boolean }) => [r.projectId, r.available]);
+  };
+  await call("host.projects.close");
+  fs.renameSync(root, root + "-moved");
+  // The list was not asked since the close, so only the refused open can know it: the check of the host comes later.
+  const reopen = { root, mustExist: true, expectedProjectId: projectId };
+  assert.equal((await refused("host.projects.open", reopen, {}))[0], "PROJECT_NOT_FOUND");
+  assert.deepEqual(await available(), [[projectId, false]]);
+
+  fs.renameSync(root + "-moved", root);
+  await send("host.projects.open", reopen);
+  await call("host.projects.close");
+  fs.rmSync(root, { recursive: true, maxRetries: 20, retryDelay: 60 });
+  new Project(root).close();
+  assert.equal((await refused("host.projects.open", reopen, {}))[0], "PROJECT_MISMATCH");
+  assert.deepEqual(await available(), [[projectId, false]]);
+});
+
+test("project.export: writes one new file and answers with the path as it was sent", async t => {
+  const { base, projectId, call, refused, journal } = await projectHost(t);
+  for (const params of [{}, { dest: "" }, { dest: null }])
+    assert.deepEqual(await refused("project.export", params), ["INVALID_REQUEST", "dest path is required"]);
+  const dest = `${base}/archive.json`;
+  assert.deepEqual(await call("project.export", { dest }), { exported: dest });
+  const archive = JSON.parse(fs.readFileSync(path.join(base, "archive.json"), "utf8"));
+  assert.deepEqual([archive.schema, archive.projectId], [2, projectId]);
+  assert.deepEqual(archive.events, journal());
+  assert.deepEqual(await refused("project.export", { dest }), ["SERVICE_ERROR", "Archive path already exists"]);
+});
+
+test("project.exportDirectory and project.importDirectory: local only, and a copy with the same journal", async t => {
+  const { base, hostDir, projectId, meta, call, refused, send, journal } = await projectHost(t);
+  const { client: ws } = await HostClient.connect({ hostDir, transport: "ws" });
+  t.after(() => ws.close());
+  const src = path.join(base, "transfer");
+  const dest = path.join(base, "restored");
+  for (const method of ["project.exportDirectory", "project.importDirectory"])
+    await assert.rejects(ws.request<unknown>(method, { src, dest }, meta), (err: ServiceError) => {
+      assert.deepEqual([err.failure.code, err.failure.message], ["UNAUTHORIZED", "Local only"], method);
+      return true;
+    });
+  assert.ok(!fs.existsSync(src) && !fs.existsSync(dest));
+
+  // The export takes the source from the project, never from the params.
+  assert.deepEqual(await call("project.exportDirectory", { src: "ignored", dest: src }), { dest: src });
+  assert.deepEqual(await refused("project.exportDirectory", { dest: src }), [
+    "INVALID_REQUEST",
+    "New directory required",
+  ]);
+  assert.deepEqual(await send("project.importDirectory", { src, dest }, { projectId: "closed" }), { dest });
+  const copy = new Project(dest);
+  const copied = { projectId: copy.projectId, events: copy.events };
+  copy.close();
+  assert.deepEqual(copied, { projectId, events: journal() });
+});
+
+test("project.notebook: the trace that ships with the app, without a project and from any working directory", async t => {
+  const { base, send } = await projectHost(t);
+  const file = path.join(import.meta.dirname, "../fixtures/notebook.json");
+  const trace: CellExecution[] = JSON.parse(fs.readFileSync(file, "utf8"));
+  // The host also looks in its working directory, which would hide a path that is wrong everywhere else.
+  t.mock.method(process, "cwd", () => base);
+  assert.deepEqual(
+    await send("project.notebook", {}),
+    JSON.parse(JSON.stringify(trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) })))),
+  );
+});
+
+test("project.demo: only a marked sample, one at a time, and the runs in their order", async t => {
+  const { root, call, refused, journal } = await projectHost(t, () => {});
+  const noSample = [
+    "INVALID_REQUEST",
+    "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
+  ];
+  const marker = path.join(root, MARKER);
+  assert.deepEqual(await refused("project.demo"), noSample);
+  for (const text of ["{", "null", '{"kind":"oscillator"}', '{"kind":"gallery","managedByHost":true}']) {
+    fs.writeFileSync(marker, text);
+    assert.deepEqual(await refused("project.demo"), noSample, text);
+  }
+  assert.equal(journal().length, 0);
+
+  fs.writeFileSync(marker, TEST_MARKER);
+  let started = () => {};
+  let finish = () => {};
+  const running = new Promise<void>(resolve => (started = resolve));
+  const gate = new Promise<void>(resolve => (finish = resolve));
+  const runs = solver(t, () => {
+    started();
+    return gate;
+  });
+  const first = call("project.demo");
+  await running;
+  assert.deepEqual(await refused("project.demo"), ["ATTEMPT_ACTIVE", "An experiment is already running"]);
+  assert.equal((await refused("host.projects.close"))[0], "ATTEMPT_ACTIVE");
+  finish();
+  const summary = await first;
+  assert.deepEqual(summary, await call("project.inspect"));
+  assert.equal(summary.accepted, "R1");
+  assert.deepEqual(runs, [
+    { stiffnessNm: 4, seedUnitError: false },
+    { stiffnessNm: 4, seedUnitError: true },
+    { stiffnessNm: 9, seedUnitError: false },
+  ]);
+  assert.deepEqual(
+    journal()
+      .map(e => e.requestId)
+      .filter(id => !id.includes("/verify/")),
+    [
+      ...["R1/target", "R1/start", "R1/finish", "demo/accept-R1", "unit-error/start", "unit-error/finish"],
+      ...["R2/target", "R2/start", "R2/finish"],
+    ],
+  );
+  // A repeat finds its attempts and its decision, and writes nothing.
+  assert.deepEqual(await call("project.demo"), summary);
+  assert.equal(runs.length, 3);
+});
+
+test("project.demo: a run that fails does not leave the project busy", async t => {
+  const { root, refused, call } = await projectHost(t, () => {});
+  fs.writeFileSync(path.join(root, MARKER), TEST_MARKER);
+  solver(t, () => Promise.reject(new Error("No solver")));
+  assert.deepEqual(await refused("project.demo"), ["SERVICE_ERROR", "No solver"]);
+  assert.equal((await refused("project.demo"))[0], "ATTEMPT_UNCERTAIN");
+  assert.ok((await call("host.projects.close")).closed);
+});
+
+test("host.sample.open: the kind is checked before the progress ID, and no kind is the oscillator", async t => {
+  const { hostDir, refused } = await projectHost(t);
+  const badId = ["INVALID_REQUEST", "progressId must be 1-64 characters of [A-Za-z0-9_-]"];
+  assert.deepEqual(await refused("host.sample.open", { kind: " none ", progressId: "" }), [
+    "INVALID_REQUEST",
+    "Unsupported sample project kind: none",
+  ]);
+  for (const kind of [undefined, null, 5, "", "  ", " oscillator ", " gallery "])
+    assert.deepEqual(await refused("host.sample.open", { kind, progressId: "" }), badId, String(kind));
+
+  // Which sample is opened without a kind, or with one that is not text.
+  solver(t, () => Promise.reject(new Error("No solver")));
+  const marker = path.join(hostDir, "samples", "oscillator", MARKER);
+  assert.deepEqual(await refused("host.sample.open", { kind: 5 }), ["SERVICE_ERROR", "No solver"]);
+  assert.equal(
+    fs.readFileSync(marker, "utf8"),
+    '{\n  "schema": 2,\n  "kind": "oscillator",\n  "managedByHost": true\n}',
+    "the marker is there before the first run",
+  );
+  // The failed open is over: the next one starts again and finds the interrupted run, and the marker stays as it is.
+  const custom = JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true, note: "kept" });
+  fs.writeFileSync(marker, custom);
+  assert.equal((await refused("host.sample.open"))[0], "ATTEMPT_UNCERTAIN");
+  assert.equal(fs.readFileSync(marker, "utf8"), custom);
+  fs.writeFileSync(marker, JSON.stringify({ schema: 2, kind: "gallery", managedByHost: true }));
+  assert.deepEqual(await refused("host.sample.open"), ["INVALID_REQUEST", "Unmanaged sample"]);
+});
+
+test("host.sample.open: the folder and the answer of each kind", async t => {
+  const { hostDir, send } = await projectHost(t);
+  const runs = solver(t);
+  /** A sample folder that an earlier host has left. */
+  const seed = (dir: string, marker: object, more: (project: Project) => void = () => {}) => {
+    const root = path.join(hostDir, "samples", dir);
+    const project = new Project(root);
+    more(project);
+    const { projectId } = project;
+    project.close();
+    fs.writeFileSync(path.join(root, MARKER), JSON.stringify({ managedByHost: true, ...marker }));
+    return { projectId, root };
+  };
+  for (const [kind, dir] of [
+    ["gallery", "scientific-artifact-gallery"],
+    ["manuscript", "linked-manuscript-lab"],
+  ]) {
+    const expected = seed(dir, { schema: 1, kind: dir });
+    assert.deepEqual(await send("host.sample.open", { kind }), expected);
+    assert.deepEqual(await send("host.sample.open", { kind: ` ${kind} ` }), expected);
+  }
+  // An oscillator of the first schema has no calibration and gets none.
+  const oscillator = seed("oscillator", { schema: 1, kind: "oscillator" }, project => {
+    const hash = project.json({ k: 4 });
+    for (const attempt of ["R1", "R2", "unit-error"])
+      project.commit({
+        requestId: `${attempt}/start`,
+        type: "RunRequested",
+        data: { attempt, target: hash, source: hash, environment: hash },
+      });
+  });
+  const opened = await send("host.sample.open", {});
+  const summary = await send("project.inspect", { projectId: oscillator.projectId });
+  assert.deepEqual(opened, {
+    ...oscillator,
+    sequence: summary.sequence,
+    summary,
+    sampleMarker: true,
+    alreadyInitialized: false,
+  });
+  assert.deepEqual(runs, []);
+});
+
+test("host.inbox.*: the items of all projects, and an event with all of them after each change", async t => {
+  const { hostDir, meta, call } = await projectHost(t, project => {
+    seedTurn(project);
+    seedPlans(project);
+  });
+  const raw = await rawClient(t, hostDir);
+  const list = await raw.ok("host.inbox.list");
+  assert.deepEqual(Object.keys(list), ["items"]);
+  assert.ok(list.items.length > 0);
+  const { streamId, ...first } = await raw.ok("host.inbox.subscribe");
+  assert.deepEqual(first, list);
+
+  const before = raw.frames.length;
+  await call("harness.plan.reject", { planId: "p0" });
+  await raw.upTo(before + 1);
+  const now = await raw.ok("host.inbox.list");
+  assert.equal(now.items.length, list.items.length - 1);
+  // One for the journal event, one from harness.plan.reject itself.
+  const events = raw.frames.slice(before).filter(f => f.kind === "evt");
+  assert.ok(events.length > 0);
+  for (const event of events)
+    assert.deepEqual(event, { kind: "evt", streamId, topic: "host.inbox", payload: { items: now.items } });
+
+  assert.deepEqual(await raw.ok("journal.unsubscribe", { streamId }, meta), { unsubscribed: true });
+  const ended = raw.frames.length;
+  await call("harness.plan.reject", { planId: "p1" });
+  await raw.ok("host.ping");
+  assert.equal(raw.frames.length, ended + 1, "only the answer to the ping");
+});
+
+test("*.unsubscribe: every name ends any subscription of this client, by streamId or subscriptionId", async t => {
+  const { hostDir, meta, send } = await projectHost(t);
+  const raw = await rawClient(t, hostDir);
+  for (const method of ["journal.unsubscribe", "harness.events.unsubscribe", "harness.wire.unsubscribe"]) {
+    const a = (await raw.ok("host.inbox.subscribe")).streamId;
+    const b = (await raw.ok("journal.subscribe", {}, meta)).streamId;
+    assert.deepEqual(await send(method, { streamId: a }, meta), { unsubscribed: false }, "of another client");
+    assert.deepEqual(await raw.ok(method, { streamId: a, subscriptionId: b }), { unsubscribed: true });
+    assert.deepEqual(await raw.ok(method, { streamId: a }), { unsubscribed: false }, "only once");
+    // streamId came first above, so this one is still there. No project is needed.
+    assert.deepEqual(await raw.ok(method, { streamId: "", subscriptionId: b }, { projectId: "closed" }), {
+      unsubscribed: true,
+    });
+    assert.deepEqual(await raw.ok(method), { unsubscribed: false });
+  }
+});
+
+test("journal.subscribe: the answer, then the rest of the journal once and in order, then new events", async t => {
+  const total = 520;
+  const { hostDir, projectId, meta, call, refused, journal } = await projectHost(t, project => {
+    const digest = project.json({ k: 1 });
+    for (let i = 0; i < total; i++)
+      project.commit({
+        requestId: `node-${i}`,
+        type: "GraphNodeUpserted",
+        data: { id: `claim:${i}`, kind: "claim", label: `Claim ${i}`, digest },
+      });
+  });
+  for (const afterSequence of [-1, 0.5, total + 1])
+    assert.deepEqual(await refused("journal.subscribe", { afterSequence }), [
+      "INVALID_REQUEST",
+      "Cursor outside the journal",
+    ]);
+
+  const raw = await rawClient(t, hostDir);
+  const start = raw.frames.length;
+  const { streamId, ...answer } = await raw.ok("journal.subscribe", { afterSequence: "5" }, meta);
+  const events = journal();
+  assert.deepEqual(answer, {
+    projectId,
+    events: events.slice(0, 256),
+    sequence: total,
+    hasMore: true,
+    nextAfter: 256,
+  });
+  // Two events: the target and the start of a run that fails.
+  solver(t, () => Promise.reject(new Error("No solver")));
+  await refused("science.oscillator.run", { attemptId: "A1" });
+  await raw.upTo(start + 1 + (total - 256) + 2);
+  assert.equal(raw.frames[start].kind, "res", "no event comes before the answer that names its stream");
+  const frame = (payload: { seq: number }) => ({
+    kind: "evt",
+    streamId,
+    topic: "journal.event",
+    seq: payload.seq,
+    payload,
+  });
+  assert.deepEqual(raw.frames.slice(start + 1), journal().slice(256).map(frame));
+
+  // From a cursor, with a snapshot.
+  const late = await raw.ok("journal.subscribe", { afterSequence: total, includeSnapshot: 1 }, meta);
+  assert.deepEqual(late, {
+    streamId: late.streamId,
+    projectId,
+    events: journal().slice(total),
+    sequence: total + 2,
+    hasMore: false,
+    nextAfter: total + 2,
+    snapshot: await call("project.inspect"),
+  });
+});
+
+test("journal.receipt and journal.verify: the request ID comes from the params, never from meta", async t => {
+  const { projectId, meta, call, refused, journal } = await projectHost(t, project => {
+    seedResults(project);
+    project.commit({
+      requestId: "decision",
+      type: "Rejected",
+      data: { attempt: "R1", expectedTarget: project.target, expectedAccepted: null, reason: "Wrong" },
+    });
+  });
+  const receipt = await call("journal.receipt", { requestId: "decision" });
+  const event = journal().at(-1)!;
+  assert.deepEqual(
+    [receipt.projectId, receipt.requestId, receipt.seq, receipt.decision, receipt.candidate],
+    [projectId, "decision", event.seq, "Rejected", "R1"],
+  );
+  assert.equal(await call("journal.receipt", { requestId: "none" }), null);
+  const missing = ["INVALID_REQUEST", "Missing request ID"];
+  assert.deepEqual(await refused("journal.receipt", {}, { ...meta, requestId: "decision" }), missing);
+  assert.deepEqual(await refused("journal.receipt", { requestId: 5 }), missing);
+
+  const verified = await call("journal.verify");
+  assert.deepEqual([verified.ok, verified.projectId, verified.sequence], [true, projectId, journal().length]);
+  assert.ok(verified.objectsVerified > 0);
+});

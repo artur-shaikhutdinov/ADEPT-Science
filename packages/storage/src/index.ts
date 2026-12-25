@@ -91,6 +91,11 @@ export function publishFile(file: string, bytes: Buffer) {
   syncDir(path.dirname(file));
 }
 
+/** Marks a project as a sample that the host made, in `.adept/sample-project.json`. The journal does not know of it. */
+export function writeSampleMarker(project: Project, marker: { schema: number; kind: string; managedByHost: true }) {
+  fs.writeFileSync(path.join(project.dir, "sample-project.json"), JSON.stringify(marker, null, 2));
+}
+
 function segmentFileName(index: number): string {
   return `seg-${String(index).padStart(6, "0")}.ndjson`;
 }

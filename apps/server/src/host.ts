@@ -1,17 +1,13 @@
 import { attachmentRpc, importPdf } from "./libraryFiles.ts";
 import { compilePaper, texStatus } from "./texRuntime.ts";
 import { Zotero } from "./zotero.ts";
-import { paperLab } from "./paperLab.ts";
-import { gallery } from "./gallery.ts";
 import {
   compareTables,
   prepareComparison,
   source as tableSource,
   recoverDataStaging,
   hasActiveData,
-  moveSnapshot,
   dataRpc,
-  sampleCalibration,
 } from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import { paperRpc } from "./paper.ts";
@@ -33,7 +29,6 @@ import {
   normalizeResultManifest,
   parseRpcParams,
   PROTOCOL_VERSION,
-  provenance,
   reviewObjectionInputSchema,
   rpcMethods,
   ServiceError,
@@ -47,11 +42,9 @@ import {
   type NormalizedTurnEvent,
   type PermissionMode,
   type ComparisonAttemptSide,
-  type CellExecution,
   type ScientificCheckIdentity,
   type ReproducibilitySpec,
   type ReviewDispatchResult,
-  type RpcEvtFrame,
   type RpcFrame,
   type RpcMethod,
   type RpcParamsOf,
@@ -61,13 +54,7 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
-import {
-  comparisonBlocker,
-  SAMPLE_PROGRESS_TOPIC,
-  sampleProgressIdSchema,
-  type SampleKind,
-  type SampleProgress,
-} from "../../../packages/contracts/src/browser.ts";
+import { comparisonBlocker } from "../../../packages/contracts/src/browser.ts";
 import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
 import {
@@ -79,10 +66,11 @@ import {
 } from "./comparisonSnapshot.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
+import { projectsHandlers } from "./handlers/projects.ts";
+import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
   mergeUnmapped,
-  unsubscribe,
   type HandlerClient,
   type ProjectRuntime,
   type RpcCall,
@@ -95,7 +83,7 @@ import { checkedParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { assertFullPath, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -109,7 +97,7 @@ import {
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
-import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
@@ -249,12 +237,6 @@ type CompareResource = {
   [key: string]: unknown;
 };
 type CompareSide = { artifact: CompareResource; status: ComparisonAttemptSide | null };
-// A sample project that is being opened, shared by every caller that asks for it meanwhile.
-type SampleOpen = {
-  promise: Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>;
-  last: Omit<SampleProgress, "sample"> | null;
-  listeners: Set<(frame: Omit<SampleProgress, "sample">) => void>;
-};
 
 export class HostServer {
   readonly hostDir: string;
@@ -290,11 +272,6 @@ export class HostServer {
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
   private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
-  /**
-   * UX-01: the open of each sample kind that is in flight. A second caller awaits the same promise instead of racing it,
-   * gets the last progress frame at once and every later one (one listener per caller that asked for progress).
-   */
-  private readonly sampleOpens = new Map<SampleKind, SampleOpen>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
   private wsServer: http.Server | null = null;
@@ -345,11 +322,18 @@ export class HostServer {
       broadcastConfig: cfg => this.broadcastConfig(cfg),
       broadcastInbox: () => this.broadcastInbox(),
     });
+    const samples = samplesHandlers({
+      ...this.handlerHost,
+      hostDir: this.hostDir,
+      openProject: root => this.openProject(root),
+    });
     this.unmappedHandlers = mergeUnmapped(
       this.exec.unmapped,
       this.workspace.unmapped,
       graphHandlers(this.handlerHost).unmapped,
       scienceHandlers(this.handlerHost).unmapped,
+      this.projectMethods.unmapped,
+      samples.unmapped,
       settings.unmapped,
     );
   }
@@ -927,41 +911,24 @@ export class HostServer {
     requireProject: (id: unknown) => this.requireProject(id),
     science: this.science,
   };
+  private readonly projectMethods = projectsHandlers({
+    ...this.handlerHost,
+    openProject: (root, options) => this.openProject(root, options),
+    closeProject: id => this.closeProject(id),
+    listProjectsSummary: () => this.listProjectsSummary(),
+    listRecentProjects: () => this.listRecentProjects(),
+    setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
+    restoreReport: () => this.restoreReport,
+    registryError: () => this.registry.error,
+    listInbox: () => this.listInbox(),
+    inboxSubs: this.inboxSubs,
+    resolveAppAsset,
+  });
   private readonly exec = execHandlers(this.handlerHost);
   private readonly workspace = workspaceHandlers(this.handlerHost);
 
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers = {
-    "host.projects.list": () => {
-      const registryError = this.registry.error;
-      return {
-        projects: this.listProjectsSummary(),
-        recent: this.listRecentProjects(),
-        restore: this.restoreReport,
-        ...(registryError ? { registryError } : {}),
-      };
-    },
-    "host.projects.open": ({ root, mustExist, expectedProjectId }) => {
-      assertFullPath("root path", root);
-      let rt: ProjectRuntime;
-      try {
-        rt = this.openProject(root, { mustExist: mustExist === true, expectedProjectId });
-      } catch (error) {
-        // A recent that turned out to be gone or replaced is shown as unavailable from now on.
-        const code = failureOf(error).code;
-        if (expectedProjectId && (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH")) {
-          this.setRecentAvailability(root, expectedProjectId, false);
-        }
-        throw error;
-      }
-      return {
-        projectId: rt.projectId,
-        root: rt.root,
-        sequence: rt.project.events.length,
-        summary: rt.project.summary(),
-      };
-    },
-    "host.projects.close": ({ projectId }) => this.closeProject(projectId),
     "harness.approval.list": ({ projectId, threadId, sessionId }) => ({
       approvals: this.requireProject(projectId).harness.listApprovals({
         ...(threadId ? { threadId } : {}),
@@ -1050,6 +1017,7 @@ export class HostServer {
         requestId || `objection/${decision.objectionId}/${decision.status}`,
         { ...decision, ...(resolvedByAttempt ? { resolvedByAttempt } : {}) },
       ),
+    ...this.projectMethods.mapped,
     ...this.exec.mapped,
   };
 
@@ -1528,12 +1496,6 @@ export class HostServer {
       if (req.method === "zotero.connect") return this.zotero.connect(p.key);
       return this.zotero.rpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
-    if (req.method === "project.exportDirectory" || req.method === "project.importDirectory") {
-      if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
-      if (req.method === "project.importDirectory") return moveSnapshot(p.src, p.dest);
-      const project = this.requireProject(projectId).project;
-      return moveSnapshot(project.dir, p.dest, project);
-    }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project, req.method, p, requestId, conn.transport === "ipc");
     if (req.method === "library.search" && p.limit !== undefined) {
@@ -1586,196 +1548,6 @@ export class HostServer {
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
-      case "host.sample.open": {
-        const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
-        if (kind !== "oscillator" && kind !== "gallery" && kind !== "manuscript") {
-          throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
-        }
-        // UX-01 (#80): optional progress for the caller only. Not journaled; only the result below means ready.
-        if (p.progressId !== undefined && !sampleProgressIdSchema.safeParse(p.progressId).success) {
-          throw new ServiceError("INVALID_REQUEST", "progressId must be 1-64 characters of [A-Za-z0-9_-]");
-        }
-        const progressId = p.progressId as string | undefined;
-        // This caller's frames go to its own connection only, under its own progressId.
-        const listener = progressId
-          ? (frame: Omit<SampleProgress, "sample">) =>
-              conn.send({
-                kind: "evt",
-                streamId: progressId,
-                topic: SAMPLE_PROGRESS_TOPIC,
-                provisional: true,
-                payload: { sample: kind, ...frame } satisfies SampleProgress,
-              })
-          : null;
-        // A second caller while a sample is opening (another window, a retry after reconnect) joins the same open
-        // instead of racing it: the oscillator would otherwise return a partial summary, the others a failed rename.
-        let entry = this.sampleOpens.get(kind);
-        if (entry) {
-          if (listener) {
-            entry.listeners.add(listener);
-            if (entry.last) listener(entry.last);
-          }
-        } else {
-          const fresh: SampleOpen = {
-            promise: Promise.resolve({ projectId: "", root: "" }),
-            last: null,
-            listeners: new Set(listener ? [listener] : []),
-          };
-          const progress = (frame: Omit<SampleProgress, "sample">) => {
-            fresh.last = frame;
-            for (const send of fresh.listeners) {
-              try {
-                send(frame);
-              } catch {
-                // A caller that went away must not stop the open for the others.
-              }
-            }
-          };
-          fresh.promise = (async () => {
-            if (kind === "manuscript") {
-              const root = path.join(this.hostDir, "samples", "linked-manuscript-lab");
-              progress({ stage: "preparing", step: 0, totalSteps: 1, sequence: 0 });
-              await paperLab(root, this.science);
-              const rt = this.openProject(root);
-              return { projectId: rt.projectId, root };
-            }
-            if (kind === "gallery") {
-              const root = path.join(this.hostDir, "samples", "scientific-artifact-gallery");
-              progress({ stage: "preparing", step: 0, totalSteps: 1, sequence: 0 });
-              await gallery(root, this.science);
-              const rt = this.openProject(root);
-              return { projectId: rt.projectId, root };
-            }
-            const sampleRoot = path.join(this.hostDir, "samples", "oscillator");
-            const rt = this.openProject(sampleRoot);
-            const markerPath = path.join(rt.project.dir, "sample-project.json");
-            if (!fs.existsSync(markerPath)) {
-              fs.writeFileSync(
-                markerPath,
-                JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2),
-              );
-            }
-            rt.project.assertHealthy();
-            progress({ stage: "preparing", step: 0, totalSteps: 4, sequence: rt.project.events.length });
-            const beforeSum = rt.project.summary();
-            const oscillatorReady = ["R1", "R2", "unit-error"].every(id => beforeSum.attempts.some(a => a.id === id));
-            const alreadyInitialized = oscillatorReady && rt.project.results.has("CAL1");
-            const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
-            if (!marker.managedByHost || marker.kind !== "oscillator")
-              throw new ServiceError("INVALID_REQUEST", "Unmanaged sample");
-            const needsWork = !oscillatorReady || Boolean(p.rerun) || (!alreadyInitialized && marker.schema === 2);
-            if (needsWork && rt.demoBusy) {
-              throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running in the sample project");
-            }
-            if (oscillatorReady && !alreadyInitialized && marker.schema === 2 && !rt.demoBusy) {
-              rt.demoBusy = true;
-              try {
-                progress({
-                  stage: "calibration",
-                  attemptId: "CAL1",
-                  step: 4,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await sampleCalibration(rt.project);
-              } finally {
-                rt.demoBusy = false;
-              }
-            }
-            if ((!oscillatorReady || Boolean(p.rerun)) && !rt.demoBusy) {
-              rt.demoBusy = true;
-              try {
-                progress({ stage: "run", attemptId: "R1", step: 1, totalSteps: 4, sequence: rt.project.events.length });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
-                  this.science,
-                );
-                const sumAfterR1 = rt.project.summary();
-                const r1Attempt = sumAfterR1.attempts.find(a => a.id === "R1");
-                const r1Decided = Boolean(
-                  r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined,
-                );
-                if (!sumAfterR1.accepted && !r1Decided) {
-                  rt.project.reviewBinding({
-                    projectId: rt.projectId,
-                    requestId: "demo/accept-R1",
-                    bindingId: defaultBindingId,
-                    candidate: "R1",
-                    decision: "Accepted",
-                    expectedAccepted: null,
-                    expectedTarget: sumAfterR1.target,
-                  });
-                }
-                progress({
-                  stage: "run",
-                  attemptId: "unit-error",
-                  step: 2,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
-                  this.science,
-                );
-                progress({ stage: "run", attemptId: "R2", step: 3, totalSteps: 4, sequence: rt.project.events.length });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
-                  this.science,
-                );
-                progress({
-                  stage: "calibration",
-                  attemptId: "CAL1",
-                  step: 4,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await sampleCalibration(rt.project);
-              } finally {
-                rt.demoBusy = false;
-              }
-            }
-            return { projectId: rt.projectId, root: rt.root, alreadyInitialized };
-          })();
-          this.sampleOpens.set(kind, fresh);
-          // Cleared when the open ends either way, so a failed open never blocks the next one.
-          void fresh.promise.then(
-            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
-            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
-          );
-          entry = fresh;
-        }
-        let opened: { projectId: string; root: string; alreadyInitialized?: boolean };
-        try {
-          opened = await entry.promise;
-        } finally {
-          if (listener) entry.listeners.delete(listener);
-        }
-        if (kind !== "oscillator") return { projectId: opened.projectId, root: opened.root };
-        const rt = this.requireProject(opened.projectId);
-        return {
-          projectId: rt.projectId,
-          root: rt.root,
-          sequence: rt.project.events.length,
-          summary: rt.project.summary(),
-          sampleMarker: true,
-          alreadyInitialized: Boolean(opened.alreadyInitialized),
-        };
-      }
-      case "host.inbox.list":
-        return { items: this.listInbox() };
-      case "host.inbox.subscribe": {
-        const streamId = randomUUID();
-        const push = (items: InboxItem[]) => {
-          const evt: RpcEvtFrame = { kind: "evt", streamId, topic: "host.inbox", payload: { items } };
-          conn.send(evt);
-        };
-        this.inboxSubs.set(streamId, push);
-        conn.cleanups.set(streamId, () => this.inboxSubs.delete(streamId));
-        return { streamId, items: this.listInbox() };
-      }
       case "host.shutdown": {
         for (const rt of this.projects.values()) {
           if (
@@ -1792,158 +1564,6 @@ export class HostServer {
         setImmediate(() => void this.close());
         return { stopping: true };
       }
-
-      // --- Project Convenience & Parity ---
-      case "project.inspect": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        return rt.project.summary();
-      }
-      case "project.demo": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        const markerPath = path.join(rt.project.dir, "sample-project.json");
-        let validSampleMarker = false;
-        if (fs.existsSync(markerPath)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as Record<string, unknown>;
-            validSampleMarker =
-              parsed?.kind === "oscillator" && (parsed?.managedByHost === true || parsed?.testFixture === true);
-          } catch {
-            validSampleMarker = false;
-          }
-        }
-        if (!validSampleMarker) {
-          throw new ServiceError(
-            "INVALID_REQUEST",
-            "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
-          );
-        }
-        if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
-        rt.demoBusy = true;
-        try {
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
-            this.science,
-          );
-          const sumAfterR1 = rt.project.summary();
-          if (!sumAfterR1.accepted) {
-            rt.project.reviewBinding({
-              projectId: rt.projectId,
-              requestId: "demo/accept-R1",
-              bindingId: defaultBindingId,
-              candidate: "R1",
-              decision: "Accepted",
-              expectedAccepted: null,
-              expectedTarget: sumAfterR1.target,
-            });
-          }
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
-            this.science,
-          );
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
-            this.science,
-          );
-          return rt.project.summary();
-        } finally {
-          rt.demoBusy = false;
-        }
-      }
-      case "project.export": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        const dest = String(p.dest || "");
-        if (!dest) throw new ServiceError("INVALID_REQUEST", "dest path is required");
-        rt.project.archive(dest);
-        return { exported: dest };
-      }
-      case "project.notebook": {
-        const assetPath = resolveAppAsset("fixtures/notebook.json");
-        const raw = fs.readFileSync(assetPath, "utf8");
-        // The notebook trace that ships with the app.
-        const trace: CellExecution[] = JSON.parse(raw);
-        return trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
-      }
-      // --- Journal & Review ---
-      case "journal.subscribe": {
-        const rt = this.requireProject(projectId);
-        const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
-        const streamId = randomUUID();
-
-        // Live-first subscription (T3 ws.ts pattern): buffer any live commits during multi-page catch-up
-        // so zero events are dropped past 256 or across the catch-up/live boundary.
-        let catchingUp = true;
-        const catchupQueue: EventRecord[] = [];
-        let lastSent = after;
-        const listener = (ev: EventRecord) => {
-          if (catchingUp) {
-            catchupQueue.push(ev);
-            return;
-          }
-          if (ev.seq <= lastSent) return;
-          lastSent = ev.seq;
-          conn.send({
-            kind: "evt",
-            streamId,
-            topic: "journal.event",
-            seq: ev.seq,
-            payload: ev,
-          });
-        };
-        rt.journalSubs.set(streamId, listener);
-        conn.cleanups.set(streamId, () => rt.journalSubs.delete(streamId));
-
-        const firstPage = rt.project.subscribe(rt.projectId, after, 256);
-        lastSent = firstPage.events.at(-1)?.seq ?? after;
-        let cursor = firstPage.nextAfter;
-        const trailingPages: EventRecord[] = [];
-        let pageHasMore = firstPage.hasMore;
-        while (pageHasMore) {
-          const next = rt.project.subscribe(rt.projectId, cursor, 256);
-          for (const ev of next.events) {
-            if (ev.seq > lastSent) {
-              lastSent = ev.seq;
-              trailingPages.push(ev);
-            }
-          }
-          cursor = next.nextAfter;
-          pageHasMore = next.hasMore;
-        }
-        catchingUp = false;
-
-        if (trailingPages.length > 0 || catchupQueue.length > 0) {
-          setImmediate(() => {
-            if (!rt.journalSubs.has(streamId)) return;
-            for (const ev of trailingPages) {
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-            for (const ev of catchupQueue) {
-              if (ev.seq <= lastSent) continue;
-              lastSent = ev.seq;
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-          });
-        }
-
-        return {
-          streamId,
-          projectId: rt.projectId,
-          events: firstPage.events,
-          sequence: firstPage.sequence,
-          hasMore: firstPage.hasMore,
-          nextAfter: firstPage.nextAfter,
-          ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
-        };
-      }
-      case "journal.unsubscribe":
-      case "harness.events.unsubscribe":
-      case "harness.wire.unsubscribe":
-        return unsubscribe({ conn, p, projectId, requestId });
       case "thread.list": {
         const rt = this.requireProject(projectId);
         return { threads: rt.threads.list(Boolean(p.includeArchived)) };
@@ -1974,14 +1594,6 @@ export class HostServer {
       case "thread.restore": {
         const rt = this.requireProject(projectId);
         return rt.threads.restore(String(p.threadId || ""), p.triage);
-      }
-      case "journal.receipt": {
-        const rt = this.requireProject(projectId);
-        return rt.project.receipt(rt.projectId, p.requestId);
-      }
-      case "journal.verify": {
-        const rt = this.requireProject(projectId);
-        return rt.project.verify();
       }
       // --- Harnesses ---
       case "harness.catalog.list":
