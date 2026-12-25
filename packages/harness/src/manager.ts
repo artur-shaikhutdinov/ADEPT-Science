@@ -262,12 +262,12 @@ export type SendTurnInput = {
   awaitCompletion?: boolean;
 };
 
-/** Kinds of tools that change something: files, or whatever a command changes. */
-const MUTATING_KINDS: ReadonlySet<ToolKind> = new Set(["edit", "delete", "move", "execute"]);
+/** The only kinds that the Plan Gate lets pass. It holds all others, and requests without a kind. */
+const NON_MUTATING_KINDS: ReadonlySet<ToolKind> = new Set(["read", "search", "think"]);
 
-/** The kind comes from the agent, so it can only add to the check of the name: "read" frees nothing. */
-const isMutatingTool = (req: { toolName: string; toolKind?: ToolKind }) =>
-  (req.toolKind !== undefined && MUTATING_KINDS.has(req.toolKind)) || isMutatingToolName(req.toolName);
+/** The kind comes from the agent, so it is not enough by itself: the name must not speak against it. */
+const isKnownNonMutating = (req: { toolName: string; toolKind?: ToolKind }) =>
+  req.toolKind !== undefined && NON_MUTATING_KINDS.has(req.toolKind) && !isMutatingToolName(req.toolName);
 
 function isMutatingToolName(toolName: string): boolean {
   return /(write|edit|patch|create|delete|remove|exec|shell|bash|terminal|run|apply_patch|\brm\b|\bmv\b|file_change|command)/i.test(
@@ -916,7 +916,7 @@ export class HarnessManager {
     const requestApproval = async (req: ApprovalPromptRequest) => {
       const currentPolicy = this.getPolicy ? this.getPolicy() : null;
       const blockedByPlanGate =
-        Boolean(currentPolicy?.requirePlanGateForMutating) && isMutatingTool(req) && !activeApprovedPlan;
+        Boolean(currentPolicy?.requirePlanGateForMutating) && !isKnownNonMutating(req) && !activeApprovedPlan;
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,

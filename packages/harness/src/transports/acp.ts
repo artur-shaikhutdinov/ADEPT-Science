@@ -111,12 +111,15 @@ export class AcpTransport implements HarnessTransportHandle {
     this.child?.stdin?.write(JSON.stringify(full) + "\n");
   }
 
-  /** The kind of a tool call, from this message about it or from an earlier one. */
+  /** The kind of a tool call, from this message about it or, if it says nothing about the kind, from an earlier one. */
   private noteToolKind(toolCall: unknown): ToolKind | undefined {
     const id = field(toolCall, "toolCallId");
-    const kind = toolKindOf(field(toolCall, "kind"));
+    const stated = field(toolCall, "kind");
+    const kind = toolKindOf(stated);
     if (typeof id !== "string") return kind;
     if (kind) this.toolKinds.set(id, kind);
+    // An unknown kind must not leave an earlier "read" in force.
+    else if (stated != null) this.toolKinds.delete(id);
     return this.toolKinds.get(id);
   }
 

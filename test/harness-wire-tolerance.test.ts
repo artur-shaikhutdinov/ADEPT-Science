@@ -255,6 +255,10 @@ test("ACP: the kind of a tool comes from the request or, if that repeats only wh
           ask("p5", { toolCallId: "c2", title: "make clean", kind: "move" }),
           ask("p6", { title: "make clean", kind: "read" }),
           ask("p7", { title: "make clean" }),
+          // A kind that is no kind of the protocol takes the place of the one before: nobody knows it any more.
+          update({ sessionUpdate: "tool_call", toolCallId: "c3", title: "make clean", kind: "read" }),
+          ask("p8", { toolCallId: "c3", title: "make clean", kind: "launch" }),
+          ask("p9", { toolCallId: "c3", title: "make clean" }),
           150,
         ],
         result: { stopReason: "end_turn" },
@@ -268,7 +272,7 @@ test("ACP: the kind of a tool comes from the request or, if that repeats only wh
   await acp.runTurn(opts);
   assert.deepEqual(
     rec.approvals.map(a => a.toolKind),
-    ["execute", "execute", undefined, undefined, "move", "read", undefined],
+    ["execute", "execute", undefined, undefined, "move", "read", undefined, undefined, undefined],
   );
 });
 

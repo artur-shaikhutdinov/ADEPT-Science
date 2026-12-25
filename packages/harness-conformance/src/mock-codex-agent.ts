@@ -80,10 +80,12 @@ createInterface({ input: process.stdin }).on("line", line => {
         id: reqId,
         ...(prompt.includes("[FILE]")
           ? { method: "item/fileChange/requestApproval", params: { reason: "Correct the readings" } }
-          : {
-              method: "item/commandExecution/requestApproval",
-              params: { command: "python check.py", reason: "Run verification script" },
-            }),
+          : prompt.includes("[PERMISSIONS]")
+            ? { method: "item/permissions/requestApproval", params: { reason: "Look at the shared readings" } }
+            : {
+                method: "item/commandExecution/requestApproval",
+                params: { command: "python check.py", reason: "Run verification script" },
+              }),
       });
       pendingApproval.set(reqId, result => {
         const dec = String(field(result, "decision") || "decline");
