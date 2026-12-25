@@ -30,6 +30,8 @@ export type ReviewHost = ProjectHost<"projectId" | "project" | "harness"> & {
   probeEnv: ProbeEnv;
   /** The names of the stored keys; empty when the keychain cannot be read. */
   getKeychainRefsSafe: () => Set<string>;
+  /** Only in tests. A directive is text of the client in the prompt of a reviewer that must be blind. */
+  allowTestDirective: boolean;
 };
 
 const blindReviewResponseSchema = z.object({
@@ -126,6 +128,9 @@ export function reviewHandlers(host: ReviewHost) {
     conn: HandlerClient,
   ): Promise<ReviewDispatchResult> {
     const rt = host.requireProject(params.projectId);
+    if (params.testDirective !== undefined && !host.allowTestDirective) {
+      throw new ServiceError("INVALID_REQUEST", "testDirective is only for tests");
+    }
     const cfg = host.config.get();
     const cmd = {
       ...params,

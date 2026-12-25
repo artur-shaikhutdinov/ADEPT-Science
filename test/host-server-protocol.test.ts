@@ -73,7 +73,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
   fs.mkdirSync(projA, { recursive: true });
   fs.mkdirSync(projB, { recursive: true });
 
-  const server = new HostServer(hostDir);
+  const server = new HostServer(hostDir, {}, { allowTestDirective: true });
   await server.listen();
 
   let ipcClient: HostClient | null = null;

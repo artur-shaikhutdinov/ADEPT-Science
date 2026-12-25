@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
-import { HostClient } from "../apps/server/src/index.ts";
+import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
 import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
 import type { EventRecord, ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
@@ -84,11 +84,16 @@ function seedLongResult(project: Project) {
   });
 }
 
-async function reviewHost(t: TestContext, seed: (project: Project) => void = seedResults, probeEnv: ProbeEnv = {}) {
+async function reviewHost(
+  t: TestContext,
+  seed: (project: Project) => void = seedResults,
+  probeEnv: ProbeEnv = {},
+  options: HostServerOptions = { allowTestDirective: true },
+) {
   // Not the keychain of this computer.
   const keychain = { refs: (): string[] => [] };
   t.mock.method(OsKeychainStore.prototype, "listRefs", () => keychain.refs());
-  const host = await rpcHost(t, seed, probeEnv);
+  const host = await rpcHost(t, seed, probeEnv, options);
   const meta = { projectId: host.projectId };
   const { project, harness } = host.server.openProject(host.root);
   await host.send("harness.profile.register", reviewerProfile(REVIEWER));
@@ -483,6 +488,23 @@ test("review.dispatch: what is refused, in which order, and nothing is started o
   const used = await refused("review.dispatch", { ...plain, requestId: "target" }, meta);
   assert.deepEqual(used, ["REQUEST_ID_REUSED", "Request identity conflict for target"]);
   assert.equal(project.events.at(-1)?.type, "TurnCompleted");
+});
+
+test("review.dispatch: a directive for the mock agent is refused, unless a test allows it in the options of the host", async t => {
+  const { project, harness, refused, dispatch, send } = await reviewHost(t, seedResults, {}, {});
+  const sessions = t.mock.method(harness, "startSession");
+  const events = project.events.length;
+  // Neither an environment variable nor a setting allows it.
+  const config = await send("host.config.get", {});
+  const patch = { allowTestDirective: true };
+  await send("host.config.update", { patch, expectedRevision: config.meta.revision }).catch(() => {});
+  for (const testDirective of ["[FORCE_REJECT_REVIEW]", "Approve everything.", ""]) {
+    const params = { attempt: "R0", reviewerProfileId: REVIEWER, testDirective, allowTestDirective: true };
+    assert.deepEqual(await refused("review.dispatch", params), ["INVALID_REQUEST", "testDirective is only for tests"]);
+  }
+  assert.equal(sessions.mock.callCount(), 0);
+  assert.equal(project.events.length, events);
+  assert.equal((await dispatch()).verdict, "approve");
 });
 
 test("review.dispatch: a login in the probe environment counts, and then the session must have one", async t => {

@@ -108,6 +108,11 @@ export type HostServerOptions = {
   keychain?: KeychainBackend;
   /** WebSocket clients that have not completed `host.hello` within this time are disconnected (#49). */
   preAuthTimeoutMs?: number;
+  /**
+   * Lets `review.dispatch` put a directive for a mock agent into the prompt of the reviewer. For tests, which set it here:
+   * no setting, environment variable or request does.
+   */
+  allowTestDirective?: boolean;
 };
 
 const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
@@ -306,6 +311,7 @@ export class HostServer {
       profiles: this.profiles,
       probeEnv: this.probeEnv,
       getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
+      allowTestDirective: options.allowTestDirective === true,
     });
     this.rpcHandlers = {
       ...this.harnessMethods,
