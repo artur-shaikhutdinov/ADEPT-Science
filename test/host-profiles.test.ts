@@ -8,11 +8,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ChildProcess } from "node:child_process";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import type { HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
+import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { resolveMockAgentScript } from "../packages/harness-conformance/src/index.ts";
 import {
+  AcpTransport,
   BUILTIN_HARNESS_PROFILES,
   computeExecutableDigest,
   HarnessManager,
@@ -21,6 +24,7 @@ import {
   resolveCodexAccountKey,
   type ModelHealthStore,
 } from "../packages/harness/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, seedTurn } from "./rpc-fixture.ts";
 
 type StartInput = Parameters<HarnessManager["startSession"]>[0];
@@ -445,6 +449,116 @@ test("harness.live.probe: one supervised turn in the name of the client, and wha
   }) as never);
   assert.deepEqual(await refused("harness.live.probe", { profileId }, projectId), ["SERVICE_ERROR", "Does not start"]);
   assert.deepEqual(await diagnostics(), recorded);
+});
+
+/** The process IDs of the agents that start from now on. */
+function agentPids(t: TestContext) {
+  const pids: number[] = [];
+  const { start } = AcpTransport.prototype;
+  t.mock.method(
+    AcpTransport.prototype,
+    "start",
+    async function (this: AcpTransport, ...args: Parameters<typeof start>) {
+      const started = await start.apply(this, args);
+      pids.push((this as unknown as { child: ChildProcess }).child.pid!);
+      return started;
+    },
+  );
+  return pids;
+}
+
+test("harness.live.probe: the agent has ended when the answer comes, however the probe went", async t => {
+  const { projectId, harness, call, refused, register, diagnostics, journal } = await profilesHost(t);
+  const { id: profileId } = await register("acp:mine");
+  const pids = agentPids(t);
+  const timers = timersOf(t, 45_000);
+  // The prompt of a probe is always the same, so a directive for the mock agent is put in here.
+  let directive = "";
+  const { sendTurn } = harness;
+  const sends = t.mock.method(harness, "sendTurn", ((input: Parameters<typeof sendTurn>[0]) =>
+    sendTurn.call(harness, { ...input, prompt: directive + input.prompt })) as never);
+  const probe = () => call("harness.live.probe", { profileId }, projectId);
+  const failure = () => refused("harness.live.probe", { profileId }, projectId);
+  const open = () => harness.listSessions().find(s => s.live);
+  const timeout = async () => {
+    const failed = failure();
+    await until("the turn starts", () => open()?.activeTurnId && timers.running() === 1);
+    if (directive === "[APPROVAL]") await until("the approval", () => harness.listApprovals().some(a => !a.decision));
+    timers.fire();
+    return failed;
+  };
+  const timedOut = ["SERVICE_ERROR", "Live probe timed out (45s)"];
+  const outcomeOf = async (answer: Promise<RpcResult>) => (await answer).outcome;
+
+  const cases: [label: string, directive: string, run: () => Promise<unknown>, answer: unknown, turn?: string][] = [
+    ["an answer", "", () => outcomeOf(probe()), "completed", "completed"],
+    [
+      "the agent dies",
+      "[SLOW]",
+      async () => {
+        const answer = outcomeOf(probe());
+        await until("the turn starts", () => open()?.activeTurnId);
+        process.kill(pids.at(-1)!, "SIGKILL");
+        return answer;
+      },
+      "failed",
+      "failed",
+    ],
+    ["the time limit", "[SLOW]", timeout, timedOut, "cancelled"],
+    ["the time limit, and the agent does not react to a cancel", "[STUBBORN_SLOW]", timeout, timedOut, "cancelled"],
+    ["the time limit, and the agent waits for an approval", "[APPROVAL]", timeout, timedOut, "cancelled"],
+    [
+      "the turn is refused",
+      "",
+      () => {
+        sends.mock.mockImplementationOnce((() => Promise.reject(new Error("No turn"))) as never);
+        return failure();
+      },
+      ["SERVICE_ERROR", "No turn"],
+    ],
+  ];
+  for (const [index, [label, directiveOfCase, run, answer, turn]] of cases.entries()) {
+    directive = directiveOfCase;
+    assert.deepEqual(await run(), answer, label);
+    assert.equal(pids.length, index + 1, label);
+    assert.equal(isProcessAlive(pids[index]), false, label);
+    assert.equal(open(), undefined, label);
+    assert.equal(timers.running(), 0, label);
+    assert.equal(harness.listApprovals().filter(a => !a.decision).length, 0, label);
+    const last = journal().at(-1)!;
+    assert.deepEqual([last.type, last.data.outcome], turn ? ["TurnCompleted", turn] : ["SessionStarted", undefined]);
+  }
+
+  // An agent that cannot be closed changes neither the answer nor the record.
+  directive = "";
+  const reported = t.mock.method(console, "error", () => {});
+  const closing = t.mock.method(harness, "closeSession", () => Promise.reject(new Error("Not closed")));
+  const { diagnostic, ...answer } = await probe();
+  assert.deepEqual([answer.verified, answer.outcome], [true, "completed"]);
+  assert.deepEqual((await diagnostics())[profileId], diagnostic);
+  sends.mock.mockImplementationOnce((() => Promise.reject(new Error("No turn"))) as never);
+  assert.deepEqual(await failure(), ["SERVICE_ERROR", "No turn"]);
+  assert.deepEqual((await diagnostics())[profileId], diagnostic, "nothing new is recorded");
+  assert.equal(closing.mock.callCount(), 2);
+  assert.match(String(reported.mock.calls.at(-1)?.arguments[0]), /live probe could not be closed: Not closed/);
+});
+
+test("close() during a live probe: its agent ends first", async t => {
+  const { root, server, projectId, harness, call, register } = await profilesHost(t);
+  const { id: profileId } = await register("acp:mine");
+  const pids = agentPids(t);
+  const { sendTurn } = harness;
+  t.mock.method(harness, "sendTurn", ((input: Parameters<typeof sendTurn>[0]) =>
+    sendTurn.call(harness, { ...input, prompt: "[SLOW]" })) as never);
+  const answer = assert.rejects(call("harness.live.probe", { profileId }, projectId), /connection closed/);
+  await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
+  await server.close();
+  assert.equal(isProcessAlive(pids[0]), false);
+  await answer;
+  const project = new Project(root);
+  const last = project.events.at(-1)!;
+  project.close();
+  assert.deepEqual([last.type, last.data.outcome], ["TurnCompleted", "failed"]);
 });
 
 /** An agent that offers the models in the file next to it, and one named after its key and one after its folder. */
