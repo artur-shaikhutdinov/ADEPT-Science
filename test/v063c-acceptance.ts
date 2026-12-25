@@ -36,14 +36,18 @@ try {
           fs.readdirSync(tmp).find(f => f.startsWith("driver-"))!,
         );
         let name: string | undefined;
-        for (let i = 0; i < 150; i++) {
+        // Usually within a second, but a macOS runner once needed 15 s (#127). So the log says how long it took.
+        const started = performance.now();
+        while (performance.now() - started < 60_000) {
           name = fs
             .readdirSync(folder)
             .find(f => f.endsWith(".pdf") && fs.existsSync(path.join(folder, f + ".provenance.json")));
           if (name) break;
           await pause(100);
         }
-        assert.ok(name);
+        const seconds = ((performance.now() - started) / 1000).toFixed(1);
+        const files = fs.readdirSync(folder).filter(f => !/^\d+\.json/.test(f));
+        assert.ok(name, `no PDF with provenance after ${seconds} s, only ${files.join(", ") || "nothing"}`);
         assert.equal(name, "График 1.pdf");
         assert.equal(fs.readFileSync(path.join(folder, "save-dialogs.txt"), "utf8").trim().split("\n").length, 1);
         assert.equal(JSON.parse(fs.readFileSync(path.join(folder, name + ".provenance.json"), "utf8")).file, name);
@@ -55,7 +59,7 @@ try {
           JSON.parse(fs.readFileSync(file + ".provenance.json", "utf8")).sha256,
           createHash("sha256").update(pdf).digest("hex"),
         );
-        console.log("PASS PDF and provenance");
+        console.log(`PASS PDF and provenance after ${seconds} s`);
       }
       console.log("PASS", id);
     }
