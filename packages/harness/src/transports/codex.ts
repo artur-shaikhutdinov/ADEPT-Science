@@ -12,7 +12,7 @@ import {
   type TurnRunResult,
 } from "./types.ts";
 import { isNotText, readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
-import { NO_CODEX_PERMISSIONS, readPermissionProfile } from "./codex-permissions.ts";
+import { grantForTurn, readPermissionProfile } from "./codex-permissions.ts";
 import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from `codex app-server`. Its protocol changes between Codex versions, so nothing is
@@ -26,8 +26,8 @@ import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 //   `turn/diff/updated` `{ diff?, unifiedDiff?, files? }`; `error` `{ error?: { message?, codexErrorInfo?, code? },
 //   message? }`; `turn/completed` `{ turn?: { status?, error?, usage? }, usage? }`.
 // - Token counts are `input_tokens` (else `inputTokens`), and so on for output and total.
-// - `*/requestApproval` requests: params `{ command?, reason? }`; `item/permissions/requestApproval` has `permissions`, too,
-//   and an answer of its own (codex-permissions.ts).
+// - `*/requestApproval` requests: params `{ command?, reason? }`; `item/permissions/requestApproval` has `permissions` and
+//   `environmentId`, too, and an answer of its own (codex-permissions.ts).
 
 /** What the user is asked for, by the method of the request. Others have no kind. */
 const APPROVAL_KINDS: ReadonlyMap<string, ToolKind> = new Map([
@@ -345,7 +345,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     if (pkt.id != null && method.endsWith("/requestApproval")) {
       const toolName = method.split("/")[1] || "commandExecution";
       const forPermissions = toolName === "permissions";
-      const refusal = forPermissions ? NO_CODEX_PERMISSIONS : { decision: "decline" };
+      const refusal = forPermissions ? grantForTurn({}) : { decision: "decline" };
       if (!turn) {
         this.send({ id: pkt.id, result: refusal });
         return;
@@ -360,7 +360,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const approvalId = randomUUID();
       const toolKind = APPROVAL_KINDS.get(toolName);
       const summary = textOf(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
-      const malformed = !isRecord(pkt.params) || isNotText(pkt.params.command) || isNotText(pkt.params.reason);
+      const environment = profile ? field(pkt.params, "environmentId") : undefined;
+      const malformed = !isRecord(pkt.params) || [pkt.params.command, pkt.params.reason, environment].some(isNotText);
       turn
         .requestApproval({
           approvalId,
@@ -368,15 +369,13 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           ...(toolKind ? { toolKind } : {}),
           summary,
           ...(profile ? { permissions: profile.asked } : {}),
+          ...(typeof environment === "string" ? { environment } : {}),
           ...(malformed ? { malformed } : {}),
           raw: pkt.params,
         })
         .then(decision => {
-          const session = decision === "allow-session";
-          const allowed = profile
-            ? { permissions: profile.grant, scope: session ? "session" : "turn" }
-            : { decision: session ? "acceptForSession" : "accept" };
-          this.send({ id: pkt.id, result: session || decision === "allow-once" ? allowed : refusal });
+          const allowed = profile ? grantForTurn(profile.grant) : { decision: "accept" };
+          this.send({ id: pkt.id, result: decision === "allow-once" ? allowed : refusal });
         })
         .catch(() => {
           this.refuse({ id: pkt.id, result: refusal });

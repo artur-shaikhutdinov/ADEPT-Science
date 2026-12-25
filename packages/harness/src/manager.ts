@@ -40,7 +40,7 @@ import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
-import type { ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
+import type { AgentDecision, ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
 import { materializeMcpConfig, materializePlaybook } from "./workspace-assets.ts";
 
 export type WireRecord = {
@@ -57,7 +57,8 @@ type PendingApproval = {
   sessionId: string;
   turnId: string;
   ownerClientId: string | null;
-  resolve: (decision: ApprovalDecision) => void;
+  request: ApprovalPromptRequest;
+  resolve: (decision: AgentDecision) => void;
 };
 
 type LiveSession = {
@@ -94,7 +95,10 @@ type LiveSession = {
   activeTurnPromise: Promise<unknown> | null;
   turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
   steering: boolean;
+  /** The user has allowed commands, file changes and tools for the session. */
   allowSessionApproved: boolean;
+  /** The permissions that the user has allowed for the session, as `permissionKeys`. */
+  allowedPermissions: Set<string>;
   /** Set once the session is being closed: it takes no more turns. */
   closing?: Promise<void>;
   /** Where a blind reviewer works; deleted with its session. */
@@ -289,6 +293,16 @@ function isMutatingToolName(toolName: string): boolean {
     toolName,
   );
 }
+
+/**
+ * The permissions of a request, as text to compare. Writing is reading, too, as the card says. A path counts as it is
+ * written: what is below it is another one.
+ */
+const permissionKeys = (req: ApprovalPromptRequest): string[] =>
+  (req.permissions ?? []).flatMap(p => {
+    const key = (access: string) => JSON.stringify([req.environment ?? null, access, "path" in p ? p.path : null]);
+    return p.access === "write" ? [key("write"), key("read")] : [key(p.access)];
+  });
 
 export function canonicalTaskPrompt(raw: string): string {
   return raw.replace(/\r\n/g, "\n").trim();
@@ -485,13 +499,19 @@ export class HarnessManager {
     return { ok: true, plan };
   }
 
+  /** Ends all that the user has allowed for the session. */
+  private forgetAllowed(live: LiveSession) {
+    live.allowSessionApproved = false;
+    live.allowedPermissions.clear();
+  }
+
   /**
    * The live session is lowered first and stays lowered when the journal write fails: the caller goes on with the other
    * sessions. After such a failure the project needs recovery, and its journal may still hold the higher mode.
    */
   private lowerSession(live: LiveSession, mode: PermissionMode) {
     live.permissionMode = mode;
-    live.allowSessionApproved = false;
+    this.forgetAllowed(live);
     try {
       this.project.commit({
         requestId: `session/${live.sessionId}/lower/${randomUUID()}`,
@@ -514,8 +534,8 @@ export class HarnessManager {
         revokedApprovals.push(
           ...this.revokePendingApprovals({ sessionId: live.sessionId }, `Permission ceiling lowered to ${newCeiling}`),
         );
-      } else if (newCeiling === "supervised" && live.allowSessionApproved) {
-        live.allowSessionApproved = false;
+      } else if (newCeiling === "supervised") {
+        this.forgetAllowed(live);
       }
     }
     return { downgradedSessions, revokedApprovals };
@@ -806,6 +826,7 @@ export class HarnessManager {
       turnQueue: [],
       steering: false,
       allowSessionApproved: false,
+      allowedPermissions: new Set(),
       reviewFolder,
       mcpConfigPath: mcp.configPath,
       playbookPath,
@@ -950,17 +971,9 @@ export class HarnessManager {
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
 
-    const planGateIsOn = () => Boolean(this.getPolicy?.().requirePlanGateForMutating);
-    const requestApproval = async (req: ApprovalPromptRequest) => {
-      const withoutPlan = planGateIsOn() && !activeApprovedPlan;
-      const blockedByPlanGate = withoutPlan && !isKnownNonMutating(req);
-      // An agent with a lasting permission stops asking, and then the Plan Gate sees none of its later changes. So it gets
-      // one only if the gate had, and still has, nothing to say here. The journal keeps what was decided.
-      const forAgent = (decision: ApprovalDecision): ApprovalDecision => {
-        if (decision !== "allow-session") return decision;
-        const plan = activeApprovedPlan && this.project.plans.get(activeApprovedPlan.planId);
-        return withoutPlan || (planGateIsOn() && plan?.status !== "executing") ? "allow-once" : decision;
-      };
+    const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
+      const planGateIsOn = Boolean(this.getPolicy?.().requirePlanGateForMutating);
+      const blockedByPlanGate = planGateIsOn && !activeApprovedPlan && !isKnownNonMutating(req);
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -977,8 +990,10 @@ export class HarnessManager {
           ...(turnThreadId ? { threadId: turnThreadId } : {}),
         },
       });
-      // Permissions are paths or the network, which the user must have seen: allowing the session says nothing about them.
-      const allowedBefore = live.allowSessionApproved && !req.permissions;
+      // Permissions are paths or the network, which the user must have seen: only the same ones are allowed already.
+      const allowedBefore = req.permissions
+        ? req.permissions.length > 0 && permissionKeys(req).every(key => live.allowedPermissions.has(key))
+        : live.allowSessionApproved;
       if (!blockedByPlanGate && !req.malformed && (live.permissionMode === "full" || allowedBefore)) {
         this.emitEvent({
           type: "approval.requested",
@@ -999,7 +1014,12 @@ export class HarnessManager {
             turnId,
             approvalId: req.approvalId,
             decision: autoDecision,
-            reason: live.permissionMode === "full" ? "Session mode is full" : "Session-wide approval active",
+            reason:
+              live.permissionMode === "full"
+                ? "Session mode is full"
+                : req.permissions
+                  ? "These permissions are allowed for the session"
+                  : "Session-wide approval active",
           },
         });
         this.emitEvent({
@@ -1009,16 +1029,16 @@ export class HarnessManager {
           approvalId: req.approvalId,
           decision: autoDecision,
         });
-        // Mode full. The user has not seen these permissions, so they are not given for the session.
-        return req.permissions ? "allow-once" : forAgent(autoDecision);
+        return "allow-once";
       }
 
-      const decisionPromise = new Promise<ApprovalDecision>(resolve => {
+      const decisionPromise = new Promise<AgentDecision>(resolve => {
         this.pendingApprovals.set(req.approvalId, {
           approvalId: req.approvalId,
           sessionId: live.sessionId,
           turnId,
           ownerClientId: turnOwner,
+          request: req,
           resolve,
         });
       });
@@ -1032,7 +1052,7 @@ export class HarnessManager {
         summary: effectiveSummary,
         ...(req.permissions ? { permissions: req.permissions } : {}),
       });
-      return forAgent(await decisionPromise);
+      return await decisionPromise;
     };
 
     const textScrubber = new StreamingSecretScrubber(live.secretValues);
@@ -1312,14 +1332,16 @@ export class HarnessManager {
         ...(input.reason ? { reason: input.reason } : {}),
       },
     });
-    // On a request for permissions it is about these only, and the agent keeps them. Other requests still wait.
-    if (input.decision === "allow-session" && !stored.permissions) {
-      const live = this.sessions.get(stored.sessionId);
-      if (live) live.allowSessionApproved = true;
+    // On a request for permissions it is about these only, else about all but permissions. Other requests still wait.
+    const live = input.decision === "allow-session" ? this.sessions.get(stored.sessionId) : undefined;
+    if (live && !stored.permissions) live.allowSessionApproved = true;
+    else if (live && pending && !pending.request.malformed) {
+      for (const key of permissionKeys(pending.request)) live.allowedPermissions.add(key);
     }
     if (pending) {
       this.pendingApprovals.delete(input.approvalId);
-      pending.resolve(input.decision);
+      // The journal has what the user decided. That it holds for the session is for the host to know, not for the agent.
+      pending.resolve(input.decision === "allow-session" ? "allow-once" : input.decision);
     }
     this.emitEvent({
       type: "approval.resolved",

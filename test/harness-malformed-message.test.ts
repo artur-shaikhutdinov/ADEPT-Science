@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { HostClient } from "../apps/server/src/index.ts";
 import {
   defaultHostConfig,
-  type ApprovalDecision,
   type HarnessProfile,
   type NormalizedTurnEvent,
   type PermissionMode,
@@ -27,7 +26,7 @@ import { textOf } from "../packages/harness/src/json-field.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
-import type { ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
+import type { AgentDecision, ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
@@ -95,11 +94,7 @@ async function startTransport(t: TestContext, kind: "acp" | "codex") {
   const script = writeScript(tempDir(t, () => transport.close()));
   const transport = new (kind === "acp" ? AcpTransport : CodexAppServerTransport)(script, [], process.env);
   await transport.start(os.tmpdir(), null, "supervised");
-  return async (
-    plan: Plan,
-    decision: ApprovalDecision = "deny",
-    breakLog = (_dir: string, _packet: unknown) => false,
-  ) => {
+  return async (plan: Plan, decision: AgentDecision = "deny", breakLog = (_dir: string, _packet: unknown) => false) => {
     const events: NormalizedTurnEvent[] = [];
     const approvals: ApprovalPromptRequest[] = [];
     const result = await transport.runTurn({
@@ -225,7 +220,7 @@ for (const kind of ["acp", "codex"] as const) {
       // Without a readable ID the answer has none, as JSON-RPC says.
       `{"id":${DEEP},"method":"x"}`,
     ];
-    const { result, approvals } = await run({ lines, answers: 3 }, "allow-session");
+    const { result, approvals } = await run({ lines, answers: 3 }, "allow-once");
     const refusal = '{"code":-32603,"message":"Client could not handle the request"}';
     assert.equal(result.outcome, "failed");
     assert.match(result.error!, NOT_HANDLED);
@@ -354,6 +349,33 @@ for (const mode of ["full", "supervised"] as const) {
     }
   });
 }
+
+test("Codex: only a well-formed request for the same place is answered from the permissions allowed for the session", async t => {
+  const { session, ask } = setupManager(t);
+  const id = await session("codex", "supervised");
+  const wish = (fields: object) =>
+    message({
+      id: "p",
+      method: "item/permissions/requestApproval",
+      params: { environmentId: "local", reason: "Look", permissions: { network: { enabled: true } }, ...fields },
+    });
+  // Nobody knows which place this one means, so it is not remembered for any.
+  assert.equal((await ask(id, wish({ environmentId: 7 }), "allow-session")).held, true);
+  assert.equal((await ask(id, wish({ environmentId: null }))).held, true);
+  assert.equal((await ask(id, wish({}), "allow-session")).held, true);
+  assert.equal((await ask(id, wish({ reason: null }))).held, false);
+  for (const fields of [{ reason: BAD }, { command: 7 }, { environmentId: ["local"] }]) {
+    assert.equal((await ask(id, wish(fields))).held, true, JSON.stringify(fields));
+  }
+  // Codex keeps permissions apart by environment: the same path elsewhere is another file.
+  for (const environmentId of ["remote", null, undefined, ""]) {
+    assert.equal((await ask(id, wish({ environmentId }))).held, true, String(environmentId));
+  }
+  assert.equal((await ask(id, wish({ environmentId: "remote" }), "allow-session")).held, true);
+  for (const environmentId of ["remote", "local"]) {
+    assert.equal((await ask(id, wish({ environmentId }))).held, false, environmentId);
+  }
+});
 
 test("a malformed message of an agent does not end the daemon", async t => {
   const base = tempDir(t, async () => {
