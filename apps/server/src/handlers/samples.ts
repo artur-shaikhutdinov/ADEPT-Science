@@ -10,6 +10,7 @@ import {
   type SampleProgress,
 } from "../../../../packages/contracts/src/browser.ts";
 import { runOscillatorWorkflow, type ScienceWorkerClient } from "../../../../packages/science/src/index.ts";
+import { writeSampleMarker } from "../../../../packages/storage/src/index.ts";
 import { sampleCalibration } from "../data.ts";
 import { gallery } from "../gallery.ts";
 import { paperLab } from "../paperLab.ts";
@@ -105,10 +106,7 @@ export function samplesHandlers(host: SamplesHost) {
             const rt = host.openProject(sampleRoot);
             const markerPath = path.join(rt.project.dir, "sample-project.json");
             if (!fs.existsSync(markerPath)) {
-              fs.writeFileSync(
-                markerPath,
-                JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2),
-              );
+              writeSampleMarker(rt.project, { schema: 2, kind: "oscillator", managedByHost: true });
             }
             rt.project.assertHealthy();
             progress({ stage: "preparing", step: 0, totalSteps: 4, sequence: rt.project.events.length });
