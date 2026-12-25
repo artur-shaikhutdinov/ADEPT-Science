@@ -154,12 +154,14 @@ createInterface({ input: process.stdin }).on("line", line => {
 
     if (prompt.includes("[APPROVAL]")) {
       const reqId = ++nextReqId;
+      const title = prompt.split("[TITLE]")[1] ?? "Write verification artifact";
+      const kind = /\[KIND=(\w*)\]/.exec(prompt)?.[1] ?? "edit";
       send({
         id: reqId,
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: { toolCallId: "tc-1", title: "Write verification artifact", kind: "edit" },
+          toolCall: { toolCallId: "tc-1", title, ...(kind ? { kind } : {}) },
           options: [
             { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
             { optionId: "allow_always", kind: "allow_always", name: "Always allow" },

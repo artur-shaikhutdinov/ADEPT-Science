@@ -25,6 +25,7 @@ import {
   type ProposedPlanStep,
   type QueuedTurnItem,
   type ThreadLease,
+  type ToolKind,
   type TurnOutcome,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
@@ -38,7 +39,7 @@ import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
-import type { HarnessTransportHandle } from "./transports/types.ts";
+import type { ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
 import { materializeMcpConfig, materializePlaybook } from "./workspace-assets.ts";
 
 export type WireRecord = {
@@ -260,6 +261,13 @@ export type SendTurnInput = {
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
 };
+
+/** Kinds of tools that change something: files, or whatever a command changes. */
+const MUTATING_KINDS: ReadonlySet<ToolKind> = new Set(["edit", "delete", "move", "execute"]);
+
+/** The kind comes from the agent, so it can only add to the check of the name: "read" frees nothing. */
+const isMutatingTool = (req: { toolName: string; toolKind?: ToolKind }) =>
+  (req.toolKind !== undefined && MUTATING_KINDS.has(req.toolKind)) || isMutatingToolName(req.toolName);
 
 function isMutatingToolName(toolName: string): boolean {
   return /(write|edit|patch|create|delete|remove|exec|shell|bash|terminal|run|apply_patch|\brm\b|\bmv\b|file_change|command)/i.test(
@@ -905,10 +913,10 @@ export class HarnessManager {
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
 
-    const requestApproval = async (req: { approvalId: string; toolName: string; summary: string }) => {
+    const requestApproval = async (req: ApprovalPromptRequest) => {
       const currentPolicy = this.getPolicy ? this.getPolicy() : null;
       const blockedByPlanGate =
-        Boolean(currentPolicy?.requirePlanGateForMutating) && isMutatingToolName(req.toolName) && !activeApprovedPlan;
+        Boolean(currentPolicy?.requirePlanGateForMutating) && isMutatingTool(req) && !activeApprovedPlan;
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -918,6 +926,7 @@ export class HarnessManager {
           turnId,
           approvalId: req.approvalId,
           toolName: req.toolName,
+          ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
           permissionMode: live.permissionMode,
           ...(turnThreadId ? { threadId: turnThreadId } : {}),
@@ -930,6 +939,7 @@ export class HarnessManager {
           turnId,
           approvalId: req.approvalId,
           toolName: req.toolName,
+          ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
         });
         const autoDecision: ApprovalDecision = "allow-session";
@@ -969,6 +979,7 @@ export class HarnessManager {
         turnId,
         approvalId: req.approvalId,
         toolName: req.toolName,
+        ...(req.toolKind ? { toolKind: req.toolKind } : {}),
         summary: effectiveSummary,
       });
       return await decisionPromise;

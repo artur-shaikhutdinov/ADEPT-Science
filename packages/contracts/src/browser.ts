@@ -805,6 +805,24 @@ export type ClientApprovalDecision = "allow-once" | "allow-session" | "deny";
 /** How an approval ended, as the journal records it. Only the host revokes one, when nobody may decide it any more. */
 export type ApprovalDecision = ClientApprovalDecision | "revoked";
 
+/** What a tool does, in the words of the Agent Client Protocol (`ToolKind`, protocol version 1). */
+export const TOOL_KINDS = [
+  "read",
+  "edit",
+  "delete",
+  "move",
+  "search",
+  "execute",
+  "think",
+  "fetch",
+  "switch_mode",
+  "other",
+] as const;
+export type ToolKind = (typeof TOOL_KINDS)[number];
+
+/** The kind that an agent or an event gives, or undefined if it is none of the protocol. */
+export const toolKindOf = (raw: unknown): ToolKind | undefined => TOOL_KINDS.find(kind => kind === raw);
+
 /** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
 export type ApprovalHistoryItem = {
   approvalId: string;
@@ -812,6 +830,8 @@ export type ApprovalHistoryItem = {
   turnId: string;
   threadId?: string;
   toolName: string;
+  /** As the agent gives it; absent in older journals and if the agent gives none. */
+  toolKind?: ToolKind;
   summary: string;
   permissionMode: PermissionMode;
   requestedAt?: string;
@@ -924,6 +944,7 @@ export type NormalizedTurnEvent =
       turnId: string;
       approvalId: string;
       toolName: string;
+      toolKind?: ToolKind;
       summary: string;
     }
   | {
