@@ -572,13 +572,14 @@ try {
           async history() {
             return (await client.request("harness.approval.list", {}, { projectId })).approvals;
           },
-          async ask(title?: string) {
+          /** Without a kind the agent of the suite says "edit". */
+          async ask(title?: string, kind?: string) {
             await client.request(
               "harness.turn.send",
               {
                 sessionId: session.sessionId,
                 threadId: thread.threadId,
-                prompt: "[APPROVAL]" + (title ? "[TITLE]" + title : ""),
+                prompt: "[APPROVAL]" + (kind ? `[KIND=${kind}]` : "") + (title ? "[TITLE]" + title : ""),
                 awaitCompletion: false,
               },
               { projectId },
@@ -606,14 +607,15 @@ try {
         const title = ru ? "Агент просит вашего одобрения" : "The agent asks for your approval";
         const request = ru ? "Запрос" : "Request";
         const summary = `“[Plan Gate] ${TOOL}”`;
+        const kind = ru ? "Тип, по словам агента: изменение файлов" : "Type, as the agent states it: file change";
         if (process.platform === "win32") {
           return {
-            text: [title, `${project} · supervised`, request, summary],
+            text: [title, `${project} · supervised`, request, summary, kind],
             buttons: ru ? ["Один раз", "На сессию", "Отклонить"] : ["Allow once", "Allow session", "Deny"],
           };
         }
-        const details = `${project} · supervised\n${request}: ${summary}`;
-        const brief = `${project}: ${ru ? "использовать инструмент" : "use a tool"}`;
+        const details = `${project} · supervised\n${kind}\n${request}: ${summary}`;
+        const brief = `${project}: ${ru ? "изменить файлы" : "change files"}`;
         return { text: [title, process.platform === "darwin" ? details : brief], buttons: [] };
       };
 
@@ -736,12 +738,16 @@ try {
         assert.equal((await settled()).minimized, true, "a decision does not bring the window");
 
         // Nobody may allow what does not fit.
-        id = await here.ask("python fit.py " + "--input data/run-17/readings.csv ".repeat(20) + "&& rm -rf results");
+        id = await here.ask(
+          "python fit.py " + "--input data/run-17/readings.csv ".repeat(20) + "&& rm -rf results",
+          "execute",
+        );
         const long = await last();
         assert.deepEqual(long.buttons, ["Открыть", "Отклонить"]);
         assert.equal(long.text[2], "Запрос (показан не полностью)");
         assert.match(long.text[3]!, /^“.*”…$/);
         assert.doesNotMatch(long.text[3]!, /rm -rf/);
+        assert.deepEqual(long.text.slice(4), ["Тип, по словам агента: команда"]);
 
         // The connection breaks under the decision: nothing is decided, and the window comes and says so.
         wire.hooks.before = async (r, src) => !(src === "ws" && r.method === "harness.approval.decide");

@@ -28,6 +28,7 @@ const notice = {
   brief: "oscillator: run a command",
   tool: "Bash",
   summary: "python fit.py --sensor S2",
+  kind: null as string | null,
 };
 const request = (over: Partial<typeof notice> = {}, more: Partial<ApprovalNotices> = {}): ApprovalNotices => ({
   notices: [{ ...notice, ...over }],
@@ -71,6 +72,9 @@ test("#111: anything else is refused", () => {
     request({ summary: "x".repeat(4001) }),
     request({ projectId: "../other" }),
     request({ approvalId: "p".repeat(257) }),
+    request({ kind: "" }),
+    request({ kind: "x".repeat(161) }),
+    { ...request(), notices: [{ ...notice, kind: undefined }] },
     { ...request(), notices: [{ ...notice, threadId: undefined }] },
     { ...request(), notices: [{ ...notice, threadId: { toString: () => "thread-1" } }] },
   ];
@@ -208,12 +212,57 @@ test("#111: one text for tool and request, as ACP agents send it, stands there o
   const text =
     "python scripts/calibrate.py --input data/run-17/readings.csv --sensor S2 --method least-squares --out x";
   for (const summary of [text, `[Plan Gate] ${text}`]) {
-    assert.deepEqual(approvalToast({ tool: text, summary }), { tool: null, request: `“${summary}”`, complete: true });
+    assert.deepEqual(approvalToast({ tool: text, summary }), {
+      tool: null,
+      request: `“${summary}”`,
+      kind: null,
+      complete: true,
+    });
   }
   assert.equal(approvalToast({ tool: "rm", summary: "[Plan Gate] ls rm" }).tool, "“rm”");
   const { toasts } = run();
   toasts.show(request({ tool: "Write a file", summary: "Write a file" }));
   assert.deepEqual(parts(FakeNotification.all[0]!).texts.slice(2), ["Request", "“Write a file”"]);
+});
+
+const KIND = "Type, as the agent states it: command";
+
+test("#111: the kind stands below the request when no tool is named, and allows nothing more", () => {
+  const same = (summary: string, kind: string | null = KIND) => {
+    const { toasts } = run();
+    toasts.show(request({ tool: summary, summary: `[Plan Gate] ${summary}`, kind }));
+    return parts(FakeNotification.all[0]!);
+  };
+  const short = same("make clean");
+  assert.deepEqual(short.texts.slice(2), ["Request", "“[Plan Gate] make clean”", KIND]);
+  assert.deepEqual(short.buttons, ["Allow once", "Allow session", "Deny"]);
+  assert.deepEqual(same("make clean", null).texts.slice(2), ["Request", "“[Plan Gate] make clean”"]);
+
+  // The longest request that fits, and one more word: the kind changes nothing about the limit.
+  const words = (n: number) =>
+    Array.from({ length: n }, (_, i) => `--option-${String(i).padStart(2, "0")}=value`).join(" ");
+  let n = 1;
+  while (approvalToast({ tool: words(n + 1), summary: `[Plan Gate] ${words(n + 1)}` }).complete) n++;
+  for (const kind of [null, KIND]) {
+    const full = same(words(n), kind);
+    assert.deepEqual(full.texts.slice(2), ["Request", `“[Plan Gate] ${words(n)}”`, ...(kind ? [kind] : [])]);
+    assert.deepEqual(full.buttons, ["Allow once", "Allow session", "Deny"]);
+    assert.equal(lineCount(full.texts[3]!), 7);
+    const over = same(words(n + 1), kind);
+    assert.deepEqual([over.texts[2], ...over.texts.slice(4)], ["Request (not shown in full)", ...(kind ? [kind] : [])]);
+    assert.match(over.texts[3]!, /”…$/);
+    assert.deepEqual(over.buttons, ["Open", "Deny"]);
+  }
+  // Nor does it make up for something that is not shown as it is.
+  const altered = same("ls\u202E fdp.exe");
+  assert.equal(altered.texts[2], "Request (not shown in full)");
+  assert.equal(altered.texts.at(-1), KIND);
+  assert.deepEqual(altered.buttons, ["Open", "Deny"]);
+
+  // With a tool of its own the line "Tool" says it.
+  const { toasts } = run();
+  toasts.show(request({ kind: KIND }));
+  assert.ok(!parts(FakeNotification.all[0]!).texts.includes(KIND));
 });
 
 test("#111: with larger letters in Windows less fits, so less can be allowed", () => {
@@ -320,8 +369,11 @@ test("#111: other systems get no buttons, and Linux no content", () => {
     title: "The agent asks for your approval",
     body: "oscillator · supervised\nTool: “Bash”\nRequest: “cat ‹a›”",
   });
+  // How much of a long text macOS shows is not known to us, so there the kind stands before it.
+  mac.toasts.show(request({ tool: "make clean", summary: "make clean", kind: KIND }));
+  assert.equal(FakeNotification.all[1]!.options.body, `oscillator · supervised\n${KIND}\nRequest: “make clean”`);
   const linux = run("linux");
-  linux.toasts.show(request());
+  linux.toasts.show(request({ kind: KIND }));
   assert.equal(FakeNotification.all[0]!.options.body, "oscillator: run a command");
   FakeNotification.all[0]!.listeners.get("click")!({}, "");
   assert.deepEqual(linux.calls, [{ open: target }]);

@@ -7,10 +7,11 @@ export type ToastButton = { action: ToastAction; label: string };
 export type ToastLine = { label: string; text: string };
 
 /**
- * Windows 11 shows ten lines of the text below the title and cuts off the rest. In its notification list it keeps the
- * line breaks of the banner, but shows only the left 91 % of each line: the ends of the lines are missing there without
- * a mark. So the text gets a column of 88 %, with 35 or more narrow letters in a line (measured with real
- * notifications, 2026-12). We stay below that, because it is not promised anywhere.
+ * Windows 11 shows twelve lines of the text below the project, however long that is, and cuts off the rest. In its
+ * notification list it keeps the line breaks of the banner, but shows only the left 91 % of each line: the ends of the
+ * lines are missing there without a mark. So the text gets a column of 88 %, with 35 or more narrow letters in a line
+ * (measured with real notifications, 2026-12). We stay below that, because it is not promised anywhere: seven lines of
+ * the agent, and two of ours, which are the labels of tool and request, or the label of the request and the kind.
  */
 const COLUMN = 88;
 const LINES = 7;
@@ -66,9 +67,10 @@ function fit(text: string, lines: number, lineUnits: number): { text: string; wh
 
 /**
  * Tool and request as they are shown, and whether that is all of them. An ACP agent gives one text as both, the host puts
- * at most a mark like "[Plan Gate]" before it; then there is no `tool` of its own. `textScale`: the text size of Windows.
+ * at most a mark like "[Plan Gate]" before it; then there is no `tool` of its own, and the kind is
+ * shown. `textScale`: the text size of Windows.
  */
-export function approvalToast(raw: { tool: string; summary: string }, textScale = 1) {
+export function approvalToast(raw: { tool: string; summary: string; kind?: string | null }, textScale = 1) {
   const scale = Math.max(1, textScale);
   const lines = Math.max(2, Math.floor(LINES / scale));
   const lineUnits = Math.floor(LINE_UNITS / scale);
@@ -80,6 +82,7 @@ export function approvalToast(raw: { tool: string; summary: string }, textScale 
   return {
     tool: shownTool?.text ?? null,
     request: request.text,
+    kind: (twice && raw.kind) || null,
     complete: tool.exact && summary.exact && (shownTool?.whole ?? true) && request.whole,
   };
 }
@@ -94,13 +97,15 @@ const STYLES: Partial<Record<ToastAction, string>> = { "allow-once": "Success", 
 /** https://learn.microsoft.com/windows/apps/design/shell/tiles-and-notifications/toast-schema */
 export function toastXml(
   token: string,
-  toast: { title: string; body: string; lines?: readonly ToastLine[]; reason?: string },
+  toast: { title: string; body: string; lines?: readonly ToastLine[]; kind?: string | null; reason?: string },
   buttons: readonly ToastButton[],
 ): string {
   const details = (toast.lines ?? []).map(
     line =>
       `<text hint-style="captionSubtle">${xml(line.label)}</text><text hint-style="body" hint-wrap="true">${xml(line.text)}</text>`,
   );
+  // The last line, without a wrap: if Windows shows less than we count on, it is this line that goes, not the request.
+  if (toast.kind) details.push(`<text hint-style="captionSubtle">${xml(toast.kind)}</text>`);
   const actions = buttons.map(({ action, label }) => {
     const style = STYLES[action] ? ` hint-buttonStyle="${STYLES[action]}"` : "";
     // Electron hands on only arguments that say "type=action".

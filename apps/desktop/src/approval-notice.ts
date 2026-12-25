@@ -37,6 +37,8 @@ export type ApprovalNotice = {
   brief: string;
   tool: string;
   summary: string;
+  /** The kind of the tool, in our words, as a statement of the agent. */
+  kind: string | null;
 };
 export type ApprovalNotices = {
   notices: ApprovalNotice[];
@@ -98,6 +100,7 @@ export function parseApprovalNotices(raw: unknown): ApprovalNotices {
       brief: line(n.brief),
       tool: agentText(n.tool),
       summary: agentText(n.summary),
+      kind: n.kind === null ? null : line(n.kind),
     })),
     others: rest && { title: line(rest.title), body: line(rest.body), ids: parseWaiting(rest.ids) },
     locked: { title: line(general.title), ids: parseWaiting(general.ids) },
@@ -167,18 +170,18 @@ export class ApprovalToasts {
         target: { projectId: n.projectId, threadId: n.threadId },
         approvalId: n.approvalId,
       };
-      const { tool, request, complete } = approvalToast(n, textScale);
+      const { tool, request, kind, complete } = approvalToast(n, textScale);
       const lines = [
         ...(tool ? [{ label: labels.tool, text: tool }] : []),
         { label: complete ? labels.request : labels.requestClipped, text: request },
       ];
       if (windows) {
         const actions: ToastAction[] = complete ? ["allow-once", "allow-session", "deny"] : ["open", "deny"];
-        this.put(entry, { title: n.title, body: n.context, lines, reason: labels.reason }, actions.map(button));
+        this.put(entry, { title: n.title, body: n.context, lines, kind, reason: labels.reason }, actions.map(button));
       } else {
         // No buttons: how much of the text macOS shows beside them is not known to us. Linux does not tell us that the
         // screen is locked, so there the content stays out.
-        const details = [n.context, ...lines.map(x => `${x.label}: ${x.text}`)].join("\n");
+        const details = [n.context, ...(kind ? [kind] : []), ...lines.map(x => `${x.label}: ${x.text}`)].join("\n");
         this.put(entry, { title: n.title, body: this.deps.platform === "darwin" ? details : n.brief });
       }
     }
@@ -187,7 +190,7 @@ export class ApprovalToasts {
 
   private put(
     entry: Entry,
-    text: { title: string; body: string; lines?: readonly ToastLine[]; reason?: string },
+    text: { title: string; body: string; lines?: readonly ToastLine[]; kind?: string | null; reason?: string },
     buttons: readonly ToastButton[] = [],
   ) {
     const { Native, platform } = this.deps;

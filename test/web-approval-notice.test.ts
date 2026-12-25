@@ -147,6 +147,7 @@ test("#111: a notification has what the card in the chat has, in EN and RU", () 
         brief: "oscillator: run a command",
         tool: "Bash",
         summary: "rm -rf /secret/path",
+        kind: null,
       },
     ],
     others: null,
@@ -172,6 +173,25 @@ test("#111: a notification has what the card in the chat has, in EN and RU", () 
   assert.equal(approvalNotices(t("en"), [], [item], projects), null);
   // The desktop side takes what this side makes.
   for (const request of [en, ru]) assert.deepEqual(parseApprovalNotices(request), request);
+});
+
+test("#111: the kind that the agent states, in EN and RU, and no unknown one", () => {
+  const notice = (locale: "en" | "ru", toolName: string, toolKind?: unknown) => {
+    const item = approval("a1", {}, toolName);
+    item.payload.toolKind = toolKind;
+    const { kind, brief } = parseApprovalNotices(approvalNotices(t(locale), [item], [item], projects)).notices[0]!;
+    return [kind, brief];
+  };
+  const TITLE = "python fit.py /secret/path";
+  assert.deepEqual(notice("en", TITLE, "execute"), [
+    "Type, as the agent states it: command",
+    "oscillator: run a command",
+  ]);
+  assert.deepEqual(notice("ru", TITLE, "delete"), ["Тип, по словам агента: удаление", "oscillator: изменить файлы"]);
+  assert.deepEqual(notice("en", TITLE), [null, "oscillator: use a tool"]);
+  for (const unknown of ["rm -rf /", "constructor", "EXECUTE", 7, null, { toString: () => "execute" }]) {
+    assert.deepEqual(notice("en", TITLE, unknown), [null, "oscillator: use a tool"]);
+  }
 });
 
 test("#111: each request has its own notification; of more than three the rest share one", () => {
@@ -200,6 +220,21 @@ test("#111: very long names and texts stay within what the desktop side takes", 
   const [notice] = parseApprovalNotices(approvalNotices(t("en"), [item], [item], [])).notices;
   assert.equal(notice!.context, "p".repeat(39) + "… · supervised");
   assert.equal(notice!.summary.length, 2000);
+});
+
+test("#111: a stated kind goes before the name, which then only tells a request for permissions", () => {
+  const cases = [
+    ["Bash", "execute", "run a command"],
+    ["Bash", "edit", "change files"],
+    ["Write", "execute", "run a command"],
+    ["make clean", "delete", "change files"],
+    ["make clean", "move", "change files"],
+    ["Bash", "read", "use a tool"],
+    ["Write", "other", "use a tool"],
+    ["permissions", "other", "get additional permissions"],
+    ["permissions", "execute", "run a command"],
+  ] as const;
+  for (const [name, kind, text] of cases) assert.equal(approvalKind(t("en"), name, kind), text, `${name} ${kind}`);
 });
 
 test("#111: kinds are matched by the whole tool name", () => {

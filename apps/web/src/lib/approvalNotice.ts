@@ -1,6 +1,6 @@
-import type { ClientApprovalDecision, InboxItem } from "../../../../packages/contracts/src/browser.ts";
+import type { ClientApprovalDecision, InboxItem, ToolKind } from "../../../../packages/contracts/src/browser.ts";
 import type { MessageKey, Translate } from "../i18n/index.ts";
-import { inboxApproval } from "./approvals.ts";
+import { inboxApproval, toolKindText } from "./approvals.ts";
 import { formatProjectDisplayName } from "./projectDisplay.ts";
 
 /** What a click on a notification opens; null is Needs You. The desktop main process hands the IDs back as they are. */
@@ -27,6 +27,7 @@ export type ApprovalNotices = {
     brief: string;
     tool: string;
     summary: string;
+    kind: string | null;
   }>;
   others: { title: string; body: string; ids: string[] } | null;
   locked: { title: string; ids: string[] };
@@ -107,10 +108,23 @@ const KINDS: ReadonlyArray<readonly [MessageKey, readonly string[]]> = [
   ["approval.kindPermissions", ["permissions"]],
 ];
 
-/** The kind of request in our own words, for a system where the text may stand on a locked screen. */
-export function approvalKind(t: Translate, toolName: unknown): string {
+const STATED: Partial<Record<ToolKind, MessageKey>> = {
+  execute: "approval.kindCommand",
+  edit: "approval.kindFiles",
+  delete: "approval.kindFiles",
+  move: "approval.kindFiles",
+};
+
+/**
+ * The kind of request in our own words, for a system where the text may stand on a locked screen. The name is a guess for
+ * agents that state no kind; of a tool with another kind it says only whether it asks for permissions.
+ */
+export function approvalKind(t: Translate, toolName: unknown, toolKind?: ToolKind): string {
+  const stated = toolKind && STATED[toolKind];
+  if (stated) return t(stated);
   const name = String(toolName).toLowerCase();
-  return t(KINDS.find(([, names]) => names.includes(name))?.[0] ?? "approval.kindOther");
+  const guess = KINDS.find(([, names]) => names.includes(name))?.[0];
+  return t(guess && (!toolKind || guess === "approval.kindPermissions") ? guess : "approval.kindOther");
 }
 
 const MAX_PROJECT = 40;
@@ -134,7 +148,7 @@ export function approvalNotices(
   const rest = items.slice(MAX_NOTICES);
   return {
     notices: items.slice(0, MAX_NOTICES).map(item => {
-      const { approvalId, toolName, summary, permissionMode } = inboxApproval(item);
+      const { approvalId, toolName, toolKind, summary, permissionMode } = inboxApproval(item);
       const project = clip(formatProjectDisplayName(item.projectRoot, projects));
       return {
         id: item.id,
@@ -143,9 +157,10 @@ export function approvalNotices(
         approvalId,
         title: t("approval.inlineTitle"),
         context: permissionMode ? `${project} · ${permissionMode}` : project,
-        brief: `${project}: ${approvalKind(t, toolName)}`,
+        brief: `${project}: ${approvalKind(t, toolName, toolKind)}`,
         tool: toolName.slice(0, MAX_AGENT_TEXT),
         summary: summary.slice(0, MAX_AGENT_TEXT),
+        kind: toolKindText(t, toolKind),
       };
     }),
     others: rest.length
