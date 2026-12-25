@@ -22,3 +22,15 @@ export function field(value: unknown, ...path: string[]): unknown {
 export function arrayOrNull(v: unknown): unknown[] | null {
   return Array.isArray(v) ? v : null;
 }
+
+/**
+ * `String(value)` for any JSON value. `String` throws on an object with a field `toString` that is no function, and on
+ * an array with such an item; that object reads as every other does: "[object Object]".
+ */
+export function textOf(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}

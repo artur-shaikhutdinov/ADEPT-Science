@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
@@ -12,7 +11,8 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
-import { arrayOrNull, field, isRecord } from "../json-field.ts";
+import { readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
+import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from `codex app-server`. Its protocol changes between Codex versions, so nothing is
 // validated up front: each value stays `unknown` and is read with `field()`, and a missing or differently typed field
@@ -89,7 +89,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
   private threadMode: PermissionMode | null = null;
   private activeRemoteTurnId = "";
   private nextId = 0;
-  private pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
+  private pending: PendingRequests = new Map();
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
   private activeError = "";
@@ -100,6 +100,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
   private turnFinish: { resolve: (status: string) => void; reject: (err: Error) => void } | null = null;
   private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
   private cancelledTurn = false;
+  /** Why a message of this turn could not be handled. Something is missing then, so the turn ends as failed. */
+  private messageError = "";
 
   constructor(executable: string, args: string[], env: NodeJS.ProcessEnv) {
     this.executable = executable;
@@ -111,6 +113,21 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     const full = { jsonrpc: "2.0", ...packet };
     this.onWireSink?.("out", full);
     this.child?.stdin?.write(JSON.stringify(full) + "\n");
+  }
+
+  /** Sends a refusal, which the agent must get even if the wire log cannot be written. */
+  private refuse(packet: CodexOutgoing) {
+    try {
+      this.send(packet);
+    } catch (err) {
+      this.noteMessageError(err as Error);
+      this.child?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
+    }
+  }
+
+  private noteMessageError(error: Error) {
+    if (this.activeTurn) this.messageError ||= error.message;
+    else console.error("Codex: " + error.message);
   }
 
   private request(method: string, params: unknown): Promise<unknown> {
@@ -140,13 +157,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     child.stdin?.on("error", abortAll);
     child.stderr?.resume();
 
-    createInterface({ input: child.stdout! }).on("line", line => {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line);
-      } catch {
-        return;
-      }
+    const handle = (raw: unknown) => {
       this.onWireSink?.("in", raw);
       // JSON that is not an object (null, a number, a string, an array) is not a JSON-RPC message: ignore it.
       if (!isRecord(raw)) return;
@@ -158,12 +169,12 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         error: raw.error,
       };
       if (pkt.id != null && !pkt.method) {
-        const entry = this.pending.get(Number(pkt.id));
+        const entry = this.pending.get(Number(textOf(pkt.id)));
         if (entry) {
-          this.pending.delete(Number(pkt.id));
+          this.pending.delete(Number(textOf(pkt.id)));
           if (pkt.error) {
-            const code = String(field(pkt.error, "code"));
-            entry.fail(Error(`Codex RPC ${code}: ${String(field(pkt.error, "message") || "").slice(0, 400)}`));
+            const code = textOf(field(pkt.error, "code"));
+            entry.fail(Error(`Codex RPC ${code}: ${textOf(field(pkt.error, "message") || "").slice(0, 400)}`));
           } else {
             entry.ok(pkt.result);
           }
@@ -172,6 +183,12 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       }
       if (!pkt.method) return;
       this.handleNotificationOrRequest(pkt);
+    };
+    readAgentLines(child.stdout!, handle, (message, error) => {
+      this.noteMessageError(error);
+      settleFailedMessage(message, error, this.pending, packet => this.refuse(packet));
+      // The turn waits for this one.
+      if (field(message, "method") === "turn/completed") this.turnFinish?.reject(error);
     });
 
     await this.request("initialize", {
@@ -205,8 +222,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       });
     }
     this.threadMode = permissionMode;
-    this.threadId = String(field(s, "thread", "id") || options?.resumeThreadId || randomUUID());
-    const reported = String(field(s, "model") || field(s, "thread", "model") || "").trim() || null;
+    this.threadId = textOf(field(s, "thread", "id") || options?.resumeThreadId || randomUUID());
+    const reported = textOf(field(s, "model") || field(s, "thread", "model") || "").trim() || null;
     this.resolvedModel = reported || "";
     let modelSelectionVerified = false;
     let modelVerificationReason: string | undefined;
@@ -241,7 +258,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     // A method that is not a string matches no handler (it used to crash endsWith below).
     const method = typeof pkt.method === "string" ? pkt.method : "";
     if (method === "item/agentMessage/delta" && turn) {
-      const delta = String(field(pkt.params, "delta") || "");
+      const delta = textOf(field(pkt.params, "delta") || "");
       if (delta) {
         this.activeText += delta;
         turn.onEvent({ type: "text.delta", sessionId: turn.sessionId, turnId: turn.turnId, text: delta });
@@ -250,15 +267,15 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     }
     if (method === "item/started" && turn) {
       const item = field(pkt.params, "item") ?? pkt.params ?? {};
-      const itemType = String(field(item, "type") || "tool");
+      const itemType = textOf(field(item, "type") || "tool");
       if (itemType !== "agentMessage" && itemType !== "userMessage") {
         this.hadToolActivity = true;
         turn.onEvent({
           type: "tool.call",
           sessionId: turn.sessionId,
           turnId: turn.turnId,
-          toolCallId: String(field(item, "id") || randomUUID()),
-          name: String(field(item, "command") || field(item, "tool") || itemType),
+          toolCallId: textOf(field(item, "id") || randomUUID()),
+          name: textOf(field(item, "command") || field(item, "tool") || itemType),
           input: item,
         });
       }
@@ -266,23 +283,23 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     }
     if (method === "item/completed" && turn) {
       const item = field(pkt.params, "item") ?? pkt.params ?? {};
-      const itemType = String(field(item, "type") || "tool");
+      const itemType = textOf(field(item, "type") || "tool");
       if (itemType !== "agentMessage" && itemType !== "userMessage") {
         this.hadToolActivity = true;
         turn.onEvent({
           type: "tool.result",
           sessionId: turn.sessionId,
           turnId: turn.turnId,
-          toolCallId: String(field(item, "id") || ""),
-          status: String(field(item, "status") || "completed"),
+          toolCallId: textOf(field(item, "id") || ""),
+          status: textOf(field(item, "status") || "completed"),
           output: field(item, "aggregatedOutput") ?? field(item, "output") ?? item,
         });
       }
       return;
     }
     if (method === "turn/diff/updated" && turn) {
-      const diff = String(field(pkt.params, "diff") ?? field(pkt.params, "unifiedDiff") ?? "");
-      const files = arrayOrNull(field(pkt.params, "files"))?.map(String);
+      const diff = textOf(field(pkt.params, "diff") ?? field(pkt.params, "unifiedDiff") ?? "");
+      const files = arrayOrNull(field(pkt.params, "files"))?.map(textOf);
       if (diff) {
         turn.onEvent({
           type: "diff.updated",
@@ -296,8 +313,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     }
     if (method === "error") {
       const errObj = field(pkt.params, "error") ?? pkt.params ?? {};
-      const msg = String(field(errObj, "message") || field(pkt.params, "message") || "").trim();
-      const code = String(field(errObj, "codexErrorInfo") || field(errObj, "code") || "").trim();
+      const msg = textOf(field(errObj, "message") || field(pkt.params, "message") || "").trim();
+      const code = textOf(field(errObj, "codexErrorInfo") || field(errObj, "code") || "").trim();
       if (msg) this.activeError = msg;
       if (code) this.activeErrorCode = code;
       return;
@@ -305,8 +322,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     if (method === "turn/completed") {
       const turnErr = field(pkt.params, "turn", "error");
       if (turnErr) {
-        const msg = String(field(turnErr, "message") || "").trim();
-        const code = String(field(turnErr, "codexErrorInfo") || field(turnErr, "code") || "").trim();
+        const msg = textOf(field(turnErr, "message") || "").trim();
+        const code = textOf(field(turnErr, "codexErrorInfo") || field(turnErr, "code") || "").trim();
         if (msg) this.activeError = msg;
         if (code) this.activeErrorCode = code;
       }
@@ -320,7 +337,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           usage: this.activeUsage,
         });
       }
-      this.turnFinish?.resolve(String(field(pkt.params, "turn", "status") || "completed"));
+      this.turnFinish?.resolve(textOf(field(pkt.params, "turn", "status") || "completed"));
       return;
     }
     if (pkt.id != null && method.endsWith("/requestApproval")) {
@@ -331,7 +348,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const approvalId = randomUUID();
       const toolName = method.split("/")[1] || "commandExecution";
       const toolKind = APPROVAL_KINDS.get(toolName);
-      const summary = String(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
+      const summary = textOf(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
       turn
         .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
         .then(decision => {
@@ -340,12 +357,12 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           this.send({ id: pkt.id, result: { decision: mapped } });
         })
         .catch(() => {
-          this.send({ id: pkt.id, result: { decision: "decline" } });
+          this.refuse({ id: pkt.id, result: { decision: "decline" } });
         });
       return;
     }
     if (pkt.id != null) {
-      this.send({ id: pkt.id, error: { code: -32601, message: "Client does not support " + String(pkt.method) } });
+      this.send({ id: pkt.id, error: { code: -32601, message: "Client does not support " + textOf(pkt.method) } });
     }
   }
 
@@ -358,6 +375,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     this.hadToolActivity = false;
     this.activeUsage = undefined;
     this.cancelledTurn = false;
+    this.messageError = "";
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
 
     const done = new Promise<string>((resolve, reject) => {
@@ -373,12 +391,17 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         ...(opts.permissionMode !== this.threadMode ? codexTurnOverride(opts.permissionMode) : {}),
       });
       this.threadMode = opts.permissionMode;
-      this.activeRemoteTurnId = String(field(started, "turn", "id") || "");
+      this.activeRemoteTurnId = textOf(field(started, "turn", "id") || "");
       const status = await done;
       const cancelled = this.cancelledTurn || ["interrupted", "cancelled", "canceled"].includes(status);
-      const outcome = cancelled ? "cancelled" : status === "failed" ? "failed" : "completed";
-      const errMsg = outcome === "failed" ? this.activeError || "Codex turn failed" : undefined;
-      const errCode = outcome === "failed" && this.activeErrorCode ? this.activeErrorCode : undefined;
+      const outcome = cancelled ? "cancelled" : status === "failed" || this.messageError ? "failed" : "completed";
+      const failedByCodex = outcome === "failed" && status === "failed";
+      const errMsg = failedByCodex
+        ? this.activeError || this.messageError || "Codex turn failed"
+        : outcome === "failed"
+          ? this.messageError
+          : undefined;
+      const errCode = failedByCodex && this.activeErrorCode ? this.activeErrorCode : undefined;
       opts.onEvent({
         type: "turn.completed",
         sessionId: opts.sessionId,

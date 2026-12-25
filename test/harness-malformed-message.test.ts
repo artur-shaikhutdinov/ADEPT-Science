@@ -1,0 +1,301 @@
+// A message of an agent with a field of the wrong type, or one that cannot be handled at all, must not end the host.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { HostClient } from "../apps/server/src/index.ts";
+import { type ApprovalDecision, type NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
+import { textOf } from "../packages/harness/src/json-field.ts";
+import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
+import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
+import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
+import type { ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
+
+type TestContext = { after: (fn: () => unknown) => void };
+
+/** `String` throws a TypeError on this value, which any agent can send. */
+const BAD = { toString: 1 };
+const SHOWN = "[object Object]";
+/** Too deep for `JSON.stringify` and for the scrubbing of the wire log, but not for `JSON.parse`. */
+const DEEP = "[".repeat(100_000) + "]".repeat(100_000);
+const NOT_HANDLED = /^A message of the agent could not be handled: Maximum call stack size exceeded$/;
+
+// An ACP and Codex agent in one. The text of a prompt is a JSON object: it prints `lines`, waits for `answers` answers of
+// the client, whose content it repeats as text, and ends the turn, unless one of the lines did (`end: false`).
+const AGENT = `
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("odd-agent 1.0.0"); process.exit(0); }
+const out = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let codex = false, waiting = 0, end = () => {};
+const say = text => out(codex
+  ? { method: "item/agentMessage/delta", params: { delta: text } }
+  : { method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text } } } });
+function prompt(text, finish) {
+  const plan = JSON.parse(text);
+  for (const line of plan.lines) { process.stdout.write(line + "\\n"); say("."); }
+  waiting = plan.answers ?? 0;
+  end = plan.end === false ? () => {} : finish;
+  if (!waiting) end();
+}
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params, result, error } = JSON.parse(line);
+  if (!method) {
+    say(JSON.stringify([id, result ?? error]));
+    if (--waiting === 0) end();
+  } else if (method === "session/new") out({ id, result: { sessionId: "s" } });
+  else if (method === "thread/start") { codex = true; out({ id, result: { thread: { id: "t" } } }); }
+  else if (method === "session/prompt") prompt(params.prompt[0].text, () => out({ id, result: { stopReason: "end_turn" } }));
+  else if (method === "turn/start") {
+    out({ id, result: { turn: { id: "1" } } });
+    prompt(params.input[0].text, () => out({ method: "turn/completed", params: { turn: { status: "completed" } } }));
+  } else if (id != null) out({ id, result: {} });
+});
+`;
+
+/** A folder that is removed at the end, after `close`: Windows keeps the files of an open project. */
+function tempDir(t: TestContext, close: () => unknown = () => {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-malformed-"));
+  t.after(async () => {
+    await close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+  });
+  return dir;
+}
+
+function writeScript(dir: string, text = AGENT) {
+  const script = path.join(dir, "agent.mjs");
+  // Executable: on Linux and macOS a program without this bit counts as not installed.
+  fs.writeFileSync(script, text, { mode: 0o755 });
+  return script;
+}
+
+type Plan = { lines: string[]; answers?: number; end?: boolean };
+
+/** A started transport and a function that runs a turn with it. Like the host, `onWire` writes each message as JSON. */
+async function startTransport(t: TestContext, kind: "acp" | "codex") {
+  const script = writeScript(tempDir(t, () => transport.close()));
+  const transport = new (kind === "acp" ? AcpTransport : CodexAppServerTransport)(script, [], process.env);
+  await transport.start(os.tmpdir(), null, "supervised");
+  return async (
+    plan: Plan,
+    decision: ApprovalDecision = "deny",
+    breakLog = (_dir: string, _packet: unknown) => false,
+  ) => {
+    const events: NormalizedTurnEvent[] = [];
+    const approvals: ApprovalPromptRequest[] = [];
+    const result = await transport.runTurn({
+      sessionId: "s1",
+      turnId: "t1",
+      prompt: JSON.stringify(plan),
+      model: null,
+      permissionMode: "supervised",
+      onEvent: e => events.push(e),
+      onWire: (dir, packet) => {
+        if (breakLog(dir, packet)) throw Error("ENOSPC: no space left on device");
+        JSON.stringify(packet);
+      },
+      requestApproval: async request => {
+        approvals.push(request);
+        return decision;
+      },
+    });
+    return { result, events, approvals };
+  };
+}
+
+const message = (fields: object) => JSON.stringify({ jsonrpc: "2.0", ...fields });
+const update = (fields: object) => message({ method: "session/update", params: { update: fields } });
+const permission = (toolCall: unknown, options: unknown = []) =>
+  message({ id: "p", method: "session/request_permission", params: { toolCall, options } });
+const codexApproval = (params: unknown) =>
+  message({ id: "p", method: "item/commandExecution/requestApproval", params });
+
+test("a text field is read from any JSON value", () => {
+  for (const value of ["text", "", 0, 1.5, -32000, true, null, undefined, {}, { a: 1 }, ["ls", "-l"], [null], []]) {
+    assert.equal(textOf(value), String(value));
+  }
+  assert.equal(textOf(BAD), SHOWN);
+  assert.equal(textOf({ toString: null, valueOf: "x" }), SHOWN);
+  assert.equal(textOf([BAD]), "[object Array]");
+  assert.equal(textOf(JSON.parse(DEEP)), "[object Array]");
+});
+
+test("ACP: after a field of a wrong type the turn goes on", async t => {
+  const run = await startTransport(t, "acp");
+  const lines = [
+    update({ sessionUpdate: "tool_call", toolCallId: "c1", title: BAD }),
+    update({ sessionUpdate: "tool_call", toolCallId: BAD, title: [BAD] }),
+    update({ sessionUpdate: "tool_call", toolCallId: "c3", name: BAD }),
+    update({ sessionUpdate: "tool_call_update", toolCallId: BAD, status: BAD }),
+    update({ sessionUpdate: "agent_message_chunk", content: { text: BAD } }),
+    message({ id: BAD, result: {} }),
+    message({ id: "m", method: BAD }),
+  ];
+  const { result, events } = await run({ lines, answers: 1 });
+  const answer = `["m",{"code":-32601,"message":"Client does not support method ${SHOWN}"}]`;
+  assert.deepEqual(result, { outcome: "completed", text: ".".repeat(lines.length) + answer });
+  const calls = events.flatMap(e => (e.type === "tool.call" ? [[e.toolCallId, e.name]] : []));
+  assert.deepEqual(calls, [
+    ["c1", SHOWN],
+    [SHOWN, "[object Array]"],
+    ["c3", SHOWN],
+  ]);
+  const results = events.flatMap(e => (e.type === "tool.result" ? [[e.toolCallId, e.status]] : []));
+  assert.deepEqual(results, [[SHOWN, SHOWN]]);
+});
+
+test("Codex: after a field of a wrong type the turn goes on", async t => {
+  const run = await startTransport(t, "codex");
+  const lines = [
+    message({ method: "item/started", params: { item: { type: "commandExecution", id: BAD, command: BAD } } }),
+    message({ method: "item/completed", params: { item: { type: BAD, id: BAD, status: BAD } } }),
+    message({ method: "turn/diff/updated", params: { diff: "+a", files: ["a.py", BAD] } }),
+    message({ method: "error", params: { error: { message: BAD, code: BAD } } }),
+    message({ id: BAD, result: {} }),
+    message({ id: "m", method: BAD }),
+    message({ method: "item/agentMessage/delta", params: { delta: BAD } }),
+  ];
+  const { result, events } = await run({ lines, answers: 1 });
+  const answer = `["m",{"code":-32601,"message":"Client does not support ${SHOWN}"}]`;
+  assert.equal(result.outcome, "completed");
+  assert.equal(result.text, "......" + SHOWN + "." + answer);
+  const call = events.find(e => e.type === "tool.call");
+  assert.ok(call?.type === "tool.call");
+  assert.deepEqual([call.toolCallId, call.name], [SHOWN, SHOWN]);
+  const diff = events.find(e => e.type === "diff.updated");
+  assert.ok(diff?.type === "diff.updated");
+  assert.deepEqual(diff.files, ["a.py", SHOWN]);
+});
+
+test("stream-json: a text of a wrong type is shown as any other object, and an unreadable packet fails the turn", async t => {
+  const say = (text: unknown) => JSON.stringify({ type: "assistant", message: { content: [{ text }] } });
+  const run = async (lines: string[]) => {
+    const script = writeScript(tempDir(t), `process.stdout.write(${JSON.stringify(lines.join("\n") + "\n")});`);
+    const transport = new StreamJsonTransport(script, [], process.env);
+    await transport.start(os.tmpdir(), null, "supervised");
+    const { outcome, text, error } = await transport.runTurn({
+      sessionId: "s1",
+      turnId: "t1",
+      prompt: "go",
+      model: null,
+      permissionMode: "supervised",
+      onEvent: () => {},
+      onWire: (_dir, packet) => void JSON.stringify(packet),
+      requestApproval: async () => "deny",
+    });
+    return { outcome, text, error };
+  };
+  assert.deepEqual(await run([say(BAD), say("after")]), {
+    outcome: "completed",
+    text: SHOWN + "after",
+    error: undefined,
+  });
+  const unreadable = await run([`{"type":"assistant","message":{"content":[{"text":${DEEP}}]}}`, say("after")]);
+  assert.deepEqual([unreadable.outcome, unreadable.text], ["failed", "after"]);
+  assert.match(unreadable.error!, NOT_HANDLED);
+});
+
+for (const kind of ["acp", "codex"] as const) {
+  test(`${kind}: a message that cannot be handled is answered, the rest of the turn is read, and the turn fails`, async t => {
+    const run = await startTransport(t, kind);
+    const lines = [
+      `{"method":"x","params":${DEEP}}`,
+      `{"id":"p","method":"session/request_permission","params":{"toolCall":{"title":"x","kind":"read"},"options":${DEEP}}}`,
+      `{"id":"q","method":"item/commandExecution/requestApproval","params":{"command":"ls","x":${DEEP}}}`,
+      // Without a readable ID the answer has none, as JSON-RPC says.
+      `{"id":${DEEP},"method":"x"}`,
+    ];
+    const { result, approvals } = await run({ lines, answers: 3 }, "allow-session");
+    const refusal = '{"code":-32603,"message":"Client could not handle the request"}';
+    assert.equal(result.outcome, "failed");
+    assert.match(result.error!, NOT_HANDLED);
+    assert.equal(result.text, `....["p",${refusal}]["q",${refusal}][null,${refusal}]`);
+    assert.deepEqual(approvals, []);
+    // The next turn is as good as any.
+    assert.equal((await run({ lines: [] })).result.outcome, "completed");
+  });
+
+  test(`${kind}: a turn whose last message cannot be handled ends, and does not wait for ever`, async t => {
+    const run = await startTransport(t, kind);
+    // The request IDs of the transport count up: initialize, session/new or thread/start, and the prompt.
+    const last = kind === "acp" ? `{"id":3,"result":${DEEP}}` : `{"method":"turn/completed","params":${DEEP}}`;
+    const { result } = await run({ lines: [last], end: false });
+    assert.equal(result.outcome, "failed");
+    assert.match(result.error!, NOT_HANDLED);
+  });
+
+  test(`${kind}: the agent gets a refusal when the answer to its request cannot be logged`, async t => {
+    const run = await startTransport(t, kind);
+    const request = kind === "acp" ? permission({ title: "Look" }) : codexApproval({ command: "ls" });
+    const { result } = await run(
+      { lines: [request], answers: 1 },
+      "allow-once",
+      (dir, packet) => dir === "out" && (packet as { id?: unknown }).id === "p",
+    );
+    const refusal = kind === "acp" ? '{"outcome":{"outcome":"cancelled"}}' : '{"decision":"decline"}';
+    assert.deepEqual([result.outcome, result.text], ["failed", `.["p",${refusal}]`]);
+    assert.match(result.error!, /ENOSPC/);
+  });
+}
+
+test("a malformed message of an agent does not end the daemon", async t => {
+  const base = tempDir(t, async () => {
+    client?.close();
+    daemon.kill();
+    await exited;
+  });
+  const hostDir = path.join(base, "host");
+  const entry = fileURLToPath(new URL("../apps/server/src/daemon.ts", import.meta.url));
+  const daemon = spawn(process.execPath, [entry, hostDir], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  daemon.stderr.on("data", chunk => (stderr += chunk));
+  const exited = once(daemon, "exit");
+  let client: HostClient | undefined;
+  for (let i = 0; !client && i < 1200; i++) {
+    try {
+      ({ client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" }));
+    } catch {
+      await pause(25);
+    }
+  }
+  assert.ok(client, "the daemon answers");
+  const profile = {
+    id: "acp:odd",
+    name: "Odd",
+    transport: "acp",
+    executable: process.execPath,
+    arguments: [writeScript(base)],
+    envRefs: [],
+    tier: "experimental",
+  };
+  await client.request("harness.profile.register", { profile });
+  const { projectId } = await client.request<{ projectId: string }>("host.projects.open", {
+    root: path.join(base, "proj"),
+  });
+  const start = { profileId: profile.id, allowUnverifiedAuth: true };
+  const { sessionId } = await client.request<{ sessionId: string }>("harness.session.start", start, { projectId });
+  const turn = async (lines: string[]) => {
+    const input = { sessionId, prompt: JSON.stringify({ lines }), awaitCompletion: true };
+    const { outcome, text, error } = await client!.request<{ outcome: string; text: string; error?: string }>(
+      "harness.turn.send",
+      input,
+      { projectId },
+    );
+    return { outcome, text, error };
+  };
+  assert.deepEqual(await turn([update({ sessionUpdate: "tool_call", toolCallId: "c1", title: BAD })]), {
+    outcome: "completed",
+    text: ".",
+    error: undefined,
+  });
+  const deep = await turn([`{"method":"session/update","params":${DEEP}}`]);
+  assert.deepEqual([deep.outcome, deep.text], ["failed", "."]);
+  assert.match(deep.error!, NOT_HANDLED);
+  assert.equal((await turn([])).outcome, "completed");
+  assert.equal(daemon.exitCode, null, stderr);
+});
