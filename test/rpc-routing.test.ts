@@ -25,7 +25,7 @@ const NEEDS_PROJECT = list(`
   harness.events.subscribe harness.wire.read harness.wire.subscribe
   review.submit review.record review.packet.preview review.dispatch review.objection.decide
   exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe
-  project.inspect project.demo project.export project.evidence project.rerunVerify
+  project.inspect project.demo project.evidence project.rerunVerify
   graph.evidence.get graph.artifact.get graph.snapshot graph.query graph.node.get graph.lineage.get graph.compare
   graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.compare.v2 graph.branch.create
   graph.deadEnd.record graph.epistemic.list graph.epistemic.record
@@ -58,7 +58,7 @@ const NEEDS_PROJECT = list(`
 
 /** Methods that refuse a WebSocket client before they look for the project. */
 const LOCAL_ONLY = list(`
-  project.exportDirectory
+  project.export project.exportDirectory
   zotero.search zotero.collections zotero.changes zotero.material.list zotero.pdf.import zotero.pdf.list
   zotero.sync.preview zotero.sync.apply zotero.sync.cancel zotero.sync.receipt
   manuscript.export

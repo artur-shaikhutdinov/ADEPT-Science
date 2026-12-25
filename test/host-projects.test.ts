@@ -4,9 +4,12 @@
 // sample in sample-open-progress.test.ts. The test answers instead of Python, so the results do not depend on this computer.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { HandlerClient, ProjectRuntime } from "../apps/server/src/handlers/shared.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import {
@@ -21,6 +24,7 @@ import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, seedPlans, seedResults, seedTurn, type Meta } from "./rpc-fixture.ts";
 
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const MARKER = path.join(".adept", "sample-project.json");
 const TEST_MARKER = JSON.stringify({ kind: "oscillator", testFixture: true });
 
@@ -165,6 +169,34 @@ test("project.export: writes one new file and answers with the path as it was se
   assert.deepEqual([archive.schema, archive.projectId], [2, projectId]);
   assert.deepEqual(archive.events, journal());
   assert.deepEqual(await refused("project.export", { dest }), ["SERVICE_ERROR", "Archive path already exists"]);
+});
+
+test("project.export: local only, refused before the project and the params are read, and the CLI still exports", async t => {
+  const { base, root, hostDir, projectId, meta } = await projectHost(t);
+  const { client: ws } = await HostClient.connect({ hostDir, transport: "ws" });
+  t.after(() => ws.close());
+  const dest = path.join(base, "archive.json");
+  const before = fs.readdirSync(base);
+  const requests: [params: { dest?: string }, meta: { projectId: string }][] = [
+    [{ dest }, meta],
+    [{}, meta],
+    [{ dest }, { projectId: "closed" }],
+  ];
+  for (const [params, requestMeta] of requests)
+    await assert.rejects(ws.request<unknown>("project.export", params, requestMeta), (err: ServiceError) => {
+      assert.deepEqual([err.failure.code, err.failure.message], ["UNAUTHORIZED", "Local only"]);
+      return true;
+    });
+  assert.deepEqual(fs.readdirSync(base), before, "nothing is written");
+
+  // Without blocking this process: the host lives in it.
+  const env = { ...process.env, ADEPT_HOST_DIR: hostDir };
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const options = { env, timeout: 60_000, windowsHide: true };
+    execFile(process.execPath, [CLI, "export", root, dest], options, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+  assert.deepEqual(JSON.parse(stdout), { exported: dest });
+  assert.equal(JSON.parse(fs.readFileSync(dest, "utf8")).projectId, projectId);
 });
 
 test("project.exportDirectory and project.importDirectory: local only, and a copy with the same journal", async t => {
@@ -435,6 +467,56 @@ test("journal.subscribe: the answer, then the rest of the journal once and in or
     nextAfter: total + 2,
     snapshot: await call("project.inspect"),
   });
+});
+
+test("journal.subscribe: a refused subscription leaves nothing behind", async t => {
+  const { server, projectId, call, refused } = await projectHost(t);
+  const { projects, clients } = server as unknown as {
+    projects: Map<string, Pick<ProjectRuntime, "journalSubs">>;
+    clients: Set<Pick<HandlerClient, "cleanups">>;
+  };
+  const left = () => [projects.get(projectId)!.journalSubs.size, [...clients].map(c => c.cleanups.size)];
+  assert.deepEqual(left(), [0, [0]]);
+  for (const afterSequence of [-1, 0.5, 1e6])
+    assert.equal((await refused("journal.subscribe", { afterSequence }))[0], "INVALID_REQUEST");
+  assert.deepEqual(left(), [0, [0]], "a cursor outside the journal");
+  const unhealthy = t.mock.method(Project.prototype, "assertHealthy", () => {
+    throw new ServiceError("RECOVERY_REQUIRED", "Unhealthy");
+  });
+  assert.deepEqual(await refused("journal.subscribe"), ["RECOVERY_REQUIRED", "Unhealthy"]);
+  unhealthy.mock.restore();
+  assert.deepEqual(left(), [0, [0]], "a project that needs recovery");
+
+  const { streamId } = await call("journal.subscribe");
+  assert.deepEqual(left(), [1, [1]]);
+  assert.deepEqual(await call("journal.unsubscribe", { streamId }), { unsubscribed: true });
+  assert.deepEqual(left(), [0, [0]]);
+});
+
+test("journal.subscribe: an event committed right after the first page was read is sent, after the answer", async t => {
+  const { hostDir, meta, journal } = await projectHost(t);
+  const raw = await rawClient(t, hostDir);
+  const start = raw.frames.length;
+  const { subscribe } = Project.prototype;
+  const mock = t.mock.method(Project.prototype, "subscribe", function (this: Project, ...args: [unknown, number]) {
+    const page = subscribe.apply(this, args);
+    mock.mock.restore();
+    this.commit({
+      requestId: "late",
+      type: "GraphNodeUpserted",
+      data: { id: "claim:late", kind: "claim", label: "Late", digest: this.json({ k: 1 }) },
+    });
+    return page;
+  });
+  const { streamId, events, hasMore } = await raw.ok("journal.subscribe", {}, meta);
+  await raw.upTo(start + 2);
+  const late = journal().at(-1)!;
+  assert.equal(late.requestId, "late");
+  assert.deepEqual([events, hasMore], [journal().slice(0, -1), false]);
+  assert.equal(raw.frames[start].kind, "res");
+  assert.deepEqual(raw.frames.slice(start + 1), [
+    { kind: "evt", streamId, topic: "journal.event", seq: late.seq, payload: late },
+  ]);
 });
 
 test("journal.receipt and journal.verify: the request ID comes from the params, never from meta", async t => {

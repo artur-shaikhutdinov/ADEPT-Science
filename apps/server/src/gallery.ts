@@ -1,4 +1,4 @@
-import { Project } from "../../../packages/storage/src/index.ts";
+import { Project, writeSampleMarker } from "../../../packages/storage/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import type { TypedArtifactRef } from "../../../packages/contracts/src/index.ts";
 import fs from "node:fs";
@@ -339,10 +339,7 @@ export async function gallery(root: string, science: ScienceWorkerClient) {
           externalUri: "adept:missing",
         },
       ]);
-      fs.writeFileSync(
-        path.join(p.dir, "sample-project.json"),
-        JSON.stringify({ schema: 1, kind: marker, managedByHost: true }),
-      );
+      writeSampleMarker(p, { schema: 1, kind: marker, managedByHost: true }, 0);
       if (!p.verify().ok) throw Error("Invalid gallery");
     } finally {
       p.close();
