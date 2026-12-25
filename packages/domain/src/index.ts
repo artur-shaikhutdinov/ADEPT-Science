@@ -1,5 +1,12 @@
 import { impactTree } from "./impact.ts";
-import { comparisonBlocker, publicationEvents, toolKindOf, type ToolKind } from "../../contracts/src/browser.ts";
+import {
+  comparisonBlocker,
+  publicationEvents,
+  requestedPermissionsOf,
+  toolKindOf,
+  type RequestedPermission,
+  type ToolKind,
+} from "../../contracts/src/browser.ts";
 import {
   adversarialReviewSchema,
   deduplicateScientificChecks,
@@ -88,6 +95,8 @@ export type ApprovalRecord = {
   /** As the agent gives it; absent in older journals and if the agent gives none. */
   toolKind?: ToolKind;
   summary: string;
+  /** Only of a request for permissions. */
+  permissions?: RequestedPermission[];
   permissionMode: PermissionMode;
   /** Research thread of the turn that asked, when the client sent one (UX-02). */
   threadId?: string;
@@ -1281,6 +1290,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
   } else if (e.type === "ApprovalRequested") {
     const approvalId = String(d.approvalId);
     const toolKind = toolKindOf(d.toolKind);
+    const permissions = requestedPermissionsOf(d.permissions);
     state.approvals.set(approvalId, {
       approvalId,
       sessionId: String(d.sessionId),
@@ -1288,6 +1298,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       toolName: String(d.toolName ?? "tool"),
       ...(toolKind ? { toolKind } : {}),
       summary: String(d.summary ?? ""),
+      ...(permissions ? { permissions } : {}),
       permissionMode: validatePermissionMode(d.permissionMode),
       ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
       ...(e.ts ? { requestedAt: e.ts } : {}),
@@ -1657,6 +1668,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           toolName: a.toolName,
           ...(a.toolKind ? { toolKind: a.toolKind } : {}),
           scopeSummary: a.summary,
+          ...(a.permissions ? { permissions: a.permissions } : {}),
           permissionMode: a.permissionMode,
           ...(a.threadId ? { threadId: a.threadId } : {}),
         },

@@ -16,16 +16,18 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import type {
-  ClientApprovalDecision,
-  ClientOutboxEntry,
-  InboxItem,
-  ProposedPlan,
-  ResearchThread,
-  ThreadTriageBucket,
+import {
+  requestedPermissionsOf,
+  type ClientApprovalDecision,
+  type ClientOutboxEntry,
+  type InboxItem,
+  type ProposedPlan,
+  type ResearchThread,
+  type ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { inboxApprovalId, toolKindText } from "../lib/approvals.ts";
+import { PermissionList } from "./PermissionList.tsx";
 import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 
 export type ProjectSummaryItem = {
@@ -430,6 +432,9 @@ export function LeftRail(props: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
+                  {item.kind === "approval" && (
+                    <PermissionList t={t} permissions={requestedPermissionsOf(item.payload?.permissions)} />
+                  )}
                   {kind && (
                     <div className="muted" style={{ fontSize: 11 }} data-testid="inbox-approval-kind">
                       {kind}

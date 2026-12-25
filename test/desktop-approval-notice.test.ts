@@ -29,6 +29,7 @@ const notice = {
   tool: "Bash",
   summary: "python fit.py --sensor S2",
   kind: null as string | null,
+  whole: true,
 };
 const request = (over: Partial<typeof notice> = {}, more: Partial<ApprovalNotices> = {}): ApprovalNotices => ({
   notices: [{ ...notice, ...over }],
@@ -75,6 +76,7 @@ test("#111: anything else is refused", () => {
     request({ kind: "" }),
     request({ kind: "x".repeat(161) }),
     { ...request(), notices: [{ ...notice, kind: undefined }] },
+    { ...request(), notices: [{ ...notice, whole: undefined }] },
     { ...request(), notices: [{ ...notice, threadId: undefined }] },
     { ...request(), notices: [{ ...notice, threadId: { toString: () => "thread-1" } }] },
   ];
@@ -226,6 +228,18 @@ test("#111: one text for tool and request, as ACP agents send it, stands there o
 });
 
 const KIND = "Type, as the agent states it: command";
+
+test("a request with more than the notification shows, for example permissions, cannot be allowed there", () => {
+  const { toasts } = run();
+  const labels = () => {
+    const { texts, buttons } = parts(FakeNotification.all.at(-1)!);
+    return [texts.filter(x => x?.startsWith("Request")), buttons];
+  };
+  toasts.show(request());
+  assert.deepEqual(labels(), [["Request"], ["Allow once", "Allow session", "Deny"]]);
+  toasts.show(request({ whole: false }));
+  assert.deepEqual(labels(), [["Request (not shown in full)"], ["Open", "Deny"]]);
+});
 
 test("#111: the kind stands below the request when no tool is named, and allows nothing more", () => {
   const same = (summary: string, kind: string | null = KIND) => {

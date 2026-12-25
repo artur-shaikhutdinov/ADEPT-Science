@@ -28,6 +28,8 @@ export type ApprovalNotices = {
     tool: string;
     summary: string;
     kind: string | null;
+    /** False if the request has more than this. It cannot be allowed in the notification then. */
+    whole: boolean;
   }>;
   others: { title: string; body: string; ids: string[] } | null;
   locked: { title: string; ids: string[] };
@@ -148,7 +150,7 @@ export function approvalNotices(
   const rest = items.slice(MAX_NOTICES);
   return {
     notices: items.slice(0, MAX_NOTICES).map(item => {
-      const { approvalId, toolName, toolKind, summary, permissionMode } = inboxApproval(item);
+      const { approvalId, toolName, toolKind, summary, permissions, permissionMode } = inboxApproval(item);
       const project = clip(formatProjectDisplayName(item.projectRoot, projects));
       return {
         id: item.id,
@@ -161,6 +163,7 @@ export function approvalNotices(
         tool: toolName.slice(0, MAX_AGENT_TEXT),
         summary: summary.slice(0, MAX_AGENT_TEXT),
         kind: toolKindText(t, toolKind),
+        whole: !permissions,
       };
     }),
     others: rest.length

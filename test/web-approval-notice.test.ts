@@ -148,6 +148,7 @@ test("#111: a notification has what the card in the chat has, in EN and RU", () 
         tool: "Bash",
         summary: "rm -rf /secret/path",
         kind: null,
+        whole: true,
       },
     ],
     others: null,
@@ -220,6 +221,14 @@ test("#111: very long names and texts stay within what the desktop side takes", 
   const [notice] = parseApprovalNotices(approvalNotices(t("en"), [item], [item], [])).notices;
   assert.equal(notice!.context, "p".repeat(39) + "… · supervised");
   assert.equal(notice!.summary.length, 2000);
+});
+
+test("a notification says that it does not show the permissions that an agent asks for", () => {
+  const item = approval("a1", {}, "permissions");
+  const whole = () => approvalNotices(t("en"), [item], [item], projects)!.notices[0]!.whole;
+  assert.equal(whole(), true);
+  item.payload.permissions = [{ access: "network" }];
+  assert.equal(whole(), false);
 });
 
 test("#111: a stated kind goes before the name, which then only tells a request for permissions", () => {

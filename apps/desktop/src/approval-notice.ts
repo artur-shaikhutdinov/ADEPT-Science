@@ -39,6 +39,8 @@ export type ApprovalNotice = {
   summary: string;
   /** The kind of the tool, in our words, as a statement of the agent. */
   kind: string | null;
+  /** False if the request has more than tool and summary say, for example permissions. */
+  whole: boolean;
 };
 export type ApprovalNotices = {
   notices: ApprovalNotice[];
@@ -72,6 +74,10 @@ function line(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || value.length > MAX_LABEL) throw invalid("text");
   return value.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
+function flag(value: unknown): boolean {
+  if (typeof value !== "boolean") throw invalid("flag");
+  return value;
+}
 function agentText(value: unknown): string {
   if (typeof value !== "string" || value.length > MAX_AGENT_TEXT) throw invalid("text");
   return value;
@@ -101,6 +107,7 @@ export function parseApprovalNotices(raw: unknown): ApprovalNotices {
       tool: agentText(n.tool),
       summary: agentText(n.summary),
       kind: n.kind === null ? null : line(n.kind),
+      whole: flag(n.whole),
     })),
     others: rest && { title: line(rest.title), body: line(rest.body), ids: parseWaiting(rest.ids) },
     locked: { title: line(general.title), ids: parseWaiting(general.ids) },
@@ -170,7 +177,8 @@ export class ApprovalToasts {
         target: { projectId: n.projectId, threadId: n.threadId },
         approvalId: n.approvalId,
       };
-      const { tool, request, kind, complete } = approvalToast(n, textScale);
+      const { tool, request, kind, complete: readable } = approvalToast(n, textScale);
+      const complete = readable && n.whole;
       const lines = [
         ...(tool ? [{ label: labels.tool, text: tool }] : []),
         { label: complete ? labels.request : labels.requestClipped, text: request },

@@ -3,6 +3,7 @@ import { Check, ShieldAlert, ShieldCheck, ShieldX, X } from "lucide-react";
 import type { ApprovalDecision, ClientApprovalDecision } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
 import { toolKindText, type ApprovalView } from "../lib/approvals.ts";
+import { PermissionList } from "./PermissionList.tsx";
 
 type Props = {
   locale: Locale;
@@ -57,6 +58,7 @@ export function InlineApprovals(props: Props) {
                 </span>
               )}
               {a.reason && <span className="muted">{a.reason}</span>}
+              <PermissionList t={t} permissions={a.permissions} />
             </div>
           );
         }
@@ -83,6 +85,7 @@ export function InlineApprovals(props: Props) {
               <span className="pill mono">{a.toolName}</span>
               <span className="inline-approval-summary">{a.summary}</span>
             </div>
+            <PermissionList t={t} permissions={a.permissions} />
             {kind && (
               <div className="muted" style={{ fontSize: 11 }} data-testid="inline-approval-kind">
                 {kind}
