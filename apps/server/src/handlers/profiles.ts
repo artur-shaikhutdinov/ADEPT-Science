@@ -1,0 +1,266 @@
+// The agents that this host knows, whether they work, and which models they offer: `harness.catalog.list`,
+// `harness.profile.*`, `harness.diagnostics.list`, `harness.conformance.run`, `harness.live.probe` and `harness.models.*`.
+// A conformance run tests the protocol, by default with a mock agent; only a live probe asks the real one. The sessions of
+// the agents in a project are in harness.ts.
+import os from "node:os";
+import { ServiceError, type HarnessModelsResult } from "../../../../packages/contracts/src/index.ts";
+import {
+  discoverHarnessModels,
+  probeHarnessProfile,
+  resolveCodexAccountKey,
+  type KeychainBackend,
+  type ModelHealthStore,
+  type ProbeEnv,
+  type ProfileStore,
+} from "../../../../packages/harness/src/index.ts";
+import { resolveMockAgentScript, runHarnessConformance } from "../../../../packages/harness-conformance/src/index.ts";
+import type { HarnessDiagnosticsStore, HostConfigStore } from "../config.ts";
+import type { ProjectHost, UnmappedHandlers } from "./shared.ts";
+
+/** The last model catalog of each profile, by profile ID, and when it was asked for. */
+export type ModelCache = Map<string, { fetchedAt: number; result: HarnessModelsResult }>;
+
+export type ProfilesHost = ProjectHost<"harness"> & {
+  profiles: Pick<ProfileStore, "list" | "get" | "register" | "remove">;
+  /** Where the agents and their logins are looked for. */
+  probeEnv: ProbeEnv;
+  /** The names of the stored keys; empty when the keychain cannot be read. */
+  getKeychainRefsSafe: () => Set<string>;
+  /** Only for `harness.models.list`: the agent that is asked for its models gets the keys that the user granted. */
+  keychain: KeychainBackend;
+  config: Pick<HostConfigStore, "get">;
+  diagnostics: Pick<HarnessDiagnosticsStore, "evaluate" | "recordConformance" | "recordLive">;
+  modelHealth: Pick<ModelHealthStore, "getSnapshot" | "invalidateProfile">;
+  modelCache: Pick<ModelCache, "get" | "set" | "delete" | "entries">;
+};
+
+export function profilesHandlers(host: ProfilesHost) {
+  return {
+    unmapped: {
+      "harness.catalog.list": () => ({ profiles: host.profiles.list() }),
+      "harness.profile.register": ({ p }) => host.profiles.register(p.profile ?? p),
+      "harness.profile.remove": ({ p }) => ({ removed: host.profiles.remove(String(p.profileId || "")) }),
+      "harness.profile.probe": ({ p }) => {
+        const checkVersion = p.checkVersion !== false;
+        const keychainRefs = host.getKeychainRefsSafe();
+        if (p.profileId) {
+          const prof = host.profiles.get(String(p.profileId));
+          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
+          return probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion });
+        }
+        return {
+          results: host.profiles
+            .list()
+            .map(prof => probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion })),
+        };
+      },
+      "harness.diagnostics.list": () => {
+        const keychainRefs = host.getKeychainRefsSafe();
+        const homeDir = host.probeEnv.homeDir ?? os.homedir();
+        const byProfile: Record<string, unknown> = {};
+        for (const prof of host.profiles.list()) {
+          const probe = probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion: false });
+          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+          byProfile[prof.id] = host.diagnostics.evaluate(prof.id, {
+            cliVersion: probe.cliVersion,
+            executableDigest: probe.executableDigest ?? null,
+            accountKey,
+          });
+        }
+        return { diagnostics: byProfile };
+      },
+      "harness.conformance.run": async ({ p }) => {
+        const pid = String(p.profileId || "");
+        const prof = host.profiles.get(pid);
+        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+        const keychainRefs = host.getKeychainRefsSafe();
+        const probe = probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion: true });
+        const homeDir = host.probeEnv.homeDir ?? os.homedir();
+        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+
+        // Deterministic protocol conformance suite against the profile's transport adapter
+        // (distinct from liveVerified).
+        const useProfileExec = Boolean(p.useProfileExecutable) && !prof.builtin;
+        const mockKind: "acp" | "codex" = prof.transport === "codex-app-server" ? "codex" : "acp";
+        const conformanceProfile = useProfileExec
+          ? prof
+          : {
+              ...prof,
+              executable: process.execPath,
+              nativeBinary: undefined,
+              fallbackExecutable: undefined,
+              fallbackArguments: undefined,
+              fallbackTransport: undefined,
+              transport: (prof.transport === "codex-app-server" ? "codex-app-server" : "acp") as
+                "acp" | "codex-app-server",
+              arguments: [resolveMockAgentScript(mockKind)],
+              envRefs: ["TEST_HARNESS_SECRET"],
+            };
+        const timeoutMs =
+          typeof p.timeoutMs === "number" && p.timeoutMs >= 1000 ? Math.min(p.timeoutMs, 60_000) : 30_000;
+        let suiteTimer: NodeJS.Timeout | undefined;
+        const report = await Promise.race([
+          runHarnessConformance(conformanceProfile),
+          new Promise<never>((_, rej) => {
+            suiteTimer = setTimeout(
+              () =>
+                rej(
+                  new ServiceError(
+                    "HARNESS_UNAVAILABLE",
+                    `Conformance suite timed out after ${Math.round(timeoutMs / 1000)}s`,
+                  ),
+                ),
+              timeoutMs,
+            );
+          }),
+        ]).finally(() => clearTimeout(suiteTimer)); // Without this the process stays alive until the timeout.
+        const record = host.diagnostics.recordConformance({
+          profileId: prof.id,
+          cliVersion: probe.cliVersion,
+          executablePath: probe.cliPath,
+          executableDigest: probe.executableDigest ?? null,
+          transport: probe.effectiveTransport,
+          accountKey,
+          passed: report.passed,
+          checks: report.checks,
+        });
+        return { report, diagnostic: record };
+      },
+      "harness.live.probe": async ({ conn, p, projectId }) => {
+        const pid = String(p.profileId || "");
+        const prof = host.profiles.get(pid);
+        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+        const rt = host.requireProject(projectId);
+        const keychainRefs = host.getKeychainRefsSafe();
+        const probe = probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion: true });
+        const homeDir = host.probeEnv.homeDir ?? os.homedir();
+        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+        const modelPin = typeof p.model === "string" && p.model.trim() ? p.model.trim() : null;
+        const sess = await rt.harness.startSession({
+          profileId: prof.id,
+          model: modelPin,
+          permissionMode: "supervised",
+          ownerClientId: conn.clientId,
+          allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
+        });
+        let probeTimer: NodeJS.Timeout | undefined;
+        const turn = await Promise.race([
+          rt.harness.sendTurn({
+            sessionId: sess.sessionId,
+            prompt: "ADEPT live probe: reply with OK only.",
+            ...(modelPin ? { pinnedModel: modelPin } : {}),
+            ownerClientId: conn.clientId,
+            awaitCompletion: true,
+          }),
+          new Promise<never>((_, rej) => {
+            probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
+          }),
+        ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
+        // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
+        if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
+        const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
+        const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
+        const record = host.diagnostics.recordLive({
+          profileId: prof.id,
+          cliVersion: probe.cliVersion,
+          executablePath: probe.cliPath,
+          executableDigest: probe.executableDigest ?? null,
+          transport: probe.effectiveTransport,
+          accountKey,
+          verified,
+          model: resolvedModel,
+          error: turn.error ?? null,
+        });
+        return {
+          verified,
+          outcome: turn.outcome,
+          resolvedModel,
+          modelSelectionVerified: Boolean(turn.modelSelectionVerified),
+          diagnostic: record,
+        };
+      },
+      "harness.models.resetHealth": ({ p }) => {
+        const pid = String(p.profileId || "");
+        if (!pid) throw new ServiceError("INVALID_REQUEST", "profileId is required");
+        host.modelHealth.invalidateProfile(pid);
+        host.modelCache.delete(pid);
+        return { reset: true, profileId: pid };
+      },
+      "harness.models.list": async ({ p }) => {
+        const refresh = Boolean(p.refresh);
+        const SUCCESS_TTL_MS = 5 * 60 * 1000;
+        const FAILURE_TTL_MS = 15 * 1000;
+        const now = Date.now();
+        const homeDir = host.probeEnv.homeDir ?? os.homedir();
+        if (p.profileId) {
+          const pid = String(p.profileId);
+          const prof = host.profiles.get(pid);
+          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
+          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
+          const healthSnap = host.modelHealth.getSnapshot(prof.id, accountKey, now);
+          const cached = host.modelCache.get(pid);
+          const cachedIsSuccess =
+            cached &&
+            (cached.result?.status === "live" || cached.result?.status === "cache") &&
+            (cached.result?.models?.length ?? 0) > 1;
+          const activeTtl = cachedIsSuccess ? SUCCESS_TTL_MS : FAILURE_TTL_MS;
+          const enrichCached = (base: Awaited<ReturnType<typeof discoverHarnessModels>>) => {
+            const unavailSet = new Set(healthSnap.unavailableModels.map(u => u.id));
+            const resolvedDefault =
+              healthSnap.lastVerifiedModel && !unavailSet.has(healthSnap.lastVerifiedModel)
+                ? healthSnap.lastVerifiedModel
+                : base.configuredDefaultModel && !unavailSet.has(base.configuredDefaultModel)
+                  ? base.configuredDefaultModel
+                  : undefined;
+            const unavailCfg = base.configuredDefaultModel
+              ? healthSnap.unavailableModels.find(u => u.id === base.configuredDefaultModel)
+              : undefined;
+            const matchedLabel = resolvedDefault
+              ? (base.models ?? []).find(m => m.id === resolvedDefault)?.label || resolvedDefault
+              : undefined;
+            return {
+              ...base,
+              models: (base.models ?? []).map(m =>
+                m.id === ""
+                  ? {
+                      ...m,
+                      label: matchedLabel ? `${prof.name} Default (${matchedLabel})` : `${prof.name} Default`,
+                    }
+                  : m,
+              ),
+              ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
+              verifiedModels: healthSnap.verifiedModels,
+              unavailableModels: healthSnap.unavailableModels,
+              ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
+            };
+          };
+          if (!refresh && cached && now - cached.fetchedAt < activeTtl) {
+            return enrichCached(cached.result);
+          }
+          const res = await discoverHarnessModels(prof, host.probeEnv, process.cwd(), healthSnap, {
+            keychain: host.keychain,
+            policy: host.config.get(),
+            ...(typeof p.timeoutMs === "number" ? { timeoutMs: p.timeoutMs } : {}),
+          });
+          // Preserve last known good catalog when a refresh times out or degrades to default_only
+          if (
+            cachedIsSuccess &&
+            (res.status === "timeout" || res.status === "default_only") &&
+            res.models.length <= 1
+          ) {
+            return enrichCached({
+              ...cached!.result,
+              status: res.status,
+              ...(res.message ? { message: res.message } : {}),
+            });
+          }
+          host.modelCache.set(pid, { fetchedAt: now, result: res });
+          return res;
+        }
+        const byProfile: Record<string, unknown> = {};
+        for (const [k, v] of host.modelCache.entries()) byProfile[k] = v.result;
+        return { byProfile };
+      },
+    } satisfies UnmappedHandlers,
+  };
+}

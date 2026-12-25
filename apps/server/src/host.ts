@@ -59,13 +59,14 @@ import {
 } from "./comparisonSnapshot.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
+import { harnessHandlers } from "./handlers/harness.ts";
+import { profilesHandlers, type ModelCache } from "./handlers/profiles.ts";
 import { projectsHandlers } from "./handlers/projects.ts";
 import { reviewHandlers } from "./handlers/review.ts";
 import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
   mergeUnmapped,
-  subscribeAfterAnswer,
   type ProjectRuntime,
   type RpcCall,
   type RpcHandlers,
@@ -79,18 +80,15 @@ import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
-  discoverHarnessModels,
   HarnessManager,
   ModelHealthStore,
   OsKeychainStore,
   probeHarnessProfile,
   ProfileStore,
-  resolveCodexAccountKey,
   type KeychainBackend,
   type ProbeEnv,
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
-import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
@@ -244,10 +242,7 @@ export class HostServer {
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
   private readonly science = new ScienceWorkerClient();
-  private readonly modelCache = new Map<
-    string,
-    { fetchedAt: number; result: Awaited<ReturnType<typeof discoverHarnessModels>> }
-  >();
+  private readonly modelCache: ModelCache = new Map();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
@@ -315,8 +310,20 @@ export class HostServer {
       getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
       allowTestDirective: options.allowTestDirective === true,
     });
+    const harness = harnessHandlers({ ...this.handlerHost, broadcastInbox: () => this.broadcastInbox() });
+    const profiles = profilesHandlers({
+      ...this.handlerHost,
+      profiles: this.profiles,
+      probeEnv: this.probeEnv,
+      getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
+      keychain: this.keychain,
+      config: this.config,
+      diagnostics: this.diagnostics,
+      modelHealth: this.modelHealth,
+      modelCache: this.modelCache,
+    });
     this.rpcHandlers = {
-      ...this.harnessMethods,
+      ...harness.mapped,
       ...review.mapped,
       ...this.projectMethods.mapped,
       ...this.exec.mapped,
@@ -330,6 +337,8 @@ export class HostServer {
       samples.unmapped,
       settings.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
+      harness.unmapped,
+      profiles.unmapped,
     );
   }
 
@@ -924,50 +933,6 @@ export class HostServer {
 
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers;
-  /** Those of them that are not in `handlers/` yet. */
-  private readonly harnessMethods = {
-    "harness.approval.list": ({ projectId, threadId, sessionId }) => ({
-      approvals: this.requireProject(projectId).harness.listApprovals({
-        ...(threadId ? { threadId } : {}),
-        ...(sessionId ? { sessionId } : {}),
-      }),
-    }),
-    "harness.approval.decide": ({ projectId, requestId, approvalId, decision, reason }) =>
-      this.requireProject(projectId).harness.decideApproval({
-        approvalId,
-        decision,
-        ...(requestId ? { requestId } : {}),
-        ...(reason ? { reason } : {}),
-      }),
-    "harness.plan.list": ({ projectId, sessionId, threadId }) => ({
-      plans: this.requireProject(projectId).harness.listPlans(sessionId ?? undefined, threadId ?? undefined),
-    }),
-    "harness.plan.approve": ({ projectId, planId, ...given }, { conn }) => {
-      const { harness } = this.requireProject(projectId);
-      const approved = harness.approvePlan(planId, {
-        expectedRevision: given.expectedRevision ?? undefined,
-        expectedDigest: given.expectedDigest ?? undefined,
-        approvedBy: given.approvedBy ?? undefined,
-        reason: given.reason ?? undefined,
-        sessionId: given.sessionId || undefined,
-      });
-      if (approved.approvalScope) harness.acquireLease(approved.approvalScope.sessionId, conn.clientId);
-      this.broadcastInbox();
-      return approved;
-    },
-    "harness.plan.reject": ({ projectId, planId, reason }) => {
-      const rejected = this.requireProject(projectId).harness.rejectPlan(planId, reason ?? undefined);
-      this.broadcastInbox();
-      return rejected;
-    },
-    "harness.plan.revise": ({ projectId, planId, steps, summary, title }) => {
-      const { harness } = this.requireProject(projectId);
-      const revised = harness.revisePlan(planId, steps, summary ?? undefined, title ?? undefined);
-      this.broadcastInbox();
-      return revised;
-    },
-  } satisfies Partial<RpcHandlers>;
-
   /** The methods of `handlers/` that are not in the map yet. */
   private readonly unmappedHandlers: UnmappedHandlers;
 
@@ -1315,394 +1280,6 @@ export class HostServer {
         }
         setImmediate(() => void this.close());
         return { stopping: true };
-      }
-      // --- Harnesses ---
-      case "harness.catalog.list":
-        return { profiles: this.profiles.list() };
-      case "harness.profile.register":
-        return this.profiles.register(p.profile ?? p);
-      case "harness.profile.remove":
-        return { removed: this.profiles.remove(String(p.profileId || "")) };
-      case "harness.profile.probe": {
-        const checkVersion = p.checkVersion !== false;
-        const keychainRefs = this.getKeychainRefsSafe();
-        if (p.profileId) {
-          const prof = this.profiles.get(String(p.profileId));
-          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
-          return probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion });
-        }
-        return {
-          results: this.profiles
-            .list()
-            .map(prof => probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion })),
-        };
-      }
-      case "harness.diagnostics.list": {
-        const keychainRefs = this.getKeychainRefsSafe();
-        const homeDir = this.probeEnv.homeDir ?? os.homedir();
-        const byProfile: Record<string, unknown> = {};
-        for (const prof of this.profiles.list()) {
-          const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: false });
-          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
-          byProfile[prof.id] = this.diagnostics.evaluate(prof.id, {
-            cliVersion: probe.cliVersion,
-            executableDigest: probe.executableDigest ?? null,
-            accountKey,
-          });
-        }
-        return { diagnostics: byProfile };
-      }
-      case "harness.conformance.run": {
-        const pid = String(p.profileId || "");
-        const prof = this.profiles.get(pid);
-        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
-        const keychainRefs = this.getKeychainRefsSafe();
-        const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: true });
-        const homeDir = this.probeEnv.homeDir ?? os.homedir();
-        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
-
-        // Deterministic protocol conformance suite against the profile's transport adapter
-        // (distinct from liveVerified).
-        const useProfileExec = Boolean(p.useProfileExecutable) && !prof.builtin;
-        const mockKind: "acp" | "codex" = prof.transport === "codex-app-server" ? "codex" : "acp";
-        const conformanceProfile = useProfileExec
-          ? prof
-          : {
-              ...prof,
-              executable: process.execPath,
-              nativeBinary: undefined,
-              fallbackExecutable: undefined,
-              fallbackArguments: undefined,
-              fallbackTransport: undefined,
-              transport: (prof.transport === "codex-app-server" ? "codex-app-server" : "acp") as
-                "acp" | "codex-app-server",
-              arguments: [resolveMockAgentScript(mockKind)],
-              envRefs: ["TEST_HARNESS_SECRET"],
-            };
-        const timeoutMs =
-          typeof p.timeoutMs === "number" && p.timeoutMs >= 1000 ? Math.min(p.timeoutMs, 60_000) : 30_000;
-        let suiteTimer: NodeJS.Timeout | undefined;
-        const report = await Promise.race([
-          runHarnessConformance(conformanceProfile),
-          new Promise<never>((_, rej) => {
-            suiteTimer = setTimeout(
-              () =>
-                rej(
-                  new ServiceError(
-                    "HARNESS_UNAVAILABLE",
-                    `Conformance suite timed out after ${Math.round(timeoutMs / 1000)}s`,
-                  ),
-                ),
-              timeoutMs,
-            );
-          }),
-        ]).finally(() => clearTimeout(suiteTimer)); // Without this the process stays alive until the timeout.
-        const record = this.diagnostics.recordConformance({
-          profileId: prof.id,
-          cliVersion: probe.cliVersion,
-          executablePath: probe.cliPath,
-          executableDigest: probe.executableDigest ?? null,
-          transport: probe.effectiveTransport,
-          accountKey,
-          passed: report.passed,
-          checks: report.checks,
-        });
-        return { report, diagnostic: record };
-      }
-      case "harness.live.probe": {
-        const pid = String(p.profileId || "");
-        const prof = this.profiles.get(pid);
-        if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
-        const rt = this.requireProject(projectId);
-        const keychainRefs = this.getKeychainRefsSafe();
-        const probe = probeHarnessProfile(prof, { ...this.probeEnv, keychainRefs, checkVersion: true });
-        const homeDir = this.probeEnv.homeDir ?? os.homedir();
-        const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
-        const modelPin = typeof p.model === "string" && p.model.trim() ? p.model.trim() : null;
-        const sess = await rt.harness.startSession({
-          profileId: prof.id,
-          model: modelPin,
-          permissionMode: "supervised",
-          ownerClientId: conn.clientId,
-          allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
-        });
-        let probeTimer: NodeJS.Timeout | undefined;
-        const turn = await Promise.race([
-          rt.harness.sendTurn({
-            sessionId: sess.sessionId,
-            prompt: "ADEPT live probe: reply with OK only.",
-            ...(modelPin ? { pinnedModel: modelPin } : {}),
-            ownerClientId: conn.clientId,
-            awaitCompletion: true,
-          }),
-          new Promise<never>((_, rej) => {
-            probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
-          }),
-        ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
-        // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
-        if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
-        const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
-        const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
-        const record = this.diagnostics.recordLive({
-          profileId: prof.id,
-          cliVersion: probe.cliVersion,
-          executablePath: probe.cliPath,
-          executableDigest: probe.executableDigest ?? null,
-          transport: probe.effectiveTransport,
-          accountKey,
-          verified,
-          model: resolvedModel,
-          error: turn.error ?? null,
-        });
-        return {
-          verified,
-          outcome: turn.outcome,
-          resolvedModel,
-          modelSelectionVerified: Boolean(turn.modelSelectionVerified),
-          diagnostic: record,
-        };
-      }
-      case "harness.models.resetHealth": {
-        const pid = String(p.profileId || "");
-        if (!pid) throw new ServiceError("INVALID_REQUEST", "profileId is required");
-        this.modelHealth.invalidateProfile(pid);
-        this.modelCache.delete(pid);
-        return { reset: true, profileId: pid };
-      }
-      case "harness.models.list": {
-        const refresh = Boolean(p.refresh);
-        const SUCCESS_TTL_MS = 5 * 60 * 1000;
-        const FAILURE_TTL_MS = 15 * 1000;
-        const now = Date.now();
-        const homeDir = this.probeEnv.homeDir ?? os.homedir();
-        if (p.profileId) {
-          const pid = String(p.profileId);
-          const prof = this.profiles.get(pid);
-          if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + pid);
-          const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
-          const healthSnap = this.modelHealth.getSnapshot(prof.id, accountKey, now);
-          const cached = this.modelCache.get(pid);
-          const cachedIsSuccess =
-            cached &&
-            (cached.result?.status === "live" || cached.result?.status === "cache") &&
-            (cached.result?.models?.length ?? 0) > 1;
-          const activeTtl = cachedIsSuccess ? SUCCESS_TTL_MS : FAILURE_TTL_MS;
-          const enrichCached = (base: Awaited<ReturnType<typeof discoverHarnessModels>>) => {
-            const unavailSet = new Set(healthSnap.unavailableModels.map(u => u.id));
-            const resolvedDefault =
-              healthSnap.lastVerifiedModel && !unavailSet.has(healthSnap.lastVerifiedModel)
-                ? healthSnap.lastVerifiedModel
-                : base.configuredDefaultModel && !unavailSet.has(base.configuredDefaultModel)
-                  ? base.configuredDefaultModel
-                  : undefined;
-            const unavailCfg = base.configuredDefaultModel
-              ? healthSnap.unavailableModels.find(u => u.id === base.configuredDefaultModel)
-              : undefined;
-            const matchedLabel = resolvedDefault
-              ? (base.models ?? []).find(m => m.id === resolvedDefault)?.label || resolvedDefault
-              : undefined;
-            return {
-              ...base,
-              models: (base.models ?? []).map(m =>
-                m.id === ""
-                  ? {
-                      ...m,
-                      label: matchedLabel ? `${prof.name} Default (${matchedLabel})` : `${prof.name} Default`,
-                    }
-                  : m,
-              ),
-              ...(resolvedDefault ? { resolvedDefaultModel: resolvedDefault } : { resolvedDefaultModel: undefined }),
-              verifiedModels: healthSnap.verifiedModels,
-              unavailableModels: healthSnap.unavailableModels,
-              ...(unavailCfg ? { defaultModelWarning: `${unavailCfg.id}: ${unavailCfg.reason}` } : {}),
-            };
-          };
-          if (!refresh && cached && now - cached.fetchedAt < activeTtl) {
-            return enrichCached(cached.result);
-          }
-          const res = await discoverHarnessModels(prof, this.probeEnv, process.cwd(), healthSnap, {
-            keychain: this.keychain,
-            policy: this.config.get(),
-            ...(typeof p.timeoutMs === "number" ? { timeoutMs: p.timeoutMs } : {}),
-          });
-          // Preserve last known good catalog when a refresh times out or degrades to default_only
-          if (
-            cachedIsSuccess &&
-            (res.status === "timeout" || res.status === "default_only") &&
-            res.models.length <= 1
-          ) {
-            return enrichCached({
-              ...cached!.result,
-              status: res.status,
-              ...(res.message ? { message: res.message } : {}),
-            });
-          }
-          this.modelCache.set(pid, { fetchedAt: now, result: res });
-          return res;
-        }
-        const byProfile: Record<string, unknown> = {};
-        for (const [k, v] of this.modelCache.entries()) byProfile[k] = v.result;
-        return { byProfile };
-      }
-      case "harness.session.start": {
-        const rt = this.requireProject(projectId);
-        return await rt.harness.startSession({
-          sessionId: p.sessionId,
-          requestId,
-          profileId: String(p.profileId || ""),
-          model: p.model ?? null,
-          permissionMode: p.permissionMode,
-          parentSessionId: p.parentSessionId ?? null,
-          cwd: p.cwd,
-          ownerClientId: conn.clientId,
-          allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
-          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
-        });
-      }
-      case "harness.session.list": {
-        const rt = this.requireProject(projectId);
-        return { sessions: rt.harness.listSessions() };
-      }
-      case "harness.turn.send": {
-        const rt = this.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
-        let languageDirective: string | undefined;
-        if (agentLang) {
-          const msNote =
-            manuscriptLang === "en"
-              ? " Write manuscript/LaTeX text in English (EN)."
-              : manuscriptLang === "ru"
-                ? " Пиши текст рукописи и LaTeX на русском языке (RU)."
-                : "";
-          languageDirective =
-            agentLang === "en"
-              ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${msNote}]`
-              : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${msNote}]`;
-        }
-        return await rt.harness.sendTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
-          ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
-          pinnedModel: p.pinnedModel,
-          ownerClientId: conn.clientId,
-          awaitCompletion: p.awaitCompletion !== false,
-        });
-      }
-      case "harness.turn.queue": {
-        const rt = this.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
-        const languageDirective = agentLang
-          ? agentLang === "en"
-            ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
-            : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
-          : undefined;
-        return await rt.harness.queueTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
-          ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
-          pinnedModel: p.pinnedModel,
-          ownerClientId: conn.clientId,
-          awaitCompletion: Boolean(p.awaitCompletion),
-        });
-      }
-      case "harness.turn.steer": {
-        const rt = this.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
-        const languageDirective = agentLang
-          ? agentLang === "en"
-            ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
-            : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
-          : undefined;
-        return await rt.harness.steerTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
-          ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
-          ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
-          pinnedModel: p.pinnedModel,
-          ownerClientId: conn.clientId,
-          awaitCompletion: p.awaitCompletion !== false,
-        });
-      }
-      case "harness.turn.interrupt":
-      case "harness.turn.cancel": {
-        const rt = this.requireProject(projectId);
-        return await rt.harness.cancelTurn(
-          String(p.sessionId || ""),
-          p.turnId,
-          typeof p.timeoutMs === "number" ? p.timeoutMs : 4000,
-        );
-      }
-      case "harness.lease.acquire": {
-        const rt = this.requireProject(projectId);
-        return rt.harness.acquireLease(String(p.sessionId || ""), conn.clientId);
-      }
-      case "harness.lease.release": {
-        const rt = this.requireProject(projectId);
-        return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
-      }
-      case "harness.events.subscribe": {
-        const rt = this.requireProject(projectId);
-        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
-        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
-          filterSession && ev.sessionId !== filterSession
-            ? null
-            : { topic: "harness.event", provisional: true, payload: ev },
-        );
-        return { streamId };
-      }
-      case "harness.wire.read": {
-        const rt = this.requireProject(projectId);
-        return {
-          records: rt.harness.readWire(String(p.sessionId || ""), Number(p.afterSeq ?? 0), Number(p.limit ?? 200)),
-        };
-      }
-      case "harness.wire.subscribe": {
-        const rt = this.requireProject(projectId);
-        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
-        const streamId = subscribeAfterAnswer(conn, rt.harnessWireSubs, (rec: WireRecord) =>
-          filterSession && rec.sessionId !== filterSession
-            ? null
-            : { topic: "harness.wire", provisional: true, payload: rec },
-        );
-        return { streamId };
       }
       default:
         throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
