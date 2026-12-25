@@ -124,7 +124,8 @@ async function startTransport(t: TestContext, kind: "acp" | "codex") {
 
 const message = (fields: object) => JSON.stringify({ jsonrpc: "2.0", ...fields });
 const update = (fields: object) => message({ method: "session/update", params: { update: fields } });
-const permission = (toolCall: unknown, options: unknown = []) =>
+const OPTIONS = ["allow_once", "allow_always", "reject_once"].map(kind => ({ kind, optionId: kind }));
+const permission = (toolCall: unknown, options: unknown = OPTIONS) =>
   message({ id: "p", method: "session/request_permission", params: { toolCall, options } });
 const codexApproval = (params: unknown) =>
   message({ id: "p", method: "item/commandExecution/requestApproval", params });

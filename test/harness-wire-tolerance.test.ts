@@ -181,10 +181,12 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
 
   const { opts, rec } = turnOptions(["allow-once", "allow-once", "allow-session"]);
   const res = await acp.runTurn(opts);
+  const error = "The agent offers no one-time permission, so its request was refused";
   assert.deepEqual(res, {
-    outcome: "completed",
+    outcome: "failed",
     text: "Hi",
     usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: 9 },
+    error,
   });
 
   const [toolCall1, toolCall2] = rec.events.filter(e => e.type === "tool.call");
@@ -210,7 +212,7 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
         turnId: "t1",
         usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: 9 },
       },
-      { type: "turn.completed", sessionId: "s1", turnId: "t1", outcome: "completed", text: "Hi" },
+      { type: "turn.completed", sessionId: "s1", turnId: "t1", outcome: "failed", text: "Hi", error },
     ],
   );
 
@@ -222,10 +224,9 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
       { toolName: "Write", summary: "Write" },
     ],
   );
-  assert.deepEqual(replyTo(rec.wireOut, "p1"), {
-    result: { outcome: { outcome: "selected", optionId: "allow_once" } },
-  });
-  assert.deepEqual(replyTo(rec.wireOut, "p2"), { result: { outcome: { outcome: "selected", optionId: "o4" } } });
+  // Neither offers a readable option to allow it once, and nothing else is selected in its place.
+  assert.deepEqual(replyTo(rec.wireOut, "p1"), { result: { outcome: { outcome: "cancelled" } } });
+  assert.deepEqual(replyTo(rec.wireOut, "p2"), { result: { outcome: { outcome: "cancelled" } } });
   assert.deepEqual(replyTo(rec.wireOut, "p3"), { result: { outcome: { outcome: "selected", optionId: "aa" } } });
   assert.deepEqual(replyTo(rec.wireOut, 9), {
     error: { code: -32601, message: "Client does not support method x/y" },
