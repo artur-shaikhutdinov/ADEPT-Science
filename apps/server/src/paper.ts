@@ -9,10 +9,12 @@ import { z } from "zod";
 import { canonical, digest, ServiceError, publicationEvents } from "../../../packages/contracts/src/index.ts";
 import {
   bindingInput,
+  canonicalLocator,
   documentInput,
   sourceInput,
   logical,
   equationLabels,
+  formatCitation,
   manuscriptTree,
   scan,
   type ManuscriptBinding as Binding,
@@ -345,7 +347,8 @@ export function paperRpc(
     // confirmReading has an `old` source: the action check above fails without one.
     const src = method === "citation.confirmReading" && old ? data(old) : { ...sourceInput.parse(p.source), read: [] };
     if (duplicateSource(project, [...sources.values()], id, src)) conflict();
-    if (method === "citation.confirmReading") src.read.push(z.string().trim().min(1).parse(p.locator));
+    if (method === "citation.confirmReading")
+      src.read.push(canonicalLocator(z.string().trim().min(1).parse(p.locator)));
     return save(
       method === "citation.confirmReading" ? "CitationReadingConfirmed" : "CitationRevisionRecorded",
       "citation",
@@ -455,6 +458,8 @@ export function paperRpc(
             : "Table";
       captions.set(t.key, label + " " + ++counters[t.type]);
     }
+    // Older versions stored a page in the language of the interface. Those records stay as they are: every comparison of
+    // two locators uses the canonical form.
     const verifiedLocators = new Map<number, { key: string; locator: string; at: number; digest: string }>();
     const readings = new Map<string, Set<string>>();
     for (const t of tokens) {
@@ -462,11 +467,12 @@ export function paperRpc(
       const head = byKey.get(t.key);
       const hash = doc.sources[t.key];
       if (!head || !hash || head.data.digest !== hash) continue;
-      if (!readings.has(hash)) readings.set(hash, new Set(data(head).read));
-      if (readings.get(hash)?.has(t.locator))
+      if (!readings.has(hash)) readings.set(hash, new Set((data(head).read ?? []).map(canonicalLocator)));
+      const locator = canonicalLocator(t.locator);
+      if (readings.get(hash)?.has(locator))
         verifiedLocators.set(t.at, {
           key: t.key,
-          locator: t.locator,
+          locator,
           at: t.at,
           digest: hash,
         });
@@ -485,7 +491,7 @@ export function paperRpc(
             !active ||
             !source ||
             active.digest !== source.digest ||
-            active.locator !== source.locator ||
+            active.locator !== canonicalLocator(source.locator) ||
             active.key !== source.key
           )
             issue("UNBOUND_NUMBER");
@@ -556,6 +562,7 @@ export function paperRpc(
         else value = t.type === "equation" ? "\\tag{" + number + "}" : "(" + number + ")";
       } else if (t.type === "placeholder") issue("PLACEHOLDER");
       else if (t.type === "cite") {
+        value = formatCitation(t, doc.language);
         const e = byKey.get(t.key);
         if (!e) issue("UNRESOLVED_CITATION");
         else if (doc.sources[t.key] !== e.data.digest) issue("CITATION_CONFLICT");
@@ -938,7 +945,8 @@ function publish(project: Project, view: PaperView, p: RpcParams, compiled?: Com
       }
     }
     for (const b of view.bindings) {
-      if (!view.resolved.some(r => r.key === b.key && r.value !== r.raw)) continue;
+      // A citation can have the key of a binding, and its value differs from the source text when its page is translated.
+      if (!view.resolved.some(r => r.type !== "cite" && r.key === b.key && r.value !== r.raw)) continue;
       const a = project.results.get(b.attemptId)?.artifacts.find(x => x.artifactId === b.artifactId);
       if (!a || a.digest !== b.artifactDigest) continue;
       if (a.kind === "figure") {

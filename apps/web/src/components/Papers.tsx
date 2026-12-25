@@ -10,6 +10,7 @@ import {
   templates,
   manuscriptTree,
   displayFormula,
+  formatLocator,
   previewSource,
   manuscriptOutline,
   templateNames,
@@ -642,7 +643,8 @@ export function Editor({ desk: d }: { desk: any }) {
   const deferredText = React.useDeferredValue(text);
   const outline = React.useMemo(() => manuscriptOutline(deferredText), [deferredText]);
   if (!v) return <p>{err || "…"}</p>;
-  const preview = mode === "preview" || mode === "both" ? previewSource(deferredText, v.resolved, outline.tokens) : "";
+  const preview =
+    mode === "preview" || mode === "both" ? previewSource(deferredText, v.resolved, outline.tokens, v.language) : "";
   return (
     <section className="paper-editor" data-testid="paper-editor">
       <div className="p-actions">
@@ -856,6 +858,7 @@ export function Editor({ desk: d }: { desk: any }) {
         projectId={d.pid}
         rpc={rpc}
         t={t}
+        locale={d.locale}
         refresh={() => {
           if (latest.current === v.text) void load();
         }}
@@ -985,7 +988,7 @@ export function Editor({ desk: d }: { desk: any }) {
                 <option value="">{t("paper.linkToCitation")}</option>
                 {v.verifiedLocators.map((s: any) => (
                   <option key={s.at} value={s.at}>
-                    @{s.key} · {s.locator} · {s.at}
+                    @{s.key} · {formatLocator(s.locator, d.locale)} · {s.at}
                   </option>
                 ))}
               </select>

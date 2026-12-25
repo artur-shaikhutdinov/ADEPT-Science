@@ -921,7 +921,6 @@
   "paper.insertCitation": "Вставить ссылку",
   "paper.confirmReading": "Подтверждаю прочтение",
   "paper.closePdf": "Закрыть PDF",
-  "paper.pageLocator": "с. {page}",
   "paper.pdfPassword": "PDF защищён паролем",
   "paper.pdfDigestMismatch": "PDF не совпадает со своим SHA-256",
   "paper.pdfTooLarge": "PDF превышает предел просмотра 64 МиБ",

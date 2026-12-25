@@ -221,6 +221,58 @@ try {
     await win.state(s => s.paperEditor?.includes("rev 3"), "commit reviewed draft");
     assert.equal((await rpc("manuscript.document.get", { manuscriptId })).text, "Reviewed merged text");
     console.log("PASS concurrent draft conflict and manual merge");
+    // Issue #124: a page confirmed in the Russian interface counts for a citation inserted in the English one.
+    const pagedPdf = path.join(dir, "paged.pdf");
+    fs.writeFileSync(pagedPdf, pdfFixture());
+    await rpc("citation.create", {
+      citationId: "paged",
+      expectedRevision: 0,
+      source: { title: "Paged source", citeKey: "paged" },
+      requestId: "paged-source",
+    });
+    await rpc("library.attachment.import", {
+      citationId: "paged",
+      expectedRevision: 1,
+      file: pagedPdf,
+      requestId: "paged-pdf",
+    });
+    const language = async (locale: "en" | "ru") => {
+      // The language buttons are in the left rail, which is closed on a small display.
+      const { leftRailVisible } = await win.run("read");
+      if (!leftRailVisible) await win.run("click", "toggle-left-rail");
+      await win.state(s => s.leftRailVisible, "left rail for the language");
+      await win.run("click", "lang-" + locale);
+      if (!leftRailVisible) await win.run("click", "toggle-left-rail");
+    };
+    await language("ru");
+    await win.run("type", { id: "paper-library-search", value: "paged" });
+    await win.state(
+      s => s.library.sources.join() === "Paged source" && s.library.confirm?.startsWith("Подтверждаю"),
+      "paged source in RU",
+    );
+    await win.run("click", "paper-attachments");
+    await win.state(s => s.pdfFiles === 1, "PDF of the paged source");
+    await win.run("click", "paper-open-pdf");
+    await win.state(s => s.pdfPages === 1 && !s.pdfError, "readable PDF");
+    await win.run("click", "paper-use-page");
+    await win.state(s => s.library.locator === "с. 1" && s.library.confirm.endsWith(" с. 1"), "page in Russian");
+    await win.run("click", "paper-confirm-reading");
+    await win.state(s => s.library.locator === "с. 1" && !s.library.canConfirm, "reading confirmed in RU");
+    await language("en");
+    await win.state(s => s.library.confirm?.startsWith("I have read"), "English interface");
+    await win.run("click", "paper-use-page");
+    const inEnglish = await win.state(s => s.library.locator === "p. 1", "page in English");
+    assert.equal(inEnglish.library.confirm, "I have read this passage p. 1");
+    assert.equal(inEnglish.library.canConfirm, false, "the reading confirmed in Russian counts in English");
+    await win.run("click", "paper-insert-citation");
+    await win.state(s => s.paperEditor?.includes("[@paged, p. 1]"), "inserted citation");
+    await win.run("click", "paper-save");
+    await win.state(s => s.paperEditor?.includes("rev 4"), "save the citation");
+    const cited = await rpc("manuscript.document.get", { manuscriptId });
+    assert.deepEqual(cited.issues, [], "no UNREAD_SOURCE");
+    assert.ok(cited.text.includes("[@paged, p. 1]"));
+    assert.deepEqual((await rpc("citation.get", { citationId: "paged" })).read, ["p. 1"]);
+    console.log("PASS page confirmed in RU counts for a citation inserted in EN");
     await win.state(s => s.paperTasks.includes("citation"), "citation in other project");
     await win.run("clickSelector", '[data-paper-group="citation"] button');
     const opened = await win.state(s => s.paperEditor?.includes("3.14159"), "open correct document from other project");
