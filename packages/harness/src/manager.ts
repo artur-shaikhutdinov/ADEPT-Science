@@ -35,6 +35,7 @@ import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
 import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
+import { createReviewFolder, withoutProjectPath, type ReviewFolder } from "./review-folder.ts";
 import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
@@ -94,8 +95,12 @@ type LiveSession = {
   turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
   steering: boolean;
   allowSessionApproved: boolean;
-  mcpConfigPath: string;
-  playbookPath: string;
+  /** Set once the session is being closed: it takes no more turns. */
+  closing?: Promise<void>;
+  /** Where a blind reviewer works; deleted with its session. */
+  reviewFolder: ReviewFolder | null;
+  mcpConfigPath: string | null;
+  playbookPath: string | null;
 };
 
 export type StartSessionInput = {
@@ -261,6 +266,16 @@ export type SendTurnInput = {
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
 };
+
+/** How long an agent may take to end a cancelled turn by itself, and how long a turn may take to end after its agent. */
+const TURN_END_LIMIT_MS = 2000;
+
+/** Waits until `work` has ended, well or not, but no longer than `limitMs`. */
+async function ended(work: Promise<unknown>, limitMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work.catch(() => {}), new Promise(resolve => (timer = setTimeout(resolve, limitMs)))]);
+  clearTimeout(timer);
+}
 
 /** The only kinds that the Plan Gate lets pass. It holds all others, and requests without a kind. */
 const NON_MUTATING_KINDS: ReadonlySet<ToolKind> = new Set(["read", "search", "think"]);
@@ -613,6 +628,18 @@ export class HarnessManager {
 
   async startSession(input: StartSessionInput) {
     this.project.assertHealthy();
+    if (!input.isBlindReview) return this.launchSession(input, null);
+    const folder = createReviewFolder(this.project.root);
+    try {
+      return await this.launchSession(input, folder);
+    } catch (err) {
+      await folder.remove();
+      throw err;
+    }
+  }
+
+  /** With a `reviewFolder` the agent is a blind reviewer: it works there, and nothing that it gets names the project. */
+  private async launchSession(input: StartSessionInput, reviewFolder: ReviewFolder | null) {
     const profile = this.profiles.get(input.profileId);
     if (!profile) {
       throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
@@ -621,7 +648,7 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const rawPermissionMode = input.isBlindReview
+    const rawPermissionMode = reviewFolder
       ? "supervised"
       : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
     const permissionMode = validatePermissionMode(rawPermissionMode);
@@ -655,15 +682,15 @@ export class HarnessManager {
     }
 
     const sourceEnv = this.probeEnv.env ?? process.env;
-    const { env, secretValues: profileSecrets } = buildHarnessEnv(
-      profile,
-      resolvedBin,
-      sourceEnv,
-      this.keychain,
-      policy,
-    );
-    const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
-    const playbookPath = materializePlaybook(this.project.root);
+    const homeDir = this.probeEnv.homeDir ?? os.homedir();
+    const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, policy);
+    const profileSecrets = built.secretValues;
+    const env = reviewFolder ? withoutProjectPath(built.env, this.project.root, homeDir) : built.env;
+    // Both are files in the project, and the MCP server reads the project.
+    const mcp = reviewFolder
+      ? { configPath: null, servers: [] }
+      : materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
+    const playbookPath = reviewFolder ? null : materializePlaybook(this.project.root);
 
     const mcpEnvSecrets: string[] = [];
     for (const srv of mcp.servers) {
@@ -676,8 +703,7 @@ export class HarnessManager {
     const secretValues = [...new Set([...profileSecrets, ...mcpEnvSecrets])];
 
     const requestId = input.requestId || `session/${sessionId}/start`;
-    const cwd = path.resolve(input.cwd ?? this.project.root);
-    const homeDir = this.probeEnv.homeDir ?? os.homedir();
+    const cwd = reviewFolder?.dir ?? path.resolve(input.cwd ?? this.project.root);
     const accountKey = profile.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
     const manualModelPin = Boolean(input.model && input.model.trim());
     const profileDefaultModel = policy?.profileModelDefaults?.[profile.id]?.defaultModel ?? null;
@@ -693,6 +719,8 @@ export class HarnessManager {
     const wireSeqRef = { seq: 0 };
 
     const createAndStartTransport = async (overrideModel: string | null, strictPin = false) => {
+      const live = this.sessions.get(sessionId);
+      if (live?.closing) throw new Error("Session is being closed");
       let tr: HarnessTransportHandle;
       if (probe.effectiveTransport === "codex-app-server") {
         tr = new CodexAppServerTransport(resolvedBin, execArgs, env);
@@ -701,12 +729,14 @@ export class HarnessManager {
       } else {
         tr = new AcpTransport(resolvedBin, execArgs, env);
       }
+      // Closing the session must end a restarted agent also while it starts.
+      if (live) live.transport = tr;
       try {
         // An agent that is restarted for another model gets the mode the session has now.
-        const mode = this.sessions.get(sessionId)?.permissionMode ?? permissionMode;
+        const mode = live?.permissionMode ?? permissionMode;
         const started = await tr.start(cwd, overrideModel, mode, {
           mcpServers: mcp.servers,
-          mcpConfigPath: mcp.configPath,
+          ...(mcp.configPath ? { mcpConfigPath: mcp.configPath } : {}),
           ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
           strictModelPin: strictPin,
           onWire: (dir, pkt) =>
@@ -776,6 +806,7 @@ export class HarnessManager {
       turnQueue: [],
       steering: false,
       allowSessionApproved: false,
+      reviewFolder,
       mcpConfigPath: mcp.configPath,
       playbookPath,
     };
@@ -836,12 +867,18 @@ export class HarnessManager {
     };
   }
 
+  /** The session for a new turn. */
+  private openSession(sessionId: string): LiveSession {
+    const live = this.sessions.get(sessionId);
+    if (!live || live.closing) {
+      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + sessionId);
+    }
+    return live;
+  }
+
   async sendTurn(input: SendTurnInput) {
     this.project.assertHealthy();
-    const live = this.sessions.get(input.sessionId);
-    if (!live) {
-      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + input.sessionId);
-    }
+    const live = this.openSession(input.sessionId);
     if (live.activeTurnId) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Session already has an active turn: " + live.activeTurnId);
     }
@@ -1084,7 +1121,7 @@ export class HarnessManager {
             try {
               await live.transport.close().catch(() => {});
               const restarted = await live.transportFactory(alt, false);
-              live.transport = restarted.transport;
+              if (live.closing) throw new Error("Session is being closed");
               live.remoteSessionId = restarted.remoteSessionId;
               live.effectiveModel = restarted.resolvedModel || alt;
               live.modelSelectionVerified = Boolean(restarted.modelSelectionVerified);
@@ -1351,10 +1388,7 @@ export class HarnessManager {
   }
 
   async queueTurn(input: SendTurnInput) {
-    const live = this.sessions.get(input.sessionId);
-    if (!live) {
-      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + input.sessionId);
-    }
+    const live = this.openSession(input.sessionId);
     if (!live.activeTurnId) {
       return await this.sendTurn(input);
     }
@@ -1384,10 +1418,7 @@ export class HarnessManager {
   }
 
   async steerTurn(input: SendTurnInput) {
-    const live = this.sessions.get(input.sessionId);
-    if (!live) {
-      throw new ServiceError("HARNESS_UNAVAILABLE", "No active live session: " + input.sessionId);
-    }
+    const live = this.openSession(input.sessionId);
     live.steering = true;
     try {
       if (live.activeTurnId) {
@@ -1730,11 +1761,38 @@ export class HarnessManager {
     return out;
   }
 
+  /**
+   * Closes a session that is no longer needed and waits for the end of its agent. A turn that still runs is cancelled. The
+   * journal and the wire log keep the session.
+   */
+  async closeSession(sessionId: string): Promise<void> {
+    const live = this.sessions.get(sessionId);
+    if (live) await (live.closing ??= this.endSession(live, "Session closed", true));
+  }
+
+  private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
+    const { sessionId } = live;
+    live.turnQueue.length = 0;
+    this.revokePendingApprovals({ sessionId }, reason);
+    if (cancelTurn && live.activeTurnId && live.activeTurnPromise) {
+      // Only the end of the turn counts: an agent that hangs never confirms the cancel.
+      live.transport.cancelTurn(live.activeTurnId).catch(() => {});
+      await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
+    }
+    await live.transport.close().catch(() => {});
+    // Without its agent the turn ends too, and the journal must get that before the project closes.
+    if (live.activeTurnPromise) await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
+    // What the agent has asked for in the meantime.
+    this.revokePendingApprovals({ sessionId }, reason);
+    await live.reviewFolder?.remove();
+    this.sessions.delete(sessionId);
+    this.leases.delete(sessionId);
+  }
+
   async closeAll() {
     this.revokePendingApprovals({}, "Project closing");
     for (const live of this.sessions.values()) {
-      await live.transport.close().catch(() => {});
+      await (live.closing ??= this.endSession(live, "Project closing", false));
     }
-    this.sessions.clear();
   }
 }

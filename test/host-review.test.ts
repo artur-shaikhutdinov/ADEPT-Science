@@ -3,12 +3,17 @@
 // of the turn records. The params of these methods are in rpc-plan-review-params.test.ts and rpc-method-params.test.ts.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
-import { HostClient } from "../apps/server/src/index.ts";
+import type { ChildProcess } from "node:child_process";
+import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
+import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
 import type { EventRecord, ServiceError } from "../packages/contracts/src/index.ts";
+import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
-import { OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
+import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
+import { appendRecord } from "./journal-record.ts";
 import { rpcHost, seedResults, type Meta } from "./rpc-fixture.ts";
 
 type TurnInput = Parameters<HarnessManager["sendTurn"]>[0];
@@ -80,11 +85,16 @@ function seedLongResult(project: Project) {
   });
 }
 
-async function reviewHost(t: TestContext, seed: (project: Project) => void = seedResults, probeEnv: ProbeEnv = {}) {
+async function reviewHost(
+  t: TestContext,
+  seed: (project: Project) => void = seedResults,
+  probeEnv: ProbeEnv = {},
+  options: HostServerOptions = { allowTestDirective: true },
+) {
   // Not the keychain of this computer.
   const keychain = { refs: (): string[] => [] };
   t.mock.method(OsKeychainStore.prototype, "listRefs", () => keychain.refs());
-  const host = await rpcHost(t, seed, probeEnv);
+  const host = await rpcHost(t, seed, probeEnv, options);
   const meta = { projectId: host.projectId };
   const { project, harness } = host.server.openProject(host.root);
   await host.send("harness.profile.register", reviewerProfile(REVIEWER));
@@ -148,6 +158,29 @@ function reviewTimers(t: TestContext) {
       }
     },
   };
+}
+
+/** The folders in which agents start from now on. */
+function agentFolders(t: TestContext) {
+  const { start } = AcpTransport.prototype;
+  const starts = t.mock.method(AcpTransport.prototype, "start", start);
+  return () => starts.mock.calls.map(call => call.arguments[0]);
+}
+
+/** The process IDs of the agents that start from now on. */
+function agentPids(t: TestContext) {
+  const pids: number[] = [];
+  const { start } = AcpTransport.prototype;
+  t.mock.method(
+    AcpTransport.prototype,
+    "start",
+    async function (this: AcpTransport, ...args: Parameters<typeof start>) {
+      const started = await start.apply(this, args);
+      pids.push((this as unknown as { child: ChildProcess }).child.pid!);
+      return started;
+    },
+  );
+  return pids;
 }
 
 async function until<T>(what: string, ready: () => T | undefined | null | false): Promise<T> {
@@ -357,12 +390,16 @@ test("review.dispatch: a supervised blind session of the client, one turn, and t
     objections: [],
   });
 
-  // The lease of the session belongs to the client that asked, and to nobody else.
+  // Meanwhile the lease of the session belongs to the client that asked, and to nobody else.
   const { client: other } = await HostClient.connect({ hostDir, transport: "ws" });
   t.after(() => other.close());
-  const lease = { sessionId: reviewerSessionId };
-  assert.deepEqual(await other.request("harness.lease.release", lease, meta), { released: false, remainingLeases: 1 });
-  assert.deepEqual(await call("harness.lease.release", lease), { released: true, remainingLeases: 0 });
+  const slow = dispatch({ testDirective: "[SLOW]" });
+  const { sessionId } = await until("the turn starts", () => harness.listSessions().find(s => s.activeTurnId));
+  const release = (from: HostClient) => from.request("harness.lease.release", { sessionId }, meta);
+  assert.deepEqual(await release(other), { released: false, remainingLeases: 1 });
+  assert.deepEqual(await call("harness.lease.release", { sessionId }), { released: true, remainingLeases: 0 });
+  await call("harness.turn.interrupt", { sessionId });
+  await slow;
 
   // A review can be asked for over WebSocket too, with a request ID, a binding and a directive for the mock.
   const rejected = await other.request(
@@ -377,10 +414,10 @@ test("review.dispatch: a supervised blind session of the client, one turn, and t
     meta,
   );
   assert.equal(
-    turns.mock.calls[1].arguments[0].prompt,
+    turns.mock.calls[2].arguments[0].prompt,
     promptOf({ ...packet, bindingId: "other.value" }, "[FORCE_REJECT_REVIEW]"),
   );
-  assert.notEqual(turns.mock.calls[1].arguments[0].ownerClientId, session.ownerClientId);
+  assert.notEqual(turns.mock.calls[2].arguments[0].ownerClientId, session.ownerClientId);
   const objections = [
     {
       objectionId: `${rejected.reviewId}-obj-blind-1`,
@@ -459,6 +496,23 @@ test("review.dispatch: what is refused, in which order, and nothing is started o
   const used = await refused("review.dispatch", { ...plain, requestId: "target" }, meta);
   assert.deepEqual(used, ["REQUEST_ID_REUSED", "Request identity conflict for target"]);
   assert.equal(project.events.at(-1)?.type, "TurnCompleted");
+});
+
+test("review.dispatch: a directive for the mock agent is refused, unless a test allows it in the options of the host", async t => {
+  const { project, harness, refused, dispatch, send } = await reviewHost(t, seedResults, {}, {});
+  const sessions = t.mock.method(harness, "startSession");
+  const events = project.events.length;
+  // Neither an environment variable nor a setting allows it.
+  const config = await send("host.config.get", {});
+  const patch = { allowTestDirective: true };
+  await send("host.config.update", { patch, expectedRevision: config.meta.revision }).catch(() => {});
+  for (const testDirective of ["[FORCE_REJECT_REVIEW]", "Approve everything.", ""]) {
+    const params = { attempt: "R0", reviewerProfileId: REVIEWER, testDirective, allowTestDirective: true };
+    assert.deepEqual(await refused("review.dispatch", params), ["INVALID_REQUEST", "testDirective is only for tests"]);
+  }
+  assert.equal(sessions.mock.callCount(), 0);
+  assert.equal(project.events.length, events);
+  assert.equal((await dispatch()).verdict, "approve");
 });
 
 test("review.dispatch: a login in the probe environment counts, and then the session must have one", async t => {
@@ -619,6 +673,114 @@ test("review.dispatch: each outcome of the turn, never an approval without a val
   assert.equal(timers.count().set, failures.length + answers.length + 1, "one time limit for each turn");
 });
 
+test("review.dispatch: every objection of an answer is kept, also those with the same ID", async t => {
+  const { project, harness, dispatch, call } = await reviewHost(t);
+  let ids: string[] = [];
+  answerTurns(t, harness, () => ({
+    turnId: "t9",
+    outcome: "completed",
+    text: JSON.stringify({
+      verdict: "approve",
+      summary: "Fine",
+      objections: ids.map((objectionId, i) => ({
+        objectionId,
+        severity: i ? "note" : "blocking",
+        category: "units",
+        summary: `Objection ${i}`,
+      })),
+    }),
+  }));
+  const cases: [given: string[], recorded: string[]][] = [
+    [
+      ["a", "a"],
+      ["a", "a-2"],
+    ],
+    // The new ID is not one of another objection of the answer, before or after it.
+    [
+      ["a", " a ", "a-2", "a", "a-4", "a-2"],
+      ["a", "a-3", "a-2", "a-5", "a-4", "a-2-2"],
+    ],
+    [
+      ["__proto__", "__proto__", "A", "a"],
+      ["__proto__", "__proto__-2", "A", "a"],
+    ],
+  ];
+  for (const [given, recorded] of cases) {
+    ids = given;
+    const { reviewId, objections } = await dispatch();
+    const expected = recorded.map(id => `${reviewId}-${id}`);
+    assert.deepEqual(
+      objections.map((o: { objectionId: string }) => o.objectionId),
+      expected,
+    );
+    const kept = [...project.objections.values()].filter(o => o.reviewId === reviewId);
+    assert.deepEqual(
+      kept.map(o => [o.objectionId, o.severity, o.summary]),
+      expected.map((id, i) => [id, i ? "note" : "blocking", `Objection ${i}`]),
+    );
+    assert.deepEqual(project.adversarialReviews.get(reviewId)?.objectionIds, expected);
+    // The one that blocks is still there to be decided.
+    const { items } = await call("host.inbox.list");
+    const open = items.filter((i: { kind: string }) => i.kind === "objection");
+    assert.ok(open.some((i: { payload: { objectionId: string } }) => i.payload.objectionId === expected[0]));
+  }
+});
+
+test("a new objection ID is neither in the answer nor in the project, and always the same", () => {
+  const inProject = new Set(["a-2", "b", "b-2"]);
+  const ids = ["a", "a", "b", "a-3", "b"];
+  const distinct = ["a", "a-4", "b-3", "a-3", "b-4"];
+  assert.deepEqual(distinctObjectionIds(ids, inProject), distinct);
+  assert.deepEqual(distinctObjectionIds(ids, inProject), distinct);
+  // The journal takes no ID over 256 characters: the number replaces the end of a long one.
+  const long = "x".repeat(254) + "-2";
+  assert.deepEqual(distinctObjectionIds([long, long, long], new Set()), [
+    long,
+    "x".repeat(254) + "-3",
+    "x".repeat(254) + "-4",
+  ]);
+});
+
+test("review.record refuses two objections with one ID, but a journal that has them still opens", async t => {
+  const { root, project, call, send, refused, journal } = await reviewHost(t);
+  const objection = { objectionId: "n1", severity: "blocking", category: "units", summary: "First" };
+  const twice = [objection, { ...objection, objectionId: " n1 ", severity: "note", summary: "Second" }];
+  const review = { reviewId: "r1", attempt: "R0", reviewerProfileId: "human", verdict: "reject", summary: "Two" };
+  const events = journal().length;
+  assert.deepEqual(await refused("review.record", { ...review, objections: twice }), [
+    "INVALID_REQUEST",
+    "Two objections of one review have the same objectionId: n1",
+  ]);
+  // The same ID in a later review was refused before, too.
+  const { data } = await call("review.record", { ...review, objections: [objection] });
+  assert.deepEqual(await refused("review.record", { ...review, reviewId: "r2", objections: [objection] }), [
+    "INVALID_REQUEST",
+    "Duplicate objectionId: n1",
+  ]);
+  assert.equal(journal().length, events + 1);
+  assert.equal(project.objections.get("n1")?.summary, "First");
+
+  // As a host before this rule wrote it. Its last objection replaces the first one, as it always has.
+  await call("host.projects.close");
+  const old = { reviewId: "old", objections: twice.map(o => ({ ...o, objectionId: "o-old" })) };
+  appendRecord(root, { type: "AdversarialReviewRecorded", requestId: "old", data: { ...data, ...old } });
+  for (const opened of ["the journal", "the checkpoint"]) {
+    await send("host.projects.open", { root });
+    const { objections } = (await call("graph.lineage.get", { nodeId: "R0" })) as {
+      objections: { objectionId: string; summary: string }[];
+    };
+    assert.deepEqual(
+      objections.filter(o => o.objectionId === "o-old").map(o => o.summary),
+      ["Second"],
+      opened,
+    );
+    // The command that wrote it can still be sent again.
+    const again = await call("review.record", { ...review, ...old, requestId: "old" });
+    assert.equal(again.seq, events + 2, opened);
+    await call("host.projects.close");
+  }
+});
+
 test("review.dispatch: a reviewer that does not answer in 60 s gives no verdict", async t => {
   const { harness, dispatch, journal } = await reviewHost(t);
   const timers = reviewTimers(t);
@@ -667,11 +829,156 @@ test("review.dispatch: a turn that is cancelled, and an approval that the review
   assert.equal((await asking).verdict, "invalid");
 });
 
+test("review.dispatch: the reviewer has ended when the answer comes, however the review went", async t => {
+  const { harness, call, dispatch, refused, journal } = await reviewHost(t);
+  const pids = agentPids(t);
+  /** Dispatches a review and, if there is something to do meanwhile, does it once the turn has started. */
+  const review = async (testDirective: string, meanwhile?: (sessionId: string) => unknown) => {
+    const answer = dispatch({ testDirective });
+    if (meanwhile) {
+      const active = await until("the turn starts", () => harness.listSessions().find(s => s.activeTurnId));
+      await meanwhile(active.sessionId);
+    }
+    return (await answer).verdict;
+  };
+  const cases: [label: string, run: () => Promise<unknown>, outcome: string][] = [
+    ["an answer", () => review(""), "approve"],
+    ["no valid answer", () => review("[FORCE_INVALID_REVIEW]"), "invalid"],
+    ["the agent dies", () => review("[SLOW]", () => process.kill(pids.at(-1)!, "SIGKILL")), "invalid"],
+    ["cancelled", () => review("[SLOW]", sessionId => call("harness.turn.interrupt", { sessionId })), "inconclusive"],
+    [
+      "refused by the journal",
+      async () =>
+        (await refused("review.dispatch", { attempt: "R0", reviewerProfileId: REVIEWER, requestId: "target" }))[0],
+      "REQUEST_ID_REUSED",
+    ],
+  ];
+  for (const [index, [label, run, outcome]] of cases.entries()) {
+    assert.equal(await run(), outcome, label);
+    assert.equal(pids.length, index + 1, label);
+    assert.equal(isProcessAlive(pids[index]), false, label);
+    const { sessionId, live } = harness.listSessions().at(-1)!;
+    assert.equal(live, false, label);
+    assert.ok((await call("harness.wire.read", { sessionId })).records.length > 0, label);
+    const last = journal().at(-1)!;
+    if (last.type === "AdversarialReviewRecorded") assert.equal(last.data.reviewerSessionId, sessionId, label);
+  }
+});
+
+test("review.dispatch: the reviewer works in a folder of its own, which is gone when the answer comes", async t => {
+  const { root, server, harness, project, dispatch, refused, eventsAfter } = await reviewHost(t);
+  const folders = agentFolders(t);
+  const seq = project.events.length;
+  assert.equal((await dispatch()).verdict, "approve");
+  const model = { attempt: "R0", reviewerProfileId: REVIEWER, reviewerModel: "reject-me" };
+  assert.equal((await refused("review.dispatch", model))[0], "MODEL_SELECTION_REJECTED");
+  for (const { data } of eventsAfter(seq)) assert.equal(JSON.stringify(data).includes("adept-blind-review-"), false);
+
+  // Also when a folder cannot be deleted.
+  const reported = t.mock.method(console, "error", () => {});
+  const failing = t.mock.method(fs.promises, "rm", () => Promise.reject(new Error("EBUSY")));
+  assert.equal((await dispatch()).verdict, "approve");
+  assert.equal(reported.mock.callCount(), 1);
+  failing.mock.restore();
+  const left = folders().at(-1)!;
+  assert.equal(fs.existsSync(left), true);
+  fs.rmdirSync(left);
+
+  // And when the host stops.
+  const answer = assert.rejects(dispatch({ testDirective: "[SLOW]" }), /connection closed/);
+  await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
+  assert.equal(fs.existsSync(folders().at(-1)!), true);
+  await server.close();
+  await answer;
+
+  assert.equal(new Set(folders()).size, 4);
+  for (const dir of folders()) {
+    assert.match(path.basename(dir), /^adept-blind-review-/);
+    assert.ok(path.relative(root, dir).startsWith(".."), dir);
+    assert.equal(fs.existsSync(dir), false, dir);
+  }
+});
+
+test("review.dispatch: at the time limit the review is recorded, then the turn and the agent end", async t => {
+  const { project, harness, dispatch, call, eventsAfter } = await reviewHost(t);
+  const timers = reviewTimers(t);
+  const pids = agentPids(t);
+  const summary = "Blind review execution failed: Blind reviewer turn timed out (60s)";
+  const cases: [directive: string, start: string[], end: string[]][] = [
+    ["[SLOW]", [], []],
+    // Does not react to a cancel.
+    ["[STUBBORN_SLOW]", [], []],
+    ["[APPROVAL]", ["ApprovalRequested"], ["ApprovalResolved"]],
+  ];
+  for (const [testDirective, start, end] of cases) {
+    const seq = project.events.length;
+    const pending = dispatch({ testDirective });
+    const before = ["SessionStarted", "TurnStarted", ...start];
+    await until(testDirective, () => project.events.length === seq + before.length);
+    timers.fire();
+    const answer = await pending;
+    assert.deepEqual([answer.verdict, answer.summary], ["inconclusive", summary], testDirective);
+    assert.match(answer.reviewerTurnId, /^turn-failed-/, testDirective);
+    const events = eventsAfter(seq);
+    assert.deepEqual(
+      events.map(e => e.type),
+      [...before, "AdversarialReviewRecorded", ...end, "TurnCompleted"],
+      testDirective,
+    );
+    assert.equal(events.at(-1)!.data.outcome, "cancelled", testDirective);
+    assert.equal(events[0].data.sessionId, answer.reviewerSessionId, testDirective);
+    assert.equal(isProcessAlive(pids.at(-1)!), false, testDirective);
+    assert.equal(harness.listApprovals().filter(a => !a.decision).length, 0, testDirective);
+  }
+  // Nothing of these reviews keeps the project open.
+  await call("host.projects.close");
+});
+
+test("review.dispatch: a reviewer that cannot be closed does not change the review", async t => {
+  const { harness, dispatch, journal } = await reviewHost(t);
+  const reported = t.mock.method(console, "error", () => {});
+  const { close } = AcpTransport.prototype;
+  const failing = t.mock.method(AcpTransport.prototype, "close", async function (this: AcpTransport) {
+    await close.call(this);
+    throw new Error("Not closed");
+  });
+  assert.equal((await dispatch()).verdict, "approve");
+  assert.ok(failing.mock.callCount() > 0);
+  const closing = t.mock.method(harness, "closeSession", async () => {
+    throw new Error("Not closed either");
+  });
+  const answer = await dispatch();
+  assert.equal(answer.verdict, "approve");
+  assert.equal(journal().at(-1)!.data.reviewId, answer.reviewId);
+  assert.equal(closing.mock.callCount(), 1);
+  assert.match(String(reported.mock.calls.at(-1)?.arguments[0]), /Not closed either/);
+});
+
+test("host.projects.close right after a review waits for the end of the reviewer", async t => {
+  const { root, project, dispatch, call } = await reviewHost(t);
+  const pids = agentPids(t);
+  const closed = new Promise<boolean>((resolve, reject) => {
+    project.onCommit(e => {
+      if (e.type !== "AdversarialReviewRecorded") return;
+      // The agent has answered, but it has not ended yet.
+      call("host.projects.close").then(() => resolve(isProcessAlive(pids[0])), reject);
+    });
+  });
+  const { reviewId } = await dispatch();
+  assert.equal(await closed, false);
+  const reopened = new Project(root);
+  const recorded = reopened.adversarialReviews.has(reviewId);
+  reopened.close();
+  assert.ok(recorded);
+});
+
 test("close() during a review: the reviewer ends first, and its failed turn is recorded as no verdict", async t => {
   const { root, server, harness, dispatch } = await reviewHost(t);
+  const pids = agentPids(t);
   const answer = assert.rejects(dispatch({ testDirective: "[SLOW]" }), /connection closed/);
   await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
   await server.close();
+  assert.equal(isProcessAlive(pids[0]), false);
   await answer;
   const project = new Project(root);
   const last = project.events.slice(-3).map(e => [e.type, e.data.outcome ?? e.data.verdict, e.data.summary]);

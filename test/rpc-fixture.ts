@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { HostClient, HostServer } from "../apps/server/src/index.ts";
+import { HostClient, HostServer, type HostServerOptions } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import {
   isRpcMethod,
@@ -134,7 +134,12 @@ export function seedResults(project: Project) {
 }
 
 /** Opens a new project seeded by `seed` in a new host, which looks for agents and their logins in `probeEnv`. */
-export async function rpcHost(t: TestContext, seed: (project: Project) => void, probeEnv: ProbeEnv = {}) {
+export async function rpcHost(
+  t: TestContext,
+  seed: (project: Project) => void,
+  probeEnv: ProbeEnv = {},
+  options: HostServerOptions = {},
+) {
   // The real path: on macOS the temporary folder is behind a symlink, and a CLI started in it reports the real one.
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adept-rpc-params-")));
   const root = path.join(base, "proj");
@@ -143,7 +148,7 @@ export async function rpcHost(t: TestContext, seed: (project: Project) => void, 
   project.close();
 
   const hostDir = path.join(base, "host");
-  const server = new HostServer(hostDir, probeEnv);
+  const server = new HostServer(hostDir, probeEnv, options);
   await server.listen();
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   t.after(async () => {

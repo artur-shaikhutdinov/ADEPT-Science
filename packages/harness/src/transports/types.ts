@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import type {
   ApprovalDecision,
   McpServerConfig,
@@ -136,4 +137,39 @@ export function spawnHarnessProcess(
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
+}
+
+/**
+ * Ends an agent and waits until it is gone, but not without a limit. On Windows all that it has started ends with it: a CLI
+ * installed by npm is the child of a cmd.exe.
+ */
+export async function stopHarnessProcess(child: ChildProcess): Promise<void> {
+  try {
+    child.stdin?.end();
+  } catch {
+    // The stdin pipe may already be closed; the process is stopped below.
+  }
+  // On Linux and macOS an agent can ignore the first signal. Windows knows only the second kind.
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    const closed = once(child, "close");
+    if (process.platform === "win32" && child.pid) {
+      try {
+        spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+          stdio: "ignore",
+          timeout: 2000,
+          windowsHide: true,
+        });
+      } catch {
+        // The process may already have exited.
+      }
+    }
+    child.kill(signal);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([closed, new Promise(r => (timer = setTimeout(r, 1500)))]).catch(() => {});
+    clearTimeout(timer);
+  }
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
 }

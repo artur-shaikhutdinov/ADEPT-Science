@@ -1,0 +1,265 @@
+// Where a blind reviewer works: in a new, empty folder outside the project, and nothing that the host gives it names the
+// project. That is no sandbox: an agent that knows a path can still read it.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { defaultHostConfig, type HarnessProfile, type HarnessTransportKind } from "../packages/contracts/src/index.ts";
+import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
+import { createReviewFolder, withoutProjectPath } from "../packages/harness/src/review-folder.ts";
+import { Project } from "../packages/storage/src/index.ts";
+
+/** What an agent has seen of the world. */
+type Seen = {
+  cwd: string;
+  mode: number;
+  files: string[];
+  argv: string[];
+  env: Record<string, string>;
+  asked: unknown[];
+};
+
+// An agent for all three protocols. In the folder `seen` next to it, it writes down all that it was given. A prompt with
+// `LITTER` makes it leave files, folders and a link to the folder `outside` where it works.
+const AGENT = `
+import fs from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("curious-agent 1.0.0"); process.exit(0); }
+const home = path.dirname(process.argv[1]);
+const seen = {
+  cwd: process.cwd(),
+  mode: fs.statSync(".").mode & 0o777,
+  files: fs.readdirSync("."),
+  argv: process.argv.slice(2),
+  env: process.env,
+  asked: [],
+};
+const save = () => fs.writeFileSync(path.join(home, "seen", process.pid + ".json"), JSON.stringify(seen));
+const litter = text => {
+  if (!text.includes("LITTER")) return;
+  fs.mkdirSync("a/b", { recursive: true });
+  fs.writeFileSync("a/b/notes.txt", "x", { mode: 0o444 });
+  fs.symlinkSync(path.join(home, "outside"), "link", "junction");
+};
+const out = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+save();
+if (process.argv.includes("--print")) {
+  litter(process.argv.at(-1));
+  out({ type: "result", result: "done" });
+} else createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line);
+  seen.asked.push({ method, params });
+  save();
+  if (method === "session/new") out({ id, result: { sessionId: "s" } });
+  else if (method === "thread/start") out({ id, result: { thread: { id: "t" } } });
+  else if (method === "session/prompt") {
+    litter(params.prompt[0].text);
+    out({ id, result: { stopReason: "end_turn" } });
+  } else if (method === "turn/start") {
+    litter(params.input[0].text);
+    out({ id, result: { turn: { id: "1" } } });
+    out({ method: "turn/completed", params: { turn: { status: "completed" } } });
+  } else if (id != null) out({ id, result: {} });
+});
+`;
+
+const isWithin = (root: string, place: string) => {
+  const relative = path.relative(root, place);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+};
+
+/** All strings in `value`, also the keys. */
+const strings = (value: unknown): string[] =>
+  typeof value === "string"
+    ? [value]
+    : value && typeof value === "object"
+      ? Object.entries(value).flatMap(([key, entry]) => [key, ...strings(entry)])
+      : [];
+
+function setup(t: TestContext, transport: HarnessTransportKind) {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adept-blind-folder-")));
+  const home = path.join(base, "agent");
+  for (const name of ["seen", "outside"]) fs.mkdirSync(path.join(home, name), { recursive: true });
+  fs.writeFileSync(path.join(home, "outside", "keep.txt"), "keep");
+  const executable = path.join(home, "agent.mjs");
+  // Executable: on Linux and macOS a program without this bit counts as not installed.
+  fs.writeFileSync(executable, AGENT, { mode: 0o755 });
+  const root = path.join(base, "proj");
+  const project = new Project(root);
+  const profile: HarnessProfile = {
+    ...BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!,
+    id: "acp:curious",
+    transport,
+    executable,
+    arguments: transport === "stream-json" ? ["--print"] : [],
+    envRefs: [],
+  };
+  const store = { get: (id: string) => (id === profile.id ? profile : undefined), list: () => [profile] };
+  // As when the host was started from the project, in its virtual environment.
+  const env = {
+    ...process.env,
+    PATH: [path.join(root, "node_modules", ".bin"), process.env.PATH].join(path.delimiter),
+    VIRTUAL_ENV: path.join(root, ".venv"),
+    CONDA_PREFIX: path.join(base, "conda"),
+  };
+  const scienceMcpPath = path.join(base, "science-mcp.mjs");
+  fs.writeFileSync(scienceMcpPath, "");
+  const manager = new HarnessManager(
+    project,
+    store as unknown as ProfileStore,
+    { homeDir: base, env },
+    { scienceMcpPath, getPolicy: () => defaultHostConfig() },
+  );
+  t.after(async () => {
+    await manager.closeAll();
+    project.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+  });
+  /** One turn of a new session, and what its agent has seen. */
+  const run = async (isBlindReview: boolean, prompt = "Look around") => {
+    const { sessionId } = await manager.startSession({
+      profileId: profile.id,
+      allowUnverifiedAuth: true,
+      isBlindReview,
+      // Not for a blind review.
+      cwd: root,
+    });
+    const before = new Set(transport === "stream-json" ? fs.readdirSync(path.join(home, "seen")) : []);
+    const turn = await manager.sendTurn({ sessionId, prompt, awaitCompletion: true });
+    assert.equal("outcome" in turn && turn.outcome, "completed");
+    const file = fs.readdirSync(path.join(home, "seen")).find(name => !before.has(name))!;
+    const seen = JSON.parse(fs.readFileSync(path.join(home, "seen", file), "utf8")) as Seen;
+    fs.rmSync(path.join(home, "seen", file));
+    return { sessionId, seen };
+  };
+  return { base, home, root, manager, run };
+}
+
+for (const transport of ["acp", "codex-app-server", "stream-json"] as const) {
+  test(`${transport}: a blind reviewer starts in an empty folder, and nothing names the project`, async t => {
+    const { home, root, manager, run } = setup(t, transport);
+    const { sessionId, seen } = await run(true, "LITTER");
+    assert.deepEqual(seen.files, []);
+    assert.equal(isWithin(root, seen.cwd), false);
+    assert.equal(path.dirname(seen.cwd), fs.realpathSync.native(os.tmpdir()));
+    if (process.platform !== "win32") assert.equal(seen.mode, 0o700, "private to the user");
+    const named = strings(seen).filter(text => text.toLowerCase().includes(root.toLowerCase()));
+    assert.deepEqual(named, []);
+    assert.doesNotMatch(JSON.stringify(seen.asked), /adept-science"?,"command|ADEPT_PROJECT_ROOT/);
+    // The rest of the environment stays.
+    assert.ok(seen.env.CONDA_PREFIX);
+    assert.equal("VIRTUAL_ENV" in seen.env, false);
+    const pathOf = (env: NodeJS.ProcessEnv) => Object.entries(env).find(([key]) => /^path$/i.test(key))![1];
+    assert.equal(pathOf(seen.env), pathOf(process.env));
+    // The project gets no files for an agent that does not work there.
+    for (const name of ["mcp.json", "PLAYBOOK.md"]) assert.equal(fs.existsSync(path.join(root, ".adept", name)), false);
+
+    // What the agent left goes with its session, but not what it linked to.
+    assert.ok(fs.readdirSync(seen.cwd).includes("link"));
+    await manager.closeSession(sessionId);
+    assert.equal(fs.existsSync(seen.cwd), false);
+    assert.deepEqual(fs.readdirSync(path.join(home, "outside")), ["keep.txt"]);
+
+    // Two reviewers do not share a folder.
+    const [first, second] = [await run(true), await run(true)];
+    assert.notEqual(first.seen.cwd, second.seen.cwd);
+    assert.deepEqual(second.seen.files, []);
+
+    // Any other session works in the project, with its MCP server and playbook.
+    const author = await run(false);
+    assert.equal(author.seen.cwd, root);
+    assert.equal(author.seen.env.VIRTUAL_ENV, path.join(root, ".venv"));
+    if (transport === "acp") assert.match(JSON.stringify(author.seen.asked), /ADEPT_PROJECT_ROOT/);
+    for (const name of ["mcp.json", "PLAYBOOK.md"]) assert.ok(fs.existsSync(path.join(root, ".adept", name)), name);
+
+    await manager.closeAll();
+    for (const { seen: blind } of [first, second]) assert.equal(fs.existsSync(blind.cwd), false);
+    assert.ok(fs.existsSync(root));
+  });
+}
+
+test("the folder of a reviewer that does not start is removed", async t => {
+  const { home, manager } = setup(t, "acp");
+  const made = t.mock.method(fs, "mkdtempSync");
+  fs.writeFileSync(path.join(home, "agent.mjs"), "process.exit(1);", { mode: 0o755 });
+  await assert.rejects(
+    manager.startSession({ profileId: "acp:curious", allowUnverifiedAuth: true, isBlindReview: true }),
+  );
+  assert.equal(made.mock.callCount(), 1);
+  assert.equal(fs.existsSync(made.mock.calls[0].result as string), false);
+});
+
+test("a folder that cannot be deleted is reported and does not stop the end of the session", async t => {
+  const { manager, run } = setup(t, "acp");
+  const { sessionId, seen } = await run(true);
+  const reported = t.mock.method(console, "error", () => {});
+  const failing = t.mock.method(fs.promises, "rm", async () => {
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  });
+  await manager.closeSession(sessionId);
+  assert.equal(failing.mock.callCount(), 1);
+  assert.match(String(reported.mock.calls[0].arguments[0]), /EBUSY/);
+  assert.equal(manager.listSessions()[0].live, false);
+  failing.mock.restore();
+  fs.rmdirSync(seen.cwd);
+});
+
+test("only the folder that was created is deleted, not what has taken its place", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-blind-place-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const reported = t.mock.method(console, "error", () => {});
+  const precious = path.join(base, "precious");
+  fs.mkdirSync(precious);
+  fs.writeFileSync(path.join(precious, "keep.txt"), "keep");
+  const places: [label: string, put: (dir: string) => void, clear: (dir: string) => void][] = [
+    ["a link", dir => fs.symlinkSync(precious, dir, "junction"), dir => fs.unlinkSync(dir)],
+    ["another folder", dir => fs.renameSync(precious, dir), dir => fs.renameSync(dir, precious)],
+  ];
+  for (const [label, put, clear] of places) {
+    const folder = createReviewFolder(path.join(base, "proj"));
+    // Kept, so that the new folder cannot get the same number.
+    fs.renameSync(folder.dir, path.join(base, label));
+    put(folder.dir);
+    await folder.remove();
+    assert.deepEqual(fs.readdirSync(folder.dir), ["keep.txt"], label);
+    clear(folder.dir);
+  }
+  assert.equal(reported.mock.callCount(), places.length);
+  const gone = createReviewFolder(path.join(base, "proj"));
+  fs.rmdirSync(gone.dir);
+  await gone.remove();
+  assert.equal(reported.mock.callCount(), places.length, "nothing to delete is no error");
+});
+
+test("a temporary folder in the project is refused: a reviewer there would be in the project", () => {
+  for (const root of [os.tmpdir(), path.dirname(fs.realpathSync(os.tmpdir()))]) {
+    assert.throws(() => createReviewFolder(root), /temporary folder .* is in the project/);
+  }
+});
+
+test("withoutProjectPath removes what names the project and nothing else", () => {
+  const at = (...parts: string[]) => path.join(os.tmpdir(), ...parts);
+  const root = at("no such folder", "proj");
+  const { delimiter } = path;
+  const env = {
+    PATH: [at("bin"), path.join(root, "bin"), root, at("no such folder", "proj2")].join(delimiter),
+    VIRTUAL_ENV: root,
+    NODE_OPTIONS: `--require "${path.join(root, "hook.cjs")}"`,
+    NODE_EXTRA: `--import=${pathToFileURL(path.join(root, "hook.mjs"))}`,
+    CONDA_PREFIX: at("no such folder", "proj2"),
+    HOME: at("no such folder"),
+    LANG: "C",
+    ...(process.platform === "win32" ? { TERM: root.toUpperCase().replaceAll("\\", "/") + "/x" } : {}),
+  };
+  assert.deepEqual(withoutProjectPath(env, root, at("home")), {
+    PATH: [at("bin"), at("no such folder", "proj2")].join(delimiter),
+    CONDA_PREFIX: env.CONDA_PREFIX,
+    HOME: env.HOME,
+    LANG: "C",
+  });
+  // Every agent needs its home folder, so a project that contains it cannot be hidden.
+  assert.deepEqual(withoutProjectPath(env, root, path.join(root, "me")), env);
+});

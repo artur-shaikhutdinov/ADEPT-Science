@@ -1310,6 +1310,7 @@ export const reviewDispatchCommandSchema = z.object({
   reviewerProfileId: z.string().trim().min(1).max(128),
   reviewerModel: z.string().trim().max(256).nullable().optional(),
   expectedPacketDigest: sha256Schema.optional(),
+  /** For a mock agent. A host refuses it, unless a test has allowed it in the options of the host. */
   testDirective: z.string().max(128).optional(),
 });
 

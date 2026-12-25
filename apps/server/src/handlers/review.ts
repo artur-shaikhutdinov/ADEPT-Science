@@ -8,11 +8,17 @@ import {
   normalizeResultManifest,
   reviewObjectionInputSchema,
   ServiceError,
+  type HarnessProfile,
   type ReviewDispatchResult,
   type RpcParamsOf,
   type ScientificCheckIdentity,
 } from "../../../../packages/contracts/src/index.ts";
-import { probeHarnessProfile, type ProbeEnv, type ProfileStore } from "../../../../packages/harness/src/index.ts";
+import {
+  probeHarnessProfile,
+  type HarnessManager,
+  type ProbeEnv,
+  type ProfileStore,
+} from "../../../../packages/harness/src/index.ts";
 import type { Project } from "../../../../packages/storage/src/index.ts";
 import type { HostConfigStore } from "../config.ts";
 import type { HandlerClient, ProjectHost, RpcHandlers } from "./shared.ts";
@@ -24,6 +30,8 @@ export type ReviewHost = ProjectHost<"projectId" | "project" | "harness"> & {
   probeEnv: ProbeEnv;
   /** The names of the stored keys; empty when the keychain cannot be read. */
   getKeychainRefsSafe: () => Set<string>;
+  /** Only in tests. A directive is text of the client in the prompt of a reviewer that must be blind. */
+  allowTestDirective: boolean;
 };
 
 const blindReviewResponseSchema = z.object({
@@ -31,6 +39,24 @@ const blindReviewResponseSchema = z.object({
   summary: z.string().trim().min(1).max(8192),
   objections: z.array(reviewObjectionInputSchema).max(20).default([]),
 });
+
+/**
+ * The objection IDs of one answer, made different: the first objection with an ID keeps it, the next get `-2`, `-3` and so
+ * on. A new ID is not one that another objection has, in the answer or in the project.
+ */
+export function distinctObjectionIds(ids: string[], inProject: { has(id: string): boolean }): string[] {
+  const given = new Set(ids);
+  const used = new Set<string>();
+  return ids.map(id => {
+    let own = id;
+    for (let n = 2; used.has(own) || inProject.has(own) || (own !== id && given.has(own)); n++) {
+      // The journal takes up to 256 characters.
+      own = id.slice(0, 256 - `-${n}`.length) + `-${n}`;
+    }
+    used.add(own);
+    return own;
+  });
+}
 
 function extractFirstJsonObject(raw: string): unknown | null {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -86,12 +112,25 @@ function buildFrozenEvidencePacket(project: Project, attemptId: string, bindingI
   };
 }
 
+/** A review that can start: all checks have passed, and the reviewer's session is there. */
+type StartedReview = {
+  rt: ReturnType<ReviewHost["requireProject"]>;
+  conn: HandlerClient;
+  cmd: Omit<RpcParamsOf<"review.dispatch">, "reviewerProfileId">;
+  prof: HarnessProfile;
+  built: ReturnType<typeof buildFrozenEvidencePacket>;
+  sess: Awaited<ReturnType<HarnessManager["startSession"]>>;
+};
+
 export function reviewHandlers(host: ReviewHost) {
   async function dispatchReview(
     params: RpcParamsOf<"review.dispatch">,
     conn: HandlerClient,
   ): Promise<ReviewDispatchResult> {
     const rt = host.requireProject(params.projectId);
+    if (params.testDirective !== undefined && !host.allowTestDirective) {
+      throw new ServiceError("INVALID_REQUEST", "testDirective is only for tests");
+    }
     const cfg = host.config.get();
     const cmd = {
       ...params,
@@ -129,8 +168,6 @@ export function reviewHandlers(host: ReviewHost) {
         { expectedPacketDigest: cmd.expectedPacketDigest, currentPacketDigest: built.digest },
       );
     }
-    const evidencePacket = built.packet;
-    const evidencePacketDigest = built.digest;
 
     const sess = await rt.harness.startSession({
       profileId: prof.id,
@@ -140,7 +177,20 @@ export function reviewHandlers(host: ReviewHost) {
       ownerClientId: conn.clientId,
       allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
     });
+    try {
+      return await runReview({ rt, conn, cmd, prof, built, sess });
+    } finally {
+      // By now the review is in the journal, whatever happens to the reviewer. At the time limit its turn still runs.
+      await rt.harness.closeSession(sess.sessionId).catch((err: Error) => {
+        console.error("Blind reviewer could not be closed: " + err.message);
+      });
+    }
+  }
 
+  /** One turn of the reviewer, and the review that it gives, in the journal. */
+  async function runReview({ rt, conn, cmd, prof, built, sess }: StartedReview): Promise<ReviewDispatchResult> {
+    const evidencePacket = built.packet;
+    const evidencePacketDigest = built.digest;
     const blindPrompt = [
       "[ADEPT_BLIND_REVIEW]",
       ...(cmd.testDirective ? [cmd.testDirective] : []),
@@ -209,10 +259,12 @@ export function reviewHandlers(host: ReviewHost) {
         if (validated.success) {
           verdict = validated.data.verdict;
           summary = validated.data.summary;
-          objections = validated.data.objections.map((o, idx) => ({
-            ...o,
-            objectionId: `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`,
-          }));
+          // The project keeps one objection for each ID, so one that blocks could be lost behind a note.
+          const objectionIds = distinctObjectionIds(
+            validated.data.objections.map((o, idx) => `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`),
+            rt.project.objections,
+          );
+          objections = validated.data.objections.map((o, idx) => ({ ...o, objectionId: objectionIds[idx] }));
         } else {
           // Fail closed: malformed or unknown verdict is NEVER coerced to approve.
           verdict = "invalid";
