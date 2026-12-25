@@ -1,6 +1,6 @@
 import path from "node:path";
 import fs from "node:fs";
-import { Project } from "../../../packages/storage/src/index.ts";
+import { Project, writeSampleMarker } from "../../../packages/storage/src/index.ts";
 import { runOscillatorWorkflow, type ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { paperRpc } from "./paper.ts";
 import { sampleCalibration } from "./data.ts";
@@ -103,7 +103,7 @@ export async function paperLab(root: string, science: ScienceWorkerClient) {
         );
       }
       p.verify();
-      fs.writeFileSync(path.join(p.dir, marker), JSON.stringify({ kind, managedByHost: true, schema: 1 }));
+      writeSampleMarker(p, { kind, managedByHost: true, schema: 1 }, 0);
     } finally {
       p.close();
     }

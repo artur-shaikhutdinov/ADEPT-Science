@@ -91,9 +91,16 @@ export function publishFile(file: string, bytes: Buffer) {
   syncDir(path.dirname(file));
 }
 
-/** Marks a project as a sample that the host made, in `.adept/sample-project.json`. The journal does not know of it. */
-export function writeSampleMarker(project: Project, marker: { schema: number; kind: string; managedByHost: true }) {
-  fs.writeFileSync(path.join(project.dir, "sample-project.json"), JSON.stringify(marker, null, 2));
+/**
+ * Marks a project as a sample that the host made, in `.adept/sample-project.json`. The journal does not know of it.
+ * `indent` is that of the JSON; 0 puts it on one line.
+ */
+export function writeSampleMarker(
+  project: Project,
+  marker: { schema: number; kind: string; managedByHost: true },
+  indent = 2,
+) {
+  fs.writeFileSync(path.join(project.dir, "sample-project.json"), JSON.stringify(marker, null, indent));
 }
 
 function segmentFileName(index: number): string {

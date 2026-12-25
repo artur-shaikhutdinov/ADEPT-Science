@@ -211,6 +211,10 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
 });
 
 test("UX-01: gallery and manuscript send one preparing frame; concurrent opens share the result", async () => {
+  const markers = {
+    gallery: '{"schema":1,"kind":"scientific-artifact-gallery","managedByHost":true}',
+    manuscript: '{"kind":"linked-manuscript-lab","managedByHost":true,"schema":1}',
+  };
   await withHost("adept-ux01-gallery-", async client => {
     for (const kind of ["gallery", "manuscript"] as const) {
       const a = newProgressId();
@@ -225,6 +229,7 @@ test("UX-01: gallery and manuscript send one preparing frame; concurrent opens s
       cb.off();
       assert.equal(first.projectId, second.projectId, kind);
       assert.equal(first.root, second.root, kind);
+      assert.equal(fs.readFileSync(path.join(first.root, ".adept", "sample-project.json"), "utf8"), markers[kind]);
       assert.deepEqual(stages(ca.frames), ["preparing 0/1"], kind);
       // The joiner gets the replayed preparing frame: the same payload, not a made-up one.
       assert.deepEqual(payloads(cb.frames), payloads(ca.frames), kind);
