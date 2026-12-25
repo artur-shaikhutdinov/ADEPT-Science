@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import type { ApprovalDecision, HarnessProfile, NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
+import type { HarnessProfile, NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
 import {
   BUILTIN_HARNESS_PROFILES,
   discoverHarnessModels,
@@ -17,7 +17,7 @@ import {
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
-import type { ApprovalPromptRequest, TurnRunOptions } from "../packages/harness/src/transports/types.ts";
+import type { AgentDecision, ApprovalPromptRequest, TurnRunOptions } from "../packages/harness/src/transports/types.ts";
 
 // A stand-in vendor CLI. With `print` it writes those lines and exits; otherwise it answers JSON-RPC requests by
 // method: `before` lines, then the result or error reply (if any), then `after` lines. A number in a line list is a
@@ -86,7 +86,7 @@ type Recorded = {
   approvals: ApprovalPromptRequest[];
 };
 
-function turnOptions(decisions: ApprovalDecision[], prompt = "go"): { opts: TurnRunOptions; rec: Recorded } {
+function turnOptions(decisions: AgentDecision[], prompt = "go"): { opts: TurnRunOptions; rec: Recorded } {
   const rec: Recorded = { events: [], wireIn: [], wireOut: [], approvals: [] };
   const opts: TurnRunOptions = {
     sessionId: "s1",
@@ -179,7 +179,7 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
   assert.equal(started.resolvedModel, "m-a");
   assert.equal(started.modelSelectionVerified, true);
 
-  const { opts, rec } = turnOptions(["allow-once", "allow-once", "allow-session"]);
+  const { opts, rec } = turnOptions(["allow-once", "allow-once", "allow-once"]);
   const res = await acp.runTurn(opts);
   const error = "The agent offers no one-time permission, so its request was refused";
   assert.deepEqual(res, {
@@ -227,7 +227,7 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
   // Neither offers a readable option to allow it once, and nothing else is selected in its place.
   assert.deepEqual(replyTo(rec.wireOut, "p1"), { result: { outcome: { outcome: "cancelled" } } });
   assert.deepEqual(replyTo(rec.wireOut, "p2"), { result: { outcome: { outcome: "cancelled" } } });
-  assert.deepEqual(replyTo(rec.wireOut, "p3"), { result: { outcome: { outcome: "selected", optionId: "aa" } } });
+  assert.deepEqual(replyTo(rec.wireOut, "p3"), { result: { outcome: { outcome: "selected", optionId: "ao" } } });
   assert.deepEqual(replyTo(rec.wireOut, 9), {
     error: { code: -32601, message: "Client does not support method x/y" },
   });
@@ -416,7 +416,7 @@ test("R1 (#61): Codex transport reads odd items, diffs, errors, usage and approv
     modelSelectionVerified: true,
   });
 
-  const { opts, rec } = turnOptions(["allow-session"]);
+  const { opts, rec } = turnOptions(["allow-once"]);
   const res = await codex.runTurn(opts);
   assert.deepEqual(res, {
     outcome: "failed",
@@ -459,7 +459,7 @@ test("R1 (#61): Codex transport reads odd items, diffs, errors, usage and approv
     rec.approvals.map(a => ({ toolName: a.toolName, summary: a.summary })),
     [{ toolName: "commandExecution", summary: "commandExecution" }],
   );
-  assert.deepEqual(replyTo(rec.wireOut, "r1"), { result: { decision: "acceptForSession" } });
+  assert.deepEqual(replyTo(rec.wireOut, "r1"), { result: { decision: "accept" } });
   assert.deepEqual(replyTo(rec.wireOut, "r2"), {
     error: { code: -32601, message: "Client does not support x/unknown" },
   });

@@ -19,6 +19,12 @@ export type TransportStartOptions = {
   strictModelPin?: boolean;
 };
 
+/**
+ * What an agent is told. "Allow for the session" is not among it: an agent with a lasting permission stops asking, and then
+ * neither the Plan Gate nor a lowered mode reaches it, and the journal misses what it does. Only the host remembers.
+ */
+export type AgentDecision = Exclude<ApprovalDecision, "allow-session">;
+
 export type ApprovalPromptRequest = {
   approvalId: string;
   toolName: string;
@@ -41,8 +47,7 @@ export type TurnRunOptions = {
   permissionMode: PermissionMode;
   onEvent: (event: NormalizedTurnEvent) => void;
   onWire: (direction: "in" | "out", packet: unknown) => void;
-  /** What to tell the agent. It may be less than the user decided, never more. */
-  requestApproval: (req: ApprovalPromptRequest) => Promise<ApprovalDecision>;
+  requestApproval: (req: ApprovalPromptRequest) => Promise<AgentDecision>;
 };
 
 export type TurnRunResult = {

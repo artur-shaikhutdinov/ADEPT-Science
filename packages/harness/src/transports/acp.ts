@@ -3,7 +3,6 @@ import type { ChildProcess } from "node:child_process";
 import {
   ServiceError,
   toolKindOf,
-  type ApprovalDecision,
   type PermissionMode,
   type TokenUsage,
   type ToolKind,
@@ -12,6 +11,7 @@ import {
   canonicalModelMatches,
   spawnHarnessProcess,
   stopHarnessProcess,
+  type AgentDecision,
   type HarnessTransportHandle,
   type TransportStartOptions,
   type TransportStartResult,
@@ -68,15 +68,13 @@ function acpUsage(u: unknown): TokenUsage {
 
 const REFUSED = { outcome: { outcome: "cancelled" } };
 
-/** The answer with an option of the agent that allows no more than was decided, or null if it offers none. */
-function mapAcpPermissionOutcome(decision: ApprovalDecision, options: unknown) {
-  if (decision === "deny" || decision === "revoked") return REFUSED;
-  for (const kind of decision === "allow-session" ? ["allow_always", "allow_once"] : ["allow_once"]) {
-    for (const option of arrayOrNull(options) ?? []) {
-      const optionId = field(option, "optionId");
-      if (field(option, "kind") === kind && typeof optionId === "string") {
-        return { outcome: { outcome: "selected", optionId } };
-      }
+/** The answer with the option of the agent that allows this one request, or null if it offers none. */
+function mapAcpPermissionOutcome(decision: AgentDecision, options: unknown) {
+  if (decision !== "allow-once") return REFUSED;
+  for (const option of arrayOrNull(options) ?? []) {
+    const optionId = field(option, "optionId");
+    if (field(option, "kind") === "allow_once" && typeof optionId === "string") {
+      return { outcome: { outcome: "selected", optionId } };
     }
   }
   return null;

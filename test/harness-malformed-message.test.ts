@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { HostClient } from "../apps/server/src/index.ts";
 import {
   defaultHostConfig,
-  type ApprovalDecision,
   type HarnessProfile,
   type NormalizedTurnEvent,
   type PermissionMode,
@@ -27,7 +26,7 @@ import { textOf } from "../packages/harness/src/json-field.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
-import type { ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
+import type { AgentDecision, ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
@@ -95,11 +94,7 @@ async function startTransport(t: TestContext, kind: "acp" | "codex") {
   const script = writeScript(tempDir(t, () => transport.close()));
   const transport = new (kind === "acp" ? AcpTransport : CodexAppServerTransport)(script, [], process.env);
   await transport.start(os.tmpdir(), null, "supervised");
-  return async (
-    plan: Plan,
-    decision: ApprovalDecision = "deny",
-    breakLog = (_dir: string, _packet: unknown) => false,
-  ) => {
+  return async (plan: Plan, decision: AgentDecision = "deny", breakLog = (_dir: string, _packet: unknown) => false) => {
     const events: NormalizedTurnEvent[] = [];
     const approvals: ApprovalPromptRequest[] = [];
     const result = await transport.runTurn({
@@ -225,7 +220,7 @@ for (const kind of ["acp", "codex"] as const) {
       // Without a readable ID the answer has none, as JSON-RPC says.
       `{"id":${DEEP},"method":"x"}`,
     ];
-    const { result, approvals } = await run({ lines, answers: 3 }, "allow-session");
+    const { result, approvals } = await run({ lines, answers: 3 }, "allow-once");
     const refusal = '{"code":-32603,"message":"Client could not handle the request"}';
     assert.equal(result.outcome, "failed");
     assert.match(result.error!, NOT_HANDLED);

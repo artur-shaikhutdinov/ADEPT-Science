@@ -1,4 +1,5 @@
 // The Plan Gate lets a request pass only if its kind is read, search or think and nothing in its title speaks against it.
+// An agent gets one-time permissions only: what the user allows for the session is known to the host alone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,6 +9,7 @@ import {
   defaultHostConfig,
   type ClientApprovalDecision,
   type HarnessProfile,
+  type HostConfig,
   type PermissionMode,
 } from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT, MOCK_CODEX_SCRIPT } from "../packages/harness-conformance/src/index.ts";
@@ -33,7 +35,7 @@ function tempDir(t: { after: (fn: () => unknown) => void }, close: () => unknown
 
 /** A manager with the mock agents. The Plan Gate is on, if not said otherwise, and sessions may have the mode "full". */
 function setup(t: { after: (fn: () => unknown) => void }, requirePlanGateForMutating = true) {
-  const policy = { ...defaultHostConfig(), maxPermissionCeiling: "full" as const, requirePlanGateForMutating };
+  const policy: HostConfig = { ...defaultHostConfig(), maxPermissionCeiling: "full", requirePlanGateForMutating };
   const base = tempDir(t, async () => {
     await manager.closeAll();
     project.close();
@@ -218,93 +220,95 @@ test("Plan Gate: a file change, a command and a wish for more permissions of Cod
 const LOOK = command("the readings", "read");
 const MAKE = command("make clean", "execute");
 
-test("Plan Gate: without an approved plan the agent gets a one-time permission, and the journal keeps the decision", async t => {
-  const { manager, project, policy, session, ask } = setup(t);
-  const rows = [
-    // [profile, a request that the gate holds, one-time, lasting]
-    ["acp:mock", MAKE, "APPROVED:allow_once", "APPROVED:allow_always"],
-    ["codex", "", "APPROVED:accept", "APPROVED:acceptForSession"],
-  ] as const;
-  for (const [profileId, held, once, lasting] of rows) {
-    policy.requirePlanGateForMutating = true;
-    const id = await session("supervised", profileId);
+test("an agent gets one-time permissions only, whatever the user or the host decides, and the journal keeps the decision", async t => {
+  const { project, policy, session, ask } = setup(t);
+  for (const [profileId, held, once] of [
+    ["acp:mock", MAKE, "allow_once"],
+    ["codex", "", "accept"],
+  ] as const) {
+    for (const gate of [true, false]) {
+      policy.requirePlanGateForMutating = gate;
+      const id = await session("supervised", profileId);
+      for (const [decision, told] of [
+        ["deny", "DENIED_BY_CLIENT"],
+        ["allow-once", `APPROVED:${once}`],
+        ["allow-session", `APPROVED:${once}`],
+      ] as const) {
+        const asked = await ask(id, held, decision);
+        assert.deepEqual([asked.gated, asked.told, asked.outcome], [true, told, "completed"], `${gate} ${decision}`);
+        assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
+      }
+      // From here on the host answers for the user, except where the gate holds the request.
+      const later = await ask(id, held);
+      const reason = gate ? undefined : "Session-wide approval active";
+      assert.deepEqual([later.gated, later.reason], [gate, reason]);
+      if (!gate) assert.deepEqual([later.decision, later.told], ["allow-session", `APPROVED:${once}`]);
+      const full = await ask(await session("full", profileId), profileId === "codex" ? held : LOOK);
+      if (!gate || profileId !== "codex") {
+        assert.deepEqual([full.reason, full.told], ["Session mode is full", `APPROVED:${once}`]);
+      }
+      // The answer that the agent really got is in the wire log.
+      const wire = fs.readFileSync(path.join(project.dir, "streams", "harness", `${id}.ndjson`), "utf8");
+      const answers = [...wire.matchAll(/"(?:optionId|decision)":"(\w+)"\}/g)].map(m => m[1]);
+      assert.deepEqual(new Set(answers), new Set(profileId === "codex" ? [once, "decline"] : [once]));
+    }
+  }
+});
+
+test("Allow for the session ends where the Plan Gate begins: after the turn of an approved plan, and when it is switched on", async t => {
+  const { manager, policy, session, ask, plan } = setup(t);
+  const planned = await session("supervised");
+  const approved = await plan(planned, MAKE, "task");
+  manager.approvePlan(approved.approvedPlanId);
+  const during = await ask(planned, MAKE, "allow-session", approved);
+  assert.deepEqual([during.summary.includes("[Plan Gate]"), during.told], [false, "APPROVED:allow_once"]);
+  assert.equal((await ask(planned, MAKE)).gated, true);
+
+  policy.requirePlanGateForMutating = false;
+  const free = await session("supervised");
+  await ask(free, MAKE, "allow-session");
+  assert.equal((await ask(free, MAKE)).gated, false);
+  policy.requirePlanGateForMutating = true;
+  assert.equal((await ask(free, MAKE)).gated, true);
+});
+
+test("Allow for the session ends when the ceiling is lowered", async t => {
+  const { manager, policy, session, ask } = setup(t, false);
+  for (const mode of ["auto-edit", "supervised"] as const) {
+    policy.maxPermissionCeiling = "full";
+    const id = await session(mode, "codex");
+    for (const request of [""]) {
+      await ask(id, request, "allow-session");
+      assert.equal((await ask(id, request)).gated, false, `${mode} ${request}`);
+    }
+    policy.maxPermissionCeiling = "supervised";
+    manager.onPolicyCeilingChanged("supervised");
+    for (const request of [""]) {
+      assert.equal((await ask(id, request)).gated, true, `${mode} ${request}`);
+    }
+  }
+});
+
+test("an agent that offers no one-time permission is refused, and the turn says why", async t => {
+  const { project, policy, session, ask } = setup(t);
+  for (const gate of [true, false]) {
+    policy.requirePlanGateForMutating = gate;
+    const id = await session("supervised");
+    assert.equal((await ask(id, `[NO_ONCE]${MAKE}`, "deny")).outcome, "completed");
     for (const decision of ["allow-once", "allow-session"] as const) {
-      const asked = await ask(id, held, decision);
-      assert.deepEqual([asked.gated, asked.told, asked.outcome], [true, once, "completed"], decision);
+      const asked = await ask(id, `[NO_ONCE]${MAKE}`, decision);
+      assert.deepEqual([asked.gated, asked.told, asked.outcome], [true, "DENIED_BY_CLIENT", "failed"]);
+      assert.match(asked.error!, /offers no one-time permission/);
       assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
     }
-    assert.equal((await ask(id, held, "deny")).told, "DENIED_BY_CLIENT");
-    // The host answers for the user now, except where the gate holds the request.
-    if (profileId === "acp:mock") {
-      const read = await ask(id, LOOK);
-      assert.deepEqual([read.reason, read.told], ["Session-wide approval active", once]);
-      const full = await ask(await session("full", profileId), LOOK);
-      assert.deepEqual([full.reason, full.told], ["Session mode is full", once]);
-    }
-    // The answer that the agent really got is in the wire log.
-    const wire = fs.readFileSync(path.join(project.dir, "streams", "harness", `${id}.ndjson`), "utf8");
-    const answers = [...wire.matchAll(/"(?:optionId|decision)":"(\w+)"\}/g)].map(m => `APPROVED:${m[1]}`);
-    assert.deepEqual(new Set(answers), new Set(profileId === "codex" ? [once, "APPROVED:decline"] : [once]));
-    policy.requirePlanGateForMutating = false;
-    assert.equal((await ask(id, held)).told, lasting);
-    const fresh = await session("supervised", profileId);
-    assert.equal((await ask(fresh, held, "allow-once")).told, once);
-    assert.equal((await ask(fresh, held, "allow-session")).told, lasting);
-  }
-  assert.equal(manager.listApprovals().filter(a => !a.decision).length, 0);
-});
-
-test("Plan Gate: a request that it lets pass gets a one-time permission, too, when the user allows the session", async t => {
-  const { session, ask } = setup(t);
-  const asked = await ask(await session("supervised"), LOOK, "allow-session");
-  assert.deepEqual([asked.summary, asked.told], ["the readings", "APPROVED:allow_once"]);
-});
-
-test("Plan Gate: switched on or off while a request waits, it leaves the agent a one-time permission", async t => {
-  const { policy, session, ask } = setup(t, false);
-  const flip = () => void (policy.requirePlanGateForMutating = !policy.requirePlanGateForMutating);
-  for (const before of [false, true]) {
-    policy.requirePlanGateForMutating = before;
-    const { told } = await ask(await session("supervised"), MAKE, "allow-session", {}, flip);
-    assert.equal(told, "APPROVED:allow_once", `on at first: ${before}`);
+    if (gate) continue;
+    // The host answers now, and the agent still offers nothing that it could take.
+    const later = await ask(id, `[NO_ONCE]${MAKE}`);
+    assert.deepEqual([later.gated, later.told, later.outcome], [false, "DENIED_BY_CLIENT", "failed"]);
   }
 });
 
-test("Plan Gate: only a plan that is approved for the turn, and still is, allows a lasting permission", async t => {
-  const { manager, session, ask, plan } = setup(t);
-  const id = await session("supervised");
-  const during = await plan(id, MAKE, "during");
-  // Approved while the request of another turn waits: that turn has no plan.
-  const early = await ask(id, MAKE, "allow-session", {}, () => {
-    assert.throws(() => manager.approvePlan(during.approvedPlanId), /idle/);
-  });
-  assert.equal(early.told, "APPROVED:allow_once");
-  for (const [taskId, meanwhile, told] of [
-    ["kept", () => {}, "APPROVED:allow_always"],
-    ["rejected", (planId: string) => manager.rejectPlan(planId), "APPROVED:allow_once"],
-    ["revised", (planId: string) => manager.revisePlan(planId, [{ description: "Look" }]), "APPROVED:allow_once"],
-  ] as const) {
-    const fresh = await session("supervised");
-    const approved = await plan(fresh, MAKE, taskId);
-    manager.approvePlan(approved.approvedPlanId);
-    const asked = await ask(fresh, MAKE, "allow-session", approved, () => meanwhile(approved.approvedPlanId));
-    assert.deepEqual([taskId, asked.summary.includes("[Plan Gate]"), asked.told], [taskId, false, told]);
-  }
-});
-
-test("Plan Gate: an agent that offers no one-time permission is refused, and the turn says why", async t => {
-  const { project, session, ask } = setup(t);
-  const id = await session("supervised");
-  for (const decision of ["allow-once", "allow-session"] as const) {
-    const asked = await ask(id, `[NO_ONCE]${MAKE}`, decision);
-    assert.deepEqual([asked.told, asked.outcome], ["DENIED_BY_CLIENT", "failed"]);
-    assert.match(asked.error!, /offers no one-time permission/);
-    assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
-  }
-  assert.equal((await ask(id, `[NO_ONCE]${MAKE}`, "deny")).outcome, "completed");
-});
-
-test("Codex: the permissions that it asks for are shown, and granted as they are and no longer than decided", async t => {
+test("Codex: the permissions that it asks for are shown, and granted as they are for one turn", async t => {
   const { manager, project, policy, session, ask } = setup(t);
   const shown = [{ access: "write", path: "/data/readings" }];
   const events: unknown[] = [];
@@ -316,7 +320,7 @@ test("Codex: the permissions that it asks for are shown, and granted as they are
     [true, "allow-session", "APPROVED:turn"],
     [true, "deny", "DENIED_BY_CLIENT"],
     [false, "allow-once", "APPROVED:turn"],
-    [false, "allow-session", "APPROVED:session"],
+    [false, "allow-session", "APPROVED:turn"],
     [false, "deny", "DENIED_BY_CLIENT"],
   ] as const) {
     policy.requirePlanGateForMutating = gate;
@@ -326,33 +330,15 @@ test("Codex: the permissions that it asks for are shown, and granted as they are
     assert.equal(asked.summary, `${gate ? "[Plan Gate] " : ""}Look at the shared readings`);
     assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
   }
-  // Allowed by the host itself: the user has not seen these permissions, so they are not for the session.
   const full = await ask(await session("full", "codex"), "[PERMISSIONS]");
   assert.deepEqual([full.reason, full.told], ["Session mode is full", "APPROVED:turn"]);
   assert.equal("permissions" in (await ask(await session("supervised", "codex"), "")), false);
 });
 
-test("Codex: a request for permissions waits for the user after Allow for the session, too", async t => {
-  const { session, ask } = setup(t, false);
-  const id = await session("supervised", "codex");
-  assert.equal((await ask(id, "", "allow-session")).gated, true);
-  const network = `[PERMISSIONS]${JSON.stringify({ network: { enabled: true }, fileSystem: null })}`;
-  for (const [request, decision, gated, told] of [
-    ["[PERMISSIONS]", "allow-session", true, "APPROVED:session"],
-    // Other permissions, and the user has not seen them.
-    [network, "allow-once", true, "APPROVED:turn"],
-    [network, "deny", true, "DENIED_BY_CLIENT"],
-    ["", "deny", false, "APPROVED:acceptForSession"],
-  ] as const) {
-    const asked = await ask(id, request, decision);
-    assert.deepEqual([request, asked.gated, asked.told], [request, gated, told]);
-  }
-});
-
 test("Codex: Allow for the session on a request for permissions allows nothing else", async t => {
   const { session, ask } = setup(t, false);
   const id = await session("supervised", "codex");
-  assert.equal((await ask(id, "[PERMISSIONS]", "allow-session")).told, "APPROVED:session");
+  assert.equal((await ask(id, "[PERMISSIONS]", "allow-session")).told, "APPROVED:turn");
   for (const [request, decision, gated] of [
     ["", "deny", true],
     ["[FILE]", "allow-session", true],

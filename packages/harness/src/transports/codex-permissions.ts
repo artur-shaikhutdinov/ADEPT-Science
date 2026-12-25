@@ -15,10 +15,8 @@ type CodexGrant = {
     entries?: Array<{ path: { type: "path"; path: string }; access: "read" | "write" }>;
   };
 };
-/** `PermissionsRequestApprovalResponse`: "turn" is until the end of the turn, "session" for the later ones, too. */
-type CodexPermissionsAnswer = { permissions: CodexGrant; scope: "turn" | "session" };
-
-export const NO_CODEX_PERMISSIONS: CodexPermissionsAnswer = { permissions: {}, scope: "turn" };
+/** `PermissionsRequestApprovalResponse`, always until the end of the turn. Codex also knows "session". */
+export const grantForTurn = (permissions: CodexGrant) => ({ permissions, scope: "turn" as const });
 
 /** An object with no other fields than these. An unknown one could change what the others mean. */
 const only = (raw: unknown, ...keys: string[]): Record<string, unknown> | null =>

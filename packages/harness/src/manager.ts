@@ -40,7 +40,7 @@ import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
 import { StreamJsonTransport } from "./transports/stream-json.ts";
-import type { ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
+import type { AgentDecision, ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
 import { materializeMcpConfig, materializePlaybook } from "./workspace-assets.ts";
 
 export type WireRecord = {
@@ -57,7 +57,7 @@ type PendingApproval = {
   sessionId: string;
   turnId: string;
   ownerClientId: string | null;
-  resolve: (decision: ApprovalDecision) => void;
+  resolve: (decision: AgentDecision) => void;
 };
 
 type LiveSession = {
@@ -950,17 +950,9 @@ export class HarnessManager {
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
 
-    const planGateIsOn = () => Boolean(this.getPolicy?.().requirePlanGateForMutating);
-    const requestApproval = async (req: ApprovalPromptRequest) => {
-      const withoutPlan = planGateIsOn() && !activeApprovedPlan;
-      const blockedByPlanGate = withoutPlan && !isKnownNonMutating(req);
-      // An agent with a lasting permission stops asking, and then the Plan Gate sees none of its later changes. So it gets
-      // one only if the gate had, and still has, nothing to say here. The journal keeps what was decided.
-      const forAgent = (decision: ApprovalDecision): ApprovalDecision => {
-        if (decision !== "allow-session") return decision;
-        const plan = activeApprovedPlan && this.project.plans.get(activeApprovedPlan.planId);
-        return withoutPlan || (planGateIsOn() && plan?.status !== "executing") ? "allow-once" : decision;
-      };
+    const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
+      const planGateIsOn = Boolean(this.getPolicy?.().requirePlanGateForMutating);
+      const blockedByPlanGate = planGateIsOn && !activeApprovedPlan && !isKnownNonMutating(req);
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -1009,11 +1001,10 @@ export class HarnessManager {
           approvalId: req.approvalId,
           decision: autoDecision,
         });
-        // Mode full. The user has not seen these permissions, so they are not given for the session.
-        return req.permissions ? "allow-once" : forAgent(autoDecision);
+        return "allow-once";
       }
 
-      const decisionPromise = new Promise<ApprovalDecision>(resolve => {
+      const decisionPromise = new Promise<AgentDecision>(resolve => {
         this.pendingApprovals.set(req.approvalId, {
           approvalId: req.approvalId,
           sessionId: live.sessionId,
@@ -1032,7 +1023,7 @@ export class HarnessManager {
         summary: effectiveSummary,
         ...(req.permissions ? { permissions: req.permissions } : {}),
       });
-      return forAgent(await decisionPromise);
+      return await decisionPromise;
     };
 
     const textScrubber = new StreamingSecretScrubber(live.secretValues);
@@ -1312,14 +1303,15 @@ export class HarnessManager {
         ...(input.reason ? { reason: input.reason } : {}),
       },
     });
-    // On a request for permissions it is about these only, and the agent keeps them. Other requests still wait.
+    // On a request for permissions it is about these only. Other requests still wait.
     if (input.decision === "allow-session" && !stored.permissions) {
       const live = this.sessions.get(stored.sessionId);
       if (live) live.allowSessionApproved = true;
     }
     if (pending) {
       this.pendingApprovals.delete(input.approvalId);
-      pending.resolve(input.decision);
+      // The journal has what the user decided. That it holds for the session is for the host to know, not for the agent.
+      pending.resolve(input.decision === "allow-session" ? "allow-once" : input.decision);
     }
     this.emitEvent({
       type: "approval.resolved",

@@ -12,7 +12,7 @@ import {
   type TurnRunResult,
 } from "./types.ts";
 import { isNotText, readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
-import { NO_CODEX_PERMISSIONS, readPermissionProfile } from "./codex-permissions.ts";
+import { grantForTurn, readPermissionProfile } from "./codex-permissions.ts";
 import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from `codex app-server`. Its protocol changes between Codex versions, so nothing is
@@ -345,7 +345,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     if (pkt.id != null && method.endsWith("/requestApproval")) {
       const toolName = method.split("/")[1] || "commandExecution";
       const forPermissions = toolName === "permissions";
-      const refusal = forPermissions ? NO_CODEX_PERMISSIONS : { decision: "decline" };
+      const refusal = forPermissions ? grantForTurn({}) : { decision: "decline" };
       if (!turn) {
         this.send({ id: pkt.id, result: refusal });
         return;
@@ -372,11 +372,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           raw: pkt.params,
         })
         .then(decision => {
-          const session = decision === "allow-session";
-          const allowed = profile
-            ? { permissions: profile.grant, scope: session ? "session" : "turn" }
-            : { decision: session ? "acceptForSession" : "accept" };
-          this.send({ id: pkt.id, result: session || decision === "allow-once" ? allowed : refusal });
+          const allowed = profile ? grantForTurn(profile.grant) : { decision: "accept" };
+          this.send({ id: pkt.id, result: decision === "allow-once" ? allowed : refusal });
         })
         .catch(() => {
           this.refuse({ id: pkt.id, result: refusal });

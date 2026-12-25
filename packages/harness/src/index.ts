@@ -37,6 +37,7 @@ export { AcpTransport } from "./transports/acp.ts";
 export { CodexAppServerTransport } from "./transports/codex.ts";
 export { StreamJsonTransport } from "./transports/stream-json.ts";
 export type {
+  AgentDecision,
   ApprovalPromptRequest,
   HarnessTransportHandle,
   TurnRunOptions,
