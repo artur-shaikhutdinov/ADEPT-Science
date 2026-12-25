@@ -935,11 +935,14 @@ export class HarnessManager {
           toolName: req.toolName,
           ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
+          ...(req.permissions ? { permissions: req.permissions } : {}),
           permissionMode: live.permissionMode,
           ...(turnThreadId ? { threadId: turnThreadId } : {}),
         },
       });
-      if (!blockedByPlanGate && !req.malformed && (live.permissionMode === "full" || live.allowSessionApproved)) {
+      // Permissions are paths or the network, which the user must have seen: allowing the session says nothing about them.
+      const allowedBefore = live.allowSessionApproved && !req.permissions;
+      if (!blockedByPlanGate && !req.malformed && (live.permissionMode === "full" || allowedBefore)) {
         this.emitEvent({
           type: "approval.requested",
           sessionId: live.sessionId,
@@ -948,6 +951,7 @@ export class HarnessManager {
           toolName: req.toolName,
           ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
+          ...(req.permissions ? { permissions: req.permissions } : {}),
         });
         const autoDecision: ApprovalDecision = "allow-session";
         this.project.commit({
@@ -968,7 +972,8 @@ export class HarnessManager {
           approvalId: req.approvalId,
           decision: autoDecision,
         });
-        return forAgent(autoDecision);
+        // Mode full. The user has not seen these permissions, so they are not given for the session.
+        return req.permissions ? "allow-once" : forAgent(autoDecision);
       }
 
       const decisionPromise = new Promise<ApprovalDecision>(resolve => {
@@ -988,6 +993,7 @@ export class HarnessManager {
         toolName: req.toolName,
         ...(req.toolKind ? { toolKind: req.toolKind } : {}),
         summary: effectiveSummary,
+        ...(req.permissions ? { permissions: req.permissions } : {}),
       });
       return forAgent(await decisionPromise);
     };
@@ -1269,7 +1275,8 @@ export class HarnessManager {
         ...(input.reason ? { reason: input.reason } : {}),
       },
     });
-    if (input.decision === "allow-session") {
+    // On a request for permissions it is about these only, and the agent keeps them. Other requests still wait.
+    if (input.decision === "allow-session" && !stored.permissions) {
       const live = this.sessions.get(stored.sessionId);
       if (live) live.allowSessionApproved = true;
     }

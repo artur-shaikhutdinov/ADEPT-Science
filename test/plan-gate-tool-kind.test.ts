@@ -17,6 +17,7 @@ import {
   type ProfileStore,
   type SendTurnInput,
 } from "../packages/harness/src/index.ts";
+import { readPermissionProfile } from "../packages/harness/src/transports/codex-permissions.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { seedTurn } from "./rpc-fixture.ts";
 
@@ -301,6 +302,157 @@ test("Plan Gate: an agent that offers no one-time permission is refused, and the
     assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
   }
   assert.equal((await ask(id, `[NO_ONCE]${MAKE}`, "deny")).outcome, "completed");
+});
+
+test("Codex: the permissions that it asks for are shown, and granted as they are and no longer than decided", async t => {
+  const { manager, project, policy, session, ask } = setup(t);
+  const shown = [{ access: "write", path: "/data/readings" }];
+  const events: unknown[] = [];
+  manager.onEvent(ev => {
+    if (ev.type === "approval.requested") events.push(ev.permissions);
+  });
+  for (const [gate, decision, told] of [
+    [true, "allow-once", "APPROVED:turn"],
+    [true, "allow-session", "APPROVED:turn"],
+    [true, "deny", "DENIED_BY_CLIENT"],
+    [false, "allow-once", "APPROVED:turn"],
+    [false, "allow-session", "APPROVED:session"],
+    [false, "deny", "DENIED_BY_CLIENT"],
+  ] as const) {
+    policy.requirePlanGateForMutating = gate;
+    const asked = await ask(await session("supervised", "codex"), "[PERMISSIONS]", decision);
+    assert.deepEqual([gate, decision, asked.told, asked.outcome], [gate, decision, told, "completed"]);
+    assert.deepEqual([asked.permissions, asked.inbox?.payload.permissions, events.pop()], [shown, shown, shown]);
+    assert.equal(asked.summary, `${gate ? "[Plan Gate] " : ""}Look at the shared readings`);
+    assert.equal(project.approvals.get(asked.approvalId)?.decision, decision);
+  }
+  // Allowed by the host itself: the user has not seen these permissions, so they are not for the session.
+  const full = await ask(await session("full", "codex"), "[PERMISSIONS]");
+  assert.deepEqual([full.reason, full.told], ["Session mode is full", "APPROVED:turn"]);
+  assert.equal("permissions" in (await ask(await session("supervised", "codex"), "")), false);
+});
+
+test("Codex: a request for permissions waits for the user after Allow for the session, too", async t => {
+  const { session, ask } = setup(t, false);
+  const id = await session("supervised", "codex");
+  assert.equal((await ask(id, "", "allow-session")).gated, true);
+  const network = `[PERMISSIONS]${JSON.stringify({ network: { enabled: true }, fileSystem: null })}`;
+  for (const [request, decision, gated, told] of [
+    ["[PERMISSIONS]", "allow-session", true, "APPROVED:session"],
+    // Other permissions, and the user has not seen them.
+    [network, "allow-once", true, "APPROVED:turn"],
+    [network, "deny", true, "DENIED_BY_CLIENT"],
+    ["", "deny", false, "APPROVED:acceptForSession"],
+  ] as const) {
+    const asked = await ask(id, request, decision);
+    assert.deepEqual([request, asked.gated, asked.told], [request, gated, told]);
+  }
+});
+
+test("Codex: Allow for the session on a request for permissions allows nothing else", async t => {
+  const { session, ask } = setup(t, false);
+  const id = await session("supervised", "codex");
+  assert.equal((await ask(id, "[PERMISSIONS]", "allow-session")).told, "APPROVED:session");
+  for (const [request, decision, gated] of [
+    ["", "deny", true],
+    ["[FILE]", "allow-session", true],
+    // Now the user has allowed the session on a request of this sort.
+    ["", "deny", false],
+  ] as const) {
+    assert.equal((await ask(id, request, decision)).gated, gated, `${request} ${decision}`);
+  }
+});
+
+test("Codex: permissions that cannot be shown in full are refused without a question", async t => {
+  const { manager, session } = setup(t);
+  const id = await session("supervised", "codex");
+  manager.onEvent(ev => {
+    if (ev.type === "approval.requested") manager.decideApproval({ approvalId: ev.approvalId, decision: "allow-once" });
+  });
+  const profile = { network: null, fileSystem: null, processes: { spawn: true } };
+  const prompt = `[APPROVAL][PERMISSIONS]${JSON.stringify(profile)}`;
+  const turn = await manager.sendTurn({ sessionId: id, prompt, awaitCompletion: true });
+  const { text, outcome, error } = turn as { text: string; outcome: string; error?: string };
+  assert.deepEqual([text, outcome], ["DENIED_BY_CLIENT", "failed"]);
+  assert.match(error!, /permissions that cannot be shown in full/);
+  assert.deepEqual(manager.listApprovals(), []);
+});
+
+test("Codex: a request for permissions is read whole or not at all", () => {
+  const file = (path: unknown, access: unknown, more = {}) => ({ path: { type: "path", path }, access, ...more });
+  const files = (fileSystem: unknown) => ({ network: null, fileSystem });
+  const good: Array<[raw: unknown, asked: unknown, grant: unknown]> = [
+    [{ network: { enabled: true }, fileSystem: null }, [{ access: "network" }], { network: { enabled: true } }],
+    [
+      { network: { enabled: false }, fileSystem: { read: ["C:\\data", "C:\\data"], write: null } },
+      [{ access: "read", path: "C:\\data" }],
+      { fileSystem: { read: ["C:\\data", "C:\\data"], write: null } },
+    ],
+    // Codex may look at `entries` only, so both lists are shown.
+    [
+      files({ read: ["/a"], write: ["/b"], entries: [file("/b", "write"), file("/c\u202E", "read")] }),
+      [
+        { access: "read", path: "/a" },
+        { access: "write", path: "/b" },
+        { access: "read", path: "/c\u202E" },
+      ],
+      { fileSystem: { read: ["/a"], write: ["/b"], entries: [file("/b", "write"), file("/c\u202E", "read")] } },
+    ],
+  ];
+  for (const [raw, asked, grant] of good) assert.deepEqual(readPermissionProfile(raw), { asked, grant });
+  const bad = [
+    undefined,
+    null,
+    "all",
+    [],
+    {},
+    { network: null, fileSystem: null },
+    { network: true },
+    { network: { enabled: false } },
+    { network: { enabled: "yes" } },
+    { network: { enabled: true, hosts: ["example.org"] } },
+    { network: { enabled: true }, other: {} },
+    files([]),
+    files({ read: "/a" }),
+    files({ read: ["/a", 7] }),
+    files({ read: ["/a", ""] }),
+    // Nobody can see from which folder it counts.
+    files({ write: ["data"] }),
+    files({ write: ["~/data"] }),
+    files({ read: ["/a"], globScanMaxDepth: 2 }),
+    files({ read: ["/a"], entries: {} }),
+    files({ read: ["/a"], entries: [null] }),
+    files({ entries: [file("/a", "deny")] }),
+    files({ entries: [file("/a", "read", { except: "/a/b" })] }),
+    files({ entries: [{ path: { type: "glob_pattern", pattern: "/**" }, access: "read" }] }),
+    files({ entries: [{ path: { type: "special", value: { kind: "root" } }, access: "write" }] }),
+    files({ entries: [{ path: { type: "path", path: "/a", pattern: "/**" }, access: "read" }] }),
+  ];
+  for (const raw of bad) assert.equal(readPermissionProfile(raw), null, JSON.stringify(raw));
+});
+
+test("a journal keeps the permissions that were asked for, and leaves out a list that it cannot read", t => {
+  const root = tempDir(t);
+  let project = new Project(root);
+  seedTurn(project);
+  const good = [{ access: "network" }, { access: "read", path: "/a" }];
+  const base = {
+    sessionId: "s1",
+    turnId: "t1",
+    toolName: "permissions",
+    summary: "Look",
+    permissionMode: "supervised",
+  };
+  const lists = { good, none: undefined, empty: [], odd: [{ access: "read" }], text: "all" };
+  for (const [approvalId, permissions] of Object.entries(lists)) {
+    const data = { ...base, approvalId, ...(permissions ? { permissions } : {}) };
+    project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+  }
+  project.close();
+  project = new Project(root);
+  const read = [...project.approvals.values()].map(a => [a.approvalId, a.permissions]);
+  project.close();
+  assert.deepEqual(read, [["good", good], ...["none", "empty", "odd", "text"].map(id => [id, undefined])]);
 });
 
 test("a journal keeps the kind of a tool, and one without it is read as before", t => {

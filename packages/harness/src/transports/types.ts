@@ -4,6 +4,7 @@ import type {
   McpServerConfig,
   NormalizedTurnEvent,
   PermissionMode,
+  RequestedPermission,
   TokenUsage,
   ToolKind,
   TurnOutcome,
@@ -23,6 +24,8 @@ export type ApprovalPromptRequest = {
   /** What the tool does, if the agent says so. */
   toolKind?: ToolKind;
   summary: string;
+  /** All that the agent gets if this is allowed, when it asks for permissions. */
+  permissions?: RequestedPermission[];
   /** The request is not as the protocol says, so nobody knows what it asks for: only the user may allow it. */
   malformed?: boolean;
   raw?: unknown;
