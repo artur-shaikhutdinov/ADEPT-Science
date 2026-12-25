@@ -157,8 +157,10 @@ test("#111: a short request is shown in full, with the buttons of the card and a
     /<subgroup hint-weight="88">.*<subgroup hint-weight="12"\/>/,
   );
   // A notification knows nothing but its token.
-  assert.ok(!FakeNotification.all[0]!.options.toastXml!.includes("a1"));
-  assert.ok(!FakeNotification.all[0]!.options.toastXml!.includes("thread-"));
+  const { id: token, toastXml } = FakeNotification.all[0]!.options;
+  assert.match(token, /^[0-9a-f]{32}$/);
+  // The token itself is random and may contain "a1".
+  assert.doesNotMatch(toastXml!.replaceAll(token, ""), /a1|thread-/);
 });
 
 test("#111: a request that is not shown in full can be opened or denied, not allowed", () => {
