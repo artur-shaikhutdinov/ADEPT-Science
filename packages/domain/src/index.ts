@@ -4,6 +4,7 @@ import {
   publicationEvents,
   requestedPermissionsOf,
   automaticApprovalOf,
+  requestedEnvironmentOf,
   toolKindOf,
   type RequestedPermission,
   type ToolKind,
@@ -99,6 +100,8 @@ export type ApprovalRecord = {
   summary: string;
   /** Only of a request for permissions. */
   permissions?: RequestedPermission[];
+  /** As `requestedEnvironmentOf` reads it. */
+  environment?: string | null;
   permissionMode: PermissionMode;
   /** Research thread of the turn that asked, when the client sent one (UX-02). */
   threadId?: string;
@@ -1304,6 +1307,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     const approvalId = String(d.approvalId);
     const toolKind = toolKindOf(d.toolKind);
     const permissions = requestedPermissionsOf(d.permissions);
+    const environment = requestedEnvironmentOf(d.environment);
     state.approvals.set(approvalId, {
       approvalId,
       sessionId: String(d.sessionId),
@@ -1312,6 +1316,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       ...(toolKind ? { toolKind } : {}),
       summary: String(d.summary ?? ""),
       ...(permissions ? { permissions } : {}),
+      ...(environment !== undefined ? { environment } : {}),
       permissionMode: validatePermissionMode(d.permissionMode),
       ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
       ...(e.ts ? { requestedAt: e.ts } : {}),
@@ -1684,6 +1689,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           ...(a.toolKind ? { toolKind: a.toolKind } : {}),
           scopeSummary: a.summary,
           ...(a.permissions ? { permissions: a.permissions } : {}),
+          ...(a.environment !== undefined ? { environment: a.environment } : {}),
           permissionMode: a.permissionMode,
           ...(a.threadId ? { threadId: a.threadId } : {}),
         },

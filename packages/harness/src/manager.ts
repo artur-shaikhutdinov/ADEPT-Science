@@ -976,6 +976,8 @@ export class HarnessManager {
       const planGateIsOn = Boolean(this.getPolicy?.().requirePlanGateForMutating);
       const blockedByPlanGate = planGateIsOn && !activeApprovedPlan && !isKnownNonMutating(req);
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
+      // An environment without a readable name is written as such: nobody may take it for the usual one.
+      const asked = req.permissions ? { permissions: req.permissions, environment: req.environment || null } : {};
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
         type: "ApprovalRequested",
@@ -986,7 +988,7 @@ export class HarnessManager {
           toolName: req.toolName,
           ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
-          ...(req.permissions ? { permissions: req.permissions } : {}),
+          ...asked,
           permissionMode: live.permissionMode,
           ...(turnThreadId ? { threadId: turnThreadId } : {}),
         },
@@ -1004,7 +1006,7 @@ export class HarnessManager {
           toolName: req.toolName,
           ...(req.toolKind ? { toolKind: req.toolKind } : {}),
           summary: effectiveSummary,
-          ...(req.permissions ? { permissions: req.permissions } : {}),
+          ...asked,
         });
         const autoDecision: ApprovalDecision = "allow-session";
         const automatic: AutomaticApproval = live.permissionMode === "full" ? "full" : "session";
@@ -1054,7 +1056,7 @@ export class HarnessManager {
         toolName: req.toolName,
         ...(req.toolKind ? { toolKind: req.toolKind } : {}),
         summary: effectiveSummary,
-        ...(req.permissions ? { permissions: req.permissions } : {}),
+        ...asked,
       });
       return await decisionPromise;
     };

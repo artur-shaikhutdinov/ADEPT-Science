@@ -299,7 +299,7 @@ function setupManager(t: TestContext) {
     assert.equal(outcome, "completed", line);
     return { held: !decision, reason, summary, toolKind };
   };
-  return { session, ask };
+  return { manager, project, session, ask };
 }
 
 const ACP_LOOK = permission({ toolCallId: "c", title: "Look", kind: "read" });
@@ -375,6 +375,46 @@ test("Codex: only a well-formed request for the same place is answered from the 
   for (const environmentId of ["remote", "local"]) {
     assert.equal((await ask(id, wish({ environmentId }))).held, false, environmentId);
   }
+});
+
+test("Codex: the environment of a request for permissions goes into the event, the journal, the list and Needs You", async t => {
+  const { manager, project, session, ask } = setupManager(t);
+  const id = await session("codex", "supervised");
+  const seen: unknown[] = [];
+  manager.onEvent(ev => {
+    if (ev.type !== "approval.requested") return;
+    const inbox = project.pendingInboxItems().find(i => i.targetObjectId === ev.approvalId)!;
+    seen.push([ev.environment, inbox.payload.environment]);
+  });
+  const long = "gpu-box \u202Elacol";
+  const rows: Array<[sent: unknown, kept: string | null]> = [
+    ["local", "local"],
+    ["gpu-box", "gpu-box"],
+    // As it is: only the window makes it readable.
+    [long, long],
+    ["Local", "Local"],
+    // No name that could be read, so it is not certain which environment it is.
+    [null, null],
+    [undefined, null],
+    ["", null],
+    [7, null],
+    [["local"], null],
+  ];
+  const permissions = { network: { enabled: true } };
+  for (const [environmentId] of rows) {
+    const params = { environmentId, reason: "Look", permissions };
+    await ask(id, message({ id: "p", method: "item/permissions/requestApproval", params }));
+  }
+  const kept = rows.map(([, name]) => name);
+  assert.deepEqual(
+    seen,
+    kept.map(name => [name, name]),
+  );
+  const list = () => manager.listApprovals().map(a => a.environment);
+  assert.deepEqual(list(), kept);
+  // It belongs to the permissions: other requests have none.
+  await ask(id, CODEX_LOOK);
+  assert.equal("environment" in manager.listApprovals().at(-1)!, false);
 });
 
 test("a malformed message of an agent does not end the daemon", async t => {

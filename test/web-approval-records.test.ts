@@ -8,18 +8,19 @@ import type { ApprovalView } from "../apps/web/src/lib/approvals.ts";
 import type { Locale } from "../apps/web/src/i18n/index.ts";
 
 type Props = Record<string, unknown>;
-type Parts = Record<"ApprovalFold" | "InlineApprovals", (props: Props) => unknown> & {
+type Parts = Record<"ApprovalFold" | "InlineApprovals" | "LeftRail", (props: Props) => unknown> & {
   html: (part: (props: Props) => unknown, props: Props) => string;
 };
 
 /** The components are TSX, which Node does not read. */
-const { ApprovalFold, InlineApprovals, html }: Parts = (() => {
+const { ApprovalFold, InlineApprovals, LeftRail, html }: Parts = (() => {
   const { outputFiles } = buildSync({
     stdin: {
       contents: `
         import React from "react";
         import { renderToStaticMarkup } from "react-dom/server";
         export * from "./apps/web/src/components/InlineApproval.tsx";
+        export * from "./apps/web/src/components/LeftRail.tsx";
         export const html = (part, props) => renderToStaticMarkup(React.createElement(part, props));`,
       resolveDir: path.resolve("."),
     },
@@ -107,4 +108,40 @@ test("an open fold shows each answer in full, as its own line does", () => {
   assert.ok(text.includes(`<ul id="${list}" aria-labelledby="${id}" tabindex="0">`), text);
   for (const a of approvals) assert.ok(text.includes(`<li>${chat([a])}</li>`), a.approvalId);
   assert.match(text, /reading and writing: <bdi[^>]*>\/data\/a\[U\+202E\]b<\/bdi>/);
+});
+
+/** Needs You with one request. */
+const rail = (payload: Props, locale: Locale) =>
+  html(LeftRail, {
+    ...{ locale, theme: "dark", width: 240, isOverlay: false, connected: true, approvalBusy: new Set() },
+    ...{ projects: [], threads: [], outbox: [], pendingPlans: [], undoArchived: null, lastSyncedAt: null },
+    inbox: [{ id: "p1::approval:a1", kind: "approval", projectId: "p1", projectRoot: "/p1", summary: "Look", payload }],
+  });
+
+test("the card, the record and Needs You name the environment of the permissions, unless it is the local one", () => {
+  const permissions = [{ access: "read" as const, path: "/data/a" }];
+  const asked = { toolName: "permissions", permissions, automatic: undefined };
+  const everywhere = (environment: string | null | undefined, locale: Locale) => [
+    chat([answer("a1", { ...asked, environment, pending: true })], locale),
+    chat([answer("a1", { ...asked, environment })], locale),
+    rail({ approvalId: "a1", ...asked, ...(environment === undefined ? {} : { environment }) }, locale),
+  ];
+  const bdi = '<bdi dir="ltr" class="mono approval-permission-path">';
+  for (const [environment, locale, text] of [
+    ["gpu\u202Ebox", "en", `Environment, as the agent names it: ${bdi}gpu[U+202E]box</bdi>`],
+    ["gpu-box", "ru", `Окружение, по словам агента: ${bdi}gpu-box</bdi>`],
+    [null, "en", "Environment unknown: the agent gave no readable name for it."],
+    [null, "ru", "Окружение неизвестно: агент не указал его в читаемом виде."],
+  ] as const) {
+    for (const [i, shown] of everywhere(environment, locale).entries()) {
+      assert.ok(shown.includes(text), `${i} ${locale} ${environment}: ${shown}`);
+      assert.ok(shown.indexOf(text) < shown.indexOf("/data/a"), "before the paths");
+    }
+  }
+  for (const environment of ["local", undefined]) {
+    for (const shown of everywhere(environment, "en")) {
+      assert.ok(shown.includes("/data/a"));
+      assert.equal(count(shown, "approval-environment"), 0, String(environment));
+    }
+  }
 });

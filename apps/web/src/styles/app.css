@@ -714,6 +714,10 @@ html[data-desktop="darwin"] .topbar {
   margin: 2px 0 0;
   padding-left: 16px;
 }
+.approval-environment {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
 .approval-permission-path {
   /* The spaces of a path count, and it is never cut off. */
   white-space: pre-wrap;

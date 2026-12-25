@@ -58,7 +58,7 @@ export const ApprovalRecord = React.memo(
           </span>
         )}
         {a.reason && <span className="muted">{a.reason}</span>}
-        <PermissionList t={t} permissions={a.permissions} />
+        <PermissionList t={t} permissions={a.permissions} environment={a.environment} />
       </div>
     );
   },
@@ -162,7 +162,7 @@ export function InlineApprovals(props: Props) {
               <span className="pill mono">{a.toolName}</span>
               <span className="inline-approval-summary">{a.summary}</span>
             </div>
-            <PermissionList t={t} permissions={a.permissions} />
+            <PermissionList t={t} permissions={a.permissions} environment={a.environment} />
             {kind && (
               <div className="muted" style={{ fontSize: 11 }} data-testid="inline-approval-kind">
                 {kind}

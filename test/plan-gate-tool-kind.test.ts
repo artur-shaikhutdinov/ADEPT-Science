@@ -546,6 +546,36 @@ test("a journal keeps the permissions that were asked for, and leaves out a list
   assert.deepEqual(read, [["good", good], ...["none", "empty", "odd", "text"].map(id => [id, undefined])]);
 });
 
+test("a journal keeps the environment of the permissions, and one without it is read as before", t => {
+  const root = tempDir(t);
+  let project = new Project(root);
+  seedTurn(project);
+  const permissions = [{ access: "read", path: "/a" }];
+  const base = { sessionId: "s1", turnId: "t1", toolName: "permissions", summary: "Look", permissions };
+  // What is no name is not taken for the absence of one.
+  const cases = { old: undefined, none: null, local: "local", other: "gpu-box", empty: "", odd: 7 };
+  for (const [approvalId, environment] of Object.entries(cases)) {
+    const data = {
+      ...base,
+      approvalId,
+      permissionMode: "supervised",
+      ...(environment === undefined ? {} : { environment }),
+    };
+    project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+  }
+  const read = () => [
+    [...project.approvals.values()].map(a => ("environment" in a ? a.environment : "absent")),
+    project.pendingInboxItems().map(i => ("environment" in i.payload ? i.payload.environment : "absent")),
+  ];
+  const expected = ["absent", null, "local", "gpu-box", null, null];
+  const written = read();
+  project.close();
+  project = new Project(root);
+  const again = read();
+  project.close();
+  assert.deepEqual([written, again], Array(2).fill([expected, expected]));
+});
+
 test("a journal keeps the kind of a tool, and one without it is read as before", t => {
   const root = tempDir(t);
   let project = new Project(root);

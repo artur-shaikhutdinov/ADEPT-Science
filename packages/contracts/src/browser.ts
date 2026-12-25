@@ -846,6 +846,13 @@ export function requestedPermissionsOf(raw: unknown): RequestedPermission[] | un
   return list;
 }
 
+/**
+ * Where the requested permissions hold, as the agent names it in an event or an inbox item. Null if it gives no name that
+ * can be read, and undefined if nothing is said about it: no request for permissions, or an older journal.
+ */
+export const requestedEnvironmentOf = (raw: unknown): string | null | undefined =>
+  raw === undefined ? undefined : typeof raw === "string" && raw ? raw : null;
+
 /** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
 export type ApprovalHistoryItem = {
   approvalId: string;
@@ -858,6 +865,8 @@ export type ApprovalHistoryItem = {
   summary: string;
   /** Only of a request for permissions. */
   permissions?: RequestedPermission[];
+  /** As `requestedEnvironmentOf` reads it. */
+  environment?: string | null;
   permissionMode: PermissionMode;
   requestedAt?: string;
   decision?: ApprovalDecision;
@@ -974,6 +983,7 @@ export type NormalizedTurnEvent =
       toolKind?: ToolKind;
       summary: string;
       permissions?: RequestedPermission[];
+      environment?: string | null;
     }
   | {
       type: "approval.resolved";
