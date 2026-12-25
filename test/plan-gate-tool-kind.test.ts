@@ -129,6 +129,22 @@ test("Plan Gate: only reading, searching and thinking pass, and only with a harm
   }
 });
 
+test("Plan Gate: a request without a title is judged, and shown, by the title of its tool call", async t => {
+  const { session, ask } = setup(t);
+  const id = await session("full");
+  const rows: Array<[request: string, toolName: string, summary: string, gated: boolean]> = [
+    ["[KIND=read][ANNOUNCED=rm -rf results]", "rm -rf results", "[Plan Gate] rm -rf results", true],
+    ["[KIND=read][ANNOUNCED=the readings]", "the readings", "the readings", false],
+    ["[KIND=other][ANNOUNCED=the readings]", "the readings", "[Plan Gate] the readings", true],
+    // The title of the turn before is forgotten, although the tool call has the same ID.
+    [command("", "read"), "read", "Agent requested tool permission", false],
+  ];
+  for (const [request, toolName, summary, gated] of rows) {
+    const asked = await ask(id, request);
+    assert.deepEqual([asked.toolName, asked.summary, asked.gated], [toolName, summary, gated]);
+  }
+});
+
 /** Requests that the gate holds, each for a reason of its own: the kind, no kind, "other". */
 const HELD = [command("make clean", "execute"), command("make clean", ""), command("make clean", "other")];
 

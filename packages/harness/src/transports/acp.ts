@@ -30,11 +30,15 @@ import { arrayOrNull, field, isRecord } from "../json-field.ts";
 //   or the `currentValue` (else `value`) of the `configOptions` entry whose `category` or `id` is "model".
 // - `session/update` params: `{ update: { sessionUpdate, content?: { text }, toolCallId?, title?, name?, rawInput?,
 //   status?, rawOutput?, usage? } }`; token counts are `inputTokens`, `outputTokens`, `totalTokens`.
-// - `session/request_permission` params: `{ toolCall?: { title?, kind? }, options?: [{ kind?, optionId? }] }`.
+// - `session/request_permission` params: `{ toolCall?: { toolCallId?, title?, kind? },
+//   options?: [{ kind?, optionId? }] }`.
 // - `session/prompt` result: `{ stopReason?, usage? }`.
 
 /** The fields of one JSON-RPC line from the agent. */
 type AcpLine = { id: unknown; method: unknown; params: unknown; result: unknown; error: unknown };
+
+/** The last kind and title of a tool call. The title is as the agent wrote it, of any type. */
+type ToolCallFacts = { kind: ToolKind | undefined; title: unknown };
 
 /** A line this transport writes; `id` echoes the agent's own id when it answers an agent request. */
 type AcpOutgoing = { id?: unknown; method?: string; params?: unknown; result?: unknown; error?: unknown };
@@ -95,7 +99,7 @@ export class AcpTransport implements HarnessTransportHandle {
   private activeText = "";
   private activeUsage: TokenUsage | undefined;
   /** By tool call ID: a permission request repeats only the fields that changed. */
-  private readonly toolKinds = new Map<string, ToolKind>();
+  private readonly toolCalls = new Map<string, ToolCallFacts>();
   private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
   private cancelledTurn = false;
 
@@ -111,16 +115,21 @@ export class AcpTransport implements HarnessTransportHandle {
     this.child?.stdin?.write(JSON.stringify(full) + "\n");
   }
 
-  /** The kind of a tool call, from this message about it or, if it says nothing about the kind, from an earlier one. */
-  private noteToolKind(toolCall: unknown): ToolKind | undefined {
+  /**
+   * What the agent says about a tool call: in this message or, where it says nothing there, in earlier ones of the turn.
+   * An unknown kind leaves none. A blank title says nothing, so it cannot hide an earlier one.
+   */
+  private noteToolCall(toolCall: unknown): ToolCallFacts {
     const id = field(toolCall, "toolCallId");
-    const stated = field(toolCall, "kind");
-    const kind = toolKindOf(stated);
-    if (typeof id !== "string") return kind;
-    if (kind) this.toolKinds.set(id, kind);
-    // An unknown kind must not leave an earlier "read" in force.
-    else if (stated != null) this.toolKinds.delete(id);
-    return this.toolKinds.get(id);
+    const kind = field(toolCall, "kind");
+    const title = field(toolCall, "title");
+    const known = typeof id === "string" ? this.toolCalls.get(id) : undefined;
+    const facts: ToolCallFacts = {
+      kind: kind == null ? known?.kind : toolKindOf(kind),
+      title: title == null || (typeof title === "string" && !title.trim()) ? known?.title : title,
+    };
+    if (typeof id === "string") this.toolCalls.set(id, facts);
+    return facts;
   }
 
   private request(method: string, params: unknown): Promise<unknown> {
@@ -275,7 +284,7 @@ export class AcpTransport implements HarnessTransportHandle {
           text,
         });
       } else if (kind === "tool_call") {
-        this.noteToolKind(upd);
+        this.noteToolCall(upd);
         turn.onEvent({
           type: "tool.call",
           sessionId: turn.sessionId,
@@ -285,7 +294,7 @@ export class AcpTransport implements HarnessTransportHandle {
           input: field(upd, "rawInput"),
         });
       } else if (kind === "tool_call_update") {
-        this.noteToolKind(upd);
+        this.noteToolCall(upd);
         turn.onEvent({
           type: "tool.result",
           sessionId: turn.sessionId,
@@ -312,9 +321,10 @@ export class AcpTransport implements HarnessTransportHandle {
         return;
       }
       const approvalId = randomUUID();
-      const title = field(pkt.params, "toolCall", "title");
+      const { kind, title } = this.noteToolCall(field(pkt.params, "toolCall"));
       const toolName = String(title || field(pkt.params, "toolCall", "kind") || "permission");
-      const toolKind = this.noteToolKind(field(pkt.params, "toolCall"));
+      // The Plan Gate cannot judge a title that is no text. Without a kind it holds the request.
+      const toolKind = title === undefined || typeof title === "string" ? kind : undefined;
       const summary = String(title || "Agent requested tool permission");
       turn
         .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
@@ -340,7 +350,7 @@ export class AcpTransport implements HarnessTransportHandle {
     this.onWireSink = opts.onWire;
     this.activeText = "";
     this.activeUsage = undefined;
-    this.toolKinds.clear();
+    this.toolCalls.clear();
     this.cancelledTurn = false;
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
     try {

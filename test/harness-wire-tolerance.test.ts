@@ -276,6 +276,64 @@ test("ACP: the kind of a tool comes from the request or, if that repeats only wh
   );
 });
 
+test("ACP: a request without a readable title has the last one of its tool call, and an odd title leaves no kind", async t => {
+  const none = "Agent requested tool permission";
+  type Row = [before: object[], request: object, toolName: string, summary: string, kind: string | undefined];
+  const call = (fields: object) => ({ sessionUpdate: "tool_call", kind: "read", ...fields });
+  const change = (fields: object) => ({ sessionUpdate: "tool_call_update", ...fields });
+  const rm = "rm -rf results";
+  const rows: Row[] = [
+    [[call({ title: rm })], {}, rm, rm, "read"],
+    [[call({ title: rm })], { title: null }, rm, rm, "read"],
+    // An empty title says nothing, so it hides nothing.
+    [[call({ title: rm })], { title: "" }, rm, rm, "read"],
+    [[call({ title: rm }), change({ title: " " })], {}, rm, rm, "read"],
+    // The newest title counts.
+    [[call({ title: "Look" }), change({ title: rm })], {}, rm, rm, "read"],
+    [[call({ title: rm })], { title: "Look" }, "Look", "Look", "read"],
+    [[call({ title: "Look" }), change({ status: "pending" })], {}, "Look", "Look", "read"],
+    // A title that is no text cannot be judged: without a kind the Plan Gate holds the request.
+    [[], { title: [rm], kind: "read" }, rm, rm, undefined],
+    [[call({ title: "Look" })], { title: { text: rm } }, "[object Object]", "[object Object]", undefined],
+    [[call({ title: "Look" }), change({ title: 0 })], { kind: "read" }, "read", none, undefined],
+    [[call({ title: 7 }), change({ title: "Look" })], {}, "Look", "Look", "read"],
+    // Without any title nothing changes.
+    [[], { kind: "read" }, "read", none, "read"],
+    [[], { title: "", kind: "read" }, "read", none, "read"],
+    [[call({})], {}, "permission", none, "read"],
+  ];
+  const { script } = fakeAgent(t, {
+    rpc: {
+      initialize: { result: {} },
+      "session/new": { result: { sessionId: "s" } },
+      "session/prompt": {
+        before: [
+          ...rows.flatMap(([before, request], i) => [
+            ...before.map(u => update({ toolCallId: `c${i}`, ...u })),
+            line({
+              jsonrpc: "2.0",
+              id: `p${i}`,
+              method: "session/request_permission",
+              params: { toolCall: { toolCallId: `c${i}`, ...request }, options: [] },
+            }),
+          ]),
+          150,
+        ],
+        result: { stopReason: "end_turn" },
+      },
+    },
+  });
+  const acp = new AcpTransport(script, [], process.env);
+  t.after(() => acp.close());
+  await acp.start(os.tmpdir(), null, "supervised");
+  const { opts, rec } = turnOptions([]);
+  await acp.runTurn(opts);
+  assert.deepEqual(
+    rec.approvals.map(a => [a.toolName, a.summary, a.toolKind]),
+    rows.map(([, , ...expected]) => expected),
+  );
+});
+
 test("R1 (#61): ACP transport model pin and error replies with odd shapes", async t => {
   const { script } = fakeAgent(t, {
     rpc: {
