@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
-import { ServiceError, type PermissionMode, type TokenUsage } from "../../../contracts/src/index.ts";
+import { ServiceError, type PermissionMode, type TokenUsage, type ToolKind } from "../../../contracts/src/index.ts";
 import {
   canonicalModelMatches,
   spawnHarnessProcess,
@@ -26,6 +26,12 @@ import { arrayOrNull, field, isRecord } from "../json-field.ts";
 //   message? }`; `turn/completed` `{ turn?: { status?, error?, usage? }, usage? }`.
 // - Token counts are `input_tokens` (else `inputTokens`), and so on for output and total.
 // - `*/requestApproval` requests: params `{ command?, reason? }`.
+
+/** What the user is asked for, by the method of the request. Others have no kind. */
+const APPROVAL_KINDS: ReadonlyMap<string, ToolKind> = new Map([
+  ["commandExecution", "execute"],
+  ["fileChange", "edit"],
+]);
 
 /** The fields of one JSON-RPC line from Codex. */
 type CodexLine = { id: unknown; method: unknown; params: unknown; result: unknown; error: unknown };
@@ -324,9 +330,10 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       }
       const approvalId = randomUUID();
       const toolName = method.split("/")[1] || "commandExecution";
+      const toolKind = APPROVAL_KINDS.get(toolName);
       const summary = String(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
       turn
-        .requestApproval({ approvalId, toolName, summary, raw: pkt.params })
+        .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
         .then(decision => {
           const mapped =
             decision === "allow-session" ? "acceptForSession" : decision === "allow-once" ? "accept" : "decline";

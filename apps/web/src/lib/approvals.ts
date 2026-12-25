@@ -1,9 +1,12 @@
-import type {
-  ApprovalDecision,
-  ApprovalHistoryItem,
-  InboxItem,
-  ThreadMessageItem,
+import {
+  toolKindOf,
+  type ApprovalDecision,
+  type ApprovalHistoryItem,
+  type InboxItem,
+  type ThreadMessageItem,
+  type ToolKind,
 } from "../../../../packages/contracts/src/browser.ts";
+import type { MessageKey, Translate } from "../i18n/index.ts";
 
 /** One harness approval as the chat shows it: pending (actions) or decided (compact record). */
 export type ApprovalView = {
@@ -11,6 +14,7 @@ export type ApprovalView = {
   turnId?: string;
   sessionId?: string;
   toolName: string;
+  toolKind?: ToolKind;
   summary: string;
   permissionMode?: string;
   requestedAt?: string;
@@ -22,6 +26,25 @@ export type ApprovalView = {
 };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+
+const KIND_KEY: Record<ToolKind, MessageKey> = {
+  read: "approval.toolKindRead",
+  edit: "approval.toolKindEdit",
+  delete: "approval.toolKindDelete",
+  move: "approval.toolKindMove",
+  search: "approval.toolKindSearch",
+  execute: "approval.toolKindExecute",
+  think: "approval.toolKindThink",
+  fetch: "approval.toolKindFetch",
+  switch_mode: "approval.toolKindSwitchMode",
+  other: "approval.toolKindOther",
+};
+
+/** The kind of the tool, as a statement of the agent: nothing checks it, so it must not read like one of ours. */
+export function toolKindText(t: Translate, raw: unknown): string | null {
+  const kind = toolKindOf(raw);
+  return kind ? t("approval.toolKindStated", { kind: t(KIND_KEY[kind]) }) : null;
+}
 
 /** Host approval ID of a Needs you approval item. */
 export function inboxApprovalId(item: InboxItem): string {
@@ -59,6 +82,7 @@ export function threadApprovals(
         turnId: a.turnId,
         sessionId: a.sessionId,
         toolName: a.toolName,
+        toolKind: a.toolKind,
         summary: a.summary,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
@@ -74,6 +98,7 @@ export function threadApprovals(
         turnId: a.turnId,
         sessionId: a.sessionId,
         toolName: a.toolName,
+        toolKind: a.toolKind,
         summary: a.summary,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
@@ -88,6 +113,7 @@ export function threadApprovals(
       turnId: str(item.payload?.turnId),
       sessionId: str(item.payload?.sessionId),
       toolName: str(item.payload?.toolName) ?? "tool",
+      toolKind: toolKindOf(item.payload?.toolKind),
       summary: str(item.payload?.scopeSummary) ?? item.summary,
       permissionMode: str(item.payload?.permissionMode),
       requestedAt: item.createdAt,

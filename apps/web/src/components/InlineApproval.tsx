@@ -2,7 +2,7 @@ import React from "react";
 import { Check, ShieldAlert, ShieldCheck, ShieldX, X } from "lucide-react";
 import type { ApprovalDecision, ClientApprovalDecision } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
-import type { ApprovalView } from "../lib/approvals.ts";
+import { toolKindText, type ApprovalView } from "../lib/approvals.ts";
 
 type Props = {
   locale: Locale;
@@ -62,6 +62,7 @@ export function InlineApprovals(props: Props) {
         }
         const busy = props.busy.has(a.approvalId);
         const disabled = busy || !props.connected;
+        const kind = toolKindText(t, a.toolKind);
         return (
           <section
             key={a.approvalId}
@@ -82,6 +83,11 @@ export function InlineApprovals(props: Props) {
               <span className="pill mono">{a.toolName}</span>
               <span className="inline-approval-summary">{a.summary}</span>
             </div>
+            {kind && (
+              <div className="muted" style={{ fontSize: 11 }} data-testid="inline-approval-kind">
+                {kind}
+              </div>
+            )}
             <div className="muted" style={{ fontSize: 11 }}>
               {t("approval.inlineHint")}
             </div>

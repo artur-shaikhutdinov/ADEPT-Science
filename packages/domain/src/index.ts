@@ -1,5 +1,5 @@
 import { impactTree } from "./impact.ts";
-import { comparisonBlocker, publicationEvents } from "../../contracts/src/browser.ts";
+import { comparisonBlocker, publicationEvents, toolKindOf, type ToolKind } from "../../contracts/src/browser.ts";
 import {
   adversarialReviewSchema,
   deduplicateScientificChecks,
@@ -85,6 +85,8 @@ export type ApprovalRecord = {
   sessionId: string;
   turnId: string;
   toolName: string;
+  /** As the agent gives it; absent in older journals and if the agent gives none. */
+  toolKind?: ToolKind;
   summary: string;
   permissionMode: PermissionMode;
   /** Research thread of the turn that asked, when the client sent one (UX-02). */
@@ -1278,11 +1280,13 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     });
   } else if (e.type === "ApprovalRequested") {
     const approvalId = String(d.approvalId);
+    const toolKind = toolKindOf(d.toolKind);
     state.approvals.set(approvalId, {
       approvalId,
       sessionId: String(d.sessionId),
       turnId: String(d.turnId),
       toolName: String(d.toolName ?? "tool"),
+      ...(toolKind ? { toolKind } : {}),
       summary: String(d.summary ?? ""),
       permissionMode: validatePermissionMode(d.permissionMode),
       ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
@@ -1651,6 +1655,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           sessionId: a.sessionId,
           turnId: a.turnId,
           toolName: a.toolName,
+          ...(a.toolKind ? { toolKind: a.toolKind } : {}),
           scopeSummary: a.summary,
           permissionMode: a.permissionMode,
           ...(a.threadId ? { threadId: a.threadId } : {}),

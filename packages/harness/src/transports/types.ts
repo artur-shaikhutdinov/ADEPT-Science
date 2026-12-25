@@ -5,6 +5,7 @@ import type {
   NormalizedTurnEvent,
   PermissionMode,
   TokenUsage,
+  ToolKind,
   TurnOutcome,
 } from "../../../contracts/src/index.ts";
 
@@ -19,6 +20,8 @@ export type TransportStartOptions = {
 export type ApprovalPromptRequest = {
   approvalId: string;
   toolName: string;
+  /** What the tool does, if the agent says so. */
+  toolKind?: ToolKind;
   summary: string;
   raw?: unknown;
 };

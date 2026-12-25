@@ -4,9 +4,11 @@ import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
 import {
   ServiceError,
+  toolKindOf,
   type ApprovalDecision,
   type PermissionMode,
   type TokenUsage,
+  type ToolKind,
 } from "../../../contracts/src/index.ts";
 import {
   canonicalModelMatches,
@@ -92,6 +94,8 @@ export class AcpTransport implements HarnessTransportHandle {
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
   private activeUsage: TokenUsage | undefined;
+  /** By tool call ID: a permission request repeats only the fields that changed. */
+  private readonly toolKinds = new Map<string, ToolKind>();
   private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
   private cancelledTurn = false;
 
@@ -105,6 +109,15 @@ export class AcpTransport implements HarnessTransportHandle {
     const full = { jsonrpc: "2.0", ...packet };
     this.onWireSink?.("out", full);
     this.child?.stdin?.write(JSON.stringify(full) + "\n");
+  }
+
+  /** The kind of a tool call, from this message about it or from an earlier one. */
+  private noteToolKind(toolCall: unknown): ToolKind | undefined {
+    const id = field(toolCall, "toolCallId");
+    const kind = toolKindOf(field(toolCall, "kind"));
+    if (typeof id !== "string") return kind;
+    if (kind) this.toolKinds.set(id, kind);
+    return this.toolKinds.get(id);
   }
 
   private request(method: string, params: unknown): Promise<unknown> {
@@ -259,6 +272,7 @@ export class AcpTransport implements HarnessTransportHandle {
           text,
         });
       } else if (kind === "tool_call") {
+        this.noteToolKind(upd);
         turn.onEvent({
           type: "tool.call",
           sessionId: turn.sessionId,
@@ -268,6 +282,7 @@ export class AcpTransport implements HarnessTransportHandle {
           input: field(upd, "rawInput"),
         });
       } else if (kind === "tool_call_update") {
+        this.noteToolKind(upd);
         turn.onEvent({
           type: "tool.result",
           sessionId: turn.sessionId,
@@ -296,9 +311,10 @@ export class AcpTransport implements HarnessTransportHandle {
       const approvalId = randomUUID();
       const title = field(pkt.params, "toolCall", "title");
       const toolName = String(title || field(pkt.params, "toolCall", "kind") || "permission");
+      const toolKind = this.noteToolKind(field(pkt.params, "toolCall"));
       const summary = String(title || "Agent requested tool permission");
       turn
-        .requestApproval({ approvalId, toolName, summary, raw: pkt.params })
+        .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
         .then(decision => {
           this.send({ id: pkt.id, result: mapAcpPermissionOutcome(decision, field(pkt.params, "options")) });
         })
@@ -321,6 +337,7 @@ export class AcpTransport implements HarnessTransportHandle {
     this.onWireSink = opts.onWire;
     this.activeText = "";
     this.activeUsage = undefined;
+    this.toolKinds.clear();
     this.cancelledTurn = false;
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
     try {

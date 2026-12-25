@@ -277,6 +277,9 @@ function controls(action, payload) {
     inlineApprovalIds: [...document.querySelectorAll('[data-testid="inline-approval"]')].map(
       el => el.dataset.approvalId,
     ),
+    approvalKinds: [
+      ...document.querySelectorAll('[data-testid="inbox-approval-kind"], [data-testid="inline-approval-kind"]'),
+    ].map(el => el.textContent),
     approvalRecords: [...document.querySelectorAll('[data-testid="approval-record"]')].map(
       el => `${el.dataset.approvalId}:${el.dataset.decision}`,
     ),

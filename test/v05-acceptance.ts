@@ -231,6 +231,7 @@ try {
       "approval in Needs You and in the chat",
     );
     assert.deepEqual(askedState.inlineApprovalIds, askedState.railApprovalIds);
+    assert.deepEqual(askedState.approvalKinds, Array(2).fill("Type, as the agent states it: file change"));
     const railApprovalId = askedState.railApprovalIds[0];
     await win.run("clickSelector", '[data-testid^="approval-allow-once-"]');
     const approvedState = await win.state(

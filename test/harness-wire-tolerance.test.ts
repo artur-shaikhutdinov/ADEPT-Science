@@ -237,6 +237,41 @@ test("R1 (#61): ACP transport reads odd session/update, permission and reply sha
   assert.deepEqual(rec.wireIn.slice(0, 4), [[], "text", 7, { jsonrpc: "2.0" }]);
 });
 
+test("ACP: the kind of a tool comes from the request or, if that repeats only what changed, from the tool call", async t => {
+  const ask = (id: string, toolCall: unknown) =>
+    line({ jsonrpc: "2.0", id, method: "session/request_permission", params: { toolCall, options: [] } });
+  const { script } = fakeAgent(t, {
+    rpc: {
+      initialize: { result: {} },
+      "session/new": { result: { sessionId: "s" } },
+      "session/prompt": {
+        before: [
+          update({ sessionUpdate: "tool_call", toolCallId: "c1", title: "make clean", kind: "execute" }),
+          update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "pending" }),
+          ask("p1", { toolCallId: "c1", title: "make clean" }),
+          ask("p2", { toolCallId: "c1", title: "make clean", kind: null }),
+          ask("p3", { toolCallId: "c2", title: "make clean" }),
+          ask("p4", { toolCallId: "c2", title: "make clean", kind: "launch" }),
+          ask("p5", { toolCallId: "c2", title: "make clean", kind: "move" }),
+          ask("p6", { title: "make clean", kind: "read" }),
+          ask("p7", { title: "make clean" }),
+          150,
+        ],
+        result: { stopReason: "end_turn" },
+      },
+    },
+  });
+  const acp = new AcpTransport(script, [], process.env);
+  t.after(() => acp.close());
+  await acp.start(os.tmpdir(), null, "supervised");
+  const { opts, rec } = turnOptions([]);
+  await acp.runTurn(opts);
+  assert.deepEqual(
+    rec.approvals.map(a => a.toolKind),
+    ["execute", "execute", undefined, undefined, "move", "read", undefined],
+  );
+});
+
 test("R1 (#61): ACP transport model pin and error replies with odd shapes", async t => {
   const { script } = fakeAgent(t, {
     rpc: {

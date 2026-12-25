@@ -25,7 +25,7 @@ import type {
   ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
-import { inboxApprovalId } from "../lib/approvals.ts";
+import { inboxApprovalId, toolKindText } from "../lib/approvals.ts";
 import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 
 export type ProjectSummaryItem = {
@@ -381,6 +381,7 @@ export function LeftRail(props: Props) {
               const consequenceText = item.consequenceKey
                 ? t(item.consequenceKey as Parameters<typeof translate>[1], item.consequenceParams)
                 : "";
+              const kind = item.kind === "approval" ? toolKindText(t, item.payload?.toolKind) : null;
               return (
                 <div
                   key={item.id}
@@ -429,6 +430,11 @@ export function LeftRail(props: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
+                  {kind && (
+                    <div className="muted" style={{ fontSize: 11 }} data-testid="inbox-approval-kind">
+                      {kind}
+                    </div>
+                  )}
                   {consequenceText && (
                     <div className="muted" style={{ fontSize: 11 }} data-testid="inbox-consequence">
                       {consequenceText}
