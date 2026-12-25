@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import type { ApprovalHistoryItem, InboxItem, ThreadMessageItem } from "../packages/contracts/src/browser.ts";
-import { inboxApprovalId, placeApprovals, threadApprovals } from "../apps/web/src/lib/approvals.ts";
+import { inboxApprovalId, placeApprovals, threadApprovals, toolKindText } from "../apps/web/src/lib/approvals.ts";
+import type { Translate } from "../apps/web/src/i18n/index.ts";
 
 const history = (over: Partial<ApprovalHistoryItem> & { approvalId: string }): ApprovalHistoryItem => ({
   sessionId: "s1",
@@ -122,5 +125,34 @@ test("UX-02: approvals go to the card of their turn, else to the running card, e
   assert.deepEqual(
     placed.unplaced.map(a => a.approvalId),
     ["a4"],
+  );
+});
+
+test("the kind of a tool is shown as what the agent says, in EN and RU, and only if it is one of the protocol", () => {
+  const t = (locale: string): Translate => {
+    const texts = JSON.parse(fs.readFileSync(path.resolve(`apps/web/src/i18n/${locale}.json`), "utf8"));
+    return (key, vars) => texts[key].replace("{kind}", String(vars?.kind));
+  };
+  assert.equal(toolKindText(t("en"), "execute"), "Type, as the agent states it: command");
+  assert.equal(toolKindText(t("ru"), "edit"), "Тип, по словам агента: изменение файлов");
+  for (const none of [undefined, null, "", "launch", "constructor", ["edit"]])
+    assert.equal(toolKindText(t("en"), none), null);
+
+  const views = threadApprovals(
+    [
+      history({ approvalId: "a1", toolKind: "execute" }),
+      history({ approvalId: "a2", toolKind: "move", decision: "deny" }),
+    ],
+    [
+      inboxApproval("a1"),
+      inboxApproval("a3", {}, { toolKind: "read" }),
+      inboxApproval("a4", {}, { toolKind: "launch" }),
+    ],
+    "p1",
+    "th1",
+  );
+  assert.deepEqual(
+    views.map(v => v.toolKind),
+    ["execute", "move", "read", undefined],
   );
 });
