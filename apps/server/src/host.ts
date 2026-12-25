@@ -7,7 +7,6 @@ import {
   source as tableSource,
   recoverDataStaging,
   hasActiveData,
-  moveSnapshot,
   dataRpc,
 } from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
@@ -30,7 +29,6 @@ import {
   normalizeResultManifest,
   parseRpcParams,
   PROTOCOL_VERSION,
-  provenance,
   reviewObjectionInputSchema,
   rpcMethods,
   ServiceError,
@@ -44,11 +42,9 @@ import {
   type NormalizedTurnEvent,
   type PermissionMode,
   type ComparisonAttemptSide,
-  type CellExecution,
   type ScientificCheckIdentity,
   type ReproducibilitySpec,
   type ReviewDispatchResult,
-  type RpcEvtFrame,
   type RpcFrame,
   type RpcMethod,
   type RpcParamsOf,
@@ -70,11 +66,11 @@ import {
 } from "./comparisonSnapshot.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
+import { projectsHandlers } from "./handlers/projects.ts";
 import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
   mergeUnmapped,
-  unsubscribe,
   type HandlerClient,
   type ProjectRuntime,
   type RpcCall,
@@ -87,7 +83,7 @@ import { checkedParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { z } from "zod";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { assertFullPath, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   discoverHarnessModels,
   HarnessManager,
@@ -336,6 +332,7 @@ export class HostServer {
       this.workspace.unmapped,
       graphHandlers(this.handlerHost).unmapped,
       scienceHandlers(this.handlerHost).unmapped,
+      this.projectMethods.unmapped,
       samples.unmapped,
       settings.unmapped,
     );
@@ -914,41 +911,24 @@ export class HostServer {
     requireProject: (id: unknown) => this.requireProject(id),
     science: this.science,
   };
+  private readonly projectMethods = projectsHandlers({
+    ...this.handlerHost,
+    openProject: (root, options) => this.openProject(root, options),
+    closeProject: id => this.closeProject(id),
+    listProjectsSummary: () => this.listProjectsSummary(),
+    listRecentProjects: () => this.listRecentProjects(),
+    setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
+    restoreReport: () => this.restoreReport,
+    registryError: () => this.registry.error,
+    listInbox: () => this.listInbox(),
+    inboxSubs: this.inboxSubs,
+    resolveAppAsset,
+  });
   private readonly exec = execHandlers(this.handlerHost);
   private readonly workspace = workspaceHandlers(this.handlerHost);
 
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers = {
-    "host.projects.list": () => {
-      const registryError = this.registry.error;
-      return {
-        projects: this.listProjectsSummary(),
-        recent: this.listRecentProjects(),
-        restore: this.restoreReport,
-        ...(registryError ? { registryError } : {}),
-      };
-    },
-    "host.projects.open": ({ root, mustExist, expectedProjectId }) => {
-      assertFullPath("root path", root);
-      let rt: ProjectRuntime;
-      try {
-        rt = this.openProject(root, { mustExist: mustExist === true, expectedProjectId });
-      } catch (error) {
-        // A recent that turned out to be gone or replaced is shown as unavailable from now on.
-        const code = failureOf(error).code;
-        if (expectedProjectId && (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH")) {
-          this.setRecentAvailability(root, expectedProjectId, false);
-        }
-        throw error;
-      }
-      return {
-        projectId: rt.projectId,
-        root: rt.root,
-        sequence: rt.project.events.length,
-        summary: rt.project.summary(),
-      };
-    },
-    "host.projects.close": ({ projectId }) => this.closeProject(projectId),
     "harness.approval.list": ({ projectId, threadId, sessionId }) => ({
       approvals: this.requireProject(projectId).harness.listApprovals({
         ...(threadId ? { threadId } : {}),
@@ -1037,6 +1017,7 @@ export class HostServer {
         requestId || `objection/${decision.objectionId}/${decision.status}`,
         { ...decision, ...(resolvedByAttempt ? { resolvedByAttempt } : {}) },
       ),
+    ...this.projectMethods.mapped,
     ...this.exec.mapped,
   };
 
@@ -1515,12 +1496,6 @@ export class HostServer {
       if (req.method === "zotero.connect") return this.zotero.connect(p.key);
       return this.zotero.rpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
-    if (req.method === "project.exportDirectory" || req.method === "project.importDirectory") {
-      if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
-      if (req.method === "project.importDirectory") return moveSnapshot(p.src, p.dest);
-      const project = this.requireProject(projectId).project;
-      return moveSnapshot(project.dir, p.dest, project);
-    }
     if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
       return dataRpc(this.requireProject(projectId).project, req.method, p, requestId, conn.transport === "ipc");
     if (req.method === "library.search" && p.limit !== undefined) {
@@ -1573,18 +1548,6 @@ export class HostServer {
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
-      case "host.inbox.list":
-        return { items: this.listInbox() };
-      case "host.inbox.subscribe": {
-        const streamId = randomUUID();
-        const push = (items: InboxItem[]) => {
-          const evt: RpcEvtFrame = { kind: "evt", streamId, topic: "host.inbox", payload: { items } };
-          conn.send(evt);
-        };
-        this.inboxSubs.set(streamId, push);
-        conn.cleanups.set(streamId, () => this.inboxSubs.delete(streamId));
-        return { streamId, items: this.listInbox() };
-      }
       case "host.shutdown": {
         for (const rt of this.projects.values()) {
           if (
@@ -1601,103 +1564,6 @@ export class HostServer {
         setImmediate(() => void this.close());
         return { stopping: true };
       }
-
-      // --- Project Convenience & Parity ---
-      case "project.inspect": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        return rt.project.summary();
-      }
-      case "project.export": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        const dest = String(p.dest || "");
-        if (!dest) throw new ServiceError("INVALID_REQUEST", "dest path is required");
-        rt.project.archive(dest);
-        return { exported: dest };
-      }
-      case "project.notebook": {
-        const assetPath = resolveAppAsset("fixtures/notebook.json");
-        const raw = fs.readFileSync(assetPath, "utf8");
-        // The notebook trace that ships with the app.
-        const trace: CellExecution[] = JSON.parse(raw);
-        return trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
-      }
-      // --- Journal & Review ---
-      case "journal.subscribe": {
-        const rt = this.requireProject(projectId);
-        const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
-        const streamId = randomUUID();
-
-        // Live-first subscription (T3 ws.ts pattern): buffer any live commits during multi-page catch-up
-        // so zero events are dropped past 256 or across the catch-up/live boundary.
-        let catchingUp = true;
-        const catchupQueue: EventRecord[] = [];
-        let lastSent = after;
-        const listener = (ev: EventRecord) => {
-          if (catchingUp) {
-            catchupQueue.push(ev);
-            return;
-          }
-          if (ev.seq <= lastSent) return;
-          lastSent = ev.seq;
-          conn.send({
-            kind: "evt",
-            streamId,
-            topic: "journal.event",
-            seq: ev.seq,
-            payload: ev,
-          });
-        };
-        rt.journalSubs.set(streamId, listener);
-        conn.cleanups.set(streamId, () => rt.journalSubs.delete(streamId));
-
-        const firstPage = rt.project.subscribe(rt.projectId, after, 256);
-        lastSent = firstPage.events.at(-1)?.seq ?? after;
-        let cursor = firstPage.nextAfter;
-        const trailingPages: EventRecord[] = [];
-        let pageHasMore = firstPage.hasMore;
-        while (pageHasMore) {
-          const next = rt.project.subscribe(rt.projectId, cursor, 256);
-          for (const ev of next.events) {
-            if (ev.seq > lastSent) {
-              lastSent = ev.seq;
-              trailingPages.push(ev);
-            }
-          }
-          cursor = next.nextAfter;
-          pageHasMore = next.hasMore;
-        }
-        catchingUp = false;
-
-        if (trailingPages.length > 0 || catchupQueue.length > 0) {
-          setImmediate(() => {
-            if (!rt.journalSubs.has(streamId)) return;
-            for (const ev of trailingPages) {
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-            for (const ev of catchupQueue) {
-              if (ev.seq <= lastSent) continue;
-              lastSent = ev.seq;
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-          });
-        }
-
-        return {
-          streamId,
-          projectId: rt.projectId,
-          events: firstPage.events,
-          sequence: firstPage.sequence,
-          hasMore: firstPage.hasMore,
-          nextAfter: firstPage.nextAfter,
-          ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
-        };
-      }
-      case "journal.unsubscribe":
-      case "harness.events.unsubscribe":
-      case "harness.wire.unsubscribe":
-        return unsubscribe({ conn, p, projectId, requestId });
       case "thread.list": {
         const rt = this.requireProject(projectId);
         return { threads: rt.threads.list(Boolean(p.includeArchived)) };
@@ -1728,14 +1594,6 @@ export class HostServer {
       case "thread.restore": {
         const rt = this.requireProject(projectId);
         return rt.threads.restore(String(p.threadId || ""), p.triage);
-      }
-      case "journal.receipt": {
-        const rt = this.requireProject(projectId);
-        return rt.project.receipt(rt.projectId, p.requestId);
-      }
-      case "journal.verify": {
-        const rt = this.requireProject(projectId);
-        return rt.project.verify();
       }
       // --- Harnesses ---
       case "harness.catalog.list":
