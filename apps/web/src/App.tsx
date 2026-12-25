@@ -232,6 +232,7 @@ function AppInner() {
     inboxLost,
     waiting: pendingApprovalCount,
     revealApproval,
+    noticeSwitch,
   } = useApprovalInbox({
     locale,
     projects,
@@ -654,7 +655,8 @@ function AppInner() {
     async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
       const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
-      if (!client || approvalBusyRef.current.has(key)) return null;
+      if (approvalBusyRef.current.has(key)) return null;
+      if (!client) return t("approval.notSent");
       approvalBusyRef.current.add(key);
       setApprovalBusy(new Set(approvalBusyRef.current));
       const failed = await client
@@ -670,7 +672,7 @@ function AppInner() {
       });
       return failed;
     },
-    [refreshApprovals, refreshInbox, setAlert],
+    [refreshApprovals, refreshInbox, setAlert, t],
   );
 
   React.useEffect(() => {
@@ -2788,6 +2790,7 @@ function AppInner() {
             void handleUpdateHostConfig({ languages: { manuscript: loc } }).catch(() => {});
           }}
           onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
+          approvalNotices={noticeSwitch}
           onProbeHarnesses={handleProbeHarnesses}
           onLoadModels={id => handleLoadModels(id, true)}
           onResetModelHealth={handleResetModelHealth}

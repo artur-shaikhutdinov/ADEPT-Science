@@ -74,12 +74,18 @@ export class ApprovalWatch {
     return this.fresh.size > 0;
   }
 
-  /** The new approvals to tell the user about now, each only once; none while the user has the window in front. */
-  take(focused: boolean): InboxItem[] {
-    const items = focused ? [] : [...this.fresh.values()];
+  /** The new approvals to tell the user about now, each only once. `quiet`: none, and they are not made up for later. */
+  take(quiet: boolean): InboxItem[] {
+    const items = quiet ? [] : [...this.fresh.values()];
     for (const item of items) this.told.set(item.id, item);
     this.fresh.clear();
     return items;
+  }
+
+  /** The user turned the notifications off or on: nothing that waits now is told later. */
+  forget() {
+    this.fresh.clear();
+    this.told.clear();
   }
 
   /** All that the user was told about and that still waits. */

@@ -112,6 +112,23 @@ test("#111: after the unlocking, what the user was told about and still waits co
   assert.equal(watch.tellAgain(), false);
 });
 
+test("#111: with the notifications turned off nothing is kept for later, also not for the unlocking", () => {
+  const watch = started();
+  const [a1, a2, a3, a4] = ["a1", "a2", "a3", "a4"].map(id => approval(id));
+  watch.receive([a1!], START + 1000);
+  assert.deepEqual(ids(watch.take(false)), ["a1"]);
+  watch.receive([a1!, a2!], START + 2000);
+  watch.forget(); // turned off, with a2 not told yet
+  assert.equal(watch.tellAgain(), false);
+  watch.receive([a1!, a2!, a3!], START + 3000);
+  assert.deepEqual(ids(watch.take(true)), []);
+  // Turned on again: only a new one is told.
+  assert.equal(watch.receive([a1!, a2!, a3!], START + 4000), false);
+  watch.receive([a1!, a2!, a3!, a4!], START + 5000);
+  assert.deepEqual(ids(watch.take(false)), ["a4"]);
+  assert.deepEqual(ids(watch.waitingTold()), ["a4"]);
+});
+
 const projects = [{ projectId: "p1", root: "C:\\work\\oscillator" }];
 
 test("#111: a notification has what the card in the chat has, in EN and RU", () => {

@@ -259,6 +259,8 @@ function controls(action, payload) {
       return [box.top + 8, box.bottom - 8].every(y => card.contains(document.elementFromPoint(box.left + 24, y)));
     })(),
     settingsOpen: !!byId("settings-tab-languages"),
+    // Name and state, as a screen reader says them.
+    noticeSwitch: [byId("settings-approval-notices")].map(el => el && `${el.labels[0]?.textContent}: ${el.checked}`)[0],
     activeProject:
       document.querySelector('[data-testid^="project-item-"].active')?.dataset.testid.slice("project-item-".length) ??
       null,

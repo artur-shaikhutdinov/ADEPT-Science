@@ -758,6 +758,43 @@ try {
       } else {
         await here.decide(id);
       }
+
+      // Turned off in the settings, by keyboard: what is shown goes, the number in the title stays, and a new request
+      // is not told, also not after turning the notifications on again or after a restart of the window.
+      const SWITCH = "settings-approval-notices";
+      const toggle = async (on: boolean) => {
+        if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+        await screen().run("click", "btn-open-settings");
+        await screen().run("click", "settings-tab-appearance");
+        await screen().run("focus", SWITCH);
+        await screen().run("sendKey", "Space");
+        await screen().state(
+          s => s.noticeSwitch === `Уведомления о запросах на одобрение: ${on}`,
+          `notifications ${on ? "on" : "off"}`,
+        );
+        await screen().run("sendKey", "Escape");
+        await screen().state(s => !s.settingsOpen, "settings closed");
+      };
+      await screen().run("windowFocus", false);
+      let count = (await settled()).notices.length;
+      id = await here.ask();
+      seen = await settled();
+      assert.deepEqual([seen.notices.length, seen.gone.at(-1)], [count + 1, false]);
+      await toggle(false);
+      seen = await settled();
+      assert.deepEqual([seen.gone.at(-1), seen.title], [true, "(1) ADEPT Science"]);
+      await here.decide(id);
+      await reopen();
+      await screen().run("windowFocus", false);
+      count = (await settled()).notices.length;
+      id = await here.ask();
+      await titled();
+      await toggle(true);
+      assert.equal((await settled()).notices.length, count, "an old request is not told");
+      await here.decide(id);
+      id = await here.ask();
+      assert.equal((await settled()).notices.length, count + 1);
+      await here.decide(id);
       record({ scenario: "approval-outside-window", notices: texts });
     } finally {
       client.close();

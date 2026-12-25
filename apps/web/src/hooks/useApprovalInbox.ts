@@ -13,6 +13,16 @@ import { useTranslate } from "./useTranslate.ts";
 
 /** Requests that come this close together count as one group; one that the host answers itself is gone by then. */
 const GATHER_MS = 500;
+/** "off" if the user wants no notifications on this computer. */
+const NOTICES_KEY = "adept.approvalNotices";
+
+function noticesWanted(): boolean {
+  try {
+    return window.localStorage.getItem(NOTICES_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
 
 /**
  * Needs You items, and what of them is visible outside the window (#111): the number of waiting approvals in the title,
@@ -41,11 +51,13 @@ export function useApprovalInbox(opts: {
   React.useEffect(() => window.adeptDesktop?.onApprovalDecide?.(click => latest.current.decide(click)), []);
 
   const locked = React.useRef(false);
+  const [on, setOn] = React.useState(noticesWanted);
+  const wanted = React.useRef(on);
   const tell = React.useCallback(() => {
     if (timer.current !== null) return;
     timer.current = window.setTimeout(() => {
       timer.current = null;
-      const items = watch.take(document.hasFocus() && !locked.current);
+      const items = watch.take(!wanted.current || (document.hasFocus() && !locked.current));
       const notices = approvalNotices(t, items, watch.waitingTold(), latest.current.projects);
       // Without an answer from the system nothing is lost: the title and Needs You show the same approvals.
       if (notices) void window.adeptDesktop?.approvalNotice?.(notices).catch(console.error);
@@ -58,6 +70,23 @@ export function useApprovalInbox(opts: {
         if (!value && watch.tellAgain()) tell();
       }),
     [tell, watch],
+  );
+
+  /** The switch in the settings. The number in the title does not depend on it. */
+  const onChange = React.useCallback(
+    (value: boolean) => {
+      setOn(value);
+      wanted.current = value;
+      try {
+        window.localStorage.setItem(NOTICES_KEY, value ? "on" : "off");
+      } catch {}
+      // Turned on, too: a request that came just before is an old one.
+      watch.forget();
+      if (value) return;
+      // No approval is left to keep a notification for: those on the screen go.
+      void window.adeptDesktop?.approvalsWaiting?.([]).catch(console.error);
+    },
+    [watch],
   );
 
   const setInbox = React.useCallback(
@@ -82,5 +111,7 @@ export function useApprovalInbox(opts: {
 
   const inboxLost = React.useCallback(() => watch.reset(), [watch]);
 
-  return { inbox, setInbox, inboxLost, waiting, revealApproval };
+  /** Only the desktop app has notifications. */
+  const noticeSwitch = window.adeptDesktop?.approvalNotice ? { on, onChange } : undefined;
+  return { inbox, setInbox, inboxLost, waiting, revealApproval, noticeSwitch };
 }
