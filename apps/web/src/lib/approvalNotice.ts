@@ -1,12 +1,37 @@
-import type { InboxItem } from "../../../../packages/contracts/src/browser.ts";
+import type { ClientApprovalDecision, InboxItem } from "../../../../packages/contracts/src/browser.ts";
 import type { MessageKey, Translate } from "../i18n/index.ts";
+import { inboxApproval } from "./approvals.ts";
 import { formatProjectDisplayName } from "./projectDisplay.ts";
 
-/** What a click on a notification opens. Only IDs: the desktop main process hands them back as they are. */
-export type ApprovalTarget = { projectId: string; threadId: string | null };
+/** What a click on a notification opens; null is Needs You. The desktop main process hands the IDs back as they are. */
+export type ApprovalTarget = { projectId: string; threadId: string | null } | null;
 
-/** One OS notification, as the renderer asks the desktop main process for it. */
-export type ApprovalNotice = ApprovalTarget & { title: string; body: string };
+/** A decision that the user made in a notification. */
+export type ApprovalClick = {
+  projectId: string;
+  threadId: string | null;
+  approvalId: string;
+  decision: ClientApprovalDecision;
+  reason: string | null;
+};
+
+/** What the renderer asks the desktop main process to show. It decides which buttons an approval gets. */
+export type ApprovalNotices = {
+  notices: Array<{
+    id: string;
+    projectId: string;
+    threadId: string | null;
+    approvalId: string;
+    title: string;
+    context: string;
+    brief: string;
+    tool: string;
+    summary: string;
+  }>;
+  others: { title: string; body: string; ids: string[] } | null;
+  locked: { title: string; ids: string[] };
+  labels: Record<"tool" | "request" | "requestClipped" | "reason" | "open" | ClientApprovalDecision, string>;
+};
 
 export const waitingApprovals = (inbox: readonly InboxItem[]) => inbox.filter(i => i.kind === "approval");
 
@@ -24,6 +49,7 @@ export function windowTitle(t: Translate, waiting: number): string {
 export class ApprovalWatch {
   private readonly seen = new Set<string>();
   private readonly fresh = new Map<string, InboxItem>();
+  private readonly told = new Map<string, InboxItem>();
   private since: number | null = null;
 
   /** The connection is lost: the next list is a first one again. */
@@ -44,15 +70,27 @@ export class ApprovalWatch {
     }
     // Decided meanwhile, here or elsewhere. The host also lists a request that it answers itself for a moment.
     const ids = new Set(waiting.map(i => i.id));
-    for (const id of this.fresh.keys()) if (!ids.has(id)) this.fresh.delete(id);
+    for (const list of [this.fresh, this.told]) for (const id of list.keys()) if (!ids.has(id)) list.delete(id);
     return this.fresh.size > 0;
   }
 
   /** The new approvals to tell the user about now, each only once; none while the user has the window in front. */
   take(focused: boolean): InboxItem[] {
     const items = focused ? [] : [...this.fresh.values()];
+    for (const item of items) this.told.set(item.id, item);
     this.fresh.clear();
     return items;
+  }
+
+  /** All that the user was told about and that still waits. */
+  waitingTold(): InboxItem[] {
+    return [...this.told.values()];
+  }
+
+  /** The screen is unlocked: what still waits was taken off the screen, or shown without its content. */
+  tellAgain(): boolean {
+    for (const item of this.told.values()) this.fresh.set(item.id, item);
+    return this.fresh.size > 0;
   }
 }
 
@@ -63,40 +101,67 @@ const KINDS: ReadonlyArray<readonly [MessageKey, readonly string[]]> = [
   ["approval.kindPermissions", ["permissions"]],
 ];
 
-/** The kind of request in our own words. The name the agent gave is not shown: a locked screen may show the text. */
+/** The kind of request in our own words, for a system where the text may stand on a locked screen. */
 export function approvalKind(t: Translate, toolName: unknown): string {
   const name = String(toolName).toLowerCase();
   return t(KINDS.find(([, names]) => names.includes(name))?.[0] ?? "approval.kindOther");
 }
 
-const MAX_PROJECT = 60;
-const MAX_LINES = 3;
+const MAX_PROJECT = 40;
+const MAX_NOTICES = 3;
+/** Far more than a notification shows. A longer text is seen as cut off there, so it gets no buttons to allow it. */
+const MAX_AGENT_TEXT = 2000;
 
 function clip(text: string): string {
   const chars = [...text];
   return chars.length > MAX_PROJECT ? chars.slice(0, MAX_PROJECT - 1).join("") + "…" : text;
 }
 
-/** One notification for all of `items`: projects and kinds of request, nothing of their content. Null without items. */
-export function approvalNotice(
+/** One notification for each of `items`, up to three, and one for the rest. `told`: all that the user was told about. */
+export function approvalNotices(
   t: Translate,
   items: readonly InboxItem[],
+  told: readonly InboxItem[],
   projects: Array<{ projectId: string; root: string }>,
-): ApprovalNotice | null {
-  const [first] = items;
-  if (!first) return null;
-  const byProject = new Map<string, Set<string>>();
-  for (const item of items) {
-    const name = clip(formatProjectDisplayName(item.projectRoot, projects));
-    const kinds = byProject.get(name) ?? new Set();
-    byProject.set(name, kinds.add(approvalKind(t, item.payload?.toolName)));
-  }
-  const lines = [...byProject].map(([name, kinds]) => `${name}: ${[...kinds].join(", ")}`);
-  if (lines.length > MAX_LINES) lines.splice(MAX_LINES, Infinity, "…");
+): ApprovalNotices | null {
+  if (!items.length) return null;
+  const rest = items.slice(MAX_NOTICES);
   return {
-    title: items.length === 1 ? t("approval.inlineTitle") : t("approval.noticeSeveral", { count: items.length }),
-    body: lines.join("\n"),
-    projectId: first.projectId,
-    threadId: first.targetThreadId ?? null,
+    notices: items.slice(0, MAX_NOTICES).map(item => {
+      const { approvalId, toolName, summary, permissionMode } = inboxApproval(item);
+      const project = clip(formatProjectDisplayName(item.projectRoot, projects));
+      return {
+        id: item.id,
+        projectId: item.projectId,
+        threadId: item.targetThreadId ?? null,
+        approvalId,
+        title: t("approval.inlineTitle"),
+        context: permissionMode ? `${project} · ${permissionMode}` : project,
+        brief: `${project}: ${approvalKind(t, toolName)}`,
+        tool: toolName.slice(0, MAX_AGENT_TEXT),
+        summary: summary.slice(0, MAX_AGENT_TEXT),
+      };
+    }),
+    others: rest.length
+      ? {
+          title: t("approval.noticeOthers", { count: rest.length }),
+          body: t("approval.noticeOthersHint"),
+          ids: rest.map(i => i.id),
+        }
+      : null,
+    locked: {
+      title: told.length > 1 ? t("approval.noticeSeveral", { count: told.length }) : t("approval.inlineTitle"),
+      ids: told.map(i => i.id),
+    },
+    labels: {
+      tool: t("approval.noticeTool"),
+      request: t("approval.noticeRequest"),
+      requestClipped: t("approval.noticeRequestClipped"),
+      reason: t("approval.noticeReason"),
+      "allow-once": t("rail.allowOnce"),
+      "allow-session": t("rail.allowSession"),
+      deny: t("rail.deny"),
+      open: t("approval.noticeOpen"),
+    },
   };
 }

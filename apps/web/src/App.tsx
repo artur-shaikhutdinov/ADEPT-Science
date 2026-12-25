@@ -64,7 +64,7 @@ import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
-import type { ApprovalTarget } from "./lib/approvalNotice.ts";
+import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -232,7 +232,12 @@ function AppInner() {
     inboxLost,
     waiting: pendingApprovalCount,
     revealApproval,
-  } = useApprovalInbox({ locale, projects, open: target => void openApproval(target) });
+  } = useApprovalInbox({
+    locale,
+    projects,
+    open: target => void openApproval(target),
+    decide: click => void decideFromNotice(click),
+  });
   // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
   const [approvalHistory, setApprovalHistory] = React.useState<{
     projectId: string;
@@ -643,22 +648,27 @@ function AppInner() {
     }
   }, []);
 
-  // One handler for Needs You and the chat card, so both act on the same host approval and are busy together.
+  // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
+  // together. Resolves with the error, if the decision was refused or not sent.
   const decideApproval = React.useCallback(
-    (projectId: string, approvalId: string, decision: ClientApprovalDecision) => {
+    async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
       const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
-      if (!client || approvalBusyRef.current.has(key)) return;
+      if (!client || approvalBusyRef.current.has(key)) return null;
       approvalBusyRef.current.add(key);
       setApprovalBusy(new Set(approvalBusyRef.current));
-      void client
-        .request("harness.approval.decide", { approvalId, decision }, { projectId })
-        .catch(err => setAlert((err as Error).message, projectId))
-        .finally(async () => {
-          await Promise.all([refreshInbox(), refreshApprovals(projectId)]);
-          approvalBusyRef.current.delete(key);
-          setApprovalBusy(new Set(approvalBusyRef.current));
-        });
+      const failed = await client
+        .request("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }, { projectId })
+        .then(
+          () => null,
+          err => (err as Error).message,
+        );
+      if (failed) setAlert(failed, projectId);
+      void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
+        approvalBusyRef.current.delete(key);
+        setApprovalBusy(new Set(approvalBusyRef.current));
+      });
+      return failed;
     },
     [refreshApprovals, refreshInbox, setAlert],
   );
@@ -871,11 +881,13 @@ function AppInner() {
   };
 
   /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
-  const openApproval = async ({ projectId, threadId }: ApprovalTarget) => {
+  const openApproval = async (approval: ApprovalTarget) => {
     const client = clientRef.current;
     if (!client) return;
     setViewMode("workspace");
     setGraphFullscreen(false);
+    if (!approval) return setLeftRailOpen(true);
+    const { projectId, threadId } = approval;
     try {
       if (activeProjectRef.current !== projectId || (threadId && !showThread(projectId, threadId))) {
         const list = await client.request("host.projects.list");
@@ -908,6 +920,15 @@ function AppInner() {
     } catch (err) {
       setAlert((err as Error).message);
     }
+  };
+
+  /** A button of an approval notification (#111). If the decision did not go through, the user has to see that. */
+  const decideFromNotice = async ({ projectId, threadId, approvalId, decision, reason }: ApprovalClick) => {
+    const failed = await decideApproval(projectId, approvalId, decision, reason);
+    if (!failed) return;
+    void window.adeptDesktop?.approvalFailed?.();
+    await openApproval({ projectId, threadId });
+    setAlert(failed, null);
   };
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)

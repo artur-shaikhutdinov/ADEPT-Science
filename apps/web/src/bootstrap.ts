@@ -1,4 +1,4 @@
-import type { ApprovalNotice, ApprovalTarget } from "./lib/approvalNotice.ts";
+import type { ApprovalClick, ApprovalNotices, ApprovalTarget } from "./lib/approvalNotice.ts";
 
 export type BootstrapConfig = {
   wsUrl: string;
@@ -15,8 +15,14 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
-      approvalNotice?: (notice: ApprovalNotice) => Promise<void>;
+      approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
+      /** All approvals that wait now: the notifications of the others go. */
+      approvalsWaiting?: (ids: string[]) => Promise<void>;
+      /** A decision from a notification did not reach the host; brings the window to the front. */
+      approvalFailed?: () => Promise<void>;
       onApprovalOpen?: (open: (target: ApprovalTarget) => void) => () => void;
+      onApprovalDecide?: (decide: (click: ApprovalClick) => void) => () => void;
+      onScreenLocked?: (locked: (value: boolean) => void) => () => void;
       setSecret?: (envRef: string, value: string) => Promise<any>;
       deleteSecret?: (envRef: string) => Promise<any>;
       updateSecurityPolicy?: (patch: unknown, expectedRevision?: number) => Promise<any>;

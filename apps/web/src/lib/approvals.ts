@@ -51,6 +51,21 @@ export function inboxApprovalId(item: InboxItem): string {
   return str(item.payload?.approvalId) ?? item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, "");
 }
 
+/** A waiting approval of Needs you, as the chat shows it. */
+export function inboxApproval(item: InboxItem): ApprovalView {
+  return {
+    approvalId: inboxApprovalId(item),
+    turnId: str(item.payload?.turnId),
+    sessionId: str(item.payload?.sessionId),
+    toolName: str(item.payload?.toolName) ?? "tool",
+    toolKind: toolKindOf(item.payload?.toolKind),
+    summary: str(item.payload?.scopeSummary) ?? item.summary,
+    permissionMode: str(item.payload?.permissionMode),
+    requestedAt: item.createdAt,
+    pending: true,
+  };
+}
+
 /**
  * The approvals of one thread, for the chat.
  *
@@ -107,18 +122,7 @@ export function threadApprovals(
     }
   }
   for (const [approvalId, item] of pending) {
-    if (seen.has(approvalId)) continue;
-    out.push({
-      approvalId,
-      turnId: str(item.payload?.turnId),
-      sessionId: str(item.payload?.sessionId),
-      toolName: str(item.payload?.toolName) ?? "tool",
-      toolKind: toolKindOf(item.payload?.toolKind),
-      summary: str(item.payload?.scopeSummary) ?? item.summary,
-      permissionMode: str(item.payload?.permissionMode),
-      requestedAt: item.createdAt,
-      pending: true,
-    });
+    if (!seen.has(approvalId)) out.push(inboxApproval(item));
   }
   return out;
 }
