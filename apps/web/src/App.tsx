@@ -65,6 +65,7 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
+import { HostStateOrder } from "./lib/hostState.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -255,6 +256,7 @@ function AppInner() {
   const [diagnosticsByProfile, setDiagnosticsByProfile] = React.useState<
     Record<string, HarnessDiagnosticRecord | null>
   >({});
+  const [hostOrder] = React.useState(() => new HostStateOrder());
   const [hostConfig, setHostConfig] = React.useState<HostConfig | null>(null);
   const hostConfigRef = React.useRef<HostConfig | null>(null);
   const [hostConfigProblem, setHostConfigProblem] = React.useState<HostConfigProblem | null>(null);
@@ -426,18 +428,23 @@ function AppInner() {
     resetAllPanels,
   } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
 
-  const applyHostConfig = React.useCallback((cfg: HostConfig) => {
-    hostConfigRef.current = cfg;
-    setHostConfig(cfg);
-    if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
-    setReviewerModelPin(cfg.reviewerModelPin ?? "");
-    setPermissionMode(prev => {
-      if (PERMISSION_RANK[prev] > PERMISSION_RANK[cfg.maxPermissionCeiling]) {
-        return cfg.maxPermissionCeiling;
-      }
-      return prev;
-    });
-  }, []);
+  /** Unless newer settings are applied already. `connection`: the one they were asked for on, if a wait came after. */
+  const applyHostConfig = React.useCallback(
+    (cfg: HostConfig, connection?: number) => {
+      if (!hostOrder.takesConfig(cfg, connection)) return;
+      hostConfigRef.current = cfg;
+      setHostConfig(cfg);
+      if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
+      setReviewerModelPin(cfg.reviewerModelPin ?? "");
+      setPermissionMode(prev => {
+        if (PERMISSION_RANK[prev] > PERMISSION_RANK[cfg.maxPermissionCeiling]) {
+          return cfg.maxPermissionCeiling;
+        }
+        return prev;
+      });
+    },
+    [hostOrder],
+  );
 
   useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
 
@@ -630,6 +637,7 @@ function AppInner() {
     if (!client) return;
     try {
       const res = await client.request<{ items: InboxItem[] }>("host.inbox.list");
+      hostOrder.inboxCame();
       setInbox(res?.items ?? []);
     } catch {}
   }, []);
@@ -1101,7 +1109,10 @@ function AppInner() {
         client.onStatus((st, reason) => {
           if (!mounted) return;
           setConnection(st);
-          if (st !== "connected") inboxLost();
+          if (st !== "connected") {
+            inboxLost();
+            hostOrder.connectionLost();
+          }
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
@@ -1109,6 +1120,7 @@ function AppInner() {
           if (!mounted) return;
           const payload = ev.payload as any;
           if (ev.topic === "host.inbox") {
+            hostOrder.inboxCame();
             setInbox(payload?.items ?? []);
           } else if (ev.topic === "host.config.changed" && payload) {
             applyHostConfig(payload as HostConfig);
@@ -1195,6 +1207,7 @@ function AppInner() {
         });
 
         const syncAfterConnect = async () => {
+          const { connection } = hostOrder;
           const [inboxSub, catalog, nb, cfgSub, kcStatus, diagRes] = await Promise.all([
             client.request<{ items: InboxItem[] }>("host.inbox.subscribe"),
             client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"),
@@ -1206,7 +1219,7 @@ function AppInner() {
               .catch(() => null),
           ]);
           if (!mounted) return;
-          setInbox(inboxSub.items ?? []);
+          if (hostOrder.takesFirstInbox(connection)) setInbox(inboxSub.items ?? []);
           const profs = catalog.profiles ?? [];
           setHarnesses(profs);
           if (kcStatus) setKeychainStatus(kcStatus);
@@ -1235,8 +1248,9 @@ function AppInner() {
                 window.localStorage.removeItem("adept.reviewerModelPin");
               } catch {}
             }
-            applyHostConfig(activeCfg);
-            setPermissionMode(activeCfg.defaultPermissionMode);
+            applyHostConfig(activeCfg, connection);
+            // Of the newest settings, which may have come during the wait, for example with a lower ceiling.
+            setPermissionMode((hostConfigRef.current ?? activeCfg).defaultPermissionMode);
           } else if (profs.length > 1 && !profs.some(p => p.id === reviewerHarness)) {
             setReviewerHarness(profs[1].id);
           }
@@ -2405,10 +2419,12 @@ function AppInner() {
         throw new Error("Security policy elevation requires Desktop IPC or local CLI.");
       }
       const rev = hostConfigRef.current?.meta.revision;
+      // This goes over the connection of the main process, so the answer can come after this window has reconnected.
+      const { connection } = hostOrder;
       const updated = (await window.adeptDesktop.updateSecurityPolicy(patch, rev)) as HostConfig;
-      applyHostConfig(updated);
+      applyHostConfig(updated, connection);
     },
-    [applyHostConfig],
+    [applyHostConfig, hostOrder],
   );
 
   const handleSetSecret = React.useCallback(
