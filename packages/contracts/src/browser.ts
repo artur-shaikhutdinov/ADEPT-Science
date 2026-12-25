@@ -997,6 +997,13 @@ export type InboxItem = {
   payload: Record<string, unknown>;
 };
 
+/**
+ * The inbox of all open projects: the answer of `host.inbox.list`, the payload of a `host.inbox` event, and with a
+ * stream ID the answer of `host.inbox.subscribe`. The host raises `revision` when it finds other items than the last
+ * time, so of two states the one with the lower revision is older. It starts again with each host.
+ */
+export type InboxState = { revision: number; items: InboxItem[] };
+
 export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ServiceError("INVALID_REQUEST", "Expected a custom ACP profile object");

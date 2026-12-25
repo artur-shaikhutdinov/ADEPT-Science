@@ -18,6 +18,7 @@ import {
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
+  type InboxState,
   type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
@@ -635,10 +636,10 @@ function AppInner() {
   const refreshInbox = React.useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
+    const { connection } = hostOrder;
     try {
-      const res = await client.request<{ items: InboxItem[] }>("host.inbox.list");
-      hostOrder.inboxCame();
-      setInbox(res?.items ?? []);
+      const now = await client.request<InboxState>("host.inbox.list");
+      if (hostOrder.takesInbox(now, connection)) setInbox(now.items);
     } catch {}
   }, []);
 
@@ -1119,9 +1120,8 @@ function AppInner() {
         client.onEvent(ev => {
           if (!mounted) return;
           const payload = ev.payload as any;
-          if (ev.topic === "host.inbox") {
-            hostOrder.inboxCame();
-            setInbox(payload?.items ?? []);
+          if (ev.topic === "host.inbox" && payload) {
+            if (hostOrder.takesInbox(payload as InboxState)) setInbox(payload.items);
           } else if (ev.topic === "host.config.changed" && payload) {
             applyHostConfig(payload as HostConfig);
           } else if (ev.topic === "journal.event") {
@@ -1209,7 +1209,7 @@ function AppInner() {
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
           const [inboxSub, catalog, nb, cfgSub, kcStatus, diagRes] = await Promise.all([
-            client.request<{ items: InboxItem[] }>("host.inbox.subscribe"),
+            client.request<InboxState>("host.inbox.subscribe"),
             client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"),
             client.request("project.notebook").catch(() => []),
             client.request<HostConfigSubscribeResult>("host.config.subscribe").catch(() => null),
@@ -1219,7 +1219,7 @@ function AppInner() {
               .catch(() => null),
           ]);
           if (!mounted) return;
-          if (hostOrder.takesFirstInbox(connection)) setInbox(inboxSub.items ?? []);
+          if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);
           const profs = catalog.profiles ?? [];
           setHarnesses(profs);
           if (kcStatus) setKeychainStatus(kcStatus);

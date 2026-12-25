@@ -12,7 +12,7 @@ import {
   type EventRecord,
   type HostRecentProject,
   type HostRestoreReport,
-  type InboxItem,
+  type InboxState,
   type RpcResultOf,
 } from "../../../../packages/contracts/src/index.ts";
 import { assertFullPath } from "../../../../packages/execution/src/index.ts";
@@ -39,9 +39,9 @@ export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs"> 
   restoreReport: () => HostRestoreReport;
   /** Why the list of remembered projects could not be read or written. */
   registryError: () => string | null;
-  /** The inbox items of all open projects. */
-  listInbox: () => InboxItem[];
-  inboxSubs: Pick<Map<string, (items: InboxItem[]) => void>, "set" | "has" | "delete">;
+  /** The inbox items of all open projects, with their revision. */
+  readInbox: () => InboxState;
+  inboxSubs: Pick<Map<string, (inbox: InboxState) => void>, "set" | "has" | "delete">;
   /** Finds a file that ships with the app. Only `host.ts` can: it looks from its own place in the source or the bundle. */
   resolveAppAsset: (relPath: string) => string;
 };
@@ -81,14 +81,14 @@ export function projectsHandlers(host: ProjectsHost) {
       "host.projects.close": ({ projectId }) => host.closeProject(projectId),
     } satisfies Partial<RpcHandlers>,
     unmapped: {
-      "host.inbox.list": () => ({ items: host.listInbox() }),
+      "host.inbox.list": () => host.readInbox(),
       "host.inbox.subscribe": ({ conn }) => {
-        const items = host.listInbox();
-        const streamId = subscribeAfterAnswer(conn, host.inboxSubs, (now: InboxItem[]) => ({
+        const inbox = host.readInbox();
+        const streamId = subscribeAfterAnswer(conn, host.inboxSubs, (payload: InboxState) => ({
           topic: "host.inbox",
-          payload: { items: now },
+          payload,
         }));
-        return { streamId, items };
+        return { streamId, ...inbox };
       },
       "project.inspect": ({ projectId }) => {
         const rt = host.requireProject(projectId);
