@@ -702,6 +702,23 @@ html[data-desktop="darwin"] .topbar {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.approval-permissions {
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 12px;
+}
+.approval-permissions ul {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+.approval-permission-path {
+  /* The spaces of a path count, and it is never cut off. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg-hover);
+  border-radius: 3px;
+  padding: 0 3px;
+}
 .approval-record {
   margin-top: 6px;
   display: flex;

@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { ApprovalHistoryItem, InboxItem, ThreadMessageItem } from "../packages/contracts/src/browser.ts";
-import { inboxApprovalId, placeApprovals, threadApprovals, toolKindText } from "../apps/web/src/lib/approvals.ts";
+import {
+  inboxApprovalId,
+  permissionText,
+  placeApprovals,
+  threadApprovals,
+  toolKindText,
+  visibleText,
+} from "../apps/web/src/lib/approvals.ts";
 import type { Translate } from "../apps/web/src/i18n/index.ts";
 
 const history = (over: Partial<ApprovalHistoryItem> & { approvalId: string }): ApprovalHistoryItem => ({
@@ -80,6 +87,50 @@ test("UX-02: a decided approval wins over a stale Needs You entry", () => {
     views.map(v => [v.approvalId, v.pending]),
     [["a1", false]],
   );
+});
+
+test("the permissions that an agent asks for reach the card, waiting or decided", () => {
+  const permissions = [{ access: "network" as const }, { access: "write" as const, path: "/data" }];
+  const views = threadApprovals(
+    [
+      history({ approvalId: "a1", permissions, decision: "allow-once" }),
+      history({ approvalId: "a2", permissions }),
+      history({ approvalId: "a4" }),
+    ],
+    [
+      inboxApproval("a2", {}, { permissions }),
+      inboxApproval("a3", {}, { permissions }),
+      inboxApproval("a4", {}, { permissions: "all" }),
+    ],
+    "p1",
+    "th1",
+  );
+  assert.deepEqual(
+    views.map(v => [v.approvalId, v.permissions]),
+    [
+      ["a1", permissions],
+      ["a2", permissions],
+      ["a4", undefined],
+      ["a3", permissions],
+    ],
+  );
+  const texts = ["en", "ru"].map(locale => {
+    const catalog = JSON.parse(fs.readFileSync(path.resolve(`apps/web/src/i18n/${locale}.json`), "utf8"));
+    return (["network", "read", "write"] as const).map(access => permissionText(key => catalog[key], access));
+  });
+  assert.deepEqual(texts, [
+    ["network access", "reading", "reading and writing"],
+    ["доступ к сети", "чтение", "чтение и запись"],
+  ]);
+});
+
+test("a path of an agent is shown with a mark for each character that is not seen or turns the text", () => {
+  for (const path of ["C:\\data\\Показания 1", "/data/測定", "/a  b", "/donn\u0065\u0301es"]) {
+    assert.equal(visibleText(path), path);
+  }
+  assert.equal(visibleText("/a\u202Etxt.b"), "/a[U+202E]txt.b");
+  assert.equal(visibleText("/a\n/b\u200B\u00A0\u2800\uD800"), "/a[U+000A]/b[U+200B][U+00A0][U+2800][U+D800]");
+  assert.equal(visibleText("\u{E0041}\u3164"), "[U+E0041][U+3164]");
 });
 
 test("UX-02: inboxApprovalId falls back to the item id", () => {

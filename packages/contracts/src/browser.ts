@@ -823,6 +823,22 @@ export type ToolKind = (typeof TOOL_KINDS)[number];
 /** The kind that an agent or an event gives, or undefined if it is none of the protocol. */
 export const toolKindOf = (raw: unknown): ToolKind | undefined => TOOL_KINDS.find(kind => kind === raw);
 
+/** One permission that an agent asks for beyond those it has. */
+export type RequestedPermission = { access: "network" } | { access: "read" | "write"; path: string };
+
+/** The permissions in an event or an inbox item, or undefined if it has none that can be read whole. */
+export function requestedPermissionsOf(raw: unknown): RequestedPermission[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const list: RequestedPermission[] = [];
+  for (const item of raw as unknown[]) {
+    const { access, path } = (item ?? {}) as { access?: unknown; path?: unknown };
+    if (access === "network") list.push({ access });
+    else if ((access === "read" || access === "write") && typeof path === "string") list.push({ access, path });
+    else return undefined;
+  }
+  return list;
+}
+
 /** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
 export type ApprovalHistoryItem = {
   approvalId: string;
@@ -833,6 +849,8 @@ export type ApprovalHistoryItem = {
   /** As the agent gives it; absent in older journals and if the agent gives none. */
   toolKind?: ToolKind;
   summary: string;
+  /** Only of a request for permissions. */
+  permissions?: RequestedPermission[];
   permissionMode: PermissionMode;
   requestedAt?: string;
   decision?: ApprovalDecision;
@@ -946,6 +964,7 @@ export type NormalizedTurnEvent =
       toolName: string;
       toolKind?: ToolKind;
       summary: string;
+      permissions?: RequestedPermission[];
     }
   | {
       type: "approval.resolved";

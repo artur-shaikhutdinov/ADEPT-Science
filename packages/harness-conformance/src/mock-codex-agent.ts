@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import { field, parseWireLine } from "./mock-wire.ts";
 
 // Deterministic mock Codex app-server for conformance tests across all platforms.
@@ -13,6 +14,31 @@ let pendingApproval = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+}
+
+/** What `[PERMISSIONS]` asks for, if no other profile follows it in the prompt. */
+const PERMISSIONS = {
+  network: null,
+  fileSystem: { read: null, write: ["/data/readings"], entries: [entry("/data/readings", "write")] },
+};
+function entry(path: string, access: string) {
+  return { path: { type: "path", path }, access };
+}
+
+/**
+ * What the real Codex makes of an answer to `item/permissions/requestApproval` (openai/codex f8cc658d,
+ * `request_permissions_response_from_client_result`): without `permissions`, or with an unknown scope, nothing is
+ * granted, and no scope means "turn". The real one also cuts a grant down to the request; here a different one is told.
+ */
+function permissionsReply(asked: unknown, result: unknown): string {
+  const granted = field(result, "permissions");
+  const scope = field(result, "scope") === undefined ? "turn" : field(result, "scope");
+  if (typeof granted !== "object" || granted === null || (scope !== "turn" && scope !== "session")) {
+    return "UNREADABLE_ANSWER";
+  }
+  if (!Object.keys(granted).length) return "DENIED_BY_CLIENT";
+  const wanted = Object.entries(asked as object).filter(([, value]) => value !== null);
+  return (isDeepStrictEqual(granted, Object.fromEntries(wanted)) ? "APPROVED:" : "OTHER_GRANT:") + scope;
 }
 
 createInterface({ input: process.stdin }).on("line", line => {
@@ -76,12 +102,26 @@ createInterface({ input: process.stdin }).on("line", line => {
 
     if (prompt.includes("[APPROVAL]")) {
       const reqId = ++nextReqId;
+      const profile = prompt.split("[PERMISSIONS]")[1]?.trim();
+      const permissions: unknown = profile?.startsWith("{") ? JSON.parse(profile) : PERMISSIONS;
       send({
         id: reqId,
         ...(prompt.includes("[FILE]")
           ? { method: "item/fileChange/requestApproval", params: { reason: "Correct the readings" } }
           : prompt.includes("[PERMISSIONS]")
-            ? { method: "item/permissions/requestApproval", params: { reason: "Look at the shared readings" } }
+            ? {
+                method: "item/permissions/requestApproval",
+                params: {
+                  threadId: "thread-mock-1",
+                  turnId,
+                  itemId: "item-1",
+                  environmentId: null,
+                  startedAtMs: 0,
+                  cwd: "/data",
+                  reason: "Look at the shared readings",
+                  permissions,
+                },
+              }
             : {
                 method: "item/commandExecution/requestApproval",
                 params: { command: "python check.py", reason: "Run verification script" },
@@ -89,9 +129,10 @@ createInterface({ input: process.stdin }).on("line", line => {
       });
       pendingApproval.set(reqId, result => {
         const dec = String(field(result, "decision") || "decline");
+        const accepted = dec === "accept" || dec === "acceptForSession" ? "APPROVED:" + dec : "DENIED_BY_CLIENT";
         send({
           method: "item/agentMessage/delta",
-          params: { delta: dec === "accept" || dec === "acceptForSession" ? "APPROVED:" + dec : "DENIED_BY_CLIENT" },
+          params: { delta: profile === undefined ? accepted : permissionsReply(permissions, result) },
         });
         send({
           method: "turn/completed",

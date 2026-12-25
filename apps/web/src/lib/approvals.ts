@@ -1,8 +1,10 @@
 import {
+  requestedPermissionsOf,
   toolKindOf,
   type ApprovalDecision,
   type ApprovalHistoryItem,
   type InboxItem,
+  type RequestedPermission,
   type ThreadMessageItem,
   type ToolKind,
 } from "../../../../packages/contracts/src/browser.ts";
@@ -16,6 +18,7 @@ export type ApprovalView = {
   toolName: string;
   toolKind?: ToolKind;
   summary: string;
+  permissions?: RequestedPermission[];
   permissionMode?: string;
   requestedAt?: string;
   pending: boolean;
@@ -46,6 +49,25 @@ export function toolKindText(t: Translate, raw: unknown): string | null {
   return kind ? t("approval.toolKindStated", { kind: t(KIND_KEY[kind]) }) : null;
 }
 
+export const permissionText = (t: Translate, access: RequestedPermission["access"]): string =>
+  t(
+    access === "network"
+      ? "approval.permissionNetwork"
+      : access === "read"
+        ? "approval.permissionRead"
+        : "approval.permissionWrite",
+  );
+
+/**
+ * A text of the agent with a mark for each control, direction or invisible character and each odd space (the characters
+ * that `readable` in apps/desktop takes as not exact), so that a path cannot look like another one.
+ */
+export const visibleText = (raw: string): string =>
+  raw.replace(
+    /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu,
+    c => `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
+  );
+
 /** Host approval ID of a Needs you approval item. */
 export function inboxApprovalId(item: InboxItem): string {
   return str(item.payload?.approvalId) ?? item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, "");
@@ -60,6 +82,7 @@ export function inboxApproval(item: InboxItem): ApprovalView {
     toolName: str(item.payload?.toolName) ?? "tool",
     toolKind: toolKindOf(item.payload?.toolKind),
     summary: str(item.payload?.scopeSummary) ?? item.summary,
+    permissions: requestedPermissionsOf(item.payload?.permissions),
     permissionMode: str(item.payload?.permissionMode),
     requestedAt: item.createdAt,
     pending: true,
@@ -99,6 +122,7 @@ export function threadApprovals(
         toolName: a.toolName,
         toolKind: a.toolKind,
         summary: a.summary,
+        permissions: a.permissions,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
         pending: false,
@@ -115,6 +139,7 @@ export function threadApprovals(
         toolName: a.toolName,
         toolKind: a.toolKind,
         summary: a.summary,
+        permissions: a.permissions,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
         pending: true,
