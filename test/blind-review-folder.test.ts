@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { defaultHostConfig, type HarnessProfile, type HarnessTransportKind } from "../packages/contracts/src/index.ts";
 import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
-import { createReviewFolder, withoutProjectPath } from "../packages/harness/src/review-folder.ts";
+import { createReviewFolder, hideProjectPath, withoutProjectPath } from "../packages/harness/src/review-folder.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 /** What an agent has seen of the world. */
@@ -262,4 +262,109 @@ test("withoutProjectPath removes what names the project and nothing else", () =>
   });
   // Every agent needs its home folder, so a project that contains it cannot be hidden.
   assert.deepEqual(withoutProjectPath(env, root, path.join(root, "me")), env);
+});
+
+test("hideProjectPath replaces the path of the project in every spelling, and nothing else", () => {
+  const parent = path.join(path.parse(os.tmpdir()).root, "no such folder", "50% (a+b) #1", "Ж");
+  const root = path.join(parent, "proj.x");
+  const venv = path.join(root, "venv", "python");
+  const rest = venv.slice(root.length);
+  const slashes = root.replaceAll("\\", "/");
+  const ignoresCase = process.platform !== "linux";
+  const hidden: [text: string, expected: string][] = [
+    [root, "<PROJECT_ROOT>"],
+    [root + path.sep, "<PROJECT_ROOT>" + path.sep],
+    [venv, "<PROJECT_ROOT>" + rest],
+    [slashes + "/venv/python", "<PROJECT_ROOT>/venv/python"],
+    [`-I${slashes}/include:${venv};x`, `-I<PROJECT_ROOT>/include:<PROJECT_ROOT>${rest};x`],
+    [`At (${root}), "${root}" and ${root}.`, 'At (<PROJECT_ROOT>), "<PROJECT_ROOT>" and <PROJECT_ROOT>.'],
+    // JSON within a text, once and twice.
+    [JSON.stringify({ exe: venv }), JSON.stringify({ exe: "<PROJECT_ROOT>" + rest })],
+    [JSON.stringify(JSON.stringify([root])), JSON.stringify(JSON.stringify(["<PROJECT_ROOT>"]))],
+    // In another case, also of the drive letter: the same path where the file system does not tell them apart.
+    [venv.toUpperCase(), ignoresCase ? "<PROJECT_ROOT>" + rest.toUpperCase() : venv.toUpperCase()],
+    [venv.toLowerCase(), ignoresCase ? "<PROJECT_ROOT>" + rest.toLowerCase() : venv.toLowerCase()],
+  ];
+  for (const [text, expected] of hidden) assert.equal(hideProjectPath(text, root), expected);
+  assert.match(String(hideProjectPath(pathToFileURL(venv).href, root)), /^file:\/*<PROJECT_ROOT>\/venv\/python$/);
+  for (const other of ["proj.x2", "proj.x-old", "proj.x.bak", "proj.x%20copy", "proj", "projax", "proj.xЖ"]) {
+    const text = path.join(parent, other, "python");
+    assert.equal(hideProjectPath(text, root), text);
+  }
+  assert.equal(hideProjectPath(parent, root), parent);
+
+  // Keys too, and two spellings of one path are still two entries.
+  const environment = {
+    runtime: { exe: venv, version: "3.13" },
+    roots: [root, null, 1, true, { [root]: "a", [slashes + "/"]: "b", [root + "/"]: "c", ["__proto__"]: "d" }],
+  };
+  const before = structuredClone(environment);
+  assert.equal(
+    JSON.stringify(hideProjectPath(environment, root)),
+    JSON.stringify({
+      runtime: { exe: "<PROJECT_ROOT>" + rest, version: "3.13" },
+      roots: [
+        "<PROJECT_ROOT>",
+        null,
+        1,
+        true,
+        Object.fromEntries(
+          process.platform === "win32"
+            ? [
+                ["<PROJECT_ROOT>", "a"],
+                ["<PROJECT_ROOT>/", "b"],
+                ["<PROJECT_ROOT>/'", "c"],
+                ["__proto__", "d"],
+              ]
+            : // Here the last two are the same key.
+              [
+                ["<PROJECT_ROOT>", "a"],
+                ["<PROJECT_ROOT>/", "c"],
+                ["__proto__", "d"],
+              ],
+        ),
+      ],
+    }),
+  );
+  assert.deepEqual(environment, before, "the original stays");
+});
+
+test("hideProjectPath: a project behind a link has two paths", t => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "adept-blind-link-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const real = path.join(base, "real", "proj");
+  fs.mkdirSync(real, { recursive: true });
+  fs.symlinkSync(path.join(base, "real"), path.join(base, "link"), "junction");
+  const linked = path.join(base, "link", "proj");
+  assert.deepEqual(hideProjectPath([linked, real, linked + "2", real + "2"], linked), [
+    "<PROJECT_ROOT>",
+    "<PROJECT_ROOT>",
+    linked + "2",
+    real + "2",
+  ]);
+});
+
+test("hideProjectPath: a project that is a whole drive, a share or a folder with a short path", t => {
+  // No question to the network for the share.
+  t.mock.method(fs.realpathSync, "native", (place: string) => place);
+  const cases: [root: string, text: string, expected: string][] =
+    process.platform === "win32"
+      ? [
+          [
+            "Q:\\",
+            "q:\\venv;Q:/x Q: https://a cmdq:/c",
+            "<PROJECT_ROOT>\\venv;<PROJECT_ROOT>/x <PROJECT_ROOT> https://a cmdq:/c",
+          ],
+          ["S:\\", "https://a s:\\x", "https://a <PROJECT_ROOT>\\x"],
+          ["\\\\no-host\\d\\p", "\\\\No-Host\\d\\p\\x //no-host/d/p2", "<PROJECT_ROOT>\\x //no-host/d/p2"],
+        ]
+      : [
+          ["/", "/usr/bin a/b", "/usr/bin a/b"],
+          [
+            "/nosrv",
+            "/nosrv/x /data/nosrv/x /data//nosrv -L/nosrv",
+            "<PROJECT_ROOT>/x /data/nosrv/x /data//nosrv -L<PROJECT_ROOT>",
+          ],
+        ];
+  for (const [root, text, expected] of cases) assert.equal(hideProjectPath(text, root), expected);
 });

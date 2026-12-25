@@ -8,7 +8,7 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
 import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
-import type { EventRecord, ServiceError } from "../packages/contracts/src/index.ts";
+import { canonical, digest, type EventRecord, type ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
@@ -301,6 +301,41 @@ test("review.packet.preview: exactly what the packet holds, without other review
   const other = await call("review.packet.preview", { attempt: "LONG", bindingId: "other.value" });
   assert.equal(packetText(other.digest).bindingId, "other.value");
   assert.equal(journal().length, events, "a preview writes no event");
+});
+
+test("the packet names the project neither in the preview nor for the reviewer, and the evidence stays as recorded", async t => {
+  const recorded = (root: string) => ({
+    runtime: { exe: path.join(root, "venv", "python"), version: "3.13" },
+    [root]: `${root}2`,
+  });
+  const sourceCode = (root: string) => `open(${JSON.stringify(path.join(root, "data.csv"))})`;
+  const { root, project, harness, call, dispatch, journal } = await reviewHost(t, seeded => {
+    // Of the seed, only the environment and the source of the result are different.
+    const { json, put } = seeded;
+    seeded.json = value => json.call(seeded, canonical(value) === '{"runtime":"test"}' ? recorded(seeded.root) : value);
+    seeded.put = bytes =>
+      put.call(seeded, bytes.toString() === "dummy solver" ? Buffer.from(sourceCode(seeded.root)) : bytes);
+    seedResults(seeded);
+  });
+  const events = journal();
+  const preview = await call("review.packet.preview", { attempt: "R0" });
+  const packet = JSON.parse(project.bytes(preview.digest).toString("utf8"));
+  assert.deepEqual(packet.environment, {
+    runtime: { exe: path.join("<PROJECT_ROOT>", "venv", "python"), version: "3.13" },
+    "<PROJECT_ROOT>": `${root}2`,
+  });
+  // Both are of the evidence as recorded.
+  assert.equal(packet.sourceCode, sourceCode(root));
+  assert.equal(packet.sourceDigest, digest(packet.sourceCode));
+  assert.equal(packet.environmentDigest, digest(canonical(recorded(root))));
+  assert.deepEqual(project.evidence("R0").environment, recorded(root));
+  assert.deepEqual(journal(), events);
+
+  const turns = t.mock.method(harness, "sendTurn");
+  const answer = await dispatch({ expectedPacketDigest: preview.digest });
+  assert.equal(answer.evidencePacketDigest, preview.digest);
+  const sent = JSON.parse(turns.mock.calls[0].arguments[0].prompt.split("Frozen EvidencePacket:\n")[1]);
+  assert.deepEqual(sent, packet);
 });
 
 test("review.dispatch: a supervised blind session of the client, one turn, and the review in the journal", async t => {

@@ -14,6 +14,7 @@ import {
   type ScientificCheckIdentity,
 } from "../../../../packages/contracts/src/index.ts";
 import {
+  hideProjectPath,
   probeHarnessProfile,
   type HarnessManager,
   type ProbeEnv,
@@ -95,7 +96,10 @@ function buildFrozenEvidencePacket(project: Project, attemptId: string, bindingI
     primaryUnit: norm.primaryUnit,
     primaryLabel: norm.primaryLabel,
     inputs: ev.input,
-    environment: ev.environment,
+    // The reviewer must not learn where the project is, for example from the path of its Python. So `environmentDigest` is
+    // the digest of the recorded environment, and not of this copy if it names the project. The source stays as it was
+    // recorded: `sourceDigest` is the digest of its whole text.
+    environment: hideProjectPath(ev.environment, project.root),
     checks: dedupChecks,
     sourceCode: rawSource.slice(0, maxSourceChars),
     conventions: { unitSystem: "SI" },

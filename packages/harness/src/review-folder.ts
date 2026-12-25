@@ -88,3 +88,54 @@ export function withoutProjectPath(env: NodeJS.ProcessEnv, projectRoot: string, 
   }
   return kept;
 }
+
+/** Takes the place of the project's path in what a blind reviewer reads. */
+const PROJECT_PLACEHOLDER = "<PROJECT_ROOT>";
+
+/** Finds the path of the project in a text, but not a folder next to it whose name starts the same. */
+function projectPathPattern(projectRoot: string): RegExp | null {
+  const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  // Any run of slashes: in JSON within a text a backslash is doubled.
+  const slashes = "[\\\\/]+";
+  const inName = "\\p{L}\\p{N}\\p{M}_~+@$%-";
+  const spellings = [path.resolve(projectRoot), realPath(projectRoot)]
+    // The longer one first: it can contain the other, as /private/var/x does with /var/x on macOS.
+    .sort((a, b) => b.length - a.length)
+    .flatMap(root => {
+      const names = root.split(path.sep).filter(Boolean);
+      // A whole file system (/) is no path to hide.
+      if (names.length === 0) return [];
+      const body = names
+        // Also as in a file URL, with %20 for a space.
+        .map(name => [name, encodeURI(name).replace(/[?#]/g, encodeURIComponent)].map(literal).join("|"))
+        .map(either => `(?:${either})`)
+        .join(slashes);
+      // A project can be a whole drive: D:, but not the end of a word.
+      if (/^[a-z]:/i.test(root)) return names.length === 1 ? `(?<![\\p{L}\\p{N}])${body}` : body;
+      // Not the end of a longer path: /data/srv is not in /srv.
+      return `(?<![\\\\/][.${inName}]+[\\\\/]*)${slashes}${body}`;
+    });
+  if (spellings.length === 0) return null;
+  const flags = process.platform === "win32" || process.platform === "darwin" ? "giu" : "gu";
+  return new RegExp(`(?:${spellings.join("|")})(?!\\.*[${inName}])`, flags);
+}
+
+/** A copy of the JSON value `value` in which a placeholder stands for the path of the project, also in the keys. */
+export function hideProjectPath(value: unknown, projectRoot: string): unknown {
+  const pattern = projectPathPattern(projectRoot);
+  if (!pattern) return value;
+  const hide = (part: unknown): unknown => {
+    if (typeof part === "string") return part.replace(pattern, PROJECT_PLACEHOLDER);
+    if (Array.isArray(part)) return part.map(hide);
+    if (!part || typeof part !== "object") return part;
+    const entries = new Map<string, unknown>();
+    for (const [key, entry] of Object.entries(part)) {
+      let name = key.replace(pattern, PROJECT_PLACEHOLDER);
+      // Two spellings of one path are still two entries.
+      while (entries.has(name)) name += "'";
+      entries.set(name, hide(entry));
+    }
+    return Object.fromEntries(entries);
+  };
+  return hide(value);
+}
