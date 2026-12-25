@@ -127,8 +127,8 @@ export function projectsHandlers(host: ProjectsHost) {
         const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
         const streamId = randomUUID();
 
-        // Live-first subscription (T3 ws.ts pattern): buffer any live commits during multi-page catch-up
-        // so zero events are dropped past 256 or across the catch-up/live boundary.
+        // Live-first subscription (T3 ws.ts pattern): events are queued from here until the answer and the later pages
+        // have been sent, so none is lost and none overtakes them.
         let catchingUp = true;
         const catchupQueue: EventRecord[] = [];
         let lastSent = after;
@@ -174,21 +174,22 @@ export function projectsHandlers(host: ProjectsHost) {
           cursor = next.nextAfter;
           pageHasMore = next.hasMore;
         }
-        catchingUp = false;
 
-        if (trailingPages.length > 0 || catchupQueue.length > 0) {
-          setImmediate(() => {
-            if (!rt.journalSubs.has(streamId)) return;
-            for (const ev of trailingPages) {
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-            for (const ev of catchupQueue) {
-              if (ev.seq <= lastSent) continue;
-              lastSent = ev.seq;
-              conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
-            }
-          });
-        }
+        // The host sends the answer in a microtask after this handler, so before this. Also needed without later pages:
+        // an event can be committed before the answer is sent, for example by the next request of the same chunk.
+        setImmediate(() => {
+          if (!rt.journalSubs.has(streamId)) return;
+          for (const ev of trailingPages) {
+            conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
+          }
+          // Also takes the events that are queued while it sends.
+          for (const ev of catchupQueue) {
+            if (ev.seq <= lastSent) continue;
+            lastSent = ev.seq;
+            conn.send({ kind: "evt", streamId, topic: "journal.event", seq: ev.seq, payload: ev });
+          }
+          catchingUp = false;
+        });
 
         return {
           streamId,

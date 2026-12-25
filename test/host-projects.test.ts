@@ -88,7 +88,47 @@ async function rawClient(t: TestContext, hostDir: string) {
     return answer.result as RpcResult;
   };
   await ok("host.hello", { protocolVersion: PROTOCOL_VERSION, token: read("session.key") });
-  return { frames, ok, upTo };
+  /** Sends what `send` sends in one piece, so that the host reads the requests one right after the other. */
+  const inOnePiece = <T>(send: () => T) => {
+    socket.cork();
+    const sent = send();
+    socket.uncork();
+    return sent;
+  };
+  return { frames, ok, upTo, inOnePiece };
+}
+
+/** Commits `count` more events, each with its own request ID. */
+function commitClaims(project: Project, count: number) {
+  const digest = project.json({ k: 1 });
+  for (let i = 0; i < count; i++) {
+    const n = project.events.length + 1;
+    project.commit({
+      requestId: `claim-${n}`,
+      type: "GraphNodeUpserted",
+      data: { id: `claim:${n}`, kind: "claim", label: `Claim ${n}`, digest },
+    });
+  }
+}
+
+/** Runs `during` inside the next `journal.subscribe`, right after the host has read the first page. */
+function onFirstPage(t: TestContext, during: (project: Project) => void) {
+  const { subscribe } = Project.prototype;
+  const mock = t.mock.method(Project.prototype, "subscribe", function (this: Project, ...args: [unknown, number]) {
+    const page = subscribe.apply(this, args);
+    mock.mock.restore();
+    during(this);
+    return page;
+  });
+}
+
+/** What the host keeps for its subscriptions. */
+function hostState({ server, projectId }: Pick<Awaited<ReturnType<typeof projectHost>>, "server" | "projectId">) {
+  const { projects, clients } = server as unknown as {
+    projects: Map<string, Pick<ProjectRuntime, "journalSubs">>;
+    clients: Set<Pick<HandlerClient, "cleanups" | "send"> & { close: () => void }>;
+  };
+  return { journalSubs: projects.get(projectId)!.journalSubs, clients };
 }
 
 /** Answers for Python: an oscillator run that passes its check, or fails it with the seeded unit error. */
@@ -517,6 +557,159 @@ test("journal.subscribe: an event committed right after the first page was read 
   assert.deepEqual(raw.frames.slice(start + 1), [
     { kind: "evt", streamId, topic: "journal.event", seq: late.seq, payload: late },
   ]);
+});
+
+test("journal.subscribe: a request that commits, sent together with it, does not overtake the answer", async t => {
+  for (const claims of [0, 300]) {
+    const { hostDir, meta, journal } = await projectHost(t, project => {
+      seedTurn(project);
+      seedPlans(project);
+      commitClaims(project, claims);
+    });
+    const raw = await rawClient(t, hostDir);
+    const start = raw.frames.length;
+    const before = journal();
+    const [{ streamId, events }] = await raw.inOnePiece(() =>
+      Promise.all([raw.ok("journal.subscribe", {}, meta), raw.ok("harness.plan.reject", { planId: "p0" }, meta)]),
+    );
+    const now = journal();
+    assert.equal(now.length, before.length + 1);
+    await raw.upTo(start + 2 + (now.length - events.length));
+    const frames = raw.frames.slice(start);
+    assert.ok(frames[0].kind === "res" && frames[0].ok, "the answer to journal.subscribe comes first");
+    assert.equal((frames[0].result as RpcResult).streamId, streamId);
+    const sent = frames.filter(f => f.kind === "evt").map(f => [f.streamId, f.seq]);
+    assert.deepEqual(
+      sent,
+      now.slice(events.length).map(e => [streamId, e.seq]),
+      `${before.length} events`,
+    );
+  }
+});
+
+test("journal.subscribe: events committed before the later pages are sent come after them, once each", async t => {
+  const { hostDir, projectId, meta, journal } = await projectHost(t, project => commitClaims(project, 600));
+  const raw = await rawClient(t, hostDir);
+  // How many events the client has to catch up with: nothing, less than a page, one page, one event more, three pages.
+  for (const behind of [0, 10, 256, 257, 600]) {
+    const start = raw.frames.length;
+    const total = journal().length;
+    const afterSequence = total - behind;
+    // Before the answer, after it but before the later pages, and after them.
+    let last!: Promise<void>;
+    onFirstPage(t, project => {
+      queueMicrotask(() => commitClaims(project, 1));
+      setImmediate(() => commitClaims(project, 2));
+      last = new Promise(resolve => {
+        setTimeout(() => {
+          commitClaims(project, 1);
+          resolve();
+        }, 50);
+      });
+    });
+    const { streamId, ...answer } = await raw.ok("journal.subscribe", { afterSequence }, meta);
+    await last;
+    const events = journal();
+    assert.equal(events.length, total + 4);
+    const page = events.slice(afterSequence, Math.min(afterSequence + 256, total));
+    assert.deepEqual(
+      answer,
+      {
+        projectId,
+        events: page,
+        sequence: total,
+        hasMore: behind > 256,
+        nextAfter: afterSequence + page.length,
+      },
+      `${behind} events behind`,
+    );
+    const rest = events.slice(afterSequence + page.length);
+    await raw.upTo(start + 1 + rest.length);
+    await raw.ok("journal.unsubscribe", { streamId }, meta);
+    const frames = raw.frames.slice(start, -1);
+    assert.deepEqual(
+      frames.map(f => (f.kind === "res" ? "answer" : f.seq)),
+      ["answer", ...rest.map(e => e.seq)],
+      `${behind} events behind`,
+    );
+    assert.deepEqual(
+      frames.slice(1),
+      rest.map(payload => ({ kind: "evt", streamId, topic: "journal.event", seq: payload.seq, payload })),
+    );
+  }
+});
+
+test("journal.subscribe: a commit made while the later pages are being sent comes after them", async t => {
+  const host = await projectHost(t, project => commitClaims(project, 300));
+  const { hostDir, meta, journal } = host;
+  const raw = await rawClient(t, hostDir);
+  const start = raw.frames.length;
+  onFirstPage(t, project => {
+    const conn = [...hostState(host).clients].at(-1)!;
+    const { send } = conn;
+    conn.send = frame => {
+      send(frame);
+      // The first of the later events.
+      if (frame.kind === "evt" && frame.seq === 257) commitClaims(project, 1);
+    };
+  });
+  await raw.ok("journal.subscribe", {}, meta);
+  await raw.upTo(start + 1 + 45);
+  assert.equal(journal().length, 301);
+  assert.deepEqual(
+    raw.frames.slice(start + 1).map(f => f.kind === "evt" && f.seq),
+    Array.from({ length: 45 }, (_, i) => 257 + i),
+  );
+});
+
+test("journal.subscribe: a client that leaves before the later pages are sent gets none of them", async t => {
+  const host = await projectHost(t, project => commitClaims(project, 300));
+  const { hostDir, meta, journal } = host;
+  const { journalSubs, clients } = hostState(host);
+
+  // Unsubscribed after the answer.
+  const raw = await rawClient(t, hostDir);
+  const start = raw.frames.length;
+  onFirstPage(t, project => {
+    const conn = [...clients].at(-1)!;
+    setImmediate(() => {
+      commitClaims(project, 1);
+      for (const end of conn.cleanups.values()) end();
+      conn.cleanups.clear();
+      commitClaims(project, 1);
+    });
+  });
+  await raw.ok("journal.subscribe", {}, meta);
+  await raw.ok("host.ping");
+  assert.deepEqual(
+    raw.frames.slice(start).map(f => f.kind),
+    ["res", "res"],
+    "only the two answers",
+  );
+  assert.equal(journalSubs.size, 0);
+  assert.equal(journal().length, 302);
+
+  // Disconnected: the subscription ends with the connection, and a later commit is not sent.
+  const sent: string[] = [];
+  const gone = new Promise<void>(resolve => {
+    const { delete: remove } = journalSubs;
+    journalSubs.delete = key => {
+      resolve();
+      return remove.call(journalSubs, key);
+    };
+  });
+  onFirstPage(t, () => {
+    const conn = [...clients].at(-1)!;
+    conn.send = frame => void sent.push(frame.kind);
+    conn.close();
+  });
+  void raw.ok("journal.subscribe", {}, meta);
+  await gone;
+  assert.equal(journalSubs.size, 0);
+  const atEnd = sent.length;
+  commitClaims(host.server.openProject(host.root).project, 1);
+  await host.call("project.inspect");
+  assert.equal(sent.length, atEnd, "nothing after the client left");
 });
 
 test("journal.receipt and journal.verify: the request ID comes from the params, never from meta", async t => {
