@@ -72,8 +72,11 @@ export type RpcHandlers = {
 /** Where the params came from: the request as it was sent, and the client that sent it. */
 export type RpcCall = { conn: HandlerClient; req: RpcReqFrame };
 
-/** A request for a method that is not in the map: its params as they were sent, and the project from `meta` or from them. */
-export type UnmappedCall = { conn: HandlerClient; p: RpcParams; projectId: unknown };
+/**
+ * A request for a method that is not in the map: its params as they were sent, and the project and the request ID from
+ * `meta` or from them.
+ */
+export type UnmappedCall = { conn: HandlerClient; p: RpcParams; projectId: unknown; requestId: RpcParams[string] };
 
 export type UnmappedHandlers = Record<string, (call: UnmappedCall) => unknown>;
 
