@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { Project } from "../packages/storage/src/index.ts";
 import { demo } from "../src/science.ts";
-import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
+import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import { cli, desktop, hostCall, relay, removeTestDir, until } from "./desktop-fixture.ts";
 import { appendRecord } from "./journal-record.ts";
 
@@ -541,6 +541,148 @@ try {
       },
     );
   }
+
+  // #111: an approval that waits is visible outside the window: in its title, and in one OS notification when the window
+  // is not in front. A click opens the chat of that approval and decides nothing. The turns come from another client.
+  await scenario("approval-outside-window", async ({ hostDir, projectDir, wire, screen, reopen }) => {
+    const main = (await hostCall(hostDir, "host.projects.open", { root: projectDir })).projectId as string;
+    const root = path.join(path.dirname(projectDir), "pendulum");
+    const other = (await hostCall(hostDir, "host.projects.open", { root })).projectId as string;
+    const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+    try {
+      const agent = path.resolve("packages/harness-conformance/src/mock-acp-agent.ts");
+      const profile = { id: "acp:mock", name: "Mock ACP", executable: process.execPath, arguments: [agent] };
+      await client.request("harness.profile.register", { profile: { ...profile, envRefs: [], tier: "tier-1" } });
+      const chat = async (projectId: string) => {
+        const thread = await client.request("thread.create", { title: "Approval" }, { projectId });
+        await client.request("thread.create", { title: "Newer" }, { projectId });
+        const session = await client.request(
+          "harness.session.start",
+          { profileId: "acp:mock", permissionMode: "supervised", allowUnverifiedAuth: true },
+          { projectId },
+        );
+        const pending = async () => {
+          const { approvals } = await client.request("harness.approval.list", {}, { projectId });
+          return approvals.filter(a => !a.decision).map(a => a.approvalId);
+        };
+        return {
+          threadId: thread.threadId as string,
+          pending,
+          async ask() {
+            await client.request(
+              "harness.turn.send",
+              {
+                sessionId: session.sessionId,
+                threadId: thread.threadId,
+                prompt: "[APPROVAL] rm -rf secret-path",
+                awaitCompletion: false,
+              },
+              { projectId },
+            );
+            return (await until(pending, list => list.length === 1, "approval requested"))[0]!;
+          },
+          async decide(approvalId: string) {
+            await client.request("harness.approval.decide", { approvalId, decision: "deny" }, { projectId });
+            await screen().state(s => s.title === "ADEPT Science", "title without a number");
+          },
+        };
+      };
+      const here = await chat(main);
+      const there = await chat(other);
+      /** The notifications so far, after the time in which a new one would have come. */
+      const settled = async () => {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return await screen().run("notices");
+      };
+      const titled = () => screen().state(s => s.title === "(1) ADEPT Science", "title with the number");
+      const texts: unknown[] = [];
+
+      // In front: only the title, also for an approval of a project that is not on screen.
+      await screen().run("windowFocus", true);
+      let id = "";
+      // Earlier decisions fill the chat, so that the next approval is below them.
+      for (let i = 0; i < 6; i++) {
+        id = await there.ask();
+        await titled();
+        await there.decide(id);
+      }
+      id = await there.ask();
+      await titled();
+      assert.deepEqual(await settled(), { notices: [], minimized: false, title: "(1) ADEPT Science" });
+      // It is not made up for later either, and not after a reconnect or a restart of the window.
+      await screen().run("windowFocus", false);
+      const before = wire.handshakes.length;
+      wire.dropClients();
+      await until(
+        async () => wire.handshakes.length,
+        n => n > before,
+        "reconnected",
+      );
+      assert.deepEqual((await settled()).notices, []);
+      await reopen();
+      await screen().run("windowFocus", false);
+      await titled();
+      assert.deepEqual((await settled()).notices, []);
+      await there.decide(id);
+
+      // Minimized: one notification, with the project and no content. The click opens that project and its thread.
+      await screen().run("minimize");
+      id = await there.ask();
+      await titled();
+      let seen = await settled();
+      texts.push(...seen.notices);
+      assert.deepEqual(seen.notices, [{ title: "The agent asks for your approval", body: "pendulum: use a tool" }]);
+      await screen().run("clickNotice");
+      let s = await screen().state(
+        s => s.inlineApprovalIds.length === 1 && s.inlineApprovalOnScreen,
+        "approval of the other project on screen",
+      );
+      assert.deepEqual(s.inlineApprovalIds, [id]);
+      const onScreen = async (projectId: string, threadId: string) => {
+        if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+        await screen().state(
+          s => s.activeProject === projectId && s.activeThread === threadId,
+          "its project and thread",
+        );
+      };
+      await onScreen(other, there.threadId);
+      seen = await screen().run("notices");
+      assert.equal(seen.minimized, false);
+      assert.deepEqual(await there.pending(), [id], "the click decided nothing");
+      await there.decide(id);
+
+      // In Russian, from the settings, with a result over the chat of the project.
+      await onScreen(other, there.threadId);
+      await screen().run("click", `project-select-${main}`);
+      await screen().state(s => s.sequence.startsWith("Event ") && s.cards === 3, "first project");
+      await screen().run("click", "open-center-R2");
+      await screen().state(s => s.tabCount === 1 && !s.chatActive, "result over the chat");
+      if (!(await screen().run("read")).leftRailVisible) await screen().run("click", "toggle-left-rail");
+      await screen().state(s => s.leftRailVisible, "left rail open");
+      await screen().run("click", "btn-open-settings");
+      await screen().run("click", "settings-tab-languages");
+      await screen().run("clickSelector", ".settings-card .lang-group button:nth-child(2)");
+      id = await here.ask();
+      await titled();
+      seen = await settled();
+      texts.push(...seen.notices.slice(1));
+      assert.deepEqual(seen.notices.slice(1), [
+        { title: "Агент просит вашего одобрения", body: "project: использовать инструмент" },
+      ]);
+      await screen().run("clickNotice");
+      s = await screen().state(
+        s => !s.settingsOpen && s.chatActive && s.inlineApprovalIds.length === 1 && s.inlineApprovalOnScreen,
+        "approval of the first project on screen",
+      );
+      assert.deepEqual(s.inlineApprovalIds, [id]);
+      await onScreen(main, here.threadId);
+      await here.decide(id);
+      assert.equal((await settled()).notices.length, 2);
+      record({ scenario: "approval-outside-window", notices: texts });
+    } finally {
+      client.close();
+    }
+  });
 
   await scenario("writer-crash", async ({ hostDir, projectDir, screen, exited, reopen }) => {
     await screen().run("accept");

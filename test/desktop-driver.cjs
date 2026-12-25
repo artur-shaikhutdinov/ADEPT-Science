@@ -18,6 +18,37 @@ if (process.env.ADEPT_TEST_CSV)
     filePaths: [process.env.ADEPT_TEST_CSV],
   });
 
+// #111: the suites record OS notifications instead of showing them on the screen of whoever runs them. The app gets
+// this class in place of Electron's: on Windows even creating a real notification adds a shortcut to the Start menu.
+const notices = [];
+globalThis.adeptTestNotification = class extends require("node:events") {
+  static isSupported() {
+    return true;
+  }
+  constructor({ title, body }) {
+    super();
+    Object.assign(this, { title, body });
+  }
+  show() {
+    notices.push(this);
+  }
+};
+const TEST_ELECTRON = "test:electron";
+require("node:module").registerHooks({
+  resolve: (name, context, next) =>
+    name === "electron" && context.parentURL?.endsWith("/dist/main.mjs")
+      ? { url: TEST_ELECTRON, format: "module", shortCircuit: true }
+      : next(name, context),
+  load: (url, context, next) =>
+    url === TEST_ELECTRON
+      ? {
+          format: "module",
+          shortCircuit: true,
+          source: 'export * from "electron"; export const Notification = globalThis.adeptTestNotification;',
+        }
+      : next(url, context),
+});
+
 function controls(action, payload) {
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const card = byId("attempt-card-R2");
@@ -200,6 +231,18 @@ function controls(action, payload) {
     runOscillator: byId("btn-run-oscillator")
       ? { disabled: byId("btn-run-oscillator").disabled, reason: byId("btn-run-oscillator").title || null }
       : null,
+    title: document.title,
+    activeThread:
+      document.querySelector('[data-testid^="thread-item-"].active')?.dataset.testid.slice("thread-item-".length) ??
+      null,
+    inlineApprovalOnScreen: (() => {
+      // Seen by the user: not scrolled away behind the composer, and nothing lies over it.
+      const card = byId("inline-approval");
+      const box = card?.getBoundingClientRect();
+      if (!box?.width) return false;
+      return [box.top + 8, box.bottom - 8].every(y => card.contains(document.elementFromPoint(box.left + 24, y)));
+    })(),
+    settingsOpen: !!byId("settings-tab-languages"),
     activeProject:
       document.querySelector('[data-testid^="project-item-"].active')?.dataset.testid.slice("project-item-".length) ??
       null,
@@ -523,6 +566,24 @@ async function drive() {
         win.webContents.reload();
         await loaded;
         response = await inPage(win, "state", null);
+      } else if (parsed.action === "windowFocus") {
+        // Whether the window has the focus depends on the computer, so the suite says it, to the page and to the app.
+        const focused = parsed.payload === true;
+        win.isFocused = () => focused;
+        await win.webContents.executeJavaScript(`document.hasFocus = () => ${focused}; null`);
+        response = {};
+      } else if (parsed.action === "minimize") {
+        win.minimize();
+        response = {};
+      } else if (parsed.action === "notices") {
+        response = {
+          notices: notices.map(({ title, body }) => ({ title, body })),
+          minimized: win.isMinimized(),
+          title: win.getTitle(),
+        };
+      } else if (parsed.action === "clickNotice") {
+        notices.at(-1).emit("click", {});
+        response = {};
       } else if (parsed.action === "rendererMemory") {
         response = {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,
