@@ -66,25 +66,20 @@ function acpUsage(u: unknown): TokenUsage {
   return { inputTokens: count("inputTokens"), outputTokens: count("outputTokens"), totalTokens: count("totalTokens") };
 }
 
+const REFUSED = { outcome: { outcome: "cancelled" } };
+
+/** The answer with an option of the agent that allows no more than was decided, or null if it offers none. */
 function mapAcpPermissionOutcome(decision: ApprovalDecision, options: unknown) {
-  if (decision === "deny" || decision === "revoked") {
-    return { outcome: { outcome: "cancelled" } };
-  }
-  const preferredKinds = decision === "allow-session" ? ["allow_always", "allow_once"] : ["allow_once", "allow_always"];
-  const optionId = (o: unknown) => {
-    const id = field(o, "optionId");
-    return typeof id === "string" ? id : undefined;
-  };
-  const list = arrayOrNull(options);
-  if (list && list.length > 0) {
-    for (const kind of preferredKinds) {
-      const match = list.find(o => field(o, "kind") === kind && optionId(o) !== undefined);
-      if (match) return { outcome: { outcome: "selected", optionId: optionId(match) } };
+  if (decision === "deny" || decision === "revoked") return REFUSED;
+  for (const kind of decision === "allow-session" ? ["allow_always", "allow_once"] : ["allow_once"]) {
+    for (const option of arrayOrNull(options) ?? []) {
+      const optionId = field(option, "optionId");
+      if (field(option, "kind") === kind && typeof optionId === "string") {
+        return { outcome: { outcome: "selected", optionId } };
+      }
     }
-    const first = list.find(o => optionId(o) !== undefined);
-    if (first) return { outcome: { outcome: "selected", optionId: optionId(first) } };
   }
-  return { outcome: { outcome: "selected", optionId: decision === "allow-session" ? "allow_always" : "allow_once" } };
+  return null;
 }
 
 export class AcpTransport implements HarnessTransportHandle {
@@ -332,7 +327,7 @@ export class AcpTransport implements HarnessTransportHandle {
 
     if (pkt.method === "session/request_permission" && pkt.id != null) {
       if (!turn) {
-        this.send({ id: pkt.id, result: { outcome: { outcome: "cancelled" } } });
+        this.send({ id: pkt.id, result: REFUSED });
         return;
       }
       const approvalId = randomUUID();
@@ -357,10 +352,15 @@ export class AcpTransport implements HarnessTransportHandle {
           raw: pkt.params,
         })
         .then(decision => {
-          this.send({ id: pkt.id, result: mapAcpPermissionOutcome(decision, options) });
+          const result = mapAcpPermissionOutcome(decision, options);
+          // The user allowed it, so the refusal must not go unnoticed.
+          if (!result) {
+            this.noteMessageError(Error("The agent offers no one-time permission, so its request was refused"));
+          }
+          this.send({ id: pkt.id, result: result ?? REFUSED });
         })
         .catch(() => {
-          this.refuse({ id: pkt.id, result: { outcome: { outcome: "cancelled" } } });
+          this.refuse({ id: pkt.id, result: REFUSED });
         });
       return;
     }

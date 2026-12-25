@@ -37,6 +37,7 @@ export type TurnRunOptions = {
   permissionMode: PermissionMode;
   onEvent: (event: NormalizedTurnEvent) => void;
   onWire: (direction: "in" | "out", packet: unknown) => void;
+  /** What to tell the agent. It may be less than the user decided, never more. */
   requestApproval: (req: ApprovalPromptRequest) => Promise<ApprovalDecision>;
 };
 
