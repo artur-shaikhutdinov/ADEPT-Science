@@ -1,4 +1,4 @@
-// The daemon stops cleanly when it gets a signal.
+// The daemon stops cleanly when it gets a signal, and at its start it deletes what a crashed one has left.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -28,11 +28,14 @@ async function until(what: string, done: () => unknown) {
 }
 
 /** Starts the daemon in the foreground, so that the test sees its exit code. `preload` is a module that it loads first. */
-function startDaemon(t: TestContext, preload?: string) {
+function startDaemon(t: TestContext, preload?: string, env: NodeJS.ProcessEnv = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-daemon-signals-"));
   const hostDir = path.join(base, "host");
   const args = preload ? ["--import", pathToFileURL(preload).href] : [];
-  const daemon = spawn(process.execPath, [...args, DAEMON, hostDir], { stdio: ["ignore", "ignore", "pipe"] });
+  const daemon = spawn(process.execPath, [...args, DAEMON, hostDir], {
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, ...env },
+  });
   let stderr = "";
   daemon.stderr.on("data", chunk => (stderr += chunk));
   const exited = once(daemon, "exit").then(([code, signal]) => ({ code, signal }));
@@ -189,3 +192,19 @@ async function connectFails(hostDir: string) {
     return true;
   }
 }
+
+test("the daemon deletes the old folders of blind reviewers from the temporary folder", async t => {
+  // The socket of the daemon is in this folder, and macOS takes no socket path over 103 characters: its own folder is long.
+  const parent = process.platform === "win32" ? os.tmpdir() : "/tmp";
+  const temp = fs.mkdtempSync(path.join(parent, "adept-daemon-temp-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 }));
+  const [old, other] = ["adept-blind-review-abcdef", "adept-blind-review-mine"].map(name => path.join(temp, name));
+  for (const dir of [old, other]) fs.mkdirSync(dir);
+  // Nobody can make a folder that was created a day ago, so the clock of the daemon is a day ahead.
+  const clock = path.join(temp, "clock.mjs");
+  fs.writeFileSync(clock, "const { now } = Date;\nDate.now = () => now() + 25 * 60 * 60 * 1000;\n");
+  const { hostDir } = startDaemon(t, clock, { TEMP: temp, TMP: temp, TMPDIR: temp });
+  (await connect(hostDir)).close();
+  await until("the old folder is deleted", () => !fs.existsSync(old));
+  assert.ok(fs.existsSync(other));
+});

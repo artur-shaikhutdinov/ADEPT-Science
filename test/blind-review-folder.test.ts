@@ -8,7 +8,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { defaultHostConfig, type HarnessProfile, type HarnessTransportKind } from "../packages/contracts/src/index.ts";
 import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
-import { createReviewFolder, hideProjectPath, withoutProjectPath } from "../packages/harness/src/review-folder.ts";
+import {
+  createReviewFolder,
+  hideProjectPath,
+  sweepReviewFolders,
+  withoutProjectPath,
+} from "../packages/harness/src/review-folder.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 /** What an agent has seen of the world. */
@@ -238,6 +243,75 @@ test("a temporary folder in the project is refused: a reviewer there would be in
   for (const root of [os.tmpdir(), path.dirname(fs.realpathSync(os.tmpdir()))]) {
     assert.throws(() => createReviewFolder(root), /temporary folder .* is in the project/);
   }
+});
+
+test("sweepReviewFolders deletes only the old folders of reviewers", async t => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "adept-blind-sweep-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const [temp, outside] = ["temp", "outside"].map(name => path.join(base, name));
+  for (const dir of [temp, outside]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(outside, "keep.txt"), "keep");
+  // Never the temporary folder of this computer. This one is behind a link, as on macOS.
+  fs.symlinkSync(temp, path.join(base, "link"), "junction");
+  let link = "link";
+  t.mock.method(os, "tmpdir", () => path.join(base, link));
+  const reported = t.mock.method(console, "error", () => {});
+
+  const left = createReviewFolder(path.join(base, "proj")).dir;
+  assert.equal(path.dirname(left), temp);
+  fs.mkdirSync(path.join(left, "a"));
+  fs.writeFileSync(path.join(left, "a", "notes.txt"), "x", { mode: 0o444 });
+  fs.symlinkSync(outside, path.join(left, "a", "link"), "junction");
+  const named = (name: string) => path.join(temp, name);
+  const others = ["adept-blind-review-", "abcde", "abcdefg", "abc.ef", "abcdef.bak"].map((end, i) =>
+    i ? "adept-blind-review-" + end : end,
+  );
+  others.push("old-adept-blind-review-abcdef", "ADEPT-blind-review-abcdeg", "adept-blind-folder-abcdef");
+  for (const name of others) fs.mkdirSync(named(name));
+  fs.writeFileSync(named("adept-blind-review-aFile1"), "x");
+  fs.symlinkSync(outside, named("adept-blind-review-aLink1"), "junction");
+  others.push("adept-blind-review-aFile1", "adept-blind-review-aLink1");
+  const all = fs.readdirSync(temp).sort();
+  assert.equal(all.length, others.length + 1);
+
+  // Not yet a day old, whatever the agent has done to the time of its folder.
+  const [hour, now] = [60 * 60 * 1000, Date.now()];
+  const files = () => fs.readdirSync(temp).sort();
+  await sweepReviewFolders(now + 23 * hour);
+  fs.utimesSync(left, 0, 0);
+  await sweepReviewFolders();
+  assert.deepEqual(files(), all);
+  if (process.getuid) {
+    // Of another user.
+    const mine = process.getuid();
+    const uid = t.mock.method(process, "getuid", () => mine + 1);
+    await sweepReviewFolders(now + 25 * hour);
+    uid.mock.restore();
+    assert.deepEqual(files(), all);
+  }
+  assert.equal(reported.mock.callCount(), 0);
+
+  // One that cannot be deleted is reported and stops neither the others nor the host.
+  const second = createReviewFolder(path.join(base, "proj")).dir;
+  const { rm } = fs.promises;
+  const failing = t.mock.method(fs.promises, "rm", async (...args: Parameters<typeof rm>) => {
+    if (args[0] === left) throw new Error("EBUSY");
+    return rm(...args);
+  });
+  await sweepReviewFolders(now + 25 * hour);
+  failing.mock.restore();
+  assert.deepEqual([fs.existsSync(left), fs.existsSync(second)], [true, false]);
+  assert.equal(reported.mock.callCount(), 1);
+  assert.match(String(reported.mock.calls[0].arguments[0]), /EBUSY/);
+
+  await sweepReviewFolders(now + 25 * hour);
+  assert.deepEqual(files(), others.sort());
+  assert.deepEqual(fs.readdirSync(outside), ["keep.txt"]);
+  assert.equal(reported.mock.callCount(), 1);
+
+  link = "none";
+  await sweepReviewFolders(now + 25 * hour);
+  assert.match(String(reported.mock.calls[1].arguments[0]), /ENOENT/);
 });
 
 test("withoutProjectPath removes what names the project and nothing else", () => {

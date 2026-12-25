@@ -25,7 +25,7 @@ export {
   type KeychainBackend,
   type KeychainProbeInfo,
 } from "./keychain.ts";
-export { hideProjectPath } from "./review-folder.ts";
+export { hideProjectPath, sweepReviewFolders } from "./review-folder.ts";
 export { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 export {
   buildHarnessEnv,

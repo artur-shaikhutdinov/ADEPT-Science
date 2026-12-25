@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { sweepReviewFolders } from "../../../packages/harness/src/index.ts";
 import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { HostServer, resolveHostDir } from "./host.ts";
 
@@ -64,6 +65,8 @@ try {
   }
   await server.listen();
   process.disconnect?.();
+  // Only here, not in HostServer, which most tests start in their own process. Nobody waits for it.
+  void sweepReviewFolders();
 } catch (error) {
   const message = (error as Error).message;
   const locked = /database is (locked|busy)/i.test(message);
