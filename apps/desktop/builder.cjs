@@ -22,7 +22,8 @@ module.exports = {
       { target: "nsis", arch: ["x64"] },
       { target: "portable", arch: ["x64"] },
     ],
-    signAndEditExecutable: false,
+    // Windows shows our notifications under the product name and the icon of the .exe, so it must not stay "Electron".
+    icon: "apps/desktop/assets/icon.ico",
   },
   nsis: {
     artifactName: "ADEPT-Science-Setup-${version}-win-x64.${ext}",
