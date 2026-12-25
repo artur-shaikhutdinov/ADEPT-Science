@@ -35,6 +35,7 @@ import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
 import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
+import { createReviewFolder, withoutProjectPath, type ReviewFolder } from "./review-folder.ts";
 import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
@@ -96,8 +97,10 @@ type LiveSession = {
   allowSessionApproved: boolean;
   /** Set once the session is being closed: it takes no more turns. */
   closing?: Promise<void>;
-  mcpConfigPath: string;
-  playbookPath: string;
+  /** Where a blind reviewer works; deleted with its session. */
+  reviewFolder: ReviewFolder | null;
+  mcpConfigPath: string | null;
+  playbookPath: string | null;
 };
 
 export type StartSessionInput = {
@@ -625,6 +628,18 @@ export class HarnessManager {
 
   async startSession(input: StartSessionInput) {
     this.project.assertHealthy();
+    if (!input.isBlindReview) return this.launchSession(input, null);
+    const folder = createReviewFolder(this.project.root);
+    try {
+      return await this.launchSession(input, folder);
+    } catch (err) {
+      await folder.remove();
+      throw err;
+    }
+  }
+
+  /** With a `reviewFolder` the agent is a blind reviewer: it works there, and nothing that it gets names the project. */
+  private async launchSession(input: StartSessionInput, reviewFolder: ReviewFolder | null) {
     const profile = this.profiles.get(input.profileId);
     if (!profile) {
       throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
@@ -633,7 +648,7 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const rawPermissionMode = input.isBlindReview
+    const rawPermissionMode = reviewFolder
       ? "supervised"
       : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
     const permissionMode = validatePermissionMode(rawPermissionMode);
@@ -667,15 +682,15 @@ export class HarnessManager {
     }
 
     const sourceEnv = this.probeEnv.env ?? process.env;
-    const { env, secretValues: profileSecrets } = buildHarnessEnv(
-      profile,
-      resolvedBin,
-      sourceEnv,
-      this.keychain,
-      policy,
-    );
-    const mcp = materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
-    const playbookPath = materializePlaybook(this.project.root);
+    const homeDir = this.probeEnv.homeDir ?? os.homedir();
+    const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, policy);
+    const profileSecrets = built.secretValues;
+    const env = reviewFolder ? withoutProjectPath(built.env, this.project.root, homeDir) : built.env;
+    // Both are files in the project, and the MCP server reads the project.
+    const mcp = reviewFolder
+      ? { configPath: null, servers: [] }
+      : materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
+    const playbookPath = reviewFolder ? null : materializePlaybook(this.project.root);
 
     const mcpEnvSecrets: string[] = [];
     for (const srv of mcp.servers) {
@@ -688,8 +703,7 @@ export class HarnessManager {
     const secretValues = [...new Set([...profileSecrets, ...mcpEnvSecrets])];
 
     const requestId = input.requestId || `session/${sessionId}/start`;
-    const cwd = path.resolve(input.cwd ?? this.project.root);
-    const homeDir = this.probeEnv.homeDir ?? os.homedir();
+    const cwd = reviewFolder?.dir ?? path.resolve(input.cwd ?? this.project.root);
     const accountKey = profile.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
     const manualModelPin = Boolean(input.model && input.model.trim());
     const profileDefaultModel = policy?.profileModelDefaults?.[profile.id]?.defaultModel ?? null;
@@ -722,7 +736,7 @@ export class HarnessManager {
         const mode = live?.permissionMode ?? permissionMode;
         const started = await tr.start(cwd, overrideModel, mode, {
           mcpServers: mcp.servers,
-          mcpConfigPath: mcp.configPath,
+          ...(mcp.configPath ? { mcpConfigPath: mcp.configPath } : {}),
           ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
           strictModelPin: strictPin,
           onWire: (dir, pkt) =>
@@ -792,6 +806,7 @@ export class HarnessManager {
       turnQueue: [],
       steering: false,
       allowSessionApproved: false,
+      reviewFolder,
       mcpConfigPath: mcp.configPath,
       playbookPath,
     };
@@ -1769,6 +1784,7 @@ export class HarnessManager {
     if (live.activeTurnPromise) await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
     // What the agent has asked for in the meantime.
     this.revokePendingApprovals({ sessionId }, reason);
+    await live.reviewFolder?.remove();
     this.sessions.delete(sessionId);
     this.leases.delete(sessionId);
   }

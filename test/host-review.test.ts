@@ -3,6 +3,7 @@
 // of the turn records. The params of these methods are in rpc-plan-review-params.test.ts and rpc-method-params.test.ts.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
@@ -157,6 +158,13 @@ function reviewTimers(t: TestContext) {
       }
     },
   };
+}
+
+/** The folders in which agents start from now on. */
+function agentFolders(t: TestContext) {
+  const { start } = AcpTransport.prototype;
+  const starts = t.mock.method(AcpTransport.prototype, "start", start);
+  return () => starts.mock.calls.map(call => call.arguments[0]);
 }
 
 /** The process IDs of the agents that start from now on. */
@@ -854,6 +862,40 @@ test("review.dispatch: the reviewer has ended when the answer comes, however the
     assert.ok((await call("harness.wire.read", { sessionId })).records.length > 0, label);
     const last = journal().at(-1)!;
     if (last.type === "AdversarialReviewRecorded") assert.equal(last.data.reviewerSessionId, sessionId, label);
+  }
+});
+
+test("review.dispatch: the reviewer works in a folder of its own, which is gone when the answer comes", async t => {
+  const { root, server, harness, project, dispatch, refused, eventsAfter } = await reviewHost(t);
+  const folders = agentFolders(t);
+  const seq = project.events.length;
+  assert.equal((await dispatch()).verdict, "approve");
+  const model = { attempt: "R0", reviewerProfileId: REVIEWER, reviewerModel: "reject-me" };
+  assert.equal((await refused("review.dispatch", model))[0], "MODEL_SELECTION_REJECTED");
+  for (const { data } of eventsAfter(seq)) assert.equal(JSON.stringify(data).includes("adept-blind-review-"), false);
+
+  // Also when a folder cannot be deleted.
+  const reported = t.mock.method(console, "error", () => {});
+  const failing = t.mock.method(fs.promises, "rm", () => Promise.reject(new Error("EBUSY")));
+  assert.equal((await dispatch()).verdict, "approve");
+  assert.equal(reported.mock.callCount(), 1);
+  failing.mock.restore();
+  const left = folders().at(-1)!;
+  assert.equal(fs.existsSync(left), true);
+  fs.rmdirSync(left);
+
+  // And when the host stops.
+  const answer = assert.rejects(dispatch({ testDirective: "[SLOW]" }), /connection closed/);
+  await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
+  assert.equal(fs.existsSync(folders().at(-1)!), true);
+  await server.close();
+  await answer;
+
+  assert.equal(new Set(folders()).size, 4);
+  for (const dir of folders()) {
+    assert.match(path.basename(dir), /^adept-blind-review-/);
+    assert.ok(path.relative(root, dir).startsWith(".."), dir);
+    assert.equal(fs.existsSync(dir), false, dir);
   }
 });
 
