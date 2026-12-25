@@ -33,6 +33,8 @@ export type ApprovalPromptRequest = {
   summary: string;
   /** All that the agent gets if this is allowed, when it asks for permissions. */
   permissions?: RequestedPermission[];
+  /** Where the permissions hold, as the agent names it. The same path in another environment is another file. */
+  environment?: string;
   /** The request is not as the protocol says, so nobody knows what it asks for: only the user may allow it. */
   malformed?: boolean;
   raw?: unknown;

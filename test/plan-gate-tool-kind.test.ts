@@ -272,18 +272,18 @@ test("Allow for the session ends where the Plan Gate begins: after the turn of a
   assert.equal((await ask(free, MAKE)).gated, true);
 });
 
-test("Allow for the session ends when the ceiling is lowered", async t => {
+test("Allow for the session ends when the ceiling is lowered, for commands and for permissions", async t => {
   const { manager, policy, session, ask } = setup(t, false);
   for (const mode of ["auto-edit", "supervised"] as const) {
     policy.maxPermissionCeiling = "full";
     const id = await session(mode, "codex");
-    for (const request of [""]) {
+    for (const request of ["", "[PERMISSIONS]"]) {
       await ask(id, request, "allow-session");
       assert.equal((await ask(id, request)).gated, false, `${mode} ${request}`);
     }
     policy.maxPermissionCeiling = "supervised";
     manager.onPolicyCeilingChanged("supervised");
-    for (const request of [""]) {
+    for (const request of ["", "[PERMISSIONS]"]) {
       assert.equal((await ask(id, request)).gated, true, `${mode} ${request}`);
     }
   }
@@ -333,6 +333,71 @@ test("Codex: the permissions that it asks for are shown, and granted as they are
   const full = await ask(await session("full", "codex"), "[PERMISSIONS]");
   assert.deepEqual([full.reason, full.told], ["Session mode is full", "APPROVED:turn"]);
   assert.equal("permissions" in (await ask(await session("supervised", "codex"), "")), false);
+});
+
+/** What a request for permissions asks for, as the mock Codex takes it. */
+const wish = (read: string[], write: string[] = [], network = false) =>
+  `[PERMISSIONS]${JSON.stringify({
+    network: network ? { enabled: true } : null,
+    fileSystem: read.length || write.length ? { read, write } : null,
+  })}`;
+
+test("Codex: the host remembers the permissions that are allowed for the session, and answers for these only", async t => {
+  const { session, ask } = setup(t, false);
+  const id = await session("supervised", "codex");
+  // To allow a command for the session says nothing about permissions.
+  assert.equal((await ask(id, "", "allow-session")).gated, true);
+  const rows: Array<[request: string, decision: ClientApprovalDecision | null]> = [
+    // Allowed once, or refused: not remembered.
+    [wish([], ["/data/a"]), "allow-once"],
+    [wish([], ["/data/a"]), "deny"],
+    [wish([], ["/data/a"]), "allow-session"],
+    [wish([], ["/data/a"]), null],
+    // The card calls writing "reading and writing".
+    [wish(["/data/a"]), null],
+    [wish(["/data/a"], ["/data/a"]), null],
+    // Only the same text is the same path.
+    [wish(["/data"]), "deny"],
+    [wish(["/data/a/b"]), "deny"],
+    [wish(["/data/a/"]), "deny"],
+    [wish(["/data/A"]), "deny"],
+    [wish(["/data/a/../a"]), "deny"],
+    [wish([], [], true), "deny"],
+    // One new permission is enough to ask.
+    [wish(["/data/a", "/data/b"]), "allow-session"],
+    [wish(["/data/a", "/data/b"]), null],
+    // Reading is not writing.
+    [wish([], ["/data/b"]), "deny"],
+    [wish(["/data/b"], [], true), "allow-session"],
+    // Allowed on several cards.
+    [wish(["/data/b"], ["/data/a"], true), null],
+    // A refusal is about that request.
+    [wish(["/data"]), "deny"],
+    [wish([], ["/data/a"]), null],
+  ];
+  for (const [i, [request, decision]] of rows.entries()) {
+    const asked = await ask(id, request, decision ?? "deny");
+    const row = `${i} ${request}`;
+    assert.equal(asked.gated, decision !== null, row);
+    assert.equal(asked.told, decision === "deny" ? "DENIED_BY_CLIENT" : "APPROVED:turn", row);
+    if (!decision) {
+      assert.deepEqual(
+        [asked.decision, asked.reason],
+        ["allow-session", "These permissions are allowed for the session"],
+        row,
+      );
+    }
+  }
+  // It was for that session.
+  assert.equal((await ask(await session("supervised", "codex"), wish([], ["/data/a"]))).gated, true);
+});
+
+test("Codex: the Plan Gate holds a request for permissions also after they were allowed for the session", async t => {
+  const { policy, session, ask } = setup(t);
+  const id = await session("supervised", "codex");
+  for (const _ of [1, 2]) assert.equal((await ask(id, "[PERMISSIONS]", "allow-session")).gated, true);
+  policy.requirePlanGateForMutating = false;
+  assert.equal((await ask(id, "[PERMISSIONS]")).gated, false);
 });
 
 test("Codex: Allow for the session on a request for permissions allows nothing else", async t => {

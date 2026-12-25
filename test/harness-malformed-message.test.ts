@@ -350,6 +350,33 @@ for (const mode of ["full", "supervised"] as const) {
   });
 }
 
+test("Codex: only a well-formed request for the same place is answered from the permissions allowed for the session", async t => {
+  const { session, ask } = setupManager(t);
+  const id = await session("codex", "supervised");
+  const wish = (fields: object) =>
+    message({
+      id: "p",
+      method: "item/permissions/requestApproval",
+      params: { environmentId: "local", reason: "Look", permissions: { network: { enabled: true } }, ...fields },
+    });
+  // Nobody knows which place this one means, so it is not remembered for any.
+  assert.equal((await ask(id, wish({ environmentId: 7 }), "allow-session")).held, true);
+  assert.equal((await ask(id, wish({ environmentId: null }))).held, true);
+  assert.equal((await ask(id, wish({}), "allow-session")).held, true);
+  assert.equal((await ask(id, wish({ reason: null }))).held, false);
+  for (const fields of [{ reason: BAD }, { command: 7 }, { environmentId: ["local"] }]) {
+    assert.equal((await ask(id, wish(fields))).held, true, JSON.stringify(fields));
+  }
+  // Codex keeps permissions apart by environment: the same path elsewhere is another file.
+  for (const environmentId of ["remote", null, undefined, ""]) {
+    assert.equal((await ask(id, wish({ environmentId }))).held, true, String(environmentId));
+  }
+  assert.equal((await ask(id, wish({ environmentId: "remote" }), "allow-session")).held, true);
+  for (const environmentId of ["remote", "local"]) {
+    assert.equal((await ask(id, wish({ environmentId }))).held, false, environmentId);
+  }
+});
+
 test("a malformed message of an agent does not end the daemon", async t => {
   const base = tempDir(t, async () => {
     client?.close();
