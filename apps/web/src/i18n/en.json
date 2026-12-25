@@ -487,7 +487,7 @@
   "settings.maxCeilingDesc": "Upper limit across all sessions. Raising requires desktop IPC or local CLI; lowering downgrades active sessions immediately.",
   "settings.ceilingBrowserHint": "Raising the ceiling from browser mode is disabled. Run in a local terminal:",
   "settings.planGateLabel": "Require Plan Gate for mutating tasks",
-  "settings.planGateDesc": "Prompt agents to propose a plan before editing files or running destructive commands.",
+  "settings.planGateDesc": "Prompt agents to propose a plan before editing files or running destructive commands. Without an approved plan, every request except reading, search and reasoning waits for your decision, even in 'full' mode and after Allow session.",
   "settings.fallbackVerifiedLabel": "Allow fallback to last verified model",
   "settings.fallbackVerifiedDesc": "On unpinned Default only, retry once with a previously verified model if the default returns modelNotFound.",
   "settings.hostConfigRevision": "Host config rev #{rev}",

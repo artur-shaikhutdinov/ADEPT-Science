@@ -156,12 +156,19 @@ createInterface({ input: process.stdin }).on("line", line => {
       const reqId = ++nextReqId;
       const title = prompt.split("[TITLE]")[1] ?? "Write verification artifact";
       const kind = /\[KIND=(\w*)\]/.exec(prompt)?.[1] ?? "edit";
+      const known = { toolCallId: "tc-1", title, ...(kind ? { kind } : {}) };
+      // An agent may announce the tool call first and then repeat only what changed.
+      const announced = /\[ANNOUNCED=([^\]]*)\]/.exec(prompt)?.[1];
+      if (announced) {
+        const update = { ...known, sessionUpdate: "tool_call", title: announced };
+        send({ method: "session/update", params: { sessionId, update } });
+      }
       send({
         id: reqId,
         method: "session/request_permission",
         params: {
           sessionId,
-          toolCall: { toolCallId: "tc-1", title, ...(kind ? { kind } : {}) },
+          toolCall: announced ? { toolCallId: known.toolCallId } : known,
           options: [
             { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
             { optionId: "allow_always", kind: "allow_always", name: "Always allow" },
