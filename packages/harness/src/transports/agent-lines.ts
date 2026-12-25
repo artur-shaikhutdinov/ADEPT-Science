@@ -48,3 +48,8 @@ export function settleFailedMessage(
   pending.get(key)?.fail(error);
   pending.delete(key);
 }
+
+/** Whether a field that should be text has another type. A missing one is allowed. */
+export function isNotText(value: unknown): boolean {
+  return value != null && typeof value !== "string";
+}

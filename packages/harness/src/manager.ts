@@ -932,7 +932,7 @@ export class HarnessManager {
           ...(turnThreadId ? { threadId: turnThreadId } : {}),
         },
       });
-      if (!blockedByPlanGate && (live.permissionMode === "full" || live.allowSessionApproved)) {
+      if (!blockedByPlanGate && !req.malformed && (live.permissionMode === "full" || live.allowSessionApproved)) {
         this.emitEvent({
           type: "approval.requested",
           sessionId: live.sessionId,

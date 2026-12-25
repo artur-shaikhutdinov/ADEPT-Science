@@ -23,6 +23,8 @@ export type ApprovalPromptRequest = {
   /** What the tool does, if the agent says so. */
   toolKind?: ToolKind;
   summary: string;
+  /** The request is not as the protocol says, so nobody knows what it asks for: only the user may allow it. */
+  malformed?: boolean;
   raw?: unknown;
 };
 

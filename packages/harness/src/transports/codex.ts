@@ -11,7 +11,7 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
-import { readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
+import { isNotText, readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
 import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from `codex app-server`. Its protocol changes between Codex versions, so nothing is
@@ -349,8 +349,16 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const toolName = method.split("/")[1] || "commandExecution";
       const toolKind = APPROVAL_KINDS.get(toolName);
       const summary = textOf(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
+      const malformed = !isRecord(pkt.params) || isNotText(pkt.params.command) || isNotText(pkt.params.reason);
       turn
-        .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
+        .requestApproval({
+          approvalId,
+          toolName,
+          ...(toolKind ? { toolKind } : {}),
+          summary,
+          ...(malformed ? { malformed } : {}),
+          raw: pkt.params,
+        })
         .then(decision => {
           const mapped =
             decision === "allow-session" ? "acceptForSession" : decision === "allow-once" ? "accept" : "decline";

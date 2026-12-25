@@ -9,12 +9,20 @@ import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { HostClient } from "../apps/server/src/index.ts";
-import { type ApprovalDecision, type NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
+import {
+  defaultHostConfig,
+  type ApprovalDecision,
+  type HarnessProfile,
+  type NormalizedTurnEvent,
+  type PermissionMode,
+} from "../packages/contracts/src/index.ts";
+import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
 import { textOf } from "../packages/harness/src/json-field.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
 import type { ApprovalPromptRequest } from "../packages/harness/src/transports/types.ts";
+import { Project } from "../packages/storage/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
 
@@ -240,6 +248,103 @@ for (const kind of ["acp", "codex"] as const) {
     const refusal = kind === "acp" ? '{"outcome":{"outcome":"cancelled"}}' : '{"decision":"decline"}';
     assert.deepEqual([result.outcome, result.text], ["failed", `.["p",${refusal}]`]);
     assert.match(result.error!, /ENOSPC/);
+  });
+}
+
+/** A manager with this agent as ACP and as Codex. Without the Plan Gate nothing but the request itself can hold it. */
+function setupManager(t: TestContext) {
+  const base = tempDir(t, async () => {
+    await manager.closeAll();
+    project.close();
+  });
+  const codex = BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!;
+  const own = { executable: process.execPath, arguments: [writeScript(base)], envRefs: [] };
+  const profiles: HarnessProfile[] = [
+    { ...codex, ...own, id: "acp:odd", transport: "acp" },
+    { ...codex, ...own },
+  ];
+  const store = { get: (id: string) => profiles.find(p => p.id === id), list: () => profiles };
+  const project = new Project(path.join(base, "proj"));
+  const manager = new HarnessManager(
+    project,
+    store as unknown as ProfileStore,
+    { homeDir: base },
+    {
+      getPolicy: () => ({ ...defaultHostConfig(), maxPermissionCeiling: "full", requirePlanGateForMutating: false }),
+    },
+  );
+  const session = async (profileId: string, permissionMode: PermissionMode) =>
+    (await manager.startSession({ profileId, permissionMode, allowUnverifiedAuth: true })).sessionId;
+  /** Whether the user is asked for this request, who then gives `answer`, and the reason if the host decided. */
+  const ask = async (sessionId: string, line: string, answer: "allow-session" | "deny" = "deny") => {
+    const asked = new Promise<string>(resolve => {
+      const off = manager.onEvent(ev => {
+        if (ev.type !== "approval.requested") return;
+        off();
+        // The host decides right after this event, if it does.
+        setImmediate(resolve, ev.approvalId);
+      });
+    });
+    const turn = manager.sendTurn({
+      sessionId,
+      prompt: JSON.stringify({ lines: [line], answers: 1 }),
+      awaitCompletion: true,
+    });
+    const approvalId = await asked;
+    const { decision, reason, summary, toolKind } = manager.listApprovals().find(a => a.approvalId === approvalId)!;
+    if (!decision) manager.decideApproval({ approvalId, decision: answer });
+    const { outcome } = (await turn) as { outcome: string };
+    assert.equal(outcome, "completed", line);
+    return { held: !decision, reason, summary, toolKind };
+  };
+  return { session, ask };
+}
+
+const ACP_LOOK = permission({ toolCallId: "c", title: "Look", kind: "read" });
+const CODEX_LOOK = codexApproval({ command: "ls", reason: null });
+
+for (const mode of ["full", "supervised"] as const) {
+  test(`a malformed permission request waits for the user in ${mode} mode, where a good one passes`, async t => {
+    const { session, ask } = setupManager(t);
+    const rows: Array<[profileId: string, good: string, malformed: Array<[line: string, summary: string]>]> = [
+      [
+        "acp:odd",
+        ACP_LOOK,
+        [
+          [permission({ title: BAD, kind: "read" }), SHOWN],
+          [permission({ title: ["rm -rf results"], kind: "read" }), "rm -rf results"],
+          [permission({ title: 7, kind: "read" }), "7"],
+          [permission({ title: "Look", kind: BAD }), "Look"],
+          // The title of the tool call cannot be found by such an ID.
+          [permission({ toolCallId: BAD, kind: "read" }), "Agent requested tool permission"],
+          [permission(null), "Agent requested tool permission"],
+          [permission({ title: "Look", kind: "read" }, BAD), "Look"],
+          [message({ id: "p", method: "session/request_permission" }), "Agent requested tool permission"],
+        ],
+      ],
+      [
+        "codex",
+        CODEX_LOOK,
+        [
+          [codexApproval({ command: BAD }), SHOWN],
+          [codexApproval({ command: ["rm", "-rf"] }), "rm,-rf"],
+          [codexApproval({ command: "ls", reason: BAD }), "ls"],
+          [codexApproval(null), "commandExecution"],
+        ],
+      ],
+    ];
+    for (const [profileId, good, malformed] of rows) {
+      const id = await session(profileId, mode);
+      // From here on the user has allowed everything for the session.
+      if (mode === "supervised") assert.equal((await ask(id, good, "allow-session")).held, true);
+      const reason = mode === "full" ? "Session mode is full" : "Session-wide approval active";
+      assert.equal((await ask(id, good)).reason, reason);
+      for (const [line, summary] of malformed) {
+        const kind = profileId === "codex" ? "execute" : undefined;
+        assert.deepEqual(await ask(id, line), { held: true, reason: undefined, summary, toolKind: kind }, line);
+      }
+      assert.equal((await ask(id, good)).reason, reason);
+    }
   });
 }
 

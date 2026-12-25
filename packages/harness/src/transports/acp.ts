@@ -18,7 +18,7 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
-import { readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
+import { isNotText, readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
 import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from an ACP agent. The agent is a vendor CLI whose output changes between versions, so
@@ -339,12 +339,23 @@ export class AcpTransport implements HarnessTransportHandle {
       const toolCall = field(pkt.params, "toolCall");
       const options = field(pkt.params, "options");
       const { kind, title } = this.noteToolCall(toolCall);
+      const malformed =
+        !isRecord(toolCall) ||
+        !arrayOrNull(options) ||
+        [toolCall.toolCallId, toolCall.kind, toolCall.title, title].some(isNotText);
       const toolName = textOf(title || field(toolCall, "kind") || "permission");
-      // The Plan Gate cannot judge a title that is no text. Without a kind it holds the request.
-      const toolKind = title === undefined || typeof title === "string" ? kind : undefined;
+      // The Plan Gate cannot judge such a request. Without a kind it holds it.
+      const toolKind = malformed ? undefined : kind;
       const summary = textOf(title || "Agent requested tool permission");
       turn
-        .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
+        .requestApproval({
+          approvalId,
+          toolName,
+          ...(toolKind ? { toolKind } : {}),
+          summary,
+          ...(malformed ? { malformed } : {}),
+          raw: pkt.params,
+        })
         .then(decision => {
           this.send({ id: pkt.id, result: mapAcpPermissionOutcome(decision, options) });
         })
