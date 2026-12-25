@@ -1,8 +1,6 @@
 import { attachmentRpc, importPdf } from "./libraryFiles.ts";
 import { compilePaper, texStatus } from "./texRuntime.ts";
 import { Zotero } from "./zotero.ts";
-import { paperLab } from "./paperLab.ts";
-import { gallery } from "./gallery.ts";
 import {
   compareTables,
   prepareComparison,
@@ -11,7 +9,6 @@ import {
   hasActiveData,
   moveSnapshot,
   dataRpc,
-  sampleCalibration,
 } from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import { paperRpc } from "./paper.ts";
@@ -61,13 +58,7 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
-import {
-  comparisonBlocker,
-  SAMPLE_PROGRESS_TOPIC,
-  sampleProgressIdSchema,
-  type SampleKind,
-  type SampleProgress,
-} from "../../../packages/contracts/src/browser.ts";
+import { comparisonBlocker } from "../../../packages/contracts/src/browser.ts";
 import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { snapshotEvidence, refreshComparisonSide } from "./paper.ts";
 import {
@@ -79,6 +70,7 @@ import {
 } from "./comparisonSnapshot.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
+import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
   mergeUnmapped,
@@ -109,7 +101,7 @@ import {
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import { resolveMockAgentScript, runHarnessConformance } from "../../../packages/harness-conformance/src/index.ts";
-import { runOscillatorWorkflow, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
@@ -249,12 +241,6 @@ type CompareResource = {
   [key: string]: unknown;
 };
 type CompareSide = { artifact: CompareResource; status: ComparisonAttemptSide | null };
-// A sample project that is being opened, shared by every caller that asks for it meanwhile.
-type SampleOpen = {
-  promise: Promise<{ projectId: string; root: string; alreadyInitialized?: boolean }>;
-  last: Omit<SampleProgress, "sample"> | null;
-  listeners: Set<(frame: Omit<SampleProgress, "sample">) => void>;
-};
 
 export class HostServer {
   readonly hostDir: string;
@@ -290,11 +276,6 @@ export class HostServer {
   private readonly rootToId = new Map<string, string>();
   private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
   private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
-  /**
-   * UX-01: the open of each sample kind that is in flight. A second caller awaits the same promise instead of racing it,
-   * gets the last progress frame at once and every later one (one listener per caller that asked for progress).
-   */
-  private readonly sampleOpens = new Map<SampleKind, SampleOpen>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
   private wsServer: http.Server | null = null;
@@ -345,11 +326,17 @@ export class HostServer {
       broadcastConfig: cfg => this.broadcastConfig(cfg),
       broadcastInbox: () => this.broadcastInbox(),
     });
+    const samples = samplesHandlers({
+      ...this.handlerHost,
+      hostDir: this.hostDir,
+      openProject: root => this.openProject(root),
+    });
     this.unmappedHandlers = mergeUnmapped(
       this.exec.unmapped,
       this.workspace.unmapped,
       graphHandlers(this.handlerHost).unmapped,
       scienceHandlers(this.handlerHost).unmapped,
+      samples.unmapped,
       settings.unmapped,
     );
   }
@@ -1586,184 +1573,6 @@ export class HostServer {
           projects: this.listProjectsSummary(),
           inboxCount: this.listInbox().length,
         };
-      case "host.sample.open": {
-        const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
-        if (kind !== "oscillator" && kind !== "gallery" && kind !== "manuscript") {
-          throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
-        }
-        // UX-01 (#80): optional progress for the caller only. Not journaled; only the result below means ready.
-        if (p.progressId !== undefined && !sampleProgressIdSchema.safeParse(p.progressId).success) {
-          throw new ServiceError("INVALID_REQUEST", "progressId must be 1-64 characters of [A-Za-z0-9_-]");
-        }
-        const progressId = p.progressId as string | undefined;
-        // This caller's frames go to its own connection only, under its own progressId.
-        const listener = progressId
-          ? (frame: Omit<SampleProgress, "sample">) =>
-              conn.send({
-                kind: "evt",
-                streamId: progressId,
-                topic: SAMPLE_PROGRESS_TOPIC,
-                provisional: true,
-                payload: { sample: kind, ...frame } satisfies SampleProgress,
-              })
-          : null;
-        // A second caller while a sample is opening (another window, a retry after reconnect) joins the same open
-        // instead of racing it: the oscillator would otherwise return a partial summary, the others a failed rename.
-        let entry = this.sampleOpens.get(kind);
-        if (entry) {
-          if (listener) {
-            entry.listeners.add(listener);
-            if (entry.last) listener(entry.last);
-          }
-        } else {
-          const fresh: SampleOpen = {
-            promise: Promise.resolve({ projectId: "", root: "" }),
-            last: null,
-            listeners: new Set(listener ? [listener] : []),
-          };
-          const progress = (frame: Omit<SampleProgress, "sample">) => {
-            fresh.last = frame;
-            for (const send of fresh.listeners) {
-              try {
-                send(frame);
-              } catch {
-                // A caller that went away must not stop the open for the others.
-              }
-            }
-          };
-          fresh.promise = (async () => {
-            if (kind === "manuscript") {
-              const root = path.join(this.hostDir, "samples", "linked-manuscript-lab");
-              progress({ stage: "preparing", step: 0, totalSteps: 1, sequence: 0 });
-              await paperLab(root, this.science);
-              const rt = this.openProject(root);
-              return { projectId: rt.projectId, root };
-            }
-            if (kind === "gallery") {
-              const root = path.join(this.hostDir, "samples", "scientific-artifact-gallery");
-              progress({ stage: "preparing", step: 0, totalSteps: 1, sequence: 0 });
-              await gallery(root, this.science);
-              const rt = this.openProject(root);
-              return { projectId: rt.projectId, root };
-            }
-            const sampleRoot = path.join(this.hostDir, "samples", "oscillator");
-            const rt = this.openProject(sampleRoot);
-            const markerPath = path.join(rt.project.dir, "sample-project.json");
-            if (!fs.existsSync(markerPath)) {
-              fs.writeFileSync(
-                markerPath,
-                JSON.stringify({ schema: 2, kind: "oscillator", managedByHost: true }, null, 2),
-              );
-            }
-            rt.project.assertHealthy();
-            progress({ stage: "preparing", step: 0, totalSteps: 4, sequence: rt.project.events.length });
-            const beforeSum = rt.project.summary();
-            const oscillatorReady = ["R1", "R2", "unit-error"].every(id => beforeSum.attempts.some(a => a.id === id));
-            const alreadyInitialized = oscillatorReady && rt.project.results.has("CAL1");
-            const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
-            if (!marker.managedByHost || marker.kind !== "oscillator")
-              throw new ServiceError("INVALID_REQUEST", "Unmanaged sample");
-            const needsWork = !oscillatorReady || Boolean(p.rerun) || (!alreadyInitialized && marker.schema === 2);
-            if (needsWork && rt.demoBusy) {
-              throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running in the sample project");
-            }
-            if (oscillatorReady && !alreadyInitialized && marker.schema === 2 && !rt.demoBusy) {
-              rt.demoBusy = true;
-              try {
-                progress({
-                  stage: "calibration",
-                  attemptId: "CAL1",
-                  step: 4,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await sampleCalibration(rt.project);
-              } finally {
-                rt.demoBusy = false;
-              }
-            }
-            if ((!oscillatorReady || Boolean(p.rerun)) && !rt.demoBusy) {
-              rt.demoBusy = true;
-              try {
-                progress({ stage: "run", attemptId: "R1", step: 1, totalSteps: 4, sequence: rt.project.events.length });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
-                  this.science,
-                );
-                const sumAfterR1 = rt.project.summary();
-                const r1Attempt = sumAfterR1.attempts.find(a => a.id === "R1");
-                const r1Decided = Boolean(
-                  r1Attempt && r1Attempt.review !== "pending" && r1Attempt.review !== undefined,
-                );
-                if (!sumAfterR1.accepted && !r1Decided) {
-                  rt.project.reviewBinding({
-                    projectId: rt.projectId,
-                    requestId: "demo/accept-R1",
-                    bindingId: defaultBindingId,
-                    candidate: "R1",
-                    decision: "Accepted",
-                    expectedAccepted: null,
-                    expectedTarget: sumAfterR1.target,
-                  });
-                }
-                progress({
-                  stage: "run",
-                  attemptId: "unit-error",
-                  step: 2,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
-                  this.science,
-                );
-                progress({ stage: "run", attemptId: "R2", step: 3, totalSteps: 4, sequence: rt.project.events.length });
-                await runOscillatorWorkflow(
-                  rt.project,
-                  { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
-                  this.science,
-                );
-                progress({
-                  stage: "calibration",
-                  attemptId: "CAL1",
-                  step: 4,
-                  totalSteps: 4,
-                  sequence: rt.project.events.length,
-                });
-                await sampleCalibration(rt.project);
-              } finally {
-                rt.demoBusy = false;
-              }
-            }
-            return { projectId: rt.projectId, root: rt.root, alreadyInitialized };
-          })();
-          this.sampleOpens.set(kind, fresh);
-          // Cleared when the open ends either way, so a failed open never blocks the next one.
-          void fresh.promise.then(
-            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
-            () => this.sampleOpens.get(kind) === fresh && this.sampleOpens.delete(kind),
-          );
-          entry = fresh;
-        }
-        let opened: { projectId: string; root: string; alreadyInitialized?: boolean };
-        try {
-          opened = await entry.promise;
-        } finally {
-          if (listener) entry.listeners.delete(listener);
-        }
-        if (kind !== "oscillator") return { projectId: opened.projectId, root: opened.root };
-        const rt = this.requireProject(opened.projectId);
-        return {
-          projectId: rt.projectId,
-          root: rt.root,
-          sequence: rt.project.events.length,
-          summary: rt.project.summary(),
-          sampleMarker: true,
-          alreadyInitialized: Boolean(opened.alreadyInitialized),
-        };
-      }
       case "host.inbox.list":
         return { items: this.listInbox() };
       case "host.inbox.subscribe": {
@@ -1798,61 +1607,6 @@ export class HostServer {
         const rt = this.requireProject(projectId);
         rt.project.assertHealthy();
         return rt.project.summary();
-      }
-      case "project.demo": {
-        const rt = this.requireProject(projectId);
-        rt.project.assertHealthy();
-        const markerPath = path.join(rt.project.dir, "sample-project.json");
-        let validSampleMarker = false;
-        if (fs.existsSync(markerPath)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as Record<string, unknown>;
-            validSampleMarker =
-              parsed?.kind === "oscillator" && (parsed?.managedByHost === true || parsed?.testFixture === true);
-          } catch {
-            validSampleMarker = false;
-          }
-        }
-        if (!validSampleMarker) {
-          throw new ServiceError(
-            "INVALID_REQUEST",
-            "Sample demo cannot write into a non-sample research project; use host.sample.open instead",
-          );
-        }
-        if (rt.demoBusy) throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running");
-        rt.demoBusy = true;
-        try {
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "R1", stiffnessNm: 4, updateTarget: true },
-            this.science,
-          );
-          const sumAfterR1 = rt.project.summary();
-          if (!sumAfterR1.accepted) {
-            rt.project.reviewBinding({
-              projectId: rt.projectId,
-              requestId: "demo/accept-R1",
-              bindingId: defaultBindingId,
-              candidate: "R1",
-              decision: "Accepted",
-              expectedAccepted: null,
-              expectedTarget: sumAfterR1.target,
-            });
-          }
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "unit-error", stiffnessNm: 4, seedUnitError: true, updateTarget: false },
-            this.science,
-          );
-          await runOscillatorWorkflow(
-            rt.project,
-            { attemptId: "R2", stiffnessNm: 9, updateTarget: true },
-            this.science,
-          );
-          return rt.project.summary();
-        } finally {
-          rt.demoBusy = false;
-        }
       }
       case "project.export": {
         const rt = this.requireProject(projectId);
