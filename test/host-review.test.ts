@@ -13,7 +13,7 @@ import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { appendRecord } from "./journal-record.ts";
+import { appendRecord, SEGMENT } from "./journal-record.ts";
 import { rpcHost, seedResults, type Meta } from "./rpc-fixture.ts";
 
 type TurnInput = Parameters<HarnessManager["sendTurn"]>[0];
@@ -776,7 +776,7 @@ test("a new objection ID is neither in the answer nor in the project, and always
   ]);
 });
 
-test("review.record refuses two objections with one ID, but a journal that has them still opens", async t => {
+test("two objections with one ID: review.record refuses them, and a journal that has them does not open", async t => {
   const { root, project, call, send, refused, journal } = await reviewHost(t);
   const objection = { objectionId: "n1", severity: "blocking", category: "units", summary: "First" };
   const twice = [objection, { ...objection, objectionId: " n1 ", severity: "note", summary: "Second" }];
@@ -795,25 +795,26 @@ test("review.record refuses two objections with one ID, but a journal that has t
   assert.equal(journal().length, events + 1);
   assert.equal(project.objections.get("n1")?.summary, "First");
 
-  // As a host before this rule wrote it. Its last objection replaces the first one, as it always has.
+  // As a build before this rule could write it.
   await call("host.projects.close");
   const old = { reviewId: "old", objections: twice.map(o => ({ ...o, objectionId: "o-old" })) };
   appendRecord(root, { type: "AdversarialReviewRecorded", requestId: "old", data: { ...data, ...old } });
-  for (const opened of ["the journal", "the checkpoint"]) {
-    await send("host.projects.open", { root });
-    const { objections } = (await call("graph.lineage.get", { nodeId: "R0" })) as {
-      objections: { objectionId: string; summary: string }[];
-    };
-    assert.deepEqual(
-      objections.filter(o => o.objectionId === "o-old").map(o => o.summary),
-      ["Second"],
-      opened,
-    );
-    // The command that wrote it can still be sent again.
-    const again = await call("review.record", { ...review, ...old, requestId: "old" });
-    assert.equal(again.seq, events + 2, opened);
-    await call("host.projects.close");
-  }
+  const segment = path.join(root, SEGMENT);
+  const written = fs.readFileSync(segment);
+  const duplicate = "Two objections of one review have the same objectionId: o-old";
+  const replay = `Cannot replay events/${path.basename(segment)}:${events + 2}: ${duplicate}`;
+  assert.deepEqual(await refused("host.projects.open", { root }, undefined), ["SERVICE_ERROR", replay]);
+  assert.deepEqual(fs.readFileSync(segment), written, "nothing is repaired or dropped");
+
+  // A checkpoint is trusted: with one from such a build, the project opens as long as the checkpoint is valid.
+  const validating = t.mock.method(Project.prototype as unknown as { validate(): void }, "validate", () => {});
+  new Project(root).close();
+  validating.mock.restore();
+  const cached = new Project(root);
+  assert.equal(cached.objections.get("o-old")?.summary, "Second");
+  cached.close();
+  fs.rmSync(path.join(root, ".adept", "snapshot-head.json"));
+  assert.throws(() => new Project(root), { message: replay });
 });
 
 test("review.dispatch: a reviewer that does not answer in 60 s gives no verdict", async t => {

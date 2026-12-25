@@ -368,25 +368,6 @@ const VALID_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["allow-once", "al
 /** An event that this build does not know. In a journal with valid checksums it comes from a newer build. */
 export class UnknownEventError extends Error {}
 
-/**
- * What is refused only in an event that is about to be written. A journal from before the rule can have such events, and
- * must still open.
- */
-export function validateNewEvent(e: EventRecord): void {
-  if (e.type !== "AdversarialReviewRecorded") return;
-  const seen = new Set<string>();
-  for (const { objectionId } of adversarialReviewSchema.parse(e.data).objections) {
-    // The project would keep only the last of them.
-    if (seen.has(objectionId)) {
-      throw new ServiceError(
-        "INVALID_REQUEST",
-        "Two objections of one review have the same objectionId: " + objectionId,
-      );
-    }
-    seen.add(objectionId);
-  }
-}
-
 export function validateDomainEvent(state: ProjectState, e: EventRecord, resolvedManifest?: ResultManifest): void {
   const d = e.data;
   switch (e.type) {
@@ -568,10 +549,19 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
           );
         }
       }
-      for (const obj of rev.objections) {
-        if (state.objections.has(obj.objectionId)) {
-          throw new ServiceError("INVALID_REQUEST", "Duplicate objectionId: " + obj.objectionId);
+      const inReview = new Set<string>();
+      for (const { objectionId } of rev.objections) {
+        if (state.objections.has(objectionId)) {
+          throw new ServiceError("INVALID_REQUEST", "Duplicate objectionId: " + objectionId);
         }
+        // The project would keep only the last of them.
+        if (inReview.has(objectionId)) {
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "Two objections of one review have the same objectionId: " + objectionId,
+          );
+        }
+        inReview.add(objectionId);
       }
       break;
     }
