@@ -82,6 +82,22 @@ export type ManuscriptBinding = z.infer<typeof bindingInput> & {
   historical?: string;
   inputRevision: string;
 };
+// The page of a citation. The stored form is "p. 5", or "pp. 5–7" (en dash) for a range. Older versions stored the page in
+// the language of the interface ("с. 5", with the Cyrillic letter). Only these exact forms mean a page: any other
+// place in a source, also a hand-written "p.5" or "pp. 5-7", stays as it is.
+const PAGE_LOCATOR = /^(?:pp?|\u0441)\. ([1-9]\d*)(\u2013[1-9]\d*)?$/;
+export function formatLocator(locator: string, language: "en" | "ru") {
+  const page = PAGE_LOCATOR.exec(locator);
+  if (!page || (!page[2] && locator.startsWith("pp"))) return locator;
+  return (language === "ru" ? "\u0441. " : page[2] ? "pp. " : "p. ") + page[1] + (page[2] ?? "");
+}
+/** The form to store and to compare. It is the English one, so a stored locator reads well outside the app too. */
+export const canonicalLocator = (locator: string) => formatLocator(locator, "en");
+/** A citation token as text, with its page in `language`. */
+export function formatCitation({ raw, locator }: { raw: string; locator: string }, language: "en" | "ru") {
+  const at = locator ? raw.lastIndexOf(locator) : -1;
+  return at < 0 ? raw : raw.slice(0, at) + formatLocator(locator, language) + raw.slice(at + locator.length);
+}
 export type ManuscriptIssue = { code: string; at: number; label: string };
 export function scan(text: string, tree = manuscriptTree(text)) {
   const ignore: [number, number][] = [];
@@ -130,10 +146,12 @@ export function equationLabels(source: string, tokens: ReturnType<typeof scan>, 
 }
 
 // Resolve tokens by source offset so a literal code example stays literal.
+// With `language`, the pages of citations are shown in it as in an export, also in text that the host has not seen yet.
 export function previewSource(
   text: string,
   resolved: ReadonlyArray<{ raw: string; value: string }>,
   tokens?: ReturnType<typeof scan>,
+  language?: "en" | "ru",
 ) {
   const values = new Map(resolved.filter(t => t.value !== t.raw).map(t => [t.raw, t.value]));
   const current = tokens ?? scan(text);
@@ -145,6 +163,7 @@ export function previewSource(
         values.set(t.raw, !number ? t.raw : t.type === "equation" ? "\\tag{" + number + "}" : "(" + number + ")");
       }
   }
+  if (language) for (const t of current) if (t.type === "cite") values.set(t.raw, formatCitation(t, language));
   if (!values.size) return text;
   const parts: string[] = [];
   let from = 0;
