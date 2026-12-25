@@ -1,5 +1,4 @@
 // The host config with the permission policy, and the keys of the agents in the OS keychain: `host.config.*`, `keychain.*`.
-import { randomUUID } from "node:crypto";
 import {
   ServiceError,
   type AuthSourceKind,
@@ -18,7 +17,7 @@ import {
 } from "../../../../packages/harness/src/index.ts";
 import type { HarnessDiagnosticsStore, HostConfigPatch, HostConfigStore } from "../config.ts";
 import { forwardParams } from "../rpc-params.ts";
-import type { UnmappedHandlers } from "./shared.ts";
+import { subscribeAfterAnswer, type UnmappedHandlers } from "./shared.ts";
 
 export type SettingsHost = {
   config: Pick<HostConfigStore, "get" | "problem" | "update" | "migrateFromLocalStorage">;
@@ -32,7 +31,7 @@ export type SettingsHost = {
   diagnostics: Pick<HarnessDiagnosticsStore, "invalidateProfile">;
   /** The open projects, for a permission ceiling that was lowered. */
   projects: { values: () => Iterable<{ harness: Pick<HarnessManager, "onPolicyCeilingChanged"> }> };
-  configSubs: Pick<Map<string, (cfg: HostConfig) => void>, "set" | "delete">;
+  configSubs: Pick<Map<string, (cfg: HostConfig) => void>, "set" | "has" | "delete">;
   broadcastConfig: (cfg: HostConfig) => void;
   broadcastInbox: () => void;
 };
@@ -128,23 +127,17 @@ export function settingsHandlers(host: SettingsHost) {
         return res;
       },
       "host.config.subscribe": ({ conn }) => {
-        const streamId = randomUUID();
-        let seq = 0;
-        const listener = (cfg: HostConfig) => {
-          conn.send({
-            kind: "evt",
-            streamId,
-            topic: "host.config.changed",
-            seq: ++seq,
-            payload: cfg,
-          });
-        };
-        host.configSubs.set(streamId, listener);
-        conn.cleanups.set(streamId, () => host.configSubs.delete(streamId));
+        const config = host.config.get();
         const configProblem = host.config.problem;
+        let seq = 0;
+        const streamId = subscribeAfterAnswer(conn, host.configSubs, (payload: HostConfig) => ({
+          topic: "host.config.changed",
+          seq: ++seq,
+          payload,
+        }));
         return {
           streamId,
-          config: host.config.get(),
+          config,
           ...(configProblem ? { configProblem } : {}),
         } satisfies HostConfigSubscribeResult;
       },

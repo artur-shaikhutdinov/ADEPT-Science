@@ -1,6 +1,7 @@
 // What `project.*`, `journal.*`, `host.inbox.*` and `host.sample.open` must keep while they move out of `host.ts` (R3, #63):
 // which params they read, what they refuse and in which order, what they answer, and which frames their subscriptions
-// send. The rest of `host.projects.*` is in rpc-method-params.test.ts and host-project-registry.test.ts, the full run of each
+// send. The order of the first events of `host.config.subscribe` and the `harness.*` subscriptions is here too: it is the
+// same for all. The rest of `host.projects.*` is in rpc-method-params.test.ts and host-project-registry.test.ts, the full run of each
 // sample in sample-open-progress.test.ts. The test answers instead of Python, so the results do not depend on this computer.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ import {
 } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { rpcHost, seedPlans, seedResults, seedTurn, type Meta } from "./rpc-fixture.ts";
+import { rpcHost, seedPlans, seedResults, seedTurn, STEPS, type Meta } from "./rpc-fixture.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const MARKER = path.join(".adept", "sample-project.json");
@@ -124,11 +125,32 @@ function onFirstPage(t: TestContext, during: (project: Project) => void) {
 
 /** What the host keeps for its subscriptions. */
 function hostState({ server, projectId }: Pick<Awaited<ReturnType<typeof projectHost>>, "server" | "projectId">) {
-  const { projects, clients } = server as unknown as {
-    projects: Map<string, Pick<ProjectRuntime, "journalSubs">>;
+  const { projects, clients, inboxSubs, configSubs } = server as unknown as {
+    projects: Map<string, Pick<ProjectRuntime, "journalSubs" | "harnessEventSubs" | "harnessWireSubs">>;
     clients: Set<Pick<HandlerClient, "cleanups" | "send"> & { close: () => void }>;
+    inboxSubs: Map<string, unknown>;
+    configSubs: Map<string, unknown>;
   };
-  return { journalSubs: projects.get(projectId)!.journalSubs, clients };
+  const { journalSubs, harnessEventSubs, harnessWireSubs } = projects.get(projectId)!;
+  /** The listeners by the method that adds them. `journal.subscribe` has tests of its own. */
+  const listeners = {
+    "host.inbox.subscribe": inboxSubs,
+    "host.config.subscribe": configSubs,
+    "harness.events.subscribe": harnessEventSubs,
+    "harness.wire.subscribe": harnessWireSubs,
+  } as Record<string, Map<string, (event: unknown) => void>>;
+  return { journalSubs, listeners, clients };
+}
+
+/** Runs `during` with the next listener of `subs`, right after the host has added it. */
+function onListener(subs: Map<string, (event: unknown) => void>, during: (send: (n: number) => void) => void) {
+  subs.set = (streamId, listener) => {
+    Reflect.deleteProperty(subs, "set");
+    subs.set(streamId, listener);
+    // As the host does it: only to those that are still there.
+    during(n => subs.get(streamId)?.([n]));
+    return subs;
+  };
 }
 
 /** Answers for Python: an oscillator run that passes its check, or fails it with the seeded unit error. */
@@ -710,6 +732,172 @@ test("journal.subscribe: a client that leaves before the later pages are sent ge
   commitClaims(host.server.openProject(host.root).project, 1);
   await host.call("project.inspect");
   assert.equal(sent.length, atEnd, "nothing after the client left");
+});
+
+test("*.subscribe: the answer comes before the events of requests that were sent together with it", async t => {
+  const { hostDir, meta } = await projectHost(t, project => {
+    seedTurn(project);
+    seedPlans(project);
+  });
+  const raw = await rawClient(t, hostDir);
+  /** Sends the subscription and two requests in one piece. Returns the answer and the events, of which `count` come. */
+  const together = async (method: string, others: [method: string, params: object][], count: number) => {
+    const start = raw.frames.length;
+    const [{ streamId, ...answer }] = await raw.inOnePiece(() =>
+      Promise.all([raw.ok(method, {}, meta), ...others.map(([other, params]) => raw.ok(other, params, meta))]),
+    );
+    await raw.upTo(start + 1 + others.length + count);
+    const frames = raw.frames.slice(start);
+    assert.ok(frames[0].kind === "res" && frames[0].ok, `the answer to ${method} comes first`);
+    assert.equal((frames[0].result as RpcResult).streamId, streamId);
+    const events = frames.filter(f => f.kind === "evt");
+    for (const event of events) assert.equal(event.streamId, streamId);
+    assert.deepEqual(await raw.ok("journal.unsubscribe", { streamId }), { unsubscribed: true });
+    return { answer, events, payloads: events.map(e => e.payload as RpcResult) };
+  };
+
+  const waiting = (await raw.ok("host.inbox.list")).items.length;
+  const inbox = await together(
+    "host.inbox.subscribe",
+    ["p0", "p1"].map(planId => ["harness.plan.reject", { planId }]),
+    4,
+  );
+  assert.equal(inbox.answer.items.length, waiting);
+  // Two for each rejection: one for the journal event, one from harness.plan.reject itself.
+  assert.deepEqual(
+    inbox.payloads.map(p => p.items.length),
+    [waiting - 1, waiting - 1, waiting - 2, waiting - 2],
+  );
+
+  const { revision } = (await raw.ok("host.config.get")).meta;
+  const config = await together(
+    "host.config.subscribe",
+    ["ru", "en"].map(ui => ["host.config.update", { patch: { languages: { ui } } }]),
+    2,
+  );
+  assert.equal(config.answer.config.meta.revision, revision);
+  assert.deepEqual(
+    config.events.map((e, i) => [e.seq, config.payloads[i].meta.revision, config.payloads[i].languages.ui]),
+    [
+      [1, revision + 1, "ru"],
+      [2, revision + 2, "en"],
+    ],
+  );
+
+  const harness = await together(
+    "harness.events.subscribe",
+    ["p2", "p3"].map(planId => ["harness.plan.revise", { planId, steps: STEPS }]),
+    2,
+  );
+  assert.deepEqual(harness.answer, {});
+  assert.deepEqual(
+    harness.payloads.map(p => p.type),
+    ["plan.proposed", "plan.proposed"],
+  );
+});
+
+test("*.subscribe: every event since the listener was added comes after the answer, once and in order", async t => {
+  const host = await projectHost(t);
+  const raw = await rawClient(t, host.hostDir);
+  for (const [method, subs] of Object.entries(hostState(host).listeners)) {
+    const start = raw.frames.length;
+    let last!: Promise<void>;
+    // In the handler, before the answer, after it, while the first ones are being sent, and later.
+    onListener(subs, send => {
+      const conn = [...hostState(host).clients].at(-1)!;
+      const { send: write } = conn;
+      conn.send = frame => {
+        write(frame);
+        if (frame.kind !== "evt") return;
+        conn.send = write;
+        send(4);
+      };
+      send(1);
+      queueMicrotask(() => send(2));
+      setImmediate(() => send(3));
+      last = new Promise(resolve => {
+        setTimeout(() => {
+          send(5);
+          resolve();
+        }, 50);
+      });
+    });
+    const { streamId } = await raw.ok(method, {}, host.meta);
+    await last;
+    await raw.upTo(start + 6);
+    assert.deepEqual(await raw.ok("journal.unsubscribe", { streamId }), { unsubscribed: true });
+    assert.equal(subs.size, 0);
+    const frames = raw.frames.slice(start, -1);
+    assert.deepEqual(
+      frames.map(f => {
+        if (f.kind === "res") return "answer";
+        assert.equal(f.streamId, streamId);
+        const payload = f.payload as RpcResult;
+        return (method === "host.inbox.subscribe" ? payload.items : payload)[0];
+      }),
+      ["answer", 1, 2, 3, 4, 5],
+      method,
+    );
+  }
+});
+
+test("*.subscribe: a client that leaves before the first events are sent gets none of them", async t => {
+  const host = await projectHost(t);
+  const { listeners, clients } = hostState(host);
+  for (const [method, subs] of Object.entries(listeners)) {
+    // Unsubscribed after the answer.
+    const raw = await rawClient(t, host.hostDir);
+    const start = raw.frames.length;
+    const conn = [...clients].at(-1)!;
+    onListener(subs, send => {
+      send(1);
+      setImmediate(() => {
+        for (const end of conn.cleanups.values()) end();
+        conn.cleanups.clear();
+        send(2);
+      });
+    });
+    await raw.ok(method, {}, host.meta);
+    await raw.ok("host.ping");
+    assert.deepEqual(
+      raw.frames.slice(start).map(f => f.kind),
+      ["res", "res"],
+      `${method}: only the two answers`,
+    );
+    assert.equal(subs.size, 0, method);
+
+    // Disconnected before the answer. The host drops a WebSocket client at once.
+    const { client: ws } = await HostClient.connect({ hostDir: host.hostDir, transport: "ws" });
+    const leaving = [...clients].at(-1)!;
+    const sent: string[] = [];
+    onListener(subs, send => {
+      leaving.send = frame => void sent.push(frame.kind);
+      send(1);
+      queueMicrotask(() => {
+        leaving.close();
+        send(2);
+      });
+    });
+    await assert.rejects(ws.request<unknown>(method, {}, host.meta), /closed/);
+    await host.send("host.ping", {});
+    assert.equal(subs.size, 0, method);
+    assert.ok(!sent.includes("evt"), `${method}: no event after the client left`);
+  }
+});
+
+test("*.subscribe: a refused subscription leaves nothing behind", async t => {
+  const host = await projectHost(t);
+  const { listeners, clients } = hostState(host);
+  t.mock.method(Project.prototype, "pendingInboxItems", () => {
+    throw new ServiceError("RECOVERY_REQUIRED", "Unhealthy");
+  });
+  const outcomes = [];
+  for (const method of ["host.inbox.subscribe", "harness.events.subscribe", "harness.wire.subscribe"]) {
+    outcomes.push((await host.refused(method, {}, { projectId: "closed" }))[0]);
+    assert.equal(listeners[method].size, 0, method);
+  }
+  assert.deepEqual(outcomes, ["RECOVERY_REQUIRED", "PROJECT_NOT_OPEN", "PROJECT_NOT_OPEN"]);
+  for (const conn of clients) assert.equal(conn.cleanups.size, 0);
 });
 
 test("journal.receipt and journal.verify: the request ID comes from the params, never from meta", async t => {

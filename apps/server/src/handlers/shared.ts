@@ -6,10 +6,12 @@
  * returns the handlers by method name: `mapped` for the methods of the RPC method map (R2, #62), `unmapped` for those
  * that still take untyped params. When a method gets its schema, its handler moves from `unmapped` to `mapped`.
  */
+import { randomUUID } from "node:crypto";
 import {
   isRpcMethod,
   type EventRecord,
   type NormalizedTurnEvent,
+  type RpcEvtFrame,
   type RpcFrame,
   type RpcMethod,
   type RpcParamsOf,
@@ -94,6 +96,38 @@ export function mergeUnmapped(...families: UnmappedHandlers[]): UnmappedHandlers
     }
   }
   return all;
+}
+
+/**
+ * Adds a subscription of this client to `subs` and returns its stream ID. Its events are kept until the answer has been
+ * sent: only the answer tells the client which stream is its own, and a state in it is older than the events. So the
+ * handler must answer without a wait. It reads that state in the same step, and before it calls this if the read can
+ * fail: a refused client gets no stream ID and could never end the subscription. Events without a frame are left out.
+ */
+export function subscribeAfterAnswer<E>(
+  conn: HandlerClient,
+  subs: Pick<Map<string, (event: E) => void>, "set" | "has" | "delete">,
+  toFrame: (event: E) => Omit<RpcEvtFrame, "kind" | "streamId"> | null,
+): string {
+  const streamId = randomUUID();
+  const send = (event: E) => {
+    const frame = toFrame(event);
+    if (frame) conn.send({ kind: "evt", streamId, ...frame });
+  };
+  const early: E[] = [];
+  let answered = false;
+  subs.set(streamId, event => {
+    if (answered) send(event);
+    else early.push(event);
+  });
+  conn.cleanups.set(streamId, () => subs.delete(streamId));
+  // The host sends the answer in a microtask after the handler, so before this.
+  setImmediate(() => {
+    // Also takes the events that come while it sends. An unsubscribe, a disconnect and a closed project end it.
+    for (const event of early) if (subs.has(streamId)) send(event);
+    answered = true;
+  });
+  return streamId;
 }
 
 /** Ends a subscription of this client. */
