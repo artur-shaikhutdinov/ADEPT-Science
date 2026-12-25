@@ -39,6 +39,7 @@ async function scenario(
     close: () => Promise<void>;
     exited: Promise<any[]> | undefined;
   }) => Promise<void>,
+  prepareHostDir?: (hostDir: string) => void,
 ) {
   const base = fs.mkdtempSync(path.join(tmp, "case-"));
   const hostDir = path.join(base, "host");
@@ -65,6 +66,7 @@ async function scenario(
       "crash writer",
     );
   } else {
+    prepareHostDir?.(hostDir);
     await ensureHost(hostDir);
   }
 
@@ -496,6 +498,49 @@ try {
     assert.equal((await cli(hostDir, projectDir, "receipt", [requestId])).value, null);
     record({ scenario: "legacy-outbox", sends: submits, alert: s.alert });
   });
+
+  // Settings say why the host does not use host-config.json, in both languages and also in a 1024 px window.
+  const notUsed = [
+    {
+      name: "config-moved-aside",
+      put: (file: string) => fs.writeFileSync(file, '{"token":"sk-in-config"'),
+      en: /was invalid.*safe default.*host-config\.json\.invalid-\d{4}-/,
+      ru: /некорректным.*безопасными.*host-config\.json\.invalid-\d{4}-/,
+    },
+    {
+      name: "config-unreadable",
+      put: (file: string) => fs.mkdirSync(file),
+      en: /host-config\.json could not be read \(EISDIR\).*safe default.*not saved/,
+      ru: /Не удалось прочитать.*host-config\.json \(EISDIR\).*безопасные.*не сохраняются/,
+    },
+  ];
+  for (const { name, put, en, ru } of notUsed) {
+    await scenario(
+      name,
+      async ({ screen }) => {
+        const layout = await screen().run("setContentSize", [1024, 740]);
+        assert.ok(layout.viewportWidth <= 1024, "a small window");
+        if (!layout.leftRailVisible) await screen().run("click", "toggle-left-rail");
+        await screen().state(s => s.leftRailVisible, "left rail open");
+        await screen().run("click", "btn-open-settings");
+        const shown = async (text: RegExp) => {
+          const { configProblem } = await screen().state(s => text.test(s.configProblem?.text ?? ""), String(text));
+          assert.deepEqual({ ...configProblem, text: "" }, { text: "", role: "status", visible: true, fits: true });
+          assert.doesNotMatch(configProblem.text, /sk-in-config/);
+          return configProblem.text;
+        };
+        const texts = [await shown(en)];
+        await screen().run("click", "settings-tab-languages");
+        await screen().run("clickSelector", ".settings-card .lang-group button:nth-child(2)");
+        texts.push(await shown(ru));
+        record({ scenario: name, texts });
+      },
+      hostDir => {
+        fs.mkdirSync(hostDir, { recursive: true });
+        put(path.join(hostDir, "host-config.json"));
+      },
+    );
+  }
 
   await scenario("writer-crash", async ({ hostDir, projectDir, screen, exited, reopen }) => {
     await screen().run("accept");

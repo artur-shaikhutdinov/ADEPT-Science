@@ -8,7 +8,8 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { HostConfigStore } from "../apps/server/src/config.ts";
-import { defaultHostConfig, type HostConfig } from "../packages/contracts/src/index.ts";
+import { HostClient, HostServer } from "../apps/server/src/index.ts";
+import { defaultHostConfig, type HostConfig, type HostConfigSubscribeResult } from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { rpcHost } from "./rpc-fixture.ts";
 
@@ -162,5 +163,65 @@ for (const [step, content] of [
     assert.deepEqual(store.get(), before);
     assert.equal(fs.readFileSync(file, "utf8"), content);
     assert.deepEqual(fs.readdirSync(dir), ["host-config.json"]);
+  });
+}
+
+const SECRET = "sk-in-host-config";
+const refuseRename = Object.assign(new Error("EACCES: permission denied, rename"), { code: "EACCES" });
+type Problem = NonNullable<HostConfigSubscribeResult["configProblem"]>;
+const cases: { what: string; put?: (file: string) => void; renameFails?: boolean; kind?: Problem["kind"] }[] = [
+  { what: "no file" },
+  { what: "a good file", put: file => fs.writeFileSync(file, JSON.stringify(LOOSE)) },
+  { what: "an invalid file", put: file => fs.writeFileSync(file, `{"token":"${SECRET}`), kind: "moved" },
+  {
+    what: "an invalid file that cannot be moved",
+    put: file => fs.writeFileSync(file, `{"token":"${SECRET}`),
+    renameFails: true,
+    kind: "unmovable",
+  },
+  // A folder in the place of the file cannot be read on any OS.
+  { what: "a file that cannot be read", put: file => fs.mkdirSync(file), kind: "unreadable" },
+];
+for (const { what, put, renameFails, kind } of cases) {
+  test(`the host tells a client about ${what}: ${kind ?? "nothing"}`, async t => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-config-problem-"));
+    const file = path.join(hostDir, "host-config.json");
+    put?.(file);
+    const rename = fs.renameSync;
+    const failing = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      if (renameFails && from === file) throw refuseRename;
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    let server: HostServer;
+    try {
+      server = new HostServer(hostDir);
+    } finally {
+      failing.mock.restore();
+      syncBuiltinESMExports();
+    }
+    await server.listen();
+    const { client } = await HostClient.connect({ hostDir, transport: "ws", clientKind: "test" });
+    t.after(async () => {
+      client.close();
+      await server.close();
+      fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+    });
+
+    const answer = await client.request<HostConfigSubscribeResult>("host.config.subscribe");
+    const { configProblem: problem, config } = answer;
+    assert.equal("configProblem" in answer, kind !== undefined);
+    assert.equal(problem?.kind, kind);
+    assert.deepEqual(modes(config), what === "a good file" ? ["auto", "auto"] : ["supervised", "supervised"]);
+    assert.ok(!JSON.stringify(answer).includes(SECRET));
+    if (problem?.kind === "moved") {
+      assert.equal(path.dirname(problem.file), hostDir);
+      assert.match(path.basename(problem.file), /^host-config\.json\.invalid-/);
+      assert.ok(fs.readFileSync(problem.file, "utf8").includes(SECRET));
+    } else if (problem) {
+      assert.equal(problem.file, file);
+      assert.equal(problem.error, problem.kind === "unmovable" ? "EACCES" : "EISDIR");
+      assert.ok(fs.existsSync(file));
+    }
   });
 }

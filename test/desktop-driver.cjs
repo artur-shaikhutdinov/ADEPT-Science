@@ -383,6 +383,23 @@ function controls(action, payload) {
       disabled: el.disabled,
     })),
     restoreNotice: byId("restore-notice")?.textContent ?? null,
+    configProblem: (() => {
+      const el = byId("settings-config-problem");
+      if (!el) return null;
+      const box = el.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const inner = text.getBoundingClientRect();
+      const inside = (a, b) =>
+        a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+      return {
+        text: el.textContent,
+        role: el.getAttribute("role"),
+        visible: el.checkVisibility(),
+        // All of the text lies in the box, and the box in the window: nothing is cut off.
+        fits: inside(inner, box) && inside(box, new DOMRect(0, 0, window.innerWidth, window.innerHeight)),
+      };
+    })(),
     // UX-04 (#81): a visible inspector tab label cut off by its box (ellipsis).
     // UX-04 (#81): inspector tabs whose label is cut off. The label is an inline span (no box of its own to measure),
     // so the cut shows on the tab button, which hides its overflow: its content is wider than its box.

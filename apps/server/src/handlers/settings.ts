@@ -4,6 +4,7 @@ import {
   ServiceError,
   type AuthSourceKind,
   type HostConfig,
+  type HostConfigSubscribeResult,
   type KeychainRefStatus,
   type KeychainStatus,
 } from "../../../../packages/contracts/src/index.ts";
@@ -20,7 +21,7 @@ import { forwardParams } from "../rpc-params.ts";
 import type { UnmappedHandlers } from "./shared.ts";
 
 export type SettingsHost = {
-  config: Pick<HostConfigStore, "get" | "update" | "migrateFromLocalStorage">;
+  config: Pick<HostConfigStore, "get" | "problem" | "update" | "migrateFromLocalStorage">;
   /** Without `get`: nothing here can read a secret back. */
   keychain: Pick<KeychainBackend, "probe" | "listRefs" | "set" | "delete">;
   probeEnv: Pick<ProbeEnv, "env">;
@@ -140,7 +141,12 @@ export function settingsHandlers(host: SettingsHost) {
         };
         host.configSubs.set(streamId, listener);
         conn.cleanups.set(streamId, () => host.configSubs.delete(streamId));
-        return { streamId, config: host.config.get() };
+        const configProblem = host.config.problem;
+        return {
+          streamId,
+          config: host.config.get(),
+          ...(configProblem ? { configProblem } : {}),
+        } satisfies HostConfigSubscribeResult;
       },
       "host.config.unsubscribe": ({ conn, p }) => {
         const streamId = String(p.streamId || "");
