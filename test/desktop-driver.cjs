@@ -225,6 +225,12 @@ function controls(action, payload) {
     pdfPage: Number(byId("paper-reader")?.dataset.page || 0),
     pdfFiles: document.querySelectorAll("[data-testid=paper-open-pdf]").length,
     pdfError: byId("paper-reader")?.querySelector("[role=alert]")?.textContent ?? null,
+    library: {
+      sources: Array.from(document.querySelectorAll(".paper-library article > strong"), el => el.textContent),
+      locator: byId("paper-locator")?.value,
+      confirm: byId("paper-confirm-reading")?.textContent,
+      canConfirm: byId("paper-confirm-reading")?.disabled === false,
+    },
     pdfPages: Number(byId("paper-reader")?.dataset.pages || 0),
     wave: !!byId("oscillator-wave"),
     strip: (() => {

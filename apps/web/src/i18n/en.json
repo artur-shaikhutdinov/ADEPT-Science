@@ -921,7 +921,6 @@
   "paper.insertCitation": "Insert citation",
   "paper.confirmReading": "I have read this passage",
   "paper.closePdf": "Close PDF",
-  "paper.pageLocator": "p. {page}",
   "paper.pdfPassword": "Password-protected PDF",
   "paper.pdfDigestMismatch": "The PDF does not match its SHA-256",
   "paper.pdfTooLarge": "The PDF is larger than the viewer limit of 64 MiB",

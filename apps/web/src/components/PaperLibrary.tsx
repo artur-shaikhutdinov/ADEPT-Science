@@ -2,8 +2,8 @@ import { ComparisonRefresh } from "./ComparisonRefresh.tsx";
 import { PdfReader } from "./PdfReader.tsx";
 import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
-import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
-import type { Translate } from "../i18n/index.ts";
+import { canonicalLocator, formatLocator, type CitationRecord } from "../../../../packages/contracts/src/paper.ts";
+import type { Locale, Translate } from "../i18n/index.ts";
 import { citationField } from "../lib/paperLabels.ts";
 type Entry = CitationRecord & {
   citationId: string;
@@ -13,12 +13,13 @@ type Entry = CitationRecord & {
 type Props = {
   projectId: string;
   t: Translate;
+  locale: Locale;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
   replaceSnapshot: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
   refresh: () => void;
 };
-export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapshot }: Props) {
+export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading, openPdf] = useState<{ citationId: string; digest: string; bytes: Uint8Array }>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{ snapshotId: string; sequence: number; label: string }[]>([]);
@@ -36,7 +37,8 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
     [incoming, preview] = useState<CitationRecord[]>([]),
     [text, edit] = useState(""),
     [search, filter] = useState(""),
-    [locator, locate] = useState(""),
+    [locator, setLocator] = useState(""),
+    [typing, setTyping] = useState(false),
     [error, report] = useState("");
   const [key, setKey] = useState(""),
     [title, name] = useState(""),
@@ -108,7 +110,14 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
       expectedRevision: 0,
       source,
     });
-  const location = locator.trim();
+  // The page is stored and sent in one form and shown in the language of the interface. While the author types, the field
+  // keeps the text as typed.
+  const location = canonicalLocator(locator.trim());
+  const shownLocation = formatLocator(location, locale);
+  const locatePage = (page: string | number) => {
+    setTyping(false);
+    setLocator(canonicalLocator("p. " + page));
+  };
   return (
     <details className="paper-library">
       <summary>
@@ -217,6 +226,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
       </details>
       <div className="p-actions">
         <input
+          data-testid="paper-library-search"
           placeholder={t("common.search")}
           value={search}
           maxLength={512}
@@ -225,7 +235,16 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
             page(0);
           }}
         />
-        <input placeholder={t("paper.locatorPlaceholder")} value={locator} onChange={e => locate(e.target.value)} />
+        <input
+          data-testid="paper-locator"
+          placeholder={t("paper.locatorPlaceholder")}
+          value={typing ? locator : shownLocation}
+          onChange={e => {
+            setTyping(true);
+            setLocator(e.target.value);
+          }}
+          onBlur={() => setTyping(false)}
+        />
       </div>
       {error && <p role="alert">{error}</p>}
       {(total > limit || search) && (
@@ -325,7 +344,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                   {t("common.rev", { rev: material.citationRevision })}
                 </summary>
                 {material.change.page && (
-                  <button onClick={() => locate("p. " + material.change.page)}>
+                  <button onClick={() => locatePage(material.change.page)}>
                     {t("paper.useMaterialPage", { page: material.change.page })}
                   </button>
                 )}
@@ -374,13 +393,15 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
               </button>
             ))}
             <button
+              data-testid="paper-insert-citation"
               disabled={!location || /[\]\n]/.test(location)}
               onClick={() => insert("[@" + c.citeKey + ", " + location + "]")}
             >
               {t("paper.insertCitation")}
             </button>
             <button
-              disabled={!location || c.read.includes(location)}
+              data-testid="paper-confirm-reading"
+              disabled={!location || c.read.some(place => canonicalLocator(place) === location)}
               onClick={() =>
                 action("confirmReading", {
                   citationId: c.citationId,
@@ -389,7 +410,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                 })
               }
             >
-              {t("paper.confirmReading")} {location}
+              {t("paper.confirmReading")} {shownLocation}
             </button>
           </div>
           {reading?.citationId === c.citationId && (
@@ -413,7 +434,7 @@ export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapsh
                 positionKey={JSON.stringify([projectId, reading.digest])}
                 bytes={reading.bytes}
                 t={t}
-                onLocate={n => locate(t("paper.pageLocator", { page: n }))}
+                onLocate={locatePage}
               />
             </>
           )}

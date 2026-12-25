@@ -183,7 +183,7 @@ export function PdfReader({
           ))}
         </select>
         {onLocate && (
-          <button disabled={!doc} onClick={() => onLocate(page)}>
+          <button data-testid="paper-use-page" disabled={!doc} onClick={() => onLocate(page)}>
             {t("paper.usePage")}
           </button>
         )}
