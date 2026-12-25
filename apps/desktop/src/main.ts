@@ -497,6 +497,8 @@ app
       ...(process.platform !== "darwin"
         ? { titleBarOverlay: { color: "#101013", symbolColor: "#f4f4f6", height: 40 } }
         : {}),
+      // Elsewhere the window has the icon of the program.
+      ...(process.platform === "linux" ? { icon: fileURLToPath(new URL("./icon.png", import.meta.url)) } : {}),
       webPreferences: {
         preload,
         sandbox: true,

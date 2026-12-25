@@ -102,6 +102,7 @@ await Promise.all([
     assetNames: "fonts/[name]",
   }),
   copyFile("apps/web/index.html", "dist/web/index.html"),
+  copyFile("apps/desktop/assets/icon.png", "dist/icon.png"),
   // Inert page the desktop opens at file:// and adept://app to copy storage across the origin change (#49).
   copyFile("apps/desktop/src/storage-migration.html", "dist/web/storage-migration.html"),
   copyFile("node_modules/pdfjs-dist/build/pdf.mjs", "dist/web/pdf.mjs"),

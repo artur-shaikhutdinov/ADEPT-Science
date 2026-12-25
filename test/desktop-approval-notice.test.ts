@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import { DOMParser } from "@xmldom/xmldom";
 import {
@@ -354,13 +355,16 @@ test("#111: a click restores a minimized window before it takes the focus", () =
   }
 });
 
-test("#111: Windows shows the notifications under the name and the icon of the package", () => {
+test("#111: the package has a name and an icon on every system", () => {
   const builder = createRequire(import.meta.url)("../apps/desktop/builder.cjs");
   assert.equal(APP_USER_MODEL_ID, builder.appId);
   assert.equal(PRODUCT_NAME, builder.productName);
   // Without this step of the builder the .exe is still called "Electron", and so are its notifications.
   assert.notEqual(builder.win.signAndEditExecutable, false);
   assert.match(builder.win.icon, /\.ico$/);
+  // macOS needs at least 512 px, and Linux desktops look for no more than that.
+  const width = (file: string) => fs.readFileSync(file).readUInt32BE(16);
+  assert.deepEqual([width(builder.mac.icon), width(builder.linux.icon)], [1024, 512]);
 });
 
 test("#111: the portable build leaves a shortcut that works", () => {
