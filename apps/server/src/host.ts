@@ -72,6 +72,7 @@ import {
   type UnmappedHandlers,
 } from "./handlers/shared.ts";
 import { settingsHandlers } from "./handlers/settings.ts";
+import { threadsHandlers } from "./handlers/threads.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
 import { checkedParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
@@ -328,6 +329,7 @@ export class HostServer {
       this.projectMethods.unmapped,
       samples.unmapped,
       settings.unmapped,
+      threadsHandlers(this.handlerHost).unmapped,
     );
   }
 
@@ -1313,37 +1315,6 @@ export class HostServer {
         }
         setImmediate(() => void this.close());
         return { stopping: true };
-      }
-      case "thread.list": {
-        const rt = this.requireProject(projectId);
-        return { threads: rt.threads.list(Boolean(p.includeArchived)) };
-      }
-      case "thread.history": {
-        const rt = this.requireProject(projectId);
-        return rt.threads.history(String(p.threadId || ""));
-      }
-      case "thread.create": {
-        const rt = this.requireProject(projectId);
-        return rt.threads.create({
-          ...(typeof p.title === "string" ? { title: p.title } : {}),
-          ...(p.triage ? { triage: p.triage } : {}),
-        });
-      }
-      case "thread.update": {
-        const rt = this.requireProject(projectId);
-        return rt.threads.update(String(p.threadId || ""), {
-          ...(typeof p.title === "string" ? { title: p.title } : {}),
-          ...(p.triage ? { triage: p.triage } : {}),
-          ...(Array.isArray(p.items) ? { items: p.items } : {}),
-        });
-      }
-      case "thread.archive": {
-        const rt = this.requireProject(projectId);
-        return rt.threads.archive(String(p.threadId || ""));
-      }
-      case "thread.restore": {
-        const rt = this.requireProject(projectId);
-        return rt.threads.restore(String(p.threadId || ""), p.triage);
       }
       // --- Harnesses ---
       case "harness.catalog.list":
