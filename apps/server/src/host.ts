@@ -65,6 +65,7 @@ import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
   mergeUnmapped,
+  subscribeAfterAnswer,
   type ProjectRuntime,
   type RpcCall,
   type RpcHandlers,
@@ -1709,13 +1710,11 @@ export class HostServer {
       case "harness.events.subscribe": {
         const rt = this.requireProject(projectId);
         const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
-        const streamId = randomUUID();
-        const fn = (ev: NormalizedTurnEvent) => {
-          if (filterSession && ev.sessionId !== filterSession) return;
-          conn.send({ kind: "evt", streamId, topic: "harness.event", provisional: true, payload: ev });
-        };
-        rt.harnessEventSubs.set(streamId, fn);
-        conn.cleanups.set(streamId, () => rt.harnessEventSubs.delete(streamId));
+        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
+          filterSession && ev.sessionId !== filterSession
+            ? null
+            : { topic: "harness.event", provisional: true, payload: ev },
+        );
         return { streamId };
       }
       case "harness.wire.read": {
@@ -1727,13 +1726,11 @@ export class HostServer {
       case "harness.wire.subscribe": {
         const rt = this.requireProject(projectId);
         const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
-        const streamId = randomUUID();
-        const fn = (rec: WireRecord) => {
-          if (filterSession && rec.sessionId !== filterSession) return;
-          conn.send({ kind: "evt", streamId, topic: "harness.wire", provisional: true, payload: rec });
-        };
-        rt.harnessWireSubs.set(streamId, fn);
-        conn.cleanups.set(streamId, () => rt.harnessWireSubs.delete(streamId));
+        const streamId = subscribeAfterAnswer(conn, rt.harnessWireSubs, (rec: WireRecord) =>
+          filterSession && rec.sessionId !== filterSession
+            ? null
+            : { topic: "harness.wire", provisional: true, payload: rec },
+        );
         return { streamId };
       }
       default:

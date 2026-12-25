@@ -13,12 +13,12 @@ import {
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
-  type RpcEvtFrame,
   type RpcResultOf,
 } from "../../../../packages/contracts/src/index.ts";
 import { assertFullPath } from "../../../../packages/execution/src/index.ts";
 import { moveSnapshot } from "../data.ts";
 import {
+  subscribeAfterAnswer,
   unsubscribe,
   type ProjectHost,
   type ProjectRuntime,
@@ -41,7 +41,7 @@ export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs"> 
   registryError: () => string | null;
   /** The inbox items of all open projects. */
   listInbox: () => InboxItem[];
-  inboxSubs: Pick<Map<string, (items: InboxItem[]) => void>, "set" | "delete">;
+  inboxSubs: Pick<Map<string, (items: InboxItem[]) => void>, "set" | "has" | "delete">;
   /** Finds a file that ships with the app. Only `host.ts` can: it looks from its own place in the source or the bundle. */
   resolveAppAsset: (relPath: string) => string;
 };
@@ -83,14 +83,12 @@ export function projectsHandlers(host: ProjectsHost) {
     unmapped: {
       "host.inbox.list": () => ({ items: host.listInbox() }),
       "host.inbox.subscribe": ({ conn }) => {
-        const streamId = randomUUID();
-        const push = (items: InboxItem[]) => {
-          const evt: RpcEvtFrame = { kind: "evt", streamId, topic: "host.inbox", payload: { items } };
-          conn.send(evt);
-        };
-        host.inboxSubs.set(streamId, push);
-        conn.cleanups.set(streamId, () => host.inboxSubs.delete(streamId));
-        return { streamId, items: host.listInbox() };
+        const items = host.listInbox();
+        const streamId = subscribeAfterAnswer(conn, host.inboxSubs, (now: InboxItem[]) => ({
+          topic: "host.inbox",
+          payload: { items: now },
+        }));
+        return { streamId, items };
       },
       "project.inspect": ({ projectId }) => {
         const rt = host.requireProject(projectId);
