@@ -45,6 +45,7 @@ import {
   receiptFromEvent,
   UnknownEventError,
   validateDomainEvent,
+  validateNewEvent,
   type ProjectState,
 } from "../../domain/src/index.ts";
 
@@ -1097,6 +1098,7 @@ export class Project {
     this.assertOpen();
     const { type } = e;
     const resolvedManifest = this.validate(e, true);
+    validateNewEvent(e);
     try {
       this.appendToSegment(e);
       this.boundary(type === "RunRequested" ? "intent" : "event", type);

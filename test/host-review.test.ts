@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { HostClient } from "../apps/server/src/index.ts";
+import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
 import type { EventRecord, ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
+import { appendRecord } from "./journal-record.ts";
 import { rpcHost, seedResults, type Meta } from "./rpc-fixture.ts";
 
 type TurnInput = Parameters<HarnessManager["sendTurn"]>[0];
@@ -639,6 +641,114 @@ test("review.dispatch: each outcome of the turn, never an approval without a val
     { ...objection, objectionId: `${listed.reviewId}-b` },
   ]);
   assert.equal(timers.count().set, failures.length + answers.length + 1, "one time limit for each turn");
+});
+
+test("review.dispatch: every objection of an answer is kept, also those with the same ID", async t => {
+  const { project, harness, dispatch, call } = await reviewHost(t);
+  let ids: string[] = [];
+  answerTurns(t, harness, () => ({
+    turnId: "t9",
+    outcome: "completed",
+    text: JSON.stringify({
+      verdict: "approve",
+      summary: "Fine",
+      objections: ids.map((objectionId, i) => ({
+        objectionId,
+        severity: i ? "note" : "blocking",
+        category: "units",
+        summary: `Objection ${i}`,
+      })),
+    }),
+  }));
+  const cases: [given: string[], recorded: string[]][] = [
+    [
+      ["a", "a"],
+      ["a", "a-2"],
+    ],
+    // The new ID is not one of another objection of the answer, before or after it.
+    [
+      ["a", " a ", "a-2", "a", "a-4", "a-2"],
+      ["a", "a-3", "a-2", "a-5", "a-4", "a-2-2"],
+    ],
+    [
+      ["__proto__", "__proto__", "A", "a"],
+      ["__proto__", "__proto__-2", "A", "a"],
+    ],
+  ];
+  for (const [given, recorded] of cases) {
+    ids = given;
+    const { reviewId, objections } = await dispatch();
+    const expected = recorded.map(id => `${reviewId}-${id}`);
+    assert.deepEqual(
+      objections.map((o: { objectionId: string }) => o.objectionId),
+      expected,
+    );
+    const kept = [...project.objections.values()].filter(o => o.reviewId === reviewId);
+    assert.deepEqual(
+      kept.map(o => [o.objectionId, o.severity, o.summary]),
+      expected.map((id, i) => [id, i ? "note" : "blocking", `Objection ${i}`]),
+    );
+    assert.deepEqual(project.adversarialReviews.get(reviewId)?.objectionIds, expected);
+    // The one that blocks is still there to be decided.
+    const { items } = await call("host.inbox.list");
+    const open = items.filter((i: { kind: string }) => i.kind === "objection");
+    assert.ok(open.some((i: { payload: { objectionId: string } }) => i.payload.objectionId === expected[0]));
+  }
+});
+
+test("a new objection ID is neither in the answer nor in the project, and always the same", () => {
+  const inProject = new Set(["a-2", "b", "b-2"]);
+  const ids = ["a", "a", "b", "a-3", "b"];
+  const distinct = ["a", "a-4", "b-3", "a-3", "b-4"];
+  assert.deepEqual(distinctObjectionIds(ids, inProject), distinct);
+  assert.deepEqual(distinctObjectionIds(ids, inProject), distinct);
+  // The journal takes no ID over 256 characters: the number replaces the end of a long one.
+  const long = "x".repeat(254) + "-2";
+  assert.deepEqual(distinctObjectionIds([long, long, long], new Set()), [
+    long,
+    "x".repeat(254) + "-3",
+    "x".repeat(254) + "-4",
+  ]);
+});
+
+test("review.record refuses two objections with one ID, but a journal that has them still opens", async t => {
+  const { root, project, call, send, refused, journal } = await reviewHost(t);
+  const objection = { objectionId: "n1", severity: "blocking", category: "units", summary: "First" };
+  const twice = [objection, { ...objection, objectionId: " n1 ", severity: "note", summary: "Second" }];
+  const review = { reviewId: "r1", attempt: "R0", reviewerProfileId: "human", verdict: "reject", summary: "Two" };
+  const events = journal().length;
+  assert.deepEqual(await refused("review.record", { ...review, objections: twice }), [
+    "INVALID_REQUEST",
+    "Two objections of one review have the same objectionId: n1",
+  ]);
+  // The same ID in a later review was refused before, too.
+  const { data } = await call("review.record", { ...review, objections: [objection] });
+  assert.deepEqual(await refused("review.record", { ...review, reviewId: "r2", objections: [objection] }), [
+    "INVALID_REQUEST",
+    "Duplicate objectionId: n1",
+  ]);
+  assert.equal(journal().length, events + 1);
+  assert.equal(project.objections.get("n1")?.summary, "First");
+
+  // As a host before this rule wrote it. Its last objection replaces the first one, as it always has.
+  await call("host.projects.close");
+  const old = { reviewId: "old", objections: twice.map(o => ({ ...o, objectionId: "o-old" })) };
+  appendRecord(root, { type: "AdversarialReviewRecorded", requestId: "old", data: { ...data, ...old } });
+  for (const opened of ["the journal", "the checkpoint"]) {
+    await send("host.projects.open", { root });
+    const { objections } = (await call("graph.lineage.get", { nodeId: "R0" })) as {
+      objections: { objectionId: string; summary: string }[];
+    };
+    assert.deepEqual(
+      objections.filter(o => o.objectionId === "o-old").map(o => o.summary),
+      ["Second"],
+      opened,
+    );
+    // The command that wrote it can still be sent again.
+    const again = await call("review.record", { ...review, ...old, requestId: "old" });
+    assert.equal(again.seq, events + 2, opened);
+    await call("host.projects.close");
+  }
 });
 
 test("review.dispatch: a reviewer that does not answer in 60 s gives no verdict", async t => {

@@ -38,6 +38,24 @@ const blindReviewResponseSchema = z.object({
   objections: z.array(reviewObjectionInputSchema).max(20).default([]),
 });
 
+/**
+ * The objection IDs of one answer, made different: the first objection with an ID keeps it, the next get `-2`, `-3` and so
+ * on. A new ID is not one that another objection has, in the answer or in the project.
+ */
+export function distinctObjectionIds(ids: string[], inProject: { has(id: string): boolean }): string[] {
+  const given = new Set(ids);
+  const used = new Set<string>();
+  return ids.map(id => {
+    let own = id;
+    for (let n = 2; used.has(own) || inProject.has(own) || (own !== id && given.has(own)); n++) {
+      // The journal takes up to 256 characters.
+      own = id.slice(0, 256 - `-${n}`.length) + `-${n}`;
+    }
+    used.add(own);
+    return own;
+  });
+}
+
 function extractFirstJsonObject(raw: string): unknown | null {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : raw.trim();
@@ -236,10 +254,12 @@ export function reviewHandlers(host: ReviewHost) {
         if (validated.success) {
           verdict = validated.data.verdict;
           summary = validated.data.summary;
-          objections = validated.data.objections.map((o, idx) => ({
-            ...o,
-            objectionId: `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`,
-          }));
+          // The project keeps one objection for each ID, so one that blocks could be lost behind a note.
+          const objectionIds = distinctObjectionIds(
+            validated.data.objections.map((o, idx) => `${reviewId}-${o.objectionId || `obj-${idx + 1}`}`),
+            rt.project.objections,
+          );
+          objections = validated.data.objections.map((o, idx) => ({ ...o, objectionId: objectionIds[idx] }));
         } else {
           // Fail closed: malformed or unknown verdict is NEVER coerced to approve.
           verdict = "invalid";
