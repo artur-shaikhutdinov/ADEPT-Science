@@ -9,7 +9,7 @@ import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
 import { spawnHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
-import { arrayOrNull, field, isRecord } from "./json-field.ts";
+import { arrayOrNull, field, isRecord, textOf } from "./json-field.ts";
 
 // Model catalogs come from vendor CLIs and their cache files, whose formats change between versions. Nothing is
 // validated up front: each value stays `unknown` and is read with `field()`, and a missing or differently typed field
@@ -153,8 +153,8 @@ async function queryCodexAppServerModels(
               const description = field(m, "description");
               const efforts = arrayOrNull(field(m, "supportedReasoningEfforts"));
               return {
-                id: String(field(m, "id") || field(m, "model") || field(m, "slug")),
-                label: String(
+                id: textOf(field(m, "id") || field(m, "model") || field(m, "slug")),
+                label: textOf(
                   field(m, "displayName") ||
                     field(m, "display_name") ||
                     field(m, "name") ||
@@ -165,7 +165,7 @@ async function queryCodexAppServerModels(
                 ...(efforts
                   ? {
                       reasoningEfforts: efforts
-                        .map(e => String(field(e, "reasoningEffort") || field(e, "effort") || e || ""))
+                        .map(e => textOf(field(e, "reasoningEffort") || field(e, "effort") || e || ""))
                         .filter(Boolean),
                     }
                   : {}),
@@ -227,29 +227,29 @@ export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: un
 
   if (configOptions) {
     for (const opt of configOptions) {
-      const idStr = String(field(opt, "id") || "");
-      const cat = String(field(opt, "category") || "");
+      const idStr = textOf(field(opt, "id") || "");
+      const cat = textOf(field(opt, "category") || "");
       const options = arrayOrNull(field(opt, "options"));
       if ((cat === "thought_level" || /reason|effort/i.test(idStr)) && options) {
-        sharedEfforts = options.map(o => String(field(o, "value") || field(o, "id") || "")).filter(Boolean);
+        sharedEfforts = options.map(o => textOf(field(o, "value") || field(o, "id") || "")).filter(Boolean);
       }
       if (/think/i.test(idStr) && options) {
         sharedThinking = options
-          .map(o => String(field(o, "name") || field(o, "value") || field(o, "id") || ""))
+          .map(o => textOf(field(o, "name") || field(o, "value") || field(o, "id") || ""))
           .filter(Boolean);
       }
     }
   }
 
   const avail = arrayOrNull(field(sessionResult, "models", "availableModels"));
-  const currentId = String(field(sessionResult, "models", "currentModelId") || "").trim();
+  const currentId = textOf(field(sessionResult, "models", "currentModelId") || "").trim();
   const pushModel = (m: unknown, rawId: string, rawLabel: string) => {
     const id = rawId.trim();
     if (!id || seen.has(id)) return;
     seen.add(id);
     const ctx = extractContextWindow(m);
-    const modelEfforts = arrayOrNull(field(m, "reasoningEfforts"))?.map(String).filter(Boolean) ?? sharedEfforts;
-    const modelThinking = arrayOrNull(field(m, "thinkingVariants"))?.map(String).filter(Boolean) ?? sharedThinking;
+    const modelEfforts = arrayOrNull(field(m, "reasoningEfforts"))?.map(textOf).filter(Boolean) ?? sharedEfforts;
+    const modelThinking = arrayOrNull(field(m, "thinkingVariants"))?.map(textOf).filter(Boolean) ?? sharedThinking;
     const description = field(m, "description");
     models.push({
       id,
@@ -265,7 +265,7 @@ export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: un
   if (avail) {
     for (const m of avail) {
       const modelId = field(m, "modelId") || field(m, "id");
-      pushModel(m, String(modelId || ""), String(field(m, "name") || field(m, "label") || modelId || ""));
+      pushModel(m, textOf(modelId || ""), textOf(field(m, "name") || field(m, "label") || modelId || ""));
     }
   }
 
@@ -275,7 +275,7 @@ export function parseAcpSessionModels(profile: HarnessProfile, sessionResult: un
       if ((field(opt, "category") === "model" || field(opt, "id") === "model") && options) {
         for (const o of options) {
           const value = field(o, "value") || field(o, "id");
-          pushModel(o, String(value || ""), String(field(o, "name") || field(o, "label") || value || ""));
+          pushModel(o, textOf(value || ""), textOf(field(o, "name") || field(o, "label") || value || ""));
         }
       }
     }
@@ -356,13 +356,13 @@ async function queryAcpModels(
         const error = field(msg, "error");
         if (id === 1) {
           if (error) {
-            const em = String(field(error, "message") || "");
+            const em = textOf(field(error, "message") || "");
             return finish(defaultOnly(profile, /auth|login|unauth/i.test(em) ? "auth_required" : "default_only", em));
           }
           send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
         } else if (id === 2) {
           if (error) {
-            const em = String(field(error, "message") || "");
+            const em = textOf(field(error, "message") || "");
             return finish(
               defaultOnly(profile, /auth|login|unauth|-32000/i.test(em) ? "auth_required" : "default_only", em),
             );

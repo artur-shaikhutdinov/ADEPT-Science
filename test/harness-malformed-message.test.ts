@@ -16,7 +16,13 @@ import {
   type NormalizedTurnEvent,
   type PermissionMode,
 } from "../packages/contracts/src/index.ts";
-import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
+import {
+  BUILTIN_HARNESS_PROFILES,
+  discoverHarnessModels,
+  HarnessManager,
+  parseAcpSessionModels,
+  type ProfileStore,
+} from "../packages/harness/src/index.ts";
 import { textOf } from "../packages/harness/src/json-field.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
@@ -403,4 +409,37 @@ test("a malformed message of an agent does not end the daemon", async t => {
   assert.match(deep.error!, NOT_HANDLED);
   assert.equal((await turn([])).outcome, "completed");
   assert.equal(daemon.exitCode, null, stderr);
+});
+
+test("a model with a field of a wrong type does not hide the other models", async t => {
+  const profile = { id: "acp:odd", name: "Odd" } as HarnessProfile;
+  const { models } = parseAcpSessionModels(profile, {
+    configOptions: [{ id: BAD, category: BAD, options: [] }],
+    models: { availableModels: [{ modelId: "m1", name: BAD, reasoningEfforts: [BAD] }, { modelId: "m2" }] },
+  });
+  assert.deepEqual(
+    models.map(m => [m.id, m.label, m.reasoningEfforts]),
+    [
+      ["", "Odd Default", undefined],
+      ["m1", SHOWN, [SHOWN]],
+      ["m2", "m2", undefined],
+    ],
+  );
+
+  const home = tempDir(t);
+  const list = { data: [{ id: "m1", displayName: BAD }, { id: "m2" }] };
+  const script = writeScript(
+    home,
+    `import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  const result = method === "model/list" ? ${JSON.stringify(list)} : {};
+  if (id) process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+});`,
+  );
+  const codex = { ...BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!, executable: script, searchSubdirs: [] };
+  delete codex.nativeBinary;
+  delete codex.fallbackExecutable;
+  const found = await discoverHarnessModels(codex, { env: process.env, homeDir: home }, home);
+  assert.deepEqual([found.status, found.models.map(m => m.label)], ["live", ["Codex Default", SHOWN, "m2"]]);
 });
