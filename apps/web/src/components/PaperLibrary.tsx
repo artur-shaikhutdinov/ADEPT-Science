@@ -4,6 +4,7 @@ import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import type { CitationRecord } from "../../../../packages/contracts/src/paper.ts";
 import type { Translate } from "../i18n/index.ts";
+import { citationField } from "../lib/paperLabels.ts";
 type Entry = CitationRecord & {
   citationId: string;
   revision: number;
@@ -12,14 +13,12 @@ type Entry = CitationRecord & {
 type Props = {
   projectId: string;
   t: Translate;
-  /** Only for ZoteroPanel and ComparisonRefresh, until their texts are in the catalog too (UX-10). */
-  ru: boolean;
   rpc: (method: string, p?: any) => Promise<any>;
   insert: (text: string) => void;
   replaceSnapshot: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
   refresh: () => void;
 };
-export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSnapshot }: Props) {
+export function PaperLibrary({ projectId, t, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading, openPdf] = useState<{ citationId: string; digest: string; bytes: Uint8Array }>();
   const native = (window as any).adeptDesktop?.library;
   const [snapshots, listSnapshots] = useState<{ snapshotId: string; sequence: number; label: string }[]>([]);
@@ -153,7 +152,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
             >
               ↓ JSON
             </button>
-            <ComparisonRefresh id={s.snapshotId} ru={ru} rpc={rpc} replace={replaceSnapshot} />
+            <ComparisonRefresh id={s.snapshotId} t={t} rpc={rpc} replace={replaceSnapshot} />
           </div>
         ))}
       </details>
@@ -178,7 +177,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
         <ZoteroPanel
           key={projectId}
           projectId={projectId}
-          ru={ru}
+          t={t}
           sources={records}
           lookup={citationId => rpc("citation.get", { citationId })}
           reload={load}
@@ -187,7 +186,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
       <details>
         <summary>{t("paper.addReference")}</summary>
         <div className="p-actions">
-          <input value={key} placeholder="citeKey" onChange={e => setKey(e.target.value)} />
+          <input value={key} placeholder={t("paper.citeKey")} onChange={e => setKey(e.target.value)} />
           <input value={title} placeholder={t("common.title")} onChange={e => name(e.target.value)} />
           <input value={authors} placeholder={t("paper.authors")} onChange={e => author(e.target.value)} />
           <input value={year} placeholder={t("paper.year")} onChange={e => date(e.target.value)} />
@@ -244,7 +243,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
       )}
       {records.map(c => (
         <article key={c.citationId}>
-          <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} · rev {c.revision}
+          <strong>{c.title}</strong> · {c.authors} {c.year} · @{c.citeKey} · {t("common.rev", { rev: c.revision })}
           {(c.doi || c.arxiv) && (
             <details>
               <summary>{t("paper.compareMetadata")}</summary>
@@ -264,18 +263,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
                   </strong>
                   {comparison.comparisons.map(x => (
                     <p key={x.field} style={{ overflowWrap: "anywhere" }}>
-                      <b>
-                        {
-                          (
-                            {
-                              title: t("paper.metadataTitle"),
-                              year: t("paper.metadataYear"),
-                              authors: t("paper.metadataAuthors"),
-                              journal: t("paper.metadataJournal"),
-                            } as Record<string, string>
-                          )[x.field]
-                        }
-                      </b>
+                      <b title={x.field}>{citationField(t, x.field)}</b>
                       {" · "}
                       {x.status === "match" ? "✓ " + x.local : (x.local || "—") + " → " + (x.remote || "—")}
                     </p>
@@ -310,6 +298,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
               </button>
             )}
             <button
+              data-testid="paper-attachments"
               onClick={async () => {
                 try {
                   const items = await rpc("library.attachment.list", {
@@ -332,8 +321,8 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
             {materials[c.citationId]?.items.map(material => (
               <details key={material.attachmentId}>
                 <summary>
-                  {material.kind === "note" ? t("paper.materialNote") : t("paper.materialHighlight")} · {material.key} ·
-                  rev {material.citationRevision}
+                  {material.kind === "note" ? t("paper.materialNote") : t("paper.materialHighlight")} · {material.key} ·{" "}
+                  {t("common.rev", { rev: material.citationRevision })}
                 </summary>
                 {material.change.page && (
                   <button onClick={() => locate("p. " + material.change.page)}>
@@ -350,10 +339,11 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
             {files[c.citationId]?.map(file => (
               <button
                 key={file.attachmentId}
+                data-testid="paper-open-pdf"
                 onClick={async () => {
                   try {
                     const { attachmentId, pdfDigest, size } = file;
-                    if (size > 64 * 1024 * 1024) throw Error("PDF exceeds 64 MiB viewer limit");
+                    if (size > 64 * 1024 * 1024) throw Error(t("paper.pdfTooLarge"));
                     const out = new Uint8Array(size);
                     for (let offset = 0; offset < size;) {
                       const chunk = await rpc("library.attachment.open", {
@@ -361,7 +351,7 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
                         pdfDigest,
                         offset,
                       });
-                      if (chunk.next <= offset || chunk.next > size) throw Error("Invalid PDF range");
+                      if (chunk.next <= offset || chunk.next > size) throw Error(t("paper.pdfIncomplete"));
                       out.set(
                         Uint8Array.from(atob(chunk.bytes), x => x.charCodeAt(0)),
                         offset,
@@ -373,14 +363,14 @@ export function PaperLibrary({ projectId, t, ru, rpc, insert, refresh, replaceSn
                         n.toString(16).padStart(2, "0"),
                       ).join("") !== pdfDigest
                     )
-                      throw Error("PDF SHA-256 mismatch");
+                      throw Error(t("paper.pdfDigestMismatch"));
                     openPdf({ citationId: c.citationId, digest: pdfDigest, bytes: out });
                   } catch (e: any) {
                     report(e.message);
                   }
                 }}
               >
-                {t("paper.openPdf")} · rev {file.citationRevision} · {file.pdfDigest.slice(0, 8)}
+                {t("paper.openPdf")} · {t("common.rev", { rev: file.citationRevision })} · {file.pdfDigest.slice(0, 8)}
               </button>
             ))}
             <button

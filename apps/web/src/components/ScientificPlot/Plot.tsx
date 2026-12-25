@@ -487,7 +487,7 @@ export function Plot({
       canvas.width = W;
       canvas.height = B;
       canvas.getContext("2d").drawImage(im, 0, 0);
-      blob = await new Promise<Blob>((ok, fail) => canvas.toBlob(b => (b ? ok(b) : fail(Error("PNG")))));
+      blob = await new Promise<Blob>((ok, fail) => canvas.toBlob(b => (b ? ok(b) : fail(Error(t("plot.pngFailed"))))));
     }
     if (format === "csv") {
       if (exportRows) return exportRows();
@@ -627,7 +627,7 @@ export function Plot({
           {options.pub ? (
             <>
               <input type="number" value={options.mm} onChange={e => edit({ ...options, mm: +e.target.value })} />
-              mm
+              {t("plot.mm")}
               <select aria-label={t("plot.exportDpi")} onChange={e => edit({ ...options, dpi: +e.target.value })}>
                 <option>300</option>
                 <option>600</option>

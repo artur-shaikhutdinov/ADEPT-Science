@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
+import { pdfFixture } from "./pdf-fixture.ts";
 import { HostClient, ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-stand-"));
 const host = path.join(dir, "host");
@@ -135,6 +136,23 @@ try {
   assert.equal((await hostCall(host, "host.sample.open", { kind: "manuscript" })).projectId, lab.projectId);
   const rpc = (m, p = {}) => hostCall(host, m, p, id);
   const info = readHostConnectionInfo(host)!;
+  const lockedPdf = path.join(dir, "locked.pdf");
+  fs.writeFileSync(lockedPdf, pdfFixture(true));
+  const { client: importer } = await HostClient.connect({ hostDir: host, transport: "ipc", clientKind: "test" });
+  try {
+    await importer.request(
+      "citation.create",
+      { citationId: "locked", expectedRevision: 0, source: { title: "Locked source", citeKey: "locked" } },
+      { projectId: id, requestId: "locked-source" },
+    );
+    await importer.request(
+      "library.attachment.import",
+      { citationId: "locked", expectedRevision: 1, file: lockedPdf },
+      { projectId: id, requestId: "locked-pdf" },
+    );
+  } finally {
+    importer.close();
+  }
   const win = await desktop(path.join(dir, "profile"), sample.root, dir, {
     hostDir: host,
     wsUrl: info.wsUrl,
@@ -153,6 +171,15 @@ try {
     assert.equal(list.find(d => d.manuscriptId === "snapshot-test")?.revision, 1);
     assert.equal(list.find(d => d.manuscriptId !== "snapshot-test")?.revision, 2);
     console.log("PASS editor open, save and host readback");
+    // One attachment button: the library has no other source yet.
+    await win.run("click", "paper-attachments");
+    await win.state(s => s.pdfFiles === 1, "attached PDF");
+    await win.run("click", "paper-open-pdf");
+    await win.state(s => s.pdfError, "protected PDF");
+    // pdf.js used to replace the message a moment later.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal((await win.state(s => s.pdfError, "protected PDF")).pdfError, "Password-protected PDF");
+    console.log("PASS password-protected PDF names the reason");
     const target = list.find(d => d.manuscriptId !== "snapshot-test");
     const manuscriptId = target.manuscriptId;
     const base = await rpc("manuscript.document.get", { manuscriptId });
@@ -301,7 +328,7 @@ try {
     await editor.run("click", "paper-open-oscillation");
     await editor.state(s => s.paperEditor?.includes("3.14159"), "accepted R1");
     await editor.run("click", "lab-edit");
-    await editor.state(s => s.paperEditor?.includes("stale"), "stale before calculation");
+    await editor.state(s => s.paperBindings.includes("stale"), "stale before calculation");
     await expectTasks("stale");
     assert.equal((await read()).rendered, original.rendered);
     await assert.rejects(command("export", { dest: out2 }));
@@ -310,7 +337,7 @@ try {
     assert.match(fs.readFileSync(path.join(draft, "manuscript.md"), "utf8"), /^DRAFT/);
     const { target } = await labCall("project.inspect");
     await editor.run("click", "lab-run");
-    await editor.state(s => s.paperEditor?.includes("candidate_pending"), "pending R2");
+    await editor.state(s => s.paperBindings.includes("candidate_pending"), "pending R2");
     const r2 = await labCall("graph.evidence.get", { attemptId: "R2" });
     assert.equal(r2.manifest.attempt.inputRevision, target);
     assert.ok(r2.verifications.every(v => v.passed));
@@ -318,17 +345,17 @@ try {
     await editor.run("click", "lab-review");
     await editor.state(s => s.canAccept, "review R2");
     await editor.run("accept");
-    await editor.state(s => s.paperEditor?.includes("update_available"), "update available");
+    await editor.state(s => s.paperBindings.includes("update_available"), "update available");
     await expectTasks("replacement");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "toggle-right-rail");
     await editor.run("click", "paper-propose-all");
-    await editor.state(s => s.paperEditor?.includes("proposal_pending") && s.paperEditor.includes("2.094"), "diff");
+    await editor.state(s => s.paperBindings.includes("proposal_pending") && s.paperEditor?.includes("2.094"), "diff");
     await expectTasks("proposal");
     assert.equal((await read()).rendered, original.rendered);
     await editor.run("click", "paper-confirm-all");
     await editor.state(
-      s => s.paperEditor?.includes("2.094") && !s.paperEditor.includes("proposal_pending"),
+      s => s.paperEditor?.includes("2.094") && !s.paperBindings.includes("proposal_pending"),
       "R2 applied",
     );
     await expectTasks();

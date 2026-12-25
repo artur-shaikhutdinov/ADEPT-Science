@@ -1,39 +1,29 @@
 import React, { useState } from "react";
+import type { Translate } from "../i18n/index.ts";
+import { snapshotSourceState } from "../lib/paperLabels.ts";
 
 type Snapshot = { snapshotId: string; report: any };
 type Side = { state: string; ref?: { attemptId: string; artifactId: string; digest: string } };
 type Props = {
   id: string;
-  ru: boolean;
+  t: Translate;
   rpc: (method: string, p: any) => Promise<any>;
   replace: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
 };
-function statusText(state: string, ru: boolean) {
-  const labels: Record<string, [string, string]> = {
-    current: ["Актуально", "Current"],
-    stale: ["Устарело", "Stale"],
-    candidate_pending: ["Ожидает решения", "Pending review"],
-    failed_checks: ["Проверки или возражения блокируют сравнение", "Checks or objections block comparison"],
-    update_available: ["Есть замена", "Update available"],
-    missing_source: ["Проект недоступен", "Project unavailable"],
-    unresolved: ["Источник не определён", "Unresolved source"],
-  };
-  return labels[state]?.[ru ? 0 : 1] ?? state;
-}
-function description(s: Snapshot, ru: boolean) {
+function description(s: Snapshot, t: Translate) {
   const r = s.report;
   return (
     r.refs.map((ref: any) => ref.attemptId || ref.datasetId).join(" ↔ ") +
     " · " +
     (r.quantity
       ? "Δ = " + r.quantity.delta + " " + (r.quantity.deltaUnit ?? "")
-      : (ru ? "Изменено строк · " : "Changed rows · ") + r.table.counts.changedRows) +
+      : t("snapshot.changedRows") + " · " + r.table.counts.changedRows) +
     " · " +
     s.snapshotId.slice(0, 12)
   );
 }
 
-export function ComparisonRefresh({ id, ru, rpc, replace }: Props) {
+export function ComparisonRefresh({ id, t, rpc, replace }: Props) {
   const [busy, lock] = useState(false);
   const [message, notify] = useState("");
   const [check, show] = useState<{ old: Snapshot; sides: Side[]; next?: Snapshot }>();
@@ -64,24 +54,18 @@ export function ComparisonRefresh({ id, ru, rpc, replace }: Props) {
           })
         }
       >
-        {ru ? "Проверить источники" : "Check sources"}
+        {t("snapshot.checkSources")}
       </button>
       {check && (
         <>
-          <p>{description(check.old, ru)}</p>
+          <p>{description(check.old, t)}</p>
           {check.sides.map((s, i) => (
             <div key={i}>
-              {i ? "B" : "A"} · {statusText(s.state, ru)}
+              {i ? "B" : "A"} · {snapshotSourceState(t, s.state)}
               {s.ref && " → " + s.ref.attemptId + " · " + s.ref.artifactId + " · " + s.ref.digest.slice(0, 12)}
             </div>
           ))}
-          {!ready && (
-            <p>
-              {ru
-                ? "Нет однозначной принятой замены. Сохранён исторический снимок."
-                : "No unique accepted replacement. The historical snapshot is retained."}
-            </p>
-          )}
+          {!ready && <p>{t("snapshot.noReplacement")}</p>}
           {ready && changed && !check.next && (
             <button
               disabled={busy}
@@ -97,14 +81,14 @@ export function ComparisonRefresh({ id, ru, rpc, replace }: Props) {
                 })
               }
             >
-              {ru ? "Пересчитать и сохранить новый снимок" : "Recalculate and save new snapshot"}
+              {t("snapshot.recalculate")}
             </button>
           )}
           {check.next && (
             <>
-              <p>→ {description(check.next, ru)}</p>
+              <p>→ {description(check.next, t)}</p>
               <details>
-                <summary>{ru ? "Сравнить отчёты" : "Compare reports"}</summary>
+                <summary>{t("snapshot.compareReports")}</summary>
                 {[check.old, check.next].map(s => (
                   <pre key={s.snapshotId} style={{ maxHeight: 240, overflow: "auto" }}>
                     {JSON.stringify(s.report, null, 2)}
@@ -119,24 +103,15 @@ export function ComparisonRefresh({ id, ru, rpc, replace }: Props) {
                     run(async () => {
                       const next = check.next!;
                       if ((await sources(next.snapshotId)).some(s => s.state !== "current"))
-                        throw Error(ru ? "Состояние источников изменилось" : "Sources changed");
+                        throw Error(t("snapshot.sourcesChanged"));
                       const count = replace(id, next.snapshotId, mode);
-                      if (!count)
-                        throw Error(
-                          ru ? "В черновике нет ссылок на этот снимок" : "No references to this snapshot in the draft",
-                        );
-                      notify((ru ? "Заменено ссылок в черновике · " : "Draft references replaced · ") + count);
+                      if (!count) throw Error(t("snapshot.noReferences"));
+                      notify(t("snapshot.replacedCount") + " · " + count);
                       show(undefined);
                     })
                   }
                 >
-                  {mode === "comparison-current"
-                    ? ru
-                      ? "Обновить связанные сравнения в черновике"
-                      : "Update linked comparisons in draft"
-                    : ru
-                      ? "Заменить исторические снимки в черновике"
-                      : "Replace historical snapshots in draft"}
+                  {mode === "comparison-current" ? t("snapshot.updateLinked") : t("snapshot.replaceHistorical")}
                 </button>
               ))}
             </>
@@ -146,17 +121,14 @@ export function ComparisonRefresh({ id, ru, rpc, replace }: Props) {
             onClick={() =>
               run(async () => {
                 const count = replace(id, id, "comparison-current", true);
-                notify(
-                  (ru ? "Переведено в исторические ссылки в черновике · " : "Draft references marked historical · ") +
-                    count,
-                );
+                notify(t("snapshot.markedCount") + " · " + count);
               })
             }
           >
-            {ru ? "Сохранить связанные ссылки как исторические" : "Mark linked references as historical"}
+            {t("snapshot.markHistorical")}
           </button>
           <button disabled={busy} onClick={() => show(undefined)}>
-            {ru ? "Закрыть" : "Close"}
+            {t("common.close")}
           </button>
         </>
       )}

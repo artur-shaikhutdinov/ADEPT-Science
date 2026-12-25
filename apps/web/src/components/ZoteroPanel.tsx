@@ -2,7 +2,8 @@ import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import type { ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
-import { translate } from "../i18n/index.ts";
+import type { Translate } from "../i18n/index.ts";
+import { citationField } from "../lib/paperLabels.ts";
 type Source = {
   revision: number;
   citationId: string;
@@ -12,12 +13,12 @@ type Source = {
 type Result = { citationId?: string; key: string; title: string; version: number };
 type Props = {
   projectId: string;
-  ru: boolean;
+  t: Translate;
   sources: Source[];
   lookup: (id: string) => Promise<Source>;
   reload: () => Promise<void>;
 };
-export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
+export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
   const pendingKey = "adept.zotero.pending." + projectId;
   const [pending, setPending] = useState(() => localStorage.getItem(pendingKey));
   function clearPending() {
@@ -51,7 +52,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
       const data = await call("search", { connection, query, start });
       list(data);
       page(start);
-      notify(data.length ? start + 1 + "–" + (start + data.length) : ru ? "Нет записей" : "No results");
+      notify(data.length ? start + 1 + "–" + (start + data.length) : t("zotero.noResults"));
     });
   const [records, list] = useState<ZoteroRow[]>([]),
     [key, select] = useState(""),
@@ -65,6 +66,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
     [notice, notify] = useState("");
   const call = (method: string, params = {}) => (window as any).adeptDesktop.library(projectId, method, params);
   const connection = { channel, library };
+  const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   function reset() {
     delta(null);
     setFiles([]);
@@ -106,37 +108,29 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
       <summary>Zotero · Desktop / Web</summary>
       {pending && !busy && (
         <section>
-          <p role="alert">
-            {ru
-              ? "Нет подтверждения операции. Проверьте квитанцию и запись в Zotero перед повторной отправкой."
-              : "No confirmation received. Check the receipt and the Zotero record before sending again."}
-          </p>
+          <p role="alert">{t("zotero.noConfirmation")}</p>
           <div className="p-actions">
             <button
               onClick={() =>
                 run(async () => {
                   const result = await call("sync.receipt", { planId: pending });
                   if (!result) {
-                    notify(
-                      ru
-                        ? "Локальная квитанция отсутствует. Запрос не повторялся."
-                        : "No local receipt. Nothing was resent.",
-                    );
+                    notify(t("zotero.noReceipt"));
                     return;
                   }
                   await reload();
                   clearPending();
                   notify(
                     result.reconciled
-                      ? (ru ? "Поля совпали при повторном чтении · " : "Fields matched on readback · ") + result.key
-                      : (ru ? "Подтверждено · " : "Confirmed · ") + (result.key || result.citeKey),
+                      ? t("zotero.readbackMatched") + " · " + result.key
+                      : t("zotero.confirmed") + " · " + (result.key || result.citeKey),
                   );
                 })
               }
             >
-              {ru ? "Проверить квитанцию" : "Check receipt"}
+              {t("zotero.checkReceipt")}
             </button>
-            <button onClick={clearPending}>{ru ? "Закрыть предупреждение" : "Dismiss warning"}</button>
+            <button onClick={clearPending}>{t("zotero.dismissWarning")}</button>
           </div>
         </section>
       )}
@@ -163,7 +157,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             reset();
             scope(e.target.value);
           }}
-          aria-label={ru ? "Библиотека" : "Library"}
+          aria-label={t("zotero.library")}
           placeholder="users/… · groups/…"
         />
         {channel === "web" && (
@@ -179,15 +173,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 const result = await call("connect", { key });
                 reset();
                 scope("users/" + result.userID);
-                notify(
-                  result.access?.user?.write
-                    ? ru
-                      ? "Доступна запись"
-                      : "Write access"
-                    : ru
-                      ? "Проверьте права записи"
-                      : "Check write permissions",
-                );
+                notify(result.access?.user?.write ? t("zotero.writeAccess") : t("zotero.checkWriteAccess"));
               });
             }}
           >
@@ -196,10 +182,10 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
               type="password"
               autoComplete="off"
               required
-              placeholder="Zotero Web API key"
-              aria-label="Zotero Web API key"
+              placeholder={t("zotero.apiKey")}
+              aria-label={t("zotero.apiKey")}
             />
-            <button type="submit">{ru ? "Подключить через системное хранилище" : "Connect via OS Keychain"}</button>
+            <button type="submit">{t("zotero.connect")}</button>
           </form>
         )}
         {channel === "desktop" && (
@@ -207,15 +193,15 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             onClick={() =>
               run(async () => {
                 const status = await call("status");
-                notify(status.available ? "Zotero API v" + status.version : "API unavailable");
+                notify(status.available ? "Zotero API v" + status.version : t("zotero.apiUnavailable"));
               })
             }
           >
-            {ru ? "Проверить соединение" : "Check connection"}
+            {t("zotero.checkConnection")}
           </button>
         )}
         <details>
-          <summary>{ru ? "Коллекции Zotero" : "Zotero collections"}</summary>
+          <summary>{t("zotero.collections")}</summary>
           <div className="p-actions">
             <button
               onClick={() =>
@@ -230,28 +216,24 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 })
               }
             >
-              {ru ? "Загрузить коллекции" : "Load collections"}
+              {t("zotero.loadCollections")}
             </button>
             <select
-              aria-label={ru ? "Коллекция новой записи" : "Collection for new items"}
+              aria-label={t("zotero.collectionSelect")}
               value={collection}
               onChange={e => {
                 setCollection(e.target.value);
                 setName(collections.find(x => x.key === e.target.value)?.title ?? "");
               }}
             >
-              <option value="">{ru ? "Без коллекции" : "No collection"}</option>
+              <option value="">{t("zotero.noCollection")}</option>
               {collections.map(x => (
                 <option key={x.key} value={x.key}>
                   {x.title}
                 </option>
               ))}
             </select>
-            <input
-              placeholder={ru ? "Название коллекции" : "Collection name"}
-              value={name}
-              onChange={e => setName(e.target.value)}
-            />
+            <input placeholder={t("zotero.collectionName")} value={name} onChange={e => setName(e.target.value)} />
             <button
               disabled={!name.trim()}
               onClick={() =>
@@ -267,18 +249,12 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 })
               }
             >
-              {collection
-                ? ru
-                  ? "Просмотр переименования"
-                  : "Preview rename"
-                : ru
-                  ? "Просмотр создания"
-                  : "Preview creation"}
+              {collection ? t("zotero.previewRename") : t("zotero.previewCreation")}
             </button>
           </div>
         </details>
         <input
-          placeholder={ru ? "Поиск Zotero" : "Search Zotero"}
+          placeholder={t("zotero.searchPlaceholder")}
           value={query}
           onChange={e => {
             search(e.target.value);
@@ -289,12 +265,12 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             setFiles([]);
           }}
         />
-        <button onClick={() => searchPage(0)}>{ru ? "Найти" : "Search"}</button>
-        <button onClick={() => searchPage(0, true)}>{ru ? "Изменения Zotero" : "Zotero changes"}</button>
-        <button onClick={() => searchPage(0, true, true)}>{ru ? "Полная сверка" : "Full rescan"}</button>
+        <button onClick={() => searchPage(0)}>{t("zotero.search")}</button>
+        <button onClick={() => searchPage(0, true)}>{t("zotero.changes")}</button>
+        <button onClick={() => searchPage(0, true, true)}>{t("zotero.fullRescan")}</button>
         {changes && (
           <div role="status">
-            {ru ? "Ожидают решения" : "Awaiting review"} · {changes.count}
+            {t("zotero.awaitingReview")} · {changes.count}
             {changes.count > 0 && (
               <>
                 {" "}
@@ -303,21 +279,18 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             )}
             {changes.unavailable.length > 0 && (
               <p role="alert">
-                {ru ? "Не найдены в Zotero. Локальные записи сохранены" : "Missing in Zotero. Local records retained"} ·{" "}
-                {changes.unavailable.join(", ")}
+                {t("zotero.missing")} · {changes.unavailable.join(", ")}
               </p>
             )}
           </div>
         )}
-        {offset > 0 && <button onClick={() => searchPage(offset - 50, !!changes)}>{ru ? "Назад" : "Previous"}</button>}
+        {offset > 0 && <button onClick={() => searchPage(offset - 50, !!changes)}>{t("common.previous")}</button>}
         {(changes ? changes.count > offset + 50 : records.length === 50) && (
-          <button onClick={() => searchPage(offset + 50, !!changes)}>{ru ? "Далее" : "Next"}</button>
+          <button onClick={() => searchPage(offset + 50, !!changes)}>{t("common.next")}</button>
         )}
-        {!!records.length && (
-          <button onClick={() => group(true)}>{ru ? "Выбрать несколько" : "Select multiple"}</button>
-        )}
+        {!!records.length && <button onClick={() => group(true)}>{t("zotero.selectMultiple")}</button>}
         <select
-          aria-label={translate(ru ? "ru" : "en", "zotero.itemSelect")}
+          aria-label={t("zotero.itemSelect")}
           value={key}
           style={{ maxWidth: "100%" }}
           onChange={e => {
@@ -327,7 +300,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             setFiles([]);
           }}
         >
-          <option value="">{ru ? "Новая запись Zotero" : "New Zotero record"}</option>
+          <option value="">{t("zotero.newRecord")}</option>
           {records.map(r => (
             <option key={r.key} value={r.key}>
               {r.key} · {r.title}
@@ -336,7 +309,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           ))}
         </select>
         <select
-          aria-label={translate(ru ? "ru" : "en", "zotero.citationSelect")}
+          aria-label={t("zotero.citationSelect")}
           value={current}
           style={{ maxWidth: "100%" }}
           onChange={e => {
@@ -344,7 +317,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
             setFiles([]);
           }}
         >
-          <option value="">{ru ? "Новый источник ADEPT" : "New ADEPT source"}</option>
+          <option value="">{t("zotero.newSource")}</option>
           {current && !sources.some(s => s.citationId === current) && <option value={current}>{current}</option>}
           {sources.map(r => (
             <option key={r.citationId} value={r.citationId}>
@@ -355,7 +328,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
         {key && current && (
           <ZoteroMaterials
             key={JSON.stringify([channel, library, key, current])}
-            {...{ ru, call, connection, run, show }}
+            {...{ t, call, connection, run, show }}
             kind="note"
             parent={key}
             citationId={current}
@@ -363,7 +336,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
         )}
         {key && current && (
           <details>
-            <summary>{ru ? "Вложения PDF" : "PDF attachments"}</summary>
+            <summary>{t("zotero.pdfAttachments")}</summary>
             <button
               onClick={() =>
                 run(async () => {
@@ -376,7 +349,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 })
               }
             >
-              {ru ? "Показать PDF" : "List PDFs"}
+              {t("zotero.listPdfs")}
             </button>
             {files.map(file => (
               <div key={file.key} className="p-actions">
@@ -387,7 +360,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                   onClick={() =>
                     run(async () => {
                       const source = sources.find(x => x.citationId === current) ?? (await lookup(current));
-                      if (!source) throw Error("Select citation");
+                      if (!source) throw Error(t("zotero.sourceNotFound"));
                       const result = await call("pdf.import", {
                         connection,
                         parent: key,
@@ -402,10 +375,10 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                     })
                   }
                 >
-                  {ru ? "Скопировать в проект" : "Copy into project"}
+                  {t("zotero.copyPdf")}
                 </button>
                 <ZoteroMaterials
-                  {...{ ru, call, connection, run, show }}
+                  {...{ t, call, connection, run, show }}
                   kind="annotation"
                   parent={file.key}
                   citationId={current}
@@ -415,16 +388,16 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
           </details>
         )}
         <button disabled={!key} onClick={() => run(() => preview("import"))}>
-          {ru ? "Просмотр импорта" : "Preview import"}
+          {t("zotero.previewImport")}
         </button>
         <button disabled={!current} onClick={() => run(() => preview("send"))}>
-          {ru ? "Просмотр отправки" : "Preview upload"}
+          {t("zotero.previewUpload")}
         </button>
       </fieldset>
       {batch && (
         <ZoteroBatch
           reviewingChanges={!!changes}
-          {...{ records, ru, call, connection, run, reload }}
+          {...{ records, t, call, connection, run, reload }}
           blocked={!!pending}
           pending={id => {
             if (id === null) clearPending();
@@ -452,29 +425,29 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
               {plan.citationId} · {plan.parent} {plan.child && " / " + plan.child}
             </p>
           )}
-          <div>{ru ? "До" : "Before"}</div>
+          <div>{t("zotero.before")}</div>
           <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify(plan.before, null, 2)}</pre>
-          <div>{ru ? "Предложенные поля" : "Proposed fields"}</div>
+          <div>{t("zotero.proposedFields")}</div>
           <pre style={{ whiteSpace: "pre-wrap" }}>{JSON.stringify(plan.change, null, 2)}</pre>
           {plan.baseVersion != null && (
             <p>
-              {ru ? "Базовая версия" : "Base version"} · {plan.baseVersion}
+              {t("zotero.baseVersion")} · {plan.baseVersion}
             </p>
           )}
           {!!plan.skipped?.length && (
             <p>
-              {ru ? "Сохранены в Zotero" : "Kept in Zotero"} · {plan.skipped.join(", ")}
+              {t("zotero.keptInZotero")} · {names(plan.skipped)}
             </p>
           )}
           {!!plan.retained?.length && (
             <p>
-              {ru ? "Сохранены локальные правки" : "Local edits retained"} · {plan.retained.join(", ")}
+              {t("zotero.keptLocal")} · {names(plan.retained)}
             </p>
           )}
           {!!plan.conflicts?.length && (
             <div role="alert">
               <strong>
-                {ru ? "Конфликт полей" : "Field conflict"} · {plan.conflicts.join(", ")}
+                {t("zotero.fieldConflict")} · {names(plan.conflicts)}
               </strong>
               <label>
                 <input
@@ -482,9 +455,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                   checked={resolved === plan.planId}
                   onChange={e => resolve(e.target.checked ? plan.planId : "")}
                 />
-                {ru
-                  ? "Заменить конфликтующие значения предложенными"
-                  : "Replace conflicting values with proposed fields"}
+                {t("zotero.replaceConflicting")}
               </label>
             </div>
           )}
@@ -504,7 +475,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                     });
                     clearPending();
                     if (plan.kind === "annotation" || plan.kind === "note") {
-                      notify((ru ? "Сохранено · " : "Saved · ") + result.key);
+                      notify(t("common.saved") + " · " + result.key);
                       return;
                     }
                     if (plan.kind === "collection") {
@@ -525,7 +496,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                     }
                     await reload();
                     if (changes && !plan.kind) await searchPage(0, true);
-                    notify((ru ? "Сохранено · " : "Saved · ") + (result.key || result.citeKey));
+                    notify(t("common.saved") + " · " + (result.key || result.citeKey));
                   } catch (e) {
                     // A rejected precondition is definitive. A lost response is not.
                     if (
@@ -542,13 +513,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 })
               }
             >
-              {plan.direction === "import"
-                ? ru
-                  ? "Записать в ADEPT"
-                  : "Apply to ADEPT"
-                : ru
-                  ? "Записать в Zotero"
-                  : "Write to Zotero"}
+              {plan.direction === "import" ? t("zotero.applyToAdept") : t("zotero.writeToZotero")}
             </button>
             <button
               disabled={busy}
@@ -559,7 +524,7 @@ export function ZoteroPanel({ projectId, ru, sources, reload, lookup }: Props) {
                 })
               }
             >
-              {ru ? "Отмена" : "Cancel"}
+              {t("common.cancel")}
             </button>
           </div>
         </section>

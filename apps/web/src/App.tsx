@@ -1361,11 +1361,15 @@ function AppInner() {
       if (!figure) return ev;
       return {
         ...ev,
-        plot: await artifact((m, p) => client.request(m, p, { projectId: pid }), {
-          attemptId,
-          artifactId: figure.artifactId,
-          digest: figure.seriesDigest,
-        }),
+        plot: await artifact(
+          (m, p) => client.request(m, p, { projectId: pid }),
+          {
+            attemptId,
+            artifactId: figure.artifactId,
+            digest: figure.seriesDigest,
+          },
+          t,
+        ),
       };
     };
     void Promise.all([

@@ -219,9 +219,12 @@ function controls(action, payload) {
     mergePeer: byId("paper-conflict")?.querySelector(".paper-versions label:last-child textarea")?.value,
     mergeText: byId("paper-merged")?.value,
     paperEditor: byId("paper-editor")?.innerText,
+    paperBindings: [...document.querySelectorAll("[data-binding-status]")].map(el => el.dataset.bindingStatus),
     pdfReady: byId("paper-pdf-final")?.disabled === false,
     pdfObject: byId("paper-editor")?.querySelector(".paper-pdf a[download]")?.href,
     pdfPage: Number(byId("paper-reader")?.dataset.page || 0),
+    pdfFiles: document.querySelectorAll("[data-testid=paper-open-pdf]").length,
+    pdfError: byId("paper-reader")?.querySelector("[role=alert]")?.textContent ?? null,
     pdfPages: Number(byId("paper-reader")?.dataset.pages || 0),
     wave: !!byId("oscillator-wave"),
     strip: (() => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
 import type { Translate } from "../i18n/index.ts";
+import { pdfError } from "../lib/pdfError.ts";
 
 const clean = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
@@ -50,10 +51,7 @@ export function PdfReader({
         maxImageSize: 16_000_000,
         stopAtErrors: true,
       });
-      task.onPassword = () => {
-        if (!disposed) fail(t("paper.pdfPassword"));
-        void task?.destroy();
-      };
+      // Without an onPassword handler a protected file rejects the promise, so there is one place that sets the message.
       const documentPdf = await task.promise;
       if (disposed) return;
       try {
@@ -66,7 +64,7 @@ export function PdfReader({
       loaded(documentPdf);
     }
     open().catch(e => {
-      if (!disposed) fail(e.message);
+      if (!disposed) fail(pdfError(t, e));
     });
     return () => {
       disposed = true;
@@ -95,7 +93,7 @@ export function PdfReader({
       if (disposed) return;
       const bounds = p.getViewport({ scale: 1 });
       if (!Number.isFinite(bounds.width + bounds.height) || bounds.width <= 0 || bounds.height <= 0)
-        throw Error("Invalid PDF page");
+        throw Error(t("paper.pdfPageInvalid"));
       const factor = Math.min(
         (zoom * width * Math.min(2, window.devicePixelRatio || 1)) / bounds.width,
         4096 / Math.max(bounds.width, bounds.height),

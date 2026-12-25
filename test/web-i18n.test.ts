@@ -9,6 +9,14 @@ import {
   INLINE_LOCALE_KINDS,
   type InlineLocaleCounts,
 } from "./web-inline-locale.ts";
+import {
+  bindingStatus,
+  citationField,
+  manuscriptAction,
+  manuscriptIssue,
+  snapshotSourceState,
+} from "../apps/web/src/lib/paperLabels.ts";
+import type { Translate } from "../apps/web/src/i18n/index.ts";
 
 function placeholders(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
@@ -45,14 +53,7 @@ test("apps/web components avoid stray hardcoded English labels in JSX buttons an
 
 // UX-10 (#81): strings that bypass the catalog may only go down. Each count is per file; a file not listed has none.
 // When a follow-up moves strings into en.json/ru.json, lower (or drop) its entry here in the same change.
-const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {
-  "components/ComparisonRefresh.tsx": { ruTernary: 14, cyrillic: 20 },
-  "components/ProvenanceGraph.tsx": { ruTernary: 21, cyrillic: 24 },
-  "components/ScientificWorkspace.tsx": { localeTernary: 1, inlinePair: 1, cyrillic: 1 },
-  "components/ZoteroBatch.tsx": { ruTernary: 14, cyrillic: 14 },
-  "components/ZoteroMaterials.tsx": { ruTernary: 14, cyrillic: 14 },
-  "components/ZoteroPanel.tsx": { ruTernary: 49, cyrillic: 47 },
-};
+const INLINE_LOCALE_BASELINE: Record<string, Partial<InlineLocaleCounts>> = {};
 
 test("UX-10: inline-locale strings never grow, per file (ratchet)", () => {
   const actual = inlineLocaleByFile(path.resolve("apps/web/src"));
@@ -105,4 +106,34 @@ test("UX-10: the ratchet reports a file whose only inline text is Russian, such 
   assert.deepEqual(inlineLocaleByFile(dir), {
     "Map.tsx": { localeTernary: 0, ruTernary: 0, inlinePair: 0, cyrillic: 1 },
   });
+});
+
+test("UX-10: every manuscript code of the host has a text in EN and RU, and an unknown code stays visible", () => {
+  const host = fs.readFileSync(path.resolve("apps/server/src/paper.ts"), "utf8").replace(/\r\n/g, "\n");
+  const codes = (src: string, re: RegExp) => [...new Set([...src.matchAll(re)].map(m => m[1]!))];
+  const policy = host.match(/\nfunction status\([^]*?\n\}\n/)![0];
+  const statuses = [...codes(policy, /(?:return|\?|:) "([a-z_]+)"/g), "proposal_pending"];
+  assert.ok(host.includes('"proposal_pending"') && statuses.length === 10, statuses.join());
+  // Quoted codes in capitals: the direct issues and the ones collected for a live comparison.
+  const issues = codes(host, /(?:issue|failures\.add)\([^)]*?"([A-Z_]+)"/g);
+  issues.push(...codes(host, /issue\([^)]*: "([A-Z_]+)"\)/g));
+  assert.ok(issues.length >= 10, issues.join());
+  const actions = codes(host, /"(Manuscript[A-Za-z]+)"/g);
+  assert.equal(actions.length, 6, actions.join());
+  for (const locale of ["en", "ru"]) {
+    const texts = JSON.parse(fs.readFileSync(path.resolve(`apps/web/src/i18n/${locale}.json`), "utf8"));
+    const t: Translate = key => {
+      assert.ok(texts[key], key);
+      return texts[key];
+    };
+    const check = (show: (t: Translate, code: string) => string, list: string[]) => {
+      for (const code of list) assert.notEqual(show(t, code), code, `${locale}: ${code}`);
+      for (const code of ["NEW_CODE", "constructor"]) assert.equal(show(t, code), code);
+    };
+    check(bindingStatus, statuses);
+    check(snapshotSourceState, statuses);
+    check(manuscriptIssue, [...issues, ...statuses.map(s => s.toUpperCase())]);
+    check(manuscriptAction, actions);
+    check(citationField, ["title", "authors", "year", "journal", "doi", "url"]);
+  }
 });
