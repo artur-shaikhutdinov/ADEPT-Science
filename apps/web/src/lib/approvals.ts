@@ -3,6 +3,7 @@ import {
   toolKindOf,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type AutomaticApproval,
   type InboxItem,
   type RequestedPermission,
   type ThreadMessageItem,
@@ -23,6 +24,7 @@ export type ApprovalView = {
   requestedAt?: string;
   pending: boolean;
   decision?: ApprovalDecision;
+  automatic?: AutomaticApproval;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;
@@ -127,6 +129,7 @@ export function threadApprovals(
         requestedAt: a.requestedAt,
         pending: false,
         decision: a.decision,
+        automatic: a.automatic,
         reason: a.reason,
         decidedBy: a.decidedBy,
         decidedAt: a.decidedAt,
@@ -150,6 +153,27 @@ export function threadApprovals(
     if (!seen.has(approvalId)) out.push(inboxApproval(item));
   }
   return out;
+}
+
+/** What the host answered by itself. Never a request that waits, and never a decision of the user. */
+const foldable = (a: ApprovalView) => (!a.pending && a.decision === "allow-session" ? a.automatic : undefined);
+
+/**
+ * The approvals of one card, where each run of automatic answers is one entry that the chat shows as one line.
+ *
+ * Everything else ends a run: a decision of the user, a request that waits, another reason of the host, another turn. The
+ * order stays the one in which the agent asked, so a refusal is neither inside a run nor moved away from what came before
+ * and after it. The first approval of a run never changes while the run grows.
+ */
+export function foldApprovals(approvals: readonly ApprovalView[]): ApprovalView[][] {
+  const runs: ApprovalView[][] = [];
+  for (const a of approvals) {
+    const run = runs.at(-1);
+    const why = foldable(a);
+    if (run && why && why === foldable(run[0]) && a.turnId === run[0].turnId) run.push(a);
+    else runs.push([a]);
+  }
+  return runs;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   comparisonBlocker,
   publicationEvents,
   requestedPermissionsOf,
+  automaticApprovalOf,
   toolKindOf,
   type RequestedPermission,
   type ToolKind,
@@ -26,6 +27,7 @@ import {
   verificationCheckSchema,
   type AdversarialReview,
   type ApprovalDecision,
+  type AutomaticApproval,
   type AttemptOutcome,
   type AttemptTerminalRecord,
   type BindingRevision,
@@ -102,6 +104,8 @@ export type ApprovalRecord = {
   threadId?: string;
   requestedAt?: string;
   decision?: ApprovalDecision;
+  /** Only if the host answered by itself. */
+  automatic?: AutomaticApproval;
   reason?: string;
   /** Journal actor and time of the ApprovalResolved event. */
   decidedBy?: string;
@@ -1316,6 +1320,8 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     const existing = state.approvals.get(String(d.approvalId));
     if (existing) {
       existing.decision = d.decision as ApprovalDecision;
+      const automatic = automaticApprovalOf(d.automatic);
+      if (automatic) existing.automatic = automatic;
       if (typeof d.reason === "string") existing.reason = d.reason;
       if (e.actor) existing.decidedBy = e.actor;
       if (e.ts) existing.decidedAt = e.ts;

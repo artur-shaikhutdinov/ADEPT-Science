@@ -12,6 +12,7 @@ import {
   type ApprovalDecision,
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
+  type AutomaticApproval,
   type EventRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -1006,6 +1007,7 @@ export class HarnessManager {
           ...(req.permissions ? { permissions: req.permissions } : {}),
         });
         const autoDecision: ApprovalDecision = "allow-session";
+        const automatic: AutomaticApproval = live.permissionMode === "full" ? "full" : "session";
         this.project.commit({
           requestId: `approval/${req.approvalId}/resolve`,
           type: "ApprovalResolved",
@@ -1014,8 +1016,10 @@ export class HarnessManager {
             turnId,
             approvalId: req.approvalId,
             decision: autoDecision,
+            // The reason of a user may read the same, so this alone says who answered.
+            automatic,
             reason:
-              live.permissionMode === "full"
+              automatic === "full"
                 ? "Session mode is full"
                 : req.permissions
                   ? "These permissions are allowed for the session"

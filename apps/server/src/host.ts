@@ -829,12 +829,21 @@ export class HostServer {
       }
       if (
         affectsPaperInbox(ev.type) ||
-        ev.type === "ApprovalRequested" ||
         ev.type === "ApprovalResolved" ||
         ev.type === "PlanProposed" ||
         ev.type === "PlanDecided"
       ) {
         this.broadcastInbox();
+      } else if (ev.type === "ApprovalRequested") {
+        // The harness answers some requests by itself, right after this event. They never wait for the user, so a client
+        // must not get a list with them: it would show a card with buttons for a moment.
+        queueMicrotask(() => {
+          try {
+            this.broadcastInbox();
+          } catch {
+            // A project was closed or needs recovery; the next inbox update has the list.
+          }
+        });
       }
     });
     const unsubHarnessEvent = harness.onEvent(ev => {

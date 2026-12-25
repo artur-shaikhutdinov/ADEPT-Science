@@ -71,7 +71,7 @@ export class ApprovalWatch {
       this.seen.add(item.id);
       if (!first && !(Date.parse(item.createdAt ?? "") < this.since)) this.fresh.set(item.id, item);
     }
-    // Decided meanwhile, here or elsewhere. The host also lists a request that it answers itself for a moment.
+    // Decided meanwhile, here or elsewhere.
     const ids = new Set(waiting.map(i => i.id));
     for (const list of [this.fresh, this.told]) for (const id of list.keys()) if (!ids.has(id)) list.delete(id);
     return this.fresh.size > 0;

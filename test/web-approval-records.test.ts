@@ -1,0 +1,110 @@
+// The approval cards and records as the chat draws them, without a browser.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { buildSync } from "esbuild";
+import type { ApprovalView } from "../apps/web/src/lib/approvals.ts";
+import type { Locale } from "../apps/web/src/i18n/index.ts";
+
+type Props = Record<string, unknown>;
+type Parts = Record<"ApprovalFold" | "InlineApprovals", (props: Props) => unknown> & {
+  html: (part: (props: Props) => unknown, props: Props) => string;
+};
+
+/** The components are TSX, which Node does not read. */
+const { ApprovalFold, InlineApprovals, html }: Parts = (() => {
+  const { outputFiles } = buildSync({
+    stdin: {
+      contents: `
+        import React from "react";
+        import { renderToStaticMarkup } from "react-dom/server";
+        export * from "./apps/web/src/components/InlineApproval.tsx";
+        export const html = (part, props) => renderToStaticMarkup(React.createElement(part, props));`,
+      resolveDir: path.resolve("."),
+    },
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    jsx: "automatic",
+  });
+  const module = { exports: {} };
+  new Function("module", "exports", "require", outputFiles[0]!.text)(
+    module,
+    module.exports,
+    createRequire(import.meta.url),
+  );
+  return module.exports as Parts;
+})();
+
+const answer = (approvalId: string, over: Partial<ApprovalView> = {}): ApprovalView => ({
+  approvalId,
+  turnId: "t1",
+  toolName: "Bash",
+  summary: `python fit.py ${approvalId}`,
+  permissionMode: "supervised",
+  pending: false,
+  decision: "allow-session",
+  automatic: "session",
+  reason: "Session-wide approval active",
+  decidedBy: "alice",
+  decidedAt: "2026-12-21T10:00:00.000Z",
+  ...over,
+});
+
+const count = (text: string, part: string) => text.split(part).length - 1;
+const chat = (approvals: ApprovalView[], locale: Locale = "en") =>
+  html(InlineApprovals, { locale, approvals, busy: new Set(), connected: true, onDecide: () => {} });
+
+test("several automatic answers are one closed button that says how many it opens", () => {
+  const one = chat([answer("a1")]);
+  assert.deepEqual([count(one, "<button"), count(one, 'data-testid="approval-record"')], [0, 1]);
+  const mode = { automatic: "full", reason: "Session mode is full" } as const;
+  for (const [locale, over, title, hint] of [
+    ["en", {}, "Allowed for the session (3)", "the host answered by itself"],
+    ["en", mode, "Allowed by the mode full (3)", "the host answered by itself"],
+    ["ru", {}, "Разрешено на сессию (3)", "хост ответил сам"],
+    ["ru", mode, "Разрешено режимом full (3)", "хост ответил сам"],
+  ] as const) {
+    const text = chat(
+      ["a1", "a2", "a3"].map(id => answer(id, over)),
+      locale,
+    );
+    assert.match(text, /<button type="button"[^>]* aria-expanded="false"[^>]*>/);
+    assert.ok(text.includes(`<strong>${title}</strong> <span class="muted">${hint}</span>`), text);
+    assert.equal(count(text, "python fit.py"), 0, "what is closed is not drawn");
+  }
+  // Nobody allowed anything there, so one line says so, too.
+  assert.match(chat([answer("a1", mode)]), /<strong>Allowed by the mode full<\/strong>/);
+});
+
+test("a refusal and a request that waits stay in sight between automatic answers", () => {
+  const text = chat([
+    answer("a1"),
+    answer("a2"),
+    answer("no", { decision: "deny", automatic: undefined, reason: undefined }),
+    answer("a3"),
+    answer("a4"),
+    answer("held", { pending: true, decision: undefined, automatic: undefined, summary: "[Plan Gate] make clean" }),
+  ]);
+  const order = ["(2)</strong>", "python fit.py no", "(2)</strong>", "[Plan Gate] make clean"];
+  let at = -1;
+  for (const part of order) assert.ok((at = text.indexOf(part, at + 1)) > 0, `${part} in its place`);
+  assert.equal(count(text, 'data-testid="inline-approval"'), 1);
+});
+
+test("an open fold shows each answer in full, as its own line does", () => {
+  const permissions = [{ access: "network" as const }, { access: "write" as const, path: "/data/a\u202Eb" }];
+  const approvals = [
+    answer("a1"),
+    answer("a2", { toolName: "permissions", permissions, reason: "These permissions are allowed for the session" }),
+  ];
+  const text = html(ApprovalFold, { locale: "en", approvals, open: true, onToggle: () => {} });
+  const [, id, list] = /<button type="button" id="([^"]+)"[^>]* aria-expanded="true" aria-controls="([^"]+)"/.exec(
+    text,
+  )!;
+  assert.ok(text.includes(`<ul id="${list}" aria-labelledby="${id}" tabindex="0">`), text);
+  for (const a of approvals) assert.ok(text.includes(`<li>${chat([a])}</li>`), a.approvalId);
+  assert.match(text, /reading and writing: <bdi[^>]*>\/data\/a\[U\+202E\]b<\/bdi>/);
+});

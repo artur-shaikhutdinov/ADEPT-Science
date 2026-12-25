@@ -100,3 +100,62 @@ test("harness.approval.list: thread, request time, decision, actor and time of e
   const bySession = await client.request("harness.approval.list", { sessionId: "unknown" }, { projectId });
   assert.deepEqual(bySession.approvals, []);
 });
+
+test("a request that the host answers by itself is never listed as waiting", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-approval-auto-"));
+  const hostDir = path.join(base, "host");
+  const server = new HostServer(hostDir);
+  await server.listen();
+  t.after(async () => {
+    await server.close();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+  });
+  // Only a local client may raise the ceiling.
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  t.after(() => client.close());
+  await client.request("host.config.update", { maxPermissionCeiling: "full", requirePlanGateForMutating: false });
+  await client.request("harness.profile.register", {
+    profile: {
+      id: "acp:approval-mock",
+      name: "Approval Mock ACP",
+      transport: "acp",
+      builtin: false,
+      executable: process.execPath,
+      arguments: [MOCK_ACP_SCRIPT],
+      envRefs: [],
+      tier: "experimental",
+    },
+  });
+  const root = path.join(base, "proj");
+  fs.mkdirSync(root);
+  const { projectId } = await client.request("host.projects.open", { root });
+  const start = async (permissionMode: string) => {
+    const profile = { profileId: "acp:approval-mock", permissionMode, allowUnverifiedAuth: true };
+    return (await client.request("harness.session.start", profile, { projectId })).sessionId as string;
+  };
+  const send = (sessionId: string) =>
+    client.request("harness.turn.send", { sessionId, prompt: "[APPROVAL]", awaitCompletion: true }, { projectId });
+  const lists: string[][] = [];
+  const sub = await client.request("host.inbox.subscribe");
+  client.onStream(sub.streamId, ev => {
+    const { items } = ev.payload as { items: Array<{ payload: { approvalId: string } }> };
+    lists.push(items.map(i => i.payload.approvalId));
+  });
+
+  await send(await start("full"));
+  const [answered] = (await client.request("harness.approval.list", {}, { projectId })).approvals;
+  assert.equal(answered.automatic, "full");
+  assert.ok(lists.length > 0, "the clients are told");
+  assert.deepEqual(lists.flat(), []);
+
+  // One that waits for the user is listed at once, as before.
+  const turn = send(await start("supervised"));
+  for (let i = 0; i < 200 && !lists.at(-1)?.length; i++) await pause(25);
+  const [approvalId] = lists.at(-1)!;
+  assert.ok(approvalId, "listed while it waits");
+  await client.request("harness.approval.decide", { approvalId, decision: "allow-once" }, { projectId });
+  await turn;
+  assert.deepEqual(lists.at(-1), []);
+  const decided = (await client.request("harness.approval.list", {}, { projectId })).approvals.at(-1);
+  assert.deepEqual([decided.approvalId, decided.decision, decided.automatic], [approvalId, "allow-once", undefined]);
+});

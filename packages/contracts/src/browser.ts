@@ -805,6 +805,13 @@ export type ClientApprovalDecision = "allow-once" | "allow-session" | "deny";
 /** How an approval ended, as the journal records it. Only the host revokes one, when nobody may decide it any more. */
 export type ApprovalDecision = ClientApprovalDecision | "revoked";
 
+/** Why the host answered a request by itself: the user had allowed it for the session, or the session has the mode full. */
+export type AutomaticApproval = "session" | "full";
+
+/** The reason that an event gives, or undefined: a decision of the user, and every decision in an older journal. */
+export const automaticApprovalOf = (raw: unknown): AutomaticApproval | undefined =>
+  raw === "session" || raw === "full" ? raw : undefined;
+
 /** What a tool does, in the words of the Agent Client Protocol (`ToolKind`, protocol version 1). */
 export const TOOL_KINDS = [
   "read",
@@ -854,6 +861,8 @@ export type ApprovalHistoryItem = {
   permissionMode: PermissionMode;
   requestedAt?: string;
   decision?: ApprovalDecision;
+  /** Only if the host answered by itself. */
+  automatic?: AutomaticApproval;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;
