@@ -13,6 +13,14 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   saveDataset: (pid: string, q: unknown) => ipcRenderer.invoke("desktop:dataset", pid, q),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),
   setTitleBarTheme: (theme: "dark" | "light") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme),
+  approvalNotice: (notice: unknown) => ipcRenderer.invoke("desktop:approval-notice", notice),
+  onApprovalOpen: (open: (target: unknown) => void) => {
+    const listener = (_event: unknown, target: unknown) => open(target);
+    ipcRenderer.on("desktop:approval-open", listener);
+    return () => {
+      ipcRenderer.removeListener("desktop:approval-open", listener);
+    };
+  },
   setSecret: (envRef: string, value: string) => ipcRenderer.invoke("desktop:secret-set", envRef, value),
   deleteSecret: (envRef: string) => ipcRenderer.invoke("desktop:secret-delete", envRef),
   updateSecurityPolicy: (patch: unknown, expectedRevision?: number) =>

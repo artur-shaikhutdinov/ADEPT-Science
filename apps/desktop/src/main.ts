@@ -1,10 +1,21 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  Notification,
+  protocol,
+  type IpcMainInvokeEvent,
+} from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
+import { APP_USER_MODEL_ID, approvalNotifier, bringToFront, parseApprovalNotice } from "./approval-notice.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
 
 // Must run before `ready`: the renderer is served from adept://app, not file:// (SEC-02, #49).
@@ -12,6 +23,13 @@ protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: APP_SCHE
 
 if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
+}
+
+// Without a packaged build there is no shortcut with this ID; Electron's own default is right then.
+if (process.platform === "win32" && app.isPackaged) {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+  // Electron adds the shortcut on first use, and Windows drops a notification that comes right after it: do it now.
+  void app.whenReady().then(() => Notification.isSupported());
 }
 
 const initialProject = path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"));
@@ -317,6 +335,17 @@ ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "ligh
   } catch {
     // The title bar overlay is not available on every platform; the theme still applies to the page.
   }
+});
+
+const showApprovalNotice = approvalNotifier(Notification, target => {
+  if (!win) return;
+  bringToFront(win);
+  win.webContents.send("desktop:approval-open", target);
+});
+ipcMain.handle("desktop:approval-notice", async (event, raw: unknown) => {
+  assertTrustedSender(event, "approval notice");
+  const notice = parseApprovalNotice(raw);
+  if (!win!.isFocused()) showApprovalNotice(notice);
 });
 
 ipcMain.handle("desktop:secret-set", async (event, envRef: unknown, value: unknown) => {
