@@ -59,10 +59,12 @@ import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
+import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
+import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -224,7 +226,19 @@ function AppInner() {
   const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
   const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
-  const [inbox, setInbox] = React.useState<InboxItem[]>([]);
+  const {
+    inbox,
+    setInbox,
+    inboxLost,
+    waiting: pendingApprovalCount,
+    revealApproval,
+    noticeSwitch,
+  } = useApprovalInbox({
+    locale,
+    projects,
+    open: target => void openApproval(target),
+    decide: click => void decideFromNotice(click),
+  });
   // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
   const [approvalHistory, setApprovalHistory] = React.useState<{
     projectId: string;
@@ -277,7 +291,9 @@ function AppInner() {
   const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
   const [navVersion, setNavVersion] = React.useState(0);
   const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
-  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection } | null>(null);
+  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection; keepThread?: boolean } | null>(
+    null,
+  );
   const [scienceEpoch, setScienceEpoch] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -633,24 +649,30 @@ function AppInner() {
     }
   }, []);
 
-  // One handler for Needs You and the chat card, so both act on the same host approval and are busy together.
+  // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
+  // together. Resolves with the error, if the decision was refused or not sent.
   const decideApproval = React.useCallback(
-    (projectId: string, approvalId: string, decision: ClientApprovalDecision) => {
+    async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
       const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
-      if (!client || approvalBusyRef.current.has(key)) return;
+      if (approvalBusyRef.current.has(key)) return null;
+      if (!client) return t("approval.notSent");
       approvalBusyRef.current.add(key);
       setApprovalBusy(new Set(approvalBusyRef.current));
-      void client
-        .request("harness.approval.decide", { approvalId, decision }, { projectId })
-        .catch(err => setAlert((err as Error).message, projectId))
-        .finally(async () => {
-          await Promise.all([refreshInbox(), refreshApprovals(projectId)]);
-          approvalBusyRef.current.delete(key);
-          setApprovalBusy(new Set(approvalBusyRef.current));
-        });
+      const failed = await client
+        .request("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }, { projectId })
+        .then(
+          () => null,
+          err => (err as Error).message,
+        );
+      if (failed) setAlert(failed, projectId);
+      void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
+        approvalBusyRef.current.delete(key);
+        setApprovalBusy(new Set(approvalBusyRef.current));
+      });
+      return failed;
     },
-    [refreshApprovals, refreshInbox, setAlert],
+    [refreshApprovals, refreshInbox, setAlert, t],
   );
 
   React.useEffect(() => {
@@ -669,7 +691,6 @@ function AppInner() {
     const prefix = `${activeProjectId}::`;
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
-  const pendingApprovalCount = React.useMemo(() => inbox.filter(i => i.kind === "approval").length, [inbox]);
 
   const persistThreadItems = React.useCallback(
     (
@@ -850,6 +871,68 @@ function AppInner() {
     [subscribeToProject, setAlert],
   );
 
+  const showThread = (projectId: string, threadId: string): boolean => {
+    const thread = useAppStore
+      .getState()
+      .getSlice(projectId)
+      .threads.find(th => th.threadId === threadId);
+    if (!thread) return false;
+    useAppStore.getState().setActiveThreadId(projectId, threadId);
+    setStreamItems(thread.items ?? []);
+    return true;
+  };
+
+  /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
+  const openApproval = async (approval: ApprovalTarget) => {
+    const client = clientRef.current;
+    if (!client) return;
+    setViewMode("workspace");
+    setGraphFullscreen(false);
+    if (!approval) return setLeftRailOpen(true);
+    const { projectId, threadId } = approval;
+    try {
+      if (activeProjectRef.current !== projectId || (threadId && !showThread(projectId, threadId))) {
+        const list = await client.request("host.projects.list");
+        applyProjectList(list);
+        if (!list.projects.some(p => p.projectId === projectId)) return;
+        await selectProject(projectId);
+        // The user chose another project while this one was loading.
+        if (activeProjectRef.current !== projectId) return;
+      }
+      const target = selectionRef.current.select({
+        projectId,
+        threadId,
+        objectKind: "thread",
+        objectId: threadId ?? "root",
+        inspectorTab: "evidence",
+        mode: "compact",
+      });
+      setDeskRestore({ target, keepThread: true });
+      setNavVersion(v => v + 1);
+      if (rightIsOverlay) setRightRailOpen(false);
+      if (!threadId || !showThread(projectId, threadId)) {
+        // A request without a chat is only in Needs You.
+        setLeftRailOpen(true);
+        return;
+      }
+      if (leftIsOverlay) setLeftRailOpen(false);
+      // The earlier decisions of the chat stand above the approval and would push it out of view again.
+      await refreshApprovals(projectId);
+      revealApproval();
+    } catch (err) {
+      setAlert((err as Error).message);
+    }
+  };
+
+  /** A button of an approval notification (#111). If the decision did not go through, the user has to see that. */
+  const decideFromNotice = async ({ projectId, threadId, approvalId, decision, reason }: ApprovalClick) => {
+    const failed = await decideApproval(projectId, approvalId, decision, reason);
+    if (!failed) return;
+    void window.adeptDesktop?.approvalFailed?.();
+    await openApproval({ projectId, threadId });
+    setAlert(failed, null);
+  };
+
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
     const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -1018,6 +1101,7 @@ function AppInner() {
         client.onStatus((st, reason) => {
           if (!mounted) return;
           setConnection(st);
+          if (st !== "connected") inboxLost();
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
@@ -2706,6 +2790,7 @@ function AppInner() {
             void handleUpdateHostConfig({ languages: { manuscript: loc } }).catch(() => {});
           }}
           onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
+          approvalNotices={noticeSwitch}
           onProbeHarnesses={handleProbeHarnesses}
           onLoadModels={id => handleLoadModels(id, true)}
           onResetModelHealth={handleResetModelHealth}
@@ -3022,14 +3107,7 @@ function AppInner() {
                           await subscribeToProject(item.projectId);
                         }
                         if (item.kind === "plan") {
-                          if (item.targetThreadId) {
-                            const slice = useAppStore.getState().getSlice(item.projectId);
-                            const targetThread = slice.threads.find(th => th.threadId === item.targetThreadId);
-                            if (targetThread) {
-                              useAppStore.getState().setActiveThreadId(item.projectId, targetThread.threadId);
-                              setStreamItems(targetThread.items ?? []);
-                            }
-                          }
+                          if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
                           return;
                         }
                         setRightRailOpen(true);

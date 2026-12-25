@@ -18,6 +18,53 @@ if (process.env.ADEPT_TEST_CSV)
     filePaths: [process.env.ADEPT_TEST_CSV],
   });
 
+// #111: the suites record OS notifications instead of showing them on the screen of whoever runs them. The app gets
+// this class in place of Electron's: on Windows even creating a real notification adds a shortcut to the Start menu.
+const notices = [];
+globalThis.adeptTestNotification = class extends require("node:events") {
+  static isSupported() {
+    return true;
+  }
+  static handleActivation(report) {
+    this.report = report;
+  }
+  constructor({ title, body, toastXml }) {
+    super();
+    const plain = s => s.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code)).replace(/&amp;/g, "&");
+    const all = pattern => [...(toastXml ?? "").matchAll(pattern)].map(m => m.slice(1).map(plain));
+    this.buttons = all(/<action content="([^"]*)" arguments="([^"]*)"/g);
+    // On Windows the XML replaces title and text.
+    this.text = toastXml ? all(/<text[^>]*>([^<]*)<\/text>/g).flat() : [title, body];
+  }
+  show() {
+    notices.push(this);
+  }
+  close() {
+    this.gone = true;
+  }
+  /** What Electron does when a button is clicked: on Windows it reports it twice. */
+  press(label, reason) {
+    const args = this.buttons.find(([name]) => name === label)[1];
+    const details = { type: "action", arguments: args, userInputs: { reason } };
+    for (let i = 0; i < 2; i++) this.constructor.report(details);
+  }
+};
+const TEST_ELECTRON = "test:electron";
+require("node:module").registerHooks({
+  resolve: (name, context, next) =>
+    name === "electron" && context.parentURL?.endsWith("/dist/main.mjs")
+      ? { url: TEST_ELECTRON, format: "module", shortCircuit: true }
+      : next(name, context),
+  load: (url, context, next) =>
+    url === TEST_ELECTRON
+      ? {
+          format: "module",
+          shortCircuit: true,
+          source: 'export * from "electron"; export const Notification = globalThis.adeptTestNotification;',
+        }
+      : next(url, context),
+});
+
 function controls(action, payload) {
   const byId = id => document.querySelector(`[data-testid="${id}"]`);
   const card = byId("attempt-card-R2");
@@ -200,6 +247,20 @@ function controls(action, payload) {
     runOscillator: byId("btn-run-oscillator")
       ? { disabled: byId("btn-run-oscillator").disabled, reason: byId("btn-run-oscillator").title || null }
       : null,
+    title: document.title,
+    activeThread:
+      document.querySelector('[data-testid^="thread-item-"].active')?.dataset.testid.slice("thread-item-".length) ??
+      null,
+    inlineApprovalOnScreen: (() => {
+      // Seen by the user: not scrolled away behind the composer, and nothing lies over it.
+      const card = byId("inline-approval");
+      const box = card?.getBoundingClientRect();
+      if (!box?.width) return false;
+      return [box.top + 8, box.bottom - 8].every(y => card.contains(document.elementFromPoint(box.left + 24, y)));
+    })(),
+    settingsOpen: !!byId("settings-tab-languages"),
+    // Name and state, as a screen reader says them.
+    noticeSwitch: [byId("settings-approval-notices")].map(el => el && `${el.labels[0]?.textContent}: ${el.checked}`)[0],
     activeProject:
       document.querySelector('[data-testid^="project-item-"].active')?.dataset.testid.slice("project-item-".length) ??
       null,
@@ -523,6 +584,31 @@ async function drive() {
         win.webContents.reload();
         await loaded;
         response = await inPage(win, "state", null);
+      } else if (parsed.action === "windowFocus") {
+        // Whether the window has the focus depends on the computer, so the suite says it, to the page and to the app.
+        const focused = parsed.payload === true;
+        win.isFocused = () => focused;
+        await win.webContents.executeJavaScript(`document.hasFocus = () => ${focused}; null`);
+        response = {};
+      } else if (parsed.action === "minimize") {
+        win.minimize();
+        response = {};
+      } else if (parsed.action === "notices") {
+        response = {
+          notices: notices.map(({ text, buttons }) => ({ text, buttons: buttons.map(([name]) => name) })),
+          gone: notices.map(n => !!n.gone),
+          minimized: win.isMinimized(),
+          title: win.getTitle(),
+        };
+      } else if (parsed.action === "clickNotice") {
+        notices.at(-1).emit("click", {});
+        response = {};
+      } else if (parsed.action === "pressNotice") {
+        notices.at(-1).press(...parsed.payload);
+        response = {};
+      } else if (parsed.action === "lockScreen") {
+        require("electron").powerMonitor.emit(parsed.payload ? "lock-screen" : "unlock-screen");
+        response = {};
       } else if (parsed.action === "rendererMemory") {
         response = {
           kib: app.getAppMetrics().find(m => m.pid === win.webContents.getOSProcessId()).memory.workingSetSize,

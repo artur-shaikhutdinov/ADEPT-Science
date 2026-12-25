@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+function subscribe(channel: string, use: (value: unknown) => void) {
+  const listener = (_event: unknown, value: unknown) => use(value);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
 contextBridge.exposeInMainWorld("adeptDesktop", {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   saveFigure: (format: string, bytes: Uint8Array, metadata: unknown) =>
@@ -13,6 +21,12 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   saveDataset: (pid: string, q: unknown) => ipcRenderer.invoke("desktop:dataset", pid, q),
   pickProject: () => ipcRenderer.invoke("desktop:pick-project"),
   setTitleBarTheme: (theme: "dark" | "light") => ipcRenderer.invoke("desktop:set-titlebar-theme", theme),
+  approvalNotice: (notices: unknown) => ipcRenderer.invoke("desktop:approval-notice", notices),
+  approvalsWaiting: (ids: unknown) => ipcRenderer.invoke("desktop:approvals-waiting", ids),
+  approvalFailed: () => ipcRenderer.invoke("desktop:approval-failed"),
+  onApprovalOpen: (open: (target: unknown) => void) => subscribe("desktop:approval-open", open),
+  onApprovalDecide: (decide: (click: unknown) => void) => subscribe("desktop:approval-decide", decide),
+  onScreenLocked: (locked: (value: unknown) => void) => subscribe("desktop:screen-locked", locked),
   setSecret: (envRef: string, value: string) => ipcRenderer.invoke("desktop:secret-set", envRef, value),
   deleteSecret: (envRef: string) => ipcRenderer.invoke("desktop:secret-delete", envRef),
   updateSecurityPolicy: (patch: unknown, expectedRevision?: number) =>

@@ -79,6 +79,8 @@ type Props = {
   onSetAgentLang: (loc: Locale) => void;
   onSetManuscriptLang: (loc: Locale) => void;
   onToggleTheme: () => void;
+  /** Notifications about approval requests; only the desktop app has them. */
+  approvalNotices?: { on: boolean; onChange: (on: boolean) => void };
   onProbeHarnesses: () => void;
   onLoadModels?: (profileId: string) => void;
   onResetModelHealth?: (profileId: string) => void;
@@ -1314,6 +1316,26 @@ export function SettingsView(props: Props) {
                       <span>{props.theme === "dark" ? t("topbar.themeDark") : t("topbar.themeLight")}</span>
                     </button>
                   </div>
+                  {props.approvalNotices && (
+                    <div className="settings-row">
+                      <div className="settings-row-meta">
+                        <label className="settings-row-title" htmlFor="settings-approval-notices">
+                          {t("settings.approvalNoticesLabel")}
+                        </label>
+                        <span className="settings-row-desc" id="settings-approval-notices-desc">
+                          {t("settings.approvalNoticesDesc")}
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        id="settings-approval-notices"
+                        aria-describedby="settings-approval-notices-desc"
+                        checked={props.approvalNotices.on}
+                        onChange={e => props.approvalNotices?.onChange(e.target.checked)}
+                        data-testid="settings-approval-notices"
+                      />
+                    </div>
+                  )}
                   <div className="settings-row">
                     <div className="settings-row-meta">
                       <span className="settings-row-title">{t("settings.resetLayout")}</span>

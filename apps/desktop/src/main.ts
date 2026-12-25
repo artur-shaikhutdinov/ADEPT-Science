@@ -1,10 +1,33 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  Notification,
+  powerMonitor,
+  protocol,
+  shell,
+  type IpcMainInvokeEvent,
+} from "electron";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
+import {
+  APP_USER_MODEL_ID,
+  ApprovalToasts,
+  bringToFront,
+  parseApprovalNotices,
+  parseTextScale,
+  parseWaiting,
+  PRODUCT_NAME,
+} from "./approval-notice.ts";
+import { portableShortcut } from "./portable-shortcut.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
 
 // Must run before `ready`: the renderer is served from adept://app, not file:// (SEC-02, #49).
@@ -12,6 +35,34 @@ protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: APP_SCHE
 
 if (process.env.ADEPT_PROFILE) {
   app.setPath("userData", process.env.ADEPT_PROFILE);
+}
+
+// Without a packaged build there is no shortcut with this ID; Electron's own default is right then.
+if (process.platform === "win32" && app.isPackaged) {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+  // Electron adds the shortcut on first use, and Windows drops a notification that comes right after it: do it now.
+  void app.whenReady().then(() => {
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+    const programs = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const done =
+      portable &&
+      portableShortcut(
+        {
+          read: file => shell.readShortcutLink(file),
+          update: (file, to) => shell.writeShortcutLink(file, "update", to),
+          exists: fs.existsSync,
+        },
+        path.join(programs, `${PRODUCT_NAME}.lnk`),
+        process.execPath,
+        portable,
+      );
+    Notification.isSupported();
+    if (!done) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (done() || ++tries >= 40) clearInterval(timer);
+    }, 250);
+  });
 }
 
 const initialProject = path.resolve(process.env.ADEPT_PROJECT || path.join(app.getPath("userData"), "research"));
@@ -319,6 +370,57 @@ ipcMain.handle("desktop:set-titlebar-theme", async (event, theme: "dark" | "ligh
   }
 });
 
+const approvalToasts = new ApprovalToasts({
+  Native: Notification,
+  platform: process.platform,
+  open: target => {
+    if (!win) return;
+    bringToFront(win);
+    win.webContents.send("desktop:approval-open", target);
+  },
+  decide: click => win?.webContents.send("desktop:approval-decide", click),
+  unknown: () => win && bringToFront(win),
+});
+/** The text size of Windows' accessibility settings. Larger letters leave less room for the request. */
+const textScale = () =>
+  new Promise<number>(resolve => {
+    if (process.platform !== "win32") return resolve(1);
+    const args = ["query", "HKCU\\Software\\Microsoft\\Accessibility", "/v", "TextScaleFactor"];
+    const reg = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+    execFile(reg, args, { windowsHide: true, timeout: 2000 }, (_error, out) => resolve(parseTextScale(String(out))));
+  });
+ipcMain.handle("desktop:approval-notice", async (event, raw: unknown) => {
+  assertTrustedSender(event, "approval notice");
+  const request = parseApprovalNotices(raw);
+  const scale = await textScale();
+  if (!win || (!approvalToasts.isLocked && win.isFocused())) return;
+  approvalToasts.show(request, scale);
+  // One may have been decided meanwhile.
+  approvalToasts.keep(waitingApprovals);
+});
+let waitingApprovals: string[] = [];
+ipcMain.handle("desktop:approvals-waiting", (event, raw: unknown) => {
+  assertTrustedSender(event, "waiting approvals");
+  waitingApprovals = parseWaiting(raw);
+  approvalToasts.keep(waitingApprovals);
+});
+// A decision from a notification that the host refused: the window comes, with the message.
+ipcMain.handle("desktop:approval-failed", event => {
+  assertTrustedSender(event, "failed approval");
+  bringToFront(win!);
+});
+function setScreenLocked(locked: boolean) {
+  approvalToasts.setLocked(locked);
+  win?.webContents.send("desktop:screen-locked", locked);
+}
+app.once("before-quit", () => approvalToasts.closeAll());
+void app.whenReady().then(() => {
+  if (process.platform === "win32") Notification.handleActivation(details => approvalToasts.activated(details));
+  powerMonitor.on("lock-screen", () => setScreenLocked(true));
+  powerMonitor.on("unlock-screen", () => setScreenLocked(false));
+  if (powerMonitor.getSystemIdleState(60) === "locked") setScreenLocked(true);
+});
+
 ipcMain.handle("desktop:secret-set", async (event, envRef: unknown, value: unknown) => {
   assertTrustedSender(event, "secret-set");
   if (typeof envRef !== "string" || typeof value !== "string") {
@@ -395,6 +497,8 @@ app
       ...(process.platform !== "darwin"
         ? { titleBarOverlay: { color: "#101013", symbolColor: "#f4f4f6", height: 40 } }
         : {}),
+      // Elsewhere the window has the icon of the program.
+      ...(process.platform === "linux" ? { icon: fileURLToPath(new URL("./icon.png", import.meta.url)) } : {}),
       webPreferences: {
         preload,
         sandbox: true,

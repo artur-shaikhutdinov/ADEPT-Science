@@ -22,7 +22,8 @@ module.exports = {
       { target: "nsis", arch: ["x64"] },
       { target: "portable", arch: ["x64"] },
     ],
-    signAndEditExecutable: false,
+    // Windows shows our notifications under the product name and the icon of the .exe, so it must not stay "Electron".
+    icon: "apps/desktop/assets/icon.ico",
   },
   nsis: {
     artifactName: "ADEPT-Science-Setup-${version}-win-x64.${ext}",
@@ -31,12 +32,14 @@ module.exports = {
     artifactName: "ADEPT-Science-${version}-win-x64-portable.${ext}",
   },
   mac: {
+    icon: "apps/desktop/assets/icon-mac.png",
     target: [{ target: "dmg", arch: ["arm64", "x64"] }],
     identity: "-",
     category: "public.app-category.education",
     artifactName: "ADEPT-Science-${version}-macos-${arch}.${ext}",
   },
   linux: {
+    icon: "apps/desktop/assets/icon.png",
     target: [{ target: "AppImage", arch: ["x64"] }],
     category: "Science",
     artifactName: "ADEPT-Science-${version}-linux-x64.${ext}",
