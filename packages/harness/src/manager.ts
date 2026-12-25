@@ -913,10 +913,17 @@ export class HarnessManager {
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
 
+    const planGateIsOn = () => Boolean(this.getPolicy?.().requirePlanGateForMutating);
     const requestApproval = async (req: ApprovalPromptRequest) => {
-      const currentPolicy = this.getPolicy ? this.getPolicy() : null;
-      const blockedByPlanGate =
-        Boolean(currentPolicy?.requirePlanGateForMutating) && !isKnownNonMutating(req) && !activeApprovedPlan;
+      const withoutPlan = planGateIsOn() && !activeApprovedPlan;
+      const blockedByPlanGate = withoutPlan && !isKnownNonMutating(req);
+      // An agent with a lasting permission stops asking, and then the Plan Gate sees none of its later changes. So it gets
+      // one only if the gate had, and still has, nothing to say here. The journal keeps what was decided.
+      const forAgent = (decision: ApprovalDecision): ApprovalDecision => {
+        if (decision !== "allow-session") return decision;
+        const plan = activeApprovedPlan && this.project.plans.get(activeApprovedPlan.planId);
+        return withoutPlan || (planGateIsOn() && plan?.status !== "executing") ? "allow-once" : decision;
+      };
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
@@ -961,7 +968,7 @@ export class HarnessManager {
           approvalId: req.approvalId,
           decision: autoDecision,
         });
-        return autoDecision;
+        return forAgent(autoDecision);
       }
 
       const decisionPromise = new Promise<ApprovalDecision>(resolve => {
@@ -982,7 +989,7 @@ export class HarnessManager {
         ...(req.toolKind ? { toolKind: req.toolKind } : {}),
         summary: effectiveSummary,
       });
-      return await decisionPromise;
+      return forAgent(await decisionPromise);
     };
 
     const textScrubber = new StreamingSecretScrubber(live.secretValues);

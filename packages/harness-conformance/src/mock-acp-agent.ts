@@ -163,17 +163,18 @@ createInterface({ input: process.stdin }).on("line", line => {
         const update = { ...known, sessionUpdate: "tool_call", title: announced };
         send({ method: "session/update", params: { sessionId, update } });
       }
+      const options = [
+        { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+        { optionId: "allow_always", kind: "allow_always", name: "Always allow" },
+        { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+      ];
       send({
         id: reqId,
         method: "session/request_permission",
         params: {
           sessionId,
           toolCall: announced ? { toolCallId: known.toolCallId } : known,
-          options: [
-            { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
-            { optionId: "allow_always", kind: "allow_always", name: "Always allow" },
-            { optionId: "reject_once", kind: "reject_once", name: "Deny" },
-          ],
+          options: prompt.includes("[NO_ONCE]") ? options.slice(1) : options,
         },
       });
       pendingPerm.set(reqId, result => {
