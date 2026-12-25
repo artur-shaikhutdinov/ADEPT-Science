@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
@@ -12,7 +11,8 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
-import { arrayOrNull, field } from "../json-field.ts";
+import { readAgentLines } from "./agent-lines.ts";
+import { arrayOrNull, field, textOf } from "../json-field.ts";
 
 // What this transport reads from a stream-json CLI (Claude Code, Cursor): one JSON packet per stdout line. The shapes
 // differ between CLIs and versions, so nothing is validated up front: each value stays `unknown` and is read with
@@ -79,17 +79,13 @@ export class StreamJsonTransport implements HarnessTransportHandle {
     let stderrText = "";
     let reportedModel: string | null = null;
     let mismatchError: string | undefined;
+    /** Why a message could not be handled. Something is missing then, so the turn ends as failed. */
+    let messageError = "";
     child.stderr?.on("data", (d: Buffer) => {
       stderrText += d.toString("utf8");
     });
 
-    createInterface({ input: child.stdout! }).on("line", line => {
-      let pkt: unknown;
-      try {
-        pkt = JSON.parse(line);
-      } catch {
-        return;
-      }
+    const handle = (pkt: unknown) => {
       opts.onWire("in", pkt);
       const model = field(pkt, "model");
       const messageModel = field(pkt, "message", "model");
@@ -116,7 +112,7 @@ export class StreamJsonTransport implements HarnessTransportHandle {
       const delta =
         field(pkt, "delta", "text") ??
         field(pkt, "event", "delta", "text") ??
-        (type === "assistant" && content ? content.map(c => field(c, "text") || "").join("") : undefined);
+        (type === "assistant" && content ? content.map(c => textOf(field(c, "text") || "")).join("") : undefined);
       const result = field(pkt, "result");
       if (typeof delta === "string" && delta.length > 0) {
         text += delta;
@@ -127,15 +123,26 @@ export class StreamJsonTransport implements HarnessTransportHandle {
       }
       const pktUsage = field(pkt, "usage");
       if (pktUsage) usage = streamJsonUsage(pktUsage);
+    };
+    readAgentLines(child.stdout!, handle, (_message, error) => {
+      messageError ||= error.message;
     });
 
     const [code] = (await once(child, "close")) as [number | null];
     this.activeChild = null;
-    const outcome = mismatchError ? "failed" : this.cancelled ? "cancelled" : code === 0 ? "completed" : "failed";
+    const outcome = mismatchError
+      ? "failed"
+      : this.cancelled
+        ? "cancelled"
+        : code === 0 && !messageError
+          ? "completed"
+          : "failed";
     const error = mismatchError
       ? mismatchError
       : outcome === "failed"
-        ? stderrText.trim() || `Exited with status ${code}`
+        ? code === 0
+          ? messageError
+          : stderrText.trim() || `Exited with status ${code}`
         : undefined;
     const modelSelectionVerified = Boolean(
       !mismatchError && reportedModel && (!opts.model || canonicalModelMatches(opts.model, reportedModel)),

@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawnSync, type ChildProcess } from "node:child_process";
@@ -19,7 +18,8 @@ import {
   type TurnRunOptions,
   type TurnRunResult,
 } from "./types.ts";
-import { arrayOrNull, field, isRecord } from "../json-field.ts";
+import { isNotText, readAgentLines, settleFailedMessage, type PendingRequests } from "./agent-lines.ts";
+import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 
 // What this transport reads from an ACP agent. The agent is a vendor CLI whose output changes between versions, so
 // nothing is validated up front: each value stays `unknown` and is read with `field()` and a typeof check, and a
@@ -94,7 +94,7 @@ export class AcpTransport implements HarnessTransportHandle {
   private child: ChildProcess | null = null;
   private remoteSessionId = "";
   private nextId = 0;
-  private pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
+  private pending: PendingRequests = new Map();
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
   private activeUsage: TokenUsage | undefined;
@@ -102,6 +102,8 @@ export class AcpTransport implements HarnessTransportHandle {
   private readonly toolCalls = new Map<string, ToolCallFacts>();
   private onWireSink: ((dir: "in" | "out", packet: unknown) => void) | null = null;
   private cancelledTurn = false;
+  /** Why a message of this turn could not be handled. Something is missing then, so the turn ends as failed. */
+  private messageError = "";
 
   constructor(executable: string, args: string[], env: NodeJS.ProcessEnv) {
     this.executable = executable;
@@ -113,6 +115,21 @@ export class AcpTransport implements HarnessTransportHandle {
     const full = { jsonrpc: "2.0", ...packet };
     this.onWireSink?.("out", full);
     this.child?.stdin?.write(JSON.stringify(full) + "\n");
+  }
+
+  /** Sends a refusal, which the agent must get even if the wire log cannot be written. */
+  private refuse(packet: AcpOutgoing) {
+    try {
+      this.send(packet);
+    } catch (err) {
+      this.noteMessageError(err as Error);
+      this.child?.stdin?.write(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
+    }
+  }
+
+  private noteMessageError(error: Error) {
+    if (this.activeTurn) this.messageError ||= error.message;
+    else console.error("ACP: " + error.message);
   }
 
   /**
@@ -158,24 +175,18 @@ export class AcpTransport implements HarnessTransportHandle {
     child.stdin?.on("error", abortAll);
     child.stderr?.resume();
 
-    createInterface({ input: child.stdout! }).on("line", line => {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line);
-      } catch {
-        return;
-      }
+    const handle = (raw: unknown) => {
       this.onWireSink?.("in", raw);
       // JSON that is not an object (null, a number, a string, an array) is not a JSON-RPC message: ignore it.
       if (!isRecord(raw)) return;
       const pkt: AcpLine = { id: raw.id, method: raw.method, params: raw.params, result: raw.result, error: raw.error };
       if (pkt.id != null && !pkt.method) {
-        const entry = this.pending.get(Number(pkt.id));
+        const entry = this.pending.get(Number(textOf(pkt.id)));
         if (entry) {
-          this.pending.delete(Number(pkt.id));
+          this.pending.delete(Number(textOf(pkt.id)));
           if (pkt.error) {
-            const code = String(field(pkt.error, "code"));
-            entry.fail(Error(`ACP RPC ${code}: ${String(field(pkt.error, "message") || "").slice(0, 400)}`));
+            const code = textOf(field(pkt.error, "code"));
+            entry.fail(Error(`ACP RPC ${code}: ${textOf(field(pkt.error, "message") || "").slice(0, 400)}`));
           } else {
             entry.ok(pkt.result);
           }
@@ -184,6 +195,10 @@ export class AcpTransport implements HarnessTransportHandle {
       }
       if (!pkt.method) return;
       this.handleNotificationOrRequest(pkt);
+    };
+    readAgentLines(child.stdout!, handle, (message, error) => {
+      this.noteMessageError(error);
+      settleFailedMessage(message, error, this.pending, packet => this.refuse(packet));
     });
 
     await this.request("initialize", {
@@ -199,7 +214,7 @@ export class AcpTransport implements HarnessTransportHandle {
       env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
     }));
     const session = await this.request("session/new", { cwd, mcpServers });
-    this.remoteSessionId = String(field(session, "sessionId") || randomUUID());
+    this.remoteSessionId = textOf(field(session, "sessionId") || randomUUID());
     const initialReported = extractAcpModelId(session);
     let resolvedModel: string | null = initialReported;
     let modelSelectionVerified = Boolean(!model && initialReported);
@@ -289,8 +304,8 @@ export class AcpTransport implements HarnessTransportHandle {
           type: "tool.call",
           sessionId: turn.sessionId,
           turnId: turn.turnId,
-          toolCallId: String(field(upd, "toolCallId") || randomUUID()),
-          name: String(field(upd, "title") || field(upd, "name") || "tool"),
+          toolCallId: textOf(field(upd, "toolCallId") || randomUUID()),
+          name: textOf(field(upd, "title") || field(upd, "name") || "tool"),
           input: field(upd, "rawInput"),
         });
       } else if (kind === "tool_call_update") {
@@ -299,8 +314,8 @@ export class AcpTransport implements HarnessTransportHandle {
           type: "tool.result",
           sessionId: turn.sessionId,
           turnId: turn.turnId,
-          toolCallId: String(field(upd, "toolCallId") || ""),
-          status: String(field(upd, "status") || "updated"),
+          toolCallId: textOf(field(upd, "toolCallId") || ""),
+          status: textOf(field(upd, "status") || "updated"),
           output: field(upd, "rawOutput"),
         });
       } else if (kind === "usage" || field(upd, "usage")) {
@@ -321,18 +336,31 @@ export class AcpTransport implements HarnessTransportHandle {
         return;
       }
       const approvalId = randomUUID();
-      const { kind, title } = this.noteToolCall(field(pkt.params, "toolCall"));
-      const toolName = String(title || field(pkt.params, "toolCall", "kind") || "permission");
-      // The Plan Gate cannot judge a title that is no text. Without a kind it holds the request.
-      const toolKind = title === undefined || typeof title === "string" ? kind : undefined;
-      const summary = String(title || "Agent requested tool permission");
+      const toolCall = field(pkt.params, "toolCall");
+      const options = field(pkt.params, "options");
+      const { kind, title } = this.noteToolCall(toolCall);
+      const malformed =
+        !isRecord(toolCall) ||
+        !arrayOrNull(options) ||
+        [toolCall.toolCallId, toolCall.kind, toolCall.title, title].some(isNotText);
+      const toolName = textOf(title || field(toolCall, "kind") || "permission");
+      // The Plan Gate cannot judge such a request. Without a kind it holds it.
+      const toolKind = malformed ? undefined : kind;
+      const summary = textOf(title || "Agent requested tool permission");
       turn
-        .requestApproval({ approvalId, toolName, ...(toolKind ? { toolKind } : {}), summary, raw: pkt.params })
+        .requestApproval({
+          approvalId,
+          toolName,
+          ...(toolKind ? { toolKind } : {}),
+          summary,
+          ...(malformed ? { malformed } : {}),
+          raw: pkt.params,
+        })
         .then(decision => {
-          this.send({ id: pkt.id, result: mapAcpPermissionOutcome(decision, field(pkt.params, "options")) });
+          this.send({ id: pkt.id, result: mapAcpPermissionOutcome(decision, options) });
         })
         .catch(() => {
-          this.send({ id: pkt.id, result: { outcome: { outcome: "cancelled" } } });
+          this.refuse({ id: pkt.id, result: { outcome: { outcome: "cancelled" } } });
         });
       return;
     }
@@ -340,7 +368,7 @@ export class AcpTransport implements HarnessTransportHandle {
     if (pkt.id != null) {
       this.send({
         id: pkt.id,
-        error: { code: -32601, message: "Client does not support method " + String(pkt.method) },
+        error: { code: -32601, message: "Client does not support method " + textOf(pkt.method) },
       });
     }
   }
@@ -352,25 +380,33 @@ export class AcpTransport implements HarnessTransportHandle {
     this.activeUsage = undefined;
     this.toolCalls.clear();
     this.cancelledTurn = false;
+    this.messageError = "";
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
     try {
       const res = await this.request("session/prompt", {
         sessionId: this.remoteSessionId,
         prompt: [{ type: "text", text: opts.prompt }],
       });
-      const stopReason = String(field(res, "stopReason") || "end_turn");
+      const stopReason = textOf(field(res, "stopReason") || "end_turn");
       const usage = field(res, "usage");
       if (usage && !this.activeUsage) this.activeUsage = acpUsage(usage);
       const cancelled = this.cancelledTurn || ["cancelled", "canceled", "interrupted"].includes(stopReason);
-      const outcome = cancelled ? "cancelled" : "completed";
+      const error = cancelled ? "" : this.messageError;
+      const outcome = cancelled ? "cancelled" : error ? "failed" : "completed";
       opts.onEvent({
         type: "turn.completed",
         sessionId: opts.sessionId,
         turnId: opts.turnId,
         outcome,
         text: this.activeText,
+        ...(error ? { error } : {}),
       });
-      return { outcome, text: this.activeText, ...(this.activeUsage ? { usage: this.activeUsage } : {}) };
+      return {
+        outcome,
+        text: this.activeText,
+        ...(this.activeUsage ? { usage: this.activeUsage } : {}),
+        ...(error ? { error } : {}),
+      };
     } catch (err) {
       const outcome = this.cancelledTurn ? "cancelled" : "failed";
       const message = (err as Error).message;
