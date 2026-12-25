@@ -97,7 +97,8 @@ export function projectsHandlers(host: ProjectsHost) {
         rt.project.assertHealthy();
         return rt.project.summary();
       },
-      "project.export": ({ p, projectId }) => {
+      "project.export": ({ conn, p, projectId }) => {
+        if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
         const rt = host.requireProject(projectId);
         rt.project.assertHealthy();
         const dest = String(p.dest || "");
