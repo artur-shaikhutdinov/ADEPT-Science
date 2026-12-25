@@ -2,7 +2,6 @@ import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
-  PERMISSION_RANK,
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type ClientOutboxEntry,
@@ -66,6 +65,14 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
+import {
+  composerMode,
+  UNKNOWN_PERMISSION,
+  withChoice,
+  withoutHost,
+  withSettings,
+  type ComposerPermission,
+} from "./lib/composerPermission.ts";
 import { HostStateOrder } from "./lib/hostState.ts";
 import {
   ScientificSelectionManager,
@@ -311,7 +318,8 @@ function AppInner() {
     return last?.speed || readSaved("adept.speed", "standard");
   });
   const [mode, setMode] = React.useState<ComposerMode>("research");
-  const [permissionMode, setPermissionMode] = React.useState<PermissionMode>("supervised");
+  const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
+  const permissionMode = composerMode(composerPermission);
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
   const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
@@ -437,12 +445,7 @@ function AppInner() {
       setHostConfig(cfg);
       if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
       setReviewerModelPin(cfg.reviewerModelPin ?? "");
-      setPermissionMode(prev => {
-        if (PERMISSION_RANK[prev] > PERMISSION_RANK[cfg.maxPermissionCeiling]) {
-          return cfg.maxPermissionCeiling;
-        }
-        return prev;
-      });
+      setComposerPermission(prev => withSettings(prev, cfg));
     },
     [hostOrder],
   );
@@ -1113,6 +1116,7 @@ function AppInner() {
           if (st !== "connected") {
             inboxLost();
             hostOrder.connectionLost();
+            setComposerPermission(withoutHost);
           }
           setConnectionError(st === "connected" ? "" : reason || "");
         });
@@ -1212,7 +1216,14 @@ function AppInner() {
             client.request<InboxState>("host.inbox.subscribe"),
             client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"),
             client.request("project.notebook").catch(() => []),
-            client.request<HostConfigSubscribeResult>("host.config.subscribe").catch(() => null),
+            client
+              .request<HostConfigSubscribeResult>("host.config.subscribe")
+              .then(sub => {
+                // Now, not after the slower answers: until then the composer does not know the ceiling.
+                applyHostConfig(sub.config, connection);
+                return sub;
+              })
+              .catch(() => null),
             client.request<KeychainStatus>("keychain.status").catch(() => null),
             client
               .request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>("harness.diagnostics.list")
@@ -1229,8 +1240,7 @@ function AppInner() {
 
           // Idempotent one-time migration of legacy localStorage reviewer/language prefs to HostConfig
           if (cfgSub?.config) {
-            let activeCfg = cfgSub.config;
-            if (!activeCfg.meta.migratedFromLocalStorageAt) {
+            if (!cfgSub.config.meta.migratedFromLocalStorageAt) {
               try {
                 const legacyRev = window.localStorage.getItem("adept.reviewerHarness");
                 const legacyPin = window.localStorage.getItem("adept.reviewerModelPin");
@@ -1242,15 +1252,12 @@ function AppInner() {
                       ...(legacyPin !== null ? { reviewerModelPin: legacyPin || null } : {}),
                     },
                   );
-                  if (mig?.config) activeCfg = mig.config;
+                  if (mig?.config) applyHostConfig(mig.config, connection);
                 }
                 window.localStorage.removeItem("adept.reviewerHarness");
                 window.localStorage.removeItem("adept.reviewerModelPin");
               } catch {}
             }
-            applyHostConfig(activeCfg, connection);
-            // Of the newest settings, which may have come during the wait, for example with a lower ceiling.
-            setPermissionMode((hostConfigRef.current ?? activeCfg).defaultPermissionMode);
           } else if (profs.length > 1 && !profs.some(p => p.id === reviewerHarness)) {
             setReviewerHarness(profs[1].id);
           }
@@ -3188,7 +3195,7 @@ function AppInner() {
                   speed={speed}
                   mode={mode}
                   permissionMode={permissionMode}
-                  maxPermissionCeiling={hostConfig?.maxPermissionCeiling ?? "supervised"}
+                  maxPermissionCeiling={composerPermission.ceiling ?? "supervised"}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
                   agreePlanFirst={agreePlanFirst}
                   onToggleAgreePlanFirst={setAgreePlanFirst}
@@ -3245,9 +3252,7 @@ function AppInner() {
                     } catch {}
                   }}
                   onChangeMode={setMode}
-                  onChangePermissionMode={p => {
-                    setPermissionMode(p);
-                  }}
+                  onChangePermissionMode={p => setComposerPermission(prev => withChoice(prev, p))}
                   onChangePrompt={setPrompt}
                   onStashDraft={() => {
                     const pid = activeProjectRef.current;
