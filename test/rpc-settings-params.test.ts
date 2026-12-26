@@ -278,6 +278,12 @@ test("harness.profile.*: what the window, the CLI and the tests send, and odd in
     ["checkVersion", { profileId: id, checkVersion: "no" }, undefined, "INVALID_REQUEST"],
     ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
+  await check("harness.profile.revokeGrant", [
+    ["web", { profileId: id }, undefined, "ok"],
+    ["no such agent", { profileId: "none" }, undefined, "ok"],
+    ["no profile", {}, undefined, "INVALID_REQUEST"],
+    ["a list", { profileId: [id] }, undefined, "INVALID_REQUEST"],
+  ]);
   await check("harness.profile.remove", [
     ["built-in", { profileId: "codex" }, undefined, "INVALID_REQUEST"],
     ["empty", { profileId: "" }, undefined, "ok"],

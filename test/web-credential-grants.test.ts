@@ -153,6 +153,36 @@ test("the settings say why an agent gets no keys, show its command, and offer th
   }
 });
 
+test("an approval can be taken back wherever there is one, also without the desktop app", t => {
+  const names = { en: "Revoke the access of Mine to its keys", ru: "Отозвать доступ агента Mine к ключам" };
+  const labels = { en: "Revoke", ru: "Отозвать" };
+  const grant = { envRefs: ["MY_KEY"], executableDigest: null, argumentsDigest: null, grantedAt: "x" };
+  for (const locale of ["en", "ru"] as const) {
+    const button = `<button type="button" class="ghost" aria-label="${names[locale]}">${labels[locale]}</button>`;
+    const revoked: string[] = [];
+    const drawn = (grants: object, checked?: CredentialGrantCheck, isDesktop = true) =>
+      page(t, locale, checked, {
+        isDesktop,
+        hostConfig: { meta: { revision: 1 }, profileCredentialGrants: grants },
+        onRevokeGrant: (id: string) => revoked.push(id),
+      });
+    const mine = { "acp:mine": grant };
+    // Also when it no longer fits, when it cannot be given again, and before the host has judged it.
+    for (const checked of [check(null), check("arguments"), check("executable-unchecked"), undefined]) {
+      for (const isDesktop of [true, false]) {
+        const { row, press } = drawn(mine, checked, isDesktop);
+        assert.ok(row.includes(button), row);
+        press(labels[locale]);
+        assert.deepEqual(revoked.splice(0), ["acp:mine"]);
+      }
+    }
+    for (const grants of [{}, { "acp:keyless": grant }]) {
+      const { html } = drawn(grants, check("missing"));
+      assert.ok(!html.includes(labels[locale] + "<"));
+    }
+  }
+});
+
 test("a command that would look like another one is shown with a mark for each such character", t => {
   const args = ["safe.mjs\u202e sjm.live", "a  b", "x\ny", "z\u200b"];
   const { row } = page(t, "en", { ...check("missing"), arguments: args });

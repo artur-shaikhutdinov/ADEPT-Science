@@ -382,6 +382,11 @@ export const rpcMethods = {
     errors: [],
   }),
   "harness.profile.remove": returns<{ removed: boolean }>()({ params: z.object({ profileId }), errors: [] }),
+  /**
+   * Ends the approval of the keys of an agent; false when there was none. It only takes away, so every client may call it.
+   * Giving an approval is `host.config.update`, only for a client on this computer.
+   */
+  "harness.profile.revokeGrant": returns<{ revoked: boolean }>()({ params: z.object({ profileId }), errors: [] }),
   /** One result for `profileId`, `results` of all agents without it. */
   "harness.profile.probe": returns<HarnessProbeResult | { results: HarnessProbeResult[] }>()({
     params: z.object({

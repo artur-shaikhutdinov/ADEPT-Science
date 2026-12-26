@@ -489,6 +489,7 @@
   "settings.customAcpGrantsDesc": "Custom ACP harnesses only receive credentials explicitly granted for their current executable and arguments.",
   "settings.grantAccess": "Grant access",
   "settings.revokeAccess": "Revoke",
+  "settings.revokeAccessOf": "Revoke the access of {agent} to its keys",
   "settings.grantDigestMismatch": "Executable changed — re-approval required",
   "settings.grantProgramUnknown": "Approved without a check of its executable — re-approval required",
   "settings.grantProgramUnchecked": "Executable is missing, cannot be read or is over 256 MB — it cannot be approved",

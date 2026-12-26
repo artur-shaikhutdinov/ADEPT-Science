@@ -489,6 +489,7 @@
   "settings.customAcpGrantsDesc": "Пользовательские ACP-профили получают только явно одобренные секреты для текущих исполняемого файла и аргументов.",
   "settings.grantAccess": "Выдать доступ",
   "settings.revokeAccess": "Отозвать",
+  "settings.revokeAccessOf": "Отозвать доступ агента {agent} к ключам",
   "settings.grantDigestMismatch": "Исполняемый файл изменился — нужно повторное одобрение",
   "settings.grantProgramUnknown": "Одобрено без проверки исполняемого файла — нужно повторное одобрение",
   "settings.grantProgramUnchecked": "Исполняемый файл не найден, не читается или больше 256 МБ — одобрить его нельзя",

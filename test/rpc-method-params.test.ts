@@ -370,6 +370,11 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["profileId", { profileId: ["acp:x"] }, /profileId is required/],
     ["built-in", { profileId: "codex" }, /Cannot remove built-in profile/],
   ],
+  "harness.profile.revokeGrant": () => [
+    ...NO_OBJECT,
+    ["no profile", {}, /profileId is required/],
+    ["profileId", { profileId: ["acp:x"] }, /profileId is required/],
+  ],
   "harness.profile.probe": () => [
     ...NO_OBJECT,
     ["profileId", { profileId: ["codex"] }, /profileId must be a string/],

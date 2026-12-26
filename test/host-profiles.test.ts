@@ -1105,6 +1105,30 @@ test("the approval of the keys ends with its agent, or when another command take
     }
   }
 
+  // The user takes it back and keeps the agent. Every window learns it, and the second one to ask finds none.
+  for (const client of [clients.ipc, clients.ws]) {
+    await register(profileId, agent);
+    await approve(profileId);
+    told();
+    const { revision } = saved().meta;
+    const revoke = (id: string) => call("harness.profile.revokeGrant", { profileId: id }, undefined, client);
+    for (const id of ["codex", "acp:none", "", "__proto__", "toString"]) {
+      assert.deepEqual(await revoke(id), { revoked: false });
+    }
+    const answers = await Promise.all([revoke(profileId), revoke(profileId)]);
+    assert.deepEqual(answers, [{ revoked: true }, { revoked: false }]);
+    assert.deepEqual([told(), granted(), saved().meta.revision], [[["acp:other"]], ["acp:other"], revision + 1]);
+    assert.equal((await grantCheck(profileId)).problem, "missing");
+    assert.equal((await list({ refresh: true })).status, "auth_required");
+    // Giving it back is not for a client over WebSocket.
+    const patch = { profileCredentialGrants: { [profileId]: saved().profileCredentialGrants["acp:other"] } };
+    await assert.rejects(
+      call("host.config.update", { patch }, undefined, clients.ws),
+      (err: ServiceError) => err.failure.code === "UNAUTHORIZED",
+    );
+    assert.deepEqual(granted(), ["acp:other"]);
+  }
+
   // An approval that an older version has left behind does not count for the agent that takes the ID.
   const { profileCredentialGrants } = saved();
   await call("host.config.update", {
@@ -1125,9 +1149,69 @@ test("the approval of the keys ends with its agent, or when another command take
   const failed = ["SERVICE_ERROR", "The disk is full"];
   const taken = { id: "acp:other", name: "Taken", executable: process.execPath, arguments: ["--x"], envRefs: [] };
   assert.deepEqual(await refused("harness.profile.remove", { profileId: "acp:other" }), failed);
+  assert.deepEqual(await refused("harness.profile.revokeGrant", { profileId: "acp:other" }), failed);
   assert.deepEqual(await refused("harness.profile.register", { profile: taken }), failed);
   failing.mock.restore();
   syncBuiltinESMExports();
   const kept = await grantCheck("acp:other");
   assert.deepEqual([kept.problem, kept.arguments], [null, agent.arguments]);
+});
+
+test("a revoked approval leaves a running session, the models and the checks as a change of the command does", async t => {
+  const host = await modelsHost(t);
+  const { dir, keychain, profileId, list, cached, call, register, approve, clients, projectId, harness, diagnostics } =
+    host;
+  keychain.set("MODEL_KEY", "the-key");
+  const { diagnostics: checks } = host.server as unknown as { diagnostics: HarnessDiagnosticsStore };
+  checks.recordConformance({
+    profileId,
+    cliVersion: null,
+    executablePath: null,
+    executableDigest: null,
+    transport: "acp",
+    accountKey: "default",
+    passed: true,
+    checks: [],
+  });
+  const agent = { arguments: [path.join(dir, "models-agent.mjs")], envRefs: ["MODEL_KEY"] };
+  const start = () => call("harness.session.start", { profileId, allowUnverifiedAuth: true }, projectId);
+  const configs: { [client: string]: HostConfig[] } = { ipc: [], ws: [] };
+  for (const [name, client] of Object.entries(clients)) {
+    client.onAnyEvent(ev => {
+      if (ev.topic === "host.config.changed") configs[name]!.push(ev.payload as HostConfig);
+    });
+    await call("host.config.subscribe", {}, undefined, client);
+  }
+  /** What is left of the agent when its approval has ended in this way. */
+  const after = async (end: () => Promise<unknown>) => {
+    await register(profileId, agent);
+    await approve(profileId);
+    await list({ refresh: true });
+    const { sessionId } = await start();
+    const before = { models: await cached(), checks: await diagnostics() };
+    for (const seen of Object.values(configs)) seen.length = 0;
+    await end();
+    await call("host.config.get", {}, undefined, clients.ws);
+    assert.deepEqual(configs.ipc!.length, 1);
+    assert.deepEqual(configs.ws, configs.ipc, "both windows have the same settings");
+    const session = harness.listSessions().find(s => s.sessionId === sessionId)!;
+    const left = {
+      running: session.live,
+      models: (await cached())[profileId],
+      kept: { models: await cached(), checks: await diagnostics() },
+      start: await start().then(
+        () => "started",
+        (err: ServiceError) => (err.failure.details as { grantProblem: string }).grantProblem,
+      ),
+    };
+    assert.deepEqual(left.kept, before);
+    assert.equal(labels(left.models)[3], "the-key");
+    await harness.closeSession(sessionId);
+    return [left.running, left.start];
+  };
+  const changed = await after(() => register(profileId, { ...agent, arguments: [...agent.arguments, "--x"] }));
+  assert.deepEqual(changed, [true, "missing"]);
+  for (const client of [clients.ipc, clients.ws]) {
+    assert.deepEqual(await after(() => call("harness.profile.revokeGrant", { profileId }, undefined, client)), changed);
+  }
 });
