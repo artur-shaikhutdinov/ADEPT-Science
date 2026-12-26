@@ -102,8 +102,6 @@ test("the name and the params decide between the two generations of manuscripts,
   for (const { name, call, refused } of [ipc, ws]) {
     // Documents, whatever the params.
     for (const method of [
-      "library.nope",
-      "library.search.more",
       "publication.nope",
       "publication.",
       "manuscript.document.nope",
@@ -153,6 +151,8 @@ test("the name and the params decide between the two generations of manuscripts,
     }
     for (const method of [
       "library",
+      "library.nope",
+      "library.search.more",
       "citation",
       "publication",
       "manuscript",

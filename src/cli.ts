@@ -9,6 +9,7 @@ import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/s
 import type { RpcParams } from "../apps/server/src/rpc-params.ts";
 import {
   validateEnvRef,
+  type CitationCheck,
   type CustomAcpProfileInput,
   type HostConfigPatch,
   type LogStreamName,
@@ -208,7 +209,12 @@ async function runCommand(cmd: string, args: string[]) {
       const source = await client.request("citation.get", { citationId }, { projectId });
       return await client.request(
         "citation.verify",
-        { citationId, expectedRevision: source.revision, provider: provider ?? (source.doi ? "Crossref" : "arXiv") },
+        {
+          citationId,
+          expectedRevision: source.revision,
+          // The host refuses another name.
+          provider: (provider as CitationCheck["provider"]) ?? (source.doi ? "Crossref" : "arXiv"),
+        },
         { projectId },
       );
     }

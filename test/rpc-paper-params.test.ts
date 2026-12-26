@@ -162,19 +162,19 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
     ["the form of the window", create({}, { authors: "", year: "", doi: "", arxiv: "" }), 1],
     ["an entry of a BibTeX file", create({}, { ...whole, resolvedBibTeX: "@article{x}" }), 1],
     ["another revision", create({ expectedRevision: 1 }), conflict],
-    ["no revision", create({ expectedRevision: undefined }), conflict],
-    ["a revision as text", create({ expectedRevision: "0" }), conflict],
-    ["no source ID", create({ citationId: undefined }), "SERVICE_ERROR"],
-    ["a source ID with a space", create({ citationId: "a b" }), "SERVICE_ERROR"],
-    ["no source", create({ source: undefined }), "SERVICE_ERROR"],
-    ["a source that is null", create({ source: null }), "SERVICE_ERROR"],
-    ["an empty title", create({}, { title: "" }), "SERVICE_ERROR"],
-    ["a year that is a number", create({}, { year: 2020 }), "SERVICE_ERROR"],
-    ["a DOI that is null", create({}, { doi: null }), "SERVICE_ERROR"],
-    ["an unknown field of the source", create({}, { publisher: "P" }), "SERVICE_ERROR"],
+    ["no revision", create({ expectedRevision: undefined }), refused],
+    ["a revision as text", create({ expectedRevision: "0" }), refused],
+    ["no source ID", create({ citationId: undefined }), refused],
+    ["a source ID with a space", create({ citationId: "a b" }), refused],
+    ["no source", create({ source: undefined }), refused],
+    ["a source that is null", create({ source: null }), refused],
+    ["an empty title", create({}, { title: "" }), refused],
+    ["a year that is a number", create({}, { year: 2020 }), refused],
+    ["a DOI that is null", create({}, { doi: null }), refused],
+    ["an unknown field of the source", create({}, { publisher: "P" }), refused],
     ["the DOI of another source", create({}, { doi: "https://doi.org/10.0000/S" }), conflict],
-    ["an unknown field", create({ note: "read it" }), 1],
-    ...noObject("SERVICE_ERROR"),
+    ["an unknown field", create({ note: "read it" }), refused],
+    ...noObject(refused),
   ];
   const revision = (c: { revision: number }) => c.revision;
   await check(ws, "citation.create", rows, revision);
@@ -207,11 +207,11 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
     [
       ["another title", next({ source: { ...SOURCE, title: "New" } }), 3],
       ["an old revision", next({ expectedRevision: 1 }), conflict],
-      ["no revision", next({ expectedRevision: undefined }), conflict],
+      ["no revision", next({ expectedRevision: undefined }), refused],
       ["an unknown source", next({ citationId: "none" }), conflict],
-      ["no source", next({ source: undefined }), "SERVICE_ERROR"],
-      ["an unknown field", next({ locator: "p. 6" }), 4],
-      ...noObject("SERVICE_ERROR"),
+      ["no source", next({ source: undefined }), refused],
+      ["an unknown field", next({ locator: "p. 6" }), refused],
+      ...noObject(refused),
     ],
     c => (head = c.revision),
   );
@@ -225,13 +225,13 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
       ["a page", reading(), ["p. 7"]],
       ["a place with spaces around it", reading({ locator: " §5 " }), ["p. 7", "§5"]],
       ["an old revision", reading({ expectedRevision: 1 }), conflict],
-      ["an empty place", reading({ locator: " " }), "SERVICE_ERROR"],
-      ["no place", reading({ locator: undefined }), "SERVICE_ERROR"],
-      ["a page that is a number", reading({ locator: 7 }), "SERVICE_ERROR"],
+      ["an empty place", reading({ locator: " " }), refused],
+      ["no place", reading({ locator: undefined }), refused],
+      ["a page that is a number", reading({ locator: 7 }), refused],
       ["an unknown source", reading({ citationId: "none" }), conflict],
-      // The source in it is not saved.
-      ["the source too", reading({ locator: "p. 8", source: { ...SOURCE, title: "Other" } }), ["p. 7", "§5", "p. 8"]],
-      ...noObject("SERVICE_ERROR"),
+      // It would not be saved.
+      ["the source too", reading({ locator: "p. 8", source: { ...SOURCE, title: "Other" } }), refused],
+      ...noObject(refused),
     ],
     c => ((head = c.revision), c.read),
   );
@@ -240,24 +240,23 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
 
 test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.search: what is read", async t => {
   const { ws } = await paperHost(t);
-  const named = (missing: string): Outcome[] => [
+  const named = (missing: unknown): Outcome[] => [
     ["an unknown source", { citationId: "none" }, missing],
-    ["no source", {}, "SERVICE_ERROR"],
-    ["a source that is a number", { citationId: 5 }, "SERVICE_ERROR"],
-    ["a source ID with a slash", { citationId: "a/b" }, "SERVICE_ERROR"],
-    ...noObject("SERVICE_ERROR"),
+    ["no source", {}, refused],
+    ["a source that is a number", { citationId: 5 }, refused],
+    ["a source ID with a slash", { citationId: "a/b" }, refused],
+    ...noObject(refused),
   ];
   const id: Outcome[] = [
     ["the ID", { citationId: "s" }, 2],
     ["more than the ID", { citationId: "s", expectedRevision: 0, source: SOURCE }, 2],
   ];
   await check(ws, "citation.get", [...id, ...named(refused)], c => c.revision);
-  await check(ws, "citation.history", [...id, ...named(0 as unknown as string)], list => list.length);
+  await check(ws, "citation.history", [...id, ...named(0)], list => list.length);
 
   // A search without a limit gives a list, with a limit a page.
   const show = (found: { total?: number }) => (Array.isArray(found) ? `list of ${found.length}` : found.total);
   for (const method of ["library.search", "citation.list"]) {
-    const page = (code: string) => (method === "library.search" ? refused : code);
     await check(
       ws,
       method,
@@ -266,33 +265,33 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
         ["the page of the window", { search: "", offset: 0, limit: 25 }, 1],
         ["what the editor completes", { search: "sour", limit: 25 }, 1],
         ["a search", { search: "none" }, "list of 0"],
-        ["a search that is null", { search: null }, "list of 1"],
-        ["a search with a number", { search: 5 }, "list of 0"],
+        ["a search that is null", { search: null }, refused],
+        ["a search with a number", { search: 5 }, refused],
         ["an offset without a limit", { offset: 3 }, "list of 1"],
-        ["an unknown field without a limit", { serch: "none" }, "list of 1"],
-        ["a long search without a limit", { search: "x".repeat(513) }, "list of 0"],
-        ["a limit that is null", { limit: null }, page("SERVICE_ERROR")],
-        ["a limit as text", { limit: "25" }, page("SERVICE_ERROR")],
-        ["a limit of 0", { limit: 0 }, page("SERVICE_ERROR")],
-        ["a limit of 101", { limit: 101 }, page("SERVICE_ERROR")],
-        ["a negative offset", { limit: 1, offset: -1 }, page("SERVICE_ERROR")],
-        ["a long search", { search: "x".repeat(513), limit: 1 }, page("SERVICE_ERROR")],
-        ["a search that is null, with a limit", { search: null, limit: 1 }, page("SERVICE_ERROR")],
-        ["an unknown field", { limit: 1, serch: "none" }, page("SERVICE_ERROR")],
-        // A text has a `search` of its own, a function that finds nothing.
-        ["params that are a text", "x", "list of 0"],
-        ["params that are a list", [], "list of 1"],
+        ["an unknown field without a limit", { serch: "none" }, refused],
+        ["a long search without a limit", { search: "x".repeat(513) }, refused],
+        ["a limit that is null", { limit: null }, refused],
+        ["a limit as text", { limit: "25" }, refused],
+        ["a limit of 0", { limit: 0 }, refused],
+        ["a limit of 101", { limit: 101 }, refused],
+        ["a negative offset", { limit: 1, offset: -1 }, refused],
+        ["a long search", { search: "x".repeat(513), limit: 1 }, refused],
+        ["a search that is null, with a limit", { search: null, limit: 1 }, refused],
+        ["an unknown field", { limit: 1, serch: "none" }, refused],
+        ...noObject(refused),
       ],
       show,
     );
   }
-  await check(ws, "library.search", [["the request ID of a change", {}, "REQUEST_ID_REUSED"]], show, {
-    requestId: "source",
-  });
+  await check(ws, "library.search", [["the request ID of a change", {}, "list of 1"]], show, { requestId: "source" });
   await check(
     ws,
     "citation.exportBibTeX",
-    [["nothing", {}, 1], ["a selection, which the export does not have", { search: "none" }, 1], ...noObject(1)],
+    [
+      ["nothing", {}, 1],
+      ["a selection, which the export does not have", { search: "none" }, refused],
+      ...noObject(refused),
+    ],
     text => text.match(/^@/gm).length,
   );
   await check(
@@ -301,10 +300,10 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
     [
       ["a file", { text: "@article{x, title={T}, year={2020}}" }, ["x"]],
       ["an empty file", { text: "" }, []],
-      ["no text", {}, "SERVICE_ERROR"],
-      ["a list of texts", { text: ["@article{x, title={T}}"] }, "SERVICE_ERROR"],
-      ["more than 4 000 000 characters", { text: " ".repeat(4_000_001) }, "SERVICE_ERROR"],
-      ...noObject("SERVICE_ERROR"),
+      ["no text", {}, refused],
+      ["a list of texts", { text: ["@article{x, title={T}}"] }, refused],
+      ["more than 4 000 000 characters", { text: " ".repeat(4_000_001) }, refused],
+      ...noObject(refused),
     ],
     list => list.map((c: { citeKey: string }) => c.citeKey),
   );
@@ -313,7 +312,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
     ["another provider", { citationId: "s", expectedRevision: 2, provider: "crossref" }, refused],
     ["a revision as text", { citationId: "s", expectedRevision: "2", provider: "arXiv" }, refused],
     ["an unknown field", { citationId: "s", expectedRevision: 2, provider: "arXiv", id: "x" }, refused],
-    ["a source ID with a slash", { citationId: "a/b", expectedRevision: 2, provider: "arXiv" }, "SERVICE_ERROR"],
+    ["a source ID with a slash", { citationId: "a/b", expectedRevision: 2, provider: "arXiv" }, refused],
     ["an unknown source", { citationId: "none", expectedRevision: 2, provider: "arXiv" }, refused],
     ["an old revision", { citationId: "s", expectedRevision: 1, provider: "arXiv" }, refused],
     // It has no arXiv ID, so nothing is asked.
@@ -334,14 +333,14 @@ test("library.attachment.*: which PDF", async t => {
       ["what the desktop app and the CLI send", input, "s"],
       ["a folder", { ...input, file: base }, "SERVICE_ERROR"],
       ["a file that is not there", { ...input, file: file + "x" }, "SERVICE_ERROR"],
-      ["no file", { ...input, file: undefined }, "SERVICE_ERROR"],
-      ["a file that is a number", { ...input, file: 5 }, "SERVICE_ERROR"],
+      ["no file", { ...input, file: undefined }, refused],
+      ["a file that is a number", { ...input, file: 5 }, refused],
       ["an old revision", { ...input, expectedRevision: 1 }, conflict],
-      ["a revision as text", { ...input, expectedRevision: "2" }, "SERVICE_ERROR"],
-      ["no source", { ...input, citationId: undefined }, "SERVICE_ERROR"],
+      ["a revision as text", { ...input, expectedRevision: "2" }, refused],
+      ["no source", { ...input, citationId: undefined }, refused],
       ["an unknown source", { ...input, citationId: "none" }, refused],
-      ["an unknown field", { ...input, title: "The PDF" }, "s"],
-      ...noObject("SERVICE_ERROR"),
+      ["an unknown field", { ...input, title: "The PDF" }, refused],
+      ...noObject(refused),
     ],
     record => record.citationId,
   );
@@ -357,9 +356,9 @@ test("library.attachment.*: which PDF", async t => {
     [
       ...ofSource(1),
       ["an unknown source", { citationId: "none" }, 0],
-      ["no source", {}, 0],
-      ["a source that is a number", { citationId: 5 }, 0],
-      ...noObject(0),
+      ["no source", {}, refused],
+      ["a source that is a number", { citationId: 5 }, refused],
+      ...noObject(refused),
     ],
     list => list.length,
   );
@@ -370,30 +369,32 @@ test("library.attachment.*: which PDF", async t => {
       ...ofSource(null),
       ["the page of the window", { citationId: "s", start: 0 }, null],
       ["a start that is null", { citationId: "s", start: null }, null],
-      ["a start as text", { citationId: "s", start: "0" }, "SERVICE_ERROR"],
-      ["a negative start", { citationId: "s", start: -1 }, "SERVICE_ERROR"],
-      ["no source", {}, null],
-      ...noObject(null),
+      ["a start as text", { citationId: "s", start: "0" }, refused],
+      ["a negative start", { citationId: "s", start: -1 }, refused],
+      ["no source", {}, refused],
+      ...noObject(refused),
     ],
     page => page.next,
   );
-  const unknown = "SERVICE_ERROR";
   const named = (first: unknown): Outcome[] => [
     ["what the window sends", { attachmentId, pdfDigest, offset: 0 }, first],
     ["the whole record", record, first],
     ["an offset that is null", { attachmentId, pdfDigest, offset: null }, first],
-    ["an offset as text", { attachmentId, pdfDigest, offset: "0" }, "SERVICE_ERROR"],
-    ["an offset after the end", { attachmentId, pdfDigest, offset: size + 1 }, "SERVICE_ERROR"],
-    ["another digest", { attachmentId, pdfDigest: "0".repeat(64) }, unknown],
-    ["no digest", { attachmentId }, unknown],
-    ["no attachment", { pdfDigest }, unknown],
-    ["nothing", {}, unknown],
-    ...noObject(unknown),
+    ["another digest", { attachmentId, pdfDigest: "0".repeat(64) }, "SERVICE_ERROR"],
+    ["no digest", { attachmentId }, refused],
+    ["no attachment", { pdfDigest }, refused],
+    ["nothing", {}, refused],
+    ...noObject(refused),
   ];
   await check(
     ws,
     "library.attachment.open",
-    [...named(size), ["the end", { attachmentId, pdfDigest, offset: size }, size]],
+    [
+      ...named(size),
+      ["the end", { attachmentId, pdfDigest, offset: size }, size],
+      ["after the end", { attachmentId, pdfDigest, offset: size + 1 }, "SERVICE_ERROR"],
+      ["an offset as text", { attachmentId, pdfDigest, offset: "0" }, refused],
+    ],
     chunk => chunk.next,
   );
   await check(ws, "library.attachment.verify", named(true), answer => answer.verified);

@@ -40,8 +40,7 @@ const NEEDS_PROJECT = list(`
   comparison.snapshot.sources comparison.snapshot.get comparison.snapshot.verify comparison.prepare comparison.resolve
   comparison.snapshot.create
   tex.compile tex.cancel
-  library.attachment.import library.attachment.list library.attachment.materials library.attachment.open
-  library.attachment.verify library.search
+  library.attachment.list library.attachment.materials library.attachment.open library.attachment.verify library.search
   dataset.get dataset.history dataset.list dataset.verify dataset.import.begin dataset.import.append
   dataset.import.preview dataset.import.commit dataset.import.cancel
   table.describe table.query table.statistics
@@ -49,7 +48,7 @@ const NEEDS_PROJECT = list(`
   data.operation.get data.operation.cancel
   calibration.preview
   citation.confirmReading citation.create citation.exportBibTeX citation.get citation.history citation.import.apply
-  citation.import.preview citation.list citation.update
+  citation.import.preview citation.list citation.update citation.verify
   publication.get publication.list
   manuscript.document.create manuscript.document.get manuscript.revision.save manuscript.draft.get
   manuscript.binding.list manuscript.validate manuscript.applyChangeSet manuscript.impact manuscript.list
@@ -62,7 +61,7 @@ const LOCAL_ONLY = list(`
   dataset.relink data.export comparison.export
   zotero.search zotero.collections zotero.changes zotero.material.list zotero.pdf.import zotero.pdf.list
   zotero.sync.preview zotero.sync.apply zotero.sync.cancel zotero.sync.receipt
-  manuscript.export
+  library.attachment.import manuscript.export
 `);
 
 /** The other methods: params, and the outcome over WebSocket and over IPC. `host.shutdown` is not here: it stops the host. */
@@ -98,8 +97,6 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
   ["plot.convertAxes", {}, "INVALID_REQUEST"],
-  ["library.search", { limit: 0 }, "INVALID_REQUEST"],
-  ["citation.verify", {}, "INVALID_REQUEST"],
   ["tex.status", {}, "ok"],
 ];
 
@@ -172,6 +169,8 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     "exec.nope",
     "dataset.nope",
     "comparison.nope",
+    "library.nope",
+    "library.attachment.nope",
     "constructor",
     "__proto__",
     "toString",

@@ -513,6 +513,62 @@ const invalidCancel = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["a misspelled token", { projectId, tokn: "x" }, /^Unknown field: tokn$/],
 ];
 
+/** One row for each wrong value of a field in a valid request; `undefined` leaves the field out. */
+const wrong = (valid: object, field: string, message: RegExp, ...values: unknown[]): InvalidRow[] =>
+  values.map(value => [`${field}: ${JSON.stringify(value) ?? "none"}`, { ...valid, [field]: value }, message]);
+const NAME = '1 to 80 letters, digits, "_", "." or "-"';
+/** An ID that the client chooses. */
+const wrongName = (valid: object, field: string): InvalidRow[] => [
+  ...wrong(valid, field, new RegExp(`^${field} must be a string$`), undefined, null, 5),
+  ...wrong(valid, field, new RegExp(`^${field} must have ${NAME}$`), "", "a b", "a/b", "x".repeat(81)),
+];
+const wrongRevision = (valid: object, field = "expectedRevision", least = 0): InvalidRow[] =>
+  wrong(valid, field, new RegExp(`^${field} must be a whole number`), undefined, null, "1", 1.5, least - 1);
+/** What every method that changes a project refuses. */
+const wrongChange = (valid: object): InvalidRow[] => [
+  ...wrong(valid, "projectId", /^projectId is required$/, undefined),
+  ...wrong(valid, "requestId", /^requestId must be a string$/, 5),
+  ...wrong(valid, "later", /^Unknown field: later$/, null),
+];
+
+const invalidSearch = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ...wrong({ projectId }, "search", /^search must be a string$/, null, 5),
+  ...wrong({ projectId }, "search", /^search must have at most 512 characters$/, "x".repeat(513)),
+  ...wrong({ projectId }, "offset", /^offset must be a whole number$/, null, "0", 0.5, -1),
+  ...wrong({ projectId }, "limit", /^limit must be a whole number from 1$/, null, "1", 0, 1.5),
+  ...wrong({ projectId }, "limit", /^limit must be at most 100$/, 101),
+  ...wrong({ projectId }, "serch", /^Unknown field: serch$/, "x"),
+];
+const invalidCitation = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const source = { citeKey: "s", title: "S" };
+  const valid = { projectId, requestId: "r", citationId: "s", expectedRevision: 0, source };
+  const of = (more: object) => ({ ...valid, source: { ...source, ...more } });
+  return [
+    ...wrongChange(valid),
+    ...wrongName(valid, "citationId"),
+    ...wrongRevision(valid),
+    ...wrong(valid, "source", /^source: /, undefined, null, "s", []),
+    ["no title", of({ title: undefined }), /^source\.title: /],
+    ["an empty title", of({ title: "" }), /^source\.title: /],
+    ["the key", of({ citeKey: "a b" }), /^source\.citeKey: /],
+    ...["authors", "year", "journal", "doi", "url", "arxiv", "original", "resolvedBibTeX"].map((name): InvalidRow => [
+      name,
+      of({ [name]: 5 }),
+      new RegExp(`^source\\.${name}: `),
+    ]),
+    ["an unknown field of the source", of({ publisher: "P" }), /^Unknown field: source\.publisher$/],
+  ];
+};
+const ofCitation = ({ projectId }: InvalidContext) => wrongName({ projectId, citationId: "s" }, "citationId");
+const invalidAttachment = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, attachmentId: "a", pdfDigest: "d" };
+  return [
+    ...wrong(valid, "attachmentId", /^attachmentId must be a string$/, undefined, ["a"]),
+    ...wrong(valid, "pdfDigest", /^pdfDigest must be a string$/, undefined, null),
+  ];
+};
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
@@ -1538,6 +1594,64 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   "comparison.snapshot.get": ofSnapshot,
   "comparison.snapshot.verify": ofSnapshot,
   "comparison.snapshot.sources": ofSnapshot,
+  "library.search": invalidSearch,
+  "citation.list": invalidSearch,
+  "citation.get": ofCitation,
+  "citation.history": ofCitation,
+  "citation.create": invalidCitation,
+  "citation.import.apply": invalidCitation,
+  "citation.update": invalidCitation,
+  "citation.confirmReading": ({ projectId }) => {
+    const valid = { projectId, requestId: "r", citationId: "s", expectedRevision: 1, locator: "p. 1" };
+    return [
+      ...wrongChange(valid),
+      ...wrongName(valid, "citationId"),
+      ...wrongRevision(valid),
+      ...wrong(valid, "locator", /^locator is required$/, undefined, null, 5, " "),
+    ];
+  },
+  "citation.exportBibTeX": ({ projectId }) => wrong({ projectId }, "search", /^Unknown field: search$/, "x"),
+  "citation.import.preview": ({ projectId }) => [
+    ...wrong({ projectId }, "text", /^text must be a string$/, undefined, ["@misc{x}"]),
+    ...wrong({ projectId }, "text", /^text must have at most 4 000 000 characters$/, " ".repeat(4_000_001)),
+    ...wrong({ projectId, text: "" }, "file", /^Unknown field: file$/, "x.bib"),
+  ],
+  "citation.verify": ({ projectId }) => {
+    const valid = { projectId, citationId: "s", expectedRevision: 1, provider: "arXiv" };
+    return [
+      ...wrongName(valid, "citationId"),
+      ...wrongRevision(valid, "expectedRevision", 1),
+      ...wrong(valid, "provider", /^provider must be Crossref, DataCite or arXiv$/, undefined, null, "crossref"),
+      ...wrong(valid, "doi", /^Unknown field: doi$/, "10.1/x"),
+    ];
+  },
+  "library.attachment.import": ({ projectId, root }) => {
+    const valid = { projectId, requestId: "r", citationId: "s", expectedRevision: 1, file: path.join(root, "a.py") };
+    return [
+      ...wrongChange(valid),
+      ...wrongName(valid, "citationId"),
+      ...wrongRevision(valid, "expectedRevision", 1),
+      ...wrong(valid, "file", /^file is required$/, undefined, null, 5, "", [valid.file]),
+    ];
+  },
+  "library.attachment.list": ({ projectId }) =>
+    wrong({ projectId }, "citationId", /^citationId must be a string$/, undefined, 5),
+  "library.attachment.materials": ({ projectId }) => [
+    ...wrong({ projectId }, "citationId", /^citationId must be a string$/, undefined, 5),
+    ...wrong({ projectId, citationId: "s" }, "start", /^start must be a whole number$/, "0", 0.5, -1),
+  ],
+  "library.attachment.open": context => [
+    ...invalidAttachment(context),
+    ...wrong(
+      { projectId: context.projectId, attachmentId: "a", pdfDigest: "d" },
+      "offset",
+      /^offset must be a whole number$/,
+      "0",
+      0.5,
+      -1,
+    ),
+  ],
+  "library.attachment.verify": invalidAttachment,
 };
 
 /** Every file and folder below `dir` with its size and time of change. */

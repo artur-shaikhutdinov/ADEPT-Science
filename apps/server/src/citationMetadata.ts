@@ -1,12 +1,7 @@
 import { DOMParser } from "@xmldom/xmldom";
-import { z } from "zod";
+import type { CitationCheck } from "../../../packages/contracts/src/index.ts";
 import type { CitationRecord } from "../../../packages/contracts/src/paper.ts";
 
-export const metadataRequest = z.strictObject({
-  citationId: z.string().min(1).max(256),
-  expectedRevision: z.number().int().positive(),
-  provider: z.enum(["Crossref", "DataCite", "arXiv"]),
-});
 type Source = CitationRecord & { revision: number; citationId: string };
 const clean = (value: unknown) =>
   String(value ?? "")
@@ -82,9 +77,9 @@ function registry(json: string, id: string, crossref: boolean) {
 // Explicit lookup only. No local title, authors, credentials, or document text leave the host.
 export async function checkMetadata(
   source: Source,
-  provider: z.infer<typeof metadataRequest>["provider"],
+  provider: CitationCheck["provider"],
   request = fetch,
-) {
+): Promise<CitationCheck> {
   const preprint = provider === "arXiv";
   const id = preprint ? arxiv(source.arxiv) : doi(source.doi);
   const valid = preprint ? /^(?:\d{4}\.\d{4,5}|[A-Za-z.-]+\/\d{7})(?:v[1-9]\d*)?$/ : /^10\.\d{4,9}\/[^\s?#]+$/;
@@ -107,7 +102,9 @@ export async function checkMetadata(
   const comparisons = (Object.keys(fields) as (keyof typeof fields)[]).map(field => {
     const local = clean(source[field]),
       remote = fields[field];
-    return { field, local, remote, status: !remote || !local ? "missing" : local === remote ? "match" : "different" };
+    const status: CitationCheck["comparisons"][number]["status"] =
+      !remote || !local ? "missing" : local === remote ? "match" : "different";
+    return { field, local, remote, status };
   });
   return { citationId: source.citationId, revision: source.revision, provider, id, comparisons };
 }

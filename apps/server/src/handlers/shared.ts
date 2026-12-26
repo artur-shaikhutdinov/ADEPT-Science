@@ -79,6 +79,17 @@ export type RpcHandlers = {
 export type RpcCall = { conn: HandlerClient; req: RpcReqFrame };
 
 /**
+ * The checked params of a command that the journal keeps by a digest of its params, as the client sent them: with the
+ * two IDs if they were among them. A repeated request, also one that an older version recorded, is compared with that
+ * digest, so the schema of such a command must neither change a value nor add one.
+ */
+export const asRecorded = (params: object, { req }: Pick<RpcCall, "req">): RpcParams => ({
+  ...params,
+  projectId: req.params?.projectId,
+  requestId: req.params?.requestId,
+});
+
+/**
  * A request for a method that is not in the map: the method and its params as they were sent, and the project and the
  * request ID from `meta` or from them.
  */

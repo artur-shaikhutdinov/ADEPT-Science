@@ -100,6 +100,7 @@ import {
   type WorkspaceGitStatus,
 } from "./browser.ts";
 import type { ManuscriptBinding } from "./paper.ts";
+import { logical, sourceInput, type CitationRecord } from "./paperInput.ts";
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
@@ -109,9 +110,10 @@ import type { ManuscriptBinding } from "./paper.ts";
  * add one:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
- *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`). Declare `projectId` and
- *    `requestId` only if the method uses them, any client may send them anyway; the host answers PROJECT_NOT_OPEN before
- *    it checks the other params of a method that declares `projectId`.
+ *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`), and a method that would save or
+ *    export something else than the client meant. Declare `projectId` and `requestId` only if the method uses them, any
+ *    client may send them anyway; the host answers PROJECT_NOT_OPEN before it checks the other params of a method that
+ *    declares `projectId`.
  * 3. Move its handler in `apps/server/src/handlers/` from `unmapped` to `mapped`; a method that one of the `rules` there
  *    takes gets a handler of its own. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
@@ -641,6 +643,60 @@ export type ComparisonSnapshotInput = z.infer<typeof comparisonSnapshotInput>;
 const namesSnapshot = z.object({ projectId, snapshotId: sha256Schema });
 const readsSnapshot = ["PROJECT_NOT_OPEN", "CORRUPT_STORE"] as const;
 
+/** A whole number, for example a revision. It is never converted: a repeated command must match the first one. */
+const whole = (name: string, min = 0) => {
+  const error = `${name} must be a whole number${min ? ` from ${min}` : ""}`;
+  return z.number({ error }).int({ error }).min(min, { error });
+};
+/** The name that the client gives a document, a source or a node of the graph. */
+const logicalId = (name: string) =>
+  text(name).refine(value => logical.safeParse(value).success, {
+    error: `${name} must have 1 to 80 letters, digits, "_", "." or "-"`,
+  });
+/** The same as `asSent` for an object, and the message says which of its fields is wrong. */
+const objectAsSent = <T extends z.ZodType>(name: string, schema: T) =>
+  z.custom<z.input<T>>().superRefine((value, ctx) => {
+    for (const issue of schema.safeParse(value).error?.issues ?? []) {
+      const { path, message } = issue;
+      if (issue.code === "unrecognized_keys") ctx.addIssue({ code: issue.code, keys: issue.keys, path: [...path] });
+      else ctx.addIssue({ code: "custom", message: `${[name, ...path].join(".")}: ${message}`, path: [...path] });
+    }
+  });
+
+const citationId = logicalId("citationId");
+/** Left out, `library.search` answers with every record; with `limit` with a page of them, without the BibTeX. */
+const searchLibrary = returns<CitationRevision[] | LibraryPage>()({
+  params: z.strictObject({
+    projectId,
+    search: text("search").max(512, { error: "search must have at most 512 characters" }).optional(),
+    offset: whole("offset").optional(),
+    limit: whole("limit", 1).max(100, { error: "limit must be at most 100" }).optional(),
+  }),
+  errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+});
+/** The codes of a command on the library or a manuscript: it is recorded with a digest of its params, see `REQUEST_ID_REUSED`. */
+const changesPaper = [
+  "PROJECT_NOT_OPEN",
+  "REVIEW_CONFLICT",
+  "REQUEST_ID_REUSED",
+  "CORRUPT_STORE",
+  "RECOVERY_REQUIRED",
+] as const;
+const readsPaper = ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"] as const;
+/** A new source, or a new revision of one. `expectedRevision` is the last one that the client knows, 0 for a new source. */
+const saveCitation = returns<CitationRevision>()({
+  params: z.strictObject({
+    projectId,
+    requestId,
+    citationId,
+    expectedRevision: whole("expectedRevision"),
+    source: objectAsSent("source", sourceInput),
+  }),
+  errors: [...changesPaper],
+});
+/** A PDF of a source. A client may send the whole entry of `library.attachment.list`. */
+const attachment = { projectId, attachmentId: text("attachmentId"), pdfDigest: text("pdfDigest") };
+
 /** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
 export type AttemptSummary = {
   id: string;
@@ -691,6 +747,56 @@ export type SampleOpenResult = { projectId: string; root: string } & Partial<{
   /** The project had its runs already. */
   alreadyInitialized: boolean;
 }>;
+
+/** A source of the library at one revision. */
+export type CitationRevision = CitationRecord & {
+  citationId: string;
+  revision: number;
+  /** The places in the source that an author has read, for example "p. 5". */
+  read: string[];
+};
+
+export type LibraryPage = {
+  items: Omit<CitationRevision, "original" | "resolvedBibTeX">[];
+  /** Of the first item. It is less than the one asked for if there are fewer sources now. */
+  offset: number;
+  total: number;
+  /** All sources, also those that the search does not find. */
+  librarySize: number;
+};
+
+/** How a source differs from its record in a registry. */
+export type CitationCheck = {
+  citationId: string;
+  revision: number;
+  provider: "Crossref" | "DataCite" | "arXiv";
+  /** The DOI or the arXiv ID that was looked up. */
+  id: string;
+  comparisons: { field: string; local: string; remote: string; status: "missing" | "match" | "different" }[];
+};
+
+export type LibraryAttachment = {
+  attachmentId: string;
+  citationId: string;
+  citationRevision: number;
+  pdfDigest: string;
+  size: number;
+  mediaType: "application/pdf";
+};
+
+/** A note or a highlight that was imported from Zotero. */
+export type LibraryMaterial = {
+  attachmentId: string;
+  citationId: string;
+  citationRevision: number;
+  kind: "note" | "annotation";
+  /** The record in Zotero that it belongs to, its own key and its version there. */
+  parent: string;
+  key: string;
+  version: number;
+  context: string;
+  change: { note: string } | { text: string; comment: string; page: string; position: string };
+};
 
 export type JournalSubscribeResult = {
   streamId: string;
@@ -2102,6 +2208,82 @@ export const rpcMethods = {
   "comparison.snapshot.sources": returns<{ sides: { state: string; ref?: Record<string, unknown> }[] }>()({
     params: namesSnapshot,
     errors: [...readsSnapshot],
+  }),
+  "library.search": searchLibrary,
+  "citation.list": searchLibrary,
+  "citation.get": returns<CitationRevision>()({
+    params: z.object({ projectId, citationId }),
+    errors: [...readsPaper],
+  }),
+  /** The revisions of a source; an unknown one has none. */
+  "citation.history": returns<CitationRevision[]>()({
+    params: z.object({ projectId, citationId }),
+    errors: [...readsPaper],
+  }),
+  "citation.create": saveCitation,
+  "citation.import.apply": saveCitation,
+  "citation.update": saveCitation,
+  /** The author has read the source at this place. Refuses other fields of the source: they would not be saved. */
+  "citation.confirmReading": returns<CitationRevision>()({
+    params: z.strictObject({
+      projectId,
+      requestId,
+      citationId,
+      expectedRevision: whole("expectedRevision"),
+      locator: requiredText("locator"),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** All sources. There is no selection, so a field that would be one is refused. */
+  "citation.exportBibTeX": returns<string>()({ params: z.strictObject({ projectId }), errors: [...readsPaper] }),
+  /** The records of a BibTeX file, for `citation.import.apply`. */
+  "citation.import.preview": returns<CitationRecord[]>()({
+    params: z.strictObject({
+      projectId,
+      text: text("text").max(4_000_000, { error: "text must have at most 4 000 000 characters" }),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** Asks a registry for the record with the DOI or the arXiv ID of the source. Nothing else leaves the host. */
+  "citation.verify": returns<CitationCheck>()({
+    params: z.strictObject({
+      projectId,
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+      provider: z.enum(["Crossref", "DataCite", "arXiv"], { error: "provider must be Crossref, DataCite or arXiv" }),
+    }),
+    errors: [...readsPaper],
+  }),
+  /** Copies a PDF of this computer into the project. Needs a `requestId`. */
+  "library.attachment.import": returns<LibraryAttachment>()({
+    localOnly: "Local PDF import requires a local connection",
+    params: z.strictObject({
+      projectId,
+      requestId,
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+      file: requiredText("file"),
+    }),
+    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  /** The PDF files of a source; an unknown one has none. */
+  "library.attachment.list": returns<LibraryAttachment[]>()({
+    params: z.object({ projectId, citationId: text("citationId") }),
+    errors: [...readsPaper],
+  }),
+  /** The next five notes and highlights of a source from `start`. `next` is null at the end. */
+  "library.attachment.materials": returns<{ items: LibraryMaterial[]; next: number | null }>()({
+    params: z.object({ projectId, citationId: text("citationId"), start: optional(whole("start")) }),
+    errors: [...readsPaper],
+  }),
+  /** The next MiB of a PDF from `offset`, in Base64. */
+  "library.attachment.open": returns<{ offset: number; total: number; next: number; bytes: string }>()({
+    params: z.object({ ...attachment, offset: optional(whole("offset")) }),
+    errors: [...readsPaper],
+  }),
+  "library.attachment.verify": returns<LibraryAttachment & { verified: true }>()({
+    params: z.object(attachment),
+    errors: [...readsPaper],
   }),
 };
 

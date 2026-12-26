@@ -1,6 +1,5 @@
-// The manuscripts of a project, their PDF, and what they cite: `manuscript.*`, `tex.*`, `publication.*`, `citation.*`,
-// `library.*`, `graph.branch.*`, `graph.deadEnd.*` and `graph.epistemic.*`. The attachments of the library, a page of its
-// search and `citation.verify` are in library.ts.
+// The manuscripts of a project, their PDF and the research graph: `manuscript.*`, `tex.*`, `publication.*`,
+// `graph.branch.*`, `graph.deadEnd.*` and `graph.epistemic.*`. The sources that they cite are in library.ts.
 //
 // Two files answer here, and both read the name of the method themselves. ../paper.ts has the documents with their
 // sources, publications and research branches; ../manuscript.ts has the older fragments and the research graph. They share
@@ -23,8 +22,7 @@ export type ManuscriptHost = ProjectHost<keyof TexProject> & {
 
 type CompiledPaper = Awaited<ReturnType<typeof compilePaper>>;
 
-const PAPER_METHOD =
-  /^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./;
+const PAPER_METHOD = /^(publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./;
 
 /** Cancels the TeX run because the host stops, and waits for its end until `deadline` (`performance.now()` time). */
 export async function cancelTexForHostStop({ texRun }: Pick<ProjectRuntime, "texRun">, deadline: number) {
