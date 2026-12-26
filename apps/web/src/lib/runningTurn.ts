@@ -1,9 +1,8 @@
-import type { ResearchThread } from "../../../../packages/contracts/src/browser.ts";
+import type { ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
 
 /**
- * Chats as the host sent them, but with the items of the window where a turn of this window is running. The items of a
- * turn are saved when it ends, so until then the host does not have the message of the user nor the answer so far. If they
- * were lost here, the end of the turn would also save the chat without them.
+ * Chats as the host sent them, but with the items of the window where a turn of this window is running. Its answer is
+ * saved when it ends, so until then the host does not have the answer so far.
  */
 export const withRunningItems = (
   answer: ResearchThread[],
@@ -14,6 +13,20 @@ export const withRunningItems = (
     const own = isRunning(th.threadId) ? shown.find(s => s.threadId === th.threadId) : undefined;
     return own ? { ...th, items: own.items } : th;
   });
+
+/**
+ * What `thread.update` gets after a change of a chat, or null if there is nothing to save. The host takes only the changed
+ * messages, so a list that is older than the saved one replaces nothing. An answer that is still being written is not saved.
+ */
+export function savedChange(
+  before: ThreadMessageItem[],
+  after: ThreadMessageItem[],
+): { items: ThreadMessageItem[]; changed: string[] } | null {
+  const items = after.filter(it => it.status !== "thinking" && it.status !== "streaming");
+  const known = new Set(before);
+  const changed = items.filter(it => !known.has(it)).map(it => it.id);
+  return changed.length ? { items, changed } : null;
+}
 
 /**
  * The answer that is saved at the end of a turn. The window gets no text of a turn while another project is open, so what

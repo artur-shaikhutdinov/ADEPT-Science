@@ -98,6 +98,8 @@ type LiveSession = {
   secretValues: string[];
   activeTurnId: string | null;
   activeTurnPromise: Promise<unknown> | null;
+  /** The active turn, unless its client named no chat. */
+  chatTurn: Pick<EndedTurn, "threadId" | "mode" | "startedAt"> | null;
   turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
   steering: boolean;
   /**
@@ -152,6 +154,26 @@ export type StartSessionInput = {
   resumeThreadId?: string;
   scienceMcpPath?: string | null;
   isBlindReview?: boolean;
+};
+
+/** A turn of a chat that has ended, for the one who keeps the chats. */
+export type EndedTurn = {
+  threadId: string;
+  mode: "research" | "plan" | "review";
+  profile: HarnessProfile;
+  startedAt: number;
+  result: {
+    turnId: string;
+    outcome: TurnOutcome;
+    text: string;
+    error?: string;
+    errorCode?: string;
+    requestedModel: string | null;
+    resolvedModel: string | null;
+    modelSelectionVerified?: boolean;
+    modelVerificationReason?: string;
+    proposedPlan?: ProposedPlan;
+  };
 };
 
 const BASELINE_ENV_KEYS = new Set([
@@ -430,6 +452,7 @@ export class HarnessManager {
   private readonly onModelsDiscovered: ((profile: HarnessProfile, models: HarnessModelsResult) => void) | null;
   private readonly onLiveTurnCompleted:
     ((info: { profileId: string; model: string | null; accountKey: string }) => void) | null;
+  private readonly onTurnEnded: ((turn: EndedTurn) => void) | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
@@ -450,6 +473,8 @@ export class HarnessManager {
       /** With the profile that the session was started with; another one can have its ID by now. */
       onModelsDiscovered?: (profile: HarnessProfile, models: HarnessModelsResult) => void;
       onLiveTurnCompleted?: (info: { profileId: string; model: string | null; accountKey: string }) => void;
+      /** After the journal has the end of the turn, and before its client gets the answer. */
+      onTurnEnded?: (turn: EndedTurn) => void;
     } = {},
   ) {
     this.project = project;
@@ -461,6 +486,7 @@ export class HarnessManager {
     this.getPolicy = opts.getPolicy ?? null;
     this.onModelsDiscovered = opts.onModelsDiscovered ?? null;
     this.onLiveTurnCompleted = opts.onLiveTurnCompleted ?? null;
+    this.onTurnEnded = opts.onTurnEnded ?? null;
     // Made by the first session, after `wireFile` has looked for links on the way.
     this.wireDir = path.join(project.dir, "streams", "harness");
   }
@@ -895,6 +921,7 @@ export class HarnessManager {
       secretValues,
       activeTurnId: null,
       activeTurnPromise: null,
+      chatTurn: null,
       turnQueue: [],
       steering: false,
       allowedEnvironments: new Set(),
@@ -1042,6 +1069,10 @@ export class HarnessManager {
     live.activeTurnId = turnId;
     const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
+    const chatTurn: LiveSession["chatTurn"] = turnThreadId
+      ? { threadId: turnThreadId, mode: input.mode ?? "research", startedAt: Date.now() }
+      : null;
+    live.chatTurn = chatTurn;
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
       const heldByPlanGate = () =>
@@ -1283,6 +1314,7 @@ export class HarnessManager {
         }
         live.activeTurnId = null;
         live.activeTurnPromise = null;
+        live.chatTurn = null;
         let proposedPlan: ProposedPlan | undefined;
         if (result.outcome === "completed" && result.text.trim().length > 0 && this.onLiveTurnCompleted) {
           try {
@@ -1328,8 +1360,7 @@ export class HarnessManager {
             plan: proposedPlan,
           });
         }
-        this.drainQueue(live);
-        return {
+        const answer = {
           sessionId: live.sessionId,
           turnId,
           outcome: result.outcome,
@@ -1350,6 +1381,9 @@ export class HarnessManager {
           ...(result.error ? { error: result.error } : {}),
           ...(result.errorCode ? { errorCode: result.errorCode } : {}),
         };
+        this.turnEnded(live, chatTurn, answer);
+        this.drainQueue(live);
+        return answer;
       })
       .catch(err => {
         if (activeApprovedPlan) {
@@ -1369,6 +1403,15 @@ export class HarnessManager {
         }
         live.activeTurnId = null;
         live.activeTurnPromise = null;
+        live.chatTurn = null;
+        this.turnEnded(live, chatTurn, {
+          turnId,
+          outcome: "failed",
+          text: "",
+          error: scrubString(err instanceof Error ? err.message : String(err), live.secretValues),
+          requestedModel: live.requestedModel,
+          resolvedModel: null,
+        });
         this.drainQueue(live);
         if (err instanceof ServiceError) {
           throw new ServiceError(err.failure.code, scrubString(err.message, live.secretValues), err.failure.details);
@@ -1386,6 +1429,15 @@ export class HarnessManager {
     // Nobody waits for this turn: if its end cannot be saved, the rejection must not stop the process.
     runPromise.catch(() => {});
     return { sessionId: live.sessionId, turnId, status: "running" };
+  }
+
+  private turnEnded(live: LiveSession, chatTurn: LiveSession["chatTurn"], result: EndedTurn["result"]) {
+    if (!chatTurn) return;
+    try {
+      this.onTurnEnded?.({ ...chatTurn, profile: live.profile, result });
+    } catch {
+      // The turn has its result, also if the chat could not be saved.
+    }
   }
 
   decideApproval(input: { approvalId: string; requestId?: string; decision: ClientApprovalDecision; reason?: string }) {
@@ -1829,6 +1881,7 @@ export class HarnessManager {
       settled = true;
     }
     if (!settled) {
+      const error = "Transport did not confirm turn stop within timeout";
       if (!this.project.turns.get(targetTurn)?.outcome) {
         const emptyDigest = this.project.put(Buffer.from("", "utf8"));
         this.project.commit({
@@ -1840,9 +1893,20 @@ export class HarnessManager {
             outcome: "stop_unconfirmed",
             responseDigest: emptyDigest,
             wireStreamId: live.sessionId,
-            error: "Transport did not confirm turn stop within timeout",
+            error,
           },
         });
+        // The turn may never end. If it does, its result replaces this one.
+        if (live.activeTurnId === targetTurn) {
+          this.turnEnded(live, live.chatTurn, {
+            turnId: targetTurn,
+            outcome: "stop_unconfirmed",
+            text: "",
+            error,
+            requestedModel: live.requestedModel,
+            resolvedModel: null,
+          });
+        }
       }
       return {
         sessionId,

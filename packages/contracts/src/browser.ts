@@ -1631,7 +1631,10 @@ export type ThreadMessageItem = {
   errorCode?: string;
   retryContext?: { prompt: string; mode: "plan" | "research" | "review" };
   modelProvenance?: ModelProvenance;
-  /** Host turn of an assistant card, once known; approvals of this turn are shown with the card (UX-02). */
+  /**
+   * Host turn of the card; approvals of this turn are shown with it (UX-02). The message of the user that began the turn
+   * has it too: under it the host saves the answer, so also when no window is there any more.
+   */
   turnId?: string;
 };
 

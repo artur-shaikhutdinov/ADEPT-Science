@@ -60,6 +60,8 @@ test("thread.*: what reaches the store, the same over IPC and WebSocket", async 
     ],
     ["thread.update", { threadId: "a", title: null, triage: null, items: "x" }, "update", "a", {}],
     ["thread.update", { threadId: "a", title: "", items: [] }, "update", "a", { title: "", items: [] }],
+    ["thread.update", { threadId: "a", items, changed: ["m1"] }, "update", "a", { items, changed: ["m1"] }],
+    ["thread.update", { threadId: "a", items, changed: [] }, "update", "a", { items, changed: [] }],
     ["thread.archive", {}, "archive", ""],
     ["thread.archive", { threadId: "a", triage: "x" }, "archive", "a"],
     ["thread.restore", {}, "restore", "", undefined],
@@ -94,6 +96,12 @@ test("thread.*: the answers, the file and no journal event", async t => {
   const items = [{ id: "m1", kind: "user", title: "User", body: "Check R2" }];
   const updated = await call("thread.update", { threadId, title: " ", triage: "settled", items });
   assert.deepEqual(updated, { ...plain, triage: "settled", items, updatedAt: updated.updatedAt });
+  assert.deepEqual(await call("thread.history", { threadId }), updated);
+  // Taken for "no list", it would replace all messages.
+  for (const changed of [null, "m2", 5, {}, [5], ["m2", null]]) {
+    const answer = await refused("thread.update", { threadId, items: [{ id: "m2" }], changed });
+    assert.deepEqual(answer, ["INVALID_REQUEST", "changed must be an array of item IDs"], JSON.stringify(changed));
+  }
   assert.deepEqual(await call("thread.history", { threadId }), updated);
 
   const archived = await call("thread.archive", { threadId });

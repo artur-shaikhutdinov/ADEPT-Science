@@ -31,6 +31,7 @@ export { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts
 export {
   buildHarnessEnv,
   HarnessManager,
+  type EndedTurn,
   type SendTurnInput,
   type StartSessionInput,
   type WireRecord,

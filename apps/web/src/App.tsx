@@ -76,7 +76,7 @@ import {
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { wholeAnswer, withRunningItems } from "./lib/runningTurn.ts";
+import { savedChange, wholeAnswer, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -779,14 +779,16 @@ function AppInner() {
         }
         return next;
       }
-      const next = useAppStore.getState().updateThreadItemsById(originProjectId, tid, updater);
+      let before: WorkbenchItem[] = [];
+      const next = useAppStore.getState().updateThreadItemsById(originProjectId, tid, prev => updater((before = prev)));
       const curSlice = useAppStore.getState().getSlice(originProjectId);
       if (activeProjectRef.current === originProjectId && curSlice.activeThreadId === tid) {
         setStreamItems(next);
       }
-      if (client) {
+      const change = savedChange(before, next);
+      if (client && change) {
         void client
-          .request("thread.update", { threadId: tid, items: next }, { projectId: originProjectId })
+          .request("thread.update", { threadId: tid, ...change }, { projectId: originProjectId })
           .catch(err => {
             setAlert(t("center.threadSaveFailed", { message: (err as Error).message }), originProjectId);
           });
@@ -796,15 +798,15 @@ function AppInner() {
     [setAlert, t],
   );
 
-  const persistActiveThread = React.useCallback(
-    (items: WorkbenchItem[]) => {
-      const pid = activeProjectRef.current;
-      if (!pid) return;
-      const tid = useAppStore.getState().getSlice(pid).activeThreadId;
-      persistThreadItems(pid, tid, () => items);
-    },
-    [persistThreadItems],
-  );
+  /** Changes the card of a plan in the active chat. */
+  const updatePlanCard = (
+    projectId: string,
+    planId: string,
+    change: (card: WorkbenchItem, plan: ProposedPlan) => WorkbenchItem,
+  ) =>
+    persistThreadItems(projectId, null, prev =>
+      prev.map(it => (it.plan?.planId === planId ? change(it, it.plan) : it)),
+    );
 
   /**
    * FUN-02: a project switch is starting. Drop a held decision that belongs to another project now, synchronously,
@@ -1212,20 +1214,7 @@ function AppInner() {
             }
           } else if (ev.topic === "harness.event") {
             const p = payload;
-            if (p?.type === "approval.requested" && typeof p.turnId === "string" && typeof p.sessionId === "string") {
-              // UX-02: the running card learns its host turn, so the chat shows this turn's approvals with it.
-              const origin = sessionRegistryRef.current.findActiveTurnBySession(p.sessionId);
-              if (!origin) return;
-              const next = useAppStore
-                .getState()
-                .updateThreadItemsById(origin.projectId, origin.threadId, prev =>
-                  prev.map(x => (x.id === origin.cardId && !x.turnId ? { ...x, turnId: p.turnId } : x)),
-                );
-              const curSlice = useAppStore.getState().getSlice(origin.projectId);
-              if (activeProjectRef.current === origin.projectId && curSlice.activeThreadId === origin.threadId) {
-                setStreamItems(next);
-              }
-            } else if (p?.type === "text.delta" && typeof p.text === "string") {
+            if (p?.type === "text.delta" && typeof p.text === "string") {
               const sid = typeof p.sessionId === "string" ? p.sessionId : "";
               const origin = sid ? sessionRegistryRef.current.findActiveTurnBySession(sid) : undefined;
               if (!origin) return;
@@ -1761,7 +1750,9 @@ function AppInner() {
     const initialModelLabel = modelPin || resolvedDefault || "";
     const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
     const startedAt = Date.now();
-    const pendingId = `pending-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+    // The host uses this ID, so the message is saved with it before the turn is sent, and approvals find the card (UX-02).
+    const turnId = crypto.randomUUID();
+    const pendingId = `turn-${turnId}`;
     const sessionKey = makeSessionKey(originProjectId, originThreadId, selectedHarness, modelPin, permissionMode);
     pendingTurnStartRef.current = startedAt;
 
@@ -1779,6 +1770,7 @@ function AppInner() {
         kind: "user",
         title: `${opts.effectiveMode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
         body: userText,
+        turnId,
       },
       {
         id: pendingId,
@@ -1788,15 +1780,10 @@ function AppInner() {
         status: "thinking",
         startedAt,
         retryContext,
+        turnId,
       },
     ];
-    const nextInit = useAppStore.getState().updateThreadItemsById(originProjectId, originThreadId, appendInitial);
-    if (
-      activeProjectRef.current === originProjectId &&
-      useAppStore.getState().getSlice(originProjectId).activeThreadId === originThreadId
-    ) {
-      setStreamItems(nextInit);
-    }
+    persistThreadItems(originProjectId, originThreadId, appendInitial);
 
     // Mark thread active immediately (even while session.start is in flight)
     sessionRegistryRef.current.setActiveTurn({
@@ -1846,6 +1833,7 @@ function AppInner() {
         "harness.turn.send",
         {
           sessionId: sid,
+          turnId,
           threadId: originThreadId,
           taskId,
           prompt: userText,
@@ -3442,15 +3430,7 @@ function AppInner() {
                           makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode),
                           approvedSessionId,
                         );
-                        setStreamItems(prev => {
-                          const next = prev.map(it =>
-                            it.plan?.planId === planId
-                              ? { ...it, plan: { ...approved, status: "executing" as const } }
-                              : it,
-                          );
-                          persistActiveThread(next);
-                          return next;
-                        });
+                        updatePlanCard(pid, planId, card => ({ ...card, plan: { ...approved, status: "executing" } }));
                         await executeTurn({
                           userText: approved.taskPrompt || originalPrompt,
                           effectiveMode: "research",
@@ -3467,22 +3447,13 @@ function AppInner() {
                           .catch(() => null);
                         const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
                         if (!stillHere()) return;
-                        setStreamItems(prev => {
-                          const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: finalPlan } : it));
-                          persistActiveThread(next);
-                          return next;
-                        });
+                        updatePlanCard(pid, planId, card => ({ ...card, plan: finalPlan }));
                       } catch (err) {
                         setAlert((err as Error).message, pid);
-                        setStreamItems(prev => {
-                          const next = prev.map(it =>
-                            it.plan?.planId === planId && it.plan
-                              ? { ...it, plan: { ...it.plan, status: "aborted" as const } }
-                              : it,
-                          );
-                          persistActiveThread(next);
-                          return next;
-                        });
+                        updatePlanCard(pid, planId, (card, plan) => ({
+                          ...card,
+                          plan: { ...plan, status: "aborted" },
+                        }));
                       }
                     })();
                   }}
@@ -3493,11 +3464,7 @@ function AppInner() {
                     void client
                       .request("harness.plan.reject", { planId }, { projectId: pid })
                       .then(updated => {
-                        setStreamItems(prev => {
-                          const next = prev.map(it => (it.plan?.planId === planId ? { ...it, plan: updated } : it));
-                          persistActiveThread(next);
-                          return next;
-                        });
+                        updatePlanCard(pid, planId, card => ({ ...card, plan: updated }));
                         void refreshInbox();
                       })
                       .catch(err => setAlert((err as Error).message));
@@ -3513,13 +3480,7 @@ function AppInner() {
                         { projectId: pid },
                       )
                       .then(updated => {
-                        setStreamItems(prev => {
-                          const next = prev.map(it =>
-                            it.plan?.planId === planId ? { ...it, title: updated.title, plan: updated } : it,
-                          );
-                          persistActiveThread(next);
-                          return next;
-                        });
+                        updatePlanCard(pid, planId, card => ({ ...card, title: updated.title, plan: updated }));
                         void refreshInbox();
                       })
                       .catch(err => setAlert((err as Error).message, pid));
