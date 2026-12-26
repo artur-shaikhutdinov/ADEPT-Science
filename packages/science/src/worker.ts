@@ -318,6 +318,9 @@ export async function runOscillatorWorkflow(
   }
 
   const caseData = oscillatorInputs(input);
+  // Before anything is written: the target would stay moved, although the solver refuses these inputs.
+  for (const name of ["massKg", "stiffnessNm", "toleranceM"] as const)
+    if (!(caseData[name] > 0)) throw new ServiceError("INVALID_REQUEST", `${name} must be above 0`);
   const sourceBytes = fs.readFileSync(worker.workerPath);
   const sourceHash = project.put(sourceBytes);
   const targetHash = project.json(caseData);

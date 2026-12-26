@@ -178,6 +178,9 @@ const numeric = (name: string) =>
     return z.NEVER;
   });
 
+/** A mass or a stiffness: the worker would divide by 0, or answer for two negative ones. */
+const positive = (name: string) => numeric(name).pipe(z.number().positive({ error: `${name} must be above 0` }));
+
 /** One of `values`, in upper or lower case. */
 const oneOf = <T extends string>(name: string, values: readonly T[]) =>
   z.custom<T>().transform((value: unknown, ctx): T => {
@@ -1178,8 +1181,8 @@ export const rpcMethods = {
     params: z
       .strictObject({
         mode: optional(text("mode")),
-        massKg: numeric("massKg").optional(),
-        stiffnessNm: numeric("stiffnessNm").optional(),
+        massKg: positive("massKg").optional(),
+        stiffnessNm: positive("stiffnessNm").optional(),
         displacementM: numeric("displacementM").optional(),
         velocityMs: numeric("velocityMs").optional(),
         lhs: textOrNumber("lhs").optional(),
@@ -1206,8 +1209,8 @@ export const rpcMethods = {
         value: numeric("value").optional(),
         fromUnit: text("fromUnit").optional(),
         toUnit: text("toUnit").optional(),
-        massKg: numeric("massKg").optional(),
-        stiffnessNm: numeric("stiffnessNm").optional(),
+        massKg: positive("massKg").optional(),
+        stiffnessNm: positive("stiffnessNm").optional(),
         massUnit: text("massUnit").optional(),
         stiffnessUnit: text("stiffnessUnit").optional(),
         expectedUnit: text("expectedUnit").optional(),
@@ -1226,7 +1229,10 @@ export const rpcMethods = {
     invalid: "Positive stiffness, target digest and request ID required",
     errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "REQUEST_ID_REUSED", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
   }),
-  /** An attempt that has a result already is not run again: its result comes back, whatever the other params say. */
+  /**
+   * An attempt that has a result already is not run again: its result comes back, whatever the numbers are. So it is the run
+   * that refuses a mass, a stiffness or a tolerance that is not above 0, and not the schema.
+   */
   "science.oscillator.run": returns<AttemptEvidence>()({
     params: z.strictObject({
       projectId,

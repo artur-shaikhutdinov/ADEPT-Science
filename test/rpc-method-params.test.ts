@@ -927,6 +927,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["assumptions", { ...identity, assumptions: "real" }, /assumptions must be an object/],
       ["an assumption", { ...identity, assumptions: { x: "even" } }, /An assumption must be one of: real, positive/],
       ["a misspelled mass", { ...oscillator, massKG: 2 }, /^Unknown field: massKG$/],
+      ["no mass", { ...oscillator, massKg: 0 }, /^massKg must be above 0$/],
+      ["a negative stiffness", { ...oscillator, stiffnessNm: -9 }, /^stiffnessNm must be above 0$/],
       ["a misspelled side", { lhs: "x", rsh: "x" }, /^Unknown field: rsh$/],
       ["two unknown fields", { ...identity, a: 1, b: 2 }, /^Unknown field: a, b$/],
     ];
@@ -944,6 +946,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["massKg", { massKg: "heavy" }, /massKg must be a number/],
       ["stiffnessNm", { stiffnessNm: null }, /stiffnessNm must be a number/],
       ["a misspelled mass", { massKG: 2 }, /^Unknown field: massKG$/],
+      ["no mass", { massKg: 0 }, /^massKg must be above 0$/],
+      ["a negative stiffness", { stiffnessNm: -9 }, /^stiffnessNm must be above 0$/],
       [
         "what older windows sent",
         { massKg: 1, stiffnessNm: 9, seedUnitError: false },
@@ -996,6 +1000,11 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["updateTarget", { ...valid, updateTarget: "false" }, /updateTarget must be a boolean/],
       ["a misspelled mass", { ...valid, massKG: 2 }, /^Unknown field: massKG$/],
       ["a misspelled attempt", { projectId, attemptID: "N1" }, /^Unknown field: attemptID$/],
+      ...["massKg", "stiffnessNm", "toleranceM"].map((name): InvalidRow => [
+        `${name} 0`,
+        { ...valid, [name]: 0 },
+        new RegExp(`^${name} must be above 0$`),
+      ]),
     ];
   },
   "science.verify.record": ({ projectId, target }) => {

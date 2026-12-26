@@ -258,6 +258,10 @@ test("science.cas.verify: an oscillator, or two sides of an identity", async t =
     identity({ mode: "identity" }, {}),
     identity({ mode: "identity", later: 1 }, "INVALID_REQUEST"),
     oscillator({ massKG: 2 }, "INVALID_REQUEST"),
+    oscillator({ massKg: 0 }, "INVALID_REQUEST"),
+    oscillator({ stiffnessNm: "-4" }, "INVALID_REQUEST"),
+    // The worker has an answer for these: it only looks at the quotient.
+    oscillator({ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"),
     identity({ mode: null, symbols: null, assumptions: null }, {}),
     identity({ rhs: 1 }, { rhs: "1" }),
     identity({ rhs: 0 }, { rhs: "0" }),
@@ -322,6 +326,9 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       // Older windows sent it. The worker has never known it.
       units({ massKg: 1, stiffnessNm: 9, seedUnitError: false }, "INVALID_REQUEST"),
       units({ massKG: 1 }, "INVALID_REQUEST"),
+      units({ massKg: 0 }, "INVALID_REQUEST"),
+      units({ stiffnessNm: 0 }, "INVALID_REQUEST"),
+      units({ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"),
       units({ massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" }),
       units({ mode: "oscillator", ...names }),
       units(convert),
@@ -495,6 +502,10 @@ test("science.oscillator.run: what the solver gets, and what is left in the jour
     [{ bindingId: "", seedUnitError: null, updateTarget: null }, {}],
     [{ massKG: 2 }, "INVALID_REQUEST"],
     [{ massKg: 2, later: 1 }, "INVALID_REQUEST"],
+    ...["massKg", "stiffnessNm", "toleranceM"].flatMap(name =>
+      [0, -1, "-0"].map((value): [object, string] => [{ [name]: value }, "INVALID_REQUEST"]),
+    ),
+    [{ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"],
     [{ massKg: "0x10" }, { massKg: 16 }],
     // JSON writes NaN as null.
     [{ massKg: null }, "INVALID_REQUEST"],
@@ -532,6 +543,10 @@ test("science.oscillator.run: what the solver gets, and what is left in the jour
     assert.equal(types.length === 2 ? TARGET : "", moves, label);
   }
   assert.equal(await outcome("science.oscillator.run", { attemptId: "R0" }, meta), "ok", "a result is not run again");
+  const events = journal();
+  const odd = { attemptId: "R0", massKg: 0, stiffnessNm: -4, toleranceM: 0 };
+  assert.equal(await outcome("science.oscillator.run", odd, meta), "ok", "whatever the numbers are");
+  assert.deepEqual(journal(), events);
 });
 
 test("science.env, science.verify.record and project.rerunVerify", async t => {
