@@ -312,6 +312,7 @@ export class HostServer {
       ...this.exec.mapped,
     };
     this.unmappedHandlers = mergeUnmapped(
+      this.hostMethods,
       this.exec.unmapped,
       this.workspace.unmapped,
       graphHandlers(this.handlerHost).unmapped,
@@ -945,9 +946,41 @@ export class HostServer {
   private readonly exec = execHandlers(this.handlerHost);
   private readonly workspace = workspaceHandlers(this.handlerHost);
 
+  /** The methods of the host itself. `host.hello` is in `dispatch`, before the authentication check. */
+  private readonly hostMethods = {
+    "host.ping": () => ({ pid: process.pid, hostId: this.hostId, rss: process.memoryUsage.rss() }),
+    "host.info": () => ({
+      hostId: this.hostId,
+      pid: process.pid,
+      hostDir: this.hostDir,
+      ipcEndpoint: this.ipcEndpoint,
+      wsUrl: this.wsUrl,
+      httpUrl: this.httpUrl,
+      daemonEntry: this.daemonEntry,
+      projects: this.listProjectsSummary(),
+      inboxCount: this.listInbox().length,
+    }),
+    "host.shutdown": () => {
+      for (const rt of this.projects.values()) {
+        if (
+          hasActiveData(rt.project) ||
+          rt.demoBusy ||
+          rt.lateWrites > 0 ||
+          rt.supervisor.hasActive() ||
+          rt.harness.hasActiveTurns() ||
+          ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
+        ) {
+          throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
+        }
+      }
+      setImmediate(() => void this.close());
+      return { stopping: true };
+    },
+  } satisfies UnmappedHandlers;
+
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers;
-  /** The methods of `handlers/` that are not in the map yet. */
+  /** The other methods, by name: `hostMethods` and those of `handlers/` that are not in the map yet. */
   private readonly unmappedHandlers: UnmappedHandlers;
   /** What takes a method that has no name in `unmappedHandlers`, in this order. */
   private readonly unmappedRules: readonly UnmappedRule[];
@@ -994,42 +1027,8 @@ export class HostServer {
 
     if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
     const handler = findUnmapped(this.unmappedHandlers, this.unmappedRules, req.method, p);
-    if (handler) return handler({ conn, method: req.method, p, projectId, requestId });
-
-    switch (req.method) {
-      case "host.ping":
-        return { pid: process.pid, hostId: this.hostId, rss: process.memoryUsage.rss() };
-      case "host.info":
-        return {
-          hostId: this.hostId,
-          pid: process.pid,
-          hostDir: this.hostDir,
-          ipcEndpoint: this.ipcEndpoint,
-          wsUrl: this.wsUrl,
-          httpUrl: this.httpUrl,
-          daemonEntry: this.daemonEntry,
-          projects: this.listProjectsSummary(),
-          inboxCount: this.listInbox().length,
-        };
-      case "host.shutdown": {
-        for (const rt of this.projects.values()) {
-          if (
-            hasActiveData(rt.project) ||
-            rt.demoBusy ||
-            rt.lateWrites > 0 ||
-            rt.supervisor.hasActive() ||
-            rt.harness.hasActiveTurns() ||
-            ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
-          ) {
-            throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
-          }
-        }
-        setImmediate(() => void this.close());
-        return { stopping: true };
-      }
-      default:
-        throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
-    }
+    if (!handler) throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
+    return handler({ conn, method: req.method, p, projectId, requestId });
   }
 
   /** Stops the host. Every call returns the same promise, which ends when the lock is released. */
