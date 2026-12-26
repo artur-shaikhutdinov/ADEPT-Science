@@ -623,19 +623,19 @@ export const rpcMethods = {
       "RECOVERY_REQUIRED",
     ],
   }),
-  /** One file with the journal and all objects, up to 64 MB. */
+  /** One file with the journal and all objects, up to 64 MB. The path must be absolute, as in `host.projects.open`. */
   "project.export": returns<{ exported: string }>()({
     localOnly: "Local only",
     params: z.object({ projectId, dest: requiredText("dest path") }),
     errors: ["PROJECT_NOT_OPEN", "RESOURCE_LIMIT_EXCEEDED", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
   }),
-  /** A new directory with a copy of the project, which only `project.importDirectory` reads. */
+  /** A new directory with a copy of the project, which only `project.importDirectory` reads. The path must be absolute. */
   "project.exportDirectory": returns<{ dest: string }>()({
     localOnly: "Local only",
     params: z.object({ projectId, dest: requiredText("dest path") }),
     errors: ["PROJECT_NOT_OPEN"],
   }),
-  /** Makes a project directory from such a copy. It does not open the project. */
+  /** Makes a project directory from such a copy. It does not open the project. Both paths must be absolute. */
   "project.importDirectory": returns<{ dest: string }>()({
     localOnly: "Local only",
     params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),

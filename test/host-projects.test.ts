@@ -287,6 +287,67 @@ test("project.exportDirectory and project.importDirectory: local only, and a cop
   assert.deepEqual(copied, { projectId, events: journal() });
 });
 
+test("project.export* and project.importDirectory: the CLI takes paths from the folder of the user", async t => {
+  const { base, root, hostDir, projectId } = await projectHost(t);
+  const home = path.join(base, "home");
+  fs.mkdirSync(home);
+  // Without blocking this process: the host lives in it, and has another working directory.
+  const cli = (...args: string[]) =>
+    new Promise<unknown>((resolve, reject) => {
+      const options = {
+        cwd: home,
+        env: { ...process.env, ADEPT_HOST_DIR: hostDir },
+        timeout: 60_000,
+        windowsHide: true,
+      };
+      execFile(process.execPath, [CLI, ...args], options, (err, out) => (err ? reject(err) : resolve(JSON.parse(out))));
+    });
+  // The CLI sees the real path of its folder, which differs from `home` where the temporary folder is a link (macOS).
+  const at = (name: string) => path.join(fs.realpathSync(home), name);
+  assert.deepEqual(await cli("export", root, "archive.json"), { exported: at("archive.json") });
+  assert.deepEqual(await cli("export-dir", root, "./copy"), { dest: at("copy") });
+  assert.deepEqual(await cli("import-dir", "copy", path.join("..", "home", "back")), { dest: at("back") });
+  const names = ["archive.json", "back", "copy"];
+  if (process.platform === "win32") {
+    // A drive without a slash means its current folder.
+    const drive = path.parse(home).root.slice(0, 2);
+    assert.deepEqual(await cli("export", root, `${drive}drive.json`), { exported: at("drive.json") });
+    names.push("drive.json");
+  }
+  assert.deepEqual(fs.readdirSync(home).sort(), names);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "archive.json"), "utf8")).projectId, projectId);
+});
+
+test("project.export* and project.importDirectory: a path that depends on the working directory of the host is refused", async t => {
+  const { base, call, refused } = await projectHost(t);
+  const copy = path.join(base, "copy");
+  const dest = path.join(base, "new");
+  await call("project.exportDirectory", { dest: copy });
+  const before = fs.readdirSync(base).sort();
+  // Each names a file that is not there, or could be there, in the working directory or on the drive of this process.
+  const { root: drive } = path.parse(process.cwd());
+  const name = "adept-relative-path";
+  const byDrive = [drive.slice(0, 2) + name, "\\" + name, "/" + name];
+  const relative = [
+    name,
+    "./" + name,
+    "../" + name,
+    ".",
+    ...(process.platform === "win32" ? byDrive : ["C:\\" + name]),
+  ];
+  const rule = process.platform === "win32" ? "an absolute path with a drive or a network share" : "an absolute path";
+  for (const value of relative) {
+    const refusal = (field: string) => ["INVALID_REQUEST", `${field} must be ${rule}`];
+    assert.deepEqual(await refused("project.export", { dest: value }), refusal("dest path"), value);
+    assert.deepEqual(await refused("project.exportDirectory", { dest: value }), refusal("dest path"), value);
+    assert.deepEqual(await refused("project.importDirectory", { src: copy, dest: value }), refusal("dest path"), value);
+    assert.deepEqual(await refused("project.importDirectory", { src: value, dest }), refusal("src path"), value);
+    // The folder of the project and the volume may hold a file with such a name only if this test wrote it.
+    if (value !== ".") assert.equal(fs.existsSync(value), false, value);
+  }
+  assert.deepEqual(fs.readdirSync(base).sort(), before);
+});
+
 test("project.notebook: the trace that ships with the app, without a project and from any working directory", async t => {
   const { base, send } = await projectHost(t);
   const file = path.join(import.meta.dirname, "../fixtures/notebook.json");

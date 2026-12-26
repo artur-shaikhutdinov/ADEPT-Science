@@ -93,15 +93,21 @@ export function projectsHandlers(host: ProjectsHost) {
       },
       "project.export": ({ projectId, dest }) => {
         const rt = host.requireProject(projectId);
+        assertFullPath("dest path", dest);
         rt.project.assertHealthy();
         rt.project.archive(dest);
         return { exported: dest };
       },
       "project.exportDirectory": ({ projectId, dest }) => {
         const project = host.requireProject(projectId).project;
+        assertFullPath("dest path", dest);
         return moveSnapshot(project.dir, dest, project);
       },
-      "project.importDirectory": ({ src, dest }) => moveSnapshot(src, dest),
+      "project.importDirectory": ({ src, dest }) => {
+        assertFullPath("src path", src);
+        assertFullPath("dest path", dest);
+        return moveSnapshot(src, dest);
+      },
       "project.notebook": () => {
         const assetPath = host.resolveAppAsset("fixtures/notebook.json");
         const raw = fs.readFileSync(assetPath, "utf8");
