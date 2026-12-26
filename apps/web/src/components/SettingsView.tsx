@@ -29,6 +29,7 @@ import {
 import {
   PERMISSION_RANK,
   type AuthSourceKind,
+  type CredentialGrantCheck,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -39,6 +40,8 @@ import {
 } from "../../../../packages/contracts/src/browser.ts";
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { visibleText } from "../lib/approvals.ts";
+import { grantProblemKey } from "../lib/startError.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
 export type SettingsTab =
@@ -49,7 +52,7 @@ export type HarnessProbeSummary = {
   authStatus: string;
   activeSource?: AuthSourceKind;
   cliVersion?: string | null;
-  executableDigest?: string | null;
+  credentialGrant?: CredentialGrantCheck;
 };
 
 type Props = {
@@ -949,20 +952,39 @@ export function SettingsView(props: Props) {
                       </div>
                     </div>
                     {customAcpWithRefs.map(h => {
-                      const grant = props.hostConfig?.profileCredentialGrants?.[h.id];
-                      const currentDigest = props.probeMap[h.id]?.executableDigest ?? null;
-                      const digestMismatch = Boolean(
-                        grant && grant.executableDigest && currentDigest && grant.executableDigest !== currentDigest,
-                      );
+                      // The host judges the approval, and the user approves the command that the host has named.
+                      const check = props.probeMap[h.id]?.credentialGrant;
                       return (
-                        <div key={h.id} className="settings-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                        <div
+                          key={h.id}
+                          className="settings-row"
+                          style={{ flexWrap: "wrap", gap: 8 }}
+                          data-testid={`grant-row-${h.id}`}
+                        >
                           <div className="settings-row-meta">
                             <span className="settings-row-title">{h.name}</span>
                             <span className="settings-row-desc mono">{h.envRefs.join(", ")}</span>
+                            {check && (
+                              // Any client can register an agent, so its command must not look like another one.
+                              <span
+                                className="settings-row-desc mono"
+                                style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+                                dir="ltr"
+                              >
+                                {[check.executable, ...check.arguments]
+                                  .map(visibleText)
+                                  .map(part => (/^[^\s"]+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`))
+                                  .join(" ")}
+                              </span>
+                            )}
                           </div>
-                          <div className="row" style={{ gap: 6 }}>
-                            {digestMismatch && <span className="pill warn">{t("settings.grantDigestMismatch")}</span>}
-                            {isDesktop && props.onUpdateSecurityPolicy && (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {check && (
+                              <span className={`pill ${check.problem ? "warn" : "ok"}`}>
+                                {t(check.problem ? grantProblemKey[check.problem] : "settings.grantActive")}
+                              </span>
+                            )}
+                            {check?.problem && isDesktop && props.onUpdateSecurityPolicy && (
                               <button
                                 type="button"
                                 className="primary"
@@ -971,7 +993,8 @@ export function SettingsView(props: Props) {
                                     profileCredentialGrants: {
                                       [h.id]: {
                                         envRefs: h.envRefs,
-                                        executableDigest: currentDigest,
+                                        executableDigest: check.executableDigest,
+                                        argumentsDigest: check.argumentsDigest,
                                         grantedAt: new Date().toISOString(),
                                       },
                                     },

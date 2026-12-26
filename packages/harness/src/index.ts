@@ -5,6 +5,7 @@ export {
   readCodexConfiguredDefault,
   type DiscoverModelsOptions,
 } from "./models.ts";
+export { checkCredentialGrant, sameCommand } from "./credential-grant.ts";
 export {
   isModelNotFoundError,
   ModelHealthStore,

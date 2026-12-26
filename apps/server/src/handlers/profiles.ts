@@ -3,11 +3,20 @@
 // A conformance run tests the protocol, by default with a mock agent; only a live probe asks the real one. The sessions of
 // the agents in a project are in harness.ts.
 import os from "node:os";
-import { ServiceError, type HarnessModelsResult } from "../../../../packages/contracts/src/index.ts";
 import {
+  ServiceError,
+  validateCustomAcpProfile,
+  type HarnessModelsResult,
+  type HarnessProbeResult,
+  type HarnessProfile,
+  type HostConfig,
+} from "../../../../packages/contracts/src/index.ts";
+import {
+  checkCredentialGrant,
   discoverHarnessModels,
   probeHarnessProfile,
   resolveCodexAccountKey,
+  sameCommand,
   type KeychainBackend,
   type ModelHealthStore,
   type ProbeEnv,
@@ -28,7 +37,8 @@ export type ProfilesHost = ProjectHost<"harness"> & {
   getKeychainRefsSafe: () => Set<string>;
   /** Only for `harness.models.list`: the agent that is asked for its models gets the keys that the user granted. */
   keychain: KeychainBackend;
-  config: Pick<HostConfigStore, "get">;
+  config: Pick<HostConfigStore, "get" | "revokeCredentialGrant">;
+  broadcastConfig: (cfg: HostConfig) => void;
   diagnostics: Pick<HarnessDiagnosticsStore, "evaluate" | "recordConformance" | "recordLive" | "invalidateProfile">;
   modelHealth: Pick<ModelHealthStore, "getSnapshot" | "invalidateProfile">;
   modelCache: Pick<ModelCache, "get" | "set" | "delete" | "entries">;
@@ -39,12 +49,31 @@ export type ProfilesHost = ProjectHost<"harness"> & {
 const PROBE_TIMEOUT = "Live probe timed out (45s)";
 
 export function profilesHandlers(host: ProfilesHost) {
+  /** Adds whether a custom agent gets its keys. A built-in one needs no approval. */
+  const withGrant = (prof: HarnessProfile, probe: HarnessProbeResult): HarnessProbeResult =>
+    prof.builtin || prof.envRefs.length === 0
+      ? probe
+      : { ...probe, credentialGrant: checkCredentialGrant(prof, probe.executableDigest ?? null, host.config.get()) };
+
+  /** Call this before the profile changes: if it fails, the approved profile must still be there and no other. */
+  const endGrant = (profileId: string) => {
+    const config = host.config.revokeCredentialGrant(profileId);
+    if (config) host.broadcastConfig(config);
+  };
+
   return {
     unmapped: {
       "harness.catalog.list": () => ({ profiles: host.profiles.list() }),
-      "harness.profile.register": ({ p }) => host.profiles.register(p.profile ?? p),
+      "harness.profile.register": ({ p }) => {
+        const next = validateCustomAcpProfile(p.profile ?? p);
+        const before = host.profiles.get(next.id);
+        // Without a profile the approval is left over from one that an older version has removed.
+        if (!before || !sameCommand(before, next)) endGrant(next.id);
+        return host.profiles.register(next);
+      },
       "harness.profile.remove": ({ p }) => {
         const pid = String(p.profileId || "");
+        if (!host.profiles.get(pid)?.builtin) endGrant(pid);
         const removed = host.profiles.remove(pid);
         if (removed) {
           // Another agent can get the same ID later.
@@ -60,12 +89,12 @@ export function profilesHandlers(host: ProfilesHost) {
         if (p.profileId) {
           const prof = host.profiles.get(String(p.profileId));
           if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
-          return probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion });
+          return withGrant(prof, probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion }));
         }
         return {
           results: host.profiles
             .list()
-            .map(prof => probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion })),
+            .map(prof => withGrant(prof, probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion }))),
         };
       },
       "harness.diagnostics.list": () => {

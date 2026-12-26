@@ -13,6 +13,7 @@ import {
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type AutomaticApproval,
+  type CredentialGrantProblem,
   type EventRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -32,6 +33,7 @@ import {
 import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
+import { checkCredentialGrant } from "./credential-grant.ts";
 import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
@@ -214,6 +216,15 @@ function isBaselineEnvKey(key: string): boolean {
   return false;
 }
 
+/** For a client without texts of its own; the window has them in two languages. */
+const GRANT_PROBLEMS: Record<CredentialGrantProblem, (ref: string) => string> = {
+  missing: ref => `requires explicit credential grant for ${ref}`,
+  keys: ref => `requires explicit credential grant for ${ref}`,
+  executable: ref => `executable changed; re-approval required for ${ref}`,
+  arguments: ref => `arguments changed; re-approval required for ${ref}`,
+  "arguments-unknown": ref => `was approved before its arguments counted; re-approval required for ${ref}`,
+};
+
 export function buildHarnessEnv(
   profile: HarnessProfile,
   resolvedBin: string,
@@ -231,7 +242,6 @@ export function buildHarnessEnv(
 
   const secretValues: string[] = [];
   const executableDigest = computeExecutableDigest(resolvedBin);
-  const grant = policy?.profileCredentialGrants?.[profile.id];
 
   for (const ref of profile.envRefs) {
     let keychainVal: string | null = null;
@@ -246,25 +256,14 @@ export function buildHarnessEnv(
     const resolvedVal = keychainVal ?? envVal;
     if (!resolvedVal) continue;
 
-    // P0-1: Custom ACP profiles require explicit credential grant bound to executableDigest
+    // P0-1: Custom ACP profiles require an explicit credential grant, bound to the program and its arguments
     if (!profile.builtin && policy) {
-      if (!grant || !grant.envRefs.includes(ref)) {
+      const { problem, argumentsDigest } = checkCredentialGrant(profile, executableDigest, policy, [ref]);
+      if (problem) {
         throw new ServiceError(
           "APPROVAL_REQUIRED",
-          `Custom ACP profile '${profile.id}' requires explicit credential grant for ${ref}`,
-          { profileId: profile.id, envRef: ref, executableDigest },
-        );
-      }
-      if (grant.executableDigest && executableDigest && grant.executableDigest !== executableDigest) {
-        throw new ServiceError(
-          "APPROVAL_REQUIRED",
-          `Custom ACP profile '${profile.id}' executable changed; re-approval required for ${ref}`,
-          {
-            profileId: profile.id,
-            envRef: ref,
-            expectedDigest: grant.executableDigest,
-            actualDigest: executableDigest,
-          },
+          `Custom ACP profile '${profile.id}' ${GRANT_PROBLEMS[problem](ref)}`,
+          { profileId: profile.id, envRef: ref, grantProblem: problem, executableDigest, argumentsDigest },
         );
       }
     }
@@ -428,7 +427,7 @@ export class HarnessManager {
   private readonly modelHealth: ModelHealthStore;
   private readonly keychain: KeychainBackend | null;
   private readonly getPolicy: (() => HostConfig) | null;
-  private readonly onModelsDiscovered: ((profileId: string, models: HarnessModelsResult) => void) | null;
+  private readonly onModelsDiscovered: ((profile: HarnessProfile, models: HarnessModelsResult) => void) | null;
   private readonly onLiveTurnCompleted:
     ((info: { profileId: string; model: string | null; accountKey: string }) => void) | null;
   private readonly wireDir: string;
@@ -448,7 +447,8 @@ export class HarnessManager {
       modelHealth?: ModelHealthStore;
       keychain?: KeychainBackend | null;
       getPolicy?: () => HostConfig;
-      onModelsDiscovered?: (profileId: string, models: HarnessModelsResult) => void;
+      /** With the profile that the session was started with; another one can have its ID by now. */
+      onModelsDiscovered?: (profile: HarnessProfile, models: HarnessModelsResult) => void;
       onLiveTurnCompleted?: (info: { profileId: string; model: string | null; accountKey: string }) => void;
     } = {},
   ) {
@@ -461,8 +461,8 @@ export class HarnessManager {
     this.getPolicy = opts.getPolicy ?? null;
     this.onModelsDiscovered = opts.onModelsDiscovered ?? null;
     this.onLiveTurnCompleted = opts.onLiveTurnCompleted ?? null;
+    // Made by the first session, after `wireFile` has looked for links on the way.
     this.wireDir = path.join(project.dir, "streams", "harness");
-    fs.mkdirSync(this.wireDir, { recursive: true });
   }
 
   hasApprovedPlan(sessionId: string): boolean {
@@ -739,7 +739,9 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const sessionId = input.sessionId || randomUUID();
+    // The ID may come from a client as any JSON. Only these mean that there is none; `wireFile` checks all others.
+    const none = input.sessionId === undefined || input.sessionId === null || input.sessionId === "";
+    const sessionId = none ? randomUUID() : input.sessionId!;
     const wirePath = this.wireFile(sessionId);
     const parentSessionId = input.parentSessionId ?? null;
     const askedMode = reviewFolder ? "supervised" : input.permissionMode;
@@ -804,6 +806,7 @@ export class HarnessManager {
         : null;
     const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
+    fs.mkdirSync(this.wireDir, { recursive: true });
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 
@@ -835,7 +838,7 @@ export class HarnessManager {
           try {
             const parsedModels = parseAcpSessionModels(profile, started.discoveredModels);
             if (parsedModels.models.length > 1) {
-              this.onModelsDiscovered(profile.id, parsedModels);
+              this.onModelsDiscovered(profile, parsedModels);
             }
           } catch {
             // Discovered models are optional; the session works with the configured model.
