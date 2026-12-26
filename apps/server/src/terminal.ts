@@ -9,6 +9,7 @@ import {
   type TerminalReplay,
   type TerminalSessionInfo,
 } from "../../../packages/contracts/src/index.ts";
+import { userEnvironment } from "./current-folder.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -135,7 +136,7 @@ export class TerminalManager {
     const args = isWin ? ["/Q", "/K", "chcp 65001 >nul"] : [];
 
     const env: Record<string, string | undefined> = {
-      ...process.env,
+      ...userEnvironment(),
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
       LANG: process.env.LANG || "en_US.UTF-8",
