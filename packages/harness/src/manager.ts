@@ -738,7 +738,9 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const sessionId = input.sessionId || randomUUID();
+    // The ID may come from a client as any JSON. Only these mean that there is none; `wireFile` checks all others.
+    const none = input.sessionId === undefined || input.sessionId === null || input.sessionId === "";
+    const sessionId = none ? randomUUID() : input.sessionId!;
     const wirePath = this.wireFile(sessionId);
     const parentSessionId = input.parentSessionId ?? null;
     const askedMode = reviewFolder ? "supervised" : input.permissionMode;

@@ -44,6 +44,10 @@ const REFUSED: [why: string, id: unknown][] = [
   ["too long", "a".repeat(129)],
   ...["con", "PRN", "aux", "Nul", "COM1", "lpt9", "nul.txt", "CON.a.b"].map((id): [string, string] => ["a device", id]),
   ["a number", 5],
+  ["zero", 0],
+  ["not a number", NaN],
+  ["false", false],
+  ["true", true],
   ["a list", ["s1"]],
   ["an object", { toString: () => "s1" }],
 ];
@@ -148,7 +152,7 @@ test("a plain session ID works as before, and so does none", async t => {
     assert.ok(fs.existsSync(path.join(wireDir, `${id}.ndjson`)), id);
     await manager.closeSession(id);
   }
-  for (const none of ["", null]) {
+  for (const none of ["", null, undefined]) {
     const { sessionId } = await start(manager, none);
     assert.match(sessionId, /^[0-9a-f-]{36}$/);
     assert.ok(manager.readWire(sessionId).length > 0);
@@ -285,7 +289,7 @@ test("harness.session.start and harness.wire.read refuse such an ID over IPC and
       client.request<RpcResult>(method, params, { projectId });
     const profile = { id: "acp:mock", name: "Mock", executable: process.execPath, arguments: [MOCK_ACP_SCRIPT] };
     await call("harness.profile.register", { profile: { ...profile, envRefs: [] } });
-    for (const sessionId of [OUTSIDE, "s1:x", 5]) {
+    for (const sessionId of [OUTSIDE, "s1:x", 5, 0, false]) {
       const params = { sessionId, profileId: profile.id, allowUnverifiedAuth: true };
       await assert.rejects(call("harness.session.start", params), invalid, `${sessionId} over ${transport}`);
     }
