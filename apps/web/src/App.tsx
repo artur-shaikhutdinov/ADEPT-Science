@@ -683,11 +683,11 @@ function AppInner() {
     if (!pid || !client) return;
     try {
       const [filesRes, gitRes, diffRes] = await Promise.all([
-        client.request<{ files: WorkspaceFileEntry[] }>("workspace.files.list", {}, { projectId: pid }),
-        client.request<WorkspaceGitStatus>("workspace.git.status", {}, { projectId: pid }),
-        client.request<WorkspaceDiffResult>("workspace.diff.turn", {}, { projectId: pid }),
+        client.request("workspace.files.list", {}, { projectId: pid }),
+        client.request("workspace.git.status", {}, { projectId: pid }),
+        client.request("workspace.diff.turn", {}, { projectId: pid }),
       ]);
-      setWorkspaceFiles(filesRes.files ?? []);
+      setWorkspaceFiles(filesRes.files);
       setGitStatus(gitRes);
       setDiffResult(diffRes);
     } catch {}
@@ -2367,7 +2367,7 @@ function AppInner() {
       }
       const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
       terminalIdRef.current = term.terminalId;
-      lastTermSeqRef.current = { gen: Number(term.ptyGeneration ?? 1), seq: 0 };
+      lastTermSeqRef.current = { gen: term.ptyGeneration, seq: 0 };
       setTerminalId(term.terminalId);
       setTerminalChunks([]);
       setTerminalOutput("");
@@ -2376,19 +2376,15 @@ function AppInner() {
         .catch(() => null);
       if (sub?.streamId) terminalSubIdRef.current = sub.streamId;
       if (sub?.buffer) {
-        const gen = Number(sub.ptyGeneration ?? term.ptyGeneration ?? 1);
-        const seq = Number(sub.seq ?? 0);
+        const { buffer, seq, ptyGeneration: gen = term.ptyGeneration } = sub;
         lastTermSeqRef.current = { gen, seq };
-        setTerminalChunks([{ seq, data: String(sub.buffer), ptyGeneration: gen, isReplay: true }]);
-        setTerminalOutput(stripAnsi(String(sub.buffer)).slice(-128000));
+        setTerminalChunks([{ seq, data: buffer, ptyGeneration: gen, isReplay: true }]);
+        setTerminalOutput(stripAnsi(buffer).slice(-128000));
       }
       const streamSub = await client
         .request("stream.subscribe", { streamId: `term-${term.terminalId}` }, { projectId: pid })
         .catch(() => null);
       if (streamSub?.subscriptionId) terminalStreamSubIdRef.current = streamSub.subscriptionId;
-      if (streamSub?.text) {
-        setStreamOutput(stripAnsi(String(streamSub.text)).slice(-128000));
-      }
     } catch (err) {
       setAlert((err as Error).message);
     }

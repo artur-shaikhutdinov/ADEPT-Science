@@ -1662,6 +1662,16 @@ export type WorkspaceFileEntry = {
   sizeBytes?: number;
 };
 
+export type WorkspaceFileContent = {
+  /** As the client sent it, with forward slashes. */
+  path: string;
+  content: string;
+  /** Of the whole file, like the digest, also when the content is cut off. */
+  sizeBytes: number;
+  digest: string;
+  truncated: boolean;
+};
+
 export type WorkspaceGitStatus = {
   isGitRepo: boolean;
   branch: string | null;
@@ -1690,6 +1700,16 @@ export type TerminalSessionInfo = {
   backend: "node-pty";
   state: "running" | "exited";
   exitCode: number | null;
+};
+
+/** What a terminal has shown until the event with this `seq`. */
+export type TerminalReplay = {
+  buffer: string;
+  seq: number;
+  ptyGeneration: number;
+  cols: number;
+  rows: number;
+  isReplay: true;
 };
 
 export type TerminalDataEvent = {

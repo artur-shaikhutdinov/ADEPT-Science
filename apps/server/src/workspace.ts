@@ -5,6 +5,7 @@ import {
   digest,
   ServiceError,
   type WorkspaceDiffResult,
+  type WorkspaceFileContent,
   type WorkspaceFileEntry,
   type WorkspaceGitStatus,
 } from "../../../packages/contracts/src/index.ts";
@@ -93,10 +94,7 @@ export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntr
   return out;
 }
 
-export function readWorkspaceFile(
-  root: string,
-  relPath: string,
-): { path: string; content: string; sizeBytes: number; digest: string; truncated: boolean } {
+export function readWorkspaceFile(root: string, relPath: string): WorkspaceFileContent {
   if (typeof relPath !== "string" || !relPath.trim()) {
     throw new ServiceError("INVALID_REQUEST", "File path is required");
   }

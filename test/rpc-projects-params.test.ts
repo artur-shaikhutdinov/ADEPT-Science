@@ -12,7 +12,7 @@ import type { HandlerClient, ProjectRuntime } from "../apps/server/src/handlers/
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import { TerminalManager } from "../apps/server/src/terminal.ts";
-import { isRpcMethod, type ServiceError } from "../packages/contracts/src/index.ts";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { LogJobs } from "../src/jobs.ts";
 import { rpcHost, seedResults, type Row } from "./rpc-fixture.ts";
@@ -54,16 +54,13 @@ async function webClient(t: TestContext, hostDir: string) {
   return { client, send };
 }
 
-/** What the params of a wrong type do: only a method in the map refuses them. */
-const odd = (method: string) => (isRpcMethod(method) ? "INVALID_REQUEST" : "ok");
-
 /** What a client may send to a method without params of its own. */
-const noParams = (method: string): [string, unknown, string][] => [
+const noParams: [string, unknown, string][] = [
   ["empty params (web, CLI)", {}, "ok"],
   ["no params (web, CLI)", undefined, "ok"],
   ["null params", null, "ok"],
   ["unknown fields", { later: 1, requestId: 5 }, "ok"],
-  ["params that are not an object", "x", odd(method)],
+  ["params that are not an object", "x", "INVALID_REQUEST"],
 ];
 
 test("methods without params of their own", async t => {
@@ -79,7 +76,7 @@ test("methods without params of their own", async t => {
     "workspace.git.status",
     "terminal.list",
   ])
-    await rows(method, noParams(method));
+    await rows(method, noParams);
 });
 
 test("journal.receipt: the receipt that the client asked for, whatever request ID its own request has", async t => {
@@ -186,7 +183,7 @@ test("*.unsubscribe: which stream, by streamId or subscriptionId", async t => {
       assert.deepEqual(await send(method, params, meta), { unsubscribed: false }, JSON.stringify(params));
     assert.equal(cleanups(), 1);
     for (const params of ["x", { streamId: 5 }, { subscriptionId: {} }])
-      assert.equal(await outcome(method, params), odd(method), JSON.stringify(params));
+      assert.equal(await outcome(method, params), "INVALID_REQUEST", JSON.stringify(params));
     assert.equal(cleanups(), 1);
     assert.deepEqual(await send(method, { streamId: "", subscriptionId: streamId }), { unsubscribed: true });
     assert.equal(cleanups(), 0);
@@ -270,7 +267,7 @@ test("host.sample.open and project.demo: the kind, the progress ID and the rerun
   // The project of this test is no sample.
   await rows(
     "project.demo",
-    noParams("project.demo").map(([label, params]) => [label, params, "INVALID_REQUEST"]),
+    noParams.map(([label, params]) => [label, params, "INVALID_REQUEST"]),
   );
 });
 
@@ -282,7 +279,8 @@ function recorder<T extends object>(t: TestContext, target: T, names: (keyof T &
       target,
       name as never,
       ((...args: unknown[]) => {
-        calls.push([name, ...args]);
+        // Without the fields that are undefined.
+        calls.push(JSON.parse(JSON.stringify([name, ...args])));
         return {};
       }) as never,
     );
@@ -368,23 +366,22 @@ test("workspace.*: which folder or file, and none outside the project", async t 
     [{ dir: "/" }, all],
     [{ dir: "sub" }, ["sub/b.txt"]],
     [{ dir: "none" }, []],
-    [{ dir: 5 }, all],
-    [{ dir: ["sub"] }, all],
-    ["x", all],
   ] as [unknown, string[]][])
     assert.deepEqual(await paths(params), expected, JSON.stringify(params));
   await rows("workspace.files.list", [
     ["outside", { dir: "../outside" }, "INVALID_REQUEST"],
     ["behind a link", { dir: "link" }, "INVALID_REQUEST"],
     ["a file", { dir: "a.txt" }, "INVALID_REQUEST"],
+    ["a folder that is not a text", { dir: 5 }, "INVALID_REQUEST"],
+    ["a folder in a list", { dir: ["sub"] }, "INVALID_REQUEST"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
 
   for (const [params, expected] of [
     [{ path: "a.txt" }, "A"],
     [{ path: "sub\\b.txt", later: 1 }, "B"],
     [{ path: "/a.txt" }, "A"],
-    [{ path: 5 }, "five"],
-    [{ path: ["a.txt"] }, "A"],
+    [{ path: "5" }, "five"],
   ] as [object, string][])
     assert.equal((await send("workspace.files.read", params, meta)).content, expected, JSON.stringify(params));
   for (const [params, message] of [
@@ -396,6 +393,8 @@ test("workspace.*: which folder or file, and none outside the project", async t 
     [{ path: " " }, "File path is required"],
     [{ path: "" }, "File path is required"],
     [{ path: null }, "File path is required"],
+    [{ path: 5 }, "File path is required"],
+    [{ path: ["a.txt"] }, "File path is required"],
     [{}, "File path is required"],
     [undefined, "File path is required"],
   ] as [unknown, string][])
@@ -407,11 +406,11 @@ test("workspace.*: which folder or file, and none outside the project", async t 
 
   // No git repository: nothing depends on the path, but the request is accepted.
   await rows("workspace.diff.turn", [
-    ...noParams("workspace.diff.turn"),
+    ...noParams,
     ["a path", { path: "a.txt" }, "ok"],
     ["no path", { path: null }, "ok"],
     ["an empty path", { path: "" }, "ok"],
-    ["a path that is not a text", { path: 5 }, "ok"],
+    ["a path that is not a text", { path: 5 }, "INVALID_REQUEST"],
   ]);
 });
 
@@ -427,31 +426,31 @@ test("terminal.*: what the terminals get", async t => {
     ["terminal.open", { cwd: "x", cols: 1.5, later: 1 }, ["open", { cwd: "x", cols: 1.5 }]],
     ["terminal.open", { cwd: null, cols: null, rows: null }, ["open", {}]],
     ["terminal.open", { cwd: "" }, ["open", { cwd: "" }]],
-    ["terminal.open", { cwd: 5 }, ["open", {}]],
-    ["terminal.open", { cols: "100" }, ["open", {}]],
-    ["terminal.open", { rows: "24" }, ["open", {}]],
-    ["terminal.open", "x", ["open", {}]],
+    ["terminal.open", { cwd: 5 }, "INVALID_REQUEST"],
+    ["terminal.open", { cols: "100" }, "INVALID_REQUEST"],
+    ["terminal.open", { rows: "24" }, "INVALID_REQUEST"],
+    ["terminal.open", "x", "INVALID_REQUEST"],
     ["terminal.input", { terminalId, data: "ls\r" }, ["input", terminalId, "ls\r"]],
     ["terminal.input", { terminalId, data: "\u0003", later: 1 }, ["input", terminalId, "\u0003"]],
     ["terminal.input", { terminalId, data: "" }, ["input", terminalId, ""]],
     ["terminal.input", { terminalId, data: " " }, ["input", terminalId, " "]],
-    ["terminal.input", { terminalId }, ["input", terminalId, ""]],
-    ["terminal.input", { terminalId, data: null }, ["input", terminalId, ""]],
-    ["terminal.input", { terminalId, data: 5 }, ["input", terminalId, "5"]],
-    ["terminal.input", { terminalId, data: ["ls"] }, ["input", terminalId, "ls"]],
-    ["terminal.input", { terminalId: [terminalId], data: "ls" }, ["input", terminalId, "ls"]],
-    ["terminal.input", { terminalId, data: { a: 1 } }, ["input", terminalId, "[object Object]"]],
+    ["terminal.input", { terminalId }, "INVALID_REQUEST"],
+    ["terminal.input", { terminalId, data: null }, "INVALID_REQUEST"],
+    ["terminal.input", { terminalId, data: 5 }, "INVALID_REQUEST"],
+    ["terminal.input", { terminalId, data: ["ls"] }, "INVALID_REQUEST"],
+    ["terminal.input", { terminalId: [terminalId], data: "ls" }, "INVALID_REQUEST"],
+    ["terminal.input", { terminalId, data: { a: 1 } }, "INVALID_REQUEST"],
     ["terminal.resize", { terminalId, cols: 120, rows: 36 }, ["resize", terminalId, 120, 36]],
     ["terminal.resize", { terminalId, later: 1 }, ["resize", terminalId, 80, 24]],
     ["terminal.resize", { terminalId, cols: null, rows: null }, ["resize", terminalId, 80, 24]],
     ["terminal.resize", { terminalId, cols: "120", rows: "36" }, ["resize", terminalId, 120, 36]],
     ["terminal.resize", { terminalId, cols: -1, rows: 1e9 }, ["resize", terminalId, -1, 1e9]],
-    ["terminal.resize", { terminalId, cols: "wide" }, ["resize", terminalId, NaN, 24]],
-    ["terminal.resize", { terminalId, rows: true }, ["resize", terminalId, 80, 1]],
+    ["terminal.resize", { terminalId, cols: "wide" }, "INVALID_REQUEST"],
+    ["terminal.resize", { terminalId, rows: true }, "INVALID_REQUEST"],
     ["terminal.close", { terminalId, later: 1 }, ["close", terminalId]],
     ["terminal.close", { terminalId: "" }, ["close", ""]],
-    ["terminal.close", {}, ["close", ""]],
-    ["terminal.close", { terminalId: [terminalId] }, ["close", terminalId]],
+    ["terminal.close", {}, "INVALID_REQUEST"],
+    ["terminal.close", { terminalId: [terminalId] }, "INVALID_REQUEST"],
   ] as [string, unknown, unknown[] | string][]) {
     calls.length = 0;
     const code = await outcome(method, params, meta);
@@ -468,7 +467,7 @@ test("terminal.*: a terminal that is not there", async t => {
       "INVALID_REQUEST",
       "Unknown terminal: none",
     ]);
-  assert.deepEqual([runtime.terminalSubs.size, cleanups()], [1, 1], "a refused subscription stays");
+  assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0], "a refused subscription leaves nothing");
   assert.deepEqual(await refused("terminal.input", { terminalId: "", data: "" }), [
     "INVALID_REQUEST",
     "Unknown terminal: ",
@@ -494,8 +493,6 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     [{}, { buffer: "", seq: 0 }, [chunk("t1"), chunk("t2")]],
     [{ terminalId: null }, { buffer: "", seq: 0 }, [chunk("t1"), chunk("t2")]],
     [{ terminalId: "" }, { buffer: "", seq: 0 }, [chunk("t1"), chunk("t2")]],
-    [{ terminalId: 5 }, { buffer: "", seq: 0 }, [chunk("t1"), chunk("t2")]],
-    [{ terminalId: ["t1"] }, { buffer: "", seq: 0 }, [chunk("t1"), chunk("t2")]],
   ] as [unknown, object, unknown[]][]) {
     seen.length = 0;
     const { streamId, ...answer } = await web.send("terminal.subscribe", params, meta);
@@ -511,6 +508,10 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     await web.send("terminal.unsubscribe", { streamId });
     assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
   }
+
+  for (const params of [{ terminalId: 5 }, { terminalId: ["t1"] }])
+    assert.equal(await outcome("terminal.subscribe", params, meta), "INVALID_REQUEST");
+  assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
 
   // `stream.*` of the window: `term-` and the ID of the terminal.
   const id = "term-t1";
@@ -538,11 +539,11 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     [{ streamId: "long", maxChars: 5 }, 1024],
     [{ streamId: "long", maxChars: 1e9 }, long.length],
     [{ streamId: "long", maxChars: null }, 64 * 1024],
-    [{ streamId: "long", maxChars: "2000" }, 64 * 1024],
+    [{ streamId: "long", maxChars: "2000" }, "INVALID_REQUEST"],
     [{ streamId: "none" }, 0],
     [{ streamId: " " }, 0],
-    [{ streamId: ["long"] }, 64 * 1024],
-    [{ streamId: 5 }, 0],
+    [{ streamId: ["long"] }, "INVALID_REQUEST"],
+    [{ streamId: 5 }, "INVALID_REQUEST"],
     [{ streamId: "" }, "INVALID_REQUEST"],
     [{ streamId: null }, "INVALID_REQUEST"],
     [{}, "INVALID_REQUEST"],
