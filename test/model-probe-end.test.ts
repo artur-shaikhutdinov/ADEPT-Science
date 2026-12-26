@@ -15,7 +15,7 @@ type Agent = { pid: number; parent: number; connected: boolean };
 
 // An agent that gives its models over ACP and Codex, but ends neither with its input nor, on Linux and macOS, with a
 // SIGTERM. Before anything else it connects to the test. In the mode `silent` it answers nothing; in the mode `deaf` it
-// closes its input, answers once and quits a moment later.
+// closes its input, answers once and quits a moment later. Asked for `models`, it prints a list as OpenCode does.
 const AGENT = `
 import fs from "node:fs";
 import net from "node:net";
@@ -28,6 +28,16 @@ const test = net.connect(port, "127.0.0.1");
 test.on("error", () => {});
 test.write(JSON.stringify({ pid: process.pid, parent: process.ppid }));
 await once(test, "data");
+if (process.argv.includes("models")) {
+  const [text, code] = {
+    answers: ["# models\\r\\nopenai/one\\r\\n\\nnot a model\\nopenai/one\\nlocal/two:7b\\n", 0],
+    silent: ["openai/one\\nopenai/tw"],
+    cut: ["openai/one\\nopenai/tw", 0],
+    fails: ["openai/one\\nopenai/two\\n", 1],
+    large: ["openai/one\\n".repeat(200_000), 0],
+  }[mode];
+  process.stdout.write(text, () => code === undefined || process.exit(code));
+}
 createInterface({ input: process.stdin }).on("line", line => {
   const { id, method } = JSON.parse(line);
   if (id == null || mode === "silent") return;
@@ -45,7 +55,9 @@ createInterface({ input: process.stdin }).on("line", line => {
 });
 `;
 
-async function setup(t: TestContext, protocol: "acp" | "codex", mode: "answers" | "silent" | "deaf") {
+type Mode = "answers" | "silent" | "deaf" | "cut" | "fails" | "large";
+
+async function setup(t: TestContext, protocol: "acp" | "codex" | "opencode", mode: Mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-model-probe-"));
   // The system closes the connection of an agent that has ended. Its process ID alone can belong to another one by then.
   const agents: Agent[] = [];
@@ -70,7 +82,7 @@ async function setup(t: TestContext, protocol: "acp" | "codex", mode: "answers" 
     fs.writeFileSync(executable, `@"${process.execPath}" "${script}" %*\r\n`);
   }
   const profile: HarnessProfile = {
-    ...BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!,
+    ...BUILTIN_HARNESS_PROFILES.find(p => p.id === (protocol === "opencode" ? "opencode" : "codex"))!,
     ...(protocol === "acp" ? { id: "acp:probed", transport: "acp" as const } : {}),
     executable,
     nativeBinary: undefined,
@@ -137,3 +149,42 @@ for (const protocol of ["acp", "codex"] as const) {
     assert.match(String(report.mock.calls[0].arguments[0]), /could not be ended: No permission/);
   });
 }
+
+// The agent waits for the test before it prints, so a host that is blocked meanwhile gets no list.
+test("opencode: the agent has ended when its list is there, and the host goes on meanwhile", async t => {
+  const { agents, alive, discover } = await setup(t, "opencode", "answers");
+  const { status, models } = await discover();
+  assert.deepEqual(alive(), []);
+  assert.equal(agents.length, 1);
+  assert.deepEqual([status, models.map(m => m.id)], ["live", ["", "openai/one", "local/two:7b"]]);
+});
+
+test("opencode: a list whose last line is cut gives only whole names", async t => {
+  const { agents, discover } = await setup(t, "opencode", "cut");
+  const { models } = await discover();
+  assert.equal(agents.length, 1);
+  assert.deepEqual(
+    models.map(m => m.id),
+    ["", "openai/one"],
+  );
+});
+
+for (const mode of ["fails", "large"] as const) {
+  test(`opencode: a list from an agent that ${mode === "fails" ? "fails" : "prints too much"} does not count`, async t => {
+    const { agents, alive, discover } = await setup(t, "opencode", mode);
+    // Then it is asked over ACP, as before.
+    const { status, models } = await discover();
+    assert.deepEqual(alive(), []);
+    assert.equal(agents.length, 2);
+    assert.deepEqual([status, models.map(m => m.id)], ["live", ["", "m1"]]);
+  });
+}
+
+test("opencode: an agent that does not end its list has ended when its time is up", async t => {
+  const { agents, alive, discover } = await setup(t, "opencode", "silent");
+  // Its limit of 8 s for the list, then this one for ACP.
+  const { status, models } = await discover(250);
+  assert.deepEqual(alive(), []);
+  assert.ok(agents.length >= 1);
+  assert.deepEqual([status, models.map(m => m.id)], ["timeout", [""]]);
+});

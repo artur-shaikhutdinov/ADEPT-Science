@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig } from "../../contracts/src/index.ts";
 import type { KeychainBackend } from "./keychain.ts";
@@ -190,16 +190,57 @@ async function queryCodexAppServerModels(
   });
 }
 
-function queryOpenCodeModels(executable: string, env: NodeJS.ProcessEnv): DiscoveredModel[] | null {
-  const res = spawnSync(executable, ["models"], {
-    encoding: "utf8",
-    timeout: 8000,
-    env,
-    windowsHide: true,
+/** More than any list of models. */
+const MAX_MODEL_LIST = 1024 * 1024;
+
+/** What an agent prints, or null if this is not all: it failed, printed too much, or did not end in time. */
+async function outputOf(
+  executable: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<string | null> {
+  let child: ChildProcess;
+  try {
+    child = spawnHarnessProcess(executable, args, cwd, env);
+  } catch {
+    // It cannot be started safely. The start of a session says why.
+    return null;
+  }
+  return await new Promise<string | null>(resolve => {
+    let output = "";
+    let settled = false;
+    const finish = (res: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void endProbe(child).then(() => resolve(res));
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    child.on("error", () => finish(null));
+    child.on("close", code => finish(code === 0 ? output : null));
+    child.stdin?.on("error", () => {});
+    child.stdin?.end();
+    child.stderr?.resume();
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      if (output.length > MAX_MODEL_LIST) finish(null);
+    });
   });
-  if (res.status !== 0 || !res.stdout) return null;
-  const lines = res.stdout
+}
+
+async function queryOpenCodeModels(
+  executable: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<DiscoveredModel[] | null> {
+  const output = await outputOf(executable, ["models"], cwd, env, 8000);
+  if (!output) return null;
+  const lines = output
     .split(/\r?\n/)
+    // After the last line break: nothing, or the beginning of a name.
+    .slice(0, -1)
     .map(l => l.trim())
     .filter(l => l && !l.startsWith("#") && /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l));
   if (lines.length === 0) return null;
@@ -483,7 +524,7 @@ export async function discoverHarnessModels(
   }
 
   if (profile.id === "opencode") {
-    const oc = queryOpenCodeModels(execPath, env);
+    const oc = await queryOpenCodeModels(execPath, cwd, env);
     if (oc && oc.length > 1) {
       return enrichWithHealth({ profileId: profile.id, status: "live", models: oc });
     }
