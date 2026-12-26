@@ -2662,7 +2662,7 @@ function AppInner() {
         setSampleOpening(prev => (prev && prev.kind === kind && !prev.loading ? { ...prev, progress } : prev));
     });
     try {
-      const opened = await client.request<{ projectId: string }>("host.sample.open", { kind, progressId });
+      const opened = await client.request("host.sample.open", { kind, progressId });
       off();
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {

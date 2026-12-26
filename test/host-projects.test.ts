@@ -365,13 +365,13 @@ test("host.sample.open: the kind is checked before the progress ID, and no kind 
     "INVALID_REQUEST",
     "Unsupported sample project kind: none",
   ]);
-  for (const kind of [undefined, null, 5, "", "  ", " oscillator ", " gallery "])
+  for (const kind of [undefined, null, "", "  ", " oscillator ", " gallery "])
     assert.deepEqual(await refused("host.sample.open", { kind, progressId: "" }), badId, String(kind));
 
-  // Which sample is opened without a kind, or with one that is not text.
+  // Which sample is opened without a kind.
   solver(t, () => Promise.reject(new Error("No solver")));
   const marker = path.join(hostDir, "samples", "oscillator", MARKER);
-  assert.deepEqual(await refused("host.sample.open", { kind: 5 }), ["SERVICE_ERROR", "No solver"]);
+  assert.deepEqual(await refused("host.sample.open", { kind: "" }), ["SERVICE_ERROR", "No solver"]);
   assert.equal(
     fs.readFileSync(marker, "utf8"),
     '{\n  "schema": 2,\n  "kind": "oscillator",\n  "managedByHost": true\n}',

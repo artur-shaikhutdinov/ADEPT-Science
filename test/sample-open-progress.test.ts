@@ -248,13 +248,13 @@ test("UX-01: host.sample.open fails closed on a bad progressId or kind", async (
   await withHost("adept-ux01-invalid-", async client => {
     for (const progressId of ["", "has space", "x".repeat(65), "../evil", 42]) {
       await assert.rejects(
-        () => client.request("host.sample.open", { kind: "gallery", progressId }),
+        () => client.request<unknown>("host.sample.open", { kind: "gallery", progressId }),
         failsWith("INVALID_REQUEST", /progressId must be/),
         String(progressId),
       );
     }
     await assert.rejects(
-      () => client.request("host.sample.open", { kind: "nope" }),
+      () => client.request<unknown>("host.sample.open", { kind: "nope" }),
       failsWith("INVALID_REQUEST", /Unsupported sample/),
     );
   });

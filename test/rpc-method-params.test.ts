@@ -333,6 +333,15 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   "host.inbox.list": () => NO_OBJECT,
   "host.inbox.subscribe": () => NO_OBJECT,
   "project.inspect": onlyProjectRows,
+  "host.sample.open": () => [
+    ...NO_OBJECT,
+    ["an unknown kind", { kind: "nope" }, /Unsupported sample project kind: nope/],
+    ["kind", { kind: ["gallery"] }, /kind must be a string/],
+    ["an empty progressId", { progressId: "" }, /progressId must be 1-64 characters of/],
+    ["null progressId", { progressId: null }, /progressId must be 1-64 characters of/],
+    ["rerun", { rerun: "no" }, /rerun must be a boolean/],
+  ],
+  "project.demo": onlyProjectRows,
   "project.export": ({ projectId, fresh }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", { dest: fresh }, /projectId is required/],

@@ -246,8 +246,12 @@ test("host.sample.open and project.demo: the kind, the progress ID and the rerun
     [{ kind: "oscillator", progressId: null }, badId],
     [{ kind: "oscillator", progressId: 5 }, badId],
     [{ kind: "oscillator", progressId: "x".repeat(65) }, badId],
-    [{ kind: 5, progressId: "a b" }, badId],
-  ] as [object, string][])
+    [{ kind: "", progressId: "a b" }, badId],
+    [{ kind: 5, progressId: "a b" }, "kind must be a string"],
+    [{ kind: ["gallery"] }, "kind must be a string"],
+    [{ rerun: "no" }, "rerun must be a boolean"],
+    ["x", "host.sample.open: params must be an object"],
+  ] as [unknown, string][])
     assert.deepEqual(await refused("host.sample.open", params), ["INVALID_REQUEST", message], JSON.stringify(params));
   assert.ok(!fs.existsSync(sample), "nothing is opened");
   // The run that fails here shows that the oscillator was opened, and that it was asked to run.
@@ -261,10 +265,6 @@ test("host.sample.open and project.demo: the kind, the progress ID and the rerun
     {},
     undefined,
     null,
-    { rerun: "no" },
-    { kind: 5 },
-    { kind: ["gallery"] },
-    "x",
   ])
     assert.deepEqual(await refused("host.sample.open", params), noSolver, JSON.stringify(params));
   // The project of this test is no sample.
