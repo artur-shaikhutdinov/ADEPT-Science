@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HandlerClient, ProjectRuntime } from "../apps/server/src/handlers/shared.ts";
@@ -462,6 +463,69 @@ test("terminal.*: what the terminals get", async t => {
     if (typeof expected === "string") assert.deepEqual([code, calls], [expected, []], label);
     else assert.deepEqual([code, calls], ["ok", [expected]], label);
   }
+});
+
+test("terminal.open: the folder is an existing one inside the project", async t => {
+  const { base, root, send, meta, refused, runtime } = await fixture(t);
+  const pty = createRequire(import.meta.url)("node-pty") as { spawn: (...args: unknown[]) => unknown };
+  const nothing = { dispose: () => {} };
+  const spawned = t.mock.method(pty, "spawn", () => ({
+    pid: 0,
+    onData: () => nothing,
+    onExit: () => nothing,
+    kill: () => {},
+  }));
+  const outside = path.join(base, "outside");
+  const link = (to: string, name: string) =>
+    fs.symlinkSync(to, path.join(root, name), process.platform === "win32" ? "junction" : "dir");
+  fs.mkdirSync(outside);
+  // A name that starts like the project folder is still outside.
+  fs.mkdirSync(root + "-2");
+  fs.mkdirSync(path.join(root, "sub", "deep"), { recursive: true });
+  fs.writeFileSync(path.join(root, "file.txt"), "");
+  link(outside, "out-link");
+  link(path.join(root, "sub"), "in-link");
+
+  /** Where the shell starts, by the call of node-pty and by the answer. */
+  const folders = async (params: object) => {
+    const { cwd } = await send("terminal.open", params, meta);
+    assert.equal((spawned.mock.calls.at(-1)!.arguments[2] as { cwd: string }).cwd, cwd);
+    return cwd;
+  };
+  for (const params of [{}, { cwd: "" }, { cwd: null }]) assert.equal(await folders(params), runtime.root);
+  const real = fs.realpathSync(root);
+  for (const [cwd, expected] of [
+    [root, real],
+    [".", real],
+    [path.join(root, "sub"), path.join(real, "sub")],
+    ["sub", path.join(real, "sub")],
+    ["sub/../sub/deep/", path.join(real, "sub", "deep")],
+    ["in-link", path.join(real, "sub")],
+    [path.join(root, "in-link", "deep"), path.join(real, "sub", "deep")],
+  ])
+    assert.equal(await folders({ cwd }), expected, cwd);
+
+  const opened = spawned.mock.callCount();
+  const { root: volume } = path.parse(root);
+  for (const [cwd, reason] of [
+    [outside, "Folder escapes project root"],
+    [root + "-2", "Folder escapes project root"],
+    ["..", "Folder escapes project root"],
+    ["../outside", "Folder escapes project root"],
+    [volume, "Folder escapes project root"],
+    ["/", "Folder escapes project root"],
+    ["out-link", "Folder escapes project root"],
+    [path.join(root, "out-link"), "Folder escapes project root"],
+    ["none", "Folder not found"],
+    [" ", "Folder not found"],
+    ["sub\0", "Folder not found"],
+    [path.join(root, "none"), "Folder not found"],
+    ["file.txt", "Not a directory"],
+    // A folder in the working directory of the host.
+    ["apps", "Folder not found"],
+  ])
+    assert.deepEqual(await refused("terminal.open", { cwd }), ["INVALID_REQUEST", `${reason}: ${cwd}`], cwd);
+  assert.equal(spawned.mock.callCount(), opened, "a refused request starts no shell");
 });
 
 test("terminal.*: a terminal that is not there", async t => {
