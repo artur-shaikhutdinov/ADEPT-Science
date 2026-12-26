@@ -69,6 +69,15 @@ export function harnessHandlers(host: HarnessHost) {
         host.broadcastInbox();
         return revised;
       },
+      "harness.events.subscribe": ({ projectId, sessionId }, { conn }) => {
+        const rt = host.requireProject(projectId);
+        // In the same step as the subscription: its first event goes on where the text of these turns ends.
+        const runningTurns = rt.harness.runningTurns(sessionId || undefined);
+        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
+          sessionId && ev.sessionId !== sessionId ? null : { topic: "harness.event", provisional: true, payload: ev },
+        );
+        return { streamId, runningTurns };
+      },
     } satisfies Partial<RpcHandlers>,
     unmapped: {
       "harness.session.start": async ({ conn, p, projectId, requestId }) => {
@@ -197,16 +206,6 @@ export function harnessHandlers(host: HarnessHost) {
       "harness.lease.release": ({ conn, p, projectId }) => {
         const rt = host.requireProject(projectId);
         return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
-      },
-      "harness.events.subscribe": ({ conn, p, projectId }) => {
-        const rt = host.requireProject(projectId);
-        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
-        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
-          filterSession && ev.sessionId !== filterSession
-            ? null
-            : { topic: "harness.event", provisional: true, payload: ev },
-        );
-        return { streamId };
       },
       "harness.wire.read": ({ p, projectId }) => {
         const rt = host.requireProject(projectId);

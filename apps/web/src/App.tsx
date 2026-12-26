@@ -50,7 +50,13 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette.
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import { ThreadSessionRegistry, makeSessionKey, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
+import {
+  answerCardId,
+  ThreadSessionRegistry,
+  makeSessionKey,
+  makeThreadKey,
+  type ActiveTurnRecord,
+} from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -76,7 +82,7 @@ import {
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { savedChange, wholeAnswer, withRunningItems } from "./lib/runningTurn.ts";
+import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -760,6 +766,16 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
+  /** Changes the messages of a chat, also on the screen if it is the active one. */
+  const changeThreadItems = React.useCallback(
+    (projectId: string, threadId: string, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]): WorkbenchItem[] => {
+      const next = useAppStore.getState().updateThreadItemsById(projectId, threadId, updater);
+      const { activeThreadId: shown } = useAppStore.getState().getSlice(projectId);
+      if (activeProjectRef.current === projectId && shown === threadId) setStreamItems(next);
+      return next;
+    },
+    [],
+  );
   const persistThreadItems = React.useCallback(
     (
       originProjectId: string,
@@ -780,11 +796,7 @@ function AppInner() {
         return next;
       }
       let before: WorkbenchItem[] = [];
-      const next = useAppStore.getState().updateThreadItemsById(originProjectId, tid, prev => updater((before = prev)));
-      const curSlice = useAppStore.getState().getSlice(originProjectId);
-      if (activeProjectRef.current === originProjectId && curSlice.activeThreadId === tid) {
-        setStreamItems(next);
-      }
+      const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
       const change = savedChange(before, next);
       if (client && change) {
         void client
@@ -795,7 +807,7 @@ function AppInner() {
       }
       return next;
     },
-    [setAlert, t],
+    [changeThreadItems, setAlert, t],
   );
 
   /** Changes the card of a plan in the active chat. */
@@ -826,12 +838,20 @@ function AppInner() {
     }
   }, []);
 
+  const withCard = React.useCallback((items: WorkbenchItem[], turn: ActiveTurnRecord) => {
+    const agent = harnessesRef.current.find(h => h.id === turn.profileId)?.name;
+    return withRunningCard(items, turn, agent ?? turn.profileId);
+  }, []);
   const threadsFromHost = React.useCallback(
-    (projectId: string, threads: ResearchThread[]) =>
-      withRunningItems(threads, useAppStore.getState().getSlice(projectId).threads, threadId =>
-        Boolean(sessionRegistryRef.current.getActiveTurn(projectId, threadId)),
-      ),
-    [],
+    (projectId: string, threads: ResearchThread[]) => {
+      const running = (threadId: string) => sessionRegistryRef.current.getActiveTurn(projectId, threadId);
+      const shown = useAppStore.getState().getSlice(projectId).threads;
+      return withRunningItems(threads, shown, threadId => Boolean(running(threadId))).map(th => {
+        const turn = running(th.threadId);
+        return turn ? { ...th, items: withCard(th.items, turn) } : th;
+      });
+    },
+    [withCard],
   );
   /** The answer to a change of one chat, for example of its place in the list. */
   const replaceThread = React.useCallback(
@@ -840,8 +860,30 @@ function AppInner() {
       const { getSlice, setProjectThreads } = useAppStore.getState();
       const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
       setProjectThreads(projectId, list, activeThreadId);
+      if (activeProjectRef.current === projectId && getSlice(projectId).activeThreadId === updated.threadId)
+        setStreamItems(updated.items);
     },
     [threadsFromHost],
+  );
+  /**
+   * Ends the turns that this window does not wait for, once the host has their answers. `threads` are as the host has them.
+   */
+  const settleTurns = React.useCallback(
+    (projectId: string, threads: ResearchThread[]) => {
+      const registry = sessionRegistryRef.current;
+      const { getSlice } = useAppStore.getState();
+      for (const th of threads) {
+        const shown = getSlice(projectId).threads.find(x => x.threadId === th.threadId)?.items ?? [];
+        const settled = registry.settle(projectId, th, shown);
+        if (settled?.answered) replaceThread(projectId, th);
+        else if (settled) {
+          const message = translate(localeRef.current, "center.answerLost");
+          persistThreadItems(projectId, th.threadId, prev => withLostAnswer(prev, settled.turnId, message));
+        }
+      }
+      setActiveTurnsByThread(registry.snapshotActiveTurns());
+    },
+    [persistThreadItems, replaceThread],
   );
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
@@ -926,27 +968,40 @@ function AppInner() {
         seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
       }
       const asked = useAppStore.getState().askThreads();
-      const [, , threadsRes] = await Promise.all([
-        client.request("harness.events.subscribe", {}, { projectId }).then(keepStream, () => {}),
+      // In this order: a turn that ends in between is running for the first and has its answer in the second.
+      const subscribed = client.request("harness.events.subscribe", {}, { projectId }).then(
+        sub => {
+          keepStream(sub);
+          // Now, since its events come right after it.
+          if (!stale()) sessionRegistryRef.current.takeRunningTurns(projectId, sub.runningTurns ?? []);
+        },
+        () => {},
+      );
+      const listed = client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).then(
+        res => ({ threads: res.threads, failed: null }),
+        err => ({ threads: null, failed: (err as Error).message }),
+      );
+      const showThreads = async () => {
+        const [{ threads, failed }] = await Promise.all([listed, subscribed]);
+        if (stale()) return;
+        const loadedThreads = useAppStore
+          .getState()
+          .setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
+        if (failed !== null)
+          setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: failed }), projectId);
+        const curSlice = useAppStore.getState().getSlice(projectId);
+        const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
+        setStreamItems(curThread?.items ?? []);
+        settleTurns(projectId, threads ?? []);
+      };
+      await Promise.all([
+        showThreads(),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
-        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).then(
-          res => ({ threads: res.threads, failed: null }),
-          err => ({ threads: null, failed: (err as Error).message }),
-        ),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
-      if (stale()) return;
-      const loadedThreads = useAppStore
-        .getState()
-        .setLoadedThreads(projectId, asked, threadsRes.threads && threadsFromHost(projectId, threadsRes.threads));
-      if (threadsRes.failed !== null)
-        setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: threadsRes.failed }), projectId);
-      const curSlice = useAppStore.getState().getSlice(projectId);
-      const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
-      setStreamItems(curThread?.items ?? []);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, threadsFromHost],
+    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -1211,43 +1266,27 @@ function AppInner() {
               void refreshProjectState(pid);
               void reconcileOutbox(pid);
               void refreshApprovals(pid);
+              if (payload.type === "TurnCompleted") {
+                const { sessionId, turnId } = payload.data;
+                const turn = sessionRegistryRef.current.findActiveTurnBySession(sessionId);
+                if (turn && !turn.awaited && turn.turnId === turnId) {
+                  // The host has saved the answer by the time it gets this request.
+                  void client
+                    .request<ResearchThread>("thread.history", { threadId: turn.threadId }, { projectId: pid })
+                    .then(saved => {
+                      turn.ended = true;
+                      settleTurns(pid, [saved]);
+                    })
+                    // Without a connection, the next subscription tells.
+                    .catch(() => {});
+                }
+              }
             }
           } else if (ev.topic === "harness.event") {
             const p = payload;
             if (p?.type === "text.delta" && typeof p.text === "string") {
-              const sid = typeof p.sessionId === "string" ? p.sessionId : "";
-              const origin = sid ? sessionRegistryRef.current.findActiveTurnBySession(sid) : undefined;
-              if (!origin) return;
-              const applyDelta = (prev: WorkbenchItem[]): WorkbenchItem[] => {
-                const targetIdx = prev.findIndex(x => x.id === origin.cardId);
-                if (targetIdx >= 0) {
-                  const copy = [...prev];
-                  copy[targetIdx] = {
-                    ...copy[targetIdx],
-                    body: copy[targetIdx].body + p.text,
-                    status: "streaming",
-                  };
-                  return copy;
-                }
-                const profileName =
-                  harnessesRef.current.find(h => h.id === p.profileId)?.name ?? p.profileId ?? "Assistant";
-                return [
-                  ...prev,
-                  {
-                    id: origin.cardId,
-                    kind: "assistant",
-                    title: profileName,
-                    body: p.text,
-                    status: "streaming",
-                    startedAt: origin.startedAt,
-                  },
-                ];
-              };
-              const next = useAppStore.getState().updateThreadItemsById(origin.projectId, origin.threadId, applyDelta);
-              const curSlice = useAppStore.getState().getSlice(origin.projectId);
-              if (activeProjectRef.current === origin.projectId && curSlice.activeThreadId === origin.threadId) {
-                setStreamItems(next);
-              }
+              const turn = sessionRegistryRef.current.addText(p);
+              if (turn) changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn));
             }
           } else if (ev.topic === "harness.wire") {
             setWireRecords(prev => [...prev.slice(-150), payload]);
@@ -1752,7 +1791,7 @@ function AppInner() {
     const startedAt = Date.now();
     // The host uses this ID, so the message is saved with it before the turn is sent, and approvals find the card (UX-02).
     const turnId = crypto.randomUUID();
-    const pendingId = `turn-${turnId}`;
+    const pendingId = answerCardId(turnId);
     const sessionKey = makeSessionKey(originProjectId, originThreadId, selectedHarness, modelPin, permissionMode);
     pendingTurnStartRef.current = startedAt;
 
@@ -1786,14 +1825,20 @@ function AppInner() {
     persistThreadItems(originProjectId, originThreadId, appendInitial);
 
     // Mark thread active immediately (even while session.start is in flight)
-    sessionRegistryRef.current.setActiveTurn({
+    const activeTurn: ActiveTurnRecord = {
       projectId: originProjectId,
       threadId: originThreadId,
       cardId: pendingId,
       sessionId: sessionRegistryRef.current.getSession(sessionKey) ?? "",
       startedAt,
-    });
+      profileId: selectedHarness,
+      turnId,
+      live: { textStart: 0, text: "" },
+      awaited: true,
+    };
+    sessionRegistryRef.current.setActiveTurn(activeTurn);
     setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+    let sent = false;
 
     try {
       if (!opts.approvedSessionId && sessionRegistryRef.current.hasSessions(originProjectId, originThreadId)) {
@@ -1818,17 +1863,12 @@ function AppInner() {
         sid = String(started.sessionId);
         sessionRegistryRef.current.setSession(sessionKey, sid);
       }
-      sessionRegistryRef.current.setActiveTurn({
-        projectId: originProjectId,
-        threadId: originThreadId,
-        cardId: pendingId,
-        sessionId: sid,
-        startedAt,
-      });
+      activeTurn.sessionId = sid;
       setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
 
       const taskId = opts.taskId || `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
       const isMutatingTurn = opts.mutating ?? (opts.effectiveMode === "research" && agreePlanFirst);
+      sent = true;
       const turn = await client.request(
         "harness.turn.send",
         {
@@ -1900,6 +1940,7 @@ function AppInner() {
       persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
+        const missingChars = rawBody === turn?.text ? undefined : prev[idx]?.missingChars;
         // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
         // one unified plan card (keeping raw agent text inside a collapsed <details>).
         if (turn?.proposedPlan) {
@@ -1929,6 +1970,7 @@ function AppInner() {
             ...existing,
             title: resolvedTitle,
             body: rawBody,
+            missingChars,
             status: finalStatus,
             elapsedMs,
             ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
@@ -1964,6 +2006,11 @@ function AppInner() {
       }
       void refreshInbox();
     } catch (err) {
+      if (sent && err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") {
+        // The host may go on with the turn. The next subscription tells, and until then the card stays as it is.
+        activeTurn.awaited = false;
+        return;
+      }
       if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
         sessionRegistryRef.current.deleteSession(sessionKey);
       }
@@ -1984,7 +2031,7 @@ function AppInner() {
         return copy;
       });
     } finally {
-      sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
+      if (activeTurn.awaited) sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
       setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
     }
   };

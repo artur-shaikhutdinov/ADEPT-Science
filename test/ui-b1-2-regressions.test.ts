@@ -34,6 +34,10 @@ test("PR-B1.2 P0: ThreadSessionRegistry isolates sessions and active turns per p
     cardId: "card-1",
     sessionId: "sess-A-t1",
     startedAt: 1000,
+    profileId: "codex",
+    turnId: "turn-1",
+    live: { textStart: 0, text: "" },
+    awaited: true,
   });
   reg.setActiveTurn({
     projectId: "projA",
@@ -41,6 +45,10 @@ test("PR-B1.2 P0: ThreadSessionRegistry isolates sessions and active turns per p
     cardId: "card-2",
     sessionId: "sess-A-t2",
     startedAt: 2000,
+    profileId: "codex",
+    turnId: "turn-2",
+    live: { textStart: 0, text: "" },
+    awaited: true,
   });
 
   assert.equal(reg.findActiveTurnBySession("sess-A-t1")?.threadId, "thread1");

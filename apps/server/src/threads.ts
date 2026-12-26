@@ -43,13 +43,14 @@ export function mergeItems(
 
 /** The card for the answer of a turn, as the window makes it from the same result. */
 function answerItem({ profile, mode, startedAt, result }: EndedTurn, prompt: string): ThreadMessageItem {
-  const { turnId, outcome, text, error, errorCode, requestedModel, resolvedModel, proposedPlan } = result;
+  const { turnId, outcome, text, textStart, error, errorCode, requestedModel, resolvedModel, proposedPlan } = result;
   const model = resolvedModel || requestedModel;
   return {
     id: proposedPlan ? `plan-${proposedPlan.planId}` : `turn-${turnId}`,
     kind: proposedPlan ? "plan" : "assistant",
     title: proposedPlan?.title ?? (model ? `${profile.name} · ${model}` : profile.name),
     body: text,
+    ...(textStart ? { missingChars: textStart } : {}),
     status: outcome === "completed" ? "done" : outcome === "cancelled" ? "cancelled" : "error",
     startedAt,
     elapsedMs: Date.now() - startedAt,

@@ -21,6 +21,7 @@ import {
   type reviewObjectionInputSchema,
   type ReviewVerdict,
   type RpcReqFrame,
+  type RunningTurn,
   type SandboxGrant,
   type SandboxReport,
   type ScriptRunSpec,
@@ -321,6 +322,15 @@ export const rpcMethods = {
       title: optional(text("title")),
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** The events of the answer's stream come after it. A host from before `runningTurns` does not send this field. */
+  "harness.events.subscribe": returns<{ streamId: string; runningTurns?: RunningTurn[] }>()({
+    params: z.object({
+      projectId,
+      /** Only the events and turns of this session. Empty means all. */
+      sessionId: optional(text("sessionId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
   }),
   /** The one method that refuses unknown fields, as before the map. */
   "review.submit": returns<Receipt>()({

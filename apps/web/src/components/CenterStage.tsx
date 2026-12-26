@@ -762,6 +762,11 @@ export function CenterStage(props: Props) {
                     <div style={{ whiteSpace: "pre-wrap" }}>{displayBody}</div>
                   ) : (
                     <>
+                      {item.missingChars ? (
+                        <div className="muted" data-testid="turn-text-missing">
+                          {t(isWorking ? "center.textMissingNow" : "center.textMissing", { count: item.missingChars })}
+                        </div>
+                      ) : null}
                       {displayBody && (
                         <div>
                           <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />

@@ -825,7 +825,7 @@ try {
       executionPromptDigest: executedP1.executionPromptDigest.slice(0, 12),
     });
 
-    // 8. The user opens another project while a turn is running, and comes back.
+    // 8. The user opens another project while a turn is running, comes back, and then closes the window and opens it again.
     /** The rail closes by itself in a small window. */
     const inRail = async (id: string) => {
       if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
@@ -845,12 +845,25 @@ try {
     await win.state(s => s.streamText.includes("tick-5 "), "the answer has begun");
     await select(userOpened.projectId);
     await win.state(s => !s.streamText.includes("tick-"), "chat of the other project");
+    const ticksIn = (text: string) => [...text.matchAll(/tick-(\d+)/g)].map(m => Number(m[1]));
+    const hostTicks = async (): Promise<number> =>
+      ticksIn((await hostCall(hostDir, "harness.events.subscribe", {}, opened.projectId)).runningTurns[0].text).length;
+    // After a quick switch the window would have missed nothing.
+    const left = await hostTicks();
+    const meanwhile = await until(hostTicks, n => n >= left + 10, "the agent goes on while the window is away");
     await select(opened.projectId);
+    await win.state(s => {
+      const ticks = ticksIn(s.streamText);
+      // At its end the turn brings the whole text in any case, a moment before the composer is free again.
+      const whole = ticks.length >= meanwhile && ticks.length < 200 && ticks.every((n, i) => n === i + 1);
+      return !s.hasSendButton && s.streamText.includes(slowPrompt) && whole;
+    }, "the running turn shows the message of the user and all of the answer so far, also what came meanwhile");
+    await win.close();
+    win = await desktop(profile, sampleDir, tmp, { hostDir, wsUrl: info.wsUrl, token: info.token });
     await win.state(
-      s => !s.hasSendButton && s.streamText.includes(slowPrompt) && s.streamText.includes("tick-1 "),
-      "the running turn still shows the message of the user and the answer so far",
+      s => s.hasSendButton && s.streamText.includes(slowPrompt) && s.streamText.includes("tick-200"),
+      "the new window has the message and the whole answer, also if the turn ended without a window",
     );
-    await win.state(s => s.hasSendButton && s.streamText.includes("tick-200"), "turn ended");
     const ended = (th: ResearchThread) => th.items.some(it => it.body.includes("tick-200"));
     const saved = await until(
       async (): Promise<ResearchThread[]> => (await hostCall(hostDir, "thread.list", {}, opened.projectId)).threads,
@@ -858,11 +871,19 @@ try {
       "turn saved",
     );
     assert.deepEqual(
-      saved.find(ended)?.items.map(it => it.body),
-      // Also the text that came while the other project was open.
-      [slowPrompt, Array.from({ length: 200 }, (_, i) => `tick-${i + 1} `).join("")],
+      saved.find(ended)?.items.map(it => [it.body, it.status]),
+      // Also the text that came while the other project was open, or no window.
+      [
+        [slowPrompt, undefined],
+        [Array.from({ length: 200 }, (_, i) => `tick-${i + 1} `).join(""), "done"],
+      ],
     );
-    record("project-switch-during-turn", { messageKept: true, answerSavedWhole: true });
+    record("project-switch-during-turn", {
+      messageKept: true,
+      caughtUp: true,
+      windowClosed: true,
+      answerSavedWhole: true,
+    });
 
     // 9. Closing the last project takes its chat off the screen.
     const stillOpen = (await hostCall(hostDir, "host.projects.list", {})).projects;

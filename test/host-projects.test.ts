@@ -847,7 +847,7 @@ test("*.subscribe: the answer comes before the events of requests that were sent
     ["p2", "p3"].map(planId => ["harness.plan.revise", { planId, steps: STEPS }]),
     2,
   );
-  assert.deepEqual(harness.answer, {});
+  assert.deepEqual(harness.answer, { runningTurns: [] });
   assert.deepEqual(
     harness.payloads.map(p => p.type),
     ["plan.proposed", "plan.proposed"],
