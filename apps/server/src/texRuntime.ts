@@ -83,8 +83,9 @@ export async function compilePaper(source: string, signal: AbortSignal, root = h
       attemptTmp = path.join(dir, "tmp");
     for (const d of [attemptIn, attemptOut, attemptTmp]) await fs.mkdir(d);
     const kit = await verifyKit(root, attemptIn);
-    signal.throwIfAborted();
     await fs.writeFile(path.join(attemptIn, "manuscript.tex"), source);
+    // Nothing waits between this and the listener for the signal below, which does not hear an earlier abort.
+    signal.throwIfAborted();
     const grant = normalizeSandboxGrant({
       requireOsSandbox: true,
       network: "deny",

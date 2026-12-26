@@ -2278,14 +2278,15 @@ function AppInner() {
     }
   };
 
-  /** Projects panel "Close project" (FUN-03): the host refuses while runs or turns are active (ATTEMPT_ACTIVE). */
+  /** Projects panel "Close project" (FUN-03): the host refuses while the project has active work (ATTEMPT_ACTIVE). */
   const handleCloseProject = async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
     try {
       await client.request("host.projects.close", { projectId });
     } catch (err) {
-      setAlert((err as Error).message);
+      const busy = err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
+      setAlert(busy ? t("notice.projectBusy") : (err as Error).message);
       return;
     }
     // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).

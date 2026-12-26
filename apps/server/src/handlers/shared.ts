@@ -51,6 +51,8 @@ export type ProjectRuntime = {
   demoBusy: boolean;
   /** Running requests that write to the project after a wait; `WRITES_AFTER_WAIT` in `host.ts` lists them. */
   lateWrites: number;
+  /** The TeX run of the project, until its result is answered or published. A project has one at a time. */
+  texRun: { operation: AbortController; ended: Promise<void> } | null;
   unsubCommit: () => void;
   unsubHarnessEvent: () => void;
   unsubHarnessWire: () => void;

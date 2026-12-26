@@ -39,7 +39,7 @@ import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
 import { harnessHandlers } from "./handlers/harness.ts";
 import { libraryHandlers } from "./handlers/library.ts";
-import { manuscriptHandlers } from "./handlers/manuscript.ts";
+import { cancelTexForHostStop, manuscriptHandlers } from "./handlers/manuscript.ts";
 import { profilesHandlers, type ModelCache } from "./handlers/profiles.ts";
 import { projectsHandlers } from "./handlers/projects.ts";
 import { reviewHandlers } from "./handlers/review.ts";
@@ -174,6 +174,16 @@ const WRITES_AFTER_WAIT = new Set([
  * gives a run to end by itself; the rest is for the end of a killed run.
  */
 const HOST_STOP_LIMIT_MS = 5000;
+
+/** Whether the project has work that closing it would break off. The user has to wait for it or cancel it first. */
+const isBusy = (rt: ProjectRuntime) =>
+  hasActiveData(rt.project) ||
+  rt.demoBusy ||
+  rt.lateWrites > 0 ||
+  rt.texRun !== null ||
+  rt.supervisor.hasActive() ||
+  rt.harness.hasActiveTurns() ||
+  ["running", "cancelling"].includes(rt.jobs.status()?.state || "");
 
 type ClientConn = {
   clientId: string;
@@ -899,6 +909,7 @@ export class HostServer {
       jobs,
       demoBusy: false,
       lateWrites: 0,
+      texRun: null,
       unsubCommit,
       unsubHarnessEvent,
       unsubHarnessWire,
@@ -912,14 +923,7 @@ export class HostServer {
 
   async closeProject(projectIdOrRoot: string) {
     const rt = this.requireProject(projectIdOrRoot);
-    if (
-      hasActiveData(rt.project) ||
-      rt.demoBusy ||
-      rt.lateWrites > 0 ||
-      rt.supervisor.hasActive() ||
-      rt.harness.hasActiveTurns() ||
-      ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
-    ) {
+    if (isBusy(rt)) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Active runs or harness turns must finish or be cancelled first");
     }
     rt.unsubCommit();
@@ -978,18 +982,8 @@ export class HostServer {
       inboxCount: this.listInbox().length,
     }),
     "host.shutdown": () => {
-      for (const rt of this.projects.values()) {
-        if (
-          hasActiveData(rt.project) ||
-          rt.demoBusy ||
-          rt.lateWrites > 0 ||
-          rt.supervisor.hasActive() ||
-          rt.harness.hasActiveTurns() ||
-          ["running", "cancelling"].includes(rt.jobs.status()?.state || "")
-        ) {
-          throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
-        }
-      }
+      if ([...this.projects.values()].some(isBusy))
+        throw new ServiceError("ATTEMPT_ACTIVE", "Active work must finish or be cancelled before shutdown");
       setImmediate(() => void this.close());
       return { stopping: true };
     },
@@ -1069,6 +1063,7 @@ export class HostServer {
       [...this.projects.values()].flatMap(rt => [
         rt.supervisor.cancelAllForHostStop(deadline),
         rt.jobs.cancelForHostStop(deadline),
+        cancelTexForHostStop(rt, deadline),
       ]),
     );
     for (const rt of [...this.projects.values()]) {

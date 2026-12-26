@@ -2,8 +2,12 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweepReviewFolders } from "../../../packages/harness/src/index.ts";
+import { ignoreCurrentFolder } from "./current-folder.ts";
 import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { HostServer, resolveHostDir } from "./host.ts";
+
+// Before anything starts a program.
+ignoreCurrentFolder();
 
 function resolveStaticWebDir(): string | undefined {
   const here = path.dirname(fileURLToPath(import.meta.url));

@@ -113,7 +113,7 @@ export function canonicalModelMatches(requested: string, reported: string): bool
 }
 
 /** With this variable, whatever its value, Windows and Node look for a program only in PATH. Its name ignores case. */
-const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
+export const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
 
 /**
  * An agent works in the folder of the project, and there Windows looks first for a program that is started by its name:

@@ -130,6 +130,19 @@ function findWinSandboxHelper(): string | null {
   return null;
 }
 
+/**
+ * The full path of a program in PATH, or undefined. Without `$PATH:` the answer of `where.exe` starts with the program in
+ * the current folder, which can be the folder of a project; no variable changes that.
+ */
+export function findInPath(name: string): string | undefined {
+  const res = spawnSync("where.exe", ["$PATH:" + name], { encoding: "utf8", windowsHide: true });
+  if (res.status !== 0) return undefined;
+  return res.stdout
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .find(Boolean);
+}
+
 // The successful Python probe proved that its runtime tree is readable in the AppContainer.
 // Reapplying the inherited ACL on every attempt can outlast short job timeouts.
 let probedPythonDir: string | undefined;
@@ -149,18 +162,8 @@ function verifyAppContainerPython(helper: string): { pyDir: string } | { error: 
   const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "adept-ac-probe-"));
   try {
     const pyRaw = process.env.ADEPT_PYTHON || "python";
-    let pyExe = pyRaw;
-    if (!path.isAbsolute(pyRaw)) {
-      const w = spawnSync("where.exe", [pyRaw], { encoding: "utf8", windowsHide: true });
-      if (w.status === 0) {
-        const first = w.stdout
-          .split(/\r?\n/)
-          .map(s => s.trim())
-          .find(Boolean);
-        if (first) pyExe = first;
-      }
-    }
-    if (!path.isAbsolute(pyExe)) throw new Error("Python executable not resolved");
+    const pyExe = path.isAbsolute(pyRaw) ? pyRaw : findInPath(pyRaw);
+    if (!pyExe || !path.isAbsolute(pyExe)) throw new Error("Python executable not resolved");
     const pyDir = path.dirname(pyExe);
     const launch = (grant: boolean) => {
       const res = spawnSync(

@@ -10,7 +10,7 @@ import {
 } from "../../contracts/src/index.ts";
 import { buildLinuxSpawn, probeLinuxSandbox, type SandboxSpawnSpec } from "./sandbox-linux.ts";
 import { buildMacosSpawn, probeMacosSandbox } from "./sandbox-macos.ts";
-import { buildWindowsSpawn, probeWindowsSandbox } from "./sandbox-win.ts";
+import { buildWindowsSpawn, findInPath, probeWindowsSandbox } from "./sandbox-win.ts";
 
 export type { SandboxSpawnSpec };
 
@@ -44,8 +44,8 @@ export function resolveRuntime(runtime: ScriptRuntime): { exe: string; baseArgs:
 
 function resolveExecutablePath(nameOrPath: string): string {
   if (path.isAbsolute(nameOrPath)) return nameOrPath;
-  const cmd = process.platform === "win32" ? "where.exe" : "which";
-  const res = spawnSync(cmd, [nameOrPath], { encoding: "utf8", windowsHide: true });
+  if (process.platform === "win32") return findInPath(nameOrPath) ?? nameOrPath;
+  const res = spawnSync("which", [nameOrPath], { encoding: "utf8" });
   if (res.status === 0) {
     const first = res.stdout
       .split(/\r?\n/)
