@@ -2282,6 +2282,7 @@ function AppInner() {
       setGraph(null);
       setEvidence(null);
       setSelectedAttemptId(null);
+      setStreamItems([]);
     }
   };
 

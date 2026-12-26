@@ -859,6 +859,21 @@ try {
       [slowPrompt, Array.from({ length: 200 }, (_, i) => `tick-${i + 1} `).join("")],
     );
     record("project-switch-during-turn", { messageKept: true, answerSavedWhole: true });
+
+    // 9. Closing the last project takes its chat off the screen.
+    const stillOpen = (await hostCall(hostDir, "host.projects.list", {})).projects;
+    for (const p of stillOpen) if (p.projectId !== opened.projectId) await inRail(`project-close-${p.projectId}`);
+    await win.state(
+      s => (s.projectRows.length === 1 || !s.leftRailVisible) && s.streamText.includes("tick-200"),
+      "only the project on screen is left",
+    );
+    await inRail(`project-close-${opened.projectId}`);
+    const closed = await win.state(
+      s => !s.sequence.startsWith("Event") && !s.streamText.includes("tick-") && !s.streamText.includes(slowPrompt),
+      "no chat without a project",
+    );
+    assert.ok(closed.tutorials.length > 0, "the welcome screen");
+    record("last-project-closed", { projects: stillOpen.length, tutorials: closed.tutorials.length });
   } finally {
     await win.close();
   }
