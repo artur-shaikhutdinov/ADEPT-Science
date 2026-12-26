@@ -7,24 +7,10 @@ import {
   ServiceError,
   type HarnessDiagnosticRecord,
   type HostConfig,
+  type HostConfigPatch,
   type HostConfigProblem,
   type PermissionMode,
-  type ProfileCredentialGrant,
-  type ProfileModelDefault,
 } from "../../../packages/contracts/src/index.ts";
-
-export type HostConfigPatch = {
-  reviewerHarness?: string;
-  reviewerModelPin?: string | null;
-  defaultPermissionMode?: "supervised" | "auto-edit" | "auto";
-  maxPermissionCeiling?: PermissionMode;
-  requirePlanGateForMutating?: boolean;
-  allowFallbackToVerifiedModel?: boolean;
-  preferredHarness?: string;
-  profileModelDefaults?: Record<string, ProfileModelDefault>;
-  profileCredentialGrants?: Record<string, ProfileCredentialGrant>;
-  languages?: Partial<HostConfig["languages"]>;
-};
 
 /** Replaces the file or, when it throws, leaves the old one as it was. */
 export function writeAtomicJson(filePath: string, data: unknown) {
@@ -221,7 +207,9 @@ export class HostConfigStore {
 
     const parsed = hostConfigSchema.safeParse(merged);
     if (!parsed.success) {
-      throw new ServiceError("INVALID_REQUEST", "Invalid host configuration patch", parsed.error.issues);
+      // Below the name of a setting the path has the ID of an agent as it was sent: it may be a secret in the wrong field.
+      const issues = parsed.error.issues.map(issue => ({ ...issue, path: issue.path.slice(0, 1) }));
+      throw new ServiceError("INVALID_REQUEST", "Invalid host configuration patch", issues);
     }
     this.replace(parsed.data);
     return {
@@ -246,10 +234,11 @@ export class HostConfigStore {
     return this.get();
   }
 
+  /** Leaves out a language that it does not know, and a blank reviewer. */
   migrateFromLocalStorage(payload: {
-    reviewerHarness?: string;
+    reviewerHarness?: string | null;
     reviewerModelPin?: string | null;
-    languages?: Partial<HostConfig["languages"]>;
+    languages?: Partial<Record<keyof HostConfig["languages"], string | null>>;
   }): { migrated: boolean; config: HostConfig } {
     if (this.config.meta.migratedFromLocalStorageAt) {
       return { migrated: false, config: this.get() };

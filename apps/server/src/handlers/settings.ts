@@ -1,23 +1,19 @@
 // The host config with the permission policy, and the keys of the agents in the OS keychain: `host.config.*`, `keychain.*`.
-import {
-  ServiceError,
-  type AuthSourceKind,
-  type HostConfig,
-  type HostConfigSubscribeResult,
-  type KeychainRefStatus,
-  type KeychainStatus,
+import type {
+  AuthSourceKind,
+  HostConfig,
+  KeychainRefStatus,
+  KeychainStatus,
 } from "../../../../packages/contracts/src/index.ts";
-import {
-  validateEnvRef,
-  type HarnessManager,
-  type KeychainBackend,
-  type ModelHealthStore,
-  type ProbeEnv,
-  type ProfileStore,
+import type {
+  HarnessManager,
+  KeychainBackend,
+  ModelHealthStore,
+  ProbeEnv,
+  ProfileStore,
 } from "../../../../packages/harness/src/index.ts";
-import type { HarnessDiagnosticsStore, HostConfigPatch, HostConfigStore } from "../config.ts";
-import { forwardParams } from "../rpc-params.ts";
-import { subscribeAfterAnswer, type UnmappedHandlers } from "./shared.ts";
+import type { HarnessDiagnosticsStore, HostConfigStore } from "../config.ts";
+import { subscribeAfterAnswer, type RpcHandlers } from "./shared.ts";
 
 export type SettingsHost = {
   config: Pick<HostConfigStore, "get" | "problem" | "update" | "migrateFromLocalStorage">;
@@ -86,14 +82,12 @@ export function settingsHandlers(host: SettingsHost) {
   }
 
   return {
-    unmapped: {
+    mapped: {
       "host.config.get": () => host.config.get(),
-      "host.config.update": ({ conn, p }) => {
+      "host.config.update": ({ patch, expectedRevision }, { conn }) => {
         // update() checks the merged config against hostConfigSchema and refuses "full" as the default.
-        const patch = forwardParams<HostConfigPatch>(p.patch ?? p);
-        const expectedRevision = typeof p.expectedRevision === "number" ? p.expectedRevision : undefined;
         const result = host.config.update(patch, {
-          expectedRevision,
+          expectedRevision: expectedRevision ?? undefined,
           trustedLocal: conn.transport === "ipc",
         });
         if (result.ceilingLowered) {
@@ -107,26 +101,19 @@ export function settingsHandlers(host: SettingsHost) {
         host.broadcastConfig(result.config);
         return result.config;
       },
-      "host.config.migrateLocalStorage": ({ p }) => {
-        const languages: Partial<HostConfig["languages"]> = {
-          ...(p.uiLang === "en" || p.uiLang === "ru" ? { ui: p.uiLang } : {}),
-          ...(p.agentLang === "en" || p.agentLang === "ru" ? { agent: p.agentLang } : {}),
-          ...(p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? { manuscript: p.manuscriptLang } : {}),
-          ...(p.languages && typeof p.languages === "object" ? p.languages : {}),
-        };
+      "host.config.migrateLocalStorage": params => {
+        const { reviewerHarness, reviewerModelPin, uiLang, agentLang, manuscriptLang } = params;
         const res = host.config.migrateFromLocalStorage({
-          ...(typeof p.reviewerHarness === "string" ? { reviewerHarness: p.reviewerHarness } : {}),
-          ...(typeof p.reviewerModelPin === "string" || p.reviewerModelPin === null
-            ? { reviewerModelPin: p.reviewerModelPin }
-            : {}),
-          ...(Object.keys(languages).length > 0 ? { languages } : {}),
+          reviewerHarness,
+          reviewerModelPin,
+          languages: { ui: uiLang, agent: agentLang, manuscript: manuscriptLang, ...params.languages },
         });
         if (res.migrated) {
           host.broadcastConfig(res.config);
         }
         return res;
       },
-      "host.config.subscribe": ({ conn }) => {
+      "host.config.subscribe": (_params, { conn }) => {
         const config = host.config.get();
         const configProblem = host.config.problem;
         let seq = 0;
@@ -139,42 +126,23 @@ export function settingsHandlers(host: SettingsHost) {
           streamId,
           config,
           ...(configProblem ? { configProblem } : {}),
-        } satisfies HostConfigSubscribeResult;
+        };
       },
-      "host.config.unsubscribe": ({ conn, p }) => {
-        const streamId = String(p.streamId || "");
-        const fn = conn.cleanups.get(streamId);
-        if (fn) {
+      "host.config.unsubscribe": ({ streamId }, { conn }) => {
+        const fn = streamId ? conn.cleanups.get(streamId) : undefined;
+        if (streamId && fn) {
           fn();
           conn.cleanups.delete(streamId);
         }
         return { unsubscribed: Boolean(fn) };
       },
       "keychain.status": () => buildKeychainStatus(),
-      "keychain.setLocal": ({ conn, p }) => {
-        if (conn.transport !== "ipc") {
-          throw new ServiceError(
-            "UNAUTHORIZED",
-            "Secret values cannot be written over WebSocket; use the desktop app or 'adept secret set <ENV_REF>'",
-          );
-        }
-        const envRef = validateEnvRef(String(p.envRef || ""));
-        const value = typeof p.value === "string" ? p.value : "";
-        if (!value.trim()) {
-          throw new ServiceError("INVALID_REQUEST", "Secret value must be non-empty");
-        }
+      "keychain.setLocal": ({ envRef, value }) => {
         host.keychain.set(envRef, value);
         invalidateProfilesForEnvRef(envRef);
         return { saved: true, envRef, status: buildKeychainStatus() };
       },
-      "keychain.deleteLocal": ({ conn, p }) => {
-        if (conn.transport !== "ipc") {
-          throw new ServiceError(
-            "UNAUTHORIZED",
-            "Secrets cannot be deleted over WebSocket; use the desktop app or 'adept secret delete <ENV_REF>'",
-          );
-        }
-        const envRef = validateEnvRef(String(p.envRef || ""));
+      "keychain.deleteLocal": ({ envRef }) => {
         const deleted = host.keychain.delete(envRef);
         invalidateProfilesForEnvRef(envRef);
         const env = host.probeEnv.env ?? process.env;
@@ -184,6 +152,6 @@ export function settingsHandlers(host: SettingsHost) {
           : null;
         return { deleted, envRef, fallbackWarning, status: buildKeychainStatus() };
       },
-    } satisfies UnmappedHandlers,
+    } satisfies Partial<RpcHandlers>,
   };
 }

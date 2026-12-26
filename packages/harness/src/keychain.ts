@@ -3,20 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { digest, ServiceError, type KeychainBackendKind } from "../../contracts/src/index.ts";
-
-const ENV_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-
-/** The message never repeats the input: it may be a secret that was entered in place of the name. */
-export function validateEnvRef(envRef: unknown): string {
-  if (typeof envRef !== "string" || !ENV_REF_RE.test(envRef)) {
-    throw new ServiceError(
-      "INVALID_REQUEST",
-      "envRef must be the name of an environment variable: 1-128 letters, digits and underscores, not starting with a digit",
-    );
-  }
-  return envRef;
-}
+import {
+  digest,
+  ENV_REF_RE,
+  ServiceError,
+  validateEnvRef,
+  type KeychainBackendKind,
+} from "../../contracts/src/index.ts";
 
 export type KeychainProbeInfo = {
   available: boolean;

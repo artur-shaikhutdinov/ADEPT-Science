@@ -7,8 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ThreadStore } from "../apps/server/src/threads.ts";
-import { HostConfigStore, type HostConfigPatch } from "../apps/server/src/config.ts";
+import { HostConfigStore } from "../apps/server/src/config.ts";
 import { materialChange, materialInput } from "../apps/server/src/zoteroMaterials.ts";
+import type { HostConfigPatch } from "../packages/contracts/src/index.ts";
 
 function tmp(t: { after: (fn: () => void) => void }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-odd-input-"));

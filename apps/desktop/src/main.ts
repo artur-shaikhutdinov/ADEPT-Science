@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { HostConfigPatch } from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
@@ -444,7 +445,7 @@ ipcMain.handle("desktop:update-security-policy", async (event, patch: unknown, e
   }
   return await withLocalHostIpc(client =>
     client.request("host.config.update", {
-      patch,
+      patch: patch as HostConfigPatch, // The host checks it.
       ...(typeof expectedRevision === "number" ? { expectedRevision } : {}),
     }),
   );

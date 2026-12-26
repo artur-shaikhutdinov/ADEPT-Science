@@ -257,7 +257,8 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
       (e: any) => e?.failure?.code === "UNAUTHORIZED",
     );
     await assert.rejects(
-      ws.request("host.config.update", {
+      // The types do not offer a grant from before the arguments counted, nor "full" as the default.
+      ws.request<unknown>("host.config.update", {
         patch: {
           profileCredentialGrants: {
             "acp:test": { envRefs: ["OPENAI_API_KEY"], executableDigest: null, grantedAt: new Date().toISOString() },
@@ -269,7 +270,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
 
     // 3. Setting defaultPermissionMode = "full" is forbidden even over trusted IPC
     await assert.rejects(
-      ipc.request("host.config.update", { patch: { defaultPermissionMode: "full" } }),
+      ipc.request<unknown>("host.config.update", { patch: { defaultPermissionMode: "full" } }),
       (e: any) => e?.failure?.code === "INVALID_REQUEST",
     );
 

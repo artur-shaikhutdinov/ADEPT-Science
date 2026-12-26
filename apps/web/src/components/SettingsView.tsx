@@ -34,6 +34,7 @@ import {
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
+  type HostConfigPatch,
   type HostConfigProblem,
   type KeychainStatus,
   type PermissionMode,
@@ -89,8 +90,8 @@ type Props = {
   onResetModelHealth?: (profileId: string) => void;
   onRunConformance?: (profileId: string) => void;
   onRunLiveProbe?: (profileId: string) => void;
-  onUpdateHostConfig?: (patch: Record<string, unknown>) => Promise<void> | void;
-  onUpdateSecurityPolicy?: (patch: Record<string, unknown>) => Promise<void> | void;
+  onUpdateHostConfig?: (patch: HostConfigPatch) => Promise<void> | void;
+  onUpdateSecurityPolicy?: (patch: HostConfigPatch) => Promise<void> | void;
   onSetSecret?: (envRef: string, value: string) => Promise<{ fallbackWarning?: string | null } | void>;
   onDeleteSecret?: (envRef: string) => Promise<{ fallbackWarning?: string | null } | void>;
   onRefreshKeychain?: () => void;

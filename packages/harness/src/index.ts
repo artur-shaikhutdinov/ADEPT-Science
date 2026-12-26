@@ -19,13 +19,7 @@ export {
   resolveExecutable,
   type ProbeEnv,
 } from "./probe.ts";
-export {
-  InMemoryKeychainBackend,
-  OsKeychainStore,
-  validateEnvRef,
-  type KeychainBackend,
-  type KeychainProbeInfo,
-} from "./keychain.ts";
+export { InMemoryKeychainBackend, OsKeychainStore, type KeychainBackend, type KeychainProbeInfo } from "./keychain.ts";
 export { hideProjectPath, sweepReviewFolders } from "./review-folder.ts";
 export { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 export {

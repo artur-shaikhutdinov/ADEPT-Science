@@ -2,7 +2,13 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ServiceError, type HarnessProfile, type NormalizedTurnEvent } from "../../contracts/src/index.ts";
+import {
+  ServiceError,
+  type ConformanceCheckResult,
+  type ConformanceSuiteReport,
+  type HarnessProfile,
+  type NormalizedTurnEvent,
+} from "../../contracts/src/index.ts";
 import { Project } from "../../storage/src/index.ts";
 import { HarnessManager, ProfileStore } from "../../harness/src/index.ts";
 
@@ -46,19 +52,6 @@ export const MOCK_CODEX_SCRIPT = (() => {
     return fileURLToPath(new URL("./mock-codex-agent.ts", import.meta.url));
   }
 })();
-
-export type ConformanceCheckResult = {
-  check: string;
-  passed: boolean;
-  detail: string;
-};
-
-export type ConformanceSuiteReport = {
-  profileId: string;
-  transport: string;
-  passed: boolean;
-  checks: ConformanceCheckResult[];
-};
 
 export async function runHarnessConformance(profile: HarnessProfile): Promise<ConformanceSuiteReport> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adept-conf-"));

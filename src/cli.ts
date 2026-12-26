@@ -7,8 +7,14 @@ import { isLink, Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
-import type { LogStreamName, RpcParamsOf, ScriptRunSpec } from "../packages/contracts/src/index.ts";
-import { validateEnvRef } from "../packages/harness/src/index.ts";
+import {
+  validateEnvRef,
+  type CustomAcpProfileInput,
+  type HostConfigPatch,
+  type LogStreamName,
+  type RpcParamsOf,
+  type ScriptRunSpec,
+} from "../packages/contracts/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -356,7 +362,7 @@ async function runCommand(cmd: string, args: string[]) {
       case "harness-probe":
         return await client.request("harness.profile.probe", args[0] ? { profileId: args[0] } : {});
       case "harness-register": {
-        let profile: unknown;
+        let profile: CustomAcpProfileInput;
         try {
           profile = JSON.parse(args[0] || "");
         } catch {
@@ -764,7 +770,7 @@ async function runCommand(cmd: string, args: string[]) {
         }
         if (sub === "set") {
           if (!patchJson) throw new ServiceError("INVALID_REQUEST", "adept config set PATCH_JSON");
-          let patch: Record<string, unknown>;
+          let patch: HostConfigPatch;
           try {
             patch = JSON.parse(patchJson);
           } catch {

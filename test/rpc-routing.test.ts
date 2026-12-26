@@ -22,7 +22,7 @@ const NEEDS_PROJECT = list(`
   harness.approval.list harness.approval.decide harness.plan.list harness.plan.approve harness.plan.reject
   harness.plan.revise harness.session.start harness.session.list harness.turn.send harness.turn.queue
   harness.turn.steer harness.turn.interrupt harness.turn.cancel harness.lease.acquire harness.lease.release
-  harness.events.subscribe harness.wire.read harness.wire.subscribe
+  harness.events.subscribe harness.wire.read harness.wire.subscribe harness.live.probe
   review.submit review.record review.packet.preview review.dispatch review.objection.decide
   exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe
   project.inspect project.demo project.evidence project.rerunVerify
@@ -90,11 +90,10 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.wire.unsubscribe", {}, "ok"],
   ["harness.catalog.list", {}, "ok"],
   ["harness.profile.register", {}, "INVALID_REQUEST"],
-  ["harness.profile.remove", {}, "ok"],
+  ["harness.profile.remove", { profileId: "none" }, "ok"],
   ["harness.profile.probe", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
   ["harness.diagnostics.list", {}, "ok"],
-  ["harness.conformance.run", {}, "HARNESS_UNAVAILABLE"],
-  ["harness.live.probe", {}, "HARNESS_UNAVAILABLE"],
+  ["harness.conformance.run", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
   ["graph.impact", {}, "INVALID_REQUEST"],

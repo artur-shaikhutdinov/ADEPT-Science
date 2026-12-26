@@ -5,16 +5,28 @@ import {
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
   ServiceError,
+  validateCustomAcpProfile,
+  validateEnvRef,
   validateScriptRunSpec,
   type ApprovalHistoryItem,
   type AttemptLifecycle,
   type AttemptTerminalRecord,
   type ClientApprovalDecision,
+  type ConformanceSuiteReport,
+  type CustomAcpProfileInput,
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
+  type HarnessDiagnosticRecord,
+  type HarnessModelsResult,
+  type HarnessProbeResult,
+  type HarnessProfile,
+  type HostConfig,
+  type HostConfigPatch,
+  type HostConfigSubscribeResult,
   type HostRecentProject,
   type HostRestoreReport,
+  type KeychainStatus,
   type LogStreamName,
   type ProposedPlan,
   type Receipt,
@@ -25,6 +37,7 @@ import {
   type SandboxGrant,
   type SandboxReport,
   type ScriptRunSpec,
+  type TurnOutcome,
 } from "./browser.ts";
 
 /**
@@ -40,12 +53,19 @@ import {
  * 3. Move its handler in `apps/server/src/handlers/` from `unmapped` to `mapped`; a method that one of the `rules` there
  *    takes gets a handler of its own. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
+ *
+ * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
  */
 
 /** Marks the result type of a method. It is never set: results are not checked at runtime. */
 type ResultType<R> = { readonly type: R };
 
 export type RpcMethodSpec<P extends z.ZodObject, R> = {
+  /**
+   * The method is only for a client on this computer (IPC). The host refuses any other with UNAUTHORIZED and this
+   * message, before it looks at the project and the params.
+   */
+  readonly localOnly?: string;
   readonly params: P;
   /** Turns another accepted form of the params into the one of `params`, before they are checked. */
   readonly normalize?: (fields: Record<string, unknown>) => Record<string, unknown>;
@@ -87,9 +107,9 @@ const asSent = <T extends z.ZodType>(schema: T) =>
     }
   });
 
-/** A field that a function of the domain checks and normalizes. Its `ServiceError` becomes the issue. */
-const checkedBy = <T>(validate: (value: unknown) => T) =>
-  z.custom<T>().transform((value, ctx): T => {
+/** A field that a function of the domain checks and normalizes. Its `ServiceError` becomes the issue. A client sends `I`. */
+const checkedBy = <T, I = T>(validate: (value: unknown) => T) =>
+  z.custom<I>().transform((value, ctx): T => {
     try {
       return validate(value);
     } catch (error) {
@@ -121,6 +141,13 @@ const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
 
+/** Any text: an unknown profile has an answer of its own, also an empty one. */
+const profileId = z.string({ error: "profileId is required" });
+
+/** Never repeats what was sent: it may be a secret in the wrong field. */
+const envRef = checkedBy(validateEnvRef);
+const noSecret = "Secret value must be non-empty";
+
 const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
 /** One open project in `host.projects.list`. */
@@ -148,6 +175,26 @@ export type HostProjectsOpenResult = {
   sequence: number;
   /** The same object as the result of `project.inspect`, typed when that method moves to the map. */
   summary: Record<string, unknown>;
+};
+
+export type KeychainSetResult = { saved: true; envRef: string; status: KeychainStatus };
+
+export type KeychainDeleteResult = {
+  deleted: boolean;
+  envRef: string;
+  /** The key is also an environment variable of the host, which counts from now on. */
+  fallbackWarning: string | null;
+  status: KeychainStatus;
+};
+
+export type HarnessLiveProbeResult = {
+  /** The real agent has answered. A conformance run never says so. */
+  verified: boolean;
+  outcome: TurnOutcome;
+  resolvedModel: string | null;
+  modelSelectionVerified: boolean;
+  /** Null when nothing was recorded: the agent was removed or replaced meanwhile, or the host stops. */
+  diagnostic: HarnessDiagnosticRecord | null;
 };
 
 export type ApprovalDecideResult = {
@@ -265,6 +312,125 @@ export const rpcMethods = {
   "host.projects.close": returns<{ closed: string }>()({
     params: z.object({ projectId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_ACTIVE", "RECOVERY_REQUIRED"],
+  }),
+  "host.config.get": returns<HostConfig>()({ params: z.object({}), errors: [] }),
+  /** The fields of the patch may also come flat, beside each other; the types only offer `patch`. */
+  "host.config.update": returns<HostConfig>()({
+    params: z.object({
+      /**
+       * Not checked here. The host checks it together with the saved settings, and only after the question who may change
+       * them: a WebSocket client that raises the ceiling or approves keys gets UNAUTHORIZED, whatever else is wrong.
+       */
+      patch: z.custom<HostConfigPatch>(),
+      /** The revision that the user saw: another one is a CONFIG_CONFLICT. One that is not a number is not compared. */
+      expectedRevision: optional(z.number()).catch(undefined),
+    }),
+    normalize: fields => ({ ...fields, patch: fields.patch ?? fields }),
+    errors: ["CONFIG_CONFLICT", "SANDBOX_DENIED"],
+  }),
+  /** Takes over what an older window kept in its browser storage, once. */
+  "host.config.migrateLocalStorage": returns<{ migrated: boolean; config: HostConfig }>()({
+    params: z.object({
+      /** Blank counts as left out. */
+      reviewerHarness: optional(text("reviewerHarness")),
+      /** Null or blank removes the pin; left out keeps it. */
+      reviewerModelPin: optional(text("reviewerModelPin")),
+      /** A language that the host does not know is not taken over. `languages` counts more than these three. */
+      uiLang: optional(text("uiLang")),
+      agentLang: optional(text("agentLang")),
+      manuscriptLang: optional(text("manuscriptLang")),
+      languages: optional(
+        z.object(
+          {
+            ui: optional(text("languages.ui")),
+            agent: optional(text("languages.agent")),
+            manuscript: optional(text("languages.manuscript")),
+          },
+          { error: "languages must be an object" },
+        ),
+      ),
+    }),
+    errors: [],
+  }),
+  /** The events of the answer's stream come after it. */
+  "host.config.subscribe": returns<HostConfigSubscribeResult>()({ params: z.object({}), errors: [] }),
+  "host.config.unsubscribe": returns<{ unsubscribed: boolean }>()({
+    /** Without a stream, or with an unknown one, nothing ends. */
+    params: z.object({ streamId: optional(text("streamId")) }),
+    errors: [],
+  }),
+  /** Which keys are stored and which agents use them, never their values. */
+  "keychain.status": returns<KeychainStatus>()({ params: z.object({}), errors: [] }),
+  "keychain.setLocal": returns<KeychainSetResult>()({
+    localOnly: "Secret values cannot be written over WebSocket; use the desktop app or 'adept secret set <ENV_REF>'",
+    params: z.object({
+      envRef,
+      value: z.string({ error: noSecret }).refine(value => value.trim().length > 0, { error: noSecret }),
+    }),
+    errors: ["KEYCHAIN_UNAVAILABLE"],
+  }),
+  "keychain.deleteLocal": returns<KeychainDeleteResult>()({
+    localOnly: "Secrets cannot be deleted over WebSocket; use the desktop app or 'adept secret delete <ENV_REF>'",
+    params: z.object({ envRef }),
+    errors: ["KEYCHAIN_UNAVAILABLE"],
+  }),
+  "harness.catalog.list": returns<{ profiles: HarnessProfile[] }>()({ params: z.object({}), errors: [] }),
+  /** The fields of the profile may also come flat, beside each other; the types only offer `profile`. */
+  "harness.profile.register": returns<HarnessProfile>()({
+    params: z.object({ profile: checkedBy<HarnessProfile, CustomAcpProfileInput>(validateCustomAcpProfile) }),
+    normalize: fields => ({ ...fields, profile: fields.profile ?? fields }),
+    errors: [],
+  }),
+  "harness.profile.remove": returns<{ removed: boolean }>()({ params: z.object({ profileId }), errors: [] }),
+  /** One result for `profileId`, `results` of all agents without it. */
+  "harness.profile.probe": returns<HarnessProbeResult | { results: HarnessProbeResult[] }>()({
+    params: z.object({
+      /** Empty means all. */
+      profileId: optional(text("profileId")),
+      /** False: does not start the agent to ask for its version. */
+      checkVersion: optional(z.boolean({ error: "checkVersion must be a boolean" })),
+    }),
+    errors: ["HARNESS_UNAVAILABLE"],
+  }),
+  /** The last checks of every agent, null for one that was never checked. */
+  "harness.diagnostics.list": returns<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>()({
+    params: z.object({}),
+    errors: [],
+  }),
+  /** Tests the protocol, by default with a mock agent. Only `harness.live.probe` asks the real one. */
+  "harness.conformance.run": returns<{ report: ConformanceSuiteReport; diagnostic: HarnessDiagnosticRecord }>()({
+    params: z.object({
+      profileId,
+      /** Not for a built-in agent: that one is never started here. */
+      useProfileExecutable: optional(z.boolean({ error: "useProfileExecutable must be a boolean" })),
+      /** At most 60 s. Below 1 s it counts as left out: 30 s. */
+      timeoutMs: optional(z.number({ error: "timeoutMs must be a number" })),
+    }),
+    errors: ["HARNESS_UNAVAILABLE"],
+  }),
+  "harness.live.probe": returns<HarnessLiveProbeResult>()({
+    params: z.object({
+      projectId,
+      profileId,
+      /** Blank means the default of the agent. */
+      model: optional(text("model")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "HARNESS_UNAVAILABLE", "APPROVAL_REQUIRED", "RECOVERY_REQUIRED"],
+  }),
+  "harness.models.resetHealth": returns<{ reset: true; profileId: string }>()({
+    params: z.object({ profileId: profileId.min(1, { error: "profileId is required" }) }),
+    errors: [],
+  }),
+  /** The models of one agent, or without `profileId` the kept models of all. */
+  "harness.models.list": returns<HarnessModelsResult | { byProfile: Record<string, HarnessModelsResult> }>()({
+    params: z.object({
+      /** Empty means all. */
+      profileId: optional(text("profileId")),
+      /** Asks the agent also when its models are kept. */
+      refresh: optional(z.boolean({ error: "refresh must be a boolean" })),
+      timeoutMs: optional(z.number({ error: "timeoutMs must be a number" })),
+    }),
+    errors: ["HARNESS_UNAVAILABLE"],
   }),
   "harness.approval.list": returns<{ approvals: ApprovalHistoryItem[] }>()({
     params: z.object({
