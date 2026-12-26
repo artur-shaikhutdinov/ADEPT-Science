@@ -80,6 +80,30 @@ test("several automatic answers are one closed button that says how many it open
   assert.match(chat([answer("a1", mode)]), /<strong>Allowed by the mode full<\/strong>/);
 });
 
+test("only a decision of the user has a name: an automatic answer has its time alone", () => {
+  const time = (locale: Locale) => new Date("2026-12-21T10:00:00.000Z").toLocaleTimeString(locale);
+  for (const locale of ["en", "ru"] as const) {
+    for (const automatic of ["session", "full"] as const) {
+      const one = chat([answer("a1", { automatic })], locale);
+      const open = html(ApprovalFold, {
+        ...{ locale, open: true, onToggle: () => {} },
+        approvals: [answer("a1", { automatic }), answer("a2", { automatic })],
+      });
+      for (const [text, records] of [
+        [one, 1],
+        [open, 2],
+      ] as const) {
+        assert.equal(count(text, "alice"), 0, text);
+        assert.equal(count(text, `<span class="muted mono">${time(locale)}</span>`), records, text);
+      }
+      assert.equal(count(chat([answer("a1", { automatic, decidedAt: undefined })], locale), "muted mono"), 0);
+    }
+    // Also with the words of the host as the reason, and in an older journal, which does not say who answered.
+    const user = chat([answer("a1", { automatic: undefined })], locale);
+    assert.ok(user.includes(`alice · ${time(locale)}`), user);
+  }
+});
+
 test("a refusal and a request that waits stay in sight between automatic answers", () => {
   const text = chat([
     answer("a1"),
