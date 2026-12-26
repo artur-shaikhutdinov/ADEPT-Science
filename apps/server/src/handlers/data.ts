@@ -3,21 +3,42 @@
 // the name of the method itself. The comparison of two tables is in comparison.ts.
 import type { ScienceWorkerClient } from "../../../../packages/science/src/index.ts";
 import { dataRpc } from "../data.ts";
-import type { ProjectHost, UnmappedHandlers, UnmappedRule } from "./shared.ts";
+import type { ProjectHost, RpcCall, RpcHandlers } from "./shared.ts";
 
 /** The science worker converts the units of two axes. */
 export type DataHost = ProjectHost<"project"> & { science: Pick<ScienceWorkerClient, "call"> };
 
-const DATA_METHOD = /^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/;
-
 export function dataHandlers(host: DataHost) {
+  type Params = { projectId: string; requestId?: string | null | undefined };
+  /** Without a request ID, or with an empty one, the method makes its own. */
+  const data =
+    (method: string) =>
+    ({ projectId, requestId, ...query }: Params, { conn }: RpcCall) =>
+      // Only the local client may name a path of this computer.
+      dataRpc(host.requireProject(projectId).project, method, query, requestId || undefined, conn.transport === "ipc");
+
   return {
-    unmapped: {
-      "plot.convertAxes": async ({ p }) => {
-        const pairs = ["xAxis", "yAxis"].flatMap(k =>
+    mapped: {
+      "dataset.list": data("dataset.list"),
+      "dataset.history": data("dataset.history"),
+      "dataset.get": data("dataset.get"),
+      "table.describe": data("table.describe"),
+      "dataset.verify": data("dataset.verify"),
+      "dataset.relink": data("dataset.relink"),
+      "dataset.import.begin": data("dataset.import.begin"),
+      "dataset.import.append": data("dataset.import.append"),
+      "dataset.import.preview": data("dataset.import.preview"),
+      "dataset.import.commit": data("dataset.import.commit"),
+      "dataset.import.cancel": data("dataset.import.cancel"),
+      "table.query": data("table.query"),
+      "table.statistics": data("table.statistics"),
+      "plot.query": data("plot.query"),
+      "plot.nearest": data("plot.nearest"),
+      "plot.convertAxes": async ({ left, right }) => {
+        const pairs = (["xAxis", "yAxis"] as const).flatMap(k =>
           [0, 1].map(value => [
-            { unit: String(p.left[k].unit), value: 0 },
-            { unit: String(p.right[k].unit), value },
+            { unit: left[k].unit, value: 0 },
+            { unit: right[k].unit, value },
           ]),
         );
         const { items } = await host.science.call<{ items: { unitsCompatible?: boolean; convertedRight: number }[] }>(
@@ -30,14 +51,11 @@ export function dataHandlers(host: DataHost) {
           scale: items[i + 1].convertedRight - items[i].convertedRight,
         }));
       },
-    } satisfies UnmappedHandlers,
-    rules: [
-      {
-        matches: method => DATA_METHOD.test(method),
-        // Only the local client may name a path of this computer.
-        handler: ({ conn, method, p, projectId, requestId }) =>
-          dataRpc(host.requireProject(projectId).project, method, p, requestId, conn.transport === "ipc"),
-      },
-    ] satisfies UnmappedRule[],
+      "calibration.preview": data("calibration.preview"),
+      "science.calibration.run": data("science.calibration.run"),
+      "data.export": data("data.export"),
+      "data.operation.get": data("data.operation.get"),
+      "data.operation.cancel": data("data.operation.cancel"),
+    } satisfies Partial<RpcHandlers>,
   };
 }

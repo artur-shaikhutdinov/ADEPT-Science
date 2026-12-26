@@ -42,11 +42,11 @@ const NEEDS_PROJECT = list(`
   tex.compile tex.cancel
   library.attachment.import library.attachment.list library.attachment.materials library.attachment.open
   library.attachment.verify library.search
-  dataset.get dataset.history dataset.list dataset.relink dataset.verify dataset.import.begin dataset.import.append
+  dataset.get dataset.history dataset.list dataset.verify dataset.import.begin dataset.import.append
   dataset.import.preview dataset.import.commit dataset.import.cancel
   table.describe table.query table.statistics
   plot.nearest plot.query
-  data.export data.operation.get data.operation.cancel
+  data.operation.get data.operation.cancel
   calibration.preview
   citation.confirmReading citation.create citation.exportBibTeX citation.get citation.history citation.import.apply
   citation.import.preview citation.list citation.update
@@ -59,6 +59,7 @@ const NEEDS_PROJECT = list(`
 /** Methods that refuse a WebSocket client before they look for the project. */
 const LOCAL_ONLY = list(`
   project.export project.exportDirectory
+  dataset.relink data.export
   zotero.search zotero.collections zotero.changes zotero.material.list zotero.pdf.import zotero.pdf.list
   zotero.sync.preview zotero.sync.apply zotero.sync.cancel zotero.sync.receipt
   manuscript.export
@@ -96,7 +97,7 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.conformance.run", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
-  ["plot.convertAxes", {}, "SERVICE_ERROR"],
+  ["plot.convertAxes", {}, "INVALID_REQUEST"],
   ["library.search", { limit: 0 }, "INVALID_REQUEST"],
   ["citation.verify", {}, "INVALID_REQUEST"],
   ["tex.status", {}, "ok"],
@@ -166,7 +167,16 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     assert.equal(await code(ws, method), "UNAUTHORIZED", `${method} over WebSocket`);
     assert.deepEqual(await ipc.request<unknown>(method, {}), { called: call }, method);
   }
-  for (const method of ["terminal.nope", "exec.nope", "comparison.nope", "constructor", "__proto__", "toString", ""]) {
+  for (const method of [
+    "terminal.nope",
+    "exec.nope",
+    "dataset.nope",
+    "comparison.nope",
+    "constructor",
+    "__proto__",
+    "toString",
+    "",
+  ]) {
     const refused = await failure(ipc, method, {});
     assert.equal(refused?.code, "INVALID_REQUEST", method);
     assert.equal(refused?.message, `Unsupported host method: ${method}`);

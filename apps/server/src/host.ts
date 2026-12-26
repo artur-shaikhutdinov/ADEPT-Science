@@ -309,7 +309,6 @@ export class HostServer {
       modelCache: this.modelCache,
       isStopping: () => this.closed,
     });
-    const data = dataHandlers(this.handlerHost);
     const library = libraryHandlers(this.handlerHost);
     const zotero = zoteroHandlers({ ...this.handlerHost, zotero: this.zotero });
     const manuscript = manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject });
@@ -325,17 +324,17 @@ export class HostServer {
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,
       ...scienceHandlers(this.handlerHost).mapped,
+      ...dataHandlers(this.handlerHost).mapped,
     };
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
-      data.unmapped,
       library.unmapped,
       zotero.unmapped,
       manuscript.unmapped,
     );
     // The manuscripts last: their rules also match methods of the library.
-    this.unmappedRules = [...data.rules, ...library.rules, ...zotero.rules, ...manuscript.rules];
+    this.unmappedRules = [...library.rules, ...zotero.rules, ...manuscript.rules];
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {

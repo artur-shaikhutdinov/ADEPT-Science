@@ -103,14 +103,14 @@ const selections = (base: object): Outcome[] => [
   ["filters that are null", { ...base, filters: null }, refused],
   ["filters that are a text", { ...base, filters: "x" }, refused],
   ["one filter without a list", { ...base, filters: { id: "x", op: ">", value: 2 } }, refused],
-  // Every one of these answers for other rows than the client meant.
-  ["filters that are an empty object", { ...base, filters: {} }, 4],
-  ["a filter with null", { ...base, filters: [{ id: "x", op: "!=", value: null }] }, 0],
-  ["a misspelled field", { ...base, filter: [{ id: "x", op: ">", value: 2 }] }, 4],
-  ["a misspelled field of a filter", { ...base, filters: [{ id: "x", op: ">", value: 2, or: true }] }, 2],
-  ["any as text", { ...base, any: "false", filters: ["1", "2"].map(value => ({ id: "x", op: "=", value })) }, 2],
-  ["a search with a number", { ...base, search: 2 }, 2],
-  ["a search with false", { ...base, search: false }, 4],
+  // Each of these would answer for other rows than the client meant.
+  ["filters that are an empty object", { ...base, filters: {} }, refused],
+  ["a filter with null", { ...base, filters: [{ id: "x", op: "!=", value: null }] }, refused],
+  ["a misspelled field", { ...base, filter: [{ id: "x", op: ">", value: 2 }] }, refused],
+  ["a misspelled field of a filter", { ...base, filters: [{ id: "x", op: ">", value: 2, or: true }] }, refused],
+  ["any as text", { ...base, any: "false", filters: ["1", "2"].map(value => ({ id: "x", op: "=", value })) }, refused],
+  ["a search with a number", { ...base, search: 2 }, refused],
+  ["a search with false", { ...base, search: false }, refused],
 ];
 
 test("table.query, table.statistics, plot.*, calibration.preview: which rows and columns", async t => {
@@ -141,9 +141,9 @@ test("table.query, table.statistics, plot.*, calibration.preview: which rows and
         typeof params === "object" && !Array.isArray(params) ? { model: "linear", ...params } : params,
         expected,
       ]),
-      ["a model that is not there", { ...xy, model: "cubic" }, 4],
+      ["a model that is not there", { ...xy, model: "cubic" }, refused],
       ["a weight", { ...xy, model: "linear", sigma: "y" }, 4],
-      ["a misspelled weight", { ...xy, model: "linear", Sigma: "y" }, 4],
+      ["a misspelled weight", { ...xy, model: "linear", Sigma: "y" }, refused],
       ["a weight that is no column", { ...xy, model: "linear", sigma: "z" }, refused],
       ["no x", { source, y: "y", model: "linear" }, refused],
     ],
@@ -158,9 +158,9 @@ test("table.query, table.statistics, plot.*, calibration.preview: which rows and
       ["one column", { source, columns: ["x"] }, ["x"]],
       ["an empty list means all", { source, columns: [] }, ["x", "y"]],
       ["null means all", { source, columns: null }, ["x", "y"]],
-      ["a text", { source, columns: "xy" }, ["x", "y"]],
+      ["a text", { source, columns: "xy" }, refused],
       ["an unknown column", { source, columns: ["z"] }, refused],
-      ["a range, which only a plot has", { source, xRange: [1, 2] }, ["x", "y"]],
+      ["a range, which only a plot has", { source, xRange: [1, 2] }, refused],
     ],
     Object.keys,
   );
@@ -185,18 +185,18 @@ test("table.query: which page, in which order", async t => {
       ["before the first", { source, offset: -1 }, [1, 2, 3, 4]],
       ["null offset", { source, offset: null }, refused],
       ["an offset that is no number", { source, offset: "all" }, refused],
-      ["an offset that is true", { source, offset: true }, [2, 3, 4]],
+      ["an offset that is true", { source, offset: true }, refused],
       ["a list as offset", { source, offset: [1] }, refused],
       ["descending", { source, sort: [{ id: "y", desc: true }] }, [4, 3, 2, 1]],
       ["an unknown column to sort", { source, sort: [{ id: "z" }] }, refused],
       ["null sort", { source, sort: null }, refused],
-      ["a sort that is an object", { source, sort: {} }, [1, 2, 3, 4]],
-      ["descending as text", { source, sort: [{ id: "y", desc: "false" }] }, [4, 3, 2, 1]],
-      ["another name for the direction", { source, sort: [{ id: "y", descending: true }] }, [1, 2, 3, 4]],
+      ["a sort that is an object", { source, sort: {} }, refused],
+      ["descending as text", { source, sort: [{ id: "y", desc: "false" }] }, refused],
+      ["another name for the direction", { source, sort: [{ id: "y", descending: true }] }, refused],
       // Kept from an older window, or not used by the host.
       ["odd fields of the view", { source, hidden: null, more: "x", full: 1, sep: 5 }, [1, 2, 3, 4]],
       ["columns", { source, columns: ["name", "x"] }, [1, 2, 3, 4]],
-      ["columns that are an object", { source, columns: { x: true } }, [1, 2, 3, 4]],
+      ["columns that are an object", { source, columns: { x: true } }, refused],
       ["an unknown column", { source, columns: ["z"] }, refused],
     ],
     ids,
@@ -220,9 +220,9 @@ test("plot.query and plot.nearest: which part of the plot", async t => {
       ["an open range", { ...xy, xRange: [1, null] }, refused],
       ["a range that is no list", { ...xy, xRange: 5 }, refused],
       ["one end", { ...xy, xRange: [1] }, refused],
-      ["an empty range", { ...xy, xRange: [] }, [4, ["x", "y"], false]],
-      ["a misspelled range", { ...xy, xrange: [1, 2] }, [4, ["x", "y"], false]],
-      ["original as text", { ...xy, original: "false" }, [4, ["x", "y"], false]],
+      ["an empty range", { ...xy, xRange: [] }, refused],
+      ["a misspelled range", { ...xy, xrange: [1, 2] }, refused],
+      ["original as text", { ...xy, original: "false" }, refused],
       ["no x", { source, y: "y" }, refused],
       ["no y", { source, x: "x" }, refused],
       ["an unknown column", { ...xy, y: "z" }, refused],
@@ -244,8 +244,8 @@ test("plot.query and plot.nearest: which part of the plot", async t => {
       ["null", { ...xy, at: null }, refused],
       ["no span", { ...nearest, original: true, nearY: 8 }, refused],
       ["a place that is no number", { ...xy, at: "left" }, refused],
-      ["a place that is true", { ...xy, at: true }, 1],
-      ["a misspelled place", { ...nearest, original: true, NearY: 8, spanX: 9, spanY: 1 }, 2],
+      ["a place that is true", { ...xy, at: true }, refused],
+      ["a misspelled place", { ...nearest, original: true, NearY: 8, spanX: 9, spanY: 1 }, refused],
       ["an unknown column", { ...nearest, pickY: "z" }, refused],
     ],
     row => row[0],
@@ -259,8 +259,8 @@ test("science.calibration.run: what is fitted, and what gets into the journal", 
   const named = (params: object) => ({ ...fit, ...params });
   /** What is refused, and how many events it leaves in the journal. */
   const bad: [label: string, params: unknown, code: string, events: number][] = [
-    ["no model", { ...fit, model: undefined }, refused, 3],
-    ["an unknown model", named({ model: "cubic" }), refused, 3],
+    ["no model", { ...fit, model: undefined }, refused, 0],
+    ["an unknown model", named({ model: "cubic" }), refused, 0],
     ["an unknown column", named({ y: "z" }), refused, 3],
     ["an attempt with a space", named({ attemptId: "a b" }), refused, 0],
     ["an attempt in a list", named({ attemptId: ["a b"] }), refused, 0],
@@ -268,7 +268,7 @@ test("science.calibration.run: what is fitted, and what gets into the journal", 
     ["a rerun of another kind", named({ rerun: "R1" }), refused, 0],
     ["a rerun of nothing", named({ rerun: "none" }), refused, 0],
     ["a source that is a text", named({ source: "d" }), refused, 0],
-    ["filters that are null", named({ filters: null }), refused, 3],
+    ["filters that are null", named({ filters: null }), refused, 0],
     ["a request that is a number", { ...fit, requestId: 5 }, refused, 0],
     ["params that are a text", "x", refused, 0],
   ];
@@ -304,18 +304,15 @@ test("science.calibration.run: what is fitted, and what gets into the journal", 
   assert.equal((await ws.call(run, { ...rerun }, { requestId: "again" })).passed, true);
   await check(ws, run, [["a rerun with other inputs", { ...rerun, search: "a" }, refused]]);
   await check(ws, run, [["a rerun with a field more", { ...rerun, offset: 0 }, refused]]);
-  // These run, and not as the client meant.
-  const odd: [string, object, number][] = [
-    ["misspelled-weight", { sigmaY: "y" }, 4],
-    ["misspelled-filter", { filter: [{ id: "x", op: ">", value: 1 }] }, 4],
-    ["any-as-text", { any: "false", filters: ["1", "2", "3"].map(value => ({ id: "x", op: "=", value })) }, 3],
-    ["block-as-text", { block: "false" }, 4],
-  ];
-  for (const [attemptId, params, n] of odd) {
-    const answer = await ws.call(run, { ...fit, ...params, attemptId }, { requestId: attemptId });
-    assert.equal(answer.report.n, n, attemptId);
-  }
-  assert.equal(inputs("misspelled-weight").sigma, null);
+  // Each of these would run, and not as the client meant.
+  const before = project.events.length;
+  await check(ws, run, [
+    ["a misspelled weight", named({ sigmaY: "y" }), refused],
+    ["a misspelled filter", named({ filter: [{ id: "x", op: ">", value: 1 }] }), refused],
+    ["any as text", named({ any: "false" }), refused],
+    ["block as text", named({ block: "false" }), refused],
+  ]);
+  assert.equal(project.events.length, before);
 });
 
 test("data.export: what is written, and what its provenance says", async t => {
@@ -365,13 +362,13 @@ test("data.export: what is written, and what its provenance says", async t => {
     ["a range without x", { xRange: [1, 2] }, refused],
     ["no file", { dest: undefined }, refused],
     ["empty file", { dest: "" }, refused],
-    ["a file that is no text", { dest: 5 }, "SERVICE_ERROR"],
+    ["a file that is no text", { dest: 5 }, refused],
     ["a source that is a text", { source: "d" }, refused],
-    // These write something else than the client meant.
-    ["a misspelled range", { rowrange: [1, 2] }, all],
-    ["the raw file as text", { rawBytes: "true" }, all],
-    ["not safe with null", { safe: null, columns: ["name"] }, ["name", "a", "b", "a", "=c"]],
-    ["safe as text", { safe: "false", columns: ["name"] }, ["name", "a", "b", "a", "'=c"]],
+    // Each of these would write something else than the client meant.
+    ["a misspelled range", { rowrange: [1, 2] }, refused],
+    ["the raw file as text", { rawBytes: "true" }, refused],
+    ["not safe with null", { safe: null, columns: ["name"] }, refused],
+    ["safe as text", { safe: "false", columns: ["name"] }, refused],
   ];
   for (const [label, params, expected] of rows) assert.deepEqual(await exported(params), expected, label);
 
@@ -401,12 +398,12 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
       ["a file of this computer", { file }, refused],
       ["a file that is no text", { file: [file] }, refused],
       ["a misspelled file", { path: file }, 0],
-      ...noObject(0),
+      ...noObject(refused),
     ],
     answer => Object.keys(answer).indexOf("token"),
   );
-  await check(ipc, "dataset.import.begin", [["a file that is no text", { file: 5 }, "SERVICE_ERROR"]]);
-  assert.equal(kept(), 7);
+  await check(ipc, "dataset.import.begin", [["a file that is no text", { file: 5 }, refused]]);
+  assert.equal(kept(), 5);
 
   const upload = await ws.call("dataset.import.begin", {});
   const data = Buffer.from("x\n1\n").toString("base64");
@@ -419,9 +416,9 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
     ["an unknown token", { token: "none", offset: 4, data }, refused],
     ["a token in a list", { token: [upload.token], offset: 4, data }, refused],
     ["too much at once", { ...upload, offset: 4, data: "A".repeat(1400004) }, refused],
-    ["no data", { ...upload, offset: 4 }, "SERVICE_ERROR"],
-    ["data that are a number", { ...upload, offset: 4, data: 5 }, "SERVICE_ERROR"],
-    ["data that are a list", { ...upload, offset: 4, data: [50, 10] }, "ok"],
+    ["no data", { ...upload, offset: 4 }, refused],
+    ["data that are a number", { ...upload, offset: 4, data: 5 }, refused],
+    ["data that are a list", { ...upload, offset: 4, data: [50, 10] }, refused],
     ["a local file", { ...(await token()), offset: 0, data }, refused],
   ]);
   await check(ws, "dataset.import.cancel", [
@@ -452,12 +449,12 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
       ["null missing", preview({ missing: null }), refused],
       ["no token", { options }, refused],
       ["an unknown token", { token: "none", options }, refused],
-      // The preview shows something else than the client meant.
-      ["null header", preview({ header: null }), ["string", "string"]],
-      ["the header as text", preview({ header: "false" }), ["number", "integer"]],
-      ["missing as text", preview({ missing: "NA" }), ["number", "integer"]],
-      ["a misspelled option", preview({ decimal: undefined, Decimal: "," }), ["string", "integer"]],
-      ["another decimal point", preview({ decimal: "comma" }), ["string", "integer"]],
+      // The preview would show something else than the client meant.
+      ["null header", preview({ header: null }), refused],
+      ["the header as text", preview({ header: "false" }), refused],
+      ["missing as text", preview({ missing: "NA" }), refused],
+      ["a misspelled option", preview({ decimal: undefined, Decimal: "," }), refused],
+      ["another decimal point", preview({ decimal: "comma" }), refused],
     ],
     answer => answer.columns.map((c: { type: string }) => c.type),
   );
@@ -466,11 +463,11 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
   const columns = ["x", "y"].map((id, i) => ({ id, label: id.toUpperCase(), type: "number", nullable: i > 0 }));
   const commit = "dataset.import.commit";
   const bad: Outcome[] = [
-    ["no columns", { options }, "SERVICE_ERROR"],
-    ["empty columns", { options, columns: [] }, "SERVICE_ERROR"],
-    ["an unknown type", { options, columns: [{ ...columns[0], type: "float" }, columns[1]] }, "SERVICE_ERROR"],
-    ["an unknown field of a column", { options, columns: [{ ...columns[0], units: "m" }] }, "SERVICE_ERROR"],
-    ["the same ID twice", { options, columns: [columns[0], columns[0]] }, "SERVICE_ERROR"],
+    ["no columns", { options }, refused],
+    ["empty columns", { options, columns: [] }, refused],
+    ["an unknown type", { options, columns: [{ ...columns[0], type: "float" }, columns[1]] }, refused],
+    ["an unknown field of a column", { options, columns: [{ ...columns[0], units: "m" }] }, refused],
+    ["the same ID twice", { options, columns: [columns[0], columns[0]] }, refused],
     ["another width", { options, columns: [columns[0]] }, refused],
     ["no options", { columns }, refused],
     ["options that are null", { columns, options: null }, refused],
@@ -516,12 +513,19 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
   assert.deepEqual(await next({ ...second, label: "" }, "revision", "label"), [2, datasetId]);
   const nothing = { packaged: null, datasetId: null, expectedRevision: null, label: null, origin: null };
   assert.deepEqual(await next(nothing, "revision", "packaged", "source"), [1, true, ""]);
-  // These are kept in another form than the client meant, and the journal has them for good.
-  assert.deepEqual(await next({ packaged: "false" }, "packaged"), [true]);
-  assert.deepEqual(await next({ Packaged: false, licence: "MIT" }, "packaged", "license"), [true, ""]);
-  assert.deepEqual(await next({ label: 5, author: { name: "A" } }, "label", "author"), ["5", { name: "A" }]);
-  const [kind] = await next({ options: { ...options, later: 1 } }, "options");
-  assert.deepEqual(kind, { ...options, later: 1 });
+  // Each of these would be kept in another form than the client meant, and the journal has it for good.
+  const count = project.events.length;
+  for (const params of [
+    { packaged: "false" },
+    { Packaged: false },
+    { licence: "MIT" },
+    { label: 5 },
+    { author: { name: "A" } },
+    { datasetId: 5 },
+    { options: { ...options, later: 1 } },
+  ])
+    await check(ws, commit, [[JSON.stringify(params), { ...(await token()), options, columns, ...params }, refused]]);
+  assert.equal(project.events.length, count);
   assert.equal((await next({ packaged: false }, "packaged"))[0], false);
 });
 
@@ -530,7 +534,7 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   await check(
     ws,
     "dataset.list",
-    [["the window", {}, 1], ["no params", undefined, 1], ["unknown fields", { later: 1 }, 1], ...noObject(1)],
+    [["the window", {}, 1], ["no params", undefined, 1], ["unknown fields", { later: 1 }, 1], ...noObject(refused)],
     answer => answer.length,
   );
   await check(
@@ -540,8 +544,8 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
       ["the window", { datasetId: "d" }, 1],
       ["an unknown one", { datasetId: "none" }, 0],
       ["empty", { datasetId: "" }, 0],
-      ["none", {}, 0],
-      ["a list", { datasetId: ["d"] }, 0],
+      ["none", {}, refused],
+      ["a list", { datasetId: ["d"] }, refused],
     ],
     answer => answer.length,
   );
@@ -568,8 +572,8 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
     ["no file", { source }, refused],
     ["no source", { file }, refused],
   ]);
-  await check(ws, "dataset.relink", [["not from this computer", { source, file }, refused]]);
-  await check(ws, "data.export", [["not from this computer", { source, dest: file + ".x" }, refused]]);
+  await check(ws, "dataset.relink", [["not from this computer", { source, file }, "UNAUTHORIZED"]]);
+  await check(ws, "data.export", [["not from this computer", { source, dest: file + ".x" }, "UNAUTHORIZED"]]);
 
   const operations: Outcome[] = [
     ["the window", {}, "failed"],
@@ -577,30 +581,34 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
     ["the window, by token", { token: "mine" }, "failed"],
     ["the window, by ID", { id: "1" }, "failed"],
     ["nulls", { id: null, token: null }, "failed"],
-    ["a token in a list", { token: ["mine"] }, "failed"],
-    ["a misspelled token", { tokn: "mine" }, "failed"],
-    ...noObject("failed"),
   ];
-  await ipc.refused("dataset.verify", {});
-  for (const method of ["data.operation.get", "data.operation.cancel", "comparison.cancel"])
-    await check(ws, method, operations, answer => answer.state);
+  const wrong = (later: unknown): Outcome[] => [
+    ["a token in a list", { token: ["mine"] }, refused],
+    ["a misspelled token", { tokn: "mine" }, later],
+    ...noObject(refused),
+  ];
+  await ipc.refused("dataset.verify", { source: { datasetId: "none" } });
+  const state = (answer: RpcResult) => answer.state;
+  await check(ws, "data.operation.get", [...operations, ...wrong("failed")], state);
+  await check(ws, "data.operation.cancel", [...operations, ...wrong(refused)], state);
+  await check(ws, "comparison.cancel", operations, state);
 });
 
 test("data.operation.cancel and comparison.cancel: what they stop", async t => {
   const { ws, source, project } = await fixture(t);
-  const wrong: [object | undefined, string][] = [
+  const rows: [object | undefined, string][] = [
     [{ id: "another" }, "done"],
     [{ token: "another" }, "done"],
     [{}, "cancelled"],
     [undefined, "cancelled"],
     [{ id: "", token: null }, "cancelled"],
-    // These stop an operation that they do not name.
-    [{ operationId: "another" }, "cancelled"],
-    [{ Token: "another" }, "cancelled"],
-    [{ id: 0 }, "cancelled"],
+    // Each of these would stop an operation that it does not name.
+    [{ operationId: "another" }, "done"],
+    [{ Token: "another" }, "done"],
+    [{ id: 0 }, "done"],
   ];
   for (const method of ["data.operation.cancel", "comparison.cancel"])
-    for (const [params, expected] of wrong) {
+    for (const [params, expected] of method === "comparison.cancel" ? rows.slice(0, 5) : rows) {
       const running = ws.call("table.statistics", { source }).then(
         () => "done",
         () => "cancelled",
@@ -839,19 +847,17 @@ test("plot.convertAxes: the units of two axes", async t => {
     [
       ["the window", { left, right: { xAxis: axis("ms"), yAxis: axis("km") } }, null],
       ["a number", { left, right: { xAxis: axis(1), yAxis: axis("km") } }, null],
-      ["no right side", { left }, "SERVICE_ERROR"],
-      ["no y axis", { left, right: { xAxis: axis("s") } }, "SERVICE_ERROR"],
-      ["no params", undefined, "SERVICE_ERROR"],
-      // The worker is asked for the unit "undefined" or "m,s".
-      ["no unit", { left, right: { xAxis: axis(undefined), yAxis: axis("km") } }, null],
-      ["a unit in a list", { left, right: { xAxis: axis(["m", "s"]), yAxis: axis("km") } }, null],
+      ["no right side", { left }, refused],
+      ["no y axis", { left, right: { xAxis: axis("s") } }, refused],
+      ["no params", undefined, refused],
+      // The worker would be asked for the unit "undefined" or "m,s".
+      ["no unit", { left, right: { xAxis: axis(undefined), yAxis: axis("km") } }, refused],
+      ["a unit in a list", { left, right: { xAxis: axis(["m", "s"]), yAxis: axis("km") } }, refused],
     ],
     answer => answer,
   );
   assert.deepEqual(units, [
     ["s", "ms", "m", "km"],
     ["s", "1", "m", "km"],
-    ["s", "undefined", "m", "km"],
-    ["s", "m,s", "m", "km"],
   ]);
 });
