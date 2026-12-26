@@ -9,6 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { isProcessAlive, ScriptSupervisor } from "../packages/execution/src/index.ts";
 import { identifyChild, isSameProcess } from "../packages/execution/src/process-identity.ts";
 import { Project } from "../packages/storage/src/index.ts";
+import { leaveState } from "./run-state.ts";
 
 type State = Record<string, unknown> & { pid: number };
 
@@ -27,10 +28,7 @@ function setup(t: TestContext) {
     sup,
     readState: (id: string) => JSON.parse(fs.readFileSync(stateFile(id), "utf8")) as State,
     /** The state file that a killed host leaves behind for the attempt. */
-    leaveState(id: string, state: State) {
-      fs.mkdirSync(path.dirname(stateFile(id)), { recursive: true });
-      fs.writeFileSync(stateFile(id), JSON.stringify(state));
-    },
+    leaveState: (id: string, state: State) => leaveState(project, { ...state, attemptId: id }),
     /** Starts a run that lasts until it is ended. */
     startRun(id: string) {
       fs.writeFileSync(path.join(root, "slow.py"), "import time\ntime.sleep(60)\n");

@@ -632,6 +632,11 @@ export function normalizeLogicalPath(raw: string): string {
 /** The attempt ID is the name of a folder. The IDs are ASCII, so this is the limit in bytes and in UTF-16 units too. */
 export const ATTEMPT_ID_MAX = 255;
 
+/** Whether an attempt ID can be the name of a folder. A journal can hold others: a project can come from anywhere. */
+export function isAttemptFolderName(attemptId: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(attemptId) && !/^\.\.?$/.test(attemptId) && attemptId.length <= ATTEMPT_ID_MAX;
+}
+
 export function validateScriptRunSpec(value: unknown): ScriptRunSpec {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ServiceError("INVALID_REQUEST", "Expected a script run specification");
@@ -640,11 +645,11 @@ export function validateScriptRunSpec(value: unknown): ScriptRunSpec {
   if (!identifier(s.attemptId) || !identifier(s.requestId)) {
     throw new ServiceError("INVALID_REQUEST", "attemptId and requestId are required");
   }
-  if (!/^[A-Za-z0-9._-]+$/.test(s.attemptId) || s.attemptId === "." || s.attemptId === "..") {
-    throw new ServiceError("INVALID_REQUEST", "attemptId contains unsupported characters");
-  }
   if (s.attemptId.length > ATTEMPT_ID_MAX) {
     throw new ServiceError("INVALID_REQUEST", `attemptId must have at most ${ATTEMPT_ID_MAX} characters`);
+  }
+  if (!isAttemptFolderName(s.attemptId)) {
+    throw new ServiceError("INVALID_REQUEST", "attemptId contains unsupported characters");
   }
   const entrypointPath = normalizeLogicalPath(s.entrypointPath);
   const rawInputs = s.inputPaths ?? [];

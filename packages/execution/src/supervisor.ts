@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
+  isAttemptFolderName,
   normalizeSandboxGrant,
   ServiceError,
   validateScriptRunSpec,
@@ -14,9 +15,10 @@ import {
   type SandboxReport,
   type ScriptRunSpec,
 } from "../../contracts/src/index.ts";
-import type { Project } from "../../storage/src/index.ts";
+import { replaceFile, type Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
 import { identifyChild, isSameProcess, type ProcessIdentity } from "./process-identity.ts";
+import { ownRunKey, runProof } from "./run-proof.ts";
 import { assertFullPath, captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
@@ -48,6 +50,8 @@ type RuntimeStateFile = {
   scopeUnit?: string;
   /** Tells whether `pid` is still the process of the run. Without it reconcile ends no process by PID. */
   process?: ProcessIdentity;
+  /** Shows that this host started the run in this project (see run-proof.ts). Without it reconcile ends nothing. */
+  proof?: string;
 };
 
 type ActiveAttempt = {
@@ -139,10 +143,13 @@ export class ScriptSupervisor {
   private readonly project: Project;
   private readonly workspaceRoot: string;
   private readonly attemptsRoot: string;
+  private readonly runKey: Buffer;
   private readonly active = new Map<string, ActiveAttempt>();
 
-  constructor(project: Project, workspaceRoot?: string) {
+  /** `runKey` is the key of the host (see `loadRunKey`). */
+  constructor(project: Project, workspaceRoot?: string, runKey: Buffer = ownRunKey) {
     this.project = project;
+    this.runKey = runKey;
     this.workspaceRoot = path.resolve(workspaceRoot ?? project.root);
     this.attemptsRoot = path.join(project.dir, "runtime", "attempts");
     fs.mkdirSync(this.attemptsRoot, { recursive: true });
@@ -155,13 +162,34 @@ export class ScriptSupervisor {
   private writeStateFile(attemptId: string, state: RuntimeStateFile) {
     const file = this.stateFilePath(attemptId);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(state));
-    fs.renameSync(tmp, file);
+    replaceFile(file, JSON.stringify(state));
+  }
+
+  private proofOf({ attemptId, pid, process, scopeUnit }: RuntimeStateFile): string {
+    const { projectId, dir } = this.project;
+    let projectDir = dir;
+    try {
+      projectDir = fs.realpathSync.native(dir);
+    } catch {
+      // Some virtual drives of Windows cannot tell it. Then the path has to be the same as at the start.
+    }
+    return runProof(this.runKey, { projectDir, projectId, attemptId, pid, process, scopeUnit });
+  }
+
+  /**
+   * Whether the folder of the attempt is really in the project. The attempt ID can come from the journal of somebody else,
+   * and a link in the project can lead anywhere.
+   */
+  private hasOwnFolder(attemptId: string): boolean {
+    if (!isAttemptFolderName(attemptId)) return false;
+    return [path.dirname(this.attemptsRoot), this.attemptsRoot, path.join(this.attemptsRoot, attemptId)].every(
+      place => !fs.lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink(),
+    );
   }
 
   /** The state in the folder that the attempt ID leads to. It can be of another attempt: see `readStateFile`. */
   private readFolderState(attemptId: string): RuntimeStateFile | null {
+    if (!isAttemptFolderName(attemptId)) return null;
     const file = this.stateFilePath(attemptId);
     if (!fs.existsSync(file)) return null;
     try {
@@ -229,9 +257,10 @@ export class ScriptSupervisor {
       if (this.project.terminals.has(attemptId) || this.project.results.has(attemptId)) continue;
       if (this.active.has(attemptId)) continue;
 
-      if (rtState?.scopeUnit && process.platform === "linux") {
+      const started = rtState !== null && rtState.proof === this.proofOf(rtState);
+      if (started && rtState.scopeUnit && process.platform === "linux") {
         killScopeUnit(rtState.scopeUnit);
-      } else if (rtState && isProcessAlive(rtState.pid) && isSameProcess(rtState.pid, rtState.process)) {
+      } else if (started && isProcessAlive(rtState.pid) && isSameProcess(rtState.pid, rtState.process)) {
         try {
           if (process.platform === "win32") {
             spawnSync("taskkill", ["/PID", String(rtState.pid), "/T", "/F"], { windowsHide: true });
@@ -247,8 +276,9 @@ export class ScriptSupervisor {
         }
       }
 
-      const attemptDir = path.join(this.attemptsRoot, attemptId);
-      if (rtState || !this.readFolderState(attemptId)) {
+      const ownFolder = this.hasOwnFolder(attemptId);
+      if (ownFolder && (rtState || !this.readFolderState(attemptId))) {
+        const attemptDir = path.join(this.attemptsRoot, attemptId);
         cleanupDirectory(path.join(attemptDir, "in"));
         cleanupDirectory(path.join(attemptDir, "tmp"));
         cleanupDirectory(path.join(attemptDir, "electron-runtime"));
@@ -266,7 +296,7 @@ export class ScriptSupervisor {
           ...(job.sandbox ? { sandbox: job.sandbox } : {}),
         },
       });
-      if (rtState) {
+      if (ownFolder && rtState) {
         this.writeStateFile(attemptId, {
           ...rtState,
           state: "unknown",
@@ -454,7 +484,9 @@ export class ScriptSupervisor {
     fs.writeFileSync(stderrPath, "");
 
     const startedAt = new Date().toISOString();
-    this.writeStateFile(spec.attemptId, {
+    const writeStarted = (state: RuntimeStateFile) =>
+      this.writeStateFile(spec.attemptId, { ...state, proof: this.proofOf(state) });
+    writeStarted({
       attemptId: spec.attemptId,
       pid: 0,
       state: "starting",
@@ -479,7 +511,7 @@ export class ScriptSupervisor {
 
     const pid = child.pid || 0;
     const identity = identifyChild(pid, spawnedFrom);
-    this.writeStateFile(spec.attemptId, {
+    writeStarted({
       attemptId: spec.attemptId,
       pid,
       state: "running",
@@ -681,7 +713,7 @@ export class ScriptSupervisor {
       cleanupDirectory(path.join(run.attemptDir, "electron-runtime"));
       cleanupDirectory(run.attemptOut);
 
-      // Without `process`: the child has ended, so its PID may already belong to another program.
+      // Without `process` and `proof`: the child has ended, so its PID may already belong to another program.
       this.writeStateFile(run.attemptId, {
         attemptId: run.attemptId,
         pid: run.pid,

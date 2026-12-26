@@ -14,6 +14,7 @@ import { ServiceError } from "../packages/contracts/src/index.ts";
 import { HostClient, HostServer } from "../apps/server/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import {
+  loadRunKey,
   probeSandbox,
   resetLinuxProbeCache,
   resolveRuntime,
@@ -22,6 +23,7 @@ import {
   threadPoolSize,
 } from "../packages/execution/src/index.ts";
 import { ADEPT_SCOPE_SLICE, runSliceName, scopeUnitName } from "../packages/execution/src/resource-scope.ts";
+import { leaveState } from "./run-state.ts";
 
 function cgroupReady(t: TestContext): boolean {
   if (process.platform !== "linux") {
@@ -879,13 +881,14 @@ test("SEC-06: the payload dies with a killed host, and the restarted host record
   fs.writeFileSync(path.join(ws, "s.py"), "import os, time\nos.fork()\nprint('up', flush=True)\ntime.sleep(60)\n");
   const url = (p: string) => JSON.stringify(pathToFileURL(path.resolve(p)).href);
   const hostFile = path.join(base, "host.mjs");
+  const keyFile = path.join(base, "run.key");
   fs.writeFileSync(
     hostFile,
     [
       `import { Project } from ${url("packages/storage/src/index.ts")};`,
-      `import { ScriptSupervisor } from ${url("packages/execution/src/index.ts")};`,
+      `import { loadRunKey, ScriptSupervisor } from ${url("packages/execution/src/index.ts")};`,
       `const ws = ${JSON.stringify(ws)};`,
-      "const sup = new ScriptSupervisor(new Project(ws), ws);",
+      `const sup = new ScriptSupervisor(new Project(ws), ws, loadRunKey(${JSON.stringify(keyFile)}));`,
       "sup.start({ attemptId: 'orphan', requestId: 'r', entrypointPath: 's.py', runtime: 'python' });",
       "setInterval(() => sup.logs('orphan').text.includes('up') && console.log('up'), 50);",
     ].join("\n"),
@@ -906,7 +909,7 @@ test("SEC-06: the payload dies with a killed host, and the restarted host record
   // only when its last thread is gone. Opening the project in between fails with "database is locked".
   await exited;
   project = new Project(ws);
-  const sup = new ScriptSupervisor(project, ws);
+  const sup = new ScriptSupervisor(project, ws, loadRunKey(keyFile));
   assert.deepEqual(sup.reconcile(), ["orphan"]);
   assert.equal(sup.status("orphan").lifecycle, "unknown");
   await assertRunSliceGone(unit);
@@ -933,13 +936,8 @@ test("SEC-06: reconcile ends a scope that is still running, by its unit name", a
     data: { attempt: "left", target, source: project.put(Buffer.from("pass\n")), environment: target },
   });
   // pid 0: only the unit name can lead reconcile to the processes.
-  const file = path.join(project.dir, "runtime", "attempts", "left", "state.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const sandbox = probeSandbox();
-  fs.writeFileSync(
-    file,
-    JSON.stringify({ attemptId: "left", pid: 0, state: "running", startedAt: "", sandbox, scopeUnit: unit }),
-  );
+  leaveState(project, { attemptId: "left", pid: 0, state: "running", startedAt: "", sandbox, scopeUnit: unit });
   assert.deepEqual(sup.reconcile(), ["left"]);
   await waitFor("the scope to empty", () => !scopeProcs(dir), 3000);
   await assertRunSliceGone(unit);

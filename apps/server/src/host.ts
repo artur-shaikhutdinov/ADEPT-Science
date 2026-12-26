@@ -79,7 +79,7 @@ import { workspaceHandlers } from "./handlers/workspace.ts";
 import { checkedParams, type RpcParams } from "./rpc-params.ts";
 import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import { loadRunKey, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
   HarnessManager,
   ModelHealthStore,
@@ -242,6 +242,8 @@ export class HostServer {
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
   private readonly options: HostServerOptions;
+  /** Tells the script runs of this host from those that a project only claims to have. */
+  private readonly runKey: Buffer;
   private readonly science = new ScienceWorkerClient();
   private readonly modelCache: ModelCache = new Map();
   private readonly projects = new Map<string, ProjectRuntime>();
@@ -275,6 +277,7 @@ export class HostServer {
     this.token = randomBytes(32).toString("hex");
     this.ipcEndpoint = hostIpcAddress(this.hostDir);
     this.daemonEntry = path.resolve(options.daemonEntry ?? fileURLToPath(import.meta.url));
+    this.runKey = loadRunKey(path.join(this.hostDir, "run.key"));
     this.profiles = new ProfileStore(this.hostDir);
     this.modelHealth = new ModelHealthStore(path.join(this.hostDir, "model-health.json"));
     this.config = new HostConfigStore(this.hostDir);
@@ -778,7 +781,7 @@ export class HostServer {
       project.close();
       throw error;
     }
-    const supervisor = new ScriptSupervisor(project, resolved);
+    const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
