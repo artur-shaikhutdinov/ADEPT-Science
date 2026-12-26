@@ -69,7 +69,7 @@ export function workspaceHandlers(host: ProjectHost<"root" | "terminals" | "term
         const initial = filterTerm ? rt.terminals.getBuffer(filterTerm) : { buffer: "", seq: 0 };
         return { streamId, ...initial };
       },
-      "terminal.unsubscribe": unsubscribe,
+      "terminal.unsubscribe": call => unsubscribe(call.p, call),
 
       // --- Out-of-Journal StreamHub (T3 CommandOutputHub pattern) ---
       "stream.read": ({ p, projectId }) => {
@@ -90,7 +90,7 @@ export function workspaceHandlers(host: ProjectHost<"root" | "terminals" | "term
         const initial = rt.streams.readTail(targetStream, typeof p.maxChars === "number" ? p.maxChars : 64 * 1024);
         return { subscriptionId: subId, ...initial };
       },
-      "stream.unsubscribe": unsubscribe,
+      "stream.unsubscribe": call => unsubscribe(call.p, call),
     } satisfies UnmappedHandlers,
   };
 }

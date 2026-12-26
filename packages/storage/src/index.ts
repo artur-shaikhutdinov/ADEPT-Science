@@ -1549,7 +1549,7 @@ export class Project {
       totalBytes += fs.statSync(this.resolveObjectFile(h)).size;
     }
     return {
-      ok: true,
+      ok: true as const,
       projectId: this.projectId,
       sequence: this.state.events.length,
       objectsVerified: hashes.size,

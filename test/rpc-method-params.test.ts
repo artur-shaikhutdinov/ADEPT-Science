@@ -287,6 +287,18 @@ const artifactRows = ({ projectId, target }: InvalidContext): InvalidRow[] => {
   ];
 };
 
+const onlyProjectRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", {}, /projectId is required/],
+  ["project", { projectId: [projectId] }, /projectId is required/],
+];
+
+const unsubscribeRows = (): InvalidRow[] => [
+  ...NO_OBJECT,
+  ["streamId", { streamId: 5 }, /streamId must be a string/],
+  ["subscriptionId", { subscriptionId: ["x"] }, /subscriptionId must be a string/],
+];
+
 const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["params are a string", "x", /params must be an object/, { projectId }],
   ["no project", { attemptId: "R0" }, /projectId is required/],
@@ -318,6 +330,51 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["project", { projectId: [projectId] }, /projectId is required/],
     ["project in meta", { projectId }, /projectId is required/, { projectId: 5 }],
   ],
+  "host.inbox.list": () => NO_OBJECT,
+  "host.inbox.subscribe": () => NO_OBJECT,
+  "project.inspect": onlyProjectRows,
+  "project.export": ({ projectId, fresh }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { dest: fresh }, /projectId is required/],
+    ["no path", { projectId }, /dest path is required/],
+    ["a blank path", { projectId, dest: " " }, /dest path is required/],
+    ["a path in a list", { projectId, dest: [fresh] }, /dest path is required/],
+    ["a path that is a number", { projectId, dest: 5 }, /dest path is required/],
+  ],
+  "project.exportDirectory": ({ projectId, fresh }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { dest: fresh }, /projectId is required/],
+    ["no path", { projectId }, /dest path is required/],
+    ["an empty path", { projectId, dest: "" }, /dest path is required/],
+    ["a path in a list", { projectId, dest: [fresh] }, /dest path is required/],
+  ],
+  "project.importDirectory": ({ root, fresh }) => [
+    ...NO_OBJECT,
+    ["no source", { dest: fresh }, /src path is required/],
+    ["a blank source", { src: " ", dest: fresh }, /src path is required/],
+    ["no path", { src: root }, /dest path is required/],
+    ["an empty path", { src: root, dest: "" }, /dest path is required/],
+    ["a path in a list", { src: root, dest: [fresh] }, /dest path is required/],
+  ],
+  "project.notebook": () => NO_OBJECT,
+  "journal.subscribe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["afterSequence as text", { projectId, afterSequence: "3" }, /afterSequence must be a number/],
+    ["afterSequence", { projectId, afterSequence: true }, /afterSequence must be a number/],
+    ["includeSnapshot", { projectId, includeSnapshot: "false" }, /includeSnapshot must be a boolean/],
+    ["includeSnapshot as a number", { projectId, includeSnapshot: 1 }, /includeSnapshot must be a boolean/],
+  ],
+  "journal.receipt": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { requestId: "r" }, /projectId is required/],
+    ["no request ID", { projectId }, /Missing request ID/],
+    ["only the request ID in meta", {}, /Missing request ID/, { projectId, requestId: "r" }],
+    ["a blank request ID", { projectId, requestId: " " }, /Missing request ID/],
+    ["requestId", { projectId, requestId: ["r"] }, /Missing request ID/],
+  ],
+  "journal.verify": onlyProjectRows,
+  "journal.unsubscribe": unsubscribeRows,
   "host.config.get": () => NO_OBJECT,
   "host.config.update": () => {
     const message = /Invalid host configuration patch/;
@@ -451,6 +508,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no project", {}, /projectId is required/],
     ["sessionId", { projectId, sessionId: 5 }, /sessionId must be a string/],
   ],
+  "harness.events.unsubscribe": unsubscribeRows,
+  "harness.wire.unsubscribe": unsubscribeRows,
   "harness.plan.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

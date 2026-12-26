@@ -12,7 +12,7 @@ import type { HandlerClient, ProjectRuntime } from "../apps/server/src/handlers/
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import { TerminalManager } from "../apps/server/src/terminal.ts";
-import type { ServiceError } from "../packages/contracts/src/index.ts";
+import { isRpcMethod, type ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { LogJobs } from "../src/jobs.ts";
 import { rpcHost, seedResults, type Row } from "./rpc-fixture.ts";
@@ -54,13 +54,16 @@ async function webClient(t: TestContext, hostDir: string) {
   return { client, send };
 }
 
+/** What the params of a wrong type do: only a method in the map refuses them. */
+const odd = (method: string) => (isRpcMethod(method) ? "INVALID_REQUEST" : "ok");
+
 /** What a client may send to a method without params of its own. */
-const noParams: [string, unknown, string][] = [
+const noParams = (method: string): [string, unknown, string][] => [
   ["empty params (web, CLI)", {}, "ok"],
   ["no params (web, CLI)", undefined, "ok"],
   ["null params", null, "ok"],
   ["unknown fields", { later: 1, requestId: 5 }, "ok"],
-  ["params that are not an object", "x", "ok"],
+  ["params that are not an object", "x", odd(method)],
 ];
 
 test("methods without params of their own", async t => {
@@ -76,7 +79,7 @@ test("methods without params of their own", async t => {
     "workspace.git.status",
     "terminal.list",
   ])
-    await rows(method, noParams);
+    await rows(method, noParams(method));
 });
 
 test("journal.receipt: the receipt that the client asked for, whatever request ID its own request has", async t => {
@@ -140,13 +143,13 @@ test("journal.subscribe: where it starts, and the snapshot", async t => {
     // JSON has no NaN and no Infinity: both come as null.
     [{ afterSequence: null, includeSnapshot: null, later: 1 }, [length, false]],
     [{ includeSnapshot: false }, [length, false]],
-    [{ afterSequence: "3" }, [length, false]],
-    [{ afterSequence: "abc" }, [length, false]],
-    [{ afterSequence: true }, [length, false]],
-    [{ afterSequence: [3] }, [length, false]],
-    [{ includeSnapshot: 1 }, [length, true]],
-    [{ includeSnapshot: "false" }, [length, true]],
-    ["x", [length, false]],
+    [{ afterSequence: "3" }, "INVALID_REQUEST"],
+    [{ afterSequence: "abc" }, "INVALID_REQUEST"],
+    [{ afterSequence: true }, "INVALID_REQUEST"],
+    [{ afterSequence: [3] }, "INVALID_REQUEST"],
+    [{ includeSnapshot: 1 }, "INVALID_REQUEST"],
+    [{ includeSnapshot: "false" }, "INVALID_REQUEST"],
+    ["x", "INVALID_REQUEST"],
   ] as [unknown, unknown][]) {
     const before = [runtime.journalSubs.size, cleanups()];
     const actual = await answer(params);
@@ -183,7 +186,7 @@ test("*.unsubscribe: which stream, by streamId or subscriptionId", async t => {
       assert.deepEqual(await send(method, params, meta), { unsubscribed: false }, JSON.stringify(params));
     assert.equal(cleanups(), 1);
     for (const params of ["x", { streamId: 5 }, { subscriptionId: {} }])
-      assert.equal(await outcome(method, params), "ok", JSON.stringify(params));
+      assert.equal(await outcome(method, params), odd(method), JSON.stringify(params));
     assert.equal(cleanups(), 1);
     assert.deepEqual(await send(method, { streamId: "", subscriptionId: streamId }), { unsubscribed: true });
     assert.equal(cleanups(), 0);
@@ -200,15 +203,15 @@ test("project.export*, project.importDirectory: the paths", async t => {
     ["a file that exists", { dest: at("a.json") }, meta, "SERVICE_ERROR"],
     ["no path", {}, meta, "INVALID_REQUEST"],
     ["null", { dest: null }, meta, "INVALID_REQUEST"],
-    ["a path in a list", { dest: [at("c.json")] }, meta, "ok"],
+    ["a path in a list", { dest: [at("c.json")] }, meta, "INVALID_REQUEST"],
     ["no path and a closed project", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
   ]);
   await check("project.exportDirectory", [
     ["CLI", { dest: at("copy") }, meta, "ok"],
     ["a folder that exists", { dest: at("copy") }, meta, "INVALID_REQUEST"],
     ["an empty path", { dest: "" }, meta, "INVALID_REQUEST"],
-    ["no path", {}, meta, "SERVICE_ERROR"],
-    ["a path in a list", { dest: [at("copy2")] }, meta, "SERVICE_ERROR"],
+    ["no path", {}, meta, "INVALID_REQUEST"],
+    ["a path in a list", { dest: [at("copy2")] }, meta, "INVALID_REQUEST"],
     ["no path and a closed project", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
   ]);
   await check("project.importDirectory", [
@@ -220,11 +223,11 @@ test("project.export*, project.importDirectory: the paths", async t => {
       "ok",
     ],
     ["a folder that exists", { src: at("copy"), dest: at("back") }, none, "INVALID_REQUEST"],
-    ["no source", { dest: at("back3") }, none, "SERVICE_ERROR"],
-    ["an empty source", { src: "", dest: at("back3") }, none, "SERVICE_ERROR"],
-    ["no path", { src: at("copy") }, none, "SERVICE_ERROR"],
+    ["no source", { dest: at("back3") }, none, "INVALID_REQUEST"],
+    ["an empty source", { src: "", dest: at("back3") }, none, "INVALID_REQUEST"],
+    ["no path", { src: at("copy") }, none, "INVALID_REQUEST"],
     ["an empty path", { src: at("copy"), dest: "" }, none, "INVALID_REQUEST"],
-    ["a path in a list", { src: [at("copy")], dest: at("back3") }, none, "SERVICE_ERROR"],
+    ["a path in a list", { src: [at("copy")], dest: at("back3") }, none, "INVALID_REQUEST"],
   ]);
   assert.ok(!fs.existsSync(at("back3")));
 });
@@ -267,7 +270,7 @@ test("host.sample.open and project.demo: the kind, the progress ID and the rerun
   // The project of this test is no sample.
   await rows(
     "project.demo",
-    noParams.map(([label, params]) => [label, params, "INVALID_REQUEST"]),
+    noParams("project.demo").map(([label, params]) => [label, params, "INVALID_REQUEST"]),
   );
 });
 
@@ -404,7 +407,7 @@ test("workspace.*: which folder or file, and none outside the project", async t 
 
   // No git repository: nothing depends on the path, but the request is accepted.
   await rows("workspace.diff.turn", [
-    ...noParams,
+    ...noParams("workspace.diff.turn"),
     ["a path", { path: "a.txt" }, "ok"],
     ["no path", { path: null }, "ok"],
     ["an empty path", { path: "" }, "ok"],
@@ -560,9 +563,9 @@ test("a WebSocket client and a closed project are refused before the params are 
       () => ["ok"],
       (err: ServiceError) => [err.failure.code, err.failure.message],
     );
-  const odd = { dest: 5, src: 5, terminalId: {}, data: {}, streamId: {}, path: {}, jobId: {}, afterSequence: "x" };
+  const wrong = { dest: 5, src: 5, terminalId: {}, data: {}, streamId: {}, path: {}, jobId: {}, afterSequence: "x" };
   for (const method of ["project.export", "project.exportDirectory", "project.importDirectory"])
-    for (const params of ["x", {}, odd])
+    for (const params of ["x", {}, wrong])
       assert.deepEqual(await overWs(method, params), ["UNAUTHORIZED", "Local only"], method);
   for (const method of [
     "project.inspect project.demo project.export project.exportDirectory journal.subscribe journal.receipt journal.verify",
@@ -571,11 +574,11 @@ test("a WebSocket client and a closed project are refused before the params are 
     "terminal.subscribe stream.read stream.subscribe",
   ].flatMap(names => names.split(" "))) {
     if (!method.startsWith("project.export"))
-      for (const params of [{}, odd]) assert.equal((await overWs(method, params))[0], "PROJECT_NOT_OPEN", method);
+      for (const params of [{}, wrong]) assert.equal((await overWs(method, params))[0], "PROJECT_NOT_OPEN", method);
     await check(method, [
       ["a closed project", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
-      ["a closed project and odd params", odd, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
-      ["no project", odd, undefined, "INVALID_REQUEST"],
+      ["a closed project and odd params", wrong, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
+      ["no project", wrong, undefined, "INVALID_REQUEST"],
     ]);
   }
 });

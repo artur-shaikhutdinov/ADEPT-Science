@@ -7,7 +7,6 @@ import fs from "node:fs";
 import {
   failureOf,
   provenance,
-  ServiceError,
   type CellExecution,
   type EventRecord,
   type HostRecentProject,
@@ -23,7 +22,6 @@ import {
   type ProjectHost,
   type ProjectRuntime,
   type RpcHandlers,
-  type UnmappedHandlers,
 } from "./shared.ts";
 
 type OpenedProject = Pick<ProjectRuntime, "projectId" | "root" | "project">;
@@ -79,10 +77,8 @@ export function projectsHandlers(host: ProjectsHost) {
         };
       },
       "host.projects.close": ({ projectId }) => host.closeProject(projectId),
-    } satisfies Partial<RpcHandlers>,
-    unmapped: {
       "host.inbox.list": () => host.readInbox(),
-      "host.inbox.subscribe": ({ conn }) => {
+      "host.inbox.subscribe": (_params, { conn }) => {
         const inbox = host.readInbox();
         const streamId = subscribeAfterAnswer(conn, host.inboxSubs, (payload: InboxState) => ({
           topic: "host.inbox",
@@ -95,24 +91,17 @@ export function projectsHandlers(host: ProjectsHost) {
         rt.project.assertHealthy();
         return rt.project.summary();
       },
-      "project.export": ({ conn, p, projectId }) => {
-        if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
+      "project.export": ({ projectId, dest }) => {
         const rt = host.requireProject(projectId);
         rt.project.assertHealthy();
-        const dest = String(p.dest || "");
-        if (!dest) throw new ServiceError("INVALID_REQUEST", "dest path is required");
         rt.project.archive(dest);
         return { exported: dest };
       },
-      "project.exportDirectory": ({ conn, p, projectId }) => {
-        if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
+      "project.exportDirectory": ({ projectId, dest }) => {
         const project = host.requireProject(projectId).project;
-        return moveSnapshot(project.dir, p.dest, project);
+        return moveSnapshot(project.dir, dest, project);
       },
-      "project.importDirectory": ({ conn, p }) => {
-        if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Local only");
-        return moveSnapshot(p.src, p.dest);
-      },
+      "project.importDirectory": ({ src, dest }) => moveSnapshot(src, dest),
       "project.notebook": () => {
         const assetPath = host.resolveAppAsset("fixtures/notebook.json");
         const raw = fs.readFileSync(assetPath, "utf8");
@@ -120,9 +109,9 @@ export function projectsHandlers(host: ProjectsHost) {
         const trace: CellExecution[] = JSON.parse(raw);
         return trace.map(e => ({ id: e.executionId, ...provenance(trace, e.executionId) }));
       },
-      "journal.subscribe": ({ conn, p, projectId }) => {
+      "journal.subscribe": ({ projectId, afterSequence, includeSnapshot }, { conn }) => {
         const rt = host.requireProject(projectId);
-        const after = typeof p.afterSequence === "number" ? p.afterSequence : 0;
+        const after = afterSequence ?? 0;
         const streamId = randomUUID();
 
         // Live-first subscription (T3 ws.ts pattern): events are queued from here until the answer and the later pages
@@ -196,12 +185,12 @@ export function projectsHandlers(host: ProjectsHost) {
           sequence: firstPage.sequence,
           hasMore: firstPage.hasMore,
           nextAfter: firstPage.nextAfter,
-          ...(p.includeSnapshot ? { snapshot: rt.project.summary() } : {}),
+          ...(includeSnapshot ? { snapshot: rt.project.summary() } : {}),
         };
       },
-      "journal.receipt": ({ p, projectId }) => {
+      "journal.receipt": ({ projectId, requestId }) => {
         const rt = host.requireProject(projectId);
-        return rt.project.receipt(rt.projectId, p.requestId);
+        return rt.project.receipt(rt.projectId, requestId);
       },
       "journal.verify": ({ projectId }) => {
         const rt = host.requireProject(projectId);
@@ -212,6 +201,6 @@ export function projectsHandlers(host: ProjectsHost) {
       // Each `*.unsubscribe` ends any subscription. These two are for the subscriptions of the methods in harness.ts.
       "harness.events.unsubscribe": unsubscribe,
       "harness.wire.unsubscribe": unsubscribe,
-    } satisfies UnmappedHandlers,
+    } satisfies Partial<RpcHandlers>,
   };
 }

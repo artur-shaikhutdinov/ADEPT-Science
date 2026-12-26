@@ -157,13 +157,14 @@ export function subscribeAfterAnswer<E>(
   return streamId;
 }
 
-/** Ends a subscription of this client. */
-export function unsubscribe({ conn, p }: UnmappedCall) {
-  const streamId = String(p.streamId || p.subscriptionId || "");
-  const fn = conn.cleanups.get(streamId);
-  if (fn) {
-    fn();
-    conn.cleanups.delete(streamId);
-  }
-  return { unsubscribed: Boolean(fn) };
+/** Ends a subscription of this client, whatever method has started it. */
+export function unsubscribe(
+  { streamId, subscriptionId }: RpcParamsOf<"journal.unsubscribe">,
+  { conn }: Pick<RpcCall, "conn">,
+) {
+  const id = streamId || subscriptionId || "";
+  const end = conn.cleanups.get(id);
+  end?.();
+  conn.cleanups.delete(id);
+  return { unsubscribed: Boolean(end) };
 }

@@ -627,11 +627,7 @@ function AppInner() {
     const remaining: ClientOutboxEntry[] = [];
     for (const item of saved) {
       try {
-        const receipt = await client.request<Receipt | null>(
-          "journal.receipt",
-          { requestId: item.requestId },
-          { projectId },
-        );
+        const receipt = await client.request("journal.receipt", { requestId: item.requestId }, { projectId });
         if (receipt) {
           await clearOutboxEntry(projectId, item.requestId);
           setAlert("");
@@ -659,15 +655,12 @@ function AppInner() {
     setSummary(sum);
     setGraph(gSnap);
     setLastSyncedAt(new Date().toISOString());
-    seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
+    seqByProjectRef.current.set(projectId, sum.sequence);
 
     const objs = (gSnap?.nodes ?? []).filter(n => n.kind === "objection" && n.data).map(n => n.data as any);
-    const validIds: string[] = (sum.attempts ?? [])
-      .filter(
-        (a: any) =>
-          deriveScientificStatuses(a, objs, sum.bindingId ?? "oscillator.period").eligibleForQuantitativeComparison,
-      )
-      .map((a: any) => a.id);
+    const validIds = sum.attempts
+      .filter(a => deriveScientificStatuses(a, objs, sum.bindingId).eligibleForQuantitativeComparison)
+      .map(a => a.id);
     if (validIds.length >= 2) {
       setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
       setCompareRightId(prev =>
@@ -705,7 +698,7 @@ function AppInner() {
     if (!client) return;
     const { connection } = hostOrder;
     try {
-      const now = await client.request<InboxState>("host.inbox.list");
+      const now = await client.request("host.inbox.list");
       if (hostOrder.takesInbox(now, connection)) setInbox(now.items);
     } catch {}
   }, []);
@@ -985,7 +978,7 @@ function AppInner() {
       if (stale()) return;
       if (sub.snapshot) {
         setSummary(sub.snapshot);
-        seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
+        seqByProjectRef.current.set(projectId, sub.snapshot.sequence);
       }
       const asked = useAppStore.getState().askThreads();
       // In this order: a turn that ends in between is running for the first and has its answer in the second.
@@ -1326,7 +1319,7 @@ function AppInner() {
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
           const [inboxSub, nb, cfgSub] = await Promise.all([
-            client.request<InboxState>("host.inbox.subscribe"),
+            client.request("host.inbox.subscribe"),
             client.request("project.notebook").catch(() => []),
             client
               .request("host.config.subscribe")
@@ -1456,7 +1449,7 @@ function AppInner() {
           // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
           // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
           const committed = await client
-            .request<Receipt | null>("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
+            .request("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
             .catch(() => null);
           if (committed) {
             setNotice(formatReceiptNotice(locale, committed), entry.projectId);

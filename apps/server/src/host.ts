@@ -317,7 +317,6 @@ export class HostServer {
       this.hostMethods,
       this.exec.unmapped,
       this.workspace.unmapped,
-      this.projectMethods.unmapped,
       samples.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
       harness.unmapped,
