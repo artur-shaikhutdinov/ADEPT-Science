@@ -489,7 +489,7 @@ async function runCommand(cmd: string, args: string[]) {
         const report = await client.request("graph.compare.v2", spec, { projectId });
         const token = report.table?.token;
         try {
-          if (token) delete report.table.token;
+          if (report.table) delete report.table.token;
           if (cmd === "comparison-export") {
             const dest = path.resolve(args[1]);
             await fs.mkdir(dest);

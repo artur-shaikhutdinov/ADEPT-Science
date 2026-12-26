@@ -4,11 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { impactTree } from "../packages/domain/src/impact.ts";
+import { comparisonSnapshotInput } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
 import { paperRpc, snapshotEvidence } from "../apps/server/src/paper.ts";
 import { paperInbox } from "../apps/server/src/paperInbox.ts";
-import { storeSnapshot, snapshotInput } from "../apps/server/src/comparisonSnapshot.ts";
+import { storeSnapshot } from "../apps/server/src/comparisonSnapshot.ts";
 
 test("Linked comparisons require open, current sources while historical reports stay frozen", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-linked-ab-"));
@@ -37,7 +38,7 @@ test("Linked comparisons require open, current sources while historical reports 
     projectId: projects[i].projectId,
     digest: b.artifactDigest,
   }));
-  const { snapshotId } = storeSnapshot(owner, "capture", snapshotInput.parse({ refs }), {
+  const { snapshotId } = storeSnapshot(owner, "capture", comparisonSnapshotInput.parse({ refs }), {
     ownerProjectId: owner.projectId,
     allowed: true,
     refs,

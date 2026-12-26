@@ -362,6 +362,157 @@ const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["resultId", { projectId, attemptId: "", resultId: ["R0"] }, /attemptId is required/],
 ];
 
+const SOURCE = { datasetId: "d", revision: 1, digest: "0".repeat(64) };
+const ofTable = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["no project", { source: SOURCE }, /projectId is required/],
+  ["no source", { projectId }, /source must be an object/],
+  ["source", { projectId, source: "d" }, /source must be an object/],
+  ["a list", { projectId, source: [SOURCE] }, /source must be an object/],
+  ["digest", { projectId, source: { ...SOURCE, digest: 5 } }, /digest must be a string/],
+  ["revision", { projectId, source: { ...SOURCE, revision: "1" } }, /revision must be a number/],
+  ["datasetId", { projectId, source: { ...SOURCE, datasetId: ["d"] } }, /datasetId must be a string/],
+  ["attemptId", { projectId, source: { attemptId: ["R0"] } }, /attemptId must be a string/],
+  ["artifactId", { projectId, source: { attemptId: "R0", artifactId: 5 } }, /artifactId must be a string/],
+  ["a result and a dataset", { projectId, source: { ...SOURCE, attemptId: "R0" } }, /a result or a dataset, not both/],
+];
+/** What every method refuses that takes the view of the window. */
+const invalidView = (valid: { projectId: string; [name: string]: unknown }): InvalidRow[] => {
+  const filter = (more: unknown) => ({ ...valid, filters: [{ id: "x", op: "=", value: 1, ...(more as object) }] });
+  return [
+    ...ofTable({ projectId: valid.projectId } as InvalidContext).map(([label, params, message]): InvalidRow => [
+      label,
+      { ...valid, projectId: undefined, source: undefined, ...(params as object) },
+      message,
+    ]),
+    ["search", { ...valid, search: 5 }, /search must be a string/],
+    ["filters", { ...valid, filters: {} }, /filters must be a list/],
+    ["null filters", { ...valid, filters: null }, /filters must be a list/],
+    ["a filter", { ...valid, filters: ["x"] }, /Each filter must be an object/],
+    ["id of a filter", filter({ id: 5 }), /id of a filter must be a string/],
+    ["op of a filter", filter({ op: "~" }), /op of a filter must be one of: = != > >= < <= null present/],
+    ["value of a filter", filter({ value: [1] }), /value of a filter must be a string, a number or a boolean/],
+    ["no value of a filter", filter({ value: undefined }), /value of a filter is required/],
+    ["null value of a filter", filter({ value: null }), /value of a filter is required/],
+    ["an unknown field of a filter", filter({ or: true }), /^Unknown field: filters\.0\.or$/],
+    ["any", { ...valid, any: "false" }, /any must be a boolean/],
+    ["sort", { ...valid, sort: "x" }, /sort must be a list/],
+    ["an entry of sort", { ...valid, sort: ["x"] }, /Each entry of sort must be an object/],
+    ["id of an entry of sort", { ...valid, sort: [{}] }, /id of an entry of sort must be a string/],
+    ["desc", { ...valid, sort: [{ id: "x", desc: "true" }] }, /desc must be a boolean/],
+    ["an unknown field of sort", { ...valid, sort: [{ id: "x", dir: 1 }] }, /^Unknown field: sort\.0\.dir$/],
+    ["offset", { ...valid, offset: "all" }, /offset must be a number/],
+    ["null offset", { ...valid, offset: null }, /offset must be a number/],
+    ...["sigma", "low", "high"].map((name): InvalidRow => [
+      name,
+      { ...valid, [name]: 5 },
+      new RegExp(`^${name} must be a string$`),
+    ]),
+    ["original", { ...valid, original: 1 }, /original must be a boolean/],
+    ["safe", { ...valid, safe: "false" }, /safe must be a boolean/],
+    ["null safe", { ...valid, safe: null }, /safe must be a boolean/],
+    ["bom", { ...valid, bom: "true" }, /bom must be a boolean/],
+    ["an unknown field", { ...valid, filter: [] }, /^Unknown field: filter$/],
+  ];
+};
+const invalidPlot = (valid: { projectId: string; [name: string]: unknown }): InvalidRow[] => [
+  ...invalidView(valid),
+  ["no x", { ...valid, x: undefined }, /x is required/],
+  ["y", { ...valid, y: ["y"] }, /y is required/],
+  ["ys", { ...valid, ys: "y" }, /ys must be a list of strings/],
+  ["an entry of ys", { ...valid, ys: [1] }, /An entry of ys must be a string/],
+  ["xRange", { ...valid, xRange: 5 }, /xRange must be two numbers/],
+  ["one end of xRange", { ...valid, xRange: [1] }, /xRange must be two numbers/],
+  ["null as an end of xRange", { ...valid, xRange: [1, null] }, /An end of xRange must be a number/],
+];
+const invalidFit = (valid: { projectId: string; [name: string]: unknown }): InvalidRow[] => [
+  ...invalidView(valid),
+  ["no x", { ...valid, x: undefined }, /x is required/],
+  ["empty y", { ...valid, y: "" }, /y is required/],
+  ["no model", { ...valid, model: undefined }, /model must be one of: linear, quadratic, power, exponential/],
+  ["model", { ...valid, model: "cubic" }, /model must be one of/],
+  ["a misspelled weight", { ...valid, sigmaY: "s" }, /^Unknown field: sigmaY$/],
+];
+const invalidOptions = (valid: object): InvalidRow[] => {
+  const options = (more: object) => ({ ...valid, options: { format: "csv", ...more } });
+  return [
+    ["no options", { ...valid, options: undefined }, /options must be an object/],
+    ["options", { ...valid, options: "csv" }, /options must be an object/],
+    ["no format", options({ format: undefined }), /format must be a string/],
+    ["separator", options({ separator: 5 }), /separator must be a string/],
+    ["encoding", options({ encoding: "latin1" }), /encoding must be utf8 or cp1251/],
+    ["header", options({ header: "false" }), /header must be a boolean/],
+    ["null header", options({ header: null }), /header must be a boolean/],
+    ["decimal", options({ decimal: "comma" }), /decimal must be a point or a comma/],
+    ["missing", options({ missing: "NA" }), /missing must be a list of strings/],
+    ["an entry of missing", options({ missing: [0] }), /An entry of missing must be a string/],
+    ["an unknown option", options({ decimals: "," }), /^Unknown field: options\.decimals$/],
+  ];
+};
+const side = (projectId: string, revision: number) => ({
+  ...SOURCE,
+  projectId,
+  revision,
+  kind: "table",
+  schemaDigest: "0".repeat(64),
+});
+const invalidComparison = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const refs = [side(projectId, 1), side(projectId, 2)];
+  const valid = { projectId, refs };
+  const first = (more: object) => ({ ...valid, refs: [{ ...refs[0], ...more }, refs[1]] });
+  const query = (more: object) => ({ ...valid, query: { keys: [["x", "x"]], ...more } });
+  return [
+    ["no project", { refs }, /projectId is required/],
+    ["no refs", { projectId }, /Select two resources/],
+    ["one ref", { projectId, refs: [refs[0]] }, /Select two resources/],
+    ["three refs", { projectId, refs: [...refs, refs[0]] }, /Select two resources/],
+    ["refs that are no list", { projectId, refs: { length: 2 } }, /Select two resources/],
+    ["a ref", { projectId, refs: [refs[0], "d"] }, /Each of refs must be an object/],
+    ["a null ref", { projectId, refs: [null, refs[1]] }, /Each of refs must be an object/],
+    ["a ref without a project", first({ projectId: undefined }), /projectId of a ref is required/],
+    ["attemptId of a ref", first({ attemptId: 5 }), /attemptId must be a string/],
+    ["inputRevision of a ref", first({ inputRevision: 5 }), /inputRevision must be a string/],
+    ["schemaDigest of a ref", first({ schemaDigest: 5 }), /schemaDigest must be a string/],
+    ["revision of a ref", first({ revision: "1" }), /revision must be a number/],
+    ["a result and a dataset", first({ attemptId: "R0" }), /a result or a dataset, not both/],
+    ["confirmed", { ...valid, confirmed: "false" }, /confirmed must be a boolean/],
+    ["operationKey", { ...valid, operationKey: 5 }, /operationKey must be a string/],
+    ["query", { ...valid, query: "x" }, /query must be an object/],
+    ["empty query", { ...valid, query: "" }, /query must be an object/],
+    ["keys", query({ keys: "x" }), /keys must be a list/],
+    ["an entry of keys", query({ keys: ["xx"] }), /An entry of keys must be the names of two columns/],
+    ["a name in keys", query({ keys: [["x", 1]] }), /An entry of keys must be a string/],
+    ["time", query({ time: "t" }), /time must be the names of two columns/],
+    ["columns", query({ columns: {} }), /columns must be a list/],
+    ["an entry of columns", query({ columns: [["x"]] }), /An entry of columns must be the names of two columns/],
+    ["manual", query({ manual: [1] }), /manual must be an object/],
+    ["an entry of manual", query({ manual: { "1": "2" } }), /An entry of manual must be a number/],
+    ...["atol", "rtol", "seconds", "offsetSeconds"].flatMap((name): InvalidRow[] => [
+      [name, query({ [name]: "far" }), new RegExp(`^${name} must be a number$`)],
+      ["null " + name, query({ [name]: null }), new RegExp(`^${name} must be a number$`)],
+    ]),
+    ["reuse", query({ reuse: "false" }), /reuse must be a boolean/],
+    ["zones", query({ zones: 60 }), /zones must be an object/],
+    ["a of zones", query({ zones: { a: "east" } }), /a of zones must be a number/],
+    ["an unknown zone", query({ zones: { c: 0 } }), /^Unknown field: query\.zones\.c$/],
+    ["seriesId", query({ seriesId: 5 }), /seriesId must be a string/],
+    ["x", query({ x: 5 }), /x must be a string/],
+    ["y", query({ y: ["y"] }), /y must be a string/],
+    ["confirmAxes", query({ confirmAxes: "true" }), /confirmAxes must be a boolean/],
+    ["an unknown field of query", query({ atoll: 2 }), /^Unknown field: query\.atoll$/],
+  ];
+};
+const ofSnapshot = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["no project", { snapshotId: "0".repeat(64) }, /projectId is required/],
+  ["no snapshot", { projectId }, /expected string/],
+  ["snapshot", { projectId, snapshotId: "x" }, /Expected 64-char hex SHA-256 digest/],
+];
+const invalidCancel = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["id", { projectId, id: 0 }, /id must be a string/],
+  ["token", { projectId, token: ["x"] }, /token must be a string/],
+  ["a misspelled token", { projectId, tokn: "x" }, /^Unknown field: tokn$/],
+];
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
@@ -1214,6 +1365,179 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
     ["requestId", { projectId, attemptId: "R0", requestId: 5 }, /requestId must be a string/],
   ],
+  "dataset.list": ({ projectId }) => [["params are a string", "x", /params must be an object/, { projectId }]],
+  "dataset.history": ({ projectId }) => [
+    ["no project", { datasetId: "d" }, /projectId is required/],
+    ["no dataset", { projectId }, /datasetId must be a string/],
+    ["dataset", { projectId, datasetId: ["d"] }, /datasetId must be a string/],
+  ],
+  "dataset.get": ofTable,
+  "table.describe": ofTable,
+  "dataset.verify": ofTable,
+  "dataset.relink": context => [
+    ...ofTable(context),
+    ["no file", { projectId: context.projectId, source: SOURCE }, /file is required/],
+    ["file", { projectId: context.projectId, source: SOURCE, file: ["x"] }, /file is required/],
+  ],
+  "dataset.import.begin": ({ projectId }) => [
+    ["no project", {}, /projectId is required/],
+    ["file", { projectId, file: ["x"] }, /file must be a string/],
+  ],
+  "dataset.import.append": ({ projectId }) => {
+    const valid = { projectId, token: "x", offset: 0, data: "" };
+    return [
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no token", { ...valid, token: undefined }, /token must be a string/],
+      ["offset", { ...valid, offset: "0" }, /offset must be a number/],
+      ["data", { ...valid, data: [50] }, /data must be a string/],
+    ];
+  },
+  "dataset.import.preview": ({ projectId }) => [
+    ["no token", { projectId, options: { format: "csv" } }, /token must be a string/],
+    ...invalidOptions({ projectId, token: "x" }),
+  ],
+  "dataset.import.commit": ({ projectId }) => {
+    const column = { id: "x", label: "x", type: "number", nullable: false };
+    const valid = { projectId, token: "x", options: { format: "csv" }, columns: [column] };
+    const columns = (value: unknown) => ({ ...valid, columns: value });
+    return [
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no token", { ...valid, token: undefined }, /token must be a string/],
+      ...invalidOptions(valid),
+      ["no columns", columns(undefined), /^columns: /],
+      ["empty columns", columns([]), /^columns: /],
+      ["the same column twice", columns([column, column]), /^columns: /],
+      ["type of a column", columns([{ ...column, type: "float" }]), /^columns\.0\.type: /],
+      ["nullable of a column", columns([{ ...column, nullable: "no" }]), /^columns\.0\.nullable: /],
+      ["an unknown field of a column", columns([{ ...column, units: "m" }]), /^columns\.0: .*units/],
+      ["packaged", { ...valid, packaged: "false" }, /packaged must be a boolean/],
+      ["datasetId", { ...valid, datasetId: 5 }, /datasetId must be a string/],
+      ["expectedRevision", { ...valid, expectedRevision: "1" }, /expectedRevision must be a number/],
+      ...["label", "origin", "author", "method", "license"].map((name): InvalidRow => [
+        name,
+        { ...valid, [name]: 5 },
+        new RegExp(`^${name} must be a string$`),
+      ]),
+      ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+      ["an unknown field", { ...valid, licence: "MIT" }, /^Unknown field: licence$/],
+    ];
+  },
+  "dataset.import.cancel": ({ projectId }) => [
+    ["no project", { token: "x" }, /projectId is required/],
+    ["no token", { projectId }, /token must be a string/],
+  ],
+  "table.query": ({ projectId }) => [
+    ...invalidView({ projectId, source: SOURCE }),
+    ["rowId", { projectId, source: SOURCE, rowId: "last" }, /rowId must be a number/],
+    ["columns", { projectId, source: SOURCE, columns: "x" }, /columns must be a list of strings/],
+  ],
+  "table.statistics": ({ projectId }) => [
+    ...invalidView({ projectId, source: SOURCE }),
+    ["columns", { projectId, source: SOURCE, columns: [1] }, /An entry of columns must be a string/],
+    ["a range, which only a plot has", { projectId, source: SOURCE, xRange: [1, 2] }, /^Unknown field: xRange$/],
+  ],
+  "plot.query": ({ projectId }) => invalidPlot({ projectId, source: SOURCE, x: "x", y: "y" }),
+  "plot.nearest": ({ projectId }) => {
+    const valid = { projectId, source: SOURCE, x: "x", y: "y", at: 1 };
+    return [
+      ...invalidPlot(valid),
+      ["no at", { ...valid, at: undefined }, /at must be a number/],
+      ["null at", { ...valid, at: null }, /at must be a number/],
+      ["pickY", { ...valid, pickY: 5 }, /pickY must be a string/],
+      ...["nearY", "spanX", "spanY"].map((name): InvalidRow => [
+        name,
+        { ...valid, [name]: "far" },
+        new RegExp(`^${name} must be a number$`),
+      ]),
+    ];
+  },
+  "plot.convertAxes": () => {
+    const pair = { xAxis: { unit: "s" }, yAxis: { unit: "m" } };
+    return [
+      ...NO_OBJECT,
+      ["no left side", { right: pair }, /left must be an object/],
+      ["right side", { left: pair, right: "m" }, /right must be an object/],
+      ["no y axis", { left: pair, right: { xAxis: pair.xAxis } }, /right\.yAxis must be an object/],
+      ["no unit", { left: { ...pair, xAxis: {} }, right: pair }, /unit of left\.xAxis is required/],
+      ["unit", { left: { ...pair, xAxis: { unit: ["s"] } }, right: pair }, /unit of left\.xAxis is required/],
+    ];
+  },
+  "calibration.preview": ({ projectId }) => invalidFit({ projectId, source: SOURCE, x: "x", y: "y", model: "linear" }),
+  "science.calibration.run": ({ projectId }) => {
+    const valid = { projectId, source: SOURCE, x: "x", y: "y", model: "linear" };
+    return [
+      ...invalidFit(valid),
+      ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+      ["attemptId", { ...valid, attemptId: 5 }, /attemptId must be a string/],
+      ["block", { ...valid, block: "false" }, /block must be a boolean/],
+      ["rerun", { ...valid, rerun: ["R0"] }, /rerun must be a string/],
+    ];
+  },
+  "data.export": ({ projectId, fresh }) => {
+    const valid = { projectId, source: SOURCE, dest: fresh };
+    return [
+      ...invalidView(valid),
+      ["no dest", { ...valid, dest: undefined }, /Local output required/],
+      ["dest", { ...valid, dest: 5 }, /Local output required/],
+      ["columns", { ...valid, columns: "x" }, /columns must be a list of strings/],
+      ["separator", { ...valid, separator: null }, /separator must be a string/],
+      ["one end of xRange", { ...valid, xRange: [1] }, /xRange must be two numbers/],
+      ["rowRange", { ...valid, rowRange: 5 }, /rowRange must be two numbers/],
+      ["an end of rowRange", { ...valid, rowRange: [0, "1"] }, /An end of rowRange must be a number/],
+      ["rawBytes", { ...valid, rawBytes: "true" }, /rawBytes must be a boolean/],
+    ];
+  },
+  "data.operation.get": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["id", { projectId, id: 0 }, /id must be a string/],
+    ["token", { projectId, token: ["x"] }, /token must be a string/],
+  ],
+  "data.operation.cancel": invalidCancel,
+  "graph.compare.v2": invalidComparison,
+  "comparison.prepare": invalidComparison,
+  "comparison.resolve": invalidComparison,
+  "comparison.cancel": invalidCancel,
+  "comparison.page": ({ projectId }) => [
+    ["no project", { token: "x" }, /projectId is required/],
+    ["no token", { projectId }, /token must be a string/],
+    ["offset", { projectId, token: "x", offset: "1" }, /Invalid page/],
+    ["half a row", { projectId, token: "x", offset: 0.5 }, /Invalid page/],
+    ["below 0", { projectId, token: "x", offset: -1 }, /Invalid page/],
+  ],
+  "comparison.export": ({ projectId, fresh }) => [
+    ["no project", { token: "x", dest: fresh }, /projectId is required/],
+    ["no token", { projectId, dest: fresh }, /token must be a string/],
+    ["no dest", { projectId, token: "x" }, /Local output required/],
+    ["empty dest", { projectId, token: "x", dest: "" }, /Local output required/],
+    ["safe", { projectId, token: "x", dest: fresh, safe: "false" }, /safe must be a boolean/],
+  ],
+  "comparison.release": ({ projectId }) => [
+    ["no project", { token: "x" }, /projectId is required/],
+    ["no token", { projectId }, /token must be a string/],
+    ["token", { projectId, token: ["x"] }, /token must be a string/],
+  ],
+  "comparison.snapshot.create": context => {
+    const { projectId } = context;
+    const valid = { projectId, refs: [side(projectId, 1), side(projectId, 2)] };
+    const second = (more: object) => ({ ...valid, refs: [valid.refs[0], { ...valid.refs[1], ...more }] });
+    const inFull = /Each of refs must name an artifact or a dataset revision in full/;
+    return [
+      ...invalidComparison(context).filter(([label]) => label !== "operationKey"),
+      ["a ref without a kind", second({ kind: undefined }), inFull],
+      ["a short digest", second({ digest: "x" }), /Expected 64-char hex SHA-256 digest/],
+      ["no revision", second({ revision: undefined }), inFull],
+      ["no schema digest", second({ schemaDigest: undefined }), inFull],
+      ["null confirmed", { ...valid, confirmed: null }, /confirmed must be a boolean/],
+      ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+      ["an unknown field", { ...valid, operationKey: "x" }, /^Unknown field: operationKey$/],
+    ];
+  },
+  "comparison.snapshot.list": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+  ],
+  "comparison.snapshot.get": ofSnapshot,
+  "comparison.snapshot.verify": ofSnapshot,
+  "comparison.snapshot.sources": ofSnapshot,
 };
 
 /** Every file and folder below `dir` with its size and time of change. */

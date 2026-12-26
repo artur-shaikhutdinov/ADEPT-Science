@@ -23,8 +23,7 @@ import {
 } from "../../../packages/contracts/src/paper.ts";
 import { duplicateSource, searchLibrary } from "./librarySearch.ts";
 import { replaceFile, type Project } from "../../../packages/storage/src/index.ts";
-import type { EventRecord } from "../../../packages/contracts/src/index.ts";
-import type { StoredComparison } from "./comparisonSnapshot.ts";
+import type { EventRecord, StoredComparison } from "../../../packages/contracts/src/index.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
