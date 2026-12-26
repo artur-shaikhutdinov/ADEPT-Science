@@ -427,7 +427,7 @@ export class HarnessManager {
   private readonly modelHealth: ModelHealthStore;
   private readonly keychain: KeychainBackend | null;
   private readonly getPolicy: (() => HostConfig) | null;
-  private readonly onModelsDiscovered: ((profileId: string, models: HarnessModelsResult) => void) | null;
+  private readonly onModelsDiscovered: ((profile: HarnessProfile, models: HarnessModelsResult) => void) | null;
   private readonly onLiveTurnCompleted:
     ((info: { profileId: string; model: string | null; accountKey: string }) => void) | null;
   private readonly wireDir: string;
@@ -447,7 +447,8 @@ export class HarnessManager {
       modelHealth?: ModelHealthStore;
       keychain?: KeychainBackend | null;
       getPolicy?: () => HostConfig;
-      onModelsDiscovered?: (profileId: string, models: HarnessModelsResult) => void;
+      /** With the profile that the session was started with; another one can have its ID by now. */
+      onModelsDiscovered?: (profile: HarnessProfile, models: HarnessModelsResult) => void;
       onLiveTurnCompleted?: (info: { profileId: string; model: string | null; accountKey: string }) => void;
     } = {},
   ) {
@@ -837,7 +838,7 @@ export class HarnessManager {
           try {
             const parsedModels = parseAcpSessionModels(profile, started.discoveredModels);
             if (parsedModels.models.length > 1) {
-              this.onModelsDiscovered(profile.id, parsedModels);
+              this.onModelsDiscovered(profile, parsedModels);
             }
           } catch {
             // Discovered models are optional; the session works with the configured model.

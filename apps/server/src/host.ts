@@ -769,10 +769,10 @@ export class HostServer {
       modelHealth: this.modelHealth,
       keychain: this.keychain,
       getPolicy: () => this.config.get(),
-      onModelsDiscovered: (pid, discovered) => {
-        // The profile may have been removed while its session started.
-        if (discovered.models.length > 1 && this.profiles.get(pid)) {
-          this.modelCache.set(pid, { fetchedAt: Date.now(), result: discovered });
+      onModelsDiscovered: (profile, discovered) => {
+        // The profile may have been removed, or replaced, while its session started.
+        if (discovered.models.length > 1 && this.profiles.get(profile.id) === profile) {
+          this.modelCache.set(profile.id, { fetchedAt: Date.now(), result: discovered });
         }
       },
       onLiveTurnCompleted: info => {

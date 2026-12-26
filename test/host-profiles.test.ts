@@ -815,11 +815,15 @@ test("harness.profile.remove: the models, the health and the checks of the agent
   const { sessionId } = await start();
   assert.ok((await cached())[profileId], "a session fills the cache");
   await harness.closeSession(sessionId);
-  await call("harness.models.resetHealth", { profileId });
-  const late = start();
-  await remove();
-  await late;
-  assert.deepEqual(Object.keys(await cached()), ["acp:other"]);
+  for (const replaced of [false, true]) {
+    await call("harness.models.resetHealth", { profileId });
+    const late = start();
+    await remove();
+    if (replaced) await again();
+    await harness.closeSession((await late).sessionId);
+    assert.deepEqual(Object.keys(await cached()), ["acp:other"], `a session, replaced: ${replaced}`);
+    if (!replaced) await again();
+  }
 });
 
 test("harness.models.list: the default is the model that worked last, then the configured one, and never one that failed", async t => {
