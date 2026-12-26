@@ -1,5 +1,5 @@
 // The science worker and the oscillator runs that it computes: `science.*`, and `project.rerunVerify`, which runs a result
-// again. Not here: `science.calibration.run`, which is still behind `dataRpc` in `host.ts`.
+// again. Not here: `science.calibration.run` (data.ts).
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";

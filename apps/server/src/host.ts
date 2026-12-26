@@ -1,7 +1,7 @@
 import { attachmentRpc, importPdf } from "./libraryFiles.ts";
 import { compilePaper, texStatus } from "./texRuntime.ts";
 import { Zotero } from "./zotero.ts";
-import { recoverDataStaging, hasActiveData, dataRpc } from "./data.ts";
+import { recoverDataStaging, hasActiveData } from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import { paperRpc } from "./paper.ts";
 import { researchRpc } from "./manuscript.ts";
@@ -42,6 +42,7 @@ import {
 } from "../../../packages/contracts/src/index.ts";
 import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { comparisonHandlers } from "./handlers/comparison.ts";
+import { dataHandlers } from "./handlers/data.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
 import { harnessHandlers } from "./handlers/harness.ts";
@@ -51,11 +52,13 @@ import { reviewHandlers } from "./handlers/review.ts";
 import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
+  findUnmapped,
   mergeUnmapped,
   type ProjectRuntime,
   type RpcCall,
   type RpcHandlers,
   type UnmappedHandlers,
+  type UnmappedRule,
 } from "./handlers/shared.ts";
 import { settingsHandlers } from "./handlers/settings.ts";
 import { threadsHandlers } from "./handlers/threads.ts";
@@ -301,6 +304,7 @@ export class HostServer {
       modelCache: this.modelCache,
       isStopping: () => this.closed,
     });
+    const data = dataHandlers(this.handlerHost);
     this.rpcHandlers = {
       ...harness.mapped,
       ...review.mapped,
@@ -319,7 +323,9 @@ export class HostServer {
       harness.unmapped,
       profiles.unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
+      data.unmapped,
     );
+    this.unmappedRules = data.rules;
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -939,6 +945,8 @@ export class HostServer {
   private readonly rpcHandlers: RpcHandlers;
   /** The methods of `handlers/` that are not in the map yet. */
   private readonly unmappedHandlers: UnmappedHandlers;
+  /** What takes a method that has no name in `unmappedHandlers`, in this order. */
+  private readonly unmappedRules: readonly UnmappedRule[];
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
@@ -981,27 +989,9 @@ export class HostServer {
     }
 
     if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
-    if (Object.hasOwn(this.unmappedHandlers, req.method)) {
-      return this.unmappedHandlers[req.method]({ conn, method: req.method, p, projectId, requestId });
-    }
+    const handler = findUnmapped(this.unmappedHandlers, this.unmappedRules, req.method, p);
+    if (handler) return handler({ conn, method: req.method, p, projectId, requestId });
 
-    if (req.method === "plot.convertAxes") {
-      const pairs = ["xAxis", "yAxis"].flatMap(k =>
-        [0, 1].map(value => [
-          { unit: String(p.left[k].unit), value: 0 },
-          { unit: String(p.right[k].unit), value },
-        ]),
-      );
-      const { items } = await this.science.call<{ items: { unitsCompatible?: boolean; convertedRight: number }[] }>(
-        "quantity.compare",
-        { pairs },
-      );
-      if (items.some(a => !a.unitsCompatible)) return null;
-      return [0, 2].map(i => ({
-        offset: items[i].convertedRight,
-        scale: items[i + 1].convertedRight - items[i].convertedRight,
-      }));
-    }
     if (req.method.startsWith("library.attachment.")) {
       const project = this.requireProject(projectId).project;
       if (req.method === "library.attachment.import") {
@@ -1081,8 +1071,6 @@ export class HostServer {
       if (req.method === "zotero.connect") return this.zotero.connect(p.key);
       return this.zotero.rpc(this.requireProject(projectId).project, req.method, p, requestId);
     }
-    if (/^(dataset\.|table\.|plot\.|data\.|science\.calibration\.run$|calibration\.preview$)/.test(req.method))
-      return dataRpc(this.requireProject(projectId).project, req.method, p, requestId, conn.transport === "ipc");
     if (req.method === "library.search" && p.limit !== undefined) {
       const input = checkedParams(pageInput, p);
       const project = this.requireProject(projectId).project;
