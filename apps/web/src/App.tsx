@@ -70,6 +70,7 @@ import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
+import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
@@ -1515,10 +1516,7 @@ function AppInner() {
         criterion: String(cas.criterion ?? "SymPy"),
         period: Number(cas.period ?? 0).toFixed(6),
       };
-      const unitsParams = {
-        criterion: String(units.criterion ?? "Pint SI"),
-        observed: String(units.observed ?? "s"),
-      };
+      const unitsText = unitsCardText(units);
       persistThreadItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
@@ -1537,10 +1535,10 @@ function AppInner() {
           kind: "units",
           title: t("center.unitsTitle"),
           titleKey: "center.unitsTitle",
-          passed: Boolean(units.passed),
-          body: t("center.unitsObserved", unitsParams),
-          bodyKey: "center.unitsObserved",
-          bodyParams: unitsParams,
+          passed: units.passed,
+          body: t(unitsText.key, unitsText.params),
+          bodyKey: unitsText.key,
+          bodyParams: unitsText.params,
         },
       ]);
     } catch (err) {

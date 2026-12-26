@@ -90,6 +90,8 @@ type LiveSession = {
   manualModelPin: boolean;
   accountKey: string;
   cwd: string;
+  /** What a process of this agent gets if it starts now. Throws when the agent may not have its keys any more. */
+  agentEnv: () => NodeJS.ProcessEnv;
   transportFactory: (
     overrideModel: string | null,
     strictPin?: boolean,
@@ -826,24 +828,28 @@ export class HarnessManager {
 
     const sourceEnv = this.probeEnv.env ?? process.env;
     const homeDir = this.probeEnv.homeDir ?? os.homedir();
-    const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, policy);
-    const profileSecrets = built.secretValues;
-    const env = reviewFolder ? withoutProjectPath(built.env, this.project.root, homeDir) : built.env;
+    /** Also the keys that the agent had before: what it said with them may still come. */
+    const secretValues: string[] = [];
+    // Asked for each process: since the last one the approval may have been revoked, or the program or a key replaced.
+    const agentEnv = () => {
+      const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, this.getPolicy?.() ?? null);
+      for (const secret of built.secretValues) if (!secretValues.includes(secret)) secretValues.push(secret);
+      return reviewFolder ? withoutProjectPath(built.env, this.project.root, homeDir) : built.env;
+    };
+    const firstEnv = agentEnv();
     // Both are files in the project, and the MCP server reads the project.
     const mcp = reviewFolder
       ? { configPath: null, servers: [] }
       : materializeMcpConfig(this.project.root, input.scienceMcpPath ?? this.scienceMcpPath);
     const playbookPath = reviewFolder ? null : materializePlaybook(this.project.root);
 
-    const mcpEnvSecrets: string[] = [];
     for (const srv of mcp.servers) {
       for (const [k, v] of Object.entries(srv.env ?? {})) {
         if (typeof v === "string" && v.length >= 4 && /token|secret|key|pass|auth/i.test(k)) {
-          mcpEnvSecrets.push(v);
+          if (!secretValues.includes(v)) secretValues.push(v);
         }
       }
     }
-    const secretValues = [...new Set([...profileSecrets, ...mcpEnvSecrets])];
 
     const requestId = input.requestId || `session/${sessionId}/start`;
     const cwd = reviewFolder?.dir ?? path.resolve(input.cwd ?? this.project.root);
@@ -861,14 +867,14 @@ export class HarnessManager {
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 
-    const createAndStartTransport = async (overrideModel: string | null, strictPin = false) => {
+    const createAndStartTransport = async (overrideModel: string | null, strictPin = false, env = agentEnv()) => {
       const live = this.sessions.get(sessionId);
       if (live?.closing) throw new Error("Session is being closed");
       let tr: HarnessTransportHandle;
       if (probe.effectiveTransport === "codex-app-server") {
         tr = new CodexAppServerTransport(resolvedBin, execArgs, env);
       } else if (probe.effectiveTransport === "stream-json") {
-        tr = new StreamJsonTransport(resolvedBin, execArgs, env);
+        tr = new StreamJsonTransport(resolvedBin, execArgs, agentEnv);
       } else {
         tr = new AcpTransport(resolvedBin, execArgs, env);
       }
@@ -909,7 +915,7 @@ export class HarnessManager {
       }
     };
 
-    const initial = await createAndStartTransport(requestedModel, manualModelPin);
+    const initial = await createAndStartTransport(requestedModel, manualModelPin, firstEnv);
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
     try {
@@ -937,6 +943,7 @@ export class HarnessManager {
       manualModelPin,
       accountKey,
       cwd,
+      agentEnv,
       transportFactory: createAndStartTransport,
       permissionMode,
       ownerClientId: input.ownerClientId ?? null,
@@ -1212,7 +1219,11 @@ export class HarnessManager {
       }
       if (ev.type === "turn.completed") {
         emitText(textScrubber.flush());
-        this.emitEvent(ev.error ? { ...ev, error: scrubString(ev.error, live.secretValues) } : ev);
+        this.emitEvent({
+          ...ev,
+          text: scrubString(ev.text, live.secretValues),
+          ...(ev.error ? { error: scrubString(ev.error, live.secretValues) } : {}),
+        });
         return;
       }
       this.emitEvent(ev);
@@ -1238,6 +1249,7 @@ export class HarnessManager {
           ...(initialResult.error ? { error: scrubString(initialResult.error, live.secretValues) } : {}),
         };
         let fallbackNotice: { from: string; to: string } | undefined;
+        let agentGone = false;
         let usedModel = result.resolvedModel ?? live.effectiveModel ?? null;
         let modelVerified =
           result.modelSelectionVerified !== undefined ? result.modelSelectionVerified : live.modelSelectionVerified;
@@ -1265,8 +1277,12 @@ export class HarnessManager {
               : null;
           if (alt && alt !== usedModel) {
             try {
+              // Before the agent that runs is ended: if it may not be started again, the session keeps it.
+              live.agentEnv();
               await live.transport.close().catch(() => {});
+              agentGone = true;
               const restarted = await live.transportFactory(alt, false);
+              agentGone = false;
               if (live.closing) throw new Error("Session is being closed");
               live.remoteSessionId = restarted.remoteSessionId;
               live.effectiveModel = restarted.resolvedModel || alt;
@@ -1296,8 +1312,12 @@ export class HarnessManager {
               if (result.outcome === "completed" && result.text.trim().length > 0 && usedModel) {
                 this.modelHealth.recordSuccess(live.profile.id, live.accountKey, usedModel);
               }
-            } catch {
-              // The fallback retry failed: keep the result of the first attempt.
+            } catch (err) {
+              // The fallback retry failed: keep the result of the first attempt, but say so if only the user can help.
+              if (err instanceof ServiceError && err.failure.code === "APPROVAL_REQUIRED") {
+                const error = `The model '${failedModel}' is not available, and the agent cannot be started again with '${alt}': ${err.message}`;
+                result = { ...result, error: scrubString(error, live.secretValues), errorCode: err.failure.code };
+              }
             }
           }
         }
@@ -1388,7 +1408,9 @@ export class HarnessManager {
           ...(result.errorCode ? { errorCode: result.errorCode } : {}),
         };
         this.turnEnded(live, turn, answer);
-        this.drainQueue(live);
+        // Without an agent the next turn would never end. A closed session is started anew by its client.
+        if (agentGone) void this.closeSession(live.sessionId).catch(() => {});
+        else this.drainQueue(live);
         return answer;
       })
       .catch(err => {

@@ -4,6 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import type { ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
@@ -255,7 +256,7 @@ test("science.*: what the worker gets from the params", async t => {
     [{ lhs: "0", rhs: "x", symbols: undefined }],
   ]);
   const audit = answer(t, "auditUnits", () => ({}));
-  await call("science.metrology.auditUnits", { source: "", more: 1 });
+  await call("science.metrology.auditUnits", { source: "" });
   assert.deepEqual(audit, [[{ source: "" }]]);
   const units = { mode: "convert", value: 1, fromUnit: "m", toUnit: "km" };
   const law = { formula: "R", inputs: [{ name: "R", value: 1, uncertainty: 0.1 }] };
@@ -359,6 +360,46 @@ test("science.verify.record: the request ID, or one from the check", async t => 
   await call("science.verify.record", { check: check("c2") }, "own");
   assert.equal(journal().at(-1)?.requestId, "own");
   assert.equal(journal().at(-1)?.type, "VerificationRecorded");
+});
+
+test("a damaged or missing object is CORRUPT_STORE, and not an attempt that does not exist", async t => {
+  const { call, refused, root, journal } = await graphHost(t, project => {
+    seedRun(project, "OSC", "s", "oscillator");
+    seedRun(project, "CAL", "s", "calibration");
+    const target = project.json(INPUTS);
+    const source = project.put(Buffer.from("open"));
+    project.commit({
+      requestId: "OPEN/run",
+      type: "RunRequested",
+      data: { attempt: "OPEN", target, source, environment: project.json(ENVIRONMENT) },
+    });
+  });
+  const solve = answer(t, "solveOscillator", () => {
+    throw new Error("No solver");
+  });
+  const events = journal().length;
+  const { inputRevision, environment } = (await call("project.evidence", { attemptId: "OSC" })).manifest.attempt;
+  const file = (hash: string) => path.join(root, ".adept", "objects", "sha256", hash.slice(0, 2), hash);
+  const damage: [hash: string, change: (file: string) => void, message: string][] = [
+    [inputRevision, f => fs.writeFileSync(f, "changed"), "Corrupt local object " + inputRevision],
+    [environment, f => fs.rmSync(f), `Unreadable local object ${environment}: ENOENT`],
+  ];
+  for (const [hash, change, message] of damage) {
+    const bytes = fs.readFileSync(file(hash));
+    change(file(hash));
+    for (const method of ["project.rerunVerify", "project.evidence", "graph.evidence.get"])
+      for (const attemptId of ["OSC", "CAL"])
+        assert.deepEqual(await refused(method, { attemptId }), ["CORRUPT_STORE", message], `${method} ${attemptId}`);
+    // Only these have no result.
+    for (const attemptId of ["none", "OPEN"])
+      assert.deepEqual(await refused("project.rerunVerify", { attemptId }), [
+        "ATTEMPT_NOT_FOUND",
+        `No committed result for attempt '${attemptId}'`,
+      ]);
+    fs.writeFileSync(file(hash), bytes);
+  }
+  assert.equal(solve.length, 0);
+  assert.equal(journal().length, events);
 });
 
 test("project.rerunVerify: refusals, the request ID of the record, and calibration goes its own way", async t => {

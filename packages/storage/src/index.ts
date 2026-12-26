@@ -877,10 +877,17 @@ export class Project {
     return fs.statSync(this.resolveObjectFile(hash)).size;
   }
 
+  /** The digests come from the journal, so an object that is not there is damage, too. */
   bytes(hash: string): Buffer {
     const file = this.resolveObjectFile(hash);
-    const data = fs.readFileSync(file);
-    if (digest(data) !== hash) throw Error("Corrupt local object " + hash);
+    let data: Buffer;
+    try {
+      data = fs.readFileSync(file);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+      throw new ServiceError("CORRUPT_STORE", `Unreadable local object ${hash}: ${code}`);
+    }
+    if (digest(data) !== hash) throw new ServiceError("CORRUPT_STORE", "Corrupt local object " + hash);
     return data;
   }
 

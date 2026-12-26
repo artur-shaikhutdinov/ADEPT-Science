@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import { createScienceMcpServer } from "../packages/science/src/mcp.ts";
 
 const mcpEntry = fileURLToPath(new URL("../packages/science/src/mcp.ts", import.meta.url));
 
@@ -124,8 +126,81 @@ test("packages/science MCP stdio server exposes verified tools via @modelcontext
     const parsed = JSON.parse(text);
     assert.equal(parsed.passed, true);
     assert.ok(Math.abs(parsed.period - (2 * Math.PI) / 3) < 1e-12);
+
+    // The agent sees in the schema that a misspelled field is refused, and which fields a mode needs.
+    for (const tool of listed.tools) assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    const cas = listed.tools.find(tool => tool.name === "adept_cas_verify")!;
+    for (const side of ["lhs", "rhs"])
+      assert.match(JSON.stringify(cas.inputSchema.properties?.[side]), /Required for the mode identity/);
   } finally {
     await client.close();
+  }
+});
+
+test("MCP tools: a missing or misspelled field is refused, and the worker is not asked", async t => {
+  const calls: [string, unknown][] = [];
+  const worker = new ScienceWorkerClient();
+  t.mock.method(worker, "call", async (action: string, params: unknown) => {
+    calls.push([action, JSON.parse(JSON.stringify(params))]);
+    return { passed: true };
+  });
+  const server = createScienceMcpServer(worker);
+  const client = new Client({ name: "test", version: "0" });
+  const [here, there] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(there), client.connect(here)]);
+  t.after(() => client.close());
+
+  const input = { name: "R", value: 100, uncertainty: 1 };
+  const law = { formula: "R", inputs: [input] };
+  const sides = { lhs: "x", rhs: "y", symbols: ["x", "y"] };
+  const convert = { mode: "convert", value: 5, fromUnit: "m", toUnit: "km" };
+  const data = { x: [1, 2, 3], y: [2, 4, 6] };
+  const both = [{ left: "R", right: "S", r: 0 }];
+  // A text is what the refusal says, an object what the worker gets.
+  for (const [tool, args, expected] of [
+    ["adept_cas_verify", sides, sides],
+    ["adept_cas_verify", { ...sides, mode: "identity" }, sides],
+    ["adept_cas_verify", { mode: "oscillator", massKg: 2 }, { mode: "oscillator", massKg: 2 }],
+    ["adept_cas_verify", {}, 'lhs is required with the mode "identity"\nrhs is required with the mode "identity"'],
+    ["adept_cas_verify", { lhs: "x" }, 'rhs is required with the mode "identity"'],
+    ["adept_cas_verify", { lhs: " ", rhs: "0" }, 'lhs is required with the mode "identity"'],
+    ["adept_cas_verify", { lhs: "x", rsh: "y" }, 'Unrecognized key: "rsh"'],
+    ["adept_cas_verify", { ...sides, massKg: 2 }, 'massKg is not used with the mode "identity"'],
+    ["adept_cas_verify", { mode: "oscillator", lhs: "x" }, 'lhs is not used with the mode "oscillator"'],
+    ["adept_cas_verify", { mode: "oscillator", massKG: 2 }, 'Unrecognized key: "massKG"'],
+    ["adept_units_check", convert, convert],
+    ["adept_units_check", { massKg: 2 }, { mode: "oscillator", massKg: 2 }],
+    ["adept_units_check", { ...convert, toUnit: undefined }, 'toUnit is required with the mode "convert"'],
+    ["adept_units_check", { ...convert, massUnit: "gram" }, 'massUnit is not used with the mode "convert"'],
+    // Without its mode this was a check of the default oscillator.
+    ["adept_units_check", { ...convert, mode: undefined }, 'value is not used with the mode "oscillator"'],
+    ["adept_units_check", { trajectoryUnits: "mm" }, 'Unrecognized key: "trajectoryUnits"'],
+    ["adept_oscillator_solve", { stiffness: 9 }, 'Unrecognized key: "stiffness"'],
+    ["adept_numeric_compare", { left: 1, right: 2, tol: 0 }, 'Unrecognized key: "tol"'],
+    ["adept_numeric_compare", { left: 1 }, "at right"],
+    ["adept_metrology_propagate", { ...law, samples: 500 }, 'Unrecognized key: "samples"'],
+    ["adept_metrology_propagate", { ...law, inputs: [{ ...input, units: "m" }] }, 'Unrecognized key: "units"'],
+    ["adept_metrology_propagate", { ...law, correlations: [{ ...both[0], rho: 1 }] }, 'Unrecognized key: "rho"'],
+    [
+      "adept_metrology_propagate",
+      { ...law, inputs: [{ ...input, distribution: "student_t" }] },
+      "The distribution student_t needs a dof above 2",
+    ],
+    ["adept_metrology_fit", { ...data, sigma: [1, 1, 1] }, 'Unrecognized key: "sigma"'],
+    ["adept_metrology_audit_units", { source: "", code: "" }, 'Unrecognized key: "code"'],
+  ] as [string, Record<string, unknown>, object | string][]) {
+    calls.length = 0;
+    const answer = await client.callTool({ name: tool, arguments: args });
+    const label = `${tool} ${JSON.stringify(args)}`;
+    const text = (answer.content as { text: string }[])[0].text;
+    if (typeof expected === "string") {
+      assert.equal(answer.isError, true, label);
+      assert.ok(text.includes(expected), `${label}: ${text}`);
+      assert.deepEqual(calls, [], label);
+    } else {
+      assert.equal(answer.isError, undefined, `${label}: ${text}`);
+      assert.deepEqual(calls[0][1], expected, label);
+    }
   }
 });
 

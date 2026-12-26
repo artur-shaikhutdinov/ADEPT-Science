@@ -17,6 +17,7 @@ import {
   type SymbolAssumption,
   type UncertaintyReport,
   type UnitAuditResult,
+  type UnitsCheckResult,
   type VerificationCheck,
   type VerificationEngine,
 } from "../../contracts/src/index.ts";
@@ -149,7 +150,7 @@ export class ScienceWorkerClient {
   }
 
   checkUnits(params: Record<string, unknown>) {
-    return this.call<{ passed: boolean } & Record<string, unknown>>("units.check", params);
+    return this.call<UnitsCheckResult>("units.check", params);
   }
 
   solveOscillator(
@@ -219,10 +220,6 @@ export class ScienceWorkerClient {
     y: number[];
     sigmaY?: number[] | null;
     model?: "linear" | "quadratic" | "power" | "exponential";
-    xLabel?: string;
-    yLabel?: string;
-    xUnit?: string;
-    yUnit?: string;
   }) {
     return this.call<CalibrationFitResult>("metrology.calibration_fit", params as Record<string, unknown>);
   }
@@ -322,6 +319,9 @@ export async function runOscillatorWorkflow(
   }
 
   const caseData = oscillatorInputs(input);
+  // Before anything is written: the target would stay moved, although the solver refuses these inputs.
+  for (const name of ["massKg", "stiffnessNm", "toleranceM"] as const)
+    if (!(caseData[name] > 0)) throw new ServiceError("INVALID_REQUEST", `${name} must be above 0`);
   const sourceBytes = fs.readFileSync(worker.workerPath);
   const sourceHash = project.put(sourceBytes);
   const targetHash = project.json(caseData);

@@ -138,7 +138,7 @@ test("project.evidence and graph.evidence.get: attemptId or resultId", async t =
   }
 });
 
-test("graph.impact: the one method here that refuses unknown fields", async t => {
+test("graph.impact: refuses unknown fields", async t => {
   const { check, projectId, meta, root } = await fixture(t);
   const nodeId = "attempt:R0";
   await check("graph.impact", [
@@ -255,7 +255,13 @@ test("science.cas.verify: an oscillator, or two sides of an identity", async t =
     oscillator({ velocityMs: true }, "INVALID_REQUEST"),
     oscillator({ massKg: [2] }, "INVALID_REQUEST"),
     identity({}, {}),
-    identity({ mode: "identity", later: 1 }, {}),
+    identity({ mode: "identity" }, {}),
+    identity({ mode: "identity", later: 1 }, "INVALID_REQUEST"),
+    oscillator({ massKG: 2 }, "INVALID_REQUEST"),
+    oscillator({ massKg: 0 }, "INVALID_REQUEST"),
+    oscillator({ stiffnessNm: "-4" }, "INVALID_REQUEST"),
+    // The worker has an answer for these: it only looks at the quotient.
+    oscillator({ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"),
     identity({ mode: null, symbols: null, assumptions: null }, {}),
     identity({ rhs: 1 }, { rhs: "1" }),
     identity({ rhs: 0 }, { rhs: "0" }),
@@ -315,8 +321,14 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
     t,
     { checkUnits: "units", propagateUncertainty: "propagate", calibrationFit: "fit", auditUnits: "audit" },
     [
-      // The worker does not know `seedUnitError`; older windows send it.
-      units({ massKg: 1, stiffnessNm: 9, seedUnitError: false }, ["units", { massKg: 1, stiffnessNm: 9 }]),
+      // Web.
+      units({ massKg: 1, stiffnessNm: 9 }),
+      // Older windows sent it. The worker has never known it.
+      units({ massKg: 1, stiffnessNm: 9, seedUnitError: false }, "INVALID_REQUEST"),
+      units({ massKG: 1 }, "INVALID_REQUEST"),
+      units({ massKg: 0 }, "INVALID_REQUEST"),
+      units({ stiffnessNm: 0 }, "INVALID_REQUEST"),
+      units({ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"),
       units({ massKg: 1, stiffnessNm: 9, trajectoryUnit: "meter" }),
       units({ mode: "oscillator", ...names }),
       units(convert),
@@ -333,7 +345,8 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       units("x", "INVALID_REQUEST"),
 
       audit({ source: "t_s = 1" }, ["audit", { source: "t_s = 1" }]),
-      audit({ source: "", later: 1 }, ["audit", { source: "" }]),
+      audit({ source: "" }, ["audit", { source: "" }]),
+      audit({ source: "", later: 1 }, "INVALID_REQUEST"),
       audit({}, "INVALID_REQUEST"),
       audit(undefined, "INVALID_REQUEST"),
       audit({ source: null }, "INVALID_REQUEST"),
@@ -368,12 +381,15 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       propagate({ monteCarloSamples: 10 }, "INVALID_REQUEST"),
       propagate({ monteCarloSamples: 1e6 }, "INVALID_REQUEST"),
       propagate({ seed: 7.5 }, "INVALID_REQUEST"),
+      propagate({ outputUnits: "ohm" }, "INVALID_REQUEST"),
+      propagate({ inputs: [{ ...input, units: "ohm" }] }, "INVALID_REQUEST"),
+      propagate({ correlations: [{ left: "R", right: "S", r: 0, rho: 1 }] }, "INVALID_REQUEST"),
       propagate({ correlationMatrix: [["x"]] }, "INVALID_REQUEST"),
 
       fit({}),
       fit({ sigmaY: [1, 1, 1], model: "quadratic" }),
-      // The worker has never read the labels and units.
-      fit({ xLabel: "I", yLabel: "U", xUnit: "A", yUnit: "V" }, {}),
+      // The worker has never read the labels and units, and no client sends them.
+      ...["xLabel", "yLabel", "xUnit", "yUnit"].map(name => fit({ [name]: "I" }, "INVALID_REQUEST")),
       fit({ sigmaY: null }),
       fit({ x: ["1", "2", "3"], model: "Linear" }, { model: "linear" }),
       fit({ x: [1, null, 3] }, "INVALID_REQUEST"),
@@ -384,6 +400,73 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       fit({ model: null }, "INVALID_REQUEST"),
     ],
   );
+});
+
+test("science.*: any request may have a project and a request ID, in the params or in meta", async t => {
+  const { send, meta, projectId, outcome } = await fixture(t);
+  const calls: unknown[] = [];
+  t.mock.method(ScienceWorkerClient.prototype, "call", async (_action: string, params?: unknown) => {
+    calls.push(JSON.parse(JSON.stringify(params ?? null)));
+    return {};
+  });
+  const target = (await send("project.inspect", {}, meta)).target;
+  const input = { name: "R", value: 100, uncertainty: 1 };
+  for (const [method, params] of [
+    ["science.env", {}],
+    ["science.cas.verify", { mode: "oscillator", massKg: 2 }],
+    ["science.cas.verify", { lhs: "x", rhs: "x" }],
+    ["science.units.check", { massKg: 2 }],
+    ["science.metrology.propagate", { formula: "R", inputs: [input] }],
+    ["science.metrology.fit", { x: [1], y: [2] }],
+    ["science.metrology.auditUnits", { source: "" }],
+  ] as [string, object][]) {
+    const answers: unknown[] = [];
+    for (const [more, inMeta] of [
+      [{}, undefined],
+      // The CLI with `adept data`.
+      [{}, { ...meta, requestId: "q" }],
+      [{ projectId, requestId: "q" }, undefined],
+      [
+        { projectId: 5, requestId: {} },
+        { projectId: "closed", requestId: 5 },
+      ],
+    ] as [object, object | undefined][]) {
+      calls.length = 0;
+      assert.equal(
+        await outcome(method, { ...params, ...more }, inMeta),
+        "ok",
+        method + JSON.stringify([more, inMeta]),
+      );
+      answers.push(calls[0]);
+    }
+    assert.deepEqual(answers.slice(1), Array(3).fill(answers[0]), `${method}: the worker gets neither`);
+  }
+  // These need the project. Each request is refused only because of what it asks for.
+  for (const [method, params, code] of [
+    ["science.oscillator.run", { attemptId: "R0" }, "ok"],
+    ["science.oscillator.editStiffness", { expectedTarget: "0".repeat(64), stiffnessNm: 9 }, "REVIEW_CONFLICT"],
+    ["project.rerunVerify", { attemptId: "none" }, "ATTEMPT_NOT_FOUND"],
+    [
+      "science.verify.record",
+      {
+        check: {
+          checkId: "c",
+          targetAttempt: "none",
+          name: "n",
+          engine: "custom",
+          criterion: "c",
+          observed: 0,
+          passed: true,
+          sourceDigest: target,
+          envDigest: target,
+        },
+      },
+      "ATTEMPT_NOT_FOUND",
+    ],
+  ] as [string, object, string][]) {
+    assert.equal(await outcome(method, params, { ...meta, requestId: "q" }), code, method);
+    assert.equal(await outcome(method, { ...params, projectId, requestId: "q" }), code, method);
+  }
 });
 
 test("science.oscillator.run: what the solver gets, and what is left in the journal", async t => {
@@ -416,7 +499,13 @@ test("science.oscillator.run: what the solver gets, and what is left in the jour
       { massKg: 2, stiffnessNm: 3, displacementM: -4, velocityMs: 0.5, toleranceM: 0.1 },
     ],
     [{ attemptId: 17 }, {}],
-    [{ bindingId: "", seedUnitError: null, updateTarget: null, later: 1 }, {}],
+    [{ bindingId: "", seedUnitError: null, updateTarget: null }, {}],
+    [{ massKG: 2 }, "INVALID_REQUEST"],
+    [{ massKg: 2, later: 1 }, "INVALID_REQUEST"],
+    ...["massKg", "stiffnessNm", "toleranceM"].flatMap(name =>
+      [0, -1, "-0"].map((value): [object, string] => [{ [name]: value }, "INVALID_REQUEST"]),
+    ),
+    [{ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"],
     [{ massKg: "0x10" }, { massKg: 16 }],
     // JSON writes NaN as null.
     [{ massKg: null }, "INVALID_REQUEST"],
@@ -454,6 +543,10 @@ test("science.oscillator.run: what the solver gets, and what is left in the jour
     assert.equal(types.length === 2 ? TARGET : "", moves, label);
   }
   assert.equal(await outcome("science.oscillator.run", { attemptId: "R0" }, meta), "ok", "a result is not run again");
+  const events = journal();
+  const odd = { attemptId: "R0", massKg: 0, stiffnessNm: -4, toleranceM: 0 };
+  assert.equal(await outcome("science.oscillator.run", odd, meta), "ok", "whatever the numbers are");
+  assert.deepEqual(journal(), events);
 });
 
 test("science.env, science.verify.record and project.rerunVerify", async t => {
@@ -462,7 +555,8 @@ test("science.env, science.verify.record and project.rerunVerify", async t => {
   await check("science.env", [
     ["no params", undefined, undefined, "ok"],
     ["null params", null, undefined, "ok"],
-    ["unknown fields", { projectId: 5, requestId: {}, later: 1 }, undefined, "ok"],
+    ["a project and a request ID", { projectId: 5, requestId: {} }, undefined, "ok"],
+    ["unknown fields", { later: 1 }, undefined, "INVALID_REQUEST"],
     ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
 
@@ -486,6 +580,7 @@ test("science.env, science.verify.record and project.rerunVerify", async t => {
     ["an empty request ID", { check: { ...valid, checkId: "c2" }, requestId: "" }, meta, "ok"],
     ["an unknown attempt", { check: { ...valid, checkId: "c3", targetAttempt: "none" } }, meta, "ATTEMPT_NOT_FOUND"],
     ["no check", {}, meta, "INVALID_REQUEST"],
+    ["an unknown field beside the check", { check: valid, later: 1 }, meta, "INVALID_REQUEST"],
     ["a check that is a text", { check: "x" }, meta, "INVALID_REQUEST"],
     ["an incomplete check", { check: { checkId: "c4" } }, meta, "INVALID_REQUEST"],
     [

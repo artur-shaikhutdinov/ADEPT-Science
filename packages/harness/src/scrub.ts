@@ -26,23 +26,24 @@ export function scrubString(input: string, extraSecrets: readonly string[] = [])
  * Buffers up to `maxSecretLen - 1` trailing characters that could form a partial prefix of
  * any registered secret or token pattern across consecutive `text.delta` chunks, ensuring
  * secrets split across chunk boundaries are never emitted unredacted.
+ *
+ * The list is read again for each chunk: an agent that is started again within a turn may have a new key.
  */
 export class StreamingSecretScrubber {
-  private readonly secrets: string[];
-  private readonly maxTail: number;
+  private readonly secrets: readonly string[];
   private tail = "";
 
   constructor(extraSecrets: readonly string[] = []) {
-    this.secrets = [...new Set(extraSecrets.filter(s => typeof s === "string" && s.length >= 4))];
-    const maxSec = this.secrets.reduce((m, s) => Math.max(m, s.length), 0);
-    // Keep at least 24 chars tail for built-in Bearer/sk-/ghp_ token prefixes if needed
-    this.maxTail = Math.max(maxSec > 0 ? maxSec - 1 : 0, 24);
+    this.secrets = extraSecrets;
   }
 
   private holdsPotentialPrefix(str: string): number {
     let keep = 0;
     const len = str.length;
-    for (const sec of this.secrets) {
+    const secrets = this.secrets.filter(s => typeof s === "string" && s.length >= 4);
+    // Keep at least 24 chars tail for built-in Bearer/sk-/ghp_ token prefixes if needed
+    const maxTail = Math.max(24, ...secrets.map(s => s.length - 1));
+    for (const sec of secrets) {
       const limit = Math.min(len, sec.length - 1);
       for (let k = limit; k > keep; k--) {
         if (str.endsWith(sec.slice(0, k))) {
@@ -54,7 +55,7 @@ export class StreamingSecretScrubber {
     // Also check built-in token prefixes ("Bearer ", "sk-", "ghp_", "xox")
     for (const prefix of ["Bearer ", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-"]) {
       const idx = str.lastIndexOf(prefix);
-      if (idx >= 0 && len - idx <= this.maxTail) {
+      if (idx >= 0 && len - idx <= maxTail) {
         keep = Math.max(keep, len - idx);
       } else {
         const limit = Math.min(len, prefix.length - 1);

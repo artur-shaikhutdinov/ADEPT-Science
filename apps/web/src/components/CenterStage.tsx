@@ -784,6 +784,9 @@ export function CenterStage(props: Props) {
                           {item.errorCode === "modelNotFound" && (
                             <div className="turn-error-hint">{t("center.modelNotFoundHint")}</div>
                           )}
+                          {item.errorCode === "APPROVAL_REQUIRED" && (
+                            <div className="turn-error-hint">{t("center.approvalRequiredHint")}</div>
+                          )}
                           <div className="turn-error-actions">
                             {item.retryContext && (
                               <button

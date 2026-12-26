@@ -598,7 +598,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["expectedTarget", { ...valid, expectedTarget: 5 }, message],
       ["a rejection without a reason", { ...valid, reason: undefined }, message],
       ["a reason to accept", { ...valid, decision: "Accepted" }, message],
-      ["unknown field", { ...valid, later: 1 }, message],
+      ["unknown field", { ...valid, later: 1 }, /^Unknown field: later$/],
     ];
   },
   "review.record": ({ projectId }) => {
@@ -862,7 +862,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["empty node", { projectId, nodeId: "" }, /nodeId is required/],
       ["node", { projectId, nodeId: [nodeId] }, /nodeId is required/],
       ["long node", { projectId, nodeId: "x".repeat(1025) }, /nodeId must have at most 1024 characters/],
-      ["an unknown field", { projectId, nodeId, more: 1 }, /Unrecognized key: "more"/],
+      ["an unknown field", { projectId, nodeId, more: 1 }, /^Unknown field: more$/],
       ["an unknown node", { projectId, nodeId: "none" }, /Unknown graph node/],
     ];
   },
@@ -902,7 +902,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no right side", { projectId, leftId: "R0" }, /rightId is required/],
     ["right side", { projectId, leftId: "R0", rightId: ["R1"] }, /rightId is required/],
   ],
-  "science.env": () => NO_OBJECT,
+  "science.env": () => [...NO_OBJECT, ["an unknown field", { later: 1 }, /^Unknown field: later$/]],
   "science.cas.verify": () => {
     const oscillator = { mode: "oscillator", massKg: 1, stiffnessNm: 9 };
     const identity = { lhs: "x", rhs: "x" };
@@ -926,6 +926,11 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["a symbol", { ...identity, symbols: [5] }, /symbol must be a string/],
       ["assumptions", { ...identity, assumptions: "real" }, /assumptions must be an object/],
       ["an assumption", { ...identity, assumptions: { x: "even" } }, /An assumption must be one of: real, positive/],
+      ["a misspelled mass", { ...oscillator, massKG: 2 }, /^Unknown field: massKG$/],
+      ["no mass", { ...oscillator, massKg: 0 }, /^massKg must be above 0$/],
+      ["a negative stiffness", { ...oscillator, stiffnessNm: -9 }, /^stiffnessNm must be above 0$/],
+      ["a misspelled side", { lhs: "x", rsh: "x" }, /^Unknown field: rsh$/],
+      ["two unknown fields", { ...identity, a: 1, b: 2 }, /^Unknown field: a, b$/],
     ];
   },
   "science.units.check": () => {
@@ -940,6 +945,14 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["no toUnit", { ...convert, toUnit: undefined }, required],
       ["massKg", { massKg: "heavy" }, /massKg must be a number/],
       ["stiffnessNm", { stiffnessNm: null }, /stiffnessNm must be a number/],
+      ["a misspelled mass", { massKG: 2 }, /^Unknown field: massKG$/],
+      ["no mass", { massKg: 0 }, /^massKg must be above 0$/],
+      ["a negative stiffness", { stiffnessNm: -9 }, /^stiffnessNm must be above 0$/],
+      [
+        "what older windows sent",
+        { massKg: 1, stiffnessNm: 9, seedUnitError: false },
+        /^Unknown field: seedUnitError$/,
+      ],
       ...[
         "fromUnit",
         "toUnit",
@@ -964,6 +977,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["stiffness as text", { ...valid, stiffnessNm: "9" }, message],
       ["no stiffness", { ...valid, stiffnessNm: undefined }, message],
       ["zero", { ...valid, stiffnessNm: 0 }, message],
+      ["an unknown field", { ...valid, massKg: 2 }, /^Unknown field: massKg$/],
     ];
   },
   "science.oscillator.run": ({ projectId }) => {
@@ -984,6 +998,13 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ),
       ["seedUnitError", { ...valid, seedUnitError: "false" }, /seedUnitError must be a boolean/],
       ["updateTarget", { ...valid, updateTarget: "false" }, /updateTarget must be a boolean/],
+      ["a misspelled mass", { ...valid, massKG: 2 }, /^Unknown field: massKG$/],
+      ["a misspelled attempt", { projectId, attemptID: "N1" }, /^Unknown field: attemptID$/],
+      ...["massKg", "stiffnessNm", "toleranceM"].map((name): InvalidRow => [
+        `${name} 0`,
+        { ...valid, [name]: 0 },
+        new RegExp(`^${name} must be above 0$`),
+      ]),
     ];
   },
   "science.verify.record": ({ projectId, target }) => {
@@ -1008,6 +1029,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["no checkId", { projectId, check: { ...check, checkId: undefined } }, message],
       ["passed", { projectId, check: { ...check, passed: "true" } }, message],
       ["observed", { projectId, check: { ...check, observed: null } }, message],
+      ["an unknown field", { projectId, check, later: 1 }, /^Unknown field: later$/],
     ];
   },
   "science.metrology.propagate": () => {
@@ -1040,6 +1062,14 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["many samples", { ...valid, monteCarloSamples: 200_001 }, samples],
       ["half a sample", { ...valid, monteCarloSamples: 500.5 }, /monteCarloSamples must be a whole number/],
       ["seed", { ...valid, seed: 7.5 }, /seed must be a whole number/],
+      ["an unknown field", { ...valid, samples: 500 }, /^Unknown field: samples$/],
+      ["an unknown field of an input", of({ uncertanty: 1 }), /^Unknown field: inputs\.0\.uncertanty$/],
+      [
+        "an unknown field of a correlation",
+        { ...valid, correlations: [{ left: "R", right: "S", r: 0, rho: 1 }] },
+        /^Unknown field: correlations\.0\.rho$/,
+      ],
+      ["a correlation that is no object", { ...valid, correlations: [5] }, /Each correlation must be an object/],
     ];
   },
   "science.metrology.fit": () => {
@@ -1053,12 +1083,14 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["an entry of sigmaY", { ...valid, sigmaY: [1, null, 1] }, /An entry of sigmaY must be a number/],
       ["model", { ...valid, model: "cubic" }, /model must be one of: linear, quadratic/],
       ["null model", { ...valid, model: null }, /model must be one of/],
+      ["a label, which the worker never read", { ...valid, xLabel: "I" }, /^Unknown field: xLabel$/],
     ];
   },
   "science.metrology.auditUnits": () => [
     ...NO_OBJECT,
     ["no source", {}, /source must be a string/],
     ["source", { source: ["x"] }, /source must be a string/],
+    ["an unknown field", { source: "", later: 1 }, /^Unknown field: later$/],
   ],
   "project.rerunVerify": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
