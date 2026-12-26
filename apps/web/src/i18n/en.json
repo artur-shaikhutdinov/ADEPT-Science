@@ -784,6 +784,8 @@
   "data.revision": "Revision",
   "data.newRevision": "New revision",
   "data.relink": "Relink",
+  "data.relinkOtherFile": "This file has other contents than the data of this dataset. Choose the original file, or import the new one as a new revision.",
+  "data.externalMissing": "The data file of this dataset is not linked on this computer, or it was moved or changed. In Desktop, click “Relink” and choose the file.",
   "data.copyTooLarge": "Use CSV for larger selections",
   "data.checkSelection": "Check the selected range",
   "data.emptySelection": "The selection is empty",

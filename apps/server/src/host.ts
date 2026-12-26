@@ -2,6 +2,7 @@ import { attachmentRpc, importPdf } from "./libraryFiles.ts";
 import { compilePaper, texStatus } from "./texRuntime.ts";
 import { Zotero } from "./zotero.ts";
 import { recoverDataStaging, hasActiveData } from "./data.ts";
+import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import { paperRpc } from "./paper.ts";
 import { researchRpc } from "./manuscript.ts";
@@ -785,6 +786,7 @@ export class HostServer {
    * can throw. Then the caller closes the project, and nothing else is left: no step starts a process or a timer.
    */
   private startRuntime(project: Project, resolved: string): ProjectRuntime {
+    setHostKey(project, this.runKey);
     recoverDataStaging(project);
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();

@@ -1,5 +1,6 @@
-// Tells whether this host wrote what a state file says about a process. A project can come from somebody else or be a copy
-// of another one, so the file alone proves nothing: it can name any process of the user.
+// Tells whether this host wrote what a file in a project says: about a process, or about a data file outside the project. A
+// project can come from somebody else or be a copy of another one, so the file alone proves nothing: it can name any
+// process or file of the user.
 import * as fs from "node:fs";
 import { createHmac, randomBytes } from "node:crypto";
 import { canonical } from "../../contracts/src/index.ts";
@@ -38,6 +39,26 @@ export function loadRunKey(file: string): Buffer {
     console.error("The key for script runs was not saved: " + (err as Error).message);
   }
   return key;
+}
+
+/** The real path of `.adept`, for a proof. */
+export function realProjectDir(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    // Some virtual drives of Windows cannot tell it. Then the path has to be the same as when the proof was made.
+    return dir;
+  }
+}
+
+/** For the data file outside the project that the user has linked to a dataset. */
+export function dataFileProof(
+  key: Buffer,
+  link: { projectDir: string; projectId: string; digest: string; file: string },
+): string {
+  // The name keeps it apart from the proof of a run, which has the same key.
+  const parts = ["data-file", link.projectDir, link.projectId, link.digest, link.file];
+  return createHmac("sha256", key).update(canonical(parts)).digest("hex");
 }
 
 export function runProof(key: Buffer, claim: RunClaim): string {

@@ -40,6 +40,7 @@ import {
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
+import { linkDataFile, linkedDataFile } from "./dataLinks.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 
@@ -218,7 +219,6 @@ function history(p: Project): DatasetRecord[] {
     .filter(e => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type))
     .map(e => e.data.data as DatasetRecord);
 }
-const link = (p: Project, h: string) => path.join(p.dir, "external-" + h + ".local");
 // `s` is the client's reference to a table: { attemptId, artifactId, digest } or { datasetId, revision, digest }.
 export function source(p: Project, s: unknown): TableSource {
   const attemptId = field(s, "attemptId");
@@ -240,9 +240,9 @@ async function indexArgs(p: Project, d: TableSource, verify = false) {
   const db = path.join(dir, d.digest + "-" + digest(canonical([d.options, d.columns])) + ".sqlite");
   let file = cas(p, d.digest);
   if (!d.packaged) {
-    const local = link(p, d.digest);
-    if (!fs.existsSync(local) || !fs.existsSync((file = fs.readFileSync(local, "utf8"))))
-      throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
+    const linked = linkedDataFile(p, d.digest);
+    if (!linked || !fs.existsSync(linked)) throw new ServiceError("EXTERNAL_DATA_MISSING", "Relink dataset");
+    file = linked;
   }
   if (!fs.existsSync(file))
     throw new ServiceError(d.packaged ? "CORRUPT_STORE" : "EXTERNAL_DATA_MISSING", "Dataset missing");
@@ -287,7 +287,11 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   const same = log.find(
     r => r.digest === h && r.schemaDigest === schemaDigest && (!q.datasetId || r.datasetId === datasetId),
   );
-  if (same) return same;
+  if (same) {
+    // The user has chosen this file again, for example since its link does not count any more.
+    if (!packaged && !same.packaged) linkDataFile(p, h, src);
+    return same;
+  }
   if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
   const revision = (previous?.revision || 0) + 1;
   const data: DatasetRecord = {
@@ -308,7 +312,7 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
     rowCount: 0,
     validated: true,
   };
-  if (!packaged) fs.writeFileSync(link(p, h), path.resolve(src));
+  if (!packaged) linkDataFile(p, h, src);
   const args = await indexArgs(p, data);
   data.rowCount = await run<number>(p, { action: "index", ...args });
   checkCancel();
@@ -433,7 +437,7 @@ export async function dataRpc(
     invalid("Select current dataset revision");
   if (method === "dataset.relink") {
     if (!local || d.packaged || (await hash(q.file)) !== d.digest) invalid("Cannot relink");
-    fs.writeFileSync(link(p, d.digest), path.resolve(q.file));
+    linkDataFile(p, d.digest, q.file);
     return true;
   }
   if (method === "dataset.get" || method === "table.describe") return d;

@@ -18,7 +18,7 @@ import {
 import { replaceFile, type Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
 import { identifyChild, isSameProcess, type ProcessIdentity } from "./process-identity.ts";
-import { ownRunKey, runProof } from "./run-proof.ts";
+import { ownRunKey, realProjectDir, runProof } from "./run-proof.ts";
 import { assertFullPath, captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
 import { prepareSandboxSpawn, probeSandbox } from "./sandbox.ts";
 import { resetLinuxProbeCache } from "./sandbox-linux.ts";
@@ -167,12 +167,7 @@ export class ScriptSupervisor {
 
   private proofOf({ attemptId, pid, process, scopeUnit }: RuntimeStateFile): string {
     const { projectId, dir } = this.project;
-    let projectDir = dir;
-    try {
-      projectDir = fs.realpathSync.native(dir);
-    } catch {
-      // Some virtual drives of Windows cannot tell it. Then the path has to be the same as at the start.
-    }
+    const projectDir = realProjectDir(dir);
     return runProof(this.runKey, { projectDir, projectId, attemptId, pid, process, scopeUnit });
   }
 
