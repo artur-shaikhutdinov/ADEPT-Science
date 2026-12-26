@@ -34,15 +34,18 @@ import { Project } from "../../../packages/storage/src/index.ts";
 import {
   canonical,
   digest,
+  failureOf,
   scientificTableSchema,
   ServiceError,
+  type FailureCode,
+  type ScienceEnvironment,
   type ScientificTablePayload,
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
 import { linkDataFile, linkedDataFile } from "./dataLinks.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
-import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import { REQUEST_PER_FILE, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 
 const worker = new ScienceWorkerClient();
 const script = path.join(path.dirname(worker.workerPath), "table_worker.py");
@@ -127,8 +130,22 @@ export async function publish(p: Project, src: string, packaged = true) {
 }
 const jobs = new WeakMap<Project, Job>();
 // Call once after acquiring the project writer lock. A crashed browser upload
-// or an abandoned staging copy is never part of a committed dataset.
+// or an abandoned staging copy is never part of a committed dataset. A calibration
+// that the host did not finish gets its end in the journal, as reconcile() does for a script.
 export function recoverDataStaging(p: Project) {
+  for (const [attemptId, job] of p.jobs)
+    if (isCalibration(job.bindingId) && !p.results.has(attemptId) && !p.terminals.has(attemptId))
+      p.commit({
+        requestId: `reconcile/${attemptId}/unknown`,
+        type: "AttemptTerminal",
+        data: {
+          attempt: attemptId,
+          outcome: "unknown",
+          exitCode: null,
+          signal: null,
+          reason: "The host stopped before the calibration ended; start a new attempt ID to rerun",
+        },
+      });
   for (const name of fs.readdirSync(p.dir))
     if (/^diff-[0-9a-f-]{36}\.sqlite$/.test(name)) fs.rmSync(path.join(p.dir, name), { force: true });
   for (const entry of fs.readdirSync(p.dir, { withFileTypes: true })) {
@@ -184,10 +201,16 @@ type FitReport = {
   dof: number;
   selectionDigest: string;
 };
-function run<T = unknown>(p: Project, args: WorkerArgs): Promise<T> {
-  if (!running.getStore()) return track(p, () => run<T>(p, args));
+/** `before` gets the versions that the process has loaded. Its work starts when that returns, and not at all if it throws. */
+function run<T = unknown>(
+  p: Project,
+  args: WorkerArgs,
+  before?: (environment: ScienceEnvironment) => void,
+): Promise<T> {
+  if (!running.getStore()) return track(p, () => run<T>(p, args, before));
   checkCancel();
-  const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", script], {
+  const files = before ? ["-c", REQUEST_PER_FILE, worker.workerPath, script] : [script];
+  const child = spawn(worker.pythonBin, ["-I", "-X", "utf8", ...files], {
     windowsHide: true,
     env: {
       ...Object.fromEntries(
@@ -205,10 +228,24 @@ function run<T = unknown>(p: Project, args: WorkerArgs): Promise<T> {
   job.child = child;
   return new Promise((resolve, reject) => {
     let buf = "",
-      err = "";
+      err = "",
+      first = before;
     child.stdout.on("data", b => {
       buf += b;
       if (buf.length > 12000000) child.kill();
+      const start = first;
+      const end = buf.indexOf("\n");
+      if (!start || end < 0) return;
+      first = undefined;
+      try {
+        checkCancel();
+        start(JSON.parse(buf.slice(0, end)));
+        buf = buf.slice(end + 1);
+        child.stdin.end(JSON.stringify(args) + "\n");
+      } catch (e) {
+        reject(e);
+        child.kill();
+      }
     });
     child.stderr.on("data", b => {
       err = String(b);
@@ -233,7 +270,8 @@ function run<T = unknown>(p: Project, args: WorkerArgs): Promise<T> {
         reject(e);
       }
     });
-    child.stdin.end(JSON.stringify(args));
+    if (before) child.stdin.write(JSON.stringify({ action: "environment" }) + "\n");
+    else child.stdin.end(JSON.stringify(args));
   });
 }
 function history(p: Project): DatasetRecord[] {
@@ -390,7 +428,9 @@ const calibrationInputs = (q: RpcParams) => ({
 const calibrationAttempt = (q: RpcParams, id: string): string => q.rerun || q.attemptId || "CAL-" + id.slice(0, 8);
 /** What a calibration request asks for, as one text: equal requests have the same one. */
 const calibrationKey = (rerun: boolean, attemptId: string, inputs: string) => canonical([rerun, attemptId, inputs]);
-type CalibrationAnswer = { key: string | null; answer: RpcResult };
+const calibrationBinding = (parts: unknown[]) => "calibration." + digest(canonical(parts)).slice(0, 24);
+const isCalibration = (bindingId: unknown) => /^calibration\.[0-9a-f]{24}$/.test(String(bindingId));
+type CalibrationAnswer = { key: string | null; answer: () => RpcResult };
 /** What the journal has under the ID of a calibration request. The key is null if it is no calibration. */
 function committedCalibration(p: Project, id: string): CalibrationAnswer | undefined {
   const event = p.events.find(e => e.requestId === id);
@@ -399,15 +439,39 @@ function committedCalibration(p: Project, id: string): CalibrationAnswer | undef
     if (execution?.engineId === "adept.science.calibration")
       return {
         key: calibrationKey(false, attempt.attemptId, attempt.inputRevision),
-        answer: { attemptId: attempt.attemptId, report: metadata.report },
+        answer: () => ({ attemptId: attempt.attemptId, report: metadata.report }),
+      };
+  }
+  if (event?.type === "AttemptTerminal") {
+    const attemptId = String(event.data.attempt);
+    const job = p.jobs.get(attemptId);
+    const { code, reason } = event.data;
+    // Only a calibration ends under the ID of its request, and then the event has the code of the answer.
+    if (job && isCalibration(job.bindingId) && typeof code === "string")
+      return {
+        key: calibrationKey(false, attemptId, job.target),
+        answer: () => {
+          throw new ServiceError(code as FailureCode, String(reason));
+        },
       };
   }
   if (event?.type === "ReproducibilityVerified") {
     const attemptId = String(event.data.attemptId);
     const inputs = p.results.get(attemptId)?.attempt.inputRevision;
-    if (inputs) return { key: calibrationKey(true, attemptId, inputs), answer: event.data };
+    if (inputs) return { key: calibrationKey(true, attemptId, inputs), answer: () => event.data };
   }
-  return event && { key: null, answer: undefined };
+  if (event) return { key: null, answer: () => undefined };
+  const started = p.events.find(e => e.requestId === id + "/run");
+  if (started?.type !== "RunRequested" || !isCalibration(started.data.bindingId)) return undefined;
+  return {
+    key: calibrationKey(false, String(started.data.attempt), String(started.data.target)),
+    answer: () => {
+      throw new ServiceError(
+        "ATTEMPT_UNCERTAIN",
+        "The host stopped during this calibration. Start it again with a new request ID and a new attempt ID.",
+      );
+    },
+  };
 }
 const calibrating = new WeakMap<Project, Map<string, CalibrationAnswer>>();
 /** A request that was sent again gets the answer of the first one, also while that one is still calculated. */
@@ -419,10 +483,10 @@ async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => 
   const prior = active.get(id) ?? committedCalibration(p, id);
   if (prior) {
     if (prior.key !== key) throw new ServiceError("REQUEST_ID_REUSED", "The request ID belongs to another request");
-    return prior.answer;
+    return prior.answer();
   }
   const answer = start();
-  active.set(id, { key, answer });
+  active.set(id, { key, answer: () => answer });
   try {
     return await answer;
   } finally {
@@ -632,12 +696,34 @@ async function calibration(
     if (!orig && p.jobs.has(attemptId)) invalid("Attempt already exists");
   };
   checkFree();
-  const sourceDigest = p.put(fs.readFileSync(script)),
-    environmentDigest = p.json(await worker.environment());
+  const sourceDigest = p.put(fs.readFileSync(script));
   const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
   const out = path.join(p.dir, uid() + ".csv");
+  const bindingId = calibrationBinding([d.datasetId || d.digest, q.x, q.y, q.model]);
+  const target = p.json(calibrationInputs(q));
+  const setTarget = () =>
+    p.commit({ type: "BindingTargetChanged", requestId: id + "/target", data: { bindingId, target } });
+  // A new target makes the results of the old one outdated. So it waits for the result: a fit that fails must not cost
+  // the user the last good one. The first target has none, and the graph links the run to a binding that is there.
+  const oldTarget = p.bindings.get(bindingId)?.target;
+  const targetWaits = Boolean(oldTarget) && oldTarget !== target;
+  let environmentDigest = "";
+  let requested = false;
   try {
-    const { points, ...report } = await run<FitReport>(p, { ...args, action: "fit", query: { ...q, units }, out });
+    const fit = { ...args, action: "fit", query: { ...q, units }, out };
+    const { points, ...report } = await run<FitReport>(p, fit, environment => {
+      environmentDigest = p.json(environment);
+      if (orig) return;
+      // Another run may have taken the ID while Python started.
+      checkFree();
+      if (!targetWaits) setTarget();
+      p.commit({
+        type: "RunRequested",
+        requestId: id + "/run",
+        data: { attempt: attemptId, bindingId, target, source: sourceDigest, environment: environmentDigest },
+      });
+      requested = true;
+    });
     if (orig) {
       const old = orig.metadata?.report as Omit<FitReport, "points">;
       const environmentMatched = environmentDigest === orig.environmentDigest;
@@ -664,10 +750,6 @@ async function calibration(
       p.recordReproducibilityVerification(id, record);
       return record;
     }
-    // Another run may have taken the ID while Python worked.
-    checkFree();
-    const bindingId = "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
-    const target = p.json(calibrationInputs(q));
     const stored = await storeObservations(p, out, report.n);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" } as const;
     const axis = (id: string, unit: string) => {
@@ -799,12 +881,7 @@ async function calibration(
       ? "ep:dataset:" + d.datasetId + ":" + d.revision
       : "artifact:" + encodeURIComponent(q.source.attemptId) + ":" + encodeURIComponent(q.source.artifactId);
     checkCancel();
-    p.commit({ type: "BindingTargetChanged", requestId: id + "/target", data: { bindingId, target } });
-    p.commit({
-      type: "RunRequested",
-      requestId: id + "/run",
-      data: { attempt: attemptId, bindingId, target, source: sourceDigest, environment: environmentDigest },
-    });
+    if (targetWaits) setTarget();
     p.finishV2(id, {
       schema: 2,
       domain: "engineering",
@@ -850,6 +927,30 @@ async function calibration(
       ],
     });
     return { attemptId, report };
+  } catch (error) {
+    if (!requested) throw error;
+    const cancelled = running.getStore()?.controller.signal.aborted;
+    const { code, message } = cancelled
+      ? { code: "INVALID_REQUEST" as const, message: "Cancelled by client request" }
+      : failureOf(error);
+    try {
+      // Under the ID of the request, where its result would be: a repeat gets the same answer.
+      p.commit({
+        type: "AttemptTerminal",
+        requestId: id,
+        data: {
+          attempt: attemptId,
+          outcome: cancelled ? "cancelled" : "failed",
+          exitCode: null,
+          signal: null,
+          reason: message,
+          code,
+        },
+      });
+    } catch {
+      // The journal cannot be written, or the project is closed. The next opening ends the run as unknown.
+    }
+    throw new ServiceError(code, message);
   } finally {
     await fp.rm(out, { force: true });
   }
@@ -858,7 +959,12 @@ export async function rerunCalibration(p: Project, attemptId: string, id: string
   return dataRpc(p, "science.calibration.run", { ...p.evidence(attemptId).input, rerun: attemptId }, id);
 }
 export async function sampleCalibration(p: Project) {
-  if (p.results.has("CAL1")) return;
+  // An attempt that failed or was cut short keeps its ID, so the next one gets another.
+  let attemptId = "CAL1";
+  for (let n = 2; p.jobs.has(attemptId); n++) {
+    if (p.results.has(attemptId)) return;
+    attemptId = "CAL1-" + n;
+  }
   const file = path.join(p.dir, uid() + ".csv");
   let seed = 6303;
   const rand = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) + 1) / 4294967297;
@@ -903,9 +1009,9 @@ export async function sampleCalibration(p: Project) {
         y: "K",
         sigma: "sigma",
         model: "quadratic",
-        attemptId: "CAL1",
+        attemptId,
       },
-      "sample-cal1",
+      "sample-" + attemptId.toLowerCase(),
     );
   } finally {
     fs.rmSync(file, { force: true });

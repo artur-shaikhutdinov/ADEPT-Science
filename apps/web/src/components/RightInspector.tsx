@@ -143,6 +143,7 @@ function localizeReviewStatus(locale: Locale, value?: string | null): string {
   if (v === "pending") return translate(locale, "inspector.statusPending");
   if (v === "complete") return translate(locale, "inspector.statusComplete");
   if (v === "incomplete") return translate(locale, "inspector.statusIncomplete");
+  if (v === "failed") return translate(locale, "inspector.statusFailed");
   return value || "";
 }
 

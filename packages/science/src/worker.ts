@@ -49,6 +49,18 @@ for line in sys.stdin:
     sys.stdout.flush()
 `;
 
+/**
+ * Runs each of the files once in one process, with a line of the input for each. So `science_worker.py` states the versions
+ * of the very process in which the file after it calculates, and neither of them has to change: see above.
+ */
+export const REQUEST_PER_FILE = `
+import io, runpy, sys
+for file, line in zip(sys.argv[1:], sys.stdin):
+    sys.stdin = io.StringIO(line)
+    runpy.run_path(file, run_name='__main__')
+    sys.stdout.flush()
+`;
+
 export class ScienceWorkerClient {
   readonly pythonBin: string;
   readonly workerPath: string;
