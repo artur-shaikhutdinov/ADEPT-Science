@@ -21,16 +21,48 @@ import type { RpcReqFrame, RpcResFrame } from "../packages/contracts/src/index.t
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
-export async function until<T>(read: () => Promise<T>, matches: (value: T) => boolean, label: string): Promise<T> {
+type Wait<T> = {
+  /** How long to wait, and with `progress` how long without any. */
+  ms: number;
+  /** What changes while the work goes on. */
+  progress?: (value: T) => unknown;
+  /** The limit for all of it. */
+  maxMs?: number;
+};
+
+export async function until<T>(
+  read: () => Promise<T>,
+  matches: (value: T) => boolean,
+  label: string,
+  { ms, progress, maxMs = ms }: Wait<T> = { ms: 30_000 },
+): Promise<T> {
   let last: T | undefined;
-  const end = Date.now() + 30000;
-  while (Date.now() < end) {
+  let seen: unknown;
+  const start = Date.now();
+  let since = start;
+  while (Date.now() < Math.min(since + ms, start + maxMs)) {
     last = await read();
     if (matches(last)) return last;
+    const now = progress?.(last);
+    if (now !== seen) {
+      seen = now;
+      since = Date.now();
+    }
     await pause(30);
   }
-  throw Error(label + " timed out. Last observation: " + JSON.stringify(last));
+  const waited = Math.round((Date.now() - start) / 1000);
+  throw Error(`${label} timed out after ${waited} s. Last observation: ${JSON.stringify(last)}`);
 }
+
+/**
+ * The oscillator sample starts Python six times, which takes 30 s and more on a busy computer. The app names each step, so
+ * wait as long as the steps go on. The host ends a Python that needs more than 60 s; its error comes before this limit.
+ */
+export const OSCILLATOR_SAMPLE: Wait<{ sampleAnnounce: string | null }> = {
+  ms: 70_000,
+  progress: s => s.sampleAnnounce,
+  maxMs: 180_000,
+};
 
 export async function cli(
   hostDir: string,
@@ -153,7 +185,8 @@ export async function desktop(
 
   return {
     run,
-    state: (matches: (s: any) => boolean, label: string) => until(() => run("read"), matches, label),
+    state: (matches: (s: any) => boolean, label: string, wait?: Wait<any>) =>
+      until(() => run("read"), matches, label, wait),
     async close() {
       if (child.exitCode === null && child.signalCode === null) {
         try {

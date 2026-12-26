@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { desktop, hostCall, removeTestDir } from "./desktop-fixture.ts";
+import { desktop, hostCall, OSCILLATOR_SAMPLE, removeTestDir } from "./desktop-fixture.ts";
 import { ensureHost, readHostConnectionInfo } from "../apps/server/src/index.ts";
 
 type Card = { disabled: boolean | null; busy: boolean; stage: string | null; reason: string | null };
@@ -94,7 +94,7 @@ try {
     await win.run("click", "btn-scientific-actions");
     // 3. The user moves on while it builds: switching to another project leaves the sample to finish in the background.
     await clickRow("project-select-" + manuscriptProject);
-    const background = await win.state(s => s.sampleReadyNotice, "sample ready in the background");
+    const background = await win.state(s => s.sampleReadyNotice, "sample ready in the background", OSCILLATOR_SAMPLE);
     assert.equal(background.activeProject, manuscriptProject, "the sample did not take the window back");
     assert.ok(
       background.status.some((t: string) => t.includes("The sample project is ready")),

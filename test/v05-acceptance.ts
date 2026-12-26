@@ -7,7 +7,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall, removeTestDir, seedLegacyStorage } from "./desktop-fixture.ts";
+import { cli, desktop, hostCall, OSCILLATOR_SAMPLE, removeTestDir, seedLegacyStorage } from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
 const hostDir = path.join(tmp, "host");
@@ -315,6 +315,7 @@ try {
     await win.state(
       s => s.composerReady && s.cards === 4 && s.canAccept,
       "oscillator R1/R2/unit-error committed in isolated sample",
+      OSCILLATOR_SAMPLE,
     );
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
