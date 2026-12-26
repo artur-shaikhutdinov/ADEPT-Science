@@ -1,6 +1,7 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
 import { translate, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
+import { exportErrorText } from "../../lib/exportError.ts";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
@@ -654,8 +655,9 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         bom: !!q.bom,
         separator: q.sep || ",",
       });
+      patch({ error: "" });
     } catch (e) {
-      patch({ error: e.message });
+      patch({ error: exportErrorText(t, e) });
     }
   };
   return (
@@ -1133,7 +1135,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
       });
       setExportError("");
     } catch (e) {
-      setExportError(e.message);
+      setExportError(exportErrorText(t, e));
     }
   };
   return (

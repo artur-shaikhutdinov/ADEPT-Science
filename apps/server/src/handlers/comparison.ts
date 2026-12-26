@@ -10,7 +10,7 @@ import {
   storeSnapshot,
   type ComparisonReport,
 } from "../comparisonSnapshot.ts";
-import { compareTables, dataRpc, prepareComparison, source as tableSource } from "../data.ts";
+import { compareTables, dataRpc, prepareComparison, source as tableSource, sourceKind } from "../data.ts";
 import { refreshComparisonSide, snapshotEvidence } from "../paper.ts";
 import type { RpcParams } from "../rpc-params.ts";
 import type { ProjectHost, ProjectRuntime, UnmappedCall, UnmappedHandlers } from "./shared.ts";
@@ -54,9 +54,11 @@ export function comparisonHandlers(host: ComparisonHost) {
       if (project.projectId !== ref.projectId) throw new ServiceError("PROJECT_MISMATCH", "Use project ID");
       return project;
     });
+    // From here on only `refs` counts, not `p.refs`: those of a snapshot have lost the fields that its schema does not know.
+    const kinds = refs.map(sourceKind);
     const sides = projects.map((project, i): CompareSide | null => {
       const ref = refs[i];
-      if (ref.datasetId) return null;
+      if (kinds[i] === "dataset") return null;
       const m = project.results.get(ref.attemptId);
       const artifact = m?.artifacts.find(a => a.artifactId === ref.artifactId && a.digest === ref.digest);
       if (!m || !artifact || ref.inputRevision !== m.attempt.inputRevision)
@@ -72,13 +74,14 @@ export function comparisonHandlers(host: ComparisonHost) {
       }
     // Every side is set now: the loop above filled in each dataset.
     const present = sides.filter(s => s !== null);
-    const identity = (ref: RpcParams) =>
+    const identity = (ref: RpcParams, i: number) =>
       JSON.stringify(
-        ref.datasetId
+        kinds[i] === "dataset"
           ? [ref.projectId, "dataset", ref.datasetId, ref.revision]
           : [ref.projectId, "artifact", ref.attemptId, ref.artifactId],
       );
-    if (identity(refs[0]) === identity(refs[1])) throw new ServiceError("INVALID_REQUEST", "Select distinct resources");
+    if (identity(refs[0], 0) === identity(refs[1], 1))
+      throw new ServiceError("INVALID_REQUEST", "Select distinct resources");
     const [a, b] = present.map(s => s.artifact);
     const blocker = comparisonBlocker(present.map(s => s.status));
     const allowed = !blocker;
@@ -124,12 +127,12 @@ export function comparisonHandlers(host: ComparisonHost) {
       report.query = { seriesId, x, y, confirmAxes: true, keys: [pair("x", x)], columns: [pair("y", y)] };
       report.seriesDigest = fig.seriesDigest;
       report.axes = [fig.xAxis, fig.yAxis];
-      report.table = await prepareComparison(owner, projects, { ...p, query: report.query });
+      report.table = await prepareComparison(owner, projects, { ...p, refs, query: report.query });
     }
     if (a.kind === "table" && b.kind === "table" && allowed && p.query) {
       report.columns = [a.columns, b.columns];
       report.query = p.query;
-      report.table = await prepareComparison(owner, projects, p);
+      report.table = await prepareComparison(owner, projects, { ...p, refs });
     }
     if (input) {
       try {

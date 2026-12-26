@@ -88,6 +88,28 @@ async function copy(src: string, dest: string) {
   await fp.mkdir(path.dirname(dest), { recursive: true });
   return hash(src, dest);
 }
+// exportErrorText() in the window reads the name from this message.
+const inTheWay = (file: string) => invalid("File exists: " + path.basename(file));
+/** Removes a file that the host has made itself. If that fails, the result of the command is still the one to report. */
+const discard = (file: string) => fp.rm(file, { force: true }).catch(() => {});
+/**
+ * Gives finished files their names, all of them or none. A name that is taken is refused: a rename would replace that
+ * file. Each pair is the temporary file, which stays, and the name.
+ */
+async function placeNew(files: [temp: string, dest: string][]) {
+  const placed: string[] = [];
+  try {
+    for (const [temp, dest] of files) {
+      // Not every file system has hard links, for example exFAT.
+      await fp.link(temp, dest).catch(() => fp.copyFile(temp, dest, fs.constants.COPYFILE_EXCL));
+      placed.push(dest);
+    }
+  } catch (error) {
+    for (const file of placed) await discard(file);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") inTheWay(files[placed.length][1]);
+    throw error;
+  }
+}
 export async function publish(p: Project, src: string, packaged = true) {
   const tmp = path.join(p.dir, uid() + ".part");
   try {
@@ -221,9 +243,10 @@ function history(p: Project): DatasetRecord[] {
 }
 // `s` is the client's reference to a table: { attemptId, artifactId, digest } or { datasetId, revision, digest }.
 export function source(p: Project, s: unknown): TableSource {
-  const attemptId = field(s, "attemptId");
-  if (attemptId) {
-    const a = p.results.get(String(attemptId))?.artifacts.find(a => a.artifactId === field(s, "artifactId"));
+  if (sourceKind(s) === "artifact") {
+    const a = p.results
+      .get(String(field(s, "attemptId")))
+      ?.artifacts.find(a => a.artifactId === field(s, "artifactId"));
     if (a?.kind !== "table" || a.digest !== field(s, "digest")) invalid("Unknown table");
     return { ...a, packaged: true, options: { format: a.format } };
   }
@@ -233,6 +256,16 @@ export function source(p: Project, s: unknown): TableSource {
   );
   if (!d) invalid("Unknown dataset revision");
   return d;
+}
+/**
+ * What a client's reference names: an artifact of a result by `attemptId`, or a revision of a dataset by `datasetId`. Only
+ * a result has checks and objections, so who judges a reference and who reads it must both ask here. One that names both
+ * is refused: the window never sends such a reference, and whichever half counted, the client could mean the other one.
+ */
+export function sourceKind(ref: unknown): "artifact" | "dataset" {
+  const artifact = Boolean(field(ref, "attemptId"));
+  if (artifact && field(ref, "datasetId")) invalid("Name a result or a dataset, not both");
+  return artifact ? "artifact" : "dataset";
 }
 async function indexArgs(p: Project, d: TableSource, verify = false) {
   const dir = path.join(p.dir, "indexes");
@@ -341,6 +374,61 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   });
   return data;
 }
+// The inputs of a calibration, as its run keeps them. A field that is left out is the same as its default value.
+const calibrationInputs = (q: RpcParams) => ({
+  source: q.source,
+  x: q.x,
+  y: q.y,
+  sigma: q.sigma || null,
+  filters: q.filters || [],
+  search: q.search || "",
+  any: !!q.any,
+  model: q.model,
+  block: !!q.block,
+});
+// Without a name of its own an attempt gets one from its request, so that a repeat of the request means the same attempt.
+const calibrationAttempt = (q: RpcParams, id: string): string => q.rerun || q.attemptId || "CAL-" + id.slice(0, 8);
+/** What a calibration request asks for, as one text: equal requests have the same one. */
+const calibrationKey = (rerun: boolean, attemptId: string, inputs: string) => canonical([rerun, attemptId, inputs]);
+type CalibrationAnswer = { key: string | null; answer: RpcResult };
+/** What the journal has under the ID of a calibration request. The key is null if it is no calibration. */
+function committedCalibration(p: Project, id: string): CalibrationAnswer | undefined {
+  const event = p.events.find(e => e.requestId === id);
+  if (event?.type === "ResultCommitted") {
+    const { attempt, execution, metadata } = JSON.parse(p.bytes(String(event.data.manifest)).toString());
+    if (execution?.engineId === "adept.science.calibration")
+      return {
+        key: calibrationKey(false, attempt.attemptId, attempt.inputRevision),
+        answer: { attemptId: attempt.attemptId, report: metadata.report },
+      };
+  }
+  if (event?.type === "ReproducibilityVerified") {
+    const attemptId = String(event.data.attemptId);
+    const inputs = p.results.get(attemptId)?.attempt.inputRevision;
+    if (inputs) return { key: calibrationKey(true, attemptId, inputs), answer: event.data };
+  }
+  return event && { key: null, answer: undefined };
+}
+const calibrating = new WeakMap<Project, Map<string, CalibrationAnswer>>();
+/** A request that was sent again gets the answer of the first one, also while that one is still calculated. */
+async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => Promise<RpcResult>) {
+  if (typeof id !== "string") invalid("requestId must be a string");
+  const key = calibrationKey(!!q.rerun, calibrationAttempt(q, id), digest(canonical(calibrationInputs(q))));
+  const active = calibrating.get(p) ?? new Map<string, CalibrationAnswer>();
+  calibrating.set(p, active);
+  const prior = active.get(id) ?? committedCalibration(p, id);
+  if (prior) {
+    if (prior.key !== key) throw new ServiceError("REQUEST_ID_REUSED", "The request ID belongs to another request");
+    return prior.answer;
+  }
+  const answer = start();
+  active.set(id, { key, answer });
+  try {
+    return await answer;
+  } finally {
+    active.delete(id);
+  }
+}
 // `q` is the params of the host RPC request, passed on as the client sent them (see rpc-params.ts).
 export async function dataRpc(
   p: Project,
@@ -414,8 +502,10 @@ export async function dataRpc(
     uploads.delete(q.token);
     return result;
   }
-  if (!running.getStore() && !["table.describe", "dataset.get"].includes(method))
-    return track(p, () => dataRpc(p, method, q, id, local));
+  if (!running.getStore() && !["table.describe", "dataset.get"].includes(method)) {
+    const start = () => track(p, () => dataRpc(p, method, q, id, local));
+    return method === "science.calibration.run" ? calibrateOnce(p, q, id, start) : start();
+  }
   const d = source(p, q.source);
   if (method === "science.calibration.run" && q.rerun) {
     const result = p.results.get(q.rerun);
@@ -457,12 +547,16 @@ export async function dataRpc(
   if (method === "data.export") {
     if (!local || !q.dest) invalid("Local output required");
     const dest = path.resolve(q.dest);
-    if (fs.existsSync(dest)) invalid("Destination exists");
-    if (q.rawBytes === true) {
-      if (Array.isArray(args.file)) {
-        const temp = dest + "." + uid() + ".tmp";
-        const digest = createHash("sha256");
-        try {
+    const raw = q.rawBytes === true;
+    const provenance = dest + ".provenance.json";
+    for (const file of raw ? [dest] : [dest, provenance]) if (fs.existsSync(file)) inTheWay(file);
+    const temp = dest + "." + uid() + ".tmp";
+    const provenanceTemp = temp + ".json";
+    try {
+      if (raw) {
+        let sha: string;
+        if (Array.isArray(args.file)) {
+          const digest = createHash("sha256");
           const stream = await fp.open(temp, "wx");
           try {
             for (const part of args.file)
@@ -474,32 +568,29 @@ export async function dataRpc(
           } finally {
             await stream.close();
           }
-          await fp.rename(temp, dest);
-          return { digest: digest.digest("hex") };
-        } finally {
-          await fp.rm(temp, { force: true });
+          sha = digest.digest("hex");
+        } else {
+          sha = await copy(args.file, temp);
+          if (sha !== d.digest) invalid("Changed during export");
         }
+        await placeNew([[temp, dest]]);
+        return { digest: sha };
       }
-      const sha = await copy(args.file, dest);
-      if (sha !== d.digest) {
-        await fp.unlink(dest);
-        invalid("Changed during export");
-      }
-      return { digest: sha };
-    }
-    const temp = dest + "." + uid() + ".tmp";
-    try {
       const result = await run<{ rows: number }>(p, { ...args, query: q, action: method, out: temp });
       const sha = await hash(temp);
-      await fp.rename(temp, dest);
-      fs.writeFileSync(
-        dest + ".provenance.json",
+      await fp.writeFile(
+        provenanceTemp,
         JSON.stringify({ source: q.source, sha, rows: result.rows, query: { ...q, dest: undefined } }),
         { flag: "wx" },
       );
+      // The provenance first: if the host ends between the two, no table is left that looks complete without it.
+      await placeNew([
+        [provenanceTemp, provenance],
+        [temp, dest],
+      ]);
       return result;
     } finally {
-      await fp.rm(temp, { force: true });
+      for (const file of [temp, provenanceTemp]) await discard(file);
     }
   }
   return run(p, { ...args, query: q, action: method });
@@ -536,7 +627,11 @@ async function calibration(
 ) {
   if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
   const orig = q.rerun ? p.results.get(q.rerun) : null;
-  const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
+  const attemptId = calibrationAttempt(q, id);
+  const checkFree = () => {
+    if (!orig && p.jobs.has(attemptId)) invalid("Attempt already exists");
+  };
+  checkFree();
   const sourceDigest = p.put(fs.readFileSync(script)),
     environmentDigest = p.json(await worker.environment());
   const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
@@ -569,20 +664,10 @@ async function calibration(
       p.recordReproducibilityVerification(id, record);
       return record;
     }
-    if (p.jobs.has(attemptId)) invalid("Attempt already exists");
+    // Another run may have taken the ID while Python worked.
+    checkFree();
     const bindingId = "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
-    const cfg = {
-      source: q.source,
-      x: q.x,
-      y: q.y,
-      sigma: q.sigma || null,
-      filters: q.filters || [],
-      search: q.search || "",
-      any: !!q.any,
-      model: q.model,
-      block: !!q.block,
-    };
-    const target = p.json(cfg);
+    const target = p.json(calibrationInputs(q));
     const stored = await storeObservations(p, out, report.n);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" } as const;
     const axis = (id: string, unit: string) => {
@@ -945,7 +1030,10 @@ export async function prepareComparison(owner: Project, projects: Project[], q: 
   const refs = q.refs;
   const descriptors = projects.map((p, i): SeriesSource | TableSource => {
     const ref = refs[i];
-    const a = p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId);
+    const a =
+      sourceKind(ref) === "artifact"
+        ? p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId)
+        : undefined;
     if (a?.kind === "figure" && a.digest === ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
       return {
         seriesFile: cas(p, a.seriesDigest),
