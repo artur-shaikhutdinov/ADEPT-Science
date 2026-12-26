@@ -135,6 +135,8 @@ async function queryCodexAppServerModels(
       }
     };
     child.on("error", () => finish(null));
+    // An agent can close its input early. The timeout or the close handler finishes it.
+    child.stdin?.on("error", () => {});
     child.on("close", () => finish(null));
     rl.on("line", line => {
       try {
@@ -350,6 +352,8 @@ async function queryAcpModels(
     child.on("error", err =>
       finish(defaultOnly(profile, "default_only", `Failed to launch ${profile.name}: ${err.message}`)),
     );
+    // An agent can close its input early. The timeout or the close handler finishes it.
+    child.stdin?.on("error", () => {});
     child.on("close", () =>
       finish(defaultOnly(profile, "default_only", stderrBuf.trim() ? stderrBuf.trim().slice(0, 240) : undefined)),
     );

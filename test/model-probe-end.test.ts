@@ -14,7 +14,8 @@ import { BUILTIN_HARNESS_PROFILES, discoverHarnessModels } from "../packages/har
 type Agent = { pid: number; parent: number; connected: boolean };
 
 // An agent that gives its models over ACP and Codex, but ends neither with its input nor, on Linux and macOS, with a
-// SIGTERM. Before anything else it connects to the test. In the mode `silent` it answers nothing.
+// SIGTERM. Before anything else it connects to the test. In the mode `silent` it answers nothing; in the mode `deaf` it
+// closes its input, answers once and quits a moment later.
 const AGENT = `
 import fs from "node:fs";
 import net from "node:net";
@@ -30,6 +31,12 @@ await once(test, "data");
 createInterface({ input: process.stdin }).on("line", line => {
   const { id, method } = JSON.parse(line);
   if (id == null || mode === "silent") return;
+  if (mode === "deaf") {
+    // On Windows it still reads the next line.
+    if (id !== 1) return;
+    fs.closeSync(0);
+    setTimeout(() => process.exit(), 300);
+  }
   const result =
     method === "session/new" ? { models: { availableModels: [{ modelId: "m1", name: "One" }] } }
     : method === "model/list" ? { data: [{ id: "m1", displayName: "One" }] }
@@ -38,7 +45,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 });
 `;
 
-async function setup(t: TestContext, protocol: "acp" | "codex", mode: "answers" | "silent") {
+async function setup(t: TestContext, protocol: "acp" | "codex", mode: "answers" | "silent" | "deaf") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-model-probe-"));
   // The system closes the connection of an agent that has ended. Its process ID alone can belong to another one by then.
   const agents: Agent[] = [];
@@ -107,6 +114,15 @@ for (const protocol of ["acp", "codex"] as const) {
     assert.deepEqual(alive(), []);
     assert.equal(agents.length, 1);
     assert.deepEqual([status, models.map(m => m.id)], [protocol === "acp" ? "timeout" : "default_only", [""]]);
+  });
+
+  // On Linux and macOS the next line that the host writes breaks the pipe. Unhandled, this error would end the host.
+  test(`${protocol}: an agent that closes its input early gives no models and does no harm`, async t => {
+    const { agents, alive, discover } = await setup(t, protocol, "deaf");
+    const { status, models } = await discover();
+    assert.deepEqual(alive(), []);
+    assert.equal(agents.length, 1);
+    assert.deepEqual([status, models.map(m => m.id)], ["default_only", [""]]);
   });
 
   test(`${protocol}: the models are there once, even if the agent cannot be ended`, async t => {
