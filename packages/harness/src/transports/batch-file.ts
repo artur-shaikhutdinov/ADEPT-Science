@@ -19,6 +19,9 @@ const NOT_IN_PATH = /[&^]/;
 /** cmd.exe takes no longer command line. */
 const MAX_COMMAND_LINE = 8191;
 
+/** A program of Windows with its full path: by its name alone, one in the current folder would be taken. */
+export const systemProgram = (name: string) => path.join(process.env.SystemRoot || "C:\\Windows", "System32", name);
+
 export const isBatchFile = (executable: string) => process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
 
 function refuse(executable: string, unsafe: UnsafeStart, why: string): never {
@@ -57,8 +60,7 @@ export function batchFileCommand(executable: string, args: readonly string[]) {
     refuse(executable, { reason: "length", executable }, "its arguments are too long");
   }
   return {
-    // With its full path: by its name alone, a cmd.exe in the folder of the project would be taken.
-    command: path.join(process.env.SystemRoot || "C:\\Windows", "System32\\cmd.exe"),
+    command: systemProgram("cmd.exe"),
     // Without AutoRun and delayed expansion, with extensions (for `%cd:~,%`). With /s only the outer quotes are removed.
     args: ["/d", "/e:on", "/v:off", "/s", "/c", `"${line}"`],
     windowsVerbatimArguments: true,

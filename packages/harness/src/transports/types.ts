@@ -1,6 +1,5 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import path from "node:path";
 import { promisify } from "node:util";
 import type {
   ApprovalDecision,
@@ -12,7 +11,7 @@ import type {
   ToolKind,
   TurnOutcome,
 } from "../../../contracts/src/index.ts";
-import { batchFileCommand, isBatchFile } from "./batch-file.ts";
+import { batchFileCommand, isBatchFile, systemProgram } from "./batch-file.ts";
 
 export type TransportStartOptions = {
   mcpServers?: McpServerConfig[];
@@ -113,49 +112,54 @@ export function canonicalModelMatches(requested: string, reported: string): bool
   return false;
 }
 
-/** Starts an agent. Throws if it is a batch file and an argument would not arrive as it is; a prompt is never one. */
+/** With this variable, whatever its value, Windows and Node look for a program only in PATH. Its name ignores case. */
+const NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath";
+
+/**
+ * An agent works in the folder of the project, and there Windows looks first for a program that is started by its name:
+ * for the `node` in a batch file of npm, or for git. So a project could run a program as soon as an agent starts in it.
+ * The user cannot switch this off: another spelling of the name would hide this one.
+ */
+function withoutCurrentFolder(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "win32") return env;
+  const others = Object.entries(env).filter(([name]) => name.toLowerCase() !== NO_CURRENT_FOLDER.toLowerCase());
+  return { ...Object.fromEntries(others), [NO_CURRENT_FOLDER]: "1" };
+}
+
+/**
+ * How to start an agent, for `spawn` and `spawnSync`: every start goes through here. Throws if it is a batch file and an
+ * argument would not arrive as it is; a prompt is never one.
+ */
+export function harnessCommand(executable: string, args: string[], env: NodeJS.ProcessEnv) {
+  const isNodeScript = /\.(mjs|js|ts)$/.test(executable);
+  const start = isBatchFile(executable)
+    ? batchFileCommand(executable, args)
+    : isNodeScript
+      ? { command: process.execPath, args: [executable, ...args] }
+      : { command: executable, args };
+  return {
+    command: start.command,
+    args: start.args,
+    options: {
+      env: withoutCurrentFolder(start.command === process.execPath ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env),
+      windowsHide: true,
+      windowsVerbatimArguments: "windowsVerbatimArguments" in start,
+    },
+  };
+}
+
+/** Starts an agent. Throws where `harnessCommand` does. */
 export function spawnHarnessProcess(
   executable: string,
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): ChildProcess {
-  const isNodeScript = executable.endsWith(".mjs") || executable.endsWith(".js") || executable.endsWith(".ts");
-  if (isNodeScript) {
-    return spawn(process.execPath, [executable, ...args], {
-      cwd,
-      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-  }
-  if (executable === process.execPath) {
-    return spawn(executable, args, {
-      cwd,
-      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-  }
-  if (isBatchFile(executable)) {
-    const { command, args: cmdArgs, windowsVerbatimArguments } = batchFileCommand(executable, args);
-    const from = Date.now();
-    const child = spawn(command, cmdArgs, {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      windowsVerbatimArguments,
-    });
-    child.once("exit", () => cmdLives.set(child, { from, to: Date.now() }));
-    return child;
-  }
-  return spawn(executable, args, {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  const start = harnessCommand(executable, args, env);
+  const from = Date.now();
+  const child = spawn(start.command, start.args, { ...start.options, cwd, stdio: ["pipe", "pipe", "pipe"] });
+  if (isBatchFile(executable)) child.once("exit", () => cmdLives.set(child, { from, to: Date.now() }));
+  return child;
 }
 
 /** From when to when a cmd.exe with an agent has lived. Until Node reports its end, Windows gives its PID to no other. */
@@ -178,10 +182,7 @@ async function endOrphans(cmd: ChildProcess): Promise<void> {
     `$created -ge ${time(life.from - CLOCK_TOLERANCE_MS)} -and ` +
     `$created -le ${time(life.to + CLOCK_TOLERANCE_MS)} } | ` +
     "ForEach-Object { taskkill /T /F /PID $_.ProcessId }";
-  const powershell = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-  );
+  const powershell = systemProgram("WindowsPowerShell\\v1.0\\powershell.exe");
   await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", command], {
     timeout: 15_000,
     windowsHide: true,
@@ -219,7 +220,7 @@ export async function stopHarnessProcess(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) break;
     if (process.platform === "win32" && child.pid) {
       try {
-        spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+        spawnSync(systemProgram("taskkill.exe"), ["/T", "/F", "/PID", String(child.pid)], {
           stdio: "ignore",
           timeout: 2000,
           windowsHide: true,
