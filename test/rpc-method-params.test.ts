@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ApprovalHistoryItem, RpcMethod, ServiceError } from "../packages/contracts/src/index.ts";
+import { InMemoryKeychainBackend } from "../packages/harness/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, seedPlans, seedResults, seedTurn, STEPS, type Meta, type TestContext } from "./rpc-fixture.ts";
 
@@ -270,16 +271,18 @@ const outside = (name: string, min: number, max: number): [string, unknown][] =>
 type InvalidRow = [label: string, params: unknown, message: RegExp, meta?: Meta];
 type InvalidContext = { root: string; fresh: string; projectId: string; target: string };
 
+const NO_OBJECT: InvalidRow[] = [
+  ["params are a string", "x", /params must be an object/],
+  ["params are an array", [], /params must be an object/],
+];
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
  * `fresh` is a directory that does not exist. A method in the map without rows does not compile.
  */
 const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
-  "host.projects.list": () => [
-    ["params are a string", "x", /params must be an object/],
-    ["params are an array", [], /params must be an object/],
-  ],
+  "host.projects.list": () => NO_OBJECT,
   "host.projects.open": ({ root, fresh }) => [
     ["params are an array", [root], /params must be an object/],
     ["no root", {}, /root path is required/],
@@ -295,6 +298,54 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no project", {}, /projectId is required/],
     ["project", { projectId: [projectId] }, /projectId is required/],
     ["project in meta", { projectId }, /projectId is required/, { projectId: 5 }],
+  ],
+  "host.config.get": () => NO_OBJECT,
+  "host.config.update": () => {
+    const message = /Invalid host configuration patch/;
+    const grant = { envRefs: ["A_KEY"], executableDigest: null, grantedAt: "x" };
+    return [
+      ...NO_OBJECT,
+      ["reviewerHarness", { patch: { reviewerHarness: null } }, message],
+      ["flat", { reviewerHarness: 5 }, message],
+      ["full as the default", { patch: { defaultPermissionMode: "full" } }, /'full' cannot be set/],
+      ["a ceiling in a list", { patch: { maxPermissionCeiling: ["full"] } }, message],
+      ["requirePlanGateForMutating", { patch: { requirePlanGateForMutating: "false" } }, message],
+      ["languages", { patch: { languages: { ui: "de" } } }, message],
+      ["a model", { patch: { profileModelDefaults: { kimi: { enabled: 1 } } } }, message],
+      ["a key", { patch: { profileCredentialGrants: { "acp:x": { ...grant, envRefs: ["A=1"] } } } }, message],
+      ["a digest", { patch: { profileCredentialGrants: { "acp:x": { ...grant, argumentsDigest: "x" } } } }, message],
+    ];
+  },
+  "host.config.migrateLocalStorage": () => [
+    ...NO_OBJECT,
+    ["reviewerHarness", { reviewerHarness: 5 }, /reviewerHarness must be a string/],
+    ["a long reviewerHarness", { reviewerHarness: "x".repeat(129) }, /Invalid localStorage migration payload/],
+    ["reviewerModelPin", { reviewerModelPin: ["m"] }, /reviewerModelPin must be a string/],
+    ["uiLang", { uiLang: 5 }, /uiLang must be a string/],
+    ["agentLang", { agentLang: 5 }, /agentLang must be a string/],
+    ["manuscriptLang", { manuscriptLang: 5 }, /manuscriptLang must be a string/],
+    ["languages", { languages: "ru" }, /languages must be an object/],
+    ["a language", { languages: { ui: ["ru"] } }, /languages.ui must be a string/],
+  ],
+  "host.config.subscribe": () => NO_OBJECT,
+  "host.config.unsubscribe": () => [...NO_OBJECT, ["streamId", { streamId: 5 }, /streamId must be a string/]],
+  "keychain.status": () => NO_OBJECT,
+  "keychain.setLocal": () => {
+    const valid = { envRef: "A_KEY", value: "v" };
+    return [
+      ...NO_OBJECT,
+      ["no name", { ...valid, envRef: undefined }, /envRef must be the name of an environment variable/],
+      ["envRef", { ...valid, envRef: ["A_KEY"] }, /envRef must be the name of an environment variable/],
+      ["envRef is no name", { ...valid, envRef: "A=1" }, /envRef must be the name of an environment variable/],
+      ["no value", { ...valid, value: undefined }, /Secret value must be non-empty/],
+      ["value", { ...valid, value: ["v"] }, /Secret value must be non-empty/],
+      ["blank value", { ...valid, value: " " }, /Secret value must be non-empty/],
+    ];
+  },
+  "keychain.deleteLocal": () => [
+    ...NO_OBJECT,
+    ["no name", {}, /envRef must be the name of an environment variable/],
+    ["envRef", { envRef: ["A_KEY"] }, /envRef must be the name of an environment variable/],
   ],
   "harness.approval.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
@@ -546,11 +597,13 @@ function tree(dir: string): string[] {
 }
 
 test("invalid params of every method in the map are refused before any side effect", async t => {
-  const { base, root, projectId, send, journal } = await rpcHost(t, project => {
+  const seed = (project: Project) => {
     seedApprovals(project);
     seedPlans(project);
     seedResults(project);
-  });
+  };
+  const keychain = new InMemoryKeychainBackend();
+  const { base, root, projectId, send, journal } = await rpcHost(t, seed, {}, { keychain });
   const { target } = await send("project.inspect", {}, { projectId });
   fs.writeFileSync(path.join(root, "a.py"), "print(1)\n");
   const started: string[] = [];
@@ -578,6 +631,7 @@ test("invalid params of every method in the map are refused before any side effe
       assert.deepEqual(journal(), events, `${name}: no journal entry`);
       assert.deepEqual(tree(base), files, `${name}: no file written`);
       assert.deepEqual(started, [], `${name}: no process started`);
+      assert.deepEqual(keychain.listRefs(), [], `${name}: no key stored`);
     }
   }
   assert.deepEqual(await send("host.projects.list", {}), projects, "the same projects are open");

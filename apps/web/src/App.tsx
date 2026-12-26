@@ -12,8 +12,8 @@ import {
   type HarnessModelsResult,
   type HarnessProfile,
   type HostConfig,
+  type HostConfigPatch,
   type HostConfigProblem,
-  type HostConfigSubscribeResult,
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
@@ -539,7 +539,7 @@ function AppInner() {
   const loadKeychain = React.useCallback(
     async (client: WsTransportClient) => {
       const asked = answers.ask();
-      const status = await client.request<KeychainStatus>("keychain.status");
+      const status = await client.request("keychain.status");
       if (answers.takes("keychain", asked)) setKeychainStatus(status);
     },
     [answers],
@@ -1290,7 +1290,7 @@ function AppInner() {
             client.request<InboxState>("host.inbox.subscribe"),
             client.request("project.notebook").catch(() => []),
             client
-              .request<HostConfigSubscribeResult>("host.config.subscribe")
+              .request("host.config.subscribe")
               .then(sub => {
                 // Now, not after the slower answers: until then the composer does not know the ceiling.
                 applyHostConfig(sub.config, connection);
@@ -1314,14 +1314,11 @@ function AppInner() {
                 const legacyRev = window.localStorage.getItem("adept.reviewerHarness");
                 const legacyPin = window.localStorage.getItem("adept.reviewerModelPin");
                 if (legacyRev || legacyPin) {
-                  const mig = await client.request<{ migrated: boolean; config: HostConfig }>(
-                    "host.config.migrateLocalStorage",
-                    {
-                      ...(legacyRev ? { reviewerHarness: legacyRev } : {}),
-                      ...(legacyPin !== null ? { reviewerModelPin: legacyPin || null } : {}),
-                    },
-                  );
-                  if (mig?.config) applyHostConfig(mig.config, connection);
+                  const { config } = await client.request("host.config.migrateLocalStorage", {
+                    ...(legacyRev ? { reviewerHarness: legacyRev } : {}),
+                    ...(legacyPin !== null ? { reviewerModelPin: legacyPin || null } : {}),
+                  });
+                  applyHostConfig(config, connection);
                 }
                 window.localStorage.removeItem("adept.reviewerHarness");
                 window.localStorage.removeItem("adept.reviewerModelPin");
@@ -2483,11 +2480,11 @@ function AppInner() {
   }, [loadDiagnostics]);
 
   const handleUpdateHostConfig = React.useCallback(
-    async (patch: Record<string, unknown>) => {
+    async (patch: HostConfigPatch) => {
       const client = clientRef.current;
       if (!client) return;
       const rev = hostConfigRef.current?.meta.revision;
-      const updated = await client.request<HostConfig>("host.config.update", {
+      const updated = await client.request("host.config.update", {
         patch,
         ...(typeof rev === "number" ? { expectedRevision: rev } : {}),
       });
@@ -2497,7 +2494,7 @@ function AppInner() {
   );
 
   const handleUpdateSecurityPolicy = React.useCallback(
-    async (patch: Record<string, unknown>) => {
+    async (patch: HostConfigPatch) => {
       if (!window.adeptDesktop?.updateSecurityPolicy) {
         throw new Error("Security policy elevation requires Desktop IPC or local CLI.");
       }

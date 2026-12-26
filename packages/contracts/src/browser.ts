@@ -2090,6 +2090,19 @@ export type ReproducibilityVerification = z.infer<typeof reproducibilityVerifica
 
 // --- V-06.2 OS Keychain, HostConfig, Permission Policies & Diagnostics ---
 
+export const ENV_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** The message never repeats the input: it may be a secret that was entered in place of the name. */
+export function validateEnvRef(envRef: unknown): string {
+  if (typeof envRef !== "string" || !ENV_REF_RE.test(envRef)) {
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "envRef must be the name of an environment variable: 1-128 letters, digits and underscores, not starting with a digit",
+    );
+  }
+  return envRef;
+}
+
 export type KeychainBackendKind =
   "windows-credman" | "macos-keychain" | "linux-secret-service" | "memory-test" | "none";
 
@@ -2198,6 +2211,20 @@ export const hostConfigSchema = z.object({
 });
 
 export type HostConfig = z.infer<typeof hostConfigSchema>;
+
+/** What `host.config.update` changes. Models and grants are added to the saved ones or replace them, by agent. */
+export type HostConfigPatch = {
+  reviewerHarness?: string;
+  reviewerModelPin?: string | null;
+  defaultPermissionMode?: "supervised" | "auto-edit" | "auto";
+  maxPermissionCeiling?: PermissionMode;
+  requirePlanGateForMutating?: boolean;
+  allowFallbackToVerifiedModel?: boolean;
+  preferredHarness?: string;
+  profileModelDefaults?: Record<string, ProfileModelDefault>;
+  profileCredentialGrants?: Record<string, ProfileCredentialGrant>;
+  languages?: Partial<HostConfig["languages"]>;
+};
 
 /**
  * Why the host started with the default settings although there was a `host-config.json`: it was invalid and is kept as

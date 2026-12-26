@@ -34,31 +34,30 @@ async function fixture(t: TestContext) {
   return { ...host, keychain, ws, overWs, config, configSubs };
 }
 
-/** What a client may send to a method without params. */
-const noParams: Row[] = [
+/** What a client may send to a method without params, and what follows from `odd` ones. */
+const noParams = (odd = "INVALID_REQUEST"): Row[] => [
   ["no params (web, CLI)", undefined, undefined, "ok"],
   ["null params", null, undefined, "ok"],
   ["empty params (CLI)", {}, undefined, "ok"],
   ["unknown fields", { projectId: 5, requestId: {}, later: true }, undefined, "ok"],
   ["a project in meta", {}, { projectId: "closed" }, "ok"],
-  ["params that are not an object", "x", undefined, "ok"],
-  ["params that are an array", [], undefined, "ok"],
+  ["params that are not an object", "x", undefined, odd],
+  ["params that are an array", [], undefined, odd],
 ];
 
 test("methods without params", async t => {
   const { check, configSubs } = await fixture(t);
-  for (const method of ["host.config.get", "keychain.status", "harness.catalog.list", "harness.diagnostics.list"]) {
-    await check(method, noParams);
-  }
-  await check("host.config.subscribe", noParams);
-  assert.equal(configSubs.size, noParams.filter(row => row[3] === "ok").length, "a refused client leaves no listener");
+  for (const method of ["host.config.get", "keychain.status"]) await check(method, noParams());
+  for (const method of ["harness.catalog.list", "harness.diagnostics.list"]) await check(method, noParams("ok"));
+  await check("host.config.subscribe", noParams());
+  assert.equal(configSubs.size, 5, "a refused client leaves no listener");
   await check("host.config.unsubscribe", [
     ["no stream", {}, undefined, "ok"],
     ["no params", undefined, undefined, "ok"],
     ["null stream", { streamId: null }, undefined, "ok"],
     ["another stream", { streamId: "none" }, undefined, "ok"],
-    ["a stream that is not a text", { streamId: 5 }, undefined, "ok"],
-    ["params that are not an object", "x", undefined, "ok"],
+    ["a stream that is not a text", { streamId: 5 }, undefined, "INVALID_REQUEST"],
+    ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
 });
 
@@ -122,7 +121,7 @@ test("host.config.update: a patch, or its fields beside each other, and what it 
     ["CLI, a text", { patch: "x" }, undefined, "ok"],
     ["CLI, a number", { patch: 5 }, undefined, "ok"],
     ["CLI, a list", { patch: [{ maxPermissionCeiling: "supervised" }] }, undefined, "ok"],
-    ["params that are not an object", "x", undefined, "ok"],
+    ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
   const { meta, ...rest } = await send("host.config.get", {});
   assert.deepEqual(meta, config.config.meta);
@@ -194,12 +193,12 @@ test("host.config.migrateLocalStorage: an older window's settings, once; what it
       { ...unchanged, languages: { ...en, agent: "ru" } },
     ],
     [{ reviewerHarness: "x".repeat(129) }, "INVALID_REQUEST"],
-    [{ reviewerHarness: 5 }, unchanged],
-    [{ reviewerModelPin: 5 }, unchanged],
-    [{ uiLang: 5 }, unchanged],
-    [{ languages: "ru" }, unchanged],
-    [{ languages: { ui: ["ru"] } }, unchanged],
-    ["x", unchanged],
+    [{ reviewerHarness: 5 }, "INVALID_REQUEST"],
+    [{ reviewerModelPin: 5 }, "INVALID_REQUEST"],
+    [{ uiLang: 5 }, "INVALID_REQUEST"],
+    [{ languages: "ru" }, "INVALID_REQUEST"],
+    [{ languages: { ui: ["ru"] } }, "INVALID_REQUEST"],
+    ["x", "INVALID_REQUEST"],
   ] as [unknown, object | string][]) {
     const label = JSON.stringify(params);
     config.config = { ...structuredClone(clean), reviewerModelPin: "pinned" };
@@ -227,18 +226,18 @@ test("keychain.setLocal and keychain.deleteLocal: a WebSocket client is refused 
     ["unknown fields", { envRef: KEY, value: " v2 ", later: 1 }, undefined, "ok"],
     ["no name", { value: "v" }, undefined, "INVALID_REQUEST"],
     ["a name that is not a text", { envRef: 5, value: "v" }, undefined, "INVALID_REQUEST"],
-    ["a name in a list", { envRef: [KEY], value: "v3" }, undefined, "ok"],
+    ["a name in a list", { envRef: [KEY], value: "v3" }, undefined, "INVALID_REQUEST"],
     ["no value", { envRef: KEY }, undefined, "INVALID_REQUEST"],
     ["a blank value", { envRef: KEY, value: " " }, undefined, "INVALID_REQUEST"],
     ["a value in a list", { envRef: KEY, value: ["v"] }, undefined, "INVALID_REQUEST"],
     ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
-  assert.equal(keychain.get(KEY), "v3");
+  assert.equal(keychain.get(KEY), " v2 ");
   await check("keychain.deleteLocal", [
     ["no name", {}, undefined, "INVALID_REQUEST"],
     ["a name with a space", { envRef: "A B" }, undefined, "INVALID_REQUEST"],
     ["a name that is not there", { envRef: "NOT_THERE" }, undefined, "ok"],
-    ["a name in a list", { envRef: ["NOT_THERE"] }, undefined, "ok"],
+    ["a name in a list", { envRef: [KEY] }, undefined, "INVALID_REQUEST"],
     ["desktop, CLI", { envRef: KEY }, undefined, "ok"],
   ]);
   assert.equal(keychain.get(KEY), null);
@@ -351,4 +350,65 @@ test("harness.conformance.run, harness.live.probe and harness.models.*: the para
     ["a number", { profileId: 5 }, undefined, "ok"],
     ["a list", { profileId: ["codex"] }, undefined, "ok"],
   ]);
+});
+
+test("a secret in the wrong field or of the wrong type is not repeated in the answer", async t => {
+  const { send, outcome, ws, keychain } = await fixture(t);
+  const secret = "sk-params-4d2f8a61";
+  const profile = { id: "acp:mine", name: "Mine", executable: "mine" };
+  const grant = { envRefs: [KEY], executableDigest: null, argumentsDigest: null, grantedAt: "x" };
+  const grants = (value: unknown) => ({ patch: { profileCredentialGrants: value } });
+  const requests: [method: string, params: unknown][] = [
+    ["keychain.setLocal", secret],
+    ["keychain.setLocal", [secret]],
+    ["keychain.setLocal", { envRef: secret, value: secret }],
+    ["keychain.setLocal", { envRef: [secret], value: "x" }],
+    ["keychain.setLocal", { envRef: { [secret]: secret }, value: "x" }],
+    ["keychain.setLocal", { envRef: KEY, value: [secret] }],
+    ["keychain.setLocal", { envRef: KEY, value: { [secret]: secret } }],
+    ["keychain.setLocal", { envRef: KEY, secret, [secret]: secret }],
+    ["keychain.setLocal", { [KEY]: secret }],
+    ["keychain.deleteLocal", { envRef: secret, value: secret }],
+    ["keychain.deleteLocal", { envRef: [secret] }],
+    ["harness.profile.register", secret],
+    ["harness.profile.register", { profile: secret }],
+    ["harness.profile.register", { profile: { ...profile, id: secret } }],
+    ["harness.profile.register", { profile: { ...profile, tier: secret } }],
+    ["harness.profile.register", { profile: { ...profile, nativeBinary: [secret] } }],
+    ["harness.profile.register", { profile: { ...profile, envRefs: secret } }],
+    ["harness.profile.register", { profile: { ...profile, envRefs: [`${KEY}=${secret}`] } }],
+    ["harness.profile.register", { profile: { ...profile, envRefs: { [KEY]: secret } } }],
+    ["harness.profile.register", { profile: { ...profile, envRefs: [{ [secret]: secret }] } }],
+    ["host.config.update", { patch: { reviewerHarness: { [secret]: secret } } }],
+    ["host.config.update", { patch: { defaultPermissionMode: secret } }],
+    ["host.config.update", { patch: { languages: { ui: secret } } }],
+    ["host.config.update", { patch: { profileModelDefaults: { [secret]: secret } } }],
+    ["host.config.update", grants(secret)],
+    ["host.config.update", grants({ [KEY]: secret })],
+    ["host.config.update", grants({ [secret]: { ...grant, envRefs: 5 } })],
+    ["host.config.update", grants({ "acp:mine": { ...grant, envRefs: [`${KEY}=${secret}`] } })],
+    ["host.config.update", grants({ "acp:mine": { ...grant, envRefs: { [KEY]: secret } } })],
+    ["host.config.update", grants({ "acp:mine": { ...grant, executableDigest: secret } })],
+    ["host.config.migrateLocalStorage", { reviewerHarness: secret.repeat(20) }],
+  ];
+  for (const [method, params] of requests) {
+    for (const [transport, answer] of [
+      ["ipc", send(method, params)],
+      ["ws", ws.request<unknown>(method, params as Record<string, unknown>)],
+    ] as const) {
+      const label = `${method} ${JSON.stringify(params)} over ${transport}`;
+      await assert.rejects(answer, (err: ServiceError) => {
+        assert.ok(!JSON.stringify(err.failure).includes("4d2f8a61"), `${label}: ${JSON.stringify(err.failure)}`);
+        return true;
+      });
+    }
+  }
+  assert.deepEqual(keychain.listRefs(), []);
+  // An unknown field is dropped, so the value of a variable beside its name goes nowhere.
+  const env = { env: { [KEY]: secret } };
+  assert.ok(
+    !JSON.stringify(await send("harness.profile.register", { profile: { ...profile, ...env } })).includes(secret),
+  );
+  assert.ok(!JSON.stringify(await send("host.config.update", { patch: env })).includes(secret));
+  assert.equal(await outcome("keychain.setLocal", { envRef: KEY, value: secret }), "ok");
 });

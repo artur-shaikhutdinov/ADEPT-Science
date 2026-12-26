@@ -311,6 +311,7 @@ export class HostServer {
       ...review.mapped,
       ...this.projectMethods.mapped,
       ...this.exec.mapped,
+      ...settings.mapped,
     };
     this.unmappedHandlers = mergeUnmapped(
       this.exec.unmapped,
@@ -319,7 +320,6 @@ export class HostServer {
       scienceHandlers(this.handlerHost).unmapped,
       this.projectMethods.unmapped,
       samples.unmapped,
-      settings.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
       harness.unmapped,
       profiles.unmapped,
@@ -951,6 +951,8 @@ export class HostServer {
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
+    const { localOnly } = rpcMethods[method];
+    if (localOnly !== undefined && call.conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", localOnly);
     // PROJECT_NOT_OPEN comes before INVALID_REQUEST: the web client keeps a review for a closed project in its outbox and
     // sends it again later, but drops one that the host calls invalid.
     if ("projectId" in rpcMethods[method].params.shape) this.requireProject(meta?.projectId ?? params?.projectId);

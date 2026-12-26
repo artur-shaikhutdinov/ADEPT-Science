@@ -113,7 +113,9 @@ test("a request that the host answers by itself is never listed as waiting", asy
   // Only a local client may raise the ceiling.
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   t.after(() => client.close());
-  await client.request("host.config.update", { maxPermissionCeiling: "full", requirePlanGateForMutating: false });
+  await client.request("host.config.update", {
+    patch: { maxPermissionCeiling: "full", requirePlanGateForMutating: false },
+  });
   await client.request("harness.profile.register", {
     profile: {
       id: "acp:approval-mock",

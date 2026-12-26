@@ -5,6 +5,7 @@ import {
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
   ServiceError,
+  validateEnvRef,
   validateScriptRunSpec,
   type ApprovalHistoryItem,
   type AttemptLifecycle,
@@ -13,8 +14,12 @@ import {
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
+  type HostConfig,
+  type HostConfigPatch,
+  type HostConfigSubscribeResult,
   type HostRecentProject,
   type HostRestoreReport,
+  type KeychainStatus,
   type LogStreamName,
   type ProposedPlan,
   type Receipt,
@@ -39,12 +44,19 @@ import {
  * 3. Move its `case` in `apps/server/src/host.ts` to `rpcHandlers`, or its handler in `apps/server/src/handlers/` from
  *    `unmapped` to `mapped`. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
+ *
+ * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
  */
 
 /** Marks the result type of a method. It is never set: results are not checked at runtime. */
 type ResultType<R> = { readonly type: R };
 
 export type RpcMethodSpec<P extends z.ZodObject, R> = {
+  /**
+   * The method is only for a client on this computer (IPC). The host refuses any other with UNAUTHORIZED and this
+   * message, before it looks at the project and the params.
+   */
+  readonly localOnly?: string;
   readonly params: P;
   /** Turns another accepted form of the params into the one of `params`, before they are checked. */
   readonly normalize?: (fields: Record<string, unknown>) => Record<string, unknown>;
@@ -120,6 +132,10 @@ const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
 
+/** Never repeats what was sent: it may be a secret in the wrong field. */
+const envRef = checkedBy(validateEnvRef);
+const noSecret = "Secret value must be non-empty";
+
 const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
 /** One open project in `host.projects.list`. */
@@ -147,6 +163,16 @@ export type HostProjectsOpenResult = {
   sequence: number;
   /** The same object as the result of `project.inspect`, typed when that method moves to the map. */
   summary: Record<string, unknown>;
+};
+
+export type KeychainSetResult = { saved: true; envRef: string; status: KeychainStatus };
+
+export type KeychainDeleteResult = {
+  deleted: boolean;
+  envRef: string;
+  /** The key is also an environment variable of the host, which counts from now on. */
+  fallbackWarning: string | null;
+  status: KeychainStatus;
 };
 
 export type ApprovalDecideResult = {
@@ -263,6 +289,67 @@ export const rpcMethods = {
   "host.projects.close": returns<{ closed: string }>()({
     params: z.object({ projectId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_ACTIVE", "RECOVERY_REQUIRED"],
+  }),
+  "host.config.get": returns<HostConfig>()({ params: z.object({}), errors: [] }),
+  /** The fields of the patch may also come flat, beside each other; the types only offer `patch`. */
+  "host.config.update": returns<HostConfig>()({
+    params: z.object({
+      /**
+       * Not checked here. The host checks it together with the saved settings, and only after the question who may change
+       * them: a WebSocket client that raises the ceiling or approves keys gets UNAUTHORIZED, whatever else is wrong.
+       */
+      patch: z.custom<HostConfigPatch>(),
+      /** The revision that the user saw: another one is a CONFIG_CONFLICT. One that is not a number is not compared. */
+      expectedRevision: optional(z.number()).catch(undefined),
+    }),
+    normalize: fields => ({ ...fields, patch: fields.patch ?? fields }),
+    errors: ["CONFIG_CONFLICT", "SANDBOX_DENIED"],
+  }),
+  /** Takes over what an older window kept in its browser storage, once. */
+  "host.config.migrateLocalStorage": returns<{ migrated: boolean; config: HostConfig }>()({
+    params: z.object({
+      /** Blank counts as left out. */
+      reviewerHarness: optional(text("reviewerHarness")),
+      /** Null or blank removes the pin; left out keeps it. */
+      reviewerModelPin: optional(text("reviewerModelPin")),
+      /** A language that the host does not know is not taken over. `languages` counts more than these three. */
+      uiLang: optional(text("uiLang")),
+      agentLang: optional(text("agentLang")),
+      manuscriptLang: optional(text("manuscriptLang")),
+      languages: optional(
+        z.object(
+          {
+            ui: optional(text("languages.ui")),
+            agent: optional(text("languages.agent")),
+            manuscript: optional(text("languages.manuscript")),
+          },
+          { error: "languages must be an object" },
+        ),
+      ),
+    }),
+    errors: [],
+  }),
+  /** The events of the answer's stream come after it. */
+  "host.config.subscribe": returns<HostConfigSubscribeResult>()({ params: z.object({}), errors: [] }),
+  "host.config.unsubscribe": returns<{ unsubscribed: boolean }>()({
+    /** Without a stream, or with an unknown one, nothing ends. */
+    params: z.object({ streamId: optional(text("streamId")) }),
+    errors: [],
+  }),
+  /** Which keys are stored and which agents use them, never their values. */
+  "keychain.status": returns<KeychainStatus>()({ params: z.object({}), errors: [] }),
+  "keychain.setLocal": returns<KeychainSetResult>()({
+    localOnly: "Secret values cannot be written over WebSocket; use the desktop app or 'adept secret set <ENV_REF>'",
+    params: z.object({
+      envRef,
+      value: z.string({ error: noSecret }).refine(value => value.trim().length > 0, { error: noSecret }),
+    }),
+    errors: ["KEYCHAIN_UNAVAILABLE"],
+  }),
+  "keychain.deleteLocal": returns<KeychainDeleteResult>()({
+    localOnly: "Secrets cannot be deleted over WebSocket; use the desktop app or 'adept secret delete <ENV_REF>'",
+    params: z.object({ envRef }),
+    errors: ["KEYCHAIN_UNAVAILABLE"],
   }),
   "harness.approval.list": returns<{ approvals: ApprovalHistoryItem[] }>()({
     params: z.object({
