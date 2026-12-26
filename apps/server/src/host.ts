@@ -1,10 +1,6 @@
-import { attachmentRpc, importPdf } from "./libraryFiles.ts";
-import { compilePaper, texStatus } from "./texRuntime.ts";
 import { Zotero } from "./zotero.ts";
 import { recoverDataStaging, hasActiveData } from "./data.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
-import { paperRpc } from "./paper.ts";
-import { researchRpc } from "./manuscript.ts";
 import * as fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -40,12 +36,13 @@ import {
   type TerminalDataEvent,
   PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
-import { pageInput, prepareLibrarySearch } from "./librarySearch.ts";
 import { comparisonHandlers } from "./handlers/comparison.ts";
 import { dataHandlers } from "./handlers/data.ts";
 import { execHandlers } from "./handlers/exec.ts";
 import { graphHandlers } from "./handlers/graph.ts";
 import { harnessHandlers } from "./handlers/harness.ts";
+import { libraryHandlers } from "./handlers/library.ts";
+import { manuscriptHandlers } from "./handlers/manuscript.ts";
 import { profilesHandlers, type ModelCache } from "./handlers/profiles.ts";
 import { projectsHandlers } from "./handlers/projects.ts";
 import { reviewHandlers } from "./handlers/review.ts";
@@ -63,8 +60,8 @@ import {
 import { settingsHandlers } from "./handlers/settings.ts";
 import { threadsHandlers } from "./handlers/threads.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
-import { checkedParams, type RpcParams } from "./rpc-params.ts";
-import { checkMetadata, metadataRequest } from "./citationMetadata.ts";
+import { zoteroHandlers } from "./handlers/zotero.ts";
+import type { RpcParams } from "./rpc-params.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
 import { loadRunKey, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
 import {
@@ -211,7 +208,6 @@ export class HostServer {
   /** `available` of closed recents, keyed by root key and projectId; filled off the event loop (FUN-03). */
   private readonly recentAvailability = new Map<string, { available: boolean; checkedAt: number }>();
   private readonly recentProbes = new Set<string>();
-  private readonly texRuns = new Map<string, AbortController>();
   private readonly zotero: Zotero;
   private readonly keychain: KeychainBackend;
   private readonly probeEnv: ProbeEnv;
@@ -306,6 +302,9 @@ export class HostServer {
       isStopping: () => this.closed,
     });
     const data = dataHandlers(this.handlerHost);
+    const library = libraryHandlers(this.handlerHost);
+    const zotero = zoteroHandlers({ ...this.handlerHost, zotero: this.zotero });
+    const manuscript = manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject });
     this.rpcHandlers = {
       ...harness.mapped,
       ...review.mapped,
@@ -325,8 +324,12 @@ export class HostServer {
       profiles.unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
       data.unmapped,
+      library.unmapped,
+      zotero.unmapped,
+      manuscript.unmapped,
     );
-    this.unmappedRules = data.rules;
+    // The manuscripts last: their rules also match methods of the library.
+    this.unmappedRules = [...data.rules, ...library.rules, ...zotero.rules, ...manuscript.rules];
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -993,120 +996,6 @@ export class HostServer {
     const handler = findUnmapped(this.unmappedHandlers, this.unmappedRules, req.method, p);
     if (handler) return handler({ conn, method: req.method, p, projectId, requestId });
 
-    if (req.method.startsWith("library.attachment.")) {
-      const project = this.requireProject(projectId).project;
-      if (req.method === "library.attachment.import") {
-        if (conn.transport !== "ipc" || !requestId)
-          throw new ServiceError("UNAUTHORIZED", "Local PDF import requires a request ID");
-        if (typeof p.file !== "string" || !fs.lstatSync(p.file).isFile()) throw Error("Expected regular file");
-        return importPdf(
-          project,
-          fs.createReadStream(p.file),
-          { citationId: p.citationId, expectedRevision: p.expectedRevision },
-          requestId,
-        );
-      }
-      return attachmentRpc(project, req.method, p);
-    }
-    if (req.method === "tex.status") return texStatus();
-    if (req.method === "manuscript.export" && conn.transport !== "ipc")
-      throw new ServiceError("UNAUTHORIZED", "Local export only");
-    const publishPdf = req.method === "manuscript.export" && p.manuscriptId && p.includePdf === true;
-    if (req.method === "tex.compile" || req.method === "tex.cancel" || publishPdf) {
-      const project = this.requireProject(projectId).project;
-      const key = project.projectId;
-      if (publishPdf && (!requestId || project.events.some(e => e.requestId === requestId)))
-        return paperRpc(project, req.method, p, requestId, undefined, undefined, this.paperProject);
-      if (req.method === "tex.cancel") {
-        const run = this.texRuns.get(key);
-        run?.abort();
-        return { cancelled: Boolean(run) };
-      }
-      if (this.texRuns.has(key)) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "TeX already active");
-      const operation = new AbortController();
-      this.texRuns.set(key, operation);
-      try {
-        const getSource = () =>
-          paperRpc(
-            project,
-            "manuscript.export.source",
-            {
-              manuscriptId: p.manuscriptId,
-              baseDigest: p.baseDigest,
-              expectedRevision: p.expectedRevision,
-              mode: p.mode ?? "final",
-              format: "tex",
-            },
-            undefined,
-            undefined,
-            undefined,
-            this.paperProject,
-          );
-        const doc = getSource();
-        const result = await compilePaper(doc.content, operation.signal);
-        if (getSource().sha256 !== doc.sha256) throw new ServiceError("REVIEW_CONFLICT", "Document changed");
-        if (publishPdf)
-          return paperRpc(
-            project,
-            req.method,
-            p,
-            requestId,
-            { ...result, sourceDigest: doc.sha256 },
-            undefined,
-            this.paperProject,
-          );
-        return {
-          revision: doc.revision,
-          kit: result.kit,
-          sourceDigest: doc.sha256,
-          digest: result.hash,
-          pdf: result.bytes.toString("base64"),
-        };
-      } finally {
-        this.texRuns.delete(key);
-      }
-    }
-    if (req.method.startsWith("zotero.")) {
-      if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Trusted local connection required");
-      if (req.method === "zotero.status") return this.zotero.status();
-      if (req.method === "zotero.connect") return this.zotero.connect(p.key);
-      return this.zotero.rpc(this.requireProject(projectId).project, req.method, p, requestId);
-    }
-    if (req.method === "library.search" && p.limit !== undefined) {
-      const input = checkedParams(pageInput, p);
-      const project = this.requireProject(projectId).project;
-      if (input.search.trim()) await prepareLibrarySearch(project);
-      return paperRpc(project, req.method, input);
-    }
-    if (req.method === "citation.verify") {
-      const { citationId, expectedRevision, provider } = checkedParams(metadataRequest, p);
-      const project = this.requireProject(projectId).project;
-      const read = () => paperRpc(project, "citation.get", { citationId });
-      const source = read();
-      if (source.revision !== expectedRevision) throw new ServiceError("INVALID_REQUEST", "Citation revision changed");
-      const result = await checkMetadata(source, provider);
-      if (read().revision !== expectedRevision) throw new ServiceError("INVALID_REQUEST", "Citation revision changed");
-      return result;
-    }
-    if (
-      /^(citation|library|publication|manuscript\.(document|revision|draft|binding)|graph\.(branch|deadEnd))\./.test(
-        req.method,
-      ) ||
-      req.method === "manuscript.validate" ||
-      (req.method.startsWith("manuscript.") && p.manuscriptId)
-    )
-      return paperRpc(
-        this.requireProject(projectId).project,
-        req.method,
-        p,
-        requestId,
-        undefined,
-        undefined,
-        this.paperProject,
-      );
-    if (req.method.startsWith("graph.epistemic.") || req.method.startsWith("manuscript.")) {
-      return researchRpc(this.requireProject(projectId).project, req.method, p, requestId);
-    }
     switch (req.method) {
       case "host.ping":
         return { pid: process.pid, hostId: this.hostId, rss: process.memoryUsage.rss() };
