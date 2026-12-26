@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { ServiceError, type HarnessProfile } from "../packages/contracts/src/index.ts";
 import { BUILTIN_HARNESS_PROFILES, discoverHarnessModels, probeHarnessProfile } from "../packages/harness/src/index.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
+import { batchFileCommand } from "../packages/harness/src/transports/batch-file.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
 import { spawnHarnessProcess } from "../packages/harness/src/transports/types.ts";
 import { startError } from "../apps/web/src/lib/startError.ts";
@@ -179,9 +181,9 @@ test("an argument that a batch file could change is refused before anything star
     ["secret 100%", "%"],
     ["secret !ADEPT_TEST_KEY!", "!"],
     ["secret ^", "^"],
-    ["secret\necho x> ran.txt", "\\xa"],
-    ["secret\recho x> ran.txt", "\\xd"],
-    ["secret\0", "\\x0"],
+    ["secret\necho x> ran.txt", "\\x0a"],
+    ["secret\recho x> ran.txt", "\\x0d"],
+    ["secret\0", "\\x00"],
   ]) {
     assert.throws(() => spawnHarnessProcess(cmd, [arg], cwd, env), refusal("argument", character));
     // The session does not start, so no turn is recorded. The same holds for a model name.
@@ -214,6 +216,53 @@ test("arguments near the limit of cmd.exe arrive whole or not at all", onWindows
   }
   assert.ok(whole > 0);
   assert.throws(() => spawnHarnessProcess(cmd, ["x".repeat(8200)], cwd, env), refusal("length"));
+});
+
+test("the limit is the one of cmd.exe, whose path and options count too", onWindows, t => {
+  for (const folder of ["short", "l".repeat(120)]) {
+    // It does not pass its arguments on, so only the first line counts.
+    const { cwd, cmd } = install(t, folder, "@echo it runs\r\n");
+    const start = (length: number) => batchFileCommand(cmd, ["x".repeat(length)]);
+    let length = 8191;
+    const tooLong = () => {
+      try {
+        return !start(length);
+      } catch (error) {
+        return refusal("length")(error);
+      }
+    };
+    while (tooLong()) length--;
+    const { command, args } = start(length);
+    assert.equal([command, ...args].join(" ").length, 8191);
+    const runs = (line: string[]) =>
+      spawnSync(command, line, { cwd, env, encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true })
+        .stdout;
+    assert.match(runs(args), /it runs/);
+    assert.doesNotMatch(runs([...args.slice(0, -1), args.at(-1)!.replace("xxx", "xxxx")]), /it runs/);
+  }
+});
+
+test("a path with a quote or a control character is refused, and the message shows it", onWindows, async t => {
+  const { cwd } = install(t);
+  for (const [name, character, readable] of [
+    ['a"b', '"', 'a"b'],
+    ["a\nb", "\\x0a", "a\\x0ab"],
+    ["a\0b", "\\x00", "a\\x00b"],
+    ["a\x1fb", "\\x1f", "a\\x1fb"],
+  ]) {
+    assert.throws(
+      () => spawnHarnessProcess(`C:\\${name}\\agent.cmd`, [], cwd, env),
+      (error: unknown) => {
+        refusal("path", character)(error);
+        const { message, failure } = error as ServiceError;
+        const file = `C:\\${readable}\\agent.cmd`;
+        assert.ok(message.includes(`its path contains ${character}. "${file}" is a batch file`), message);
+        assert.equal((failure.details as { unsafeStart: { executable: string } }).unsafeStart.executable, file);
+        return true;
+      },
+    );
+  }
+  assert.deepEqual(fs.readdirSync(cwd), []);
 });
 
 test("a batch file in a folder that npm's batch files cannot name is refused", onWindows, async t => {
