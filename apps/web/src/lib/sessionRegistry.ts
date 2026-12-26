@@ -82,6 +82,7 @@ export class ThreadSessionRegistry {
     }
   }
 
+  /** For a chat that was archived. Its running turn stays: it goes on, and the chat may come back before it ends. */
   deleteByThread(projectId: string, threadId: string): string[] {
     const prefix = `${projectId}::${threadId}::`;
     const removed: string[] = [];
@@ -91,7 +92,6 @@ export class ThreadSessionRegistry {
         removed.push(sid);
       }
     }
-    this.activeTurnByThread.delete(makeThreadKey(projectId, threadId));
     return removed;
   }
 

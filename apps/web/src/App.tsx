@@ -886,6 +886,24 @@ function AppInner() {
     [persistThreadItems, replaceThread],
   );
 
+  /** Brings an archived chat back, to the top of the list. Its turn may have gone on in the meantime. */
+  const restoreThread = React.useCallback(
+    (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
+      void clientRef.current
+        ?.request<ResearchThread>("thread.restore", { threadId, triage: prevTriage }, { projectId })
+        .then(restored => {
+          const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
+          const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
+          setProjectThreads(projectId, [restored, ...others], threadId);
+          replaceThread(projectId, restored, threadId);
+          setUndoArchived(projectId, null);
+          settleTurns(projectId, [restored]);
+        })
+        .catch(() => {});
+    },
+    [replaceThread, settleTurns],
+  );
+
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   const projectLoadRef = React.useRef(0);
   const subscribeToProject = React.useCallback(
@@ -1145,25 +1163,7 @@ function AppInner() {
           !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")
         ) {
           e.preventDefault();
-          void client
-            .request<ResearchThread>(
-              "thread.restore",
-              { threadId: undo.threadId, triage: undo.prevTriage },
-              { projectId: pid },
-            )
-            .then(restored => {
-              const cur = useAppStore.getState().getSlice(pid).threads;
-              useAppStore
-                .getState()
-                .setProjectThreads(
-                  pid,
-                  [restored, ...cur.filter(x => x.threadId !== restored.threadId)],
-                  restored.threadId,
-                );
-              useAppStore.getState().setUndoArchived(pid, null);
-              setStreamItems(restored.items ?? []);
-            })
-            .catch(() => {});
+          restoreThread(pid, undo);
         }
         return;
       }
@@ -1219,7 +1219,16 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [replaceThread, setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
+  }, [
+    replaceThread,
+    restoreThread,
+    setDrawerOpen,
+    setLeftRailOpen,
+    setPaletteOpen,
+    setRightRailOpen,
+    setThreadSearchOpen,
+    t,
+  ]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -3207,25 +3216,7 @@ function AppInner() {
                       const pid = activeProjectRef.current;
                       const client = clientRef.current;
                       if (!pid || !client || !undoArchived) return;
-                      void client
-                        .request<ResearchThread>(
-                          "thread.restore",
-                          { threadId: undoArchived.threadId, triage: undoArchived.prevTriage },
-                          { projectId: pid },
-                        )
-                        .then(restored => {
-                          const cur = useAppStore.getState().getSlice(pid).threads;
-                          useAppStore
-                            .getState()
-                            .setProjectThreads(
-                              pid,
-                              [restored, ...cur.filter(x => x.threadId !== restored.threadId)],
-                              restored.threadId,
-                            );
-                          useAppStore.getState().setUndoArchived(pid, null);
-                          setStreamItems(restored.items ?? []);
-                        })
-                        .catch(() => {});
+                      restoreThread(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
                     onDecideApproval={decideApproval}
