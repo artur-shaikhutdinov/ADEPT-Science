@@ -5,6 +5,9 @@ import { initialScienceView, registerScienceView } from "../../lib/scientificSel
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
 const desktop = () => (window as any).adeptDesktop;
+/** The user can act on a data file that is not linked, so that failure is translated. */
+const errorText = (e, t: Translate): string =>
+  e.failure?.code === "EXTERNAL_DATA_MISSING" ? t("data.externalMissing") : e.message;
 export async function artifact(rpc, s, t: Translate, part = "series") {
   const chunks: Uint8Array[] = [];
   let offset = 0,
@@ -374,7 +377,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                   })
                   .catch(e => {
                     setVerified("");
-                    fail(e.message);
+                    fail(errorText(e, t));
                   })
               }
             >
@@ -399,7 +402,8 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                         select(null);
                       }
                     })
-                    .catch(e => fail(e.message))
+                    // Through Electron only the message arrives, with a text of its own before it.
+                    .catch(e => fail(/Cannot relink/.test(e.message) ? t("data.relinkOtherFile") : e.message))
                 }
               >
                 {t("data.relink")}
@@ -538,7 +542,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         if (method === "science.calibration.run") onOpen(value.attemptId);
       }
     } catch (e) {
-      if (token === seq.current) patch({ error: e.message });
+      if (token === seq.current) patch({ error: errorText(e, t) });
     } finally {
       if (token === seq.current) patch({ busy: false });
     }

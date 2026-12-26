@@ -102,6 +102,10 @@ const TERMINAL_CONFLICT_CODES = new Set([
 ]);
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
+/** The link for which the host refused a project, or null if that was not the reason. */
+const linkIn = (failure: { code: string; details?: unknown }): string | null =>
+  failure.code === "PROJECT_HAS_LINK" ? String((failure.details as { link?: unknown } | undefined)?.link ?? "") : null;
+const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -1343,7 +1347,7 @@ function AppInner() {
               targetProjectId = opened.projectId;
             } catch (err) {
               // The host answered, so this is no lost connection: the other projects stay usable.
-              if (!isTooNew(err)) throw err;
+              if (!isTooNew(err) && linkOf(err) === null) throw err;
               setAlert(openFailureText(err, cfg.initialProject), null);
             }
           }
@@ -2296,11 +2300,18 @@ function AppInner() {
     }
   };
 
-  /** The user can act on a project from a newer build, so that failure is translated. */
-  const openFailureText = (err: unknown, root: string): string =>
-    isTooNew(err) ? t("notice.projectTooNew", { name: formatRootName(root) }) : (err as Error).message;
+  /** The user can act on a project from a newer build, or with a link, so these failures are translated. */
+  const openFailureText = (err: unknown, root: string): string => {
+    const name = formatRootName(root);
+    if (isTooNew(err)) return t("notice.projectTooNew", { name });
+    const link = linkOf(err);
+    return link === null ? (err as Error).message : t("notice.projectHasLink", { name, link });
+  };
 
-  const restoreSkipReason = (code: string): string => {
+  const restoreSkipReason = (skip: HostRestoreReport["skipped"][number]): string => {
+    const { code } = skip;
+    const link = linkIn(skip);
+    if (link !== null) return t("restore.reasonHasLink", { link });
     if (code === "PROJECT_NOT_FOUND") return t("restore.reasonNotFound");
     if (code === "PROJECT_MISMATCH") return t("restore.reasonMismatch");
     if (code === "PROJECT_LOCKED") return t("restore.reasonLocked");
@@ -3011,7 +3022,7 @@ function AppInner() {
                     <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
                       {restoreReport.skipped.map(s => (
                         <li key={s.projectId} title={s.root} data-testid="restore-notice-item">
-                          <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(s.code)}
+                          <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(s)}
                         </li>
                       ))}
                     </ul>

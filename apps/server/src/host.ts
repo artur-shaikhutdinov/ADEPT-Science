@@ -1,5 +1,6 @@
 import { Zotero } from "./zotero.ts";
 import { recoverDataStaging, hasActiveData } from "./data.ts";
+import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import * as fs from "node:fs";
 import http from "node:http";
@@ -71,6 +72,7 @@ import {
   type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
+import { isLink, refuseLinks } from "../../../packages/storage/src/links.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
@@ -548,9 +550,9 @@ export class HostServer {
       try {
         this.openProject(entry.root, { mustExist: true, expectedProjectId: entry.projectId }, false);
       } catch (error) {
-        const failure = failureOf(error);
-        skipped.push({ root: entry.root, projectId: entry.projectId, code: failure.code, message: failure.message });
-        if (failure.code === "PROJECT_NOT_FOUND" || failure.code === "PROJECT_MISMATCH") {
+        const { code, message, details } = failureOf(error);
+        skipped.push({ root: entry.root, projectId: entry.projectId, code, message, ...(details ? { details } : {}) });
+        if (code === "PROJECT_NOT_FOUND" || code === "PROJECT_MISMATCH") {
           this.setRecentAvailability(entry.root, entry.projectId, false);
         }
       }
@@ -580,8 +582,14 @@ export class HostServer {
     void (async () => {
       let available = false;
       try {
-        const raw = await fs.promises.readFile(path.join(root, ".adept", "project.json"), "utf8");
-        available = JSON.parse(raw)?.projectId === projectId;
+        const adeptDir = path.join(root, ".adept");
+        const identity = path.join(adeptDir, "project.json");
+        const linked = async (place: string) => (await fs.promises.lstat(place)).isSymbolicLink();
+        // Nothing is read through a link. The project stays on offer, because opening it tells the user about the link.
+        available =
+          (await linked(adeptDir)) ||
+          (await linked(identity)) ||
+          JSON.parse(await fs.promises.readFile(identity, "utf8"))?.projectId === projectId;
       } catch {
         available = false;
       }
@@ -715,7 +723,10 @@ export class HostServer {
     // writer lock (Project's expectedProjectId), so a folder that changes meanwhile is neither created nor guessed.
     let expectedId = options.expectedProjectId;
     if (options.mustExist && expectedId === undefined) {
-      const identity = path.join(resolved, ".adept", "project.json");
+      const adeptDir = path.join(resolved, ".adept");
+      const identity = path.join(adeptDir, "project.json");
+      // Project looks for links as well, but only after this has read the identity.
+      if (isLink(adeptDir) || isLink(identity)) refuseLinks(adeptDir);
       if (!fs.existsSync(identity)) {
         throw new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + resolved);
       }
@@ -755,12 +766,28 @@ export class HostServer {
       project.close();
       throw new ServiceError("PROJECT_ID_CONFLICT", "Another open directory has the same project ID");
     }
+    let rt: ProjectRuntime;
     try {
-      recoverDataStaging(project);
+      rt = this.startRuntime(project, resolved);
     } catch (error) {
+      // Else the project would stay locked until the host restarts.
       project.close();
       throw error;
     }
+    this.projects.set(project.projectId, rt);
+    this.rootToId.set(key, project.projectId);
+    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
+    this.broadcastInbox();
+    return rt;
+  }
+
+  /**
+   * Everything that works on an open project. It reads files that can be damaged or come from somebody else, so each step
+   * can throw. Then the caller closes the project, and nothing else is left: no step starts a process or a timer.
+   */
+  private startRuntime(project: Project, resolved: string): ProjectRuntime {
+    setHostKey(project, this.runKey);
+    recoverDataStaging(project);
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
@@ -861,7 +888,7 @@ export class HostServer {
       }
     });
 
-    const rt: ProjectRuntime = {
+    return {
       projectId: project.projectId,
       root: resolved,
       project,
@@ -882,11 +909,6 @@ export class HostServer {
       harnessWireSubs,
       terminalSubs,
     };
-    this.projects.set(project.projectId, rt);
-    this.rootToId.set(key, project.projectId);
-    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
-    this.broadcastInbox();
-    return rt;
   }
 
   async closeProject(projectIdOrRoot: string) {

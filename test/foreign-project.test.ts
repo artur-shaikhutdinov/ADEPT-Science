@@ -215,10 +215,10 @@ test("a file that is written in one step does not go through a link under its te
 });
 
 test(
-  "an index that is a link to another database is replaced, not emptied",
+  "an index that is a link to another database is not emptied",
   { skip: process.platform === "win32" && "Windows allows a link to a file only to some users" },
   t => {
-    const { base, open, atEnd } = setup(t);
+    const { base, atEnd } = setup(t);
     const file = path.join(base, "other.sqlite");
     const other = new DatabaseSync(file);
     atEnd(async () => other.close());
@@ -227,7 +227,7 @@ test(
     const root = path.join(base, "linked");
     linkFile(file, path.join(root, ".adept", "index.sqlite"));
 
-    open(root);
+    assert.throws(() => new Project(root), /has a link: .*index\.sqlite/);
     assert.equal(other.prepare("SELECT COUNT(*) AS n FROM timeline").get()?.n, 1);
     assert.deepEqual(
       other
@@ -236,7 +236,6 @@ test(
         .map(row => row.name),
       ["timeline"],
     );
-    assert.ok(!fs.lstatSync(path.join(root, ".adept", "index.sqlite")).isSymbolicLink());
   },
 );
 
@@ -271,6 +270,10 @@ test("a state file ends no process that this host did not start in this project"
   const exited = once(child, "exit");
   assert.deepEqual(reconcile(key), ["own"]);
   await exited;
+  // From now on the PID can belong to another program, so nothing about the process stays.
+  const { finishedAt, ...state } = JSON.parse(fs.readFileSync(path.join(attempts, "own", "state.json"), "utf8"));
+  assert.ok(Date.parse(finishedAt));
+  assert.deepEqual(state, { attemptId: "own", state: "unknown", pid: claim.pid });
 });
 
 test("a copy of a project does not end the run of the original", async t => {

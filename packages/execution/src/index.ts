@@ -27,7 +27,7 @@ export {
   threadPoolSize,
   type SandboxSpawnSpec,
 } from "./sandbox.ts";
-export { loadRunKey } from "./run-proof.ts";
+export { dataFileProof, loadRunKey, ownRunKey, realProjectDir } from "./run-proof.ts";
 export { resetLinuxProbeCache } from "./sandbox-linux.ts";
 export { resetWinSandboxCache } from "./sandbox-win.ts";
 export {
