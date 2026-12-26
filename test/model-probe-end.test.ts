@@ -32,8 +32,8 @@ if (process.argv.includes("models")) {
   const [text, code] = {
     answers: ["# models\\r\\nopenai/one\\r\\n\\nnot a model\\nopenai/one\\nlocal/two:7b\\n", 0],
     silent: ["openai/one\\nopenai/tw"],
-    cut: ["openai/one\\nopenai/tw", 0],
-    fails: ["openai/one\\nopenai/two\\n", 1],
+    open: ["openai/one\\nopenai/two", 0],
+    fails: ["openai/one\\nopenai/two", 1],
     large: ["openai/one\\n".repeat(200_000), 0],
   }[mode];
   process.stdout.write(text, () => code === undefined || process.exit(code));
@@ -55,7 +55,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 });
 `;
 
-type Mode = "answers" | "silent" | "deaf" | "cut" | "fails" | "large";
+type Mode = "answers" | "silent" | "deaf" | "open" | "fails" | "large";
 
 async function setup(t: TestContext, protocol: "acp" | "codex" | "opencode", mode: Mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-model-probe-"));
@@ -159,13 +159,13 @@ test("opencode: the agent has ended when its list is there, and the host goes on
   assert.deepEqual([status, models.map(m => m.id)], ["live", ["", "openai/one", "local/two:7b"]]);
 });
 
-test("opencode: a list whose last line is cut gives only whole names", async t => {
-  const { agents, discover } = await setup(t, "opencode", "cut");
+test("opencode: the last line of a list counts without a line break too", async t => {
+  const { agents, discover } = await setup(t, "opencode", "open");
   const { models } = await discover();
   assert.equal(agents.length, 1);
   assert.deepEqual(
     models.map(m => m.id),
-    ["", "openai/one"],
+    ["", "openai/one", "openai/two"],
   );
 });
 

@@ -238,9 +238,8 @@ async function queryOpenCodeModels(
   const output = await outputOf(executable, ["models"], cwd, env, 8000);
   if (!output) return null;
   const lines = output
+    // The last line counts without a line break too: the list is only here if the agent has ended well.
     .split(/\r?\n/)
-    // After the last line break: nothing, or the beginning of a name.
-    .slice(0, -1)
     .map(l => l.trim())
     .filter(l => l && !l.startsWith("#") && /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l));
   if (lines.length === 0) return null;
