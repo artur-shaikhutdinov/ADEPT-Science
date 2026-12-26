@@ -110,10 +110,12 @@ async function placeNew(files: [temp: string, dest: string][]) {
     throw error;
   }
 }
-export async function publish(p: Project, src: string, packaged = true) {
+/** Stores the file under its digest. `accept` gets the digest before anything is stored, and can throw to refuse it. */
+export async function publish(p: Project, src: string, packaged = true, accept?: (digest: string) => void) {
   const tmp = path.join(p.dir, uid() + ".part");
   try {
     const h = packaged ? await copy(src, tmp) : await hash(src);
+    accept?.(h);
     if (packaged) {
       const dest = cas(p, h);
       await fp.mkdir(path.dirname(dest), { recursive: true });

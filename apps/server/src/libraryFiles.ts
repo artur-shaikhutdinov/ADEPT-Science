@@ -46,16 +46,26 @@ export async function importPdf(
     } finally {
       await input.close();
     }
-    const pdfDigest = await publish(project, file);
-    const replay = project.events.find(e => e.requestId === requestId);
-    const commandDigest = digest(canonical({ citationId, expectedRevision, pdfDigest }));
-    if (replay) {
-      if (replay.type !== "LibraryAttachmentRegistered" || field(replay.data.data, "commandDigest") !== commandDigest)
-        throw new ServiceError("REQUEST_ID_REUSED", "Different attachment");
-      return JSON.parse(project.bytes(String(replay.data.digest)).toString());
-    }
-    const ref = paperRpc(project, "citation.get", { citationId });
-    if (ref.revision !== expectedRevision) throw new ServiceError("REVIEW_CONFLICT", "Source changed");
+    const commandOf = (pdfDigest: string) => digest(canonical({ citationId, expectedRevision, pdfDigest }));
+    /** The event of the same request, if it is a repeated one, or else the source. Refuses any other request. */
+    const accept = (pdfDigest: string) => {
+      const replay = project.events.find(e => e.requestId === requestId);
+      if (replay) {
+        if (
+          replay.type !== "LibraryAttachmentRegistered" ||
+          field(replay.data.data, "commandDigest") !== commandOf(pdfDigest)
+        )
+          throw new ServiceError("REQUEST_ID_REUSED", "Different attachment");
+        return { replay };
+      }
+      const ref = paperRpc(project, "citation.get", { citationId });
+      if (ref.revision !== expectedRevision) throw new ServiceError("REVIEW_CONFLICT", "Source changed");
+      return { ref };
+    };
+    const pdfDigest = await publish(project, file, true, accept);
+    // Again: the project can change while the file is stored.
+    const { replay, ref } = accept(pdfDigest);
+    if (replay) return JSON.parse(project.bytes(String(replay.data.digest)).toString());
     const attachmentId = digest(canonical([citationId, expectedRevision, pdfDigest]));
     const previous = project.events.find(
       e => e.type === "LibraryAttachmentRegistered" && field(e.data.data, "logicalId") === attachmentId,
@@ -81,7 +91,7 @@ export async function importPdf(
           logicalId: attachmentId,
           revision: 1,
           pdfDigest,
-          commandDigest,
+          commandDigest: commandOf(pdfDigest),
         },
         edges: [
           {

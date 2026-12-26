@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { Zotero } from "../apps/server/src/zotero.ts";
 import type { Project } from "../packages/storage/src/index.ts";
@@ -73,6 +74,52 @@ test("a PDF of this computer is imported only over IPC and with a request ID, an
   assert.deepEqual(await ipc.call("library.attachment.import", { ...input, requestId: "pdf" }), record);
   assert.equal(project.events.length, events);
   assert.deepEqual(await refused({ ...input, expectedRevision: 2 }), ["REQUEST_ID_REUSED", "Different attachment"]);
+});
+
+test("a PDF is stored only if its import is accepted, and a repeated request gets the first answer", async t => {
+  const { base, add, ipc, pdf, project, written } = await libraryHost(t);
+  await add("other");
+  const input = { citationId: "s", expectedRevision: 1, file: pdf };
+  const importPdf = (requestId: string, more = {}) =>
+    ipc.call("library.attachment.import", { ...input, ...more }, { requestId });
+  const refused = (requestId: string, more = {}) =>
+    ipc.refused("library.attachment.import", { ...input, ...more }, { requestId });
+  const changed = ["REVIEW_CONFLICT", "Source changed"];
+  const reused = ["REQUEST_ID_REUSED", "Different attachment"];
+
+  let before = written();
+  assert.deepEqual(await refused("pdf", { expectedRevision: 2 }), changed);
+  assert.equal((await refused("pdf", { citationId: "none" }))[0], "INVALID_REQUEST");
+  assert.deepEqual(await refused("create-s"), reused);
+  assert.deepEqual(written(), before);
+
+  const record = await importPdf("pdf");
+  before = written();
+  const otherPdf = path.join(base, "other.pdf");
+  fs.writeFileSync(otherPdf, Buffer.concat([pdfFixture(), Buffer.from("\n%%EOF\n")]));
+  assert.deepEqual(await refused("pdf", { file: otherPdf }), reused);
+  assert.deepEqual(await refused("pdf", { citationId: "other" }), reused);
+  assert.deepEqual(await importPdf("again"), record, "the same PDF of the same source is there once");
+  assert.deepEqual(written(), before);
+
+  const update = { citationId: "s", expectedRevision: 1, source: source("s", { title: "New" }) };
+  await ipc.call("citation.update", update, { requestId: "revise" });
+  before = written();
+  assert.deepEqual(await importPdf("pdf"), record, "also when the source has changed since");
+  assert.deepEqual(await refused("later"), changed);
+  assert.deepEqual(await refused("later", { file: otherPdf }), changed);
+  assert.deepEqual(written(), before);
+
+  // The source changes while the file is stored.
+  const { rename } = fsp;
+  const mocked = t.mock.method(fsp, "rename", async (from: string, to: string) => {
+    await rename(from, to);
+    if (!to.includes("objects")) return;
+    mocked.mock.restore();
+    await ipc.call("citation.update", { ...update, expectedRevision: 2 }, { requestId: "meanwhile" });
+  });
+  assert.deepEqual(await refused("later", { expectedRevision: 2, file: otherPdf }), changed);
+  assert.deepEqual(last(project), ["meanwhile", "CitationRevisionRecorded"]);
 });
 
 test("the other methods of attachments take both clients, and do not fall through to the citations", async t => {
