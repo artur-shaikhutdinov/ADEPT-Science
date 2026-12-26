@@ -44,6 +44,27 @@ function safeResolveInProject(root: string, relPath = ""): string {
   return fs.existsSync(target) ? realTarget : target;
 }
 
+/**
+ * The real path of an existing folder inside the project, for a terminal to start in. A relative path counts from the
+ * project folder. Unlike the file paths of the window, `/x` is a full path here and not the file `x` of the project.
+ */
+export function resolveWorkspaceFolder(root: string, dir: string): string {
+  const refused = (reason: string) => new ServiceError("INVALID_REQUEST", `${reason}: ${dir}`);
+  let base: string;
+  let folder: string;
+  let isFolder: boolean;
+  try {
+    base = fs.realpathSync(root);
+    folder = fs.realpathSync(path.resolve(root, dir));
+    isFolder = fs.statSync(folder).isDirectory();
+  } catch {
+    throw refused("Folder not found");
+  }
+  if (!isInsideBase(base, folder)) throw refused("Folder escapes project root");
+  if (!isFolder) throw refused("Not a directory");
+  return folder;
+}
+
 export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntry[] {
   const resolvedRoot = path.resolve(root);
   const base = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;

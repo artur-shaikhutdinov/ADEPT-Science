@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { resolveWorkspaceFolder } from "./workspace.ts";
 import {
   ServiceError,
   type TerminalDataEvent,
@@ -127,7 +128,7 @@ export class TerminalManager {
 
   open(opts: { cwd?: string; cols?: number; rows?: number } = {}): TerminalSessionInfo {
     const ptyMod = loadNodePty();
-    const cwd = opts.cwd || this.root;
+    const cwd = opts.cwd ? resolveWorkspaceFolder(this.root, opts.cwd) : this.root;
     const cols = clampDim(opts.cols, 100, 10, 400);
     const rows = clampDim(opts.rows, 28, 4, 200);
     const isWin = process.platform === "win32";

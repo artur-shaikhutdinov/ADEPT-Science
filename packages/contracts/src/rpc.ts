@@ -1035,7 +1035,7 @@ export const rpcMethods = {
   "terminal.open": returns<TerminalSessionInfo>()({
     params: z.object({
       projectId,
-      /** Empty means the project folder. */
+      /** An existing folder inside the project, also through a link. A relative path counts from there; empty means it. */
       cwd: optional(text("cwd")),
       cols: optional(z.number({ error: "cols must be a number" })),
       rows: optional(z.number({ error: "rows must be a number" })),
