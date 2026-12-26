@@ -102,3 +102,35 @@ test("a change in one project does not count for another one with the same chat 
   store.setLoadedThreads("two", asked, [thread("same")]);
   assert.equal(slice("two").threads[0].title, "same");
 });
+
+test("a list that could not be loaded changes nothing, and is not the same as an empty one", () => {
+  const known = [thread("a", { items: [item("first")] }), thread("b")];
+  store.setProjectThreads("failed", known, "b");
+  assert.equal(store.setLoadedThreads("failed", store.askThreads(), null), slice("failed").threads);
+  assert.deepEqual(slice("failed").threads, known);
+  assert.equal(slice("failed").activeThreadId, "b");
+  assert.deepEqual(store.setLoadedThreads("never-loaded", store.askThreads(), null), []);
+
+  assert.deepEqual(store.setLoadedThreads("failed", store.askThreads(), []), []);
+  assert.deepEqual(ids("failed"), []);
+  assert.equal(slice("failed").activeThreadId, null);
+});
+
+test("the active chat is still remembered for the next start after a list that could not be loaded", () => {
+  const saved = new Map<string, string>();
+  const localStorage = {
+    getItem: (k: string) => saved.get(k) ?? null,
+    setItem: (k: string, v: string) => saved.set(k, v),
+  };
+  Object.assign(globalThis, { window: { localStorage } });
+  try {
+    store.setActiveThreadId("remembered", "b");
+    // The window starts again and knows no chats yet.
+    useAppStore.setState({ byProject: {} });
+    store.setLoadedThreads("remembered", store.askThreads(), null);
+    store.setLoadedThreads("remembered", store.askThreads(), [thread("a"), thread("b")]);
+    assert.equal(slice("remembered").activeThreadId, "b");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});

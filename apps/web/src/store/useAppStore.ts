@@ -91,8 +91,11 @@ type AppUiState = {
   setProjectThreads: (projectId: string, threads: ResearchThread[], activeThreadId?: string | null) => void;
   /** Call this when `thread.list` is sent; the number is for `setLoadedThreads`. */
   askThreads: () => number;
-  /** Shows the answer of `thread.list`, but keeps the chats that changed since it was asked for. Returns what it shows. */
-  setLoadedThreads: (projectId: string, asked: number, answer: ResearchThread[]) => ResearchThread[];
+  /**
+   * Shows the answer of `thread.list`, but keeps the chats that changed since it was asked for. Null: the request failed,
+   * which says nothing about the chats, so all stay as they are. Returns what it shows.
+   */
+  setLoadedThreads: (projectId: string, asked: number, answer: ResearchThread[] | null) => ResearchThread[];
   setActiveThreadId: (projectId: string, threadId: string | null) => void;
   updateActiveThreadItems: (
     projectId: string,
@@ -185,8 +188,9 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   askThreads: () => threadOrder.ask(),
 
   setLoadedThreads: (projectId, asked, answer) => {
-    const shown = byThreadId(get().getSlice(projectId).threads);
-    const threads = threadOrder.merge(projectId, asked, shown, byThreadId(answer)).map(([, th]) => th);
+    const before = get().getSlice(projectId).threads;
+    if (!answer) return before;
+    const threads = threadOrder.merge(projectId, asked, byThreadId(before), byThreadId(answer)).map(([, th]) => th);
     set(s => withThreads(s, projectId, threads));
     return threads;
   },

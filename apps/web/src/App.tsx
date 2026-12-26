@@ -907,17 +907,22 @@ function AppInner() {
       const [, , threadsRes] = await Promise.all([
         client.request("harness.events.subscribe", {}, { projectId }).then(keepStream, () => {}),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
-        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).catch(() => ({ threads: [] })),
+        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).then(
+          res => ({ threads: res.threads, failed: null }),
+          err => ({ threads: null, failed: (err as Error).message }),
+        ),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
       if (stale()) return;
-      const loadedThreads = useAppStore.getState().setLoadedThreads(projectId, asked, threadsRes?.threads ?? []);
+      const loadedThreads = useAppStore.getState().setLoadedThreads(projectId, asked, threadsRes.threads);
+      if (threadsRes.failed !== null)
+        setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: threadsRes.failed }), projectId);
       const curSlice = useAppStore.getState().getSlice(projectId);
       const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
       setStreamItems(curThread?.items ?? []);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState],
+    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
