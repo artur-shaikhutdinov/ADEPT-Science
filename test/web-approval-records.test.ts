@@ -80,6 +80,42 @@ test("several automatic answers are one closed button that says how many it open
   assert.match(chat([answer("a1", mode)]), /<strong>Allowed by the mode full<\/strong>/);
 });
 
+test("only a decision of the user has a name: an automatic answer has its time alone", () => {
+  const time = (locale: Locale) => new Date("2026-12-21T10:00:00.000Z").toLocaleTimeString(locale);
+  for (const locale of ["en", "ru"] as const) {
+    for (const automatic of ["session", "full"] as const) {
+      const one = chat([answer("a1", { automatic })], locale);
+      const open = html(ApprovalFold, {
+        ...{ locale, open: true, onToggle: () => {} },
+        approvals: [answer("a1", { automatic }), answer("a2", { automatic })],
+      });
+      for (const [text, records] of [
+        [one, 1],
+        [open, 2],
+      ] as const) {
+        assert.equal(count(text, "alice"), 0, text);
+        assert.equal(count(text, `<span class="muted mono">${time(locale)}</span>`), records, text);
+      }
+      assert.equal(count(chat([answer("a1", { automatic, decidedAt: undefined })], locale), "muted mono"), 0);
+    }
+    // Also with the words of the host as the reason, and in an older journal, which does not say who answered.
+    const user = chat([answer("a1", { automatic: undefined })], locale);
+    assert.ok(user.includes(`alice · ${time(locale)}`), user);
+  }
+});
+
+test("a record says that the Plan Gate still asks after Allow for the session, in EN and RU", () => {
+  const user = { automatic: undefined, reason: undefined };
+  for (const [locale, text] of [
+    ["en", "Without an approved plan, the Plan Gate still asks each time."],
+    ["ru", "Без одобренного плана Plan Gate всё равно спрашивает каждый раз."],
+  ] as const) {
+    const note = `<span class="muted" data-testid="approval-narrowed">${text}</span>`;
+    assert.equal(count(chat([answer("a1", { ...user, narrowedBy: "plan-gate" })], locale), note), 1);
+    assert.equal(count(chat([answer("a1", user)], locale), "approval-narrowed"), 0);
+  }
+});
+
 test("a refusal and a request that waits stay in sight between automatic answers", () => {
   const text = chat([
     answer("a1"),
@@ -118,13 +154,14 @@ const rail = (payload: Props, locale: Locale) =>
     inbox: [{ id: "p1::approval:a1", kind: "approval", projectId: "p1", projectRoot: "/p1", summary: "Look", payload }],
   });
 
-test("the card, the record and Needs You name the environment of the permissions, unless it is the local one", () => {
+test("the card, the record and Needs You name the environment of a request, unless it is the local one", () => {
   const permissions = [{ access: "read" as const, path: "/data/a" }];
   const asked = { toolName: "permissions", permissions, automatic: undefined };
-  const everywhere = (environment: string | null | undefined, locale: Locale) => [
-    chat([answer("a1", { ...asked, environment, pending: true })], locale),
-    chat([answer("a1", { ...asked, environment })], locale),
-    rail({ approvalId: "a1", ...asked, ...(environment === undefined ? {} : { environment }) }, locale),
+  const command = { toolName: "commandExecution", automatic: undefined };
+  const everywhere = (environment: string | null | undefined, locale: Locale, request: object = asked) => [
+    chat([answer("a1", { ...request, environment, pending: true })], locale),
+    chat([answer("a1", { ...request, environment })], locale),
+    rail({ approvalId: "a1", ...request, ...(environment === undefined ? {} : { environment }) }, locale),
   ];
   const bdi = '<bdi dir="ltr" class="mono approval-permission-path">';
   for (const [environment, locale, text] of [
@@ -137,11 +174,16 @@ test("the card, the record and Needs You name the environment of the permissions
       assert.ok(shown.includes(text), `${i} ${locale} ${environment}: ${shown}`);
       assert.ok(shown.indexOf(text) < shown.indexOf("/data/a"), "before the paths");
     }
+    for (const [i, shown] of everywhere(environment, locale, command).entries()) {
+      assert.ok(shown.includes(text), `command ${i} ${locale} ${environment}: ${shown}`);
+      assert.doesNotMatch(shown, /Requested permissions|Запрошенные права/);
+    }
   }
   for (const environment of ["local", undefined]) {
     for (const shown of everywhere(environment, "en")) {
       assert.ok(shown.includes("/data/a"));
       assert.equal(count(shown, "approval-environment"), 0, String(environment));
     }
+    for (const shown of everywhere(environment, "en", command)) assert.equal(count(shown, "approval-permissions"), 0);
   }
 });

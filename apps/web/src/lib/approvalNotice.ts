@@ -1,6 +1,6 @@
 import type { ClientApprovalDecision, InboxItem, ToolKind } from "../../../../packages/contracts/src/browser.ts";
 import type { MessageKey, Translate } from "../i18n/index.ts";
-import { inboxApproval, toolKindText } from "./approvals.ts";
+import { environmentToShow, inboxApproval, toolKindText } from "./approvals.ts";
 import { formatProjectDisplayName } from "./projectDisplay.ts";
 
 /** What a click on a notification opens; null is Needs You. The desktop main process hands the IDs back as they are. */
@@ -150,7 +150,8 @@ export function approvalNotices(
   const rest = items.slice(MAX_NOTICES);
   return {
     notices: items.slice(0, MAX_NOTICES).map(item => {
-      const { approvalId, toolName, toolKind, summary, permissions, permissionMode } = inboxApproval(item);
+      const approval = inboxApproval(item);
+      const { approvalId, toolName, toolKind, summary, permissionMode } = approval;
       const project = clip(formatProjectDisplayName(item.projectRoot, projects));
       return {
         id: item.id,
@@ -163,7 +164,8 @@ export function approvalNotices(
         tool: toolName.slice(0, MAX_AGENT_TEXT),
         summary: summary.slice(0, MAX_AGENT_TEXT),
         kind: toolKindText(t, toolKind),
-        whole: !permissions,
+        // The notification has no place for an environment, so the user could not see that it is another computer.
+        whole: !approval.permissions && environmentToShow(approval.environment) === undefined,
       };
     }),
     others: rest.length

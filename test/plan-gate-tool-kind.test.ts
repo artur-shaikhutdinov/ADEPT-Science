@@ -272,6 +272,47 @@ test("Allow for the session ends where the Plan Gate begins: after the turn of a
   assert.equal((await ask(free, MAKE)).gated, true);
 });
 
+test("the journal says when the Plan Gate narrows Allow for the session, as it is when the user decides", async t => {
+  const { manager, project, policy, session, ask, plan } = setup(t);
+  const switchGate = (on: boolean) => () => void (policy.requirePlanGateForMutating = on);
+  const narrowed: Array<string | undefined> = [];
+  const decide = async (gate: boolean, narrowedBy: "plan-gate" | undefined, ...args: Parameters<typeof ask>) => {
+    switchGate(gate)();
+    const { approvalId } = await ask(...args);
+    assert.equal(project.approvals.get(approvalId)!.narrowedBy, narrowedBy, `${narrowed.length}`);
+    narrowed.push(narrowedBy);
+  };
+  const codex = await session("supervised", "codex");
+  for (const request of ["", "[FILE]", "[PERMISSIONS]"]) {
+    await decide(true, "plan-gate", codex, request, "allow-session");
+  }
+  const acp = await session("supervised");
+  await decide(true, "plan-gate", acp, MAKE, "allow-session");
+  // Once and never mean what they say.
+  for (const decision of ["allow-once", "deny"] as const) await decide(true, undefined, codex, "", decision);
+  // The gate does not hold this one.
+  await decide(true, undefined, await session("supervised"), LOOK, "allow-session");
+  // Without the gate the host answers from now on, and says nothing about the gate.
+  await decide(false, undefined, codex, "", "deny");
+  await decide(false, undefined, await session("supervised", "codex"), "", "allow-session");
+  // Switched while the request waits.
+  const later = await session("supervised", "codex");
+  await decide(true, undefined, later, "", "allow-session", {}, switchGate(false));
+  await decide(false, "plan-gate", await session("supervised", "codex"), "", "allow-session", {}, switchGate(true));
+  switchGate(true)();
+  const planned = await session("supervised");
+  const approved = await plan(planned, MAKE, "task");
+  manager.approvePlan(approved.approvedPlanId);
+  await decide(true, undefined, planned, MAKE, "allow-session", approved);
+  const root = project.root;
+  await manager.closeAll();
+  project.close();
+  const again = new Project(root);
+  const read = [...again.approvals.values()].map(a => a.narrowedBy);
+  again.close();
+  assert.deepEqual(read, narrowed);
+});
+
 test("the journal says which answers the host gave by itself, and why", async t => {
   const { manager, project, session, ask } = setup(t, false);
   const supervised = await session("supervised", "codex");
@@ -447,8 +488,11 @@ test("Codex: Allow for the session on a request for permissions allows nothing e
   for (const [request, decision, gated] of [
     ["", "deny", true],
     ["[FILE]", "allow-session", true],
-    // Now the user has allowed the session on a request of this sort.
+    ["[FILE]", "deny", false],
+    // A file change does not say where it is made, so it allows no command, and a command no file change.
+    ["", "allow-session", true],
     ["", "deny", false],
+    ["[ENVIRONMENT=gpu-box]", "deny", true],
   ] as const) {
     assert.equal((await ask(id, request, decision)).gated, gated, `${request} ${decision}`);
   }
@@ -546,28 +590,27 @@ test("a journal keeps the permissions that were asked for, and leaves out a list
   assert.deepEqual(read, [["good", good], ...["none", "empty", "odd", "text"].map(id => [id, undefined])]);
 });
 
-test("a journal keeps the environment of the permissions, and one without it is read as before", t => {
+test("a journal keeps the environment of a request, and one without it is read as before", t => {
   const root = tempDir(t);
   let project = new Project(root);
   seedTurn(project);
   const permissions = [{ access: "read", path: "/a" }];
-  const base = { sessionId: "s1", turnId: "t1", toolName: "permissions", summary: "Look", permissions };
+  const base = { sessionId: "s1", turnId: "t1", summary: "Look", permissionMode: "supervised" };
   // What is no name is not taken for the absence of one.
   const cases = { old: undefined, none: null, local: "local", other: "gpu-box", empty: "", odd: 7 };
-  for (const [approvalId, environment] of Object.entries(cases)) {
-    const data = {
-      ...base,
-      approvalId,
-      permissionMode: "supervised",
-      ...(environment === undefined ? {} : { environment }),
-    };
-    project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+  for (const request of [{ toolName: "permissions", permissions }, { toolName: "commandExecution" }]) {
+    for (const [name, environment] of Object.entries(cases)) {
+      const approvalId = `${request.toolName}-${name}`;
+      const data = { ...base, ...request, approvalId, ...(environment === undefined ? {} : { environment }) };
+      project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+    }
   }
   const read = () => [
     [...project.approvals.values()].map(a => ("environment" in a ? a.environment : "absent")),
     project.pendingInboxItems().map(i => ("environment" in i.payload ? i.payload.environment : "absent")),
   ];
-  const expected = ["absent", null, "local", "gpu-box", null, null];
+  const names = ["absent", null, "local", "gpu-box", null, null];
+  const expected = [...names, ...names];
   const written = read();
   project.close();
   project = new Project(root);

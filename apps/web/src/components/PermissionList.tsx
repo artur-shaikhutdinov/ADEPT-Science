@@ -4,16 +4,17 @@ import type { Translate } from "../i18n/index.ts";
 import { environmentToShow, permissionText, visibleText } from "../lib/approvals.ts";
 
 /**
- * All permissions that an agent asks for, and before them the environment where they hold, unless it is the local one. The
- * paths and the name are its text, so each stands apart from ours.
+ * The environment of a request, unless it is the local one, and then all permissions that the agent asks for, if it does.
+ * The paths and the name are its text, so each stands apart from ours.
  */
 export function PermissionList(props: {
   t: Translate;
   permissions: readonly RequestedPermission[] | undefined;
   environment: string | null | undefined;
 }) {
-  if (!props.permissions?.length) return null;
   const environment = environmentToShow(props.environment);
+  const permissions = props.permissions ?? [];
+  if (environment === undefined && !permissions.length) return null;
   return (
     <div className="approval-permissions" data-testid="approval-permissions">
       {environment !== undefined && (
@@ -32,22 +33,26 @@ export function PermissionList(props: {
           <span className="muted">{props.t("approval.environmentHint")}</span>
         </div>
       )}
-      <span className="muted">{props.t("approval.permissionsTitle")}</span>
-      <ul>
-        {props.permissions.map((p, i) => (
-          <li key={i}>
-            {permissionText(props.t, p.access)}
-            {p.access !== "network" && (
-              <>
-                {": "}
-                <bdi dir="ltr" className="mono approval-permission-path">
-                  {visibleText(p.path)}
-                </bdi>
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
+      {permissions.length > 0 && (
+        <>
+          <span className="muted">{props.t("approval.permissionsTitle")}</span>
+          <ul>
+            {permissions.map((p, i) => (
+              <li key={i}>
+                {permissionText(props.t, p.access)}
+                {p.access !== "network" && (
+                  <>
+                    {": "}
+                    <bdi dir="ltr" className="mono approval-permission-path">
+                      {visibleText(p.path)}
+                    </bdi>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import { ServiceError, type PermissionMode, type TokenUsage, type ToolKind } from "../../../contracts/src/index.ts";
+import {
+  requestedEnvironmentOf,
+  ServiceError,
+  type PermissionMode,
+  type TokenUsage,
+  type ToolKind,
+} from "../../../contracts/src/index.ts";
 import {
   canonicalModelMatches,
   spawnHarnessProcess,
@@ -26,14 +32,20 @@ import { arrayOrNull, field, isRecord, textOf } from "../json-field.ts";
 //   `turn/diff/updated` `{ diff?, unifiedDiff?, files? }`; `error` `{ error?: { message?, codexErrorInfo?, code? },
 //   message? }`; `turn/completed` `{ turn?: { status?, error?, usage? }, usage? }`.
 // - Token counts are `input_tokens` (else `inputTokens`), and so on for output and total.
-// - `*/requestApproval` requests: params `{ command?, reason? }`; `item/permissions/requestApproval` has `permissions` and
-//   `environmentId`, too, and an answer of its own (codex-permissions.ts).
+// - `*/requestApproval` requests: params `{ command?, reason?, environmentId? }`; `item/permissions/requestApproval` has
+//   `permissions`, too, and an answer of its own (codex-permissions.ts).
 
 /** What the user is asked for, by the method of the request. Others have no kind. */
 const APPROVAL_KINDS: ReadonlyMap<string, ToolKind> = new Map([
   ["commandExecution", "execute"],
   ["fileChange", "edit"],
 ]);
+
+/**
+ * The requests that name their environment, in openai/codex f8cc658d. A command does so since 1391d786 (2026-06-17), and
+ * permissions since 9de56837 (2026-06-02). A file change does not, although Codex can also change files elsewhere.
+ */
+const NAMES_ENVIRONMENT: ReadonlySet<string> = new Set(["commandExecution", "permissions"]);
 
 /** The fields of one JSON-RPC line from Codex. */
 type CodexLine = { id: unknown; method: unknown; params: unknown; result: unknown; error: unknown };
@@ -360,8 +372,12 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       const approvalId = randomUUID();
       const toolKind = APPROVAL_KINDS.get(toolName);
       const summary = textOf(field(pkt.params, "command") || field(pkt.params, "reason") || toolName);
-      const environment = profile ? field(pkt.params, "environmentId") : undefined;
-      const malformed = !isRecord(pkt.params) || [pkt.params.command, pkt.params.reason, environment].some(isNotText);
+      const environmentId = field(pkt.params, "environmentId");
+      // Without a name it is not certain which one it is, and nobody may take it for the usual one.
+      const environment = requestedEnvironmentOf(
+        NAMES_ENVIRONMENT.has(toolName) ? (environmentId ?? null) : environmentId,
+      );
+      const malformed = !isRecord(pkt.params) || [pkt.params.command, pkt.params.reason, environmentId].some(isNotText);
       turn
         .requestApproval({
           approvalId,
@@ -369,7 +385,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           ...(toolKind ? { toolKind } : {}),
           summary,
           ...(profile ? { permissions: profile.asked } : {}),
-          ...(typeof environment === "string" ? { environment } : {}),
+          ...(environment !== undefined ? { environment } : {}),
           ...(malformed ? { malformed } : {}),
           raw: pkt.params,
         })

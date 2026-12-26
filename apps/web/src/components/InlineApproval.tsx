@@ -39,6 +39,8 @@ export const ApprovalRecord = React.memo(
     const decision = a.decision ?? "revoked";
     const allowed = decision === "allow-once" || decision === "allow-session";
     const when = formatTime(a.decidedAt, locale);
+    // The journal has a name for each event. Nobody made this decision, so it must not look like a click of the user.
+    const by = a.automatic ? undefined : a.decidedBy;
     return (
       <div
         className={`approval-record ${allowed ? "allowed" : "refused"}`}
@@ -52,12 +54,17 @@ export const ApprovalRecord = React.memo(
           {": "}
           {t("inbox.approvalSummary", { tool: a.toolName, detail: a.summary })}
         </span>
-        {(a.decidedBy || when) && (
+        {(by || when) && (
           <span className="muted mono">
-            {a.decidedBy && when ? t("approval.recordByAt", { actor: a.decidedBy, time: when }) : a.decidedBy || when}
+            {by && when ? t("approval.recordByAt", { actor: by, time: when }) : by || when}
           </span>
         )}
         {a.reason && <span className="muted">{a.reason}</span>}
+        {a.narrowedBy && (
+          <span className="muted" data-testid="approval-narrowed">
+            {t("approval.recordPlanGate")}
+          </span>
+        )}
         <PermissionList t={t} permissions={a.permissions} environment={a.environment} />
       </div>
     );

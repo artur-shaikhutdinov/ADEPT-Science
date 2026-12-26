@@ -4,6 +4,7 @@ import {
   toolKindOf,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type ApprovalNarrowing,
   type AutomaticApproval,
   type InboxItem,
   type RequestedPermission,
@@ -27,6 +28,7 @@ export type ApprovalView = {
   pending: boolean;
   decision?: ApprovalDecision;
   automatic?: AutomaticApproval;
+  narrowedBy?: ApprovalNarrowing;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;
@@ -79,7 +81,7 @@ export const visibleText = (raw: string): string =>
  */
 const LOCAL_ENVIRONMENT = "local";
 
-/** What to say about the environment of the permissions: its name, null if it has none, undefined if there is no need. */
+/** What to say about the environment of a request: its name, null if it has none, undefined if there is no need. */
 export const environmentToShow = (environment: string | null | undefined): string | null | undefined =>
   environment === LOCAL_ENVIRONMENT ? undefined : environment && visibleText(environment);
 
@@ -145,6 +147,7 @@ export function threadApprovals(
         pending: false,
         decision: a.decision,
         automatic: a.automatic,
+        narrowedBy: a.narrowedBy,
         reason: a.reason,
         decidedBy: a.decidedBy,
         decidedAt: a.decidedAt,

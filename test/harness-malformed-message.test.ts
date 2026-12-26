@@ -377,7 +377,53 @@ test("Codex: only a well-formed request for the same place is answered from the 
   }
 });
 
-test("Codex: the environment of a request for permissions goes into the event, the journal, the list and Needs You", async t => {
+test("Codex: Allow for the session on a command holds for its environment only", async t => {
+  const { session, ask } = setupManager(t);
+  const id = await session("codex", "supervised");
+  const run = (environmentId?: unknown, more = {}) => codexApproval({ command: "ls", environmentId, ...more });
+  const change = (params: object = {}) =>
+    message({ id: "p", method: "item/fileChange/requestApproval", params: { reason: "Correct", ...params } });
+  const names: Array<[name: string, line: string]> = [
+    ["local", run("local")],
+    ["remote", run("gpu-box")],
+    ["another remote", run("gpu-box-2")],
+    ["other case", run("Local")],
+    ["other end", run("local ")],
+    ["null", run(null)],
+    ["none", run()],
+    ["empty", run("")],
+    ["file change", change()],
+    ["remote file change", change({ environmentId: "gpu-box" })],
+  ];
+  const held = async () => {
+    const waiting: string[] = [];
+    for (const [name, line] of names) if ((await ask(id, line)).held) waiting.push(name);
+    return waiting;
+  };
+  const all = names.map(([name]) => name);
+  const without = (...free: string[]) => all.filter(name => !free.includes(name));
+  assert.deepEqual(await held(), all);
+  // Nobody knows which place this one means, so it is not remembered for any.
+  assert.equal((await ask(id, run(7), "allow-session")).held, true);
+  assert.deepEqual(await held(), all);
+  assert.equal((await ask(id, run("local"), "allow-session")).held, true);
+  assert.deepEqual(await held(), without("local"));
+  // A command without a readable name is allowed for its like only. The card has said so: "Environment unknown".
+  assert.equal((await ask(id, run(null), "allow-session")).held, true);
+  assert.deepEqual(await held(), without("local", "null", "none", "empty"));
+  for (const odd of [run(7), run(["local"]), run("local", { reason: BAD })]) {
+    assert.equal((await ask(id, odd)).held, true, odd);
+  }
+  // Codex does not say where it changes a file, so that is neither local nor remote.
+  assert.equal((await ask(id, change(), "allow-session")).held, true);
+  assert.deepEqual(await held(), ["remote", "another remote", "other case", "other end", "remote file change"]);
+  assert.equal((await ask(id, run("gpu-box"), "allow-session")).held, true);
+  assert.deepEqual(await held(), ["another remote", "other case", "other end"]);
+  // It was for that session.
+  assert.equal((await ask(await session("codex", "supervised"), run("local"))).held, true);
+});
+
+test("Codex: the environment of a command or of permissions goes into the event, the journal, the list and Needs You", async t => {
   const { manager, project, session, ask } = setupManager(t);
   const id = await session("codex", "supervised");
   const seen: unknown[] = [];
@@ -405,16 +451,20 @@ test("Codex: the environment of a request for permissions goes into the event, t
     const params = { environmentId, reason: "Look", permissions };
     await ask(id, message({ id: "p", method: "item/permissions/requestApproval", params }));
   }
-  const kept = rows.map(([, name]) => name);
+  for (const [environmentId] of rows) await ask(id, codexApproval({ command: "ls", environmentId }));
+  const kept = [...rows, ...rows].map(([, name]) => name);
   assert.deepEqual(
     seen,
     kept.map(name => [name, name]),
   );
   const list = () => manager.listApprovals().map(a => a.environment);
   assert.deepEqual(list(), kept);
-  // It belongs to the permissions: other requests have none.
-  await ask(id, CODEX_LOOK);
+  // Codex names none for a file change, so nothing is said about it. If it ever does, it is not lost.
+  const change = (params: object) => message({ id: "p", method: "item/fileChange/requestApproval", params });
+  await ask(id, change({ reason: "Correct" }));
   assert.equal("environment" in manager.listApprovals().at(-1)!, false);
+  await ask(id, change({ reason: "Correct", environmentId: "gpu-box" }));
+  assert.equal(manager.listApprovals().at(-1)!.environment, "gpu-box");
 });
 
 test("a malformed message of an agent does not end the daemon", async t => {

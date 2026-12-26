@@ -235,6 +235,21 @@ test("a notification says that it does not show the permissions that an agent as
   assert.doesNotMatch(JSON.stringify(approvalNotices(t("en"), [item], [item], projects)), /gpu-box/);
 });
 
+test("a command can be allowed in a notification only if nothing is to be said about its environment", () => {
+  const made = (environment: Record<string, unknown>) => {
+    const item = approval("a1");
+    Object.assign(item.payload, environment);
+    return approvalNotices(t("en"), [item], [item], projects)!;
+  };
+  // An older journal, and an agent that names none, say nothing about it.
+  for (const said of [{}, { environment: "local" }]) assert.equal(made(said).notices[0]!.whole, true);
+  for (const environment of ["gpu-box", "Local", "local ", null, "", 7]) {
+    const notices = made({ environment });
+    assert.equal(notices.notices[0]!.whole, false, String(environment));
+    assert.doesNotMatch(JSON.stringify(notices), /environment|gpu-box/i);
+  }
+});
+
 test("#111: a stated kind goes before the name, which then only tells a request for permissions", () => {
   const cases = [
     ["Bash", "execute", "run a command"],

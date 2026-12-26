@@ -59,6 +59,8 @@ type PendingApproval = {
   turnId: string;
   ownerClientId: string | null;
   request: ApprovalPromptRequest;
+  /** Whether the Plan Gate would hold this request now. */
+  heldByPlanGate: () => boolean;
   resolve: (decision: AgentDecision) => void;
 };
 
@@ -96,8 +98,11 @@ type LiveSession = {
   activeTurnPromise: Promise<unknown> | null;
   turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
   steering: boolean;
-  /** The user has allowed commands, file changes and tools for the session. */
-  allowSessionApproved: boolean;
+  /**
+   * Where the user has allowed commands, file changes and tools for the session, as `ApprovalPromptRequest.environment`:
+   * undefined stands for the requests that never name a place.
+   */
+  allowedEnvironments: Set<string | null | undefined>;
   /** The permissions that the user has allowed for the session, as `permissionKeys`. */
   allowedPermissions: Set<string>;
   /** Set once the session is being closed: it takes no more turns. */
@@ -526,7 +531,7 @@ export class HarnessManager {
 
   /** Ends all that the user has allowed for the session. */
   private forgetAllowed(live: LiveSession) {
-    live.allowSessionApproved = false;
+    live.allowedEnvironments.clear();
     live.allowedPermissions.clear();
   }
 
@@ -889,7 +894,7 @@ export class HarnessManager {
       activeTurnPromise: null,
       turnQueue: [],
       steering: false,
-      allowSessionApproved: false,
+      allowedEnvironments: new Set(),
       allowedPermissions: new Set(),
       reviewFolder,
       mcpConfigPath: mcp.configPath,
@@ -1036,11 +1041,14 @@ export class HarnessManager {
     const turnThreadId = input.threadId ?? live.threadId;
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
-      const planGateIsOn = Boolean(this.getPolicy?.().requirePlanGateForMutating);
-      const blockedByPlanGate = planGateIsOn && !activeApprovedPlan && !isKnownNonMutating(req);
+      const heldByPlanGate = () =>
+        Boolean(this.getPolicy?.().requirePlanGateForMutating) && !activeApprovedPlan && !isKnownNonMutating(req);
+      const blockedByPlanGate = heldByPlanGate();
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
-      // An environment without a readable name is written as such: nobody may take it for the usual one.
-      const asked = req.permissions ? { permissions: req.permissions, environment: req.environment || null } : {};
+      const asked = {
+        ...(req.permissions ? { permissions: req.permissions } : {}),
+        ...(req.environment !== undefined ? { environment: req.environment } : {}),
+      };
       this.project.commit({
         requestId: `approval/${req.approvalId}/request`,
         type: "ApprovalRequested",
@@ -1059,7 +1067,7 @@ export class HarnessManager {
       // Permissions are paths or the network, which the user must have seen: only the same ones are allowed already.
       const allowedBefore = req.permissions
         ? req.permissions.length > 0 && permissionKeys(req).every(key => live.allowedPermissions.has(key))
-        : live.allowSessionApproved;
+        : live.allowedEnvironments.has(req.environment);
       if (!blockedByPlanGate && !req.malformed && (live.permissionMode === "full" || allowedBefore)) {
         this.emitEvent({
           type: "approval.requested",
@@ -1108,6 +1116,7 @@ export class HarnessManager {
           turnId,
           ownerClientId: turnOwner,
           request: req,
+          heldByPlanGate,
           resolve,
         });
       });
@@ -1398,14 +1407,22 @@ export class HarnessManager {
         turnId: stored.turnId,
         approvalId: input.approvalId,
         decision: input.decision,
+        // The gate may have been switched since the request, and what counts is what comes after it.
+        ...(input.decision === "allow-session" && pending?.heldByPlanGate() ? { narrowedBy: "plan-gate" } : {}),
         ...(input.reason ? { reason: input.reason } : {}),
       },
     });
-    // On a request for permissions it is about these only, else about all but permissions. Other requests still wait.
+    // On a request for permissions it is about these only, else about all but permissions in the same environment. Other
+    // requests still wait.
     const live = input.decision === "allow-session" ? this.sessions.get(stored.sessionId) : undefined;
-    if (live && !stored.permissions) live.allowSessionApproved = true;
-    else if (live && pending && !pending.request.malformed) {
-      for (const key of permissionKeys(pending.request)) live.allowedPermissions.add(key);
+    if (live && pending) {
+      const { permissions, environment, malformed } = pending.request;
+      if (!permissions) {
+        // A malformed name is not the absence of one: nobody knows which place it means.
+        if (!malformed || environment !== null) live.allowedEnvironments.add(environment);
+      } else if (!malformed) {
+        for (const key of permissionKeys(pending.request)) live.allowedPermissions.add(key);
+      }
     }
     if (pending) {
       this.pendingApprovals.delete(input.approvalId);
