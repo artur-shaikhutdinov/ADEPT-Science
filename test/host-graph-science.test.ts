@@ -153,11 +153,20 @@ test("project.evidence and graph.evidence.get: the same answer, by attemptId or 
   assert.deepEqual(evidence.lineage, await call("graph.lineage.get", { attemptId: "FIG" }));
   assert.deepEqual(await call("graph.evidence.get", { resultId: "FIG" }), evidence);
   assert.equal((await call("graph.evidence.get", { attemptId: "R0" })).svg, undefined);
+});
+
+test("project.evidence and graph.evidence.get: an attempt without a result is not found", async t => {
+  const { refused } = await graphHost(t, project => {
+    const data = {
+      target: project.json(INPUTS),
+      source: project.json("source"),
+      environment: project.json(ENVIRONMENT),
+    };
+    project.commit({ requestId: "OPEN/run", type: "RunRequested", data: { attempt: "OPEN", ...data } });
+  });
   for (const method of ["project.evidence", "graph.evidence.get"])
-    assert.deepEqual(await refused(method, { attemptId: "none" }), [
-      "SERVICE_ERROR",
-      "No committed result for attempt",
-    ]);
+    for (const attemptId of ["none", "OPEN"])
+      assert.deepEqual(await refused(method, { attemptId }), ["ATTEMPT_NOT_FOUND", "No committed result for attempt"]);
 });
 
 test("graph.impact: refuses unknown fields, and names the project as the request did", async t => {

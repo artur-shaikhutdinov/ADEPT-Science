@@ -414,7 +414,7 @@ export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult 
 const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChain }>()({
   params: z.object({ projectId, attemptId: requiredTextOrNumber("attemptId") }),
   normalize: fields => ({ ...fields, attemptId: fields.attemptId || fields.resultId }),
-  errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
 });
 
 export const rpcMethods = {

@@ -128,11 +128,11 @@ test("project.evidence and graph.evidence.get: attemptId or resultId", async t =
       ["null attemptId", { attemptId: null, resultId: "R0" }, "ok"],
       ["empty attemptId", { attemptId: "", resultId: "R0" }, "ok"],
       ["unknown fields", { attemptId: "R0", later: 1 }, "ok"],
-      ["an unknown attempt", { attemptId: "none" }, "SERVICE_ERROR"],
+      ["an unknown attempt", { attemptId: "none" }, "ATTEMPT_NOT_FOUND"],
       ["neither", {}, "INVALID_REQUEST"],
       ["empty", { attemptId: "" }, "INVALID_REQUEST"],
       ["an attempt in a list", { attemptId: ["R0"] }, "INVALID_REQUEST"],
-      ["a number", { attemptId: 5 }, "SERVICE_ERROR"],
+      ["a number", { attemptId: 5 }, "ATTEMPT_NOT_FOUND"],
       ["params that are not an object", "x", "INVALID_REQUEST"],
     ]);
   }

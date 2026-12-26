@@ -12,6 +12,8 @@ export function graphHandlers(host: GraphHost) {
   /** `project.evidence` and `graph.evidence.get` are the same method. */
   function evidence({ projectId, attemptId }: RpcParamsOf<"project.evidence">) {
     const project = host.requireProject(projectId).project;
+    // Also for an attempt that has not finished, or finished without a result.
+    if (!project.results.has(attemptId)) throw new ServiceError("ATTEMPT_NOT_FOUND", "No committed result for attempt");
     const ev = project.evidence(attemptId);
     const fig = ev.manifest.artifacts.find(a => a.kind === "figure" && a.mediaType === "image/svg+xml");
     return {
