@@ -1,4 +1,4 @@
-// What the comparison of two resources must keep while it moves out of `host.ts` (R3, #63): `comparison.*` and
+// What the comparison of two resources must keep (R3, #63): `comparison.*` and
 // `graph.compare.v2`. What it refuses and in which order, what the report says, which client may write a file, when a
 // snapshot is answered from the journal, and that its table is given back in every case. How two tables are compared is in
 // table-comparison.test.ts.
@@ -154,11 +154,8 @@ test("a comparison: what is refused, in which order, and nothing is written", as
   const create = "comparison.snapshot.create";
   const meta = { requestId: "snap" };
   assert.equal((await ws.refused(create, { refs: 1 }, { ...closed, ...meta }))[0], "PROJECT_NOT_OPEN");
-  for (const params of [{}, { refs: [T] }, { refs: [T, T2], more: 1 }, { refs: [T, T2], requestId: "snap" }]) {
-    const [code, message] = await ws.refused(create, params);
-    assert.equal(code, "SERVICE_ERROR");
-    assert.ok(Array.isArray(JSON.parse(message)), "the issues of the schema");
-  }
+  for (const params of [{}, { refs: [T] }]) assert.deepEqual(await ws.refused(create, params), selectTwo);
+  assert.deepEqual(await ws.refused(create, { refs: [T, T2], more: 1 }), ["INVALID_REQUEST", "Unknown field: more"]);
   assert.deepEqual(await ws.refused(create, { refs: [T, T] }), ["SERVICE_ERROR", "Snapshot requires requestId"]);
   for (const [label, params, expected] of rows.slice(4))
     assert.deepEqual(await ws.refused(create, params, meta), expected, `${create}: ${label}`);
@@ -282,26 +279,24 @@ test("a ref that names a result and a dataset is refused, so the checks of what 
   const direct = { refs: [{ ...plot, datasetId: "x" }, dataset], query: axes };
   await assert.rejects(prepareComparison(project, [project, project], direct), { message: both[1] });
 
-  // The schema of a snapshot drops the fields of the other kind, before the checks are read.
+  // A snapshot has the same rule, although its schema drops the fields that it does not know.
   const create = "comparison.snapshot.create";
-  assert.deepEqual(
-    await ws.refused(create, { refs: [{ ...failed, datasetId: "x" }, dataset], query }, { requestId: "bad" }),
-    ["SERVICE_ERROR", "A compatible numerical comparison is required"],
-  );
+  for (const refs of [
+    [{ ...failed, datasetId: "x" }, dataset],
+    [passed, { ...dataset, attemptId: "x" }],
+  ])
+    assert.deepEqual(await ws.refused(create, { refs, query }, { requestId: "bad" }), both);
   assert.equal(project.events.length, before.events);
-  const { report } = await ws.call(
-    create,
-    {
-      refs: [
-        { ...passed, datasetId: "x" },
-        { ...dataset, attemptId: "x" },
-      ],
-      query,
-    },
-    { requestId: "good" },
-  );
+  const nothing = {
+    refs: [
+      { ...passed, datasetId: null },
+      { ...dataset, attemptId: "" },
+    ],
+    query,
+  };
+  const { report } = await ws.call(create, nothing, { requestId: "good" });
   assert.deepEqual(report.refs, [passed, dataset]);
-  const figures = await ws.call(create, { ...direct, refs: [...direct.refs].reverse() }, { requestId: "figure" });
+  const figures = await ws.call(create, { refs: [dataset, plot], query: axes }, { requestId: "figure" });
   assert.deepEqual(figures.report.refs, [dataset, plot]);
   assert.deepEqual(report.statuses, [JSON.parse(JSON.stringify(project.compare("GOOD", "GOOD").left)), null]);
 });
@@ -378,12 +373,13 @@ test("two tables: the prepared comparison is read by both clients, written by th
       ["INVALID_REQUEST", "Invalid page"],
       name,
     );
-    assert.deepEqual(await refused("comparison.page", {}), ["INVALID_REQUEST", "Expired comparison"], name);
+    assert.deepEqual(
+      await refused("comparison.page", { token: "none" }),
+      ["INVALID_REQUEST", "Expired comparison"],
+      name,
+    );
   }
-  assert.deepEqual(await ws.refused("comparison.export", { token, dest }), [
-    "INVALID_REQUEST",
-    "Local output required",
-  ]);
+  assert.deepEqual(await ws.refused("comparison.export", { token, dest }), ["UNAUTHORIZED", "Local output required"]);
   assert.equal(fs.existsSync(dest), false);
   assert.equal(await ipc.call("comparison.export", { token, dest }), true);
   assert.equal(fs.readFileSync(dest, "utf8").trim().split("\n").length, 20000); // the header, and all rows but t = 0
@@ -511,8 +507,9 @@ test("comparison.snapshot.list, get, verify, sources: the answers, and a source 
       const unknown = await refused(method, { snapshotId: "0".repeat(64) });
       assert.deepEqual(unknown, ["SERVICE_ERROR", "Unknown comparison snapshot"], method);
       assert.equal((await refused(method, { snapshotId: "0".repeat(64) }, closed))[0], "PROJECT_NOT_OPEN");
-      // The params are strict: the project can only be named in `meta`.
-      assert.match((await refused(method, { snapshotId, projectId }))[1], /unrecognized_keys/, method);
+      // The project may also be named in the params, as everywhere.
+      const answer = await call(method, { snapshotId });
+      assert.deepEqual(await call(method, { snapshotId, projectId }, {}), answer, method);
     }
     assert.deepEqual(await refused("comparison.snapshot.get", { snapshotId }, { projectId: second.projectId }), [
       "SERVICE_ERROR",

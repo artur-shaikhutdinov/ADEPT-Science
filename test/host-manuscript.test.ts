@@ -9,8 +9,8 @@ import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { snapshotInput, storeSnapshot } from "../apps/server/src/comparisonSnapshot.ts";
-import { digest } from "../packages/contracts/src/index.ts";
+import { storeSnapshot } from "../apps/server/src/comparisonSnapshot.ts";
+import { comparisonSnapshotInput, digest } from "../packages/contracts/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { compiled, engine, KIT, PDF } from "./tex-stub.ts";
 
@@ -83,7 +83,7 @@ async function linked(host: Host) {
     digest: b.artifactDigest,
     kind: b.kind,
   }));
-  const { snapshotId } = storeSnapshot(project, "snapshot", snapshotInput.parse({ refs }), {
+  const { snapshotId } = storeSnapshot(project, "snapshot", comparisonSnapshotInput.parse({ refs }), {
     ownerProjectId: project.projectId,
     allowed: true,
     refs,

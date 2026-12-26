@@ -36,7 +36,7 @@ const NEEDS_PROJECT = list(`
   journal.subscribe journal.receipt journal.verify
   thread.list thread.history thread.create thread.update thread.archive thread.restore
   science.oscillator.editStiffness science.oscillator.run science.verify.record science.calibration.run
-  comparison.cancel comparison.page comparison.export comparison.release comparison.snapshot.list
+  comparison.cancel comparison.page comparison.release comparison.snapshot.list
   comparison.snapshot.sources comparison.snapshot.get comparison.snapshot.verify comparison.prepare comparison.resolve
   comparison.snapshot.create
   tex.compile tex.cancel
@@ -59,7 +59,7 @@ const NEEDS_PROJECT = list(`
 /** Methods that refuse a WebSocket client before they look for the project. */
 const LOCAL_ONLY = list(`
   project.export project.exportDirectory
-  dataset.relink data.export
+  dataset.relink data.export comparison.export
   zotero.search zotero.collections zotero.changes zotero.material.list zotero.pdf.import zotero.pdf.list
   zotero.sync.preview zotero.sync.apply zotero.sync.cancel zotero.sync.receipt
   manuscript.export

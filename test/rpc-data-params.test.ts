@@ -591,7 +591,7 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   const state = (answer: RpcResult) => answer.state;
   await check(ws, "data.operation.get", [...operations, ...wrong("failed")], state);
   await check(ws, "data.operation.cancel", [...operations, ...wrong(refused)], state);
-  await check(ws, "comparison.cancel", operations, state);
+  await check(ws, "comparison.cancel", [...operations, ...wrong(refused)], state);
 });
 
 test("data.operation.cancel and comparison.cancel: what they stop", async t => {
@@ -608,7 +608,7 @@ test("data.operation.cancel and comparison.cancel: what they stop", async t => {
     [{ id: 0 }, "done"],
   ];
   for (const method of ["data.operation.cancel", "comparison.cancel"])
-    for (const [params, expected] of method === "comparison.cancel" ? rows.slice(0, 5) : rows) {
+    for (const [params, expected] of rows) {
       const running = ws.call("table.statistics", { source }).then(
         () => "done",
         () => "cancelled",
@@ -682,7 +682,7 @@ test("graph.compare.v2, comparison.prepare and comparison.resolve: refs, query a
         ["no refs", {}, refused],
         ["refs that are null", { refs: null }, refused],
         ["one ref", { refs: [d] }, refused],
-        ["a ref that is null", { refs: [d, null] }, "SERVICE_ERROR"],
+        ["a ref that is null", { refs: [d, null] }, refused],
         ["a ref that is a text", { refs: [d, "e"] }, refused],
         ["a ref without a project", { refs: [d, { ...e, projectId: undefined }] }, refused],
         ["a ref of both kinds", { refs: [d, { ...e, attemptId: "R1" }] }, refused],
@@ -693,12 +693,13 @@ test("graph.compare.v2, comparison.prepare and comparison.resolve: refs, query a
         ["a tolerance that is null", mapped({ atol: null }), refused],
         ["an empty mapping", { ...pair, query: {} }, refused],
         ["params that are a text", "x", refused],
-        // These compare something else than the client meant.
-        ["a query that is empty text", { ...pair, query: "" }, "none"],
-        ["confirmed as text", { refs: [A, B], confirmed: "false" }, "quantity"],
-        ["a misspelled tolerance", mapped({ atoll: 2 }), 1],
-        ["another tolerance name", mapped({ absTol: 2 }), 1],
-        ["a key as text of two letters", mapped({ keys: ["xx"] }), 1],
+        ["a misspelled zone", mapped({ zones: { A: 0 } }), refused],
+        // Each of these would compare something else than the client meant.
+        ["a query that is empty text", { ...pair, query: "" }, refused],
+        ["confirmed as text", { refs: [A, B], confirmed: "false" }, refused],
+        ["a misspelled tolerance", mapped({ atoll: 2 }), refused],
+        ["another tolerance name", mapped({ absTol: 2 }), refused],
+        ["a key as text of two letters", mapped({ keys: ["xx"] }), refused],
       ],
       show,
     );
@@ -733,24 +734,24 @@ test("comparison.page, release and export: which table, which page", async t => 
     rows => rows.length,
   );
   const dest = path.join(base, "differences.csv");
-  await check(ws, "comparison.export", [["not from this computer", { token, dest }, refused]]);
+  await check(ws, "comparison.export", [["not from this computer", { token, dest }, "UNAUTHORIZED"]]);
   await check(ipc, "comparison.export", [
     ["no file", { token }, refused],
     ["a file that is no text", { token, dest: 5 }, refused],
-    ["empty file", { token, dest: "" }, "SERVICE_ERROR"],
+    ["empty file", { token, dest: "" }, refused],
     ["an unknown table", { token: "none", dest }, refused],
     ["the window, the CLI", { token, dest }, "ok"],
     ["not safe", { token, dest: dest + "2", safe: false }, "ok"],
     ["null counts as left out", { token, dest: dest + "3", safe: null }, "ok"],
-    ["safe as text", { token, dest: dest + "4", safe: "false" }, "ok"],
+    ["safe as text", { token, dest: dest + "4", safe: "false" }, refused],
   ]);
   await check(
     ws,
     "comparison.release",
     [
       ["an unknown table", { token: "none" }, true],
-      ["no token", {}, true],
-      ["a token in a list", { token: [token] }, true],
+      ["no token", {}, refused],
+      ["a token in a list", { token: [token] }, refused],
       ["the window, the CLI", { token }, true],
       ["a second time", { token }, true],
     ],
@@ -768,16 +769,17 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     ws,
     create,
     [
-      ["no refs", { query }, "SERVICE_ERROR"],
-      ["one ref", { refs: [d], query }, "SERVICE_ERROR"],
-      ["a ref without a kind", wrongRef({ kind: undefined }), "SERVICE_ERROR"],
-      ["a ref with a short digest", wrongRef({ digest: "x" }), "SERVICE_ERROR"],
-      ["confirmed as text", { refs: [A, B], confirmed: "true" }, "SERVICE_ERROR"],
-      ["confirmed null", { refs: [A, B], confirmed: null }, "SERVICE_ERROR"],
-      ["a query that is a text", { refs: [d, e], query: "x" }, "SERVICE_ERROR"],
-      ["an unknown field", { refs: [d, e], query, later: 1 }, "SERVICE_ERROR"],
-      ["the project in the params", { refs: [d, e], query, projectId }, "SERVICE_ERROR"],
-      ["params that are a text", "x", "SERVICE_ERROR"],
+      ["no refs", { query }, refused],
+      ["one ref", { refs: [d], query }, refused],
+      ["a ref without a kind", wrongRef({ kind: undefined }), refused],
+      ["a ref with a short digest", wrongRef({ digest: "x" }), refused],
+      ["confirmed as text", { refs: [A, B], confirmed: "true" }, refused],
+      ["confirmed null", { refs: [A, B], confirmed: null }, refused],
+      ["a query that is a text", { refs: [d, e], query: "x" }, refused],
+      ["an unknown field", { refs: [d, e], query, later: 1 }, refused],
+      ["a ref of both kinds", { refs: [d, { ...e, attemptId: "R1" }], query }, refused],
+      ["a misspelled tolerance", { refs: [d, e], query: { ...query, atoll: 2 } }, refused],
+      ["params that are a text", "x", refused],
     ],
     undefined,
     { requestId: "bad" },
@@ -789,6 +791,8 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     (project.events.find(ev => ev.requestId === requestId)!.data.data as { commandDigest: string }).commandDigest;
   const window = await ws.call(create, { refs: [d, e], query, confirmed: false }, { requestId: "tables" });
   assert.deepEqual([window.report.refs, window.report.query], [[d, e], query]);
+  const named = { refs: [d, e], query, confirmed: false, projectId };
+  assert.deepEqual(await ws.call(create, named, { requestId: "tables" }), window, "the project in the params");
   const quantities = { refs: [A, B], query: null, confirmed: true };
   const kept = await ws.call(create, quantities, { requestId: "quantities" });
   await ws.call(create, { refs: [A, B], confirmed: true, query: {} }, { requestId: "empty" });
@@ -810,11 +814,11 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     await check(ws, method, [
       ["the window", { snapshotId }, "ok"],
       ["an unknown one", { snapshotId: "0".repeat(64) }, "SERVICE_ERROR"],
-      ["no digest", { snapshotId: "x" }, "SERVICE_ERROR"],
-      ["none", {}, "SERVICE_ERROR"],
-      ["a list", { snapshotId: [snapshotId] }, "SERVICE_ERROR"],
-      ["an unknown field", { snapshotId, later: 1 }, "SERVICE_ERROR"],
-      ["the project in the params", { snapshotId, projectId }, "SERVICE_ERROR"],
+      ["no digest", { snapshotId: "x" }, refused],
+      ["none", {}, refused],
+      ["a list", { snapshotId: [snapshotId] }, refused],
+      ["an unknown field", { snapshotId, later: 1 }, "ok"],
+      ["the project in the params", { snapshotId, projectId }, "ok"],
     ]);
   await check(
     ws,
@@ -822,7 +826,7 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     [
       ["the window", {}, 4],
       ["unknown fields", { later: 1 }, 4],
-      ["params that are a text", "x", 4],
+      ["params that are a text", "x", refused],
     ],
     answer => answer.length,
   );

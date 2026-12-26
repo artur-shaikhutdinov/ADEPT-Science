@@ -448,6 +448,64 @@ const invalidOptions = (valid: object): InvalidRow[] => {
     ["an unknown option", options({ decimals: "," }), /^Unknown field: options\.decimals$/],
   ];
 };
+const side = (projectId: string, revision: number) => ({
+  ...SOURCE,
+  projectId,
+  revision,
+  kind: "table",
+  schemaDigest: "0".repeat(64),
+});
+const invalidComparison = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const refs = [side(projectId, 1), side(projectId, 2)];
+  const valid = { projectId, refs };
+  const first = (more: object) => ({ ...valid, refs: [{ ...refs[0], ...more }, refs[1]] });
+  const query = (more: object) => ({ ...valid, query: { keys: [["x", "x"]], ...more } });
+  return [
+    ["no project", { refs }, /projectId is required/],
+    ["no refs", { projectId }, /Select two resources/],
+    ["one ref", { projectId, refs: [refs[0]] }, /Select two resources/],
+    ["three refs", { projectId, refs: [...refs, refs[0]] }, /Select two resources/],
+    ["refs that are no list", { projectId, refs: { length: 2 } }, /Select two resources/],
+    ["a ref", { projectId, refs: [refs[0], "d"] }, /Each of refs must be an object/],
+    ["a null ref", { projectId, refs: [null, refs[1]] }, /Each of refs must be an object/],
+    ["a ref without a project", first({ projectId: undefined }), /projectId of a ref is required/],
+    ["attemptId of a ref", first({ attemptId: 5 }), /attemptId must be a string/],
+    ["inputRevision of a ref", first({ inputRevision: 5 }), /inputRevision must be a string/],
+    ["schemaDigest of a ref", first({ schemaDigest: 5 }), /schemaDigest must be a string/],
+    ["revision of a ref", first({ revision: "1" }), /revision must be a number/],
+    ["a result and a dataset", first({ attemptId: "R0" }), /a result or a dataset, not both/],
+    ["confirmed", { ...valid, confirmed: "false" }, /confirmed must be a boolean/],
+    ["operationKey", { ...valid, operationKey: 5 }, /operationKey must be a string/],
+    ["query", { ...valid, query: "x" }, /query must be an object/],
+    ["empty query", { ...valid, query: "" }, /query must be an object/],
+    ["keys", query({ keys: "x" }), /keys must be a list/],
+    ["an entry of keys", query({ keys: ["xx"] }), /An entry of keys must be the names of two columns/],
+    ["a name in keys", query({ keys: [["x", 1]] }), /An entry of keys must be a string/],
+    ["time", query({ time: "t" }), /time must be the names of two columns/],
+    ["columns", query({ columns: {} }), /columns must be a list/],
+    ["an entry of columns", query({ columns: [["x"]] }), /An entry of columns must be the names of two columns/],
+    ["manual", query({ manual: [1] }), /manual must be an object/],
+    ["an entry of manual", query({ manual: { "1": "2" } }), /An entry of manual must be a number/],
+    ...["atol", "rtol", "seconds", "offsetSeconds"].flatMap((name): InvalidRow[] => [
+      [name, query({ [name]: "far" }), new RegExp(`^${name} must be a number$`)],
+      ["null " + name, query({ [name]: null }), new RegExp(`^${name} must be a number$`)],
+    ]),
+    ["reuse", query({ reuse: "false" }), /reuse must be a boolean/],
+    ["zones", query({ zones: 60 }), /zones must be an object/],
+    ["a of zones", query({ zones: { a: "east" } }), /a of zones must be a number/],
+    ["an unknown zone", query({ zones: { c: 0 } }), /^Unknown field: query\.zones\.c$/],
+    ["seriesId", query({ seriesId: 5 }), /seriesId must be a string/],
+    ["x", query({ x: 5 }), /x must be a string/],
+    ["y", query({ y: ["y"] }), /y must be a string/],
+    ["confirmAxes", query({ confirmAxes: "true" }), /confirmAxes must be a boolean/],
+    ["an unknown field of query", query({ atoll: 2 }), /^Unknown field: query\.atoll$/],
+  ];
+};
+const ofSnapshot = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["no project", { snapshotId: "0".repeat(64) }, /projectId is required/],
+  ["no snapshot", { projectId }, /expected string/],
+  ["snapshot", { projectId, snapshotId: "x" }, /Expected 64-char hex SHA-256 digest/],
+];
 const invalidCancel = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["params are a string", "x", /params must be an object/, { projectId }],
   ["id", { projectId, id: 0 }, /id must be a string/],
@@ -1435,6 +1493,51 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["token", { projectId, token: ["x"] }, /token must be a string/],
   ],
   "data.operation.cancel": invalidCancel,
+  "graph.compare.v2": invalidComparison,
+  "comparison.prepare": invalidComparison,
+  "comparison.resolve": invalidComparison,
+  "comparison.cancel": invalidCancel,
+  "comparison.page": ({ projectId }) => [
+    ["no project", { token: "x" }, /projectId is required/],
+    ["no token", { projectId }, /token must be a string/],
+    ["offset", { projectId, token: "x", offset: "1" }, /Invalid page/],
+    ["half a row", { projectId, token: "x", offset: 0.5 }, /Invalid page/],
+    ["below 0", { projectId, token: "x", offset: -1 }, /Invalid page/],
+  ],
+  "comparison.export": ({ projectId, fresh }) => [
+    ["no project", { token: "x", dest: fresh }, /projectId is required/],
+    ["no token", { projectId, dest: fresh }, /token must be a string/],
+    ["no dest", { projectId, token: "x" }, /Local output required/],
+    ["empty dest", { projectId, token: "x", dest: "" }, /Local output required/],
+    ["safe", { projectId, token: "x", dest: fresh, safe: "false" }, /safe must be a boolean/],
+  ],
+  "comparison.release": ({ projectId }) => [
+    ["no project", { token: "x" }, /projectId is required/],
+    ["no token", { projectId }, /token must be a string/],
+    ["token", { projectId, token: ["x"] }, /token must be a string/],
+  ],
+  "comparison.snapshot.create": context => {
+    const { projectId } = context;
+    const valid = { projectId, refs: [side(projectId, 1), side(projectId, 2)] };
+    const second = (more: object) => ({ ...valid, refs: [valid.refs[0], { ...valid.refs[1], ...more }] });
+    const inFull = /Each of refs must name an artifact or a dataset revision in full/;
+    return [
+      ...invalidComparison(context).filter(([label]) => label !== "operationKey"),
+      ["a ref without a kind", second({ kind: undefined }), inFull],
+      ["a short digest", second({ digest: "x" }), /Expected 64-char hex SHA-256 digest/],
+      ["no revision", second({ revision: undefined }), inFull],
+      ["no schema digest", second({ schemaDigest: undefined }), inFull],
+      ["null confirmed", { ...valid, confirmed: null }, /confirmed must be a boolean/],
+      ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+      ["an unknown field", { ...valid, operationKey: "x" }, /^Unknown field: operationKey$/],
+    ];
+  },
+  "comparison.snapshot.list": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+  ],
+  "comparison.snapshot.get": ofSnapshot,
+  "comparison.snapshot.verify": ofSnapshot,
+  "comparison.snapshot.sources": ofSnapshot,
 };
 
 /** Every file and folder below `dir` with its size and time of change. */

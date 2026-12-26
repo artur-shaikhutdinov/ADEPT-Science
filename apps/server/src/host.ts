@@ -325,14 +325,9 @@ export class HostServer {
       ...graphHandlers(this.handlerHost).mapped,
       ...scienceHandlers(this.handlerHost).mapped,
       ...dataHandlers(this.handlerHost).mapped,
+      ...comparisonHandlers({ ...this.handlerHost, projects: this.projects }).mapped,
     };
-    this.unmappedHandlers = mergeUnmapped(
-      this.hostMethods,
-      comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
-      library.unmapped,
-      zotero.unmapped,
-      manuscript.unmapped,
-    );
+    this.unmappedHandlers = mergeUnmapped(this.hostMethods, library.unmapped, zotero.unmapped, manuscript.unmapped);
     // The manuscripts last: their rules also match methods of the library.
     this.unmappedRules = [...library.rules, ...zotero.rules, ...manuscript.rules];
   }
