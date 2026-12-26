@@ -276,6 +276,25 @@ const NO_OBJECT: InvalidRow[] = [
   ["params are an array", [], /params must be an object/],
 ];
 
+const artifactRows = ({ projectId, target }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, attemptId: "R0", artifactId: "T", digest: target };
+  return [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+    ["no attempt", { ...valid, attemptId: undefined }, /attemptId must be a string/],
+    ["no artifact", { ...valid, artifactId: undefined }, /artifactId must be a string/],
+    ["null digest", { ...valid, digest: null }, /digest must be a string/],
+  ];
+};
+
+const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", { attemptId: "R0" }, /projectId is required/],
+  ["no attempt", { projectId }, /attemptId is required/],
+  ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
+  ["resultId", { projectId, attemptId: "", resultId: ["R0"] }, /attemptId is required/],
+];
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
@@ -642,6 +661,85 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no project", { attemptId: "R0" }, /projectId is required/],
     ["no attempt", { projectId }, /attemptId is required/],
     ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
+  ],
+  "graph.artifacts.list": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["attemptId", { projectId, attemptId: 5 }, /attemptId must be a string/],
+    ...["abc", "", "NaN", true, [5], {}].map((offset): InvalidRow => [
+      `offset ${JSON.stringify(offset)}`,
+      { projectId, offset },
+      /offset must be a number/,
+    ]),
+  ],
+  "graph.artifact.describe": artifactRows,
+  "graph.artifact.lineage": artifactRows,
+  "graph.artifact.get": ({ projectId }) => {
+    const valid = { projectId, attemptId: "R0", artifactId: "T" };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no attempt", { ...valid, attemptId: undefined }, /attemptId must be a string/],
+      ["artifact", { ...valid, artifactId: 5 }, /artifactId must be a string/],
+      ["part", { ...valid, part: ["content"] }, /part must be a string/],
+      ["null digest", { ...valid, expectedDigest: null }, /expectedDigest must be a string/],
+      ["offset as text", { ...valid, offset: "0" }, /offset must be a number/],
+      ["negative offset", { ...valid, offset: -1 }, /Invalid byte range or encoding/],
+      ["length as text", { ...valid, length: "5" }, /length must be a number/],
+      ["length 0", { ...valid, length: 0 }, /Invalid byte range or encoding/],
+      ["encoding", { ...valid, encoding: "latin1" }, /encoding must be base64 or utf8/],
+    ];
+  },
+  "project.evidence": evidenceRows,
+  "graph.evidence.get": evidenceRows,
+  "graph.impact": ({ projectId }) => {
+    const nodeId = "attempt:R0";
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { nodeId }, /projectId is required/],
+      ["no node", { projectId }, /nodeId is required/],
+      ["empty node", { projectId, nodeId: "" }, /nodeId is required/],
+      ["node", { projectId, nodeId: [nodeId] }, /nodeId is required/],
+      ["long node", { projectId, nodeId: "x".repeat(1025) }, /nodeId must have at most 1024 characters/],
+      ["an unknown field", { projectId, nodeId, more: 1 }, /Unrecognized key: "more"/],
+      ["an unknown node", { projectId, nodeId: "none" }, /Unknown graph node/],
+    ];
+  },
+  "graph.snapshot": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+  ],
+  "graph.query": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ...["kind", "freshness", "status", "bindingId"].flatMap(name =>
+      [5, false, ["attempt"]].map((value): InvalidRow => [
+        `${name} ${JSON.stringify(value)}`,
+        { projectId, [name]: value },
+        new RegExp(`^${name} must be a string$`),
+      ]),
+    ),
+  ],
+  "graph.node.get": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { nodeId: "attempt:R0" }, /projectId is required/],
+    ["no node", { projectId }, /nodeId is required/],
+    ["node", { projectId, nodeId: ["attempt:R0"] }, /nodeId is required/],
+    ["an unknown node", { projectId, nodeId: "none" }, /Unknown graph node: none/],
+  ],
+  "graph.lineage.get": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { nodeId: "R0" }, /projectId is required/],
+    ["no start", { projectId }, /nodeId is required/],
+    ["empty start", { projectId, nodeId: "", attemptId: "" }, /nodeId is required/],
+    ["start", { projectId, nodeId: ["R0"] }, /nodeId is required/],
+  ],
+  "graph.compare": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { leftId: "R0", rightId: "R1" }, /projectId is required/],
+    ["no left side", { projectId, rightId: "R1" }, /leftId is required/],
+    ["no right side", { projectId, leftId: "R0" }, /rightId is required/],
+    ["right side", { projectId, leftId: "R0", rightId: ["R1"] }, /rightId is required/],
   ],
   "science.env": () => NO_OBJECT,
   "science.cas.verify": () => {

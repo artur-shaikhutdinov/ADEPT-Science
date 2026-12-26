@@ -15,15 +15,20 @@ import {
   verificationCheckSchema,
   type AdversarialReview,
   type ApprovalHistoryItem,
+  type ArtifactContent,
   type AttemptLifecycle,
   type AttemptTerminalRecord,
   type CalibrationFitResult,
   type ClientApprovalDecision,
+  type ComparisonReport,
   type ConformanceSuiteReport,
   type CustomAcpProfileInput,
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
+  type GraphEdge,
+  type GraphNode,
+  type GraphSnapshot,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProbeResult,
@@ -35,6 +40,7 @@ import {
   type HostRestoreReport,
   type IdentityCasResult,
   type KeychainStatus,
+  type LineageChain,
   type LogStreamName,
   type OscillatorCasResult,
   type ProposedPlan,
@@ -52,6 +58,7 @@ import {
   type ScriptRunSpec,
   type StaleExplanation,
   type TurnOutcome,
+  type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
   type VerificationCheck,
@@ -188,6 +195,10 @@ const review = adversarialReviewSchema.shape;
 const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
+/** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
+const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
+/** An unknown value is no mistake: no node has it. Empty means any. */
+const filter = (name: string) => optional(text(name));
 
 /** Any text: an unknown profile has an answer of its own, also an empty one. */
 const profileId = z.string({ error: "profileId is required" });
@@ -371,8 +382,40 @@ export type AttemptEvidence = {
   objections?: ReviewObjection[];
 };
 
+/** An artifact of a committed result. The attempt, the ID and the digest together find it again. */
+export type ArtifactListItem = {
+  projectId: string;
+  attemptId: string;
+  /** The digest of the inputs of the result. */
+  inputRevision: string;
+} & Pick<TypedArtifactRef, "artifactId" | "digest" | "label" | "kind">;
+
+/** What depends on a node, as a tree: every step names its parent. */
+export type GraphImpact = {
+  /** The project as the request named it: its ID or its root directory. */
+  projectId: string;
+  sequence: number;
+  nodeId: string;
+  affected: {
+    id: string;
+    parent: string;
+    depth: number;
+    edgeId: string;
+    kind: GraphEdge["kind"];
+    /** The other ways that lead to the node. */
+    additional?: { parent: string; edgeId: string; kind: GraphEdge["kind"] }[];
+  }[];
+};
+
 /** The fields of the mode that was asked for. */
 export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult & IdentityCasResult>;
+
+/** `project.evidence` and `graph.evidence.get` are the same method. */
+const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChain }>()({
+  params: z.object({ projectId, attemptId: requiredTextOrNumber("attemptId") }),
+  normalize: fields => ({ ...fields, attemptId: fields.attemptId || fields.resultId }),
+  errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+});
 
 export const rpcMethods = {
   "host.projects.list": returns<HostProjectsListResult>()({
@@ -711,6 +754,87 @@ export const rpcMethods = {
   "exec.run.cancel": returns<ExecRunStatus>()({
     params: z.object({ projectId, attemptId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
+    params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "graph.artifact.describe": returns<{ artifact: TypedArtifactRef; lineage: LineageChain }>()({
+    params: z.object({ projectId, ...artifactKey }),
+    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifact.lineage": returns<LineageChain>()({
+    params: z.object({ projectId, ...artifactKey }),
+    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifact.get": returns<ArtifactContent>()({
+    params: z.object({
+      projectId,
+      attemptId: text("attemptId"),
+      artifactId: text("artifactId"),
+      /** `content` if left out. Which other parts there are depends on the kind of the artifact. */
+      part: optional(text("part")),
+      /** Null is refused: the client wanted a check and had nothing to compare with. */
+      expectedDigest: text("expectedDigest").optional(),
+      offset: optional(z.number({ error: "offset must be a number" })),
+      length: optional(z.number({ error: "length must be a number" })),
+      encoding: optional(z.enum(["base64", "utf8"], { error: "encoding must be base64 or utf8" })),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_NOT_FOUND",
+      "ARTIFACT_NOT_FOUND",
+      "EXTERNAL_DATA_MISSING",
+      "RESOURCE_LIMIT_EXCEEDED",
+      "CORRUPT_STORE",
+    ],
+  }),
+  "project.evidence": evidence,
+  "graph.evidence.get": evidence,
+  /** The only method that refuses unknown fields. */
+  "graph.impact": returns<GraphImpact>()({
+    params: z.strictObject({
+      projectId,
+      /** Not used. The CLI sends one with every method that a user names (`adept data`). */
+      requestId: z.unknown().optional(),
+      nodeId: requiredText("nodeId").max(1024, { error: "nodeId must have at most 1024 characters" }),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.snapshot": returns<GraphSnapshot>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.query": returns<{ nodes: GraphNode[] }>()({
+    params: z.object({
+      projectId,
+      kind: filter("kind"),
+      freshness: filter("freshness"),
+      status: filter("status"),
+      bindingId: filter("bindingId"),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.node.get": returns<{ node: GraphNode; edges: GraphEdge[] }>()({
+    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** `nodeId` is a node, a binding, an attempt or a digest. Each may also come under its own name. */
+  "graph.lineage.get": returns<LineageChain>()({
+    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
+    normalize: fields => ({
+      ...fields,
+      nodeId: fields.nodeId || fields.bindingId || fields.digest || fields.attemptId,
+    }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.compare": returns<ComparisonReport>()({
+    params: z.object({
+      projectId,
+      leftId: requiredTextOrNumber("leftId"),
+      rightId: requiredTextOrNumber("rightId"),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
   }),
   "science.env": returns<ScienceEnvironment>()({ params: z.object({}), errors: [] }),
   /** With the mode "oscillator" the period of an oscillator, otherwise whether `lhs` equals `rhs`. */

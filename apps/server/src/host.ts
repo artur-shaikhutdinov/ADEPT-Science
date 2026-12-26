@@ -310,13 +310,13 @@ export class HostServer {
       ...this.exec.mapped,
       ...settings.mapped,
       ...profiles.mapped,
+      ...graphHandlers(this.handlerHost).mapped,
       ...scienceHandlers(this.handlerHost).mapped,
     };
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
       this.exec.unmapped,
       this.workspace.unmapped,
-      graphHandlers(this.handlerHost).unmapped,
       this.projectMethods.unmapped,
       samples.unmapped,
       threadsHandlers(this.handlerHost).unmapped,

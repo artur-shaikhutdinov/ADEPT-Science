@@ -26,7 +26,7 @@ const onlyProject: [string, unknown, string][] = [
   ["no params", undefined, "ok"],
   ["null params", null, "ok"],
   ["unknown fields", { later: 1, requestId: 5 }, "ok"],
-  ["params that are not an object", "x", "ok"],
+  ["params that are not an object", "x", "INVALID_REQUEST"],
 ];
 
 test("graph.artifact*: which artifact, and which page or part of it", async t => {
@@ -40,11 +40,11 @@ test("graph.artifact*: which artifact, and which page or part of it", async t =>
       ["unknown fields", { ...key, later: 1 }, "ok"],
       ["another digest", { ...key, digest: "0".repeat(64) }, "ARTIFACT_NOT_FOUND"],
       ["empty attempt", { ...key, attemptId: "" }, "ARTIFACT_NOT_FOUND"],
-      ["no attempt", { ...key, attemptId: undefined }, "ARTIFACT_NOT_FOUND"],
-      ["an attempt in a list", { ...key, attemptId: [attemptId] }, "ARTIFACT_NOT_FOUND"],
-      ["no artifact", { ...key, artifactId: undefined }, "ARTIFACT_NOT_FOUND"],
-      ["null digest", { ...key, digest: null }, "ARTIFACT_NOT_FOUND"],
-      ["params that are not an object", "x", "ARTIFACT_NOT_FOUND"],
+      ["no attempt", { ...key, attemptId: undefined }, "INVALID_REQUEST"],
+      ["an attempt in a list", { ...key, attemptId: [attemptId] }, "INVALID_REQUEST"],
+      ["no artifact", { ...key, artifactId: undefined }, "INVALID_REQUEST"],
+      ["null digest", { ...key, digest: null }, "INVALID_REQUEST"],
+      ["params that are not an object", "x", "INVALID_REQUEST"],
     ]);
   }
 
@@ -69,15 +69,15 @@ test("graph.artifact*: which artifact, and which page or part of it", async t =>
     ["null options", { attemptId, artifactId, part: null, offset: null, encoding: null }, "ok"],
     ["null length", { attemptId, artifactId, length: null }, "INVALID_REQUEST"],
     ["an unknown attempt", { attemptId: "none", artifactId }, "ATTEMPT_NOT_FOUND"],
-    ["CLI, no attempt", {}, "ATTEMPT_NOT_FOUND"],
-    ["an attempt in a list", { attemptId: [attemptId], artifactId }, "ATTEMPT_NOT_FOUND"],
-    ["CLI, no artifact", { attemptId }, "ARTIFACT_NOT_FOUND"],
-    ["an artifact that is not a text", { attemptId, artifactId: 5 }, "ARTIFACT_NOT_FOUND"],
+    ["CLI, no attempt", {}, "INVALID_REQUEST"],
+    ["an attempt in a list", { attemptId: [attemptId], artifactId }, "INVALID_REQUEST"],
+    ["CLI, no artifact", { attemptId }, "INVALID_REQUEST"],
+    ["an artifact that is not a text", { attemptId, artifactId: 5 }, "INVALID_REQUEST"],
     ["another digest", { attemptId, artifactId, expectedDigest: "x" }, "ARTIFACT_NOT_FOUND"],
     // Not the same as left out: the client wanted a check and had nothing to compare with.
-    ["null digest", { attemptId, artifactId, expectedDigest: null }, "ARTIFACT_NOT_FOUND"],
+    ["null digest", { attemptId, artifactId, expectedDigest: null }, "INVALID_REQUEST"],
     ["CLI, an unknown part", { attemptId, artifactId, part: "x" }, "ARTIFACT_NOT_FOUND"],
-    ["a part that is not a text", { attemptId, artifactId, part: 5 }, "ARTIFACT_NOT_FOUND"],
+    ["a part that is not a text", { attemptId, artifactId, part: 5 }, "INVALID_REQUEST"],
     ["CLI, an unknown encoding", { attemptId, artifactId, encoding: "latin1" }, "INVALID_REQUEST"],
     ["an offset as text", { attemptId, artifactId, offset: "0" }, "INVALID_REQUEST"],
     ["a length as text", { attemptId, artifactId, length: "5" }, "INVALID_REQUEST"],
@@ -106,13 +106,13 @@ test("graph.artifact*: which artifact, and which page or part of it", async t =>
     [{ offset: 1.5 }, ["R1", 7]],
     [{ offset: -1 }, ["R0", 7]],
     [{ offset: 1e300 }, [undefined, 7]],
-    [{ offset: "abc" }, ["R0", 7]],
-    [{ offset: "" }, ["R0", 7]],
-    [{ offset: true }, ["R1", 7]],
-    [{ offset: [5] }, ["R5", 7]],
-    [{ attemptId: 5 }, [undefined, 0]],
-    [{ attemptId: ["R2"] }, [undefined, 0]],
-    ["x", ["R0", 7]],
+    [{ offset: "abc" }, "INVALID_REQUEST"],
+    [{ offset: "" }, "INVALID_REQUEST"],
+    [{ offset: true }, "INVALID_REQUEST"],
+    [{ offset: [5] }, "INVALID_REQUEST"],
+    [{ attemptId: 5 }, "INVALID_REQUEST"],
+    [{ attemptId: ["R2"] }, "INVALID_REQUEST"],
+    ["x", "INVALID_REQUEST"],
   ] as [unknown, unknown][]) {
     assert.deepEqual(await page(params), expected, JSON.stringify(params));
   }
@@ -129,11 +129,11 @@ test("project.evidence and graph.evidence.get: attemptId or resultId", async t =
       ["empty attemptId", { attemptId: "", resultId: "R0" }, "ok"],
       ["unknown fields", { attemptId: "R0", later: 1 }, "ok"],
       ["an unknown attempt", { attemptId: "none" }, "SERVICE_ERROR"],
-      ["neither", {}, "SERVICE_ERROR"],
-      ["empty", { attemptId: "" }, "SERVICE_ERROR"],
-      ["an attempt in a list", { attemptId: ["R0"] }, "ok"],
+      ["neither", {}, "INVALID_REQUEST"],
+      ["empty", { attemptId: "" }, "INVALID_REQUEST"],
+      ["an attempt in a list", { attemptId: ["R0"] }, "INVALID_REQUEST"],
       ["a number", { attemptId: 5 }, "SERVICE_ERROR"],
-      ["params that are not an object", "x", "SERVICE_ERROR"],
+      ["params that are not an object", "x", "INVALID_REQUEST"],
     ]);
   }
 });
@@ -146,8 +146,8 @@ test("graph.impact: the one method here that refuses unknown fields", async t =>
     ["CLI, adept data", { nodeId }, { ...meta, requestId: "r" }, "ok"],
     ["an odd request ID in meta", { nodeId }, { ...meta, requestId: { q: 1 } }, "ok"],
     ["the root of the project", { nodeId }, { projectId: root }, "ok"],
-    ["the project in params", { projectId, nodeId }, undefined, "INVALID_REQUEST"],
-    ["a request ID in params", { nodeId, requestId: "r" }, meta, "INVALID_REQUEST"],
+    ["the project in params", { projectId, nodeId }, undefined, "ok"],
+    ["a request ID in params", { nodeId, requestId: "r" }, meta, "ok"],
     ["an unknown field", { nodeId, more: 1 }, meta, "INVALID_REQUEST"],
     ["an unknown node", { nodeId: "none" }, meta, "INVALID_REQUEST"],
     ["no node", {}, meta, "INVALID_REQUEST"],
@@ -156,8 +156,8 @@ test("graph.impact: the one method here that refuses unknown fields", async t =>
     ["a long node", { nodeId: "x".repeat(1025) }, meta, "INVALID_REQUEST"],
     ["params that are not an object", "x", meta, "INVALID_REQUEST"],
     ["a closed project", { nodeId }, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
-    ["a closed project and no node", {}, { projectId: "closed" }, "INVALID_REQUEST"],
-    ["a closed project and an unknown field", { nodeId, more: 1 }, { projectId: "closed" }, "INVALID_REQUEST"],
+    ["a closed project and no node", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
+    ["a closed project and an unknown field", { nodeId, more: 1 }, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
   ]);
 });
 
@@ -172,17 +172,17 @@ test("graph.snapshot, graph.query, graph.node.get, graph.lineage.get, graph.comp
     ["all filters", { kind: "attempt", freshness: "current", status: "complete", bindingId: "x" }, "ok"],
     ["no filter", { kind: "", freshness: null }, "ok"],
     ["an unknown kind", { kind: "none" }, "ok"],
-    ["a kind that is not a text", { kind: 5 }, "ok"],
-    ["a kind in a list", { kind: ["attempt"] }, "ok"],
-    ["a number that counts as left out", { freshness: 0 }, "ok"],
-    ["a status that is not a text", { status: ["complete"] }, "ok"],
-    ["a binding that is not a text", { bindingId: 5 }, "ok"],
+    ["a kind that is not a text", { kind: 5 }, "INVALID_REQUEST"],
+    ["a kind in a list", { kind: ["attempt"] }, "INVALID_REQUEST"],
+    ["a number that counts as left out", { freshness: 0 }, "INVALID_REQUEST"],
+    ["a status that is not a text", { status: ["complete"] }, "INVALID_REQUEST"],
+    ["a binding that is not a text", { bindingId: 5 }, "INVALID_REQUEST"],
   ]);
   await rows("graph.node.get", [
     ["a node", { nodeId }, "ok"],
     ["an unknown node", { nodeId: "none" }, "INVALID_REQUEST"],
     ["no node", {}, "INVALID_REQUEST"],
-    ["a node in a list", { nodeId: [nodeId] }, "ok"],
+    ["a node in a list", { nodeId: [nodeId] }, "INVALID_REQUEST"],
   ]);
   await rows("graph.lineage.get", [
     ["CLI", { nodeId: "R0" }, "ok"],
@@ -193,14 +193,14 @@ test("graph.snapshot, graph.query, graph.node.get, graph.lineage.get, graph.comp
     ["an empty nodeId and another", { nodeId: "", attemptId: "R0" }, "ok"],
     ["the first counts", { nodeId: "R0", bindingId: 5 }, "ok"],
     ["an unknown node", { nodeId: "none" }, "ATTEMPT_NOT_FOUND"],
-    ["no start", {}, "ATTEMPT_NOT_FOUND"],
-    ["a start in a list", { nodeId: ["R0"] }, "ok"],
+    ["no start", {}, "INVALID_REQUEST"],
+    ["a start in a list", { nodeId: ["R0"] }, "INVALID_REQUEST"],
   ]);
   await rows("graph.compare", [
     ["web, CLI", { leftId: "R0", rightId: "R1" }, "ok"],
     ["an unknown attempt", { leftId: "R0", rightId: "none" }, "ATTEMPT_NOT_FOUND"],
-    ["one side", { leftId: "R0" }, "ATTEMPT_NOT_FOUND"],
-    ["a side in a list", { leftId: ["R0"], rightId: "R1" }, "ok"],
+    ["one side", { leftId: "R0" }, "INVALID_REQUEST"],
+    ["a side in a list", { leftId: ["R0"], rightId: "R1" }, "INVALID_REQUEST"],
   ]);
 });
 

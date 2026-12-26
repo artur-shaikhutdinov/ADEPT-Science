@@ -15,13 +15,13 @@ import {
   reviewCommand,
   ServiceError,
   type Command,
+  type ArtifactContent,
   type ComparisonReport,
   type Decision,
   type EpistemicNodeRecord,
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
-  type GraphNodeKind,
   type GraphSnapshot,
   type LineageChain,
   type ObjectionDecision,
@@ -43,6 +43,7 @@ import {
   createProjectState,
   listPendingInboxItems,
   queryGraphNodes,
+  type GraphFilter,
   receiptFromEvent,
   UnknownEventError,
   validateDomainEvent,
@@ -1267,14 +1268,7 @@ export class Project {
     return buildGraphSnapshot(this.state);
   }
 
-  queryGraph(
-    filter: {
-      kind?: GraphNodeKind;
-      freshness?: "current" | "stale" | "unknown";
-      status?: string;
-      bindingId?: string;
-    } = {},
-  ) {
+  queryGraph(filter: GraphFilter = {}) {
     this.assertHealthy();
     return queryGraphNodes(this.state, filter);
   }
@@ -1388,7 +1382,7 @@ export class Project {
     offset?: unknown;
     length?: unknown;
     encoding?: unknown;
-  }) {
+  }): Promise<ArtifactContent> {
     const fail = (msg: string): never => {
       throw new ServiceError("INVALID_REQUEST", msg);
     };

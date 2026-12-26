@@ -93,6 +93,19 @@ export type TypedArtifactKind = "quantity" | "table" | "figure" | "proof" | "met
 
 export type TypedArtifactRef = z.infer<typeof typedArtifactRefSchema>;
 
+/** A page of the bytes of an artifact, or of a part of it. */
+export type ArtifactContent = {
+  digest: string;
+  mediaType: string;
+  totalBytes: number;
+  offset: number;
+  byteLength: number;
+  encoding: "base64" | "utf8";
+  data: string;
+  /** Null after the last page. */
+  nextOffset: number | null;
+};
+
 export type ResultManifestV2Check = {
   checkId?: string;
   artifactId?: string;

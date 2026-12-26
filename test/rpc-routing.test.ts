@@ -27,7 +27,7 @@ const NEEDS_PROJECT = list(`
   exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe
   project.inspect project.demo project.evidence project.rerunVerify
   graph.evidence.get graph.artifact.get graph.snapshot graph.query graph.node.get graph.lineage.get graph.compare
-  graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.compare.v2 graph.branch.create
+  graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.impact graph.compare.v2 graph.branch.create
   graph.deadEnd.record graph.epistemic.list graph.epistemic.record
   workspace.files.list workspace.files.read workspace.git.status workspace.diff.turn
   terminal.open terminal.list terminal.input terminal.resize terminal.close terminal.subscribe
@@ -96,7 +96,6 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.conformance.run", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
-  ["graph.impact", {}, "INVALID_REQUEST"],
   ["plot.convertAxes", {}, "SERVICE_ERROR"],
   ["library.search", { limit: 0 }, "INVALID_REQUEST"],
   ["citation.verify", {}, "INVALID_REQUEST"],

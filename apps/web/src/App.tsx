@@ -651,7 +651,7 @@ function AppInner() {
     if (!client) return;
     const [sum, gSnap] = await Promise.all([
       client.request("project.inspect", {}, { projectId }),
-      client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
+      client.request("graph.snapshot", {}, { projectId }),
       loadProjectList(client),
     ]);
     // The user may have switched project meanwhile: a late reply must not show this project's results in that one.
@@ -1583,11 +1583,7 @@ function AppInner() {
     };
     void Promise.all([
       client
-        .request<ComparisonReport>(
-          "graph.compare",
-          { leftId: compareLeftId, rightId: compareRightId },
-          { projectId: pid },
-        )
+        .request("graph.compare", { leftId: compareLeftId, rightId: compareRightId }, { projectId: pid })
         .catch(() => null),
       loadEvidence(compareLeftId).catch(() => null),
       loadEvidence(compareRightId).catch(() => null),

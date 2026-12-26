@@ -137,13 +137,12 @@ test("graph.artifact*: lists artifacts, and finds one only by attempt, ID and di
   );
   for (const method of ["graph.artifact.describe", "graph.artifact.lineage"])
     for (const params of [
-      {},
       { ...key, digest: "0".repeat(64) },
       { ...key, artifactId: "U" },
       { ...key, attemptId: "" },
     ])
       assert.deepEqual(await refused(method, params), ["ARTIFACT_NOT_FOUND", "Unknown artifact"], method);
-  assert.equal((await refused("graph.artifact.get", {}))[0], "ATTEMPT_NOT_FOUND");
+  assert.equal((await refused("graph.artifact.get", { ...key, attemptId: "" }))[0], "ATTEMPT_NOT_FOUND");
 });
 
 test("project.evidence and graph.evidence.get: the same answer, by attemptId or resultId, with the figure", async t => {
@@ -155,10 +154,13 @@ test("project.evidence and graph.evidence.get: the same answer, by attemptId or 
   assert.deepEqual(await call("graph.evidence.get", { resultId: "FIG" }), evidence);
   assert.equal((await call("graph.evidence.get", { attemptId: "R0" })).svg, undefined);
   for (const method of ["project.evidence", "graph.evidence.get"])
-    assert.deepEqual(await refused(method, {}), ["SERVICE_ERROR", "No committed result for attempt"]);
+    assert.deepEqual(await refused(method, { attemptId: "none" }), [
+      "SERVICE_ERROR",
+      "No committed result for attempt",
+    ]);
 });
 
-test("graph.impact: checks its params before the project, and names the project as the request did", async t => {
+test("graph.impact: refuses unknown fields, and names the project as the request did", async t => {
   const { call, refused, root, send } = await graphHost(t);
   const { sequence } = await call("graph.snapshot");
   const impact = await send("graph.impact", { nodeId: "attempt:R0" }, { projectId: root });
@@ -166,8 +168,7 @@ test("graph.impact: checks its params before the project, and names the project 
   assert.ok(Array.isArray(impact.affected));
   assert.deepEqual(await refused("graph.impact", { nodeId: "none" }), ["INVALID_REQUEST", "Unknown graph node"]);
   const closed = { projectId: "closed" };
-  assert.equal((await refused("graph.impact", { nodeId: "" }, closed))[0], "INVALID_REQUEST");
-  assert.equal((await refused("graph.impact", { nodeId: "attempt:R0", more: 1 }, closed))[0], "INVALID_REQUEST");
+  assert.equal((await refused("graph.impact", { nodeId: "attempt:R0", more: 1 }))[0], "INVALID_REQUEST");
   assert.equal((await refused("graph.impact", { nodeId: "attempt:R0" }, closed))[0], "PROJECT_NOT_OPEN");
 });
 
@@ -189,7 +190,6 @@ test("graph.query, graph.node.get, graph.lineage.get: which params they read", a
     "INVALID_REQUEST",
     "Unknown graph node: none",
   ]);
-  assert.deepEqual(await refused("graph.node.get", {}), ["INVALID_REQUEST", "Unknown graph node: "]);
 
   // The first of these that is there names the start.
   const names = ["nodeId", "bindingId", "digest", "attemptId"];
