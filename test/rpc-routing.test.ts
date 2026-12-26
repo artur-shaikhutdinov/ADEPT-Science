@@ -170,3 +170,26 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     assert.equal(refused?.message, `Unsupported host method: ${method}`);
   }
 });
+
+test("host.ping and host.info say which host answers, to every client", async t => {
+  const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-routing-"));
+  const options = { keychain: new InMemoryKeychainBackend(), daemonEntry: path.join(hostDir, "daemon.mjs") };
+  const server = new HostServer(hostDir, { env: {}, homeDir: hostDir }, options);
+  const { ipcEndpoint, wsUrl, httpUrl } = await server.listen();
+  t.after(async () => {
+    await server.close();
+    fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
+  });
+  const { hostId } = server;
+  const { pid } = process;
+  const { daemonEntry } = options;
+  for (const transport of ["ipc", "ws"] as const) {
+    const { client } = await HostClient.connect({ hostDir, transport });
+    t.after(() => client.close());
+    const { rss, ...ping } = await client.request<{ rss: number }>("host.ping", {});
+    assert.ok(rss > 0);
+    assert.deepEqual(ping, { pid, hostId });
+    const about = { hostId, pid, hostDir, ipcEndpoint, wsUrl, httpUrl, daemonEntry, projects: [], inboxCount: 0 };
+    assert.deepEqual(await client.request<unknown>("host.info", {}), about);
+  }
+});
