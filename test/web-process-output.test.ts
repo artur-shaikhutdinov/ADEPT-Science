@@ -195,7 +195,9 @@ say(sys.stderr, "done\\n")
     let outputs: RunOutput[] = [];
     const reader = new RunOutputReader(flaky, projectId, now => (outputs = now));
     t.after(() => reader.stop());
-    const text = (stream: string) => outputs.find(o => o.stream === stream)?.text ?? "";
+    // Python can say this once at its start in the Windows sandbox (it does so on the GitHub runners).
+    const own = (output: string) => output.replace(/^Failed to find real location of [^\n]*\n/, "");
+    const text = (stream: string) => own(outputs.find(o => o.stream === stream)?.text ?? "");
     const refresh = async () => reader.follow(scriptRuns(await client.request("project.inspect", {}, meta)));
 
     const runs = async () => scriptRuns(await client.request("project.inspect", {}, meta));
@@ -218,7 +220,8 @@ say(sys.stderr, "done\\n")
       await refresh();
       await pause(100);
     }
-    assert.deepEqual(outputs, [
+    const shown = outputs.map(o => (o.stream === "stderr" ? { ...o, text: own(o.text) } : o));
+    assert.deepEqual(shown, [
       { attemptId: "talk", stream: "stdout", text: whole, cut: false },
       { attemptId: "talk", stream: "stderr", text: "warning\ndone\n", cut: false },
     ]);
