@@ -12,7 +12,7 @@ const src = path.resolve("apps/web/src");
 const files = tsxFiles(src);
 const where = (t: JsxTag) => `${path.relative(src, t.file).split(path.sep).join("/")}:${t.line}`;
 
-test("UX-03: every <select> in apps/web has an accessible name", () => {
+test("UX-03: every <select> in apps/web has an accessible name [US-132]", () => {
   assert.ok(files.length > 20, "expected the web components to be scanned");
   assert.deepEqual(unnamedSelects(files).map(where), []);
 });

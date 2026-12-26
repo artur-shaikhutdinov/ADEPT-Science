@@ -42,7 +42,7 @@ const summary: ReviewSummaryLike = {
   ],
 };
 
-test("FUN-02: Accept preview names the binding, the value it replaces and the new value", () => {
+test("FUN-02: Accept preview names the binding, the value it replaces and the new value [US-070]", () => {
   assert.deepEqual(acceptPreview(summary, "R2"), {
     bindingId: "oscillator.period",
     current: { attemptId: "R1", value: 2.0071, unit: "s" },

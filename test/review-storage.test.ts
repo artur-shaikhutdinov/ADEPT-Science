@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Project } from "../src/storage.ts";
 import { bindingId } from "../src/review.ts";
 
-test("review compares the observed binding and target independently of unrelated sequence changes", t => {
+test("review compares the observed binding and target independently of unrelated sequence changes [US-070][US-071]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-preconditions-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);
@@ -136,7 +136,7 @@ test("failed index write fences the writer until replay; receipt survives replay
   assert.throws(() => new Project(root), /seg-000001\.ndjson:4.*checksum/);
 });
 
-test("FUN-02: ingress refuses a rejection without a reason; older reason-less Rejected events still replay", t => {
+test("FUN-02: ingress refuses a rejection without a reason; older reason-less Rejected events still replay [US-031][US-070]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-reason-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   execFileSync(process.execPath, [fileURLToPath(new URL("./crash-worker.ts", import.meta.url)), root]);

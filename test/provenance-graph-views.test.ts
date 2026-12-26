@@ -16,7 +16,7 @@ function fixture() {
   return { graph, node, link };
 }
 
-test("Graph views isolate shared citations, binding targets and historical evidence", () => {
+test("Graph views isolate shared citations, binding targets and historical evidence [US-051][US-084]", () => {
   const { graph, node, link } = fixture();
   const old = node("manuscript_fragment", "old");
   const main = node("manuscript_fragment", "main");
@@ -54,7 +54,7 @@ test("Graph views isolate shared citations, binding targets and historical evide
   assert.deepEqual(graphScope(graph, "history", old, "all").ids, new Set(["old", "main", "ref", "value", "snapshot"]));
 });
 
-test("Graph hypothesis view follows branches both ways and terminates on cycles", () => {
+test("Graph hypothesis view follows branches both ways and terminates on cycles [US-033][US-084]", () => {
   const { graph, node, link } = fixture();
   node("hypothesis", "base");
   node("dead_end", "stop");

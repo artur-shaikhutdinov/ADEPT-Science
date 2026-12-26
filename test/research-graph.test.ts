@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Project } from "../packages/storage/src/index.ts";
 
-test("canonical research graph supports multi-binding stale propagation, unit-error blocking, and objection disposition", t => {
+test("canonical research graph supports multi-binding stale propagation, unit-error blocking, and objection disposition [US-071][US-084]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-v04-graph-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 

@@ -22,7 +22,7 @@ function placeholders(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
 }
 
-test("apps/web EN and RU i18n catalogs have 100% key and placeholder parity", () => {
+test("apps/web EN and RU i18n catalogs have 100% key and placeholder parity [US-130]", () => {
   const en = JSON.parse(fs.readFileSync(path.resolve("apps/web/src/i18n/en.json"), "utf8")) as Record<string, string>;
   const ru = JSON.parse(fs.readFileSync(path.resolve("apps/web/src/i18n/ru.json"), "utf8")) as Record<string, string>;
   const enKeys = Object.keys(en).sort();

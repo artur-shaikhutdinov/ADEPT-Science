@@ -43,7 +43,7 @@ const LITERAL = [
   "",
 ];
 
-test("A page has one stored form and one form per language; other places in a source stay as typed", () => {
+test("A page has one stored form and one form per language; other places in a source stay as typed [US-021]", () => {
   for (const [typed, en, ru] of [
     ["p. 5", "p. 5", "с. 5"],
     ["с. 5", "p. 5", "с. 5"],

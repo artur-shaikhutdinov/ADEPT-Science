@@ -32,7 +32,7 @@ async function shutdownHost(hostDir: string) {
   } catch {}
 }
 
-test("client disconnect/reconnect, propagated process-tree cancellation, and uncertain attempt after daemon death", async t => {
+test("client disconnect/reconnect, propagated process-tree cancellation, and uncertain attempt after daemon death [US-043][US-108]", async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 супервизор "));
   const hostDir = path.join(base, "host");
   const root = path.join(base, "project");

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Project } from "../packages/storage/src/index.ts";
 
-test("storage opens incrementally on warm SQLite index, rebuilds when missing, and verify catches CAS bit-rot", t => {
+test("storage opens incrementally on warm SQLite index, rebuilds when missing, and verify catches CAS bit-rot [US-122]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 индекс "));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 

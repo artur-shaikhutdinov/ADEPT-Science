@@ -1,3 +1,4 @@
+// @story US-001, US-042, US-080, US-083, US-121, US-122
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";

@@ -14,7 +14,7 @@ const sample = {
   language: "ru" as const,
   text: "# Измерения\n\n**Период** $T=2\\pi\\sqrt{m/k}$.",
 };
-test("Publication TeX preserves math and prevents commands in source text", () => {
+test("Publication TeX preserves math and prevents commands in source text [US-090]", () => {
   for (const template of templates) {
     const source = paperTex({ ...sample, template });
     assert.ok(source.includes("\\(T=2\\pi\\sqrt{m/k}\\)"));

@@ -9,7 +9,7 @@ import { createScienceMcpServer } from "../packages/science/src/mcp.ts";
 
 const mcpEntry = fileURLToPath(new URL("../packages/science/src/mcp.ts", import.meta.url));
 
-test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillator ODE (k=4, k=9, and unit error)", async () => {
+test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillator ODE (k=4, k=9, and unit error) [US-030][US-031][US-032][US-061]", async () => {
   const worker = new ScienceWorkerClient();
 
   const env = await worker.environment();
@@ -97,7 +97,7 @@ test("ScienceWorkerClient verifies SymPy CAS, Pint SI units, and SciPy oscillato
   assert.equal(odeCheck?.passed, false, "SciPy ODE check must catch seeded unit error");
 });
 
-test("packages/science MCP stdio server exposes verified tools via @modelcontextprotocol/sdk", async () => {
+test("packages/science MCP stdio server exposes verified tools via @modelcontextprotocol/sdk [US-110]", async () => {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [mcpEntry],

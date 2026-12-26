@@ -7,7 +7,7 @@ import { Project } from "../packages/storage/src/index.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
 import { scan } from "../packages/contracts/src/paper.ts";
 
-test("Numerical claims require confirmation at an exact, current locator and retain the author's decision", t => {
+test("Numerical claims require confirmation at an exact, current locator and retain the author's decision [US-021][US-072]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-claims-"));
   let project = new Project(root);
   t.after(() => {

@@ -13,6 +13,7 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "test": "node --test --test-concurrency=3 test/*.test.ts",
+    "test:stories": "node scripts/story-coverage.ts --write --check",
     "test:v063e": "node test/v063e-acceptance.ts",
     "test:ux01": "node test/ux01-sample-progress.ts",
     "test:review": "pnpm build && node test/desktop-review.ts",

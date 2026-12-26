@@ -30,7 +30,7 @@ const { unitsCardText, translate }: Parts = (() => {
   return module.exports;
 })();
 
-test("the units card shows what the worker returns", async () => {
+test("the units card shows what the worker returns [US-061]", async () => {
   const worker = new ScienceWorkerClient();
   const [passed, scale, dimension] = await Promise.all([
     // As the window asks.

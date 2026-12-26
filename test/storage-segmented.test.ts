@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { canonical, digest } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
-test("segmented NDJSON journal rotates cleanly, rebuilds SQLite graph tables, and detects torn trailing lines", t => {
+test("segmented NDJSON journal rotates cleanly, rebuilds SQLite graph tables, and detects torn trailing lines [US-084][US-122]", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "adept-v04-seg-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 

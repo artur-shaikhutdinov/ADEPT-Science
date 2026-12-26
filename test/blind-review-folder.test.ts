@@ -1,3 +1,4 @@
+// @story US-070
 // Where a blind reviewer works: in a new, empty folder outside the project, and nothing that the host gives it names the
 // project. That is no sandbox: an agent that knows a path can still read it.
 import { test, type TestContext } from "node:test";
