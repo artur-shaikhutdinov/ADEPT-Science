@@ -1,3 +1,4 @@
+// @story US-127
 // A project with a link in `.adept` is not opened: the link could lead what the host reads and writes out of the project.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";

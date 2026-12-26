@@ -1,3 +1,4 @@
+// @story US-073, US-126
 // SEC-06 Linux tests: runs that really hit the cgroup v2 memory and task caps of the systemd user scope.
 // Skipped with the reason when the probe reports the caps as degraded, unless ADEPT_REQUIRE_CGROUP_LIMITS=1
 // (set in CI on ubuntu-latest), which turns the skip into a failure.

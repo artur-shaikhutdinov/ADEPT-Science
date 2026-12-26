@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Project } from "../src/storage.ts";
 import { demo } from "../src/science.ts";
-test("scientific review and restore include the failed unit conversion", async t => {
+test("scientific review and restore include the failed unit conversion [US-030][US-031][US-083]", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "Осциллятор P0 "));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const p = new Project(path.join(root, "project"));

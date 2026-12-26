@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Project } from "../packages/storage/src/index.ts";
 import { paperRpc } from "../apps/server/src/paper.ts";
-test("BibTeX, stable source ID, explicit reading and citation update", t => {
+test("BibTeX, stable source ID, explicit reading and citation update [US-021][US-022]", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-bib-"));
   const p = new Project(dir);
   t.after(() => {

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-test("Separate Desktop/Web authorizations, explicit preview and version conflict", async t => {
+test("Separate Desktop/Web authorizations, explicit preview and version conflict [US-022]", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-zotero-"));
   const project = new Project(dir);
   t.after(() => {

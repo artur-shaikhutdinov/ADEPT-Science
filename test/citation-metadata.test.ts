@@ -14,7 +14,7 @@ const source = {
   revision: 1,
   citationId: "private",
 };
-test("Metadata compares fields without sending local content or confirming reading", async () => {
+test("Metadata compares fields without sending local content or confirming reading [US-020][US-022][US-121]", async () => {
   const result = await checkMetadata(source, "Crossref", async (url, init) => {
     assert.equal(url, "https://api.crossref.org/works/10.1234%2Fabc");
     assert.equal(init?.redirect, "error");

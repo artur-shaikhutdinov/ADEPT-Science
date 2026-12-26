@@ -9,7 +9,7 @@ function node(id: string, kind: GraphNode["kind"] = "claim"): GraphNode {
 function edge(from: string, to: string, kind: GraphEdge["kind"] = "dependsOn"): GraphEdge {
   return { id: from + "-" + to, from, to, kind, createdSeq: 1 };
 }
-test("Impact respects independent evidence, cycles, dead ends and replaced sources", () => {
+test("Impact respects independent evidence, cycles, dead ends and replaced sources [US-033][US-084]", () => {
   const nodes = new Map(["a", "b", "c", "old", "new", "hist", "fork", "d"].map(id => [id, node(id)]));
   nodes.set("hist", { ...node("hist", "manuscript_fragment"), data: { historical: true } });
   nodes.set("d", node("d", "dead_end"));

@@ -1,3 +1,4 @@
+// @story US-100, US-120
 // The journal records that a session was lowered (SessionPermissionLowered), so the lower mode also holds after a restart.
 import { test } from "node:test";
 import assert from "node:assert/strict";

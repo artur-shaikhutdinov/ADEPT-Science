@@ -8,7 +8,7 @@ import { Project } from "../packages/storage/src/index.ts";
 import { captureFrozenSnapshot, ScriptSupervisor } from "../packages/execution/src/index.ts";
 import { digest } from "../packages/contracts/src/index.ts";
 
-test("dirty tracked solver and selected untracked input are frozen at launch and survive post-launch edits and restore", async t => {
+test("dirty tracked solver and selected untracked input are frozen at launch and survive post-launch edits and restore [US-002][US-042]", async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V02 снимок "));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
 

@@ -135,6 +135,9 @@ jobs:
       - name: Unit & integration test suite
         run: pnpm test
 
+      - name: User Story coverage matrix & traceability check
+        run: pnpm test:stories
+
       - name: V-02 OS sandbox & frozen snapshot acceptance
         run: pnpm test:v02
 

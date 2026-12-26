@@ -1,3 +1,4 @@
+// @story US-127
 // A project can come from somebody else. Opening it must not delete, change or end anything outside it, whatever its
 // journal and the files in `.adept` say.
 import { test, type TestContext } from "node:test";

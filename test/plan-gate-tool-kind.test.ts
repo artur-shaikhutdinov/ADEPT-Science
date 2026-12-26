@@ -1,3 +1,4 @@
+// @story US-011, US-120
 // The Plan Gate lets a request pass only if its kind is read, search or think and nothing in its title speaks against it.
 // An agent gets one-time permissions only: what the user allows for the session is known to the host alone.
 import { test } from "node:test";

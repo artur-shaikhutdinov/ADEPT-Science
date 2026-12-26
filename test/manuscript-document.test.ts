@@ -10,7 +10,7 @@ import { runOscillatorWorkflow } from "../packages/science/src/worker.ts";
 import { researchRpc } from "../apps/server/src/manuscript.ts";
 import { paperInbox } from "../apps/server/src/paperInbox.ts";
 import { paperRpc, snapshotEvidence, refreshComparisonSide } from "../apps/server/src/paper.ts";
-test("E: two linked results remain frozen until an atomic author decision, export and replay", async t => {
+test("E: two linked results remain frozen until an atomic author decision, export and replay [US-088]", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-paper-"));
   let p = new Project(path.join(dir, "project"));
   t.after(() => {

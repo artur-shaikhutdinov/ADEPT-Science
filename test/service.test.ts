@@ -20,7 +20,7 @@ function alive(pid: number) {
   }
 }
 
-test("independent clients replay 100,000 exact lines and cancel the worker and grandchild", async () => {
+test("independent clients replay 100,000 exact lines and cancel the worker and grandchild [US-001][US-113]", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "Проект P0 "));
   const hostDir = path.join(base, "host");
   const root = path.join(base, "project");

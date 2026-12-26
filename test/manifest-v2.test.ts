@@ -23,7 +23,7 @@ function makeTempDir(prefix: string) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("V-06.1 ResultManifest v2 validation, normalization, and generalized reviewCommand", () => {
+test("V-06.1 ResultManifest v2 validation, normalization, and generalized reviewCommand [US-080][US-085]", () => {
   const dir = makeTempDir("adept-v06-manifest-");
   try {
     const p = new Project(dir);
@@ -334,7 +334,7 @@ test("V-06.1 Epistemic graph typed stale propagation, multi-evidence claims, cyc
   }
 });
 
-test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-reproducible ones", async () => {
+test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-reproducible ones [US-085]", async () => {
   const hostDir = makeTempDir("adept-v06-host-");
   const projDir = makeTempDir("adept-v06-rerun-");
   const host = new HostServer(hostDir);
@@ -643,7 +643,7 @@ test("V-06.1 project.rerunVerify verifies reproducible attempts and rejects non-
   }
 });
 
-test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guard, calibration fit, and AST unit audit", async () => {
+test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guard, calibration fit, and AST unit audit [US-061]", async () => {
   const worker = new ScienceWorkerClient();
 
   // 1. Correlated R = V / I with r(V, I) = +0.6 (positive correlation reduces ratio uncertainty!)

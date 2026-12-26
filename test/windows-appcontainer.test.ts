@@ -9,7 +9,7 @@ import { buildWindowsSpawn, probeWindowsSandbox } from "../packages/execution/sr
 import { runSandboxedScriptOnce } from "../packages/execution/src/sandbox-runner.ts";
 import { normalizeSandboxGrant } from "../packages/contracts/src/index.ts";
 
-test("Windows launch uses one sorted, case-insensitive environment rooted in scratch", t => {
+test("Windows launch uses one sorted, case-insensitive environment rooted in scratch [US-126]", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT 203 проба "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const spec = buildWindowsSpawn({

@@ -105,7 +105,7 @@ const denied = (err: ServiceError) => err.failure?.code === "SANDBOX_DENIED";
 const modeOf = (manager: HarnessManager, sessionId: string) =>
   manager.listSessions().find(s => s.sessionId === sessionId)?.permissionMode;
 
-test("a parent that was lowered cannot start a child with the mode it had before", async t => {
+test("a parent that was lowered cannot start a child with the mode it had before [US-100][US-120]", async t => {
   const { project, manager, lowerAndRaise } = setup(t);
   const parent = await start(manager, { permissionMode: "auto" });
   const parentSessionId = parent.sessionId;

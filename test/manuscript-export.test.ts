@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { paperAssets, plotExcerpt, tableExcerpt } from "../apps/server/src/paperAssets.ts";
 import type { ScientificPlotPayload } from "../packages/contracts/src/index.ts";
 
-test("Publication plot preserves missing data gaps, an isolated observation and physical units", () => {
+test("Publication plot preserves missing data gaps, an isolated observation and physical units [US-090][US-092]", () => {
   const plot: ScientificPlotPayload = {
     schema: "adept.plot.v1",
     title: "Samples",

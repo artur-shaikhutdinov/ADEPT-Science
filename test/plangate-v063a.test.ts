@@ -65,7 +65,7 @@ async function setupMockAcpHost() {
   };
 }
 
-test("V-06.3-A Scenario #14: approving Plan P1 for task-1 does NOT authorize unrelated task-2", async () => {
+test("V-06.3-A Scenario #14: approving Plan P1 for task-1 does NOT authorize unrelated task-2 [US-010][US-011]", async () => {
   const env = await setupMockAcpHost();
   try {
     // Task 1: mutating turn without approved plan -> gated to plan proposal
