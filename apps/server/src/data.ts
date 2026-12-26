@@ -38,8 +38,10 @@ import {
   scientificTableSchema,
   ServiceError,
   type FailureCode,
+  type CalibrationReport,
+  type DatasetDescriptor,
   type ScienceEnvironment,
-  type ScientificTablePayload,
+  type TableSource,
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
@@ -157,52 +159,13 @@ export function recoverDataStaging(p: Project) {
   }
 }
 const uploads = new Map<string, { project: Project; file: string; local: boolean }>();
-type Column = ScientificTablePayload["columns"][number];
 type Block = { digest: string; bytes: number; rows: number };
-// A dataset revision as register() writes it into the journal (the `data` of DatasetRegistered and
-// DatasetRevisionAdded). `options` and the descriptive fields are the client's params, stored as given.
-type DatasetRecord = {
-  datasetId: string;
-  revision: number;
-  digest: string;
-  bytes: number;
-  columns: Column[];
-  options: unknown;
-  schemaDigest: string;
-  packaged: boolean;
-  label: string;
-  author: unknown;
-  method: unknown;
-  license: unknown;
-  source: unknown;
-  createdAt: string;
-  rowCount: number;
-  validated: boolean;
-};
-// A table that a data method reads (source()): a dataset revision, or a table artifact of a run.
-type TableSource =
-  | (DatasetRecord & { blocks?: undefined })
-  | (Extract<TypedArtifactRef, { kind: "table" }> & {
-      packaged: true;
-      options: { format: string };
-      datasetId?: undefined;
-      revision?: undefined;
-      schemaDigest?: undefined;
-    });
 // A request to the table worker (packages/science/python/table_worker.py). The host builds each one, and `query`
 // carries the client's params on. The worker is part of ADEPT, so its reply is typed by the action, as
 // ScienceWorkerClient.call() does.
 type WorkerArgs = { action: string; db?: string; [key: string]: unknown };
-// The reply of the worker's "fit" action (fit() in table_worker.py). Only the fields read here are listed.
-type FitReport = {
-  points: number[][];
-  parameters: number[];
-  covariance: number[][];
-  uncertainty: number[];
-  n: number;
-  dof: number;
-  selectionDigest: string;
-};
+// The reply of the worker's "fit" action (fit() in table_worker.py).
+type FitReport = CalibrationReport & { points: number[][] };
 /** `before` gets the versions that the process has loaded. Its work starts when that returns, and not at all if it throws. */
 function run<T = unknown>(
   p: Project,
@@ -276,10 +239,10 @@ function run<T = unknown>(
     else child.stdin.end(JSON.stringify(args));
   });
 }
-function history(p: Project): DatasetRecord[] {
+function history(p: Project): DatasetDescriptor[] {
   return p.events
     .filter(e => ["DatasetRegistered", "DatasetRevisionAdded"].includes(e.type))
-    .map(e => e.data.data as DatasetRecord);
+    .map(e => e.data.data as DatasetDescriptor);
 }
 // `s` is the client's reference to a table: { attemptId, artifactId, digest } or { datasetId, revision, digest }.
 export function source(p: Project, s: unknown): TableSource {
@@ -367,7 +330,7 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   }
   if (previous && previous.revision !== q.expectedRevision) invalid("Revision conflict");
   const revision = (previous?.revision || 0) + 1;
-  const data: DatasetRecord = {
+  const data: DatasetDescriptor = {
     datasetId,
     revision,
     digest: h,
@@ -500,7 +463,8 @@ async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => 
     active.delete(id);
   }
 }
-// `q` is the params of the host RPC request, passed on as the client sent them (see rpc-params.ts).
+// `q` is the checked params of the method, without the project and the request ID: the worker and the provenance get all of
+// it. Only the host itself calls it with others.
 export async function dataRpc(
   p: Project,
   method: string,

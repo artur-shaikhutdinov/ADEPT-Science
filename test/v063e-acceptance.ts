@@ -44,7 +44,7 @@ try {
       client.request("comparison.snapshot.create", { refs, query }, { projectId: id, requestId: "comparison-e2e" });
     const snapshot = await create();
     assert.equal(snapshot.report.table.counts.changedRows, 1);
-    assert.equal(snapshot.report.table.token, undefined);
+    assert.equal("token" in snapshot.report.table, false);
     assert.equal((await create()).snapshotId, snapshot.snapshotId);
     const { snapshotId } = snapshot;
     assert.equal((await hostCall(host, "comparison.snapshot.verify", { snapshotId }, id)).integrity, "verified");

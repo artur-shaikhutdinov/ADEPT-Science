@@ -16,7 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostConfigPatch } from "../../../packages/contracts/src/index.ts";
+import type { HostConfigPatch, RpcParamsOf } from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
@@ -331,7 +331,9 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
     throw Error("Invalid library command");
   return withLocalHostIpc(client => client.request("zotero." + action, params, meta));
 });
-ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: Record<string, unknown>) => {
+/** What the window sends, which the host checks: an export, or the dataset whose file has moved. */
+type DatasetQuery = Omit<RpcParamsOf<"data.export">, "projectId" | "dest"> & { relink?: boolean };
+ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: DatasetQuery) => {
   assertTrustedSender(event, "picker");
   if (q && !q.relink) {
     const { filePath, canceled } = await dialog.showSaveDialog(win!, { defaultPath: "observations.csv" });
@@ -346,9 +348,7 @@ ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: Record<st
   const file = pick.filePaths[0];
   if (q?.relink)
     return withLocalHostIpc(client => client.request("dataset.relink", { source: q.source, file }, { projectId }));
-  const result = await withLocalHostIpc(client =>
-    client.request<{ token: string }>("dataset.import.begin", { file }, { projectId }),
-  );
+  const result = await withLocalHostIpc(client => client.request("dataset.import.begin", { file }, { projectId }));
   return { ...result, name: path.basename(file) };
 });
 ipcMain.handle("desktop:pick-project", async event => {

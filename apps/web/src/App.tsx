@@ -1593,7 +1593,7 @@ function AppInner() {
         else if (axes.some(k => l[k].unit !== r[k].unit)) {
           const fields = g => ({ xAxis: g.xAxis, yAxis: g.yAxis });
           const conversion = await client
-            .request<any>("plot.convertAxes", { left: fields(l), right: fields(r) }, { projectId: pid })
+            .request("plot.convertAxes", { left: fields(l), right: fields(r) }, { projectId: pid })
             .catch(() => null);
           if (!conversion) rightEv.plot = null;
           else {
