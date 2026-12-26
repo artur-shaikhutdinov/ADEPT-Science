@@ -141,12 +141,19 @@ test("harness.session.start: supervised by default, never above the ceiling or t
   await ipc.call("host.config.update", { patch: { maxPermissionCeiling: "auto", defaultPermissionMode: "auto" } });
   for (const from of [ipc, ws]) {
     assert.equal(await code(from, { permissionMode: "full" }), "SANDBOX_DENIED", from.name);
-    // The default of the settings is above this parent, and so is the mode that is asked for.
     const parentSessionId = supervised.sessionId;
-    assert.equal(await code(from, { parentSessionId }), "SANDBOX_DENIED", from.name);
     assert.equal(await code(from, { parentSessionId, permissionMode: "auto" }), "SANDBOX_DENIED", from.name);
   }
   assert.equal(journal().length, before, "a refused session leaves no event");
+  // The default of the settings is above this parent, so a child that asks for no mode gets the one of its parent.
+  for (const [from, params] of [
+    [ipc, {}],
+    [ws, { permissionMode: null }],
+  ] as const) {
+    const child = await start(from, { parentSessionId: supervised.sessionId, ...params });
+    assert.equal(child.permissionMode, "supervised", from.name);
+    assert.equal(journal().at(-1)!.data.permissionMode, "supervised");
+  }
 
   const auto = await start(ws);
   assert.equal(auto.permissionMode, "auto");

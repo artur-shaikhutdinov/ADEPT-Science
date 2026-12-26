@@ -650,6 +650,24 @@ export class HarnessManager {
       : session.permissionMode;
   }
 
+  /**
+   * The highest mode a child of this session may have now. A journal from before SessionPermissionLowered, or one whose
+   * write failed, does not show that a parent was lowered before the host restarted, so one that is not live gives only
+   * the lowest.
+   */
+  private childLimit(parent: SessionRecord): PermissionMode {
+    return this.sessions.has(parent.sessionId) ? this.currentMode(parent) : "supervised";
+  }
+
+  /** The mode of a session that is started without one: the default of the settings, but not above its parent. */
+  private defaultMode(parentSessionId: string | null, policy: HostConfig | null): PermissionMode {
+    const mode = policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE;
+    // assertMayStart refuses a parent that does not exist.
+    const parent = parentSessionId ? this.project.sessions.get(parentSessionId) : undefined;
+    const limit = parent ? this.childLimit(parent) : mode;
+    return PERMISSION_RANK[mode] > PERMISSION_RANK[limit] ? limit : mode;
+  }
+
   private assertMayStart(sessionId: string, parentSessionId: string | null, mode: PermissionMode) {
     // A second start would replace the live session and undo a lowering of its mode.
     if (this.sessions.has(sessionId)) {
@@ -673,11 +691,10 @@ export class HarnessManager {
     if (!parent) {
       throw new ServiceError("INVALID_REQUEST", "Unknown parent session: " + parentSessionId);
     }
+    const limit = this.childLimit(parent);
     if (this.sessions.has(parentSessionId)) {
-      enforcePermissionCeiling(this.currentMode(parent), mode);
-    } else if (mode !== "supervised") {
-      // A journal from before SessionPermissionLowered, or one whose write failed, does not show that the parent was
-      // lowered before the host restarted.
+      enforcePermissionCeiling(limit, mode);
+    } else if (mode !== limit) {
       throw new ServiceError(
         "SANDBOX_DENIED",
         `Parent session ${parentSessionId} is not live, so its current permission mode is unknown: its child can only be 'supervised', not '${mode}'`,
@@ -717,13 +734,11 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const rawPermissionMode = reviewFolder
-      ? "supervised"
-      : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
-    const permissionMode = validatePermissionMode(rawPermissionMode);
     const sessionId = input.sessionId || randomUUID();
     const wirePath = this.wireFile(sessionId);
     const parentSessionId = input.parentSessionId ?? null;
+    const askedMode = reviewFolder ? "supervised" : input.permissionMode;
+    const permissionMode = validatePermissionMode(askedMode ?? this.defaultMode(parentSessionId, policy));
     this.assertMayStart(sessionId, parentSessionId, permissionMode);
 
     const keychainRefs = this.keychain ? new Set(this.keychain.listRefs()) : undefined;
