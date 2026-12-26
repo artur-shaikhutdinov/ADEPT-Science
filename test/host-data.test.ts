@@ -3,14 +3,14 @@
 // `plot.convertAxes`. Which client may name a path of the computer, what an unknown name below a prefix answers, which
 // request ID gets into the journal, and that a refused request leaves nothing behind. What the methods calculate is in
 // scientific-*.test.ts, calibration-workflow.test.ts and v063c1-corrections.test.ts.
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
 import { digest } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
-import { dataHost, seedDataset } from "./data-fixture.ts";
+import { dataHost, quantity, seedDataset, seedResult } from "./data-fixture.ts";
 
 const XY = [
   { id: "x", unit: "s" },
@@ -279,15 +279,28 @@ test("data.export: it writes the table and its provenance or neither, and never 
   assert.equal(project.events.length, 1);
 });
 
-test("science.calibration.run: the request ID names the attempt and its events, and a repeat is refused", async t => {
+/** A host with the dataset `d` to fit a line to; `calculated` counts how often a calibration has started Python. */
+async function calibrationHost(t: TestContext) {
   let source = {};
-  const { ipc, ws, project, written } = await dataHost(t, p => {
+  const host = await dataHost(t, p => {
     source = seedDataset(p, "d", XY, "x,y\n1,2.1\n2,3.9\n3,6.1\n4,8\n");
   });
+  const { environment } = ScienceWorkerClient.prototype;
+  const { mock } = t.mock.method(ScienceWorkerClient.prototype, "environment", environment);
   const fit = { source, x: "x", y: "y", model: "linear" };
-  const { attemptId, report } = await ws.call("science.calibration.run", fit, { requestId: "calibrate-1" });
-  assert.equal(attemptId, "CAL-calibrat");
-  assert.equal(report.n, 4);
+  return { ...host, fit, environment: mock, calculated: () => mock.callCount() };
+}
+const RUN = "science.calibration.run";
+const RERUN = "project.rerunVerify";
+const reused = ["REQUEST_ID_REUSED", "The request ID belongs to another request"];
+const taken = ["INVALID_REQUEST", "Attempt already exists"];
+
+test("science.calibration.run: the request ID names the attempt and its events, and a repeat gets the first answer", async t => {
+  const { ipc, ws, project, projectId, root, send, written, journal, fit, calculated } = await calibrationHost(t);
+  const meta = { requestId: "calibrate-1" };
+  const first = await ws.call(RUN, fit, meta);
+  assert.equal(first.attemptId, "CAL-calibrat");
+  assert.equal(first.report.n, 4);
   assert.deepEqual(
     project.events.slice(1).map(e => [e.type, e.requestId]),
     [
@@ -296,19 +309,107 @@ test("science.calibration.run: the request ID names the attempt and its events, 
       ["ResultCommitted", "calibrate-1"],
     ],
   );
-  const { events, files } = written();
-  assert.deepEqual(await ipc.refused("science.calibration.run", fit, { requestId: "calibrate-1" }), [
+  const verified = await ws.call(RERUN, { attemptId: first.attemptId }, { requestId: "verify-1" });
+  assert.deepEqual([verified.passed, verified.verificationId], [true, "verify-1"]);
+  assert.equal(calculated(), 2);
+
+  const operation = await ws.call("data.operation.get");
+  const repeats = async () => {
+    const before = written();
+    const count = calculated();
+    for (const { name, call, refused } of [ipc, ws]) {
+      assert.deepEqual(await call(RUN, fit, meta), first, name);
+      const defaults = { sigma: "", filters: [], search: "", any: false, block: false, attemptId: "CAL-calibrat" };
+      assert.deepEqual(await call(RUN, { ...fit, ...defaults }, meta), first, "a default is no change");
+      assert.deepEqual(await call(RERUN, { attemptId: first.attemptId }, { requestId: "verify-1" }), verified, name);
+      for (const [label, params] of [
+        ["other columns", { x: "y", y: "x" }],
+        ["another model", { model: "quadratic" }],
+        ["weights", { sigma: "y" }],
+        ["a filter", { filters: [{ id: "x", op: ">", value: 1 }] }],
+        ["another attempt", { attemptId: "mine" }],
+        ["another table", { source: { ...fit.source, revision: 2 } }],
+        ["a rerun", { rerun: first.attemptId }],
+      ] as const)
+        assert.deepEqual(await refused(RUN, { ...fit, ...params }, meta), reused, `${label} ${name}`);
+      for (const requestId of ["calibrate-1/run", "d/1", "verify-1"])
+        assert.deepEqual(await refused(RUN, fit, { requestId }), reused, `the ID ${requestId} ${name}`);
+      assert.deepEqual(await refused(RERUN, { attemptId: first.attemptId }, meta), reused, name);
+      // Another request for the same attempt; without a name of its own, the first 8 characters of the ID make it.
+      for (const [params, requestId] of [
+        [{ attemptId: first.attemptId }, "other"],
+        [{}, "calibrate-2"],
+      ] as const)
+        assert.deepEqual(await refused(RUN, { ...fit, ...params }, { requestId }), taken, name);
+      assert.deepEqual(await refused(RUN, fit, { requestId: 1 }), ["INVALID_REQUEST", "requestId must be a string"]);
+    }
+    assert.deepEqual(written(), before);
+    assert.equal(calculated(), count, "nothing was calculated");
+  };
+  await repeats();
+  const after = await ws.call("data.operation.get");
+  assert.notEqual(after.id, operation.id, "the refused attempts");
+
+  // A new revision of the dataset does not change what was done, and the journal knows it after a restart.
+  seedDataset(project, "d", XY, "x,y\n1,2\n2,4\n3,6\n4,9\n");
+  assert.deepEqual(await ws.refused(RUN, fit, { requestId: "late" }), [
     "INVALID_REQUEST",
-    "Attempt already exists",
+    "Select current dataset revision",
   ]);
-  const after = written();
-  assert.equal(after.events, events);
-  const left = after.files.filter(name => !files.includes(name));
+  const revision = { events: journal().length };
+  await send("host.projects.close", { projectId });
+  await send("host.projects.open", { root });
+  for (const { call } of [ipc, ws]) {
+    assert.deepEqual(await call(RUN, fit, meta), first);
+    assert.deepEqual(await call(RERUN, { attemptId: first.attemptId }, { requestId: "verify-1" }), verified);
+  }
+  assert.equal(journal().length, revision.events);
+  assert.equal(calculated(), 2);
+});
+
+test("science.calibration.run: equal requests at the same time are calculated once", async t => {
+  const { ipc, ws, written, journal, fit, environment, calculated } = await calibrationHost(t);
+  const meta = { requestId: "calibrate-1" };
+  // While Python fails, both get its error, and the ID can be used again.
+  environment.mockImplementationOnce(() => Promise.reject(new Error("No Python")));
+  const before = written().events;
+  const failed = ["SERVICE_ERROR", "No Python"];
+  assert.deepEqual(await Promise.all([ipc, ws].map(({ refused }) => refused(RUN, fit, meta))), [failed, failed]);
+  assert.deepEqual([calculated(), written().events], [1, before]);
+
+  const [first, second, other] = await Promise.all([
+    ipc.call(RUN, fit, meta),
+    ipc.call(RUN, { ...fit, any: false }, meta),
+    ipc.refused(RUN, { ...fit, model: "quadratic" }, meta),
+  ]);
+  assert.deepEqual([second, other], [first, reused]);
+  assert.equal(calculated(), 2);
+  const again = { attemptId: first.attemptId };
+  const records = await Promise.all([1, 2].map(() => ipc.call(RERUN, again, { requestId: "verify-1" })));
+  assert.deepEqual(records[0], records[1]);
+  assert.equal(calculated(), 3);
+  // What is in the journal is answered while another calibration runs.
+  const running = ipc.call(RUN, { ...fit, model: "quadratic" }, { requestId: "next" });
+  assert.deepEqual(await ipc.call(RUN, fit, meta), first);
+  await running;
   assert.deepEqual(
-    left.filter(name => !name.startsWith("objects")),
-    [],
-    "no temporary file",
+    journal()
+      .slice(before)
+      .map(e => e.requestId),
+    ["calibrate-1/target", "calibrate-1/run", "calibrate-1", "verify-1", "next/target", "next/run", "next"],
   );
+});
+
+test("science.calibration.run: an attempt that another run has taken meanwhile leaves no trace", async t => {
+  const { ipc, project, written, fit, environment } = await calibrationHost(t);
+  let before = written().events;
+  environment.mockImplementationOnce(async () => {
+    seedResult(project, "mine", [quantity(project, "T", 1)]);
+    before = written().events;
+    return {} as never;
+  });
+  assert.deepEqual(await ipc.refused(RUN, { ...fit, attemptId: "mine" }, { requestId: "calibrate-1" }), taken);
+  assert.equal(written().events, before);
 });
 
 test("plot.convertAxes: asks the science worker for both axes, without a project", async t => {

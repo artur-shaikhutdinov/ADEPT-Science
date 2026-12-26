@@ -370,6 +370,61 @@ async function register(p: Project, src: string, q: RpcParams, id: string) {
   });
   return data;
 }
+// The inputs of a calibration, as its run keeps them. A field that is left out is the same as its default value.
+const calibrationInputs = (q: RpcParams) => ({
+  source: q.source,
+  x: q.x,
+  y: q.y,
+  sigma: q.sigma || null,
+  filters: q.filters || [],
+  search: q.search || "",
+  any: !!q.any,
+  model: q.model,
+  block: !!q.block,
+});
+// Without a name of its own an attempt gets one from its request, so that a repeat of the request means the same attempt.
+const calibrationAttempt = (q: RpcParams, id: string): string => q.rerun || q.attemptId || "CAL-" + id.slice(0, 8);
+/** What a calibration request asks for, as one text: equal requests have the same one. */
+const calibrationKey = (rerun: boolean, attemptId: string, inputs: string) => canonical([rerun, attemptId, inputs]);
+type CalibrationAnswer = { key: string | null; answer: RpcResult };
+/** What the journal has under the ID of a calibration request. The key is null if it is no calibration. */
+function committedCalibration(p: Project, id: string): CalibrationAnswer | undefined {
+  const event = p.events.find(e => e.requestId === id);
+  if (event?.type === "ResultCommitted") {
+    const { attempt, execution, metadata } = JSON.parse(p.bytes(String(event.data.manifest)).toString());
+    if (execution?.engineId === "adept.science.calibration")
+      return {
+        key: calibrationKey(false, attempt.attemptId, attempt.inputRevision),
+        answer: { attemptId: attempt.attemptId, report: metadata.report },
+      };
+  }
+  if (event?.type === "ReproducibilityVerified") {
+    const attemptId = String(event.data.attemptId);
+    const inputs = p.results.get(attemptId)?.attempt.inputRevision;
+    if (inputs) return { key: calibrationKey(true, attemptId, inputs), answer: event.data };
+  }
+  return event && { key: null, answer: undefined };
+}
+const calibrating = new WeakMap<Project, Map<string, CalibrationAnswer>>();
+/** A request that was sent again gets the answer of the first one, also while that one is still calculated. */
+async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => Promise<RpcResult>) {
+  if (typeof id !== "string") invalid("requestId must be a string");
+  const key = calibrationKey(!!q.rerun, calibrationAttempt(q, id), digest(canonical(calibrationInputs(q))));
+  const active = calibrating.get(p) ?? new Map<string, CalibrationAnswer>();
+  calibrating.set(p, active);
+  const prior = active.get(id) ?? committedCalibration(p, id);
+  if (prior) {
+    if (prior.key !== key) throw new ServiceError("REQUEST_ID_REUSED", "The request ID belongs to another request");
+    return prior.answer;
+  }
+  const answer = start();
+  active.set(id, { key, answer });
+  try {
+    return await answer;
+  } finally {
+    active.delete(id);
+  }
+}
 // `q` is the params of the host RPC request, passed on as the client sent them (see rpc-params.ts).
 export async function dataRpc(
   p: Project,
@@ -443,8 +498,10 @@ export async function dataRpc(
     uploads.delete(q.token);
     return result;
   }
-  if (!running.getStore() && !["table.describe", "dataset.get"].includes(method))
-    return track(p, () => dataRpc(p, method, q, id, local));
+  if (!running.getStore() && !["table.describe", "dataset.get"].includes(method)) {
+    const start = () => track(p, () => dataRpc(p, method, q, id, local));
+    return method === "science.calibration.run" ? calibrateOnce(p, q, id, start) : start();
+  }
   const d = source(p, q.source);
   if (method === "science.calibration.run" && q.rerun) {
     const result = p.results.get(q.rerun);
@@ -566,7 +623,11 @@ async function calibration(
 ) {
   if (q.attemptId && !/^[A-Za-z0-9_-]{1,96}$/.test(q.attemptId)) invalid("Attempt ID");
   const orig = q.rerun ? p.results.get(q.rerun) : null;
-  const attemptId = orig ? q.rerun : q.attemptId || "CAL-" + id.slice(0, 8);
+  const attemptId = calibrationAttempt(q, id);
+  const checkFree = () => {
+    if (!orig && p.jobs.has(attemptId)) invalid("Attempt already exists");
+  };
+  checkFree();
   const sourceDigest = p.put(fs.readFileSync(script)),
     environmentDigest = p.json(await worker.environment());
   const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
@@ -599,20 +660,10 @@ async function calibration(
       p.recordReproducibilityVerification(id, record);
       return record;
     }
-    if (p.jobs.has(attemptId)) invalid("Attempt already exists");
+    // Another run may have taken the ID while Python worked.
+    checkFree();
     const bindingId = "calibration." + digest(canonical([d.datasetId || d.digest, q.x, q.y, q.model])).slice(0, 24);
-    const cfg = {
-      source: q.source,
-      x: q.x,
-      y: q.y,
-      sigma: q.sigma || null,
-      filters: q.filters || [],
-      search: q.search || "",
-      any: !!q.any,
-      model: q.model,
-      block: !!q.block,
-    };
-    const target = p.json(cfg);
+    const target = p.json(calibrationInputs(q));
     const stored = await storeObservations(p, out, report.n);
     const base = { artifactSchemaVersion: 2, packaged: true, mediaType: "application/json" } as const;
     const axis = (id: string, unit: string) => {
