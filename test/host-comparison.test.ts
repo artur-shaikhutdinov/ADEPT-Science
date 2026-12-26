@@ -403,11 +403,15 @@ test("comparison.cancel ends the comparison that its token names, and leaves no 
   assert.equal((await ws.call("comparison.cancel", { token: "another" })).state, "running");
   await ws.call("comparison.release", { token: (await goesOn).table.token });
 
-  const refused = ipc.refused("comparison.resolve", params);
-  await active(project, refused);
-  await ws.call("comparison.cancel", { token: "mine" });
-  await refused;
-  assert.equal((await ws.call("data.operation.get")).state, "cancelled");
+  // Two tables, and a figure and a table.
+  const axes = { seriesId: "data", x: "t", y: "y", confirmAxes: true };
+  for (const cancelled of [params, { ...params, refs: [refs.F, refs.long], query: axes }]) {
+    const refused = ipc.refused("comparison.resolve", cancelled);
+    await active(project, refused);
+    await ws.call("comparison.cancel", { token: "mine" });
+    await refused;
+    assert.equal((await ws.call("data.operation.get")).state, "cancelled");
+  }
   assert.deepEqual(tables(), []);
   assert.equal(written().events, before);
 });
@@ -473,6 +477,18 @@ test("comparison.snapshot.create: the table is given back after success and afte
   second.commit({ requestId: "meanwhile", type: "TargetChanged", data: { target: second.json({ k: 5 }) } });
   assert.deepEqual(await changed, ["SERVICE_ERROR", "Source changed during comparison"]);
   assert.deepEqual(written(), before, "no table, no snapshot and no event");
+});
+
+test("comparison.snapshot.create: the project stays open until the snapshot is kept", async t => {
+  const { ws, refs, projectId, send } = await comparisonHost(t);
+  let answer = (_: unknown) => {};
+  const calls = answerQuantity(t, () => new Promise(resolve => (answer = resolve)));
+  const pending = ws.call("comparison.snapshot.create", { refs: [refs.S, refs.S2] }, { requestId: "held" });
+  while (!calls.length) await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(send("host.projects.close", { projectId }), /Active runs or harness turns must finish/);
+  answer({ delta: 1, unitsCompatible: true });
+  assert.match((await pending).snapshotId, /^[a-f0-9]{64}$/);
+  await send("host.projects.close", { projectId });
 });
 
 test("comparison.snapshot.list, get, verify, sources: the answers, and a source project that was closed", async t => {

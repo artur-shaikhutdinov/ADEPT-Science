@@ -513,6 +513,8 @@ test("dataset.import.*: what an import sends, and what is kept of it", async t =
   assert.deepEqual(await next({ ...second, label: "" }, "revision", "label"), [2, datasetId]);
   const nothing = { packaged: null, datasetId: null, expectedRevision: null, label: null, origin: null };
   assert.deepEqual(await next(nothing, "revision", "packaged", "source"), [1, true, ""]);
+  // An empty request ID is none, so the second import is not a repeat of the first.
+  for (const requestId of ["", "", null]) assert.deepEqual(await next({ requestId }, "revision"), [1]);
   // Each of these would be kept in another form than the client meant, and the journal has it for good.
   const count = project.events.length;
   for (const params of [
