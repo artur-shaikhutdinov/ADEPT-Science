@@ -9,6 +9,7 @@ import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/s
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
 import {
   validateEnvRef,
+  type CustomAcpProfileInput,
   type HostConfigPatch,
   type LogStreamName,
   type RpcParamsOf,
@@ -359,7 +360,7 @@ async function runCommand(cmd: string, args: string[]) {
       case "harness-probe":
         return await client.request("harness.profile.probe", args[0] ? { profileId: args[0] } : {});
       case "harness-register": {
-        let profile: unknown;
+        let profile: CustomAcpProfileInput;
         try {
           profile = JSON.parse(args[0] || "");
         } catch {

@@ -182,7 +182,7 @@ test("harness.catalog.list, profile.register and profile.remove: the built-in pr
     const remove = (params: object) => call("harness.profile.remove", params, undefined, client);
     assert.deepEqual(await remove({ profileId: profile.id }), { removed: true });
     assert.deepEqual(await remove({ profileId: profile.id }), { removed: false });
-    assert.deepEqual(await remove({}), { removed: false });
+    assert.deepEqual(await remove({ profileId: "" }), { removed: false });
   }
   assert.deepEqual(await refused("harness.profile.remove", { profileId: "codex" }), [
     "INVALID_REQUEST",
@@ -209,7 +209,7 @@ test("harness.profile.probe: one profile or all, with the version unless it is r
   assert.equal(credentialGrant.problem, "missing");
   assert.deepEqual([plain.cliPath, plain.cliVersion, plain.ready], [process.execPath, process.version, false]);
   assert.equal((await probe({ checkVersion: false })).cliVersion, null);
-  for (const checkVersion of [null, 0, "no"]) assert.equal((await probe({ checkVersion })).cliVersion, process.version);
+  for (const checkVersion of [null, true]) assert.equal((await probe({ checkVersion })).cliVersion, process.version);
 
   assert.deepEqual(await login(), ["needs-login", "none"]);
   env.PROBE_KEY = "from-env";
@@ -267,16 +267,16 @@ test("harness.conformance.run: the mock agent, unless a profile of the user asks
   // The program of a built-in profile is not started here, also when a client asks for it.
   assert.deepEqual(await run({ profileId: "codex", useProfileExecutable: true }), mock("codex"));
   assert.deepEqual(await run({ profileId: mine.id }), mock("acp"));
-  assert.deepEqual(await run({ profileId: mine.id, useProfileExecutable: 1 }), {
+  assert.deepEqual(await run({ profileId: mine.id, useProfileExecutable: true }), {
     ...mock("acp"),
     args: ["--mine"],
     envRefs: ["MY_KEY"],
     nativeBinary: "mine",
   });
-  for (const params of [{}, { profileId: "none" }]) {
-    assert.deepEqual(await refused("harness.conformance.run", params), [
+  for (const profileId of ["", "none"]) {
+    assert.deepEqual(await refused("harness.conformance.run", { profileId }), [
       "HARNESS_UNAVAILABLE",
-      `Unknown profile: ${"profileId" in params ? "none" : ""}`,
+      `Unknown profile: ${profileId}`,
     ]);
   }
   assert.ok(
@@ -296,8 +296,8 @@ test("harness.conformance.run: the time limit is 30 s, or what the client asks f
   );
   for (const [timeoutMs, limit] of [
     [undefined, 30_000],
+    [null, 30_000],
     [999, 30_000],
-    ["5000", 30_000],
     [1000, 1000],
     [1501, 1501],
     [60_001, 60_000],
@@ -449,7 +449,7 @@ test("harness.live.probe: one supervised turn in the name of the client, and wha
     "Live probe turn did not finish",
   ]);
   const before = starts.mock.callCount();
-  assert.deepEqual(await refused("harness.live.probe", { profileId: "none" }, "closed"), [
+  assert.deepEqual(await refused("harness.live.probe", { profileId: "none" }, projectId), [
     "HARNESS_UNAVAILABLE",
     "Unknown profile: none",
   ]);
@@ -724,7 +724,7 @@ test("harness.models.list: a catalog is kept for 5 minutes, a failure for 15 s, 
   const next = await list();
   assert.deepEqual(labels(next).slice(0, 2), ["Mine Default (M3)", "M3"]);
   offer(["m4"]);
-  const refreshed = await list({ refresh: 1 });
+  const refreshed = await list({ refresh: true });
   assert.equal(refreshed.configuredDefaultModel, "m4");
 
   // The agent ends, or offers nothing: the client gets the last good catalog with the new status, and it gets no younger.

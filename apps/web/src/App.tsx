@@ -529,7 +529,7 @@ function AppInner() {
   const loadAgents = React.useCallback(
     async (client: WsTransportClient) => {
       const asked = answers.ask();
-      const { profiles } = await client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list");
+      const { profiles } = await client.request("harness.catalog.list");
       if (!answers.takes("agents", asked)) return;
       harnessesRef.current = profiles;
       setHarnesses(profiles);
@@ -555,9 +555,7 @@ function AppInner() {
   const loadDiagnostics = React.useCallback(
     async (client: WsTransportClient) => {
       const asked = answers.ask();
-      const { diagnostics } = await client.request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>(
-        "harness.diagnostics.list",
-      );
+      const { diagnostics } = await client.request("harness.diagnostics.list");
       setDiagnosticsByProfile(prev =>
         Object.fromEntries(answers.merge("diagnostic", asked, Object.entries(prev), Object.entries(diagnostics))),
       );
@@ -1687,13 +1685,13 @@ function AppInner() {
     if (!client) return;
     setLoadingProfileId(profileId);
     void client
-      .request<HarnessModelsResult>(
+      .request(
         "harness.models.list",
         { profileId, refresh },
         activeProjectRef.current ? { projectId: activeProjectRef.current } : undefined,
       )
       .then(res => {
-        if (res && res.profileId) {
+        if ("profileId" in res) {
           setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
         }
       })
@@ -2445,10 +2443,10 @@ function AppInner() {
 
   const handleProbeHarnesses = React.useCallback(() => {
     void clientRef.current
-      ?.request<{ results: any[] }>("harness.profile.probe", { checkVersion: false })
+      ?.request("harness.profile.probe", { checkVersion: false })
       .then(res => {
         const map: Record<string, HarnessProbeSummary> = {};
-        for (const r of res.results ?? []) {
+        for (const r of "results" in res ? res.results : []) {
           map[r.profileId] = {
             cliStatus: r.cliStatus,
             authStatus: r.authStatus,
@@ -2548,10 +2546,8 @@ function AppInner() {
         return next;
       });
       void client
-        .request<{ diagnostic: HarnessDiagnosticRecord }>("harness.conformance.run", { profileId })
-        .then(res => {
-          if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
-        })
+        .request("harness.conformance.run", { profileId })
+        .then(res => showDiagnostic(profileId, res.diagnostic))
         .catch(err => {
           const msg = (err as Error).message;
           setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
@@ -2575,13 +2571,9 @@ function AppInner() {
       if (!client || !pid) return;
       setRunningDiagnosticId(profileId);
       void client
-        .request<{ diagnostic: HarnessDiagnosticRecord | null }>(
-          "harness.live.probe",
-          { profileId },
-          { projectId: pid },
-        )
+        .request("harness.live.probe", { profileId }, { projectId: pid })
         .then(res => {
-          if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
+          if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
         })
         .catch(err => {
           setAlert(startError(t, err), pid);

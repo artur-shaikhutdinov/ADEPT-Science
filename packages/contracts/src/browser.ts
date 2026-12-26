@@ -1051,6 +1051,9 @@ export type InboxItem = {
  */
 export type InboxState = { revision: number; items: InboxItem[] };
 
+/** What a client sends to register an agent of its own. The host decides `builtin` and `transport` itself. */
+export type CustomAcpProfileInput = Pick<HarnessProfile, "id" | "name" | "executable"> & Partial<HarnessProfile>;
+
 export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ServiceError("INVALID_REQUEST", "Expected a custom ACP profile object");
@@ -2123,6 +2126,16 @@ export type KeychainStatus = {
   refs: KeychainRefStatus[];
 };
 
+export type ConformanceCheckResult = { check: string; passed: boolean; detail: string };
+
+/** The result of a protocol test, by default of a mock agent. It says nothing about the real one. */
+export type ConformanceSuiteReport = {
+  profileId: string;
+  transport: string;
+  passed: boolean;
+  checks: ConformanceCheckResult[];
+};
+
 export type HarnessDiagnosticRecord = {
   profileId: string;
   cliVersion: string | null;
@@ -2131,7 +2144,7 @@ export type HarnessDiagnosticRecord = {
   transport: string | null;
   accountKey: string;
   conformancePassed?: boolean;
-  conformanceChecks?: Array<{ check: string; passed: boolean; detail: string }>;
+  conformanceChecks?: ConformanceCheckResult[];
   conformanceAt?: string;
   liveVerified?: boolean;
   liveModel?: string | null;

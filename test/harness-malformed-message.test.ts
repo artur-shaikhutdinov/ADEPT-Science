@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { HostClient } from "../apps/server/src/index.ts";
 import {
   defaultHostConfig,
+  type CustomAcpProfileInput,
   type HarnessProfile,
   type NormalizedTurnEvent,
   type PermissionMode,
@@ -488,7 +489,7 @@ test("a malformed message of an agent does not end the daemon", async t => {
     }
   }
   assert.ok(client, "the daemon answers");
-  const profile = {
+  const profile: CustomAcpProfileInput = {
     id: "acp:odd",
     name: "Odd",
     transport: "acp",

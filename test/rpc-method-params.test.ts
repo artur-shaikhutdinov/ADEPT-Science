@@ -347,6 +347,61 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no name", {}, /envRef must be the name of an environment variable/],
     ["envRef", { envRef: ["A_KEY"] }, /envRef must be the name of an environment variable/],
   ],
+  "harness.catalog.list": () => NO_OBJECT,
+  "harness.profile.register": () => {
+    const valid = { id: "acp:x", name: "X", executable: "x" };
+    return [
+      ...NO_OBJECT,
+      ["no profile", {}, /Custom ACP profile id must match/],
+      ["profile", { profile: [valid] }, /Expected a custom ACP profile object/],
+      ["flat, id", { ...valid, id: "codex" }, /Custom ACP profile id must match/],
+      ["id", { profile: { ...valid, id: ["acp:x"] } }, /Custom ACP profile id must match/],
+      ["name", { profile: { ...valid, name: " " } }, /Invalid profile name/],
+      ["executable", { profile: { ...valid, executable: "../x" } }, /Executable must be a command name/],
+      ["arguments", { profile: { ...valid, arguments: "x" } }, /arguments must be an array/],
+      ["envRefs", { profile: { ...valid, envRefs: ["A=1"] } }, /envRefs must be an array/],
+      ["nativeBinary", { profile: { ...valid, nativeBinary: 5 } }, /Invalid nativeBinary/],
+      ["tier", { profile: { ...valid, tier: "x" } }, /Invalid support tier/],
+    ];
+  },
+  "harness.profile.remove": () => [
+    ...NO_OBJECT,
+    ["no profile", {}, /profileId is required/],
+    ["profileId", { profileId: ["acp:x"] }, /profileId is required/],
+    ["built-in", { profileId: "codex" }, /Cannot remove built-in profile/],
+  ],
+  "harness.profile.probe": () => [
+    ...NO_OBJECT,
+    ["profileId", { profileId: ["codex"] }, /profileId must be a string/],
+    ["checkVersion", { checkVersion: "no" }, /checkVersion must be a boolean/],
+  ],
+  "harness.diagnostics.list": () => NO_OBJECT,
+  "harness.conformance.run": () => [
+    ...NO_OBJECT,
+    ["no profile", {}, /profileId is required/],
+    ["profileId", { profileId: ["codex"] }, /profileId is required/],
+    ["useProfileExecutable", { profileId: "codex", useProfileExecutable: 1 }, /must be a boolean/],
+    ["timeoutMs", { profileId: "codex", timeoutMs: "5000" }, /timeoutMs must be a number/],
+  ],
+  "harness.live.probe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { profileId: "codex" }, /projectId is required/],
+    ["no profile", { projectId }, /profileId is required/],
+    ["profileId", { projectId, profileId: ["codex"] }, /profileId is required/],
+    ["model", { projectId, profileId: "codex", model: 5 }, /model must be a string/],
+  ],
+  "harness.models.resetHealth": () => [
+    ...NO_OBJECT,
+    ["no profile", {}, /profileId is required/],
+    ["empty profile", { profileId: "" }, /profileId is required/],
+    ["profileId", { profileId: ["codex"] }, /profileId is required/],
+  ],
+  "harness.models.list": () => [
+    ...NO_OBJECT,
+    ["profileId", { profileId: ["codex"] }, /profileId must be a string/],
+    ["refresh", { profileId: "codex", refresh: 1 }, /refresh must be a boolean/],
+    ["timeoutMs", { profileId: "codex", timeoutMs: "250" }, /timeoutMs must be a number/],
+  ],
   "harness.approval.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

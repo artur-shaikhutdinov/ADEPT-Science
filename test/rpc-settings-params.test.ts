@@ -34,22 +34,23 @@ async function fixture(t: TestContext) {
   return { ...host, keychain, ws, overWs, config, configSubs };
 }
 
-/** What a client may send to a method without params, and what follows from `odd` ones. */
-const noParams = (odd = "INVALID_REQUEST"): Row[] => [
+/** What a client may send to a method without params. */
+const noParams: Row[] = [
   ["no params (web, CLI)", undefined, undefined, "ok"],
   ["null params", null, undefined, "ok"],
   ["empty params (CLI)", {}, undefined, "ok"],
   ["unknown fields", { projectId: 5, requestId: {}, later: true }, undefined, "ok"],
   ["a project in meta", {}, { projectId: "closed" }, "ok"],
-  ["params that are not an object", "x", undefined, odd],
-  ["params that are an array", [], undefined, odd],
+  ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
+  ["params that are an array", [], undefined, "INVALID_REQUEST"],
 ];
 
 test("methods without params", async t => {
   const { check, configSubs } = await fixture(t);
-  for (const method of ["host.config.get", "keychain.status"]) await check(method, noParams());
-  for (const method of ["harness.catalog.list", "harness.diagnostics.list"]) await check(method, noParams("ok"));
-  await check("host.config.subscribe", noParams());
+  for (const method of ["host.config.get", "keychain.status", "harness.catalog.list", "harness.diagnostics.list"]) {
+    await check(method, noParams);
+  }
+  await check("host.config.subscribe", noParams);
   assert.equal(configSubs.size, 5, "a refused client leaves no listener");
   await check("host.config.unsubscribe", [
     ["no stream", {}, undefined, "ok"],
@@ -272,20 +273,20 @@ test("harness.profile.*: what the window, the CLI and the tests send, and odd in
     ["no filter", { profileId: "", checkVersion: null }, undefined, "ok"],
     ["null profile", { profileId: null }, undefined, "ok"],
     ["unknown profile", { profileId: "none" }, undefined, "HARNESS_UNAVAILABLE"],
-    ["a profile in a list", { profileId: [id] }, undefined, "ok"],
-    ["a profile that is a number", { profileId: 5 }, undefined, "HARNESS_UNAVAILABLE"],
-    ["checkVersion", { profileId: id, checkVersion: "no" }, undefined, "ok"],
-    ["params that are not an object", "x", undefined, "ok"],
+    ["a profile in a list", { profileId: [id] }, undefined, "INVALID_REQUEST"],
+    ["a profile that is a number", { profileId: 5 }, undefined, "INVALID_REQUEST"],
+    ["checkVersion", { profileId: id, checkVersion: "no" }, undefined, "INVALID_REQUEST"],
+    ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
   await check("harness.profile.remove", [
     ["built-in", { profileId: "codex" }, undefined, "INVALID_REQUEST"],
     ["empty", { profileId: "" }, undefined, "ok"],
     ["CLI, blank", { profileId: " " }, undefined, "ok"],
-    ["no profile", {}, undefined, "ok"],
-    ["null", { profileId: null }, undefined, "ok"],
-    ["a number", { profileId: 5 }, undefined, "ok"],
-    ["a list", { profileId: ["acp:other"] }, undefined, "ok"],
-    ["params that are not an object", "x", undefined, "ok"],
+    ["no profile", {}, undefined, "INVALID_REQUEST"],
+    ["null", { profileId: null }, undefined, "INVALID_REQUEST"],
+    ["a number", { profileId: 5 }, undefined, "INVALID_REQUEST"],
+    ["a list", { profileId: ["acp:other"] }, undefined, "INVALID_REQUEST"],
+    ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
     ["web, CLI", { profileId: id }, undefined, "ok"],
   ]);
   assert.equal(
@@ -307,10 +308,10 @@ test("harness.conformance.run, harness.live.probe and harness.models.*: the para
       undefined,
       "HARNESS_UNAVAILABLE",
     ],
-    ["no profile", {}, undefined, "HARNESS_UNAVAILABLE"],
-    ["a profile in a list", { profileId: ["none"] }, undefined, "HARNESS_UNAVAILABLE"],
-    ["timeoutMs", { profileId: "none", timeoutMs: "5000" }, undefined, "HARNESS_UNAVAILABLE"],
-    ["useProfileExecutable", { profileId: "none", useProfileExecutable: 1 }, undefined, "HARNESS_UNAVAILABLE"],
+    ["no profile", {}, undefined, "INVALID_REQUEST"],
+    ["a profile in a list", { profileId: ["none"] }, undefined, "INVALID_REQUEST"],
+    ["timeoutMs", { profileId: "none", timeoutMs: "5000" }, undefined, "INVALID_REQUEST"],
+    ["useProfileExecutable", { profileId: "none", useProfileExecutable: 1 }, undefined, "INVALID_REQUEST"],
   ]);
   const open = { projectId };
   await check("harness.live.probe", [
@@ -321,11 +322,11 @@ test("harness.conformance.run, harness.live.probe and harness.models.*: the para
     ["empty", { profileId: "" }, open, "HARNESS_UNAVAILABLE"],
     ["project is not open", { profileId: "codex" }, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
     ["no project", { profileId: "codex" }, undefined, "INVALID_REQUEST"],
-    ["unknown profile, project is not open", { profileId: "none" }, { projectId: "closed" }, "HARNESS_UNAVAILABLE"],
-    ["unknown profile, no project", { profileId: "none" }, undefined, "HARNESS_UNAVAILABLE"],
-    ["no profile", {}, open, "HARNESS_UNAVAILABLE"],
-    ["a profile in a list", { profileId: ["none"] }, open, "HARNESS_UNAVAILABLE"],
-    ["model", { profileId: "none", model: 5 }, open, "HARNESS_UNAVAILABLE"],
+    ["unknown profile, project is not open", { profileId: "none" }, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
+    ["unknown profile, no project", { profileId: "none" }, undefined, "INVALID_REQUEST"],
+    ["no profile", {}, open, "INVALID_REQUEST"],
+    ["a profile in a list", { profileId: ["none"] }, open, "INVALID_REQUEST"],
+    ["model", { profileId: "none", model: 5 }, open, "INVALID_REQUEST"],
   ]);
   await check("harness.models.list", [
     ["web", { profileId: "codex", refresh: false }, open, "ok"],
@@ -336,10 +337,10 @@ test("harness.conformance.run, harness.live.probe and harness.models.*: the para
     ["null fields", { profileId: null, refresh: null, timeoutMs: null }, undefined, "ok"],
     ["a time limit", { profileId: "codex", refresh: true, timeoutMs: 250 }, undefined, "ok"],
     ["unknown profile", { profileId: "none" }, undefined, "HARNESS_UNAVAILABLE"],
-    ["a profile that is a number", { profileId: 5 }, undefined, "HARNESS_UNAVAILABLE"],
-    ["a profile in a list", { profileId: ["codex"] }, undefined, "ok"],
-    ["refresh", { profileId: "codex", refresh: 1 }, undefined, "ok"],
-    ["timeoutMs", { profileId: "codex", timeoutMs: "250" }, undefined, "ok"],
+    ["a profile that is a number", { profileId: 5 }, undefined, "INVALID_REQUEST"],
+    ["a profile in a list", { profileId: ["codex"] }, undefined, "INVALID_REQUEST"],
+    ["refresh", { profileId: "codex", refresh: 1 }, undefined, "INVALID_REQUEST"],
+    ["timeoutMs", { profileId: "codex", timeoutMs: "250" }, undefined, "INVALID_REQUEST"],
   ]);
   await check("harness.models.resetHealth", [
     ["web", { profileId: "codex" }, undefined, "ok"],
@@ -347,8 +348,8 @@ test("harness.conformance.run, harness.live.probe and harness.models.*: the para
     ["blank", { profileId: " " }, undefined, "ok"],
     ["empty", { profileId: "" }, undefined, "INVALID_REQUEST"],
     ["no profile", {}, undefined, "INVALID_REQUEST"],
-    ["a number", { profileId: 5 }, undefined, "ok"],
-    ["a list", { profileId: ["codex"] }, undefined, "ok"],
+    ["a number", { profileId: 5 }, undefined, "INVALID_REQUEST"],
+    ["a list", { profileId: ["codex"] }, undefined, "INVALID_REQUEST"],
   ]);
 });
 

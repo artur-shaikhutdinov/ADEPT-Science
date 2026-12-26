@@ -312,6 +312,7 @@ export class HostServer {
       ...this.projectMethods.mapped,
       ...this.exec.mapped,
       ...settings.mapped,
+      ...profiles.mapped,
     };
     this.unmappedHandlers = mergeUnmapped(
       this.exec.unmapped,
@@ -322,7 +323,6 @@ export class HostServer {
       samples.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
       harness.unmapped,
-      profiles.unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
       data.unmapped,
     );
