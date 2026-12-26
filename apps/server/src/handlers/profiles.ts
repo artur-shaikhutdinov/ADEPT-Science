@@ -143,41 +143,48 @@ export function profilesHandlers(host: ProfilesHost) {
           ownerClientId: conn.clientId,
           allowUnverifiedAuth: !prof.builtin && probe.authStatus === "unknown",
         });
-        let probeTimer: NodeJS.Timeout | undefined;
-        const turn = await Promise.race([
-          rt.harness.sendTurn({
-            sessionId: sess.sessionId,
-            prompt: "ADEPT live probe: reply with OK only.",
-            ...(modelPin ? { pinnedModel: modelPin } : {}),
-            ownerClientId: conn.clientId,
-            awaitCompletion: true,
-          }),
-          new Promise<never>((_, rej) => {
-            probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
-          }),
-        ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
-        // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
-        if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
-        const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
-        const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
-        const record = host.diagnostics.recordLive({
-          profileId: prof.id,
-          cliVersion: probe.cliVersion,
-          executablePath: probe.cliPath,
-          executableDigest: probe.executableDigest ?? null,
-          transport: probe.effectiveTransport,
-          accountKey,
-          verified,
-          model: resolvedModel,
-          error: turn.error ?? null,
-        });
-        return {
-          verified,
-          outcome: turn.outcome,
-          resolvedModel,
-          modelSelectionVerified: Boolean(turn.modelSelectionVerified),
-          diagnostic: record,
-        };
+        try {
+          let probeTimer: NodeJS.Timeout | undefined;
+          const turn = await Promise.race([
+            rt.harness.sendTurn({
+              sessionId: sess.sessionId,
+              prompt: "ADEPT live probe: reply with OK only.",
+              ...(modelPin ? { pinnedModel: modelPin } : {}),
+              ownerClientId: conn.clientId,
+              awaitCompletion: true,
+            }),
+            new Promise<never>((_, rej) => {
+              probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
+            }),
+          ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
+          // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
+          if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
+          const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
+          const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
+          const record = host.diagnostics.recordLive({
+            profileId: prof.id,
+            cliVersion: probe.cliVersion,
+            executablePath: probe.cliPath,
+            executableDigest: probe.executableDigest ?? null,
+            transport: probe.effectiveTransport,
+            accountKey,
+            verified,
+            model: resolvedModel,
+            error: turn.error ?? null,
+          });
+          return {
+            verified,
+            outcome: turn.outcome,
+            resolvedModel,
+            modelSelectionVerified: Boolean(turn.modelSelectionVerified),
+            diagnostic: record,
+          };
+        } finally {
+          // By now the outcome is recorded, whatever happens to the agent. At the time limit its turn still runs.
+          await rt.harness.closeSession(sess.sessionId).catch((err: Error) => {
+            console.error("The session of a live probe could not be closed: " + err.message);
+          });
+        }
       },
       "harness.models.resetHealth": ({ p }) => {
         const pid = String(p.profileId || "");

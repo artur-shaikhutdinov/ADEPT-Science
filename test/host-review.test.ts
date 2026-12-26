@@ -8,12 +8,12 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { HostClient, type HostServerOptions } from "../apps/server/src/index.ts";
 import { distinctObjectionIds } from "../apps/server/src/handlers/review.ts";
-import type { EventRecord, ServiceError } from "../packages/contracts/src/index.ts";
+import { canonical, digest, type EventRecord, type ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, OsKeychainStore, type HarnessManager, type ProbeEnv } from "../packages/harness/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { appendRecord } from "./journal-record.ts";
+import { appendRecord, SEGMENT } from "./journal-record.ts";
 import { rpcHost, seedResults, type Meta } from "./rpc-fixture.ts";
 
 type TurnInput = Parameters<HarnessManager["sendTurn"]>[0];
@@ -301,6 +301,41 @@ test("review.packet.preview: exactly what the packet holds, without other review
   const other = await call("review.packet.preview", { attempt: "LONG", bindingId: "other.value" });
   assert.equal(packetText(other.digest).bindingId, "other.value");
   assert.equal(journal().length, events, "a preview writes no event");
+});
+
+test("the packet names the project neither in the preview nor for the reviewer, and the evidence stays as recorded", async t => {
+  const recorded = (root: string) => ({
+    runtime: { exe: path.join(root, "venv", "python"), version: "3.13" },
+    [root]: `${root}2`,
+  });
+  const sourceCode = (root: string) => `open(${JSON.stringify(path.join(root, "data.csv"))})`;
+  const { root, project, harness, call, dispatch, journal } = await reviewHost(t, seeded => {
+    // Of the seed, only the environment and the source of the result are different.
+    const { json, put } = seeded;
+    seeded.json = value => json.call(seeded, canonical(value) === '{"runtime":"test"}' ? recorded(seeded.root) : value);
+    seeded.put = bytes =>
+      put.call(seeded, bytes.toString() === "dummy solver" ? Buffer.from(sourceCode(seeded.root)) : bytes);
+    seedResults(seeded);
+  });
+  const events = journal();
+  const preview = await call("review.packet.preview", { attempt: "R0" });
+  const packet = JSON.parse(project.bytes(preview.digest).toString("utf8"));
+  assert.deepEqual(packet.environment, {
+    runtime: { exe: path.join("<PROJECT_ROOT>", "venv", "python"), version: "3.13" },
+    "<PROJECT_ROOT>": `${root}2`,
+  });
+  // Both are of the evidence as recorded.
+  assert.equal(packet.sourceCode, sourceCode(root));
+  assert.equal(packet.sourceDigest, digest(packet.sourceCode));
+  assert.equal(packet.environmentDigest, digest(canonical(recorded(root))));
+  assert.deepEqual(project.evidence("R0").environment, recorded(root));
+  assert.deepEqual(journal(), events);
+
+  const turns = t.mock.method(harness, "sendTurn");
+  const answer = await dispatch({ expectedPacketDigest: preview.digest });
+  assert.equal(answer.evidencePacketDigest, preview.digest);
+  const sent = JSON.parse(turns.mock.calls[0].arguments[0].prompt.split("Frozen EvidencePacket:\n")[1]);
+  assert.deepEqual(sent, packet);
 });
 
 test("review.dispatch: a supervised blind session of the client, one turn, and the review in the journal", async t => {
@@ -741,7 +776,7 @@ test("a new objection ID is neither in the answer nor in the project, and always
   ]);
 });
 
-test("review.record refuses two objections with one ID, but a journal that has them still opens", async t => {
+test("two objections with one ID: review.record refuses them, and a journal that has them does not open", async t => {
   const { root, project, call, send, refused, journal } = await reviewHost(t);
   const objection = { objectionId: "n1", severity: "blocking", category: "units", summary: "First" };
   const twice = [objection, { ...objection, objectionId: " n1 ", severity: "note", summary: "Second" }];
@@ -760,25 +795,26 @@ test("review.record refuses two objections with one ID, but a journal that has t
   assert.equal(journal().length, events + 1);
   assert.equal(project.objections.get("n1")?.summary, "First");
 
-  // As a host before this rule wrote it. Its last objection replaces the first one, as it always has.
+  // As a build before this rule could write it.
   await call("host.projects.close");
   const old = { reviewId: "old", objections: twice.map(o => ({ ...o, objectionId: "o-old" })) };
   appendRecord(root, { type: "AdversarialReviewRecorded", requestId: "old", data: { ...data, ...old } });
-  for (const opened of ["the journal", "the checkpoint"]) {
-    await send("host.projects.open", { root });
-    const { objections } = (await call("graph.lineage.get", { nodeId: "R0" })) as {
-      objections: { objectionId: string; summary: string }[];
-    };
-    assert.deepEqual(
-      objections.filter(o => o.objectionId === "o-old").map(o => o.summary),
-      ["Second"],
-      opened,
-    );
-    // The command that wrote it can still be sent again.
-    const again = await call("review.record", { ...review, ...old, requestId: "old" });
-    assert.equal(again.seq, events + 2, opened);
-    await call("host.projects.close");
-  }
+  const segment = path.join(root, SEGMENT);
+  const written = fs.readFileSync(segment);
+  const duplicate = "Two objections of one review have the same objectionId: o-old";
+  const replay = `Cannot replay events/${path.basename(segment)}:${events + 2}: ${duplicate}`;
+  assert.deepEqual(await refused("host.projects.open", { root }, undefined), ["SERVICE_ERROR", replay]);
+  assert.deepEqual(fs.readFileSync(segment), written, "nothing is repaired or dropped");
+
+  // A checkpoint is trusted: with one from such a build, the project opens as long as the checkpoint is valid.
+  const validating = t.mock.method(Project.prototype as unknown as { validate(): void }, "validate", () => {});
+  new Project(root).close();
+  validating.mock.restore();
+  const cached = new Project(root);
+  assert.equal(cached.objections.get("o-old")?.summary, "Second");
+  cached.close();
+  fs.rmSync(path.join(root, ".adept", "snapshot-head.json"));
+  assert.throws(() => new Project(root), { message: replay });
 });
 
 test("review.dispatch: a reviewer that does not answer in 60 s gives no verdict", async t => {
