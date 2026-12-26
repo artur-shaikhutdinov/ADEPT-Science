@@ -46,9 +46,10 @@ test("the units card shows what the worker returns", async () => {
   assert.equal(card("ru", passed), "T = 2.094395 second · размерность [time] · траектория в meter, ожидается meter");
   // A failed check shows no result: the period of the first one is a number like any other.
   assert.equal(scale.passed, false);
-  const why = "Trajectory unit 'millimeter' scales by 0.001 relative to 'meter'";
+  const why = "`Trajectory unit 'millimeter' scales by 0.001 relative to 'meter'`";
   assert.equal(card("en", scale), "Check failed: " + why);
   assert.equal(card("ru", scale), "Проверка не пройдена: " + why);
   assert.equal(dimension.passed, false);
-  assert.match(card("en", dimension), /^Check failed: Cannot convert from .* to 'second' \(\[time\]\)$/);
+  // Outside of code the chat would take the stars for bold text.
+  assert.match(card("en", dimension), /^Check failed: `Cannot convert from .* \*\* 0\.5.* to 'second' \(\[time\]\)`$/);
 });
