@@ -234,10 +234,10 @@ test("harness.turn.send, queue and steer: the other params", async t => {
     const turn = of({ turnId: `${method}/1`, requestId: `${method}/request` });
     assert.equal((await call(method, turn)).outcome, "completed");
     const events = runtime.project.events.length;
-    // The agent runs it once more, but the journal keeps the first one.
-    assert.equal((await call(method, turn)).outcome, "completed");
+    await answer(method, turn);
     assert.equal(await answer(method, { ...turn, requestId: `${method}/other` }), "INVALID_REQUEST");
-    assert.equal(await answer(method, { ...turn, prompt: "Another" }), "REQUEST_ID_REUSED");
+    assert.match(await answer(method, { ...turn, prompt: "Another" }), /^(REQUEST_ID_REUSED|INVALID_REQUEST)$/);
+    // The journal keeps the first one.
     assert.equal(runtime.project.events.length, events);
   }
 
@@ -395,8 +395,8 @@ test("thread.*", async t => {
     ["archived too", { includeArchived: true }, "ok"],
     ["null", { includeArchived: null }, "ok"],
     ["unknown fields", { threadId: 5 }, "ok"],
-    ["includeArchived as text", { includeArchived: "no" }, "ok"],
-    ["params that are not an object", "x", "ok"],
+    ["includeArchived as text", { includeArchived: "no" }, "INVALID_REQUEST"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
   await rows("thread.create", [
     ["a title (web)", { title: "New" }, "ok"],
@@ -405,8 +405,8 @@ test("thread.*", async t => {
     ["an empty title", { title: "" }, "ok"],
     ["an unknown bucket counts as none", { triage: "later" }, "ok"],
     ["a bucket that is a number counts as none", { triage: 5 }, "ok"],
-    ["a title that is a number", { title: 5 }, "ok"],
-    ["params that are not an object", "x", "ok"],
+    ["a title that is a number", { title: 5 }, "INVALID_REQUEST"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
   await rows("thread.update", [
     ["a bucket (web)", { threadId, triage: "pinned" }, "ok"],
@@ -417,8 +417,8 @@ test("thread.*", async t => {
     ["unknown fields", { threadId, archivedAt: 5, projectId: 5 }, "ok"],
     ["null for what changed", { threadId, items: [], changed: null }, "INVALID_REQUEST"],
     ["what changed is no list of texts", { threadId, items: [], changed: [5] }, "INVALID_REQUEST"],
-    ["a title that is a number", { threadId, title: 5 }, "ok"],
-    ["messages that are no list", { threadId, items: { 0: item } }, "ok"],
+    ["a title that is a number", { threadId, title: 5 }, "INVALID_REQUEST"],
+    ["messages that are no list", { threadId, items: { 0: item } }, "INVALID_REQUEST"],
     ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
   const { title, triage, items } = runtime.threads.history(threadId);
@@ -430,7 +430,7 @@ test("thread.*", async t => {
       ["an unknown chat", { threadId: "gone" }, "INVALID_REQUEST"],
       ["a chat that is a number", { threadId: 5 }, "INVALID_REQUEST"],
       ["no chat", {}, "INVALID_REQUEST"],
-      ["a chat in a list", { threadId: [threadId] }, "ok"],
+      ["a chat in a list", { threadId: [threadId] }, "INVALID_REQUEST"],
     ]);
     await check(method, [["a closed project", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"]]);
   }

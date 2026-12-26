@@ -347,6 +347,13 @@ const sessionRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["session", { projectId, sessionId: ["s1"] }, /sessionId is required/],
 ];
 
+const threadRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", { threadId: "thread-a" }, /projectId is required/],
+  ["no chat", { projectId }, /threadId is required/],
+  ["chat", { projectId, threadId: ["thread-a"] }, /threadId is required/],
+];
+
 const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["params are a string", "x", /params must be an object/, { projectId }],
   ["no project", { attemptId: "R0" }, /projectId is required/],
@@ -594,6 +601,27 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ];
   },
   "harness.session.list": onlyProjectRows,
+  "thread.list": context => [
+    ...onlyProjectRows(context),
+    ["includeArchived", { projectId: context.projectId, includeArchived: "no" }, /includeArchived must be a boolean/],
+  ],
+  "thread.history": threadRows,
+  "thread.create": context => [
+    ...onlyProjectRows(context),
+    ["title", { projectId: context.projectId, title: 5 }, /title must be a string/],
+  ],
+  "thread.update": context => {
+    const valid = { projectId: context.projectId, threadId: "thread-a" };
+    return [
+      ...threadRows(context),
+      ["title", { ...valid, title: 5 }, /title must be a string/],
+      ["items", { ...valid, items: "m1" }, /items must be a list/],
+      ["null for what changed", { ...valid, items: [], changed: null }, /changed must be an array of item IDs/],
+      ["what changed", { ...valid, items: [], changed: ["m1", 5] }, /changed must be an array of item IDs/],
+    ];
+  },
+  "thread.archive": threadRows,
+  "thread.restore": threadRows,
   "harness.turn.send": turnRows,
   "harness.turn.queue": turnRows,
   "harness.turn.steer": turnRows,

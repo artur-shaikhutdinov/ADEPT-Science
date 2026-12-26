@@ -305,6 +305,7 @@ export class HostServer {
     const manuscript = manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject });
     this.rpcHandlers = {
       ...harness.mapped,
+      ...threadsHandlers(this.handlerHost).mapped,
       ...review.mapped,
       ...this.projectMethods.mapped,
       ...samples.mapped,
@@ -317,7 +318,6 @@ export class HostServer {
     };
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
-      threadsHandlers(this.handlerHost).unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
       data.unmapped,
       library.unmapped,
