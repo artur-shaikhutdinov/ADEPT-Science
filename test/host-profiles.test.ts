@@ -12,7 +12,7 @@ import type { ChildProcess } from "node:child_process";
 import type { HarnessDiagnosticsStore } from "../apps/server/src/config.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
-import type { HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
+import type { CredentialGrantCheck, HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { resolveMockAgentScript } from "../packages/harness-conformance/src/index.ts";
 import {
@@ -79,6 +79,18 @@ async function profilesHost(t: TestContext) {
       JSON.stringify({ auth_mode: "chatgpt", account_id: account }),
     );
   const diagnostics = async () => (await call("harness.diagnostics.list")).diagnostics;
+  /** What the host says about the keys of an agent. */
+  const grantCheck = async (profileId: string): Promise<CredentialGrantCheck> =>
+    (await call("harness.profile.probe", { profileId, checkVersion: false })).credentialGrant;
+  /** What the window sends when the user approves the keys of an agent. */
+  const approve = async (profileId: string, more: object = {}) => {
+    const { executableDigest, argumentsDigest } = await grantCheck(profileId);
+    const { profiles } = await call("harness.catalog.list");
+    const { envRefs } = profiles.find((p: HarnessProfile) => p.id === profileId);
+    const grant = { envRefs, executableDigest, argumentsDigest, grantedAt: new Date().toISOString(), ...more };
+    await call("host.config.update", { patch: { profileCredentialGrants: { [profileId]: grant } } });
+    return grant;
+  };
   return {
     ...host,
     dir,
@@ -94,6 +106,8 @@ async function profilesHost(t: TestContext) {
     register,
     logIn,
     diagnostics,
+    grantCheck,
+    approve,
   };
 }
 
@@ -184,7 +198,9 @@ test("harness.profile.probe: one profile or all, with the version unless it is r
   };
 
   const plain = await probe();
-  assert.deepEqual(plain, probeHarnessProfile(profile, probeEnv));
+  const { credentialGrant, ...found } = plain;
+  assert.deepEqual(found, probeHarnessProfile(profile, probeEnv));
+  assert.equal(credentialGrant.problem, "missing");
   assert.deepEqual([plain.cliPath, plain.cliVersion, plain.ready], [process.execPath, process.version, false]);
   assert.equal((await probe({ checkVersion: false })).cliVersion, null);
   for (const checkVersion of [null, 0, "no"]) assert.equal((await probe({ checkVersion })).cliVersion, process.version);
@@ -857,7 +873,7 @@ test("harness.models.list: the default is the model that worked last, then the c
 });
 
 test("harness.models.list: the agent gets the key that the user granted, and Codex the health of its account", async t => {
-  const { bin, home, env, keychain, profileId, list, call, logIn, modelHealth } = await modelsHost(t);
+  const { bin, home, env, keychain, profileId, list, call, logIn, modelHealth, approve } = await modelsHost(t);
   env.MODEL_KEY = "from-env";
   keychain.set("MODEL_KEY", "from-keychain");
   const denied = await list();
@@ -865,8 +881,7 @@ test("harness.models.list: the agent gets the key that the user granted, and Cod
     [denied.status, denied.message],
     ["auth_required", `Custom ACP profile '${profileId}' requires explicit credential grant for MODEL_KEY`],
   );
-  const grant = { envRefs: ["MODEL_KEY"], executableDigest: null, grantedAt: new Date().toISOString() };
-  await call("host.config.update", { patch: { profileCredentialGrants: { [profileId]: grant } } });
+  await approve(profileId);
   assert.equal(labels(await list({ refresh: true }))[3], "from-keychain");
   keychain.delete("MODEL_KEY");
   assert.equal(labels(await list({ refresh: true }))[3], "from-env");
@@ -883,4 +898,104 @@ test("harness.models.list: the agent gets the key that the user granted, and Cod
   assert.deepEqual([alice.status, alice.resolvedDefaultModel], ["cache", "c1"]);
   logIn("bob");
   assert.equal((await codex()).resolvedDefaultModel, undefined);
+});
+
+test("the keys of a custom agent are approved for its program, its arguments and their names, and the host says what is missing", async t => {
+  const {
+    dir,
+    bin,
+    keychain,
+    profileId,
+    list,
+    call,
+    refused,
+    register,
+    grantCheck,
+    approve,
+    clients,
+    projectId,
+    harness,
+  } = await modelsHost(t);
+  keychain.set("MODEL_KEY", "the-key");
+  const args = [path.join(dir, "models-agent.mjs")];
+  /** The key that the agent got, or why it got none, from each place that can start it. */
+  const outcome = async () => {
+    const check = await grantCheck(profileId);
+    const models = await list({ refresh: true });
+    const params = { profileId, allowUnverifiedAuth: true };
+    const started = await call("harness.session.start", params, projectId).then(
+      async ({ sessionId }) => {
+        await harness.closeSession(sessionId);
+        return null;
+      },
+      (err: ServiceError) => {
+        assert.equal(err.failure.code, "APPROVAL_REQUIRED");
+        assert.ok(!JSON.stringify(err.failure).includes("the-key"));
+        const { executableDigest, argumentsDigest, ...details } = err.failure.details as Record<string, unknown>;
+        assert.deepEqual({ executableDigest, argumentsDigest }, digests(check));
+        return details;
+      },
+    );
+    if (check.problem) {
+      assert.deepEqual(started, { profileId, envRef: "MODEL_KEY", grantProblem: check.problem });
+      assert.equal(models.status, "auth_required");
+      return check.problem;
+    }
+    assert.equal(started, null);
+    return labels(models)[3];
+  };
+  const digests = ({ executableDigest, argumentsDigest }: CredentialGrantCheck) => ({
+    executableDigest,
+    argumentsDigest,
+  });
+
+  const check = await grantCheck(profileId);
+  assert.deepEqual([check.executable, check.arguments], [process.execPath, args]);
+  assert.equal(await outcome(), "missing");
+  const grant = await approve(profileId);
+  assert.equal(await outcome(), "the-key");
+
+  // An approval for other arguments. How they are split and their order count.
+  const digestsOf = async (given: string[]) => {
+    await register("acp:digest", { arguments: given, envRefs: ["MODEL_KEY"] });
+    return (await grantCheck("acp:digest")).argumentsDigest;
+  };
+  const different = [[], [...args, "--x"], ["a b"], ["a", "b"], ["b", "a"], ["a,b"], ['a","b']];
+  const all: string[] = [];
+  for (const given of different) all.push(await digestsOf(given));
+  assert.equal(new Set([...all, grant.argumentsDigest]).size, different.length + 1);
+  assert.equal(await digestsOf(args), grant.argumentsDigest);
+  for (const argumentsDigest of all) {
+    await approve(profileId, { argumentsDigest });
+    assert.equal(await outcome(), "arguments");
+  }
+
+  // One of an older version does not say for which arguments it was.
+  const old = { envRefs: grant.envRefs, executableDigest: grant.executableDigest, grantedAt: grant.grantedAt };
+  await call("host.config.update", { patch: { profileCredentialGrants: { [profileId]: old } } });
+  assert.equal(await outcome(), "arguments-unknown");
+  await approve(profileId, { envRefs: ["OTHER_KEY"] });
+  assert.equal(await outcome(), "keys");
+  await approve(profileId);
+  assert.equal(await outcome(), "the-key");
+
+  // Another program with the same name.
+  const program = fakeProgram(bin, "mine", "1");
+  await register("acp:program", { executable: program, envRefs: ["MODEL_KEY"] });
+  await approve("acp:program");
+  assert.equal((await grantCheck("acp:program")).problem, null);
+  fakeProgram(bin, "mine", "2");
+  assert.equal((await grantCheck("acp:program")).problem, "executable");
+
+  // Who needs no approval gets no answer about one.
+  await register("acp:keyless");
+  const probed = (await call("harness.profile.probe", { checkVersion: false }, undefined, clients.ws)).results;
+  assert.deepEqual(
+    probed.filter((r: RpcResult) => r.credentialGrant).map((r: RpcResult) => [r.profileId, r.credentialGrant.problem]),
+    [
+      [profileId, null],
+      ["acp:digest", "missing"],
+      ["acp:program", "executable"],
+    ],
+  );
 });

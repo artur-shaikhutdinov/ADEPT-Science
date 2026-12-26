@@ -3,8 +3,14 @@
 // A conformance run tests the protocol, by default with a mock agent; only a live probe asks the real one. The sessions of
 // the agents in a project are in harness.ts.
 import os from "node:os";
-import { ServiceError, type HarnessModelsResult } from "../../../../packages/contracts/src/index.ts";
 import {
+  ServiceError,
+  type HarnessModelsResult,
+  type HarnessProbeResult,
+  type HarnessProfile,
+} from "../../../../packages/contracts/src/index.ts";
+import {
+  checkCredentialGrant,
   discoverHarnessModels,
   probeHarnessProfile,
   resolveCodexAccountKey,
@@ -39,6 +45,12 @@ export type ProfilesHost = ProjectHost<"harness"> & {
 const PROBE_TIMEOUT = "Live probe timed out (45s)";
 
 export function profilesHandlers(host: ProfilesHost) {
+  /** Adds whether a custom agent gets its keys. A built-in one needs no approval. */
+  const withGrant = (prof: HarnessProfile, probe: HarnessProbeResult): HarnessProbeResult =>
+    prof.builtin || prof.envRefs.length === 0
+      ? probe
+      : { ...probe, credentialGrant: checkCredentialGrant(prof, probe.executableDigest ?? null, host.config.get()) };
+
   return {
     unmapped: {
       "harness.catalog.list": () => ({ profiles: host.profiles.list() }),
@@ -60,12 +72,12 @@ export function profilesHandlers(host: ProfilesHost) {
         if (p.profileId) {
           const prof = host.profiles.get(String(p.profileId));
           if (!prof) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown profile: " + p.profileId);
-          return probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion });
+          return withGrant(prof, probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion }));
         }
         return {
           results: host.profiles
             .list()
-            .map(prof => probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion })),
+            .map(prof => withGrant(prof, probeHarnessProfile(prof, { ...host.probeEnv, keychainRefs, checkVersion }))),
         };
       },
       "harness.diagnostics.list": () => {

@@ -2457,13 +2457,22 @@ function AppInner() {
             authStatus: r.authStatus,
             activeSource: r.activeSource,
             cliVersion: r.cliVersion ?? null,
-            executableDigest: r.executableDigest ?? null,
+            credentialGrant: r.credentialGrant,
           };
         }
         setProbeMap(map);
       })
       .catch(() => {});
   }, []);
+
+  // The approvals are shown as the host judges them, so it is asked again when an agent or an approval changes.
+  const agentsWithKeys = harnesses.some(h => !h.builtin && h.envRefs.length > 0);
+  const grants = hostConfig?.profileCredentialGrants;
+  React.useEffect(() => {
+    if (viewMode === "settings" && settingsTab === "credentials" && connection === "connected" && agentsWithKeys) {
+      handleProbeHarnesses();
+    }
+  }, [viewMode, settingsTab, connection, agentsWithKeys, harnesses, grants, handleProbeHarnesses]);
 
   const handleRefreshKeychain = React.useCallback(() => {
     if (clientRef.current) void loadKeychain(clientRef.current).catch(() => {});

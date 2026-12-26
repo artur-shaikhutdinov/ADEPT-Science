@@ -13,6 +13,7 @@ import {
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type AutomaticApproval,
+  type CredentialGrantProblem,
   type EventRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -32,6 +33,7 @@ import {
 import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
 import { ProfileStore } from "./catalog.ts";
+import { checkCredentialGrant } from "./credential-grant.ts";
 import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
@@ -214,6 +216,15 @@ function isBaselineEnvKey(key: string): boolean {
   return false;
 }
 
+/** For a client without texts of its own; the window has them in two languages. */
+const GRANT_PROBLEMS: Record<CredentialGrantProblem, (ref: string) => string> = {
+  missing: ref => `requires explicit credential grant for ${ref}`,
+  keys: ref => `requires explicit credential grant for ${ref}`,
+  executable: ref => `executable changed; re-approval required for ${ref}`,
+  arguments: ref => `arguments changed; re-approval required for ${ref}`,
+  "arguments-unknown": ref => `was approved before its arguments counted; re-approval required for ${ref}`,
+};
+
 export function buildHarnessEnv(
   profile: HarnessProfile,
   resolvedBin: string,
@@ -231,7 +242,6 @@ export function buildHarnessEnv(
 
   const secretValues: string[] = [];
   const executableDigest = computeExecutableDigest(resolvedBin);
-  const grant = policy?.profileCredentialGrants?.[profile.id];
 
   for (const ref of profile.envRefs) {
     let keychainVal: string | null = null;
@@ -246,25 +256,14 @@ export function buildHarnessEnv(
     const resolvedVal = keychainVal ?? envVal;
     if (!resolvedVal) continue;
 
-    // P0-1: Custom ACP profiles require explicit credential grant bound to executableDigest
+    // P0-1: Custom ACP profiles require an explicit credential grant, bound to the program and its arguments
     if (!profile.builtin && policy) {
-      if (!grant || !grant.envRefs.includes(ref)) {
+      const { problem, argumentsDigest } = checkCredentialGrant(profile, executableDigest, policy, [ref]);
+      if (problem) {
         throw new ServiceError(
           "APPROVAL_REQUIRED",
-          `Custom ACP profile '${profile.id}' requires explicit credential grant for ${ref}`,
-          { profileId: profile.id, envRef: ref, executableDigest },
-        );
-      }
-      if (grant.executableDigest && executableDigest && grant.executableDigest !== executableDigest) {
-        throw new ServiceError(
-          "APPROVAL_REQUIRED",
-          `Custom ACP profile '${profile.id}' executable changed; re-approval required for ${ref}`,
-          {
-            profileId: profile.id,
-            envRef: ref,
-            expectedDigest: grant.executableDigest,
-            actualDigest: executableDigest,
-          },
+          `Custom ACP profile '${profile.id}' ${GRANT_PROBLEMS[problem](ref)}`,
+          { profileId: profile.id, envRef: ref, grantProblem: problem, executableDigest, argumentsDigest },
         );
       }
     }

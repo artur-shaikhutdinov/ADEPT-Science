@@ -6,6 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient } from "../apps/server/src/index.ts";
+import type { HarnessProbeResult } from "../packages/contracts/src/index.ts";
 import { listPendingInboxItems } from "../packages/domain/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import {
@@ -46,12 +47,17 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
       },
     });
     // V-06.2 P0-1: Custom ACP profiles require an explicit trusted-IPC credential grant
+    const { credentialGrant } = await client.request<HarnessProbeResult>("harness.profile.probe", {
+      profileId: "acp:mock-prov",
+      checkVersion: false,
+    });
     await client.request("host.config.update", {
       patch: {
         profileCredentialGrants: {
           "acp:mock-prov": {
             envRefs: ["ADEPT_TEST_SECRET_KEY"],
-            executableDigest: null,
+            executableDigest: credentialGrant?.executableDigest,
+            argumentsDigest: credentialGrant?.argumentsDigest,
             grantedAt: new Date().toISOString(),
           },
         },

@@ -806,6 +806,8 @@ export type HarnessProbeResult = {
   authHint: string;
   activeSource?: AuthSourceKind;
   executableDigest?: string | null;
+  /** Only from the host, for a custom agent that names keys. */
+  credentialGrant?: CredentialGrantCheck;
   effectiveTransport: HarnessTransportKind | null;
   capabilities: HarnessCapabilities;
   degradedControls: HarnessDegradedControl[];
@@ -2131,10 +2133,29 @@ export type HarnessDiagnosticRecord = {
 export const profileCredentialGrantSchema = z.object({
   envRefs: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)).default([]),
   executableDigest: sha256Schema.nullable().default(null),
+  /** Null in a grant from before the arguments counted. Such a grant gives no key: nobody knows what was approved. */
+  argumentsDigest: sha256Schema.nullable().default(null),
   grantedAt: z.string().max(128),
 });
 
 export type ProfileCredentialGrant = z.infer<typeof profileCredentialGrantSchema>;
+
+/**
+ * Why a custom agent does not get its keys: they were not approved, it names a key that was not approved, its program or
+ * its arguments are others than the approved ones, or the approval does not say for which arguments it was.
+ */
+export type CredentialGrantProblem = "missing" | "keys" | "executable" | "arguments" | "arguments-unknown";
+
+/** What the host says about the keys of a custom agent. An approval gives the two digests back as they are here. */
+export type CredentialGrantCheck = {
+  /** Null when the agent gets its keys. */
+  problem: CredentialGrantProblem | null;
+  /** What is started with the keys, to show it to the user who approves it. */
+  executable: string;
+  arguments: string[];
+  executableDigest: string | null;
+  argumentsDigest: string;
+};
 
 export const profileModelDefaultSchema = z.object({
   defaultModel: z.string().max(256).nullable().optional(),

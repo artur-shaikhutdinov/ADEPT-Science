@@ -14,6 +14,7 @@ import {
 } from "../packages/contracts/src/index.ts";
 import {
   buildHarnessEnv,
+  checkCredentialGrant,
   computeExecutableDigest,
   InMemoryKeychainBackend,
   OsKeychainStore,
@@ -140,6 +141,7 @@ test("V-06.2: Per-harness minimal env isolation & Custom ACP executableDigest cr
         "acp:my-lab": {
           envRefs: ["CUSTOM_ACP_TOKEN"],
           executableDigest: digestV1,
+          argumentsDigest: checkCredentialGrant(customProfile, digestV1, cfgNoGrant).argumentsDigest,
           grantedAt: new Date().toISOString(),
         },
       },
@@ -152,7 +154,7 @@ test("V-06.2: Per-harness minimal env isolation & Custom ACP executableDigest cr
     fs.writeFileSync(fakeBin, "console.log('v2-tampered');\n", "utf8");
     assert.throws(
       () => buildHarnessEnv(customProfile, fakeBin, sourceEnv, keychain, cfgGranted),
-      (err: any) => err?.failure?.code === "APPROVAL_REQUIRED",
+      (err: any) => err?.failure?.details?.grantProblem === "executable",
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
