@@ -66,6 +66,7 @@ import { SettingsView, type HarnessProbeSummary } from "./components/SettingsVie
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
+import { useLogJob } from "./hooks/useLogJob.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
@@ -412,11 +413,6 @@ function AppInner() {
   const [terminalChunks, setTerminalChunks] = React.useState<TerminalChunk[]>([]);
   const [streamOutput, setStreamOutput] = React.useState("");
   const [wireRecords, setWireRecords] = React.useState<any[]>([]);
-  const [logState, setLogState] = React.useState<{ count: number; tail: string[]; job: any }>({
-    count: 0,
-    tail: [],
-    job: null,
-  });
   const undoTimerRef = React.useRef<number | null>(null);
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
@@ -524,6 +520,13 @@ function AppInner() {
   const clientRef = React.useRef<WsTransportClient | null>(null);
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const activeProjectRef = React.useRef<string | null>(null);
+  const probeMode = Boolean(bootstrapRef.current?.probeMode);
+  const { logState, startLogJob, cancelLogJob } = useLogJob(
+    clientRef,
+    activeProjectId,
+    connection === "connected",
+    probeMode,
+  );
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
   const localeRef = React.useRef(locale);
@@ -3724,17 +3727,9 @@ function AppInner() {
             wireRecords={wireRecords}
             streamOutput={streamOutput}
             logState={logState}
-            showBenchControls={Boolean(bootstrapRef.current?.probeMode)}
-            onRunLoad={() => {
-              const pid = activeProjectRef.current;
-              if (!pid) return;
-              void clientRef.current?.request("jobs.load", { count: 100000, delay: 10 }, { projectId: pid });
-            }}
-            onCancelLoad={() => {
-              const pid = activeProjectRef.current;
-              if (!pid || !logState.job?.id) return;
-              void clientRef.current?.request("jobs.cancel", { jobId: logState.job.id }, { projectId: pid });
-            }}
+            showBenchControls={probeMode}
+            onRunLoad={() => void startLogJob().catch(err => setAlert((err as Error).message))}
+            onCancelLoad={() => void cancelLogJob().catch(err => setAlert((err as Error).message))}
           />
         </>
       )}

@@ -2,6 +2,7 @@ import React from "react";
 import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-react";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import type { LogState } from "../lib/logJob.ts";
 import { TerminalPane, type TerminalChunk } from "./TerminalPane.tsx";
 
 export type DrawerTab = "terminal" | "wire" | "logs";
@@ -28,7 +29,7 @@ type Props = {
   onResizeTerminal: (cols: number, rows: number) => void;
   wireRecords: any[];
   streamOutput: string;
-  logState: { count: number; tail: string[]; job: any };
+  logState: LogState;
   showBenchControls?: boolean;
   onRunLoad: () => void;
   onCancelLoad: () => void;
