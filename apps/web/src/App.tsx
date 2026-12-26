@@ -75,6 +75,7 @@ import {
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
+import { wholeAnswer, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -822,6 +823,24 @@ function AppInner() {
     }
   }, []);
 
+  const threadsFromHost = React.useCallback(
+    (projectId: string, threads: ResearchThread[]) =>
+      withRunningItems(threads, useAppStore.getState().getSlice(projectId).threads, threadId =>
+        Boolean(sessionRegistryRef.current.getActiveTurn(projectId, threadId)),
+      ),
+    [],
+  );
+  /** The answer to a change of one chat, for example of its place in the list. */
+  const replaceThread = React.useCallback(
+    (projectId: string, answer: ResearchThread, activeThreadId?: string) => {
+      const [updated] = threadsFromHost(projectId, [answer]);
+      const { getSlice, setProjectThreads } = useAppStore.getState();
+      const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
+      setProjectThreads(projectId, list, activeThreadId);
+    },
+    [threadsFromHost],
+  );
+
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   const projectLoadRef = React.useRef(0);
   const subscribeToProject = React.useCallback(
@@ -915,14 +934,16 @@ function AppInner() {
         reconcileOutbox(projectId),
       ]);
       if (stale()) return;
-      const loadedThreads = useAppStore.getState().setLoadedThreads(projectId, asked, threadsRes.threads);
+      const loadedThreads = useAppStore
+        .getState()
+        .setLoadedThreads(projectId, asked, threadsRes.threads && threadsFromHost(projectId, threadsRes.threads));
       if (threadsRes.failed !== null)
         setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: threadsRes.failed }), projectId);
       const curSlice = useAppStore.getState().getSlice(projectId);
       const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
       setStreamItems(curThread?.items ?? []);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert],
+    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -1132,13 +1153,7 @@ function AppInner() {
                 { threadId: curTh.threadId, triage: targetBucket },
                 { projectId: pid },
               )
-              .then(updated => {
-                const list = useAppStore
-                  .getState()
-                  .getSlice(pid)
-                  .threads.map(x => (x.threadId === updated.threadId ? updated : x));
-                useAppStore.getState().setProjectThreads(pid, list, updated.threadId);
-              })
+              .then(updated => replaceThread(pid, updated, updated.threadId))
               .catch(() => {});
           }
         }
@@ -1146,7 +1161,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
+  }, [replaceThread, setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -1895,7 +1910,7 @@ function AppInner() {
 
       persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
-        const rawBody = (idx >= 0 ? prev[idx].body : "") || turn?.text || "";
+        const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
         // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
         // one unified plan card (keeping raw agent text inside a collapsed <details>).
         if (turn?.proposedPlan) {
@@ -3102,13 +3117,7 @@ function AppInner() {
                       if (!pid || !client) return;
                       void client
                         .request<ResearchThread>("thread.update", { threadId: tid, triage }, { projectId: pid })
-                        .then(updated => {
-                          const list = useAppStore
-                            .getState()
-                            .getSlice(pid)
-                            .threads.map(x => (x.threadId === updated.threadId ? updated : x));
-                          useAppStore.getState().setProjectThreads(pid, list);
-                        })
+                        .then(updated => replaceThread(pid, updated))
                         .catch(err => setAlert((err as Error).message));
                     }}
                     onArchiveThread={tid => {

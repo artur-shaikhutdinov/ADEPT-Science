@@ -7,7 +7,16 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall, OSCILLATOR_SAMPLE, removeTestDir, seedLegacyStorage } from "./desktop-fixture.ts";
+import type { ResearchThread } from "../packages/contracts/src/index.ts";
+import {
+  cli,
+  desktop,
+  hostCall,
+  OSCILLATOR_SAMPLE,
+  removeTestDir,
+  seedLegacyStorage,
+  until,
+} from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
 const hostDir = path.join(tmp, "host");
@@ -811,6 +820,45 @@ try {
       wireVerifiedRevisedSteps: true,
       executionPromptDigest: executedP1.executionPromptDigest.slice(0, 12),
     });
+
+    // 8. The user opens another project while a turn is running, and comes back.
+    /** The rail closes by itself in a small window. */
+    const inRail = async (id: string) => {
+      if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
+      await win.state(s => s.leftRailVisible, "left rail open");
+      await win.run("click", id);
+    };
+    const select = async (projectId: string) => {
+      await inRail(`project-select-${projectId}`);
+      await win.state(s => s.activeProject === projectId || !s.leftRailVisible, "project selected");
+    };
+    await win.run("click", "composer-plan-gate-toggle");
+    await inRail("btn-new-thread");
+    await win.state(s => !s.streamText.includes("QA631_BLUE"), "empty thread");
+    const slowPrompt = "[SLOW] Derive the period while I look at another project";
+    await win.run("type", { id: "composer-input", value: slowPrompt });
+    await win.run("click", "composer-send");
+    await win.state(s => s.streamText.includes("tick-5 "), "the answer has begun");
+    await select(userOpened.projectId);
+    await win.state(s => !s.streamText.includes("tick-"), "chat of the other project");
+    await select(opened.projectId);
+    await win.state(
+      s => !s.hasSendButton && s.streamText.includes(slowPrompt) && s.streamText.includes("tick-1 "),
+      "the running turn still shows the message of the user and the answer so far",
+    );
+    await win.state(s => s.hasSendButton && s.streamText.includes("tick-200"), "turn ended");
+    const ended = (th: ResearchThread) => th.items.some(it => it.body.includes("tick-200"));
+    const saved = await until(
+      async (): Promise<ResearchThread[]> => (await hostCall(hostDir, "thread.list", {}, opened.projectId)).threads,
+      threads => threads.some(ended),
+      "turn saved",
+    );
+    assert.deepEqual(
+      saved.find(ended)?.items.map(it => it.body),
+      // Also the text that came while the other project was open.
+      [slowPrompt, Array.from({ length: 200 }, (_, i) => `tick-${i + 1} `).join("")],
+    );
+    record("project-switch-during-turn", { messageKept: true, answerSavedWhole: true });
   } finally {
     await win.close();
   }
