@@ -52,7 +52,11 @@ const litter = text => {
 const out = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 save();
 if (process.argv.includes("--print")) {
-  litter(process.argv.at(-1));
+  let prompt = "";
+  for await (const chunk of process.stdin.setEncoding("utf8")) prompt += chunk;
+  seen.asked.push(prompt);
+  save();
+  litter(prompt);
   out({ type: "result", result: "done" });
 } else createInterface({ input: process.stdin }).on("line", line => {
   const { id, method, params } = JSON.parse(line);

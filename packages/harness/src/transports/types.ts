@@ -12,6 +12,7 @@ import type {
   ToolKind,
   TurnOutcome,
 } from "../../../contracts/src/index.ts";
+import { batchFileCommand, isBatchFile } from "./batch-file.ts";
 
 export type TransportStartOptions = {
   mcpServers?: McpServerConfig[];
@@ -109,6 +110,7 @@ export function canonicalModelMatches(requested: string, reported: string): bool
   return false;
 }
 
+/** Starts an agent. Throws if it is a batch file and an argument would not arrive as it is; a prompt is never one. */
 export function spawnHarnessProcess(
   executable: string,
   args: string[],
@@ -132,13 +134,15 @@ export function spawnHarnessProcess(
       windowsHide: true,
     });
   }
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
+  if (isBatchFile(executable)) {
+    const { command, args: cmdArgs, windowsVerbatimArguments } = batchFileCommand(executable, args);
     const from = Date.now();
-    const child = spawn("cmd.exe", ["/d", "/c", executable, ...args], {
+    const child = spawn(command, cmdArgs, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments,
     });
     child.once("exit", () => cmdLives.set(child, { from, to: Date.now() }));
     return child;
