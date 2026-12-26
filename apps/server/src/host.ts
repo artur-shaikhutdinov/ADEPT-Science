@@ -755,12 +755,27 @@ export class HostServer {
       project.close();
       throw new ServiceError("PROJECT_ID_CONFLICT", "Another open directory has the same project ID");
     }
+    let rt: ProjectRuntime;
     try {
-      recoverDataStaging(project);
+      rt = this.startRuntime(project, resolved);
     } catch (error) {
+      // Else the project would stay locked until the host restarts.
       project.close();
       throw error;
     }
+    this.projects.set(project.projectId, rt);
+    this.rootToId.set(key, project.projectId);
+    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
+    this.broadcastInbox();
+    return rt;
+  }
+
+  /**
+   * Everything that works on an open project. It reads files that can be damaged or come from somebody else, so each step
+   * can throw. Then the caller closes the project, and nothing else is left: no step starts a process or a timer.
+   */
+  private startRuntime(project: Project, resolved: string): ProjectRuntime {
+    recoverDataStaging(project);
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
@@ -861,7 +876,7 @@ export class HostServer {
       }
     });
 
-    const rt: ProjectRuntime = {
+    return {
       projectId: project.projectId,
       root: resolved,
       project,
@@ -882,11 +897,6 @@ export class HostServer {
       harnessWireSubs,
       terminalSubs,
     };
-    this.projects.set(project.projectId, rt);
-    this.rootToId.set(key, project.projectId);
-    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
-    this.broadcastInbox();
-    return rt;
   }
 
   async closeProject(projectIdOrRoot: string) {
