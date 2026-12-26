@@ -164,24 +164,23 @@ export async function runHarnessConformance(profile: HarnessProfile): Promise<Co
       detail: `approvalId=${seenApprovalId}, reply=${t2.text}`,
     });
 
-    // 5. Approval revocation on client disconnect.
+    // 5. Approval revocation by the host.
     let revokedIds: string[] = [];
     const offRev = manager.onEvent(ev => {
       if (ev.type === "approval.requested") {
-        revokedIds = manager.revokePendingApprovals({ ownerClientId: "client-a" }, "Client disconnected");
+        revokedIds = manager.revokePendingApprovals({ sessionId: session.sessionId }, "Conformance revoke");
       }
     });
     const t3 = finished(
       await manager.sendTurn({
         sessionId: session.sessionId,
-        prompt: "[APPROVAL] test revoke on disconnect",
-        ownerClientId: "client-a",
+        prompt: "[APPROVAL] test revoke",
         awaitCompletion: true,
       }),
     );
     offRev();
     checks.push({
-      check: "approval-revoke-on-disconnect",
+      check: "approval-revoke",
       passed: revokedIds.length === 1 && t3.text.includes("DENIED_BY_CLIENT"),
       detail: `revoked=${revokedIds.length}, reply=${t3.text}`,
     });

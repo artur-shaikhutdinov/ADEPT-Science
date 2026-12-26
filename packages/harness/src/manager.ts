@@ -61,7 +61,6 @@ type PendingApproval = {
   approvalId: string;
   sessionId: string;
   turnId: string;
-  ownerClientId: string | null;
   request: ApprovalPromptRequest;
   /** Whether the Plan Gate would hold this request now. */
   heldByPlanGate: () => boolean;
@@ -102,7 +101,6 @@ type LiveSession = {
     modelVerificationReason?: string;
   }>;
   permissionMode: PermissionMode;
-  ownerClientId: string | null;
   transport: HarnessTransportHandle;
   wirePath: string;
   wireSeqRef: { seq: number };
@@ -334,6 +332,7 @@ export type SendTurnInput = {
   approvedPlanRevision?: number;
   approvedPlanDigest?: string;
   pinnedModel?: string | null;
+  /** The client that sends the turn. Nothing depends on it: neither who may answer its approvals nor how long they wait. */
   ownerClientId?: string | null;
   awaitCompletion?: boolean;
 };
@@ -939,7 +938,6 @@ export class HarnessManager {
       cwd,
       transportFactory: createAndStartTransport,
       permissionMode,
-      ownerClientId: input.ownerClientId ?? null,
       transport,
       wirePath,
       wireSeqRef,
@@ -1092,7 +1090,6 @@ export class HarnessManager {
     });
 
     live.activeTurnId = turnId;
-    const turnOwner = input.ownerClientId ?? live.ownerClientId;
     const turnThreadId = input.threadId ?? live.threadId;
     const turn: ActiveTurn = {
       turnId,
@@ -1177,7 +1174,6 @@ export class HarnessManager {
           approvalId: req.approvalId,
           sessionId: live.sessionId,
           turnId,
-          ownerClientId: turnOwner,
           request: req,
           heldByPlanGate,
           resolve,
@@ -1218,18 +1214,23 @@ export class HarnessManager {
       this.emitEvent(ev);
     };
 
-    const runPromise = live.transport
-      .runTurn({
-        sessionId: live.sessionId,
-        turnId,
-        prompt: effectivePrompt,
-        model: live.model,
-        strictModelPin: live.manualModelPin,
-        permissionMode: live.permissionMode,
-        onEvent: emitScrubbedEvent,
-        onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
-        requestApproval,
-      })
+    const runTurn: HarnessTransportHandle["runTurn"] = opts =>
+      live.transport
+        .runTurn(opts)
+        // The agent does not wait for these any more, or it is gone. Nothing else would end them.
+        .finally(() => this.revokePendingApprovals({ turnId }, "Turn ended"));
+
+    const runPromise = runTurn({
+      sessionId: live.sessionId,
+      turnId,
+      prompt: effectivePrompt,
+      model: live.model,
+      strictModelPin: live.manualModelPin,
+      permissionMode: live.permissionMode,
+      onEvent: emitScrubbedEvent,
+      onWire: (dir, pkt) => this.appendWire(live, turnId, dir, pkt),
+      requestApproval,
+    })
       .then(async initialResult => {
         emitText(textScrubber.flush());
         let result = {
@@ -1275,7 +1276,7 @@ export class HarnessManager {
               usedModel = live.effectiveModel;
               modelVerified = live.modelSelectionVerified;
               verificationReason = live.modelVerificationReason;
-              const retryRes = await live.transport.runTurn({
+              const retryRes = await runTurn({
                 sessionId: live.sessionId,
                 turnId,
                 prompt: effectivePrompt,
@@ -1509,11 +1510,11 @@ export class HarnessManager {
     };
   }
 
-  revokePendingApprovals(filter: { sessionId?: string; ownerClientId?: string }, reason: string): string[] {
+  revokePendingApprovals(filter: { sessionId?: string; turnId?: string }, reason: string): string[] {
     const revoked: string[] = [];
     for (const [id, pending] of [...this.pendingApprovals.entries()]) {
       if (filter.sessionId && pending.sessionId !== filter.sessionId) continue;
-      if (filter.ownerClientId && pending.ownerClientId !== filter.ownerClientId) continue;
+      if (filter.turnId && pending.turnId !== filter.turnId) continue;
       this.pendingApprovals.delete(id);
       try {
         if (!this.project.approvals.get(id)?.decision) {
@@ -1834,30 +1835,12 @@ export class HarnessManager {
     return { released, remainingLeases: map.size };
   }
 
-  releaseClientLeases(clientId: string, reason: string): string[] {
-    const revokedAll: string[] = [];
-    const sessionsWithoutLeases = new Set<string>();
-    for (const [sid, map] of [...this.leases.entries()]) {
-      if (map.delete(clientId)) {
-        if (map.size === 0) {
-          this.leases.delete(sid);
-          sessionsWithoutLeases.add(sid);
-        }
-      }
-    }
-    for (const sid of sessionsWithoutLeases) {
-      revokedAll.push(...this.revokePendingApprovals({ sessionId: sid }, reason));
-    }
-    // Also revoke approvals owned directly by clientId on sessions with no remaining active leases.
-    for (const [id, pending] of [...this.pendingApprovals.entries()]) {
-      if (pending.ownerClientId !== clientId) continue;
-      const activeLeases = this.leases.get(pending.sessionId);
-      if (activeLeases && activeLeases.size > 0) continue;
-      revokedAll.push(
-        ...this.revokePendingApprovals({ sessionId: pending.sessionId, ownerClientId: clientId }, reason),
-      );
-    }
-    return [...new Set(revokedAll)];
+  /**
+   * For a client that has gone. It ends no approval: a window that is loaded again comes back as another client, and until
+   * then the request waits. It is the token of the host that lets a client answer, not a lease or who sent the turn.
+   */
+  releaseClientLeases(clientId: string): void {
+    for (const sessionId of [...this.leases.keys()]) this.releaseLease(sessionId, clientId);
   }
 
   async cancelTurn(sessionId: string, turnId?: string, timeoutMs = 4000) {

@@ -445,13 +445,7 @@ export class HostServer {
       }
     }
     conn.cleanups.clear();
-    // Release ThreadLeases owned by the disconnected client; revoke approvals only when no leases remain.
-    let changed = false;
-    for (const rt of this.projects.values()) {
-      const revoked = rt.harness.releaseClientLeases(conn.clientId, "Owning client disconnected");
-      if (revoked.length > 0) changed = true;
-    }
-    if (changed) this.broadcastInbox();
+    for (const rt of this.projects.values()) rt.harness.releaseClientLeases(conn.clientId);
   }
 
   private async handleRawFrame(conn: ClientConn, raw: string) {

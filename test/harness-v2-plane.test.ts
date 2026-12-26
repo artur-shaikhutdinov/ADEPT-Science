@@ -125,7 +125,7 @@ test("V-05.1 PR-D: MCP auto-inject, PLAYBOOK, plan_gate, queue/steer/stop_unconf
   );
   assert.equal(stopRes.outcome, "stop_unconfirmed");
 
-  // 5. Multi-client ThreadLease: client2 lease preserves pending approval when client1 disconnects!
+  // 5. A pending approval outlives client1, which started the session and the turn: client2 answers it.
   const c1 = (await HostClient.connect({ hostDir, transport: "ws", clientKind: "web" })).client;
   const c2 = (await HostClient.connect({ hostDir, transport: "ws", clientKind: "web" })).client;
   t.after(() => {
@@ -137,8 +137,6 @@ test("V-05.1 PR-D: MCP auto-inject, PLAYBOOK, plan_gate, queue/steer/stop_unconf
     { profileId: "acp:prd-mock", permissionMode: "supervised", allowUnverifiedAuth: true },
     { projectId: pid },
   );
-  await c2.request("harness.lease.acquire", { sessionId: leaseSess.sessionId }, { projectId: pid });
-
   let approvalId = "";
   const c2Sub = await c2.request("harness.events.subscribe", { sessionId: leaseSess.sessionId }, { projectId: pid });
   c2.onStream(c2Sub.streamId, ev => {
@@ -154,7 +152,6 @@ test("V-05.1 PR-D: MCP auto-inject, PLAYBOOK, plan_gate, queue/steer/stop_unconf
   for (let i = 0; i < 100 && !approvalId; i++) await pause(30);
   assert.ok(approvalId, "Expected approval.requested event");
 
-  // Disconnect c1 — because c2 holds a ThreadLease, approval MUST NOT be revoked!
   c1.close();
   await pause(120);
   const resolved = await c2.request(
