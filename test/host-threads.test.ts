@@ -107,6 +107,16 @@ test("thread.*: the answers, the file and no journal event", async t => {
   const restored = await call("thread.restore", { threadId });
   assert.deepEqual([restored.triage, restored.archivedAt], ["active", null]);
   assert.equal((await call("thread.restore", { threadId, triage: "pinned" })).triage, "pinned");
+  // A bucket that does not exist is none, as in the other methods; "archived" would not restore it.
+  for (const triage of ["nope", "", null, 5, ["pinned"], "archived"]) {
+    await call("thread.archive", { threadId });
+    const back = await call("thread.restore", { threadId, triage });
+    assert.deepEqual([back.triage, back.archivedAt], ["active", null], JSON.stringify(triage));
+    assert.equal((await call("thread.update", { threadId, triage: "nope" })).triage, "active");
+  }
+  for (const triage of ["active", "working", "settled", "pinned"]) {
+    assert.equal((await call("thread.restore", { threadId, triage })).triage, triage);
+  }
   assert.deepEqual(saved(), (await call("thread.list", { includeArchived: true })).threads);
 
   for (const method of ["thread.history", "thread.update", "thread.archive", "thread.restore"]) {
