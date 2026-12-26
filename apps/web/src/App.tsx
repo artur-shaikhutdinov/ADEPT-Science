@@ -2357,7 +2357,10 @@ function AppInner() {
   const handleCloseTerminal = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !terminalId) return;
+    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
+    // From now on nothing goes to this terminal, although it is shown until the host has ended the shell. xterm also sends
+    // input by itself, for example when it loses the focus.
+    terminalIdRef.current = null;
     if (terminalSubIdRef.current) {
       await client
         .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid })
@@ -2373,7 +2376,8 @@ function AppInner() {
     try {
       await client.request("terminal.close", { terminalId }, { projectId: pid });
     } catch {}
-    terminalIdRef.current = null;
+    // The user opened another project meanwhile, and a terminal there.
+    if (terminalIdRef.current) return;
     lastTermSeqRef.current = { gen: 0, seq: 0 };
     setTerminalId(null);
     setTerminalChunks([]);
@@ -2382,7 +2386,8 @@ function AppInner() {
   const handleSendTerminal = async (data: string) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !terminalId) return;
+    // A pane that is being removed still has the function for its own terminal, which may be of the project before.
+    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
     try {
       await client.request("terminal.input", { terminalId, data }, { projectId: pid });
     } catch (err) {
@@ -2394,7 +2399,7 @@ function AppInner() {
     (cols: number, rows: number) => {
       const pid = activeProjectRef.current;
       const client = clientRef.current;
-      if (!pid || !client || !terminalId) return;
+      if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
       void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
     },
     [terminalId],

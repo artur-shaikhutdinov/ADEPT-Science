@@ -312,13 +312,17 @@ try {
     const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
     assert.equal(termState.terminalText.includes("eecchhoo"), false, "xterm must not double-echo typed characters");
     await win.run("click", "terminal-close-btn");
+    // On Windows the terminal stays on screen until the host has ended the shell. Input of that time goes nowhere.
+    await win.run("typeXterm", { value: "x" });
+    await win.state(s => !s.hasTerminalInput, "terminal closed");
+    await win.run("click", "tab-evidence");
+    assert.equal((await win.run("read")).alert, null, "closing the terminal shows no error");
     record("diff-and-terminal", {
       diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"),
       terminalOk: termState.terminalText.includes("V05_TERMINAL_OK"),
     });
 
     // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
-    await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
     await win.state(
