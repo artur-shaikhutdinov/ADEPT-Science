@@ -1212,7 +1212,11 @@ export class HarnessManager {
       }
       if (ev.type === "turn.completed") {
         emitText(textScrubber.flush());
-        this.emitEvent(ev.error ? { ...ev, error: scrubString(ev.error, live.secretValues) } : ev);
+        this.emitEvent({
+          ...ev,
+          text: scrubString(ev.text, live.secretValues),
+          ...(ev.error ? { error: scrubString(ev.error, live.secretValues) } : {}),
+        });
         return;
       }
       this.emitEvent(ev);
