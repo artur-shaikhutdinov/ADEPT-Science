@@ -186,6 +186,13 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       const retried = await client.request<OpenResult>("host.sample.open", { kind: "oscillator" });
       assert.equal(retried.projectId, opened.projectId);
 
+      // A rerun goes through all the stages again.
+      const c = newProgressId();
+      const cc = collect(client, c);
+      await client.request<OpenResult>("host.sample.open", { kind: "oscillator", rerun: true, progressId: c });
+      cc.off();
+      assert.deepEqual(stages(cc.frames), OSCILLATOR_STAGES);
+
       // A rerun while a demo run holds the sample fails closed instead of interleaving with it; an open that needs no
       // work still succeeds. (The in-process host lets the test hold the sample as a running demo would.)
       const runtime = (server as unknown as { projects: Map<string, { demoBusy: boolean }> }).projects.get(

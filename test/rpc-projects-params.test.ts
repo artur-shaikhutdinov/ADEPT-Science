@@ -230,7 +230,7 @@ test("project.export*, project.importDirectory: the paths", async t => {
 });
 
 test("host.sample.open and project.demo: the kind, the progress ID and the rerun", async t => {
-  const { refused, rows, base } = await fixture(t);
+  const { refused, rows, base, root, runtime } = await fixture(t);
   t.mock.method(ScienceWorkerClient.prototype, "solveOscillator", () => Promise.reject(new Error("No solver")));
   const sample = path.join(base, "host", "samples", "oscillator");
   const unsupported = "Unsupported sample project kind: ";
@@ -269,6 +269,10 @@ test("host.sample.open and project.demo: the kind, the progress ID and the rerun
     "project.demo",
     noParams.map(([label, params]) => [label, params, "INVALID_REQUEST"]),
   );
+  fs.writeFileSync(path.join(root, ".adept", "sample-project.json"), '{"kind":"oscillator","testFixture":true}');
+  runtime.demoBusy = true;
+  await rows("project.demo", [["a sample whose experiment is running", {}, "ATTEMPT_ACTIVE"]]);
+  runtime.demoBusy = false;
 });
 
 /** What the methods of `target` get while the requests run: each mocked method answers with {}. */
