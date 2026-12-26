@@ -1,8 +1,10 @@
 import {
+  requestedEnvironmentOf,
   requestedPermissionsOf,
   toolKindOf,
   type ApprovalDecision,
   type ApprovalHistoryItem,
+  type AutomaticApproval,
   type InboxItem,
   type RequestedPermission,
   type ThreadMessageItem,
@@ -19,10 +21,12 @@ export type ApprovalView = {
   toolKind?: ToolKind;
   summary: string;
   permissions?: RequestedPermission[];
+  environment?: string | null;
   permissionMode?: string;
   requestedAt?: string;
   pending: boolean;
   decision?: ApprovalDecision;
+  automatic?: AutomaticApproval;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;
@@ -68,6 +72,17 @@ export const visibleText = (raw: string): string =>
     c => `[U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`,
   );
 
+/**
+ * How Codex, the only agent that names one, calls the computer it runs on (`LOCAL_ENVIRONMENT_ID` in openai/codex f8cc658d,
+ * codex-rs/exec-server; no other environment may have this name). It always sends a name; null comes from a version that
+ * has none, or from something else that speaks its protocol, so it does not prove that the environment is this one.
+ */
+const LOCAL_ENVIRONMENT = "local";
+
+/** What to say about the environment of the permissions: its name, null if it has none, undefined if there is no need. */
+export const environmentToShow = (environment: string | null | undefined): string | null | undefined =>
+  environment === LOCAL_ENVIRONMENT ? undefined : environment && visibleText(environment);
+
 /** Host approval ID of a Needs you approval item. */
 export function inboxApprovalId(item: InboxItem): string {
   return str(item.payload?.approvalId) ?? item.id.replace(/^[^:]+::approval:/, "").replace(/^approval:/, "");
@@ -83,6 +98,7 @@ export function inboxApproval(item: InboxItem): ApprovalView {
     toolKind: toolKindOf(item.payload?.toolKind),
     summary: str(item.payload?.scopeSummary) ?? item.summary,
     permissions: requestedPermissionsOf(item.payload?.permissions),
+    environment: requestedEnvironmentOf(item.payload?.environment),
     permissionMode: str(item.payload?.permissionMode),
     requestedAt: item.createdAt,
     pending: true,
@@ -123,10 +139,12 @@ export function threadApprovals(
         toolKind: a.toolKind,
         summary: a.summary,
         permissions: a.permissions,
+        environment: a.environment,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
         pending: false,
         decision: a.decision,
+        automatic: a.automatic,
         reason: a.reason,
         decidedBy: a.decidedBy,
         decidedAt: a.decidedAt,
@@ -140,6 +158,7 @@ export function threadApprovals(
         toolKind: a.toolKind,
         summary: a.summary,
         permissions: a.permissions,
+        environment: a.environment,
         permissionMode: a.permissionMode,
         requestedAt: a.requestedAt,
         pending: true,
@@ -150,6 +169,27 @@ export function threadApprovals(
     if (!seen.has(approvalId)) out.push(inboxApproval(item));
   }
   return out;
+}
+
+/** What the host answered by itself. Never a request that waits, and never a decision of the user. */
+const foldable = (a: ApprovalView) => (!a.pending && a.decision === "allow-session" ? a.automatic : undefined);
+
+/**
+ * The approvals of one card, where each run of automatic answers is one entry that the chat shows as one line.
+ *
+ * Everything else ends a run: a decision of the user, a request that waits, another reason of the host, another turn. The
+ * order stays the one in which the agent asked, so a refusal is neither inside a run nor moved away from what came before
+ * and after it. The first approval of a run never changes while the run grows.
+ */
+export function foldApprovals(approvals: readonly ApprovalView[]): ApprovalView[][] {
+  const runs: ApprovalView[][] = [];
+  for (const a of approvals) {
+    const run = runs.at(-1);
+    const why = foldable(a);
+    if (run && why && why === foldable(run[0]) && a.turnId === run[0].turnId) run.push(a);
+    else runs.push([a]);
+  }
+  return runs;
 }
 
 /**

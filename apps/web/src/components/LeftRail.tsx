@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  requestedEnvironmentOf,
   requestedPermissionsOf,
   type ClientApprovalDecision,
   type ClientOutboxEntry,
@@ -433,7 +434,11 @@ export function LeftRail(props: Props) {
                   )}
                   <div style={{ fontSize: 12 }}>{formatInboxSummary(item)}</div>
                   {item.kind === "approval" && (
-                    <PermissionList t={t} permissions={requestedPermissionsOf(item.payload?.permissions)} />
+                    <PermissionList
+                      t={t}
+                      permissions={requestedPermissionsOf(item.payload?.permissions)}
+                      environment={requestedEnvironmentOf(item.payload?.environment)}
+                    />
                   )}
                   {kind && (
                     <div className="muted" style={{ fontSize: 11 }} data-testid="inbox-approval-kind">

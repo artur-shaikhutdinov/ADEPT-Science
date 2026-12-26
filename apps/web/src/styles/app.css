@@ -78,6 +78,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+.approval-fold > ul:focus-visible,
 [role="separator"]:focus-visible {
   outline: 2px solid var(--accent-text);
   outline-offset: 2px;
@@ -708,8 +709,14 @@ html[data-desktop="darwin"] .topbar {
   font-size: 12px;
 }
 .approval-permissions ul {
+  /* Also inside the list of a fold, where the browser would draw another mark. */
+  list-style: disc;
   margin: 2px 0 0;
   padding-left: 16px;
+}
+.approval-environment {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
 }
 .approval-permission-path {
   /* The spaces of a path count, and it is never cut off. */
@@ -734,6 +741,33 @@ html[data-desktop="darwin"] .topbar {
 }
 .approval-record.refused > svg {
   color: var(--danger);
+}
+/* Automatic answers of the host as one line. The button looks like a record, and what it opens scrolls in itself. */
+.approval-fold {
+  margin-top: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.approval-fold > button {
+  max-width: 100%;
+  margin-left: -6px;
+  padding: 1px 5px;
+  gap: 8px;
+  text-align: start;
+}
+.approval-fold > button > svg {
+  flex-shrink: 0;
+}
+.approval-fold > button > svg:first-child {
+  color: var(--ok);
+}
+.approval-fold > ul {
+  list-style: none;
+  margin: 4px 0 0 5px;
+  padding: 0 8px 4px 11px;
+  border-left: 1px solid var(--border);
+  max-height: 40vh;
+  overflow-y: auto;
 }
 .rail-toggle {
   position: relative;

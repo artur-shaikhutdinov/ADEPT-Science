@@ -272,6 +272,46 @@ test("Allow for the session ends where the Plan Gate begins: after the turn of a
   assert.equal((await ask(free, MAKE)).gated, true);
 });
 
+test("the journal says which answers the host gave by itself, and why", async t => {
+  const { manager, project, session, ask } = setup(t, false);
+  const supervised = await session("supervised", "codex");
+  const full = await session("full", "codex");
+  const asked = [
+    await ask(supervised, "", "allow-session"),
+    await ask(supervised, ""),
+    await ask(supervised, "[PERMISSIONS]", "allow-session"),
+    await ask(supervised, "[PERMISSIONS]"),
+    await ask(full, ""),
+    await ask(full, "[PERMISSIONS]"),
+  ];
+  const answers = [undefined, "session", undefined, "session", "full", "full"];
+  assert.deepEqual(
+    asked.map(a => a.automatic),
+    answers,
+  );
+  // A client can give any reason, also the one of the host, and it stays a decision of the user.
+  const waiting = new Promise<string>(resolve => {
+    manager.onEvent(ev => ev.type === "approval.requested" && setImmediate(resolve, ev.approvalId));
+  });
+  const turn = manager.sendTurn({
+    sessionId: await session("supervised", "codex"),
+    prompt: "[APPROVAL]",
+    awaitCompletion: true,
+  });
+  const given = { decision: "allow-session", reason: "Session-wide approval active", automatic: "session" } as const;
+  manager.decideApproval({ approvalId: await waiting, ...given });
+  await turn;
+  const root = project.root;
+  project.close();
+  const again = new Project(root);
+  const read = [...again.approvals.values()].map(a => [a.decision, a.automatic]);
+  again.close();
+  assert.deepEqual(
+    read,
+    [...answers, undefined].map(automatic => ["allow-session", automatic]),
+  );
+});
+
 test("Allow for the session ends when the ceiling is lowered, for commands and for permissions", async t => {
   const { manager, policy, session, ask } = setup(t, false);
   for (const mode of ["auto-edit", "supervised"] as const) {
@@ -504,6 +544,36 @@ test("a journal keeps the permissions that were asked for, and leaves out a list
   const read = [...project.approvals.values()].map(a => [a.approvalId, a.permissions]);
   project.close();
   assert.deepEqual(read, [["good", good], ...["none", "empty", "odd", "text"].map(id => [id, undefined])]);
+});
+
+test("a journal keeps the environment of the permissions, and one without it is read as before", t => {
+  const root = tempDir(t);
+  let project = new Project(root);
+  seedTurn(project);
+  const permissions = [{ access: "read", path: "/a" }];
+  const base = { sessionId: "s1", turnId: "t1", toolName: "permissions", summary: "Look", permissions };
+  // What is no name is not taken for the absence of one.
+  const cases = { old: undefined, none: null, local: "local", other: "gpu-box", empty: "", odd: 7 };
+  for (const [approvalId, environment] of Object.entries(cases)) {
+    const data = {
+      ...base,
+      approvalId,
+      permissionMode: "supervised",
+      ...(environment === undefined ? {} : { environment }),
+    };
+    project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+  }
+  const read = () => [
+    [...project.approvals.values()].map(a => ("environment" in a ? a.environment : "absent")),
+    project.pendingInboxItems().map(i => ("environment" in i.payload ? i.payload.environment : "absent")),
+  ];
+  const expected = ["absent", null, "local", "gpu-box", null, null];
+  const written = read();
+  project.close();
+  project = new Project(root);
+  const again = read();
+  project.close();
+  assert.deepEqual([written, again], Array(2).fill([expected, expected]));
 });
 
 test("a journal keeps the kind of a tool, and one without it is read as before", t => {

@@ -229,6 +229,10 @@ test("a notification says that it does not show the permissions that an agent as
   assert.equal(whole(), true);
   item.payload.permissions = [{ access: "network" }];
   assert.equal(whole(), false);
+  // Nor the environment: the notification has no place for it, and nothing can be allowed there.
+  item.payload.environment = "gpu-box";
+  assert.equal(whole(), false);
+  assert.doesNotMatch(JSON.stringify(approvalNotices(t("en"), [item], [item], projects)), /gpu-box/);
 });
 
 test("#111: a stated kind goes before the name, which then only tells a request for permissions", () => {

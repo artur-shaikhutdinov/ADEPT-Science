@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ApprovalHistoryItem, InboxItem, ThreadMessageItem } from "../packages/contracts/src/browser.ts";
 import {
+  environmentToShow,
+  foldApprovals,
   inboxApprovalId,
   permissionText,
   placeApprovals,
@@ -91,27 +93,28 @@ test("UX-02: a decided approval wins over a stale Needs You entry", () => {
 
 test("the permissions that an agent asks for reach the card, waiting or decided", () => {
   const permissions = [{ access: "network" as const }, { access: "write" as const, path: "/data" }];
+  const environment = "gpu-box";
   const views = threadApprovals(
     [
-      history({ approvalId: "a1", permissions, decision: "allow-once" }),
-      history({ approvalId: "a2", permissions }),
+      history({ approvalId: "a1", permissions, environment, decision: "allow-once" }),
+      history({ approvalId: "a2", permissions, environment }),
       history({ approvalId: "a4" }),
     ],
     [
       inboxApproval("a2", {}, { permissions }),
-      inboxApproval("a3", {}, { permissions }),
+      inboxApproval("a3", {}, { permissions, environment }),
       inboxApproval("a4", {}, { permissions: "all" }),
     ],
     "p1",
     "th1",
   );
   assert.deepEqual(
-    views.map(v => [v.approvalId, v.permissions]),
+    views.map(v => [v.approvalId, v.permissions, v.environment]),
     [
-      ["a1", permissions],
-      ["a2", permissions],
-      ["a4", undefined],
-      ["a3", permissions],
+      ["a1", permissions, environment],
+      ["a2", permissions, environment],
+      ["a4", undefined, undefined],
+      ["a3", permissions, environment],
     ],
   );
   const texts = ["en", "ru"].map(locale => {
@@ -122,6 +125,49 @@ test("the permissions that an agent asks for reach the card, waiting or decided"
     ["network access", "reading", "reading and writing"],
     ["доступ к сети", "чтение", "чтение и запись"],
   ]);
+});
+
+test("automatic answers in a row are one entry, and nothing else is ever in it", () => {
+  const auto = { decision: "allow-session", automatic: "session" } as const;
+  const runs = (list: Array<Partial<ApprovalHistoryItem>>, waiting: string[] = []) => {
+    const items = list.map((over, i) => history({ approvalId: `a${i}`, ...over }));
+    const inbox = waiting.map(id => inboxApproval(id));
+    return foldApprovals(threadApprovals(items, inbox, "p1", "th1")).map(run => run.map(a => a.approvalId).join());
+  };
+  assert.deepEqual(runs([]), []);
+  assert.deepEqual(runs([auto]), ["a0"]);
+  assert.deepEqual(runs([{ decision: "allow-session" }, auto, auto, auto]), ["a0", "a1,a2,a3"]);
+  // What the user decided, with the words of the host as the reason, too; and an older journal, which does not say who did.
+  for (const own of [
+    { decision: "allow-session", reason: "Session-wide approval active" },
+    { decision: "allow-once" },
+    { decision: "deny" },
+    { decision: "revoked" },
+    // No journal has these. They must not be hidden either.
+    { decision: "deny", automatic: "session" },
+    { decision: "revoked", automatic: "full" },
+  ] as const) {
+    assert.deepEqual(runs([auto, auto, own, own, auto, auto]), ["a0,a1", "a2", "a3", "a4,a5"], JSON.stringify(own));
+  }
+  // A request that waits, for example one that the Plan Gate holds.
+  assert.deepEqual(runs([auto, auto, { summary: "[Plan Gate] make" }, auto, auto], ["a2"]), ["a0,a1", "a2", "a3,a4"]);
+  // Another reason of the host, and another turn (they can be together after the last card).
+  const full = { decision: "allow-session", automatic: "full" } as const;
+  assert.deepEqual(runs([full, full, auto, auto]), ["a0,a1", "a2,a3"]);
+  assert.deepEqual(runs([auto, auto, { ...auto, turnId: "t2" }, { ...auto, turnId: "t2" }]), ["a0,a1", "a2,a3"]);
+  // Growing: the entries before stay as they are, and each is still known by its first approval.
+  assert.deepEqual(runs([auto, auto, { decision: "deny" }, auto, auto, auto]), ["a0,a1", "a2", "a3,a4,a5"]);
+});
+
+test("an environment is shown unless it is certainly the local one", () => {
+  assert.equal(environmentToShow("local"), undefined);
+  // An older journal and a command say nothing about it.
+  assert.equal(environmentToShow(undefined), undefined);
+  // The agent gave no name.
+  assert.equal(environmentToShow(null), null);
+  for (const name of ["gpu-box", "Local", " local", "local ", "l\u043Ecal"])
+    assert.equal(environmentToShow(name), name);
+  assert.equal(environmentToShow("local\u200B"), "local[U+200B]");
 });
 
 test("a path of an agent is shown with a mark for each character that is not seen or turns the text", () => {

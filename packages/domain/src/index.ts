@@ -3,6 +3,8 @@ import {
   comparisonBlocker,
   publicationEvents,
   requestedPermissionsOf,
+  automaticApprovalOf,
+  requestedEnvironmentOf,
   toolKindOf,
   type RequestedPermission,
   type ToolKind,
@@ -26,6 +28,7 @@ import {
   verificationCheckSchema,
   type AdversarialReview,
   type ApprovalDecision,
+  type AutomaticApproval,
   type AttemptOutcome,
   type AttemptTerminalRecord,
   type BindingRevision,
@@ -97,11 +100,15 @@ export type ApprovalRecord = {
   summary: string;
   /** Only of a request for permissions. */
   permissions?: RequestedPermission[];
+  /** As `requestedEnvironmentOf` reads it. */
+  environment?: string | null;
   permissionMode: PermissionMode;
   /** Research thread of the turn that asked, when the client sent one (UX-02). */
   threadId?: string;
   requestedAt?: string;
   decision?: ApprovalDecision;
+  /** Only if the host answered by itself. */
+  automatic?: AutomaticApproval;
   reason?: string;
   /** Journal actor and time of the ApprovalResolved event. */
   decidedBy?: string;
@@ -1300,6 +1307,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     const approvalId = String(d.approvalId);
     const toolKind = toolKindOf(d.toolKind);
     const permissions = requestedPermissionsOf(d.permissions);
+    const environment = requestedEnvironmentOf(d.environment);
     state.approvals.set(approvalId, {
       approvalId,
       sessionId: String(d.sessionId),
@@ -1308,6 +1316,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       ...(toolKind ? { toolKind } : {}),
       summary: String(d.summary ?? ""),
       ...(permissions ? { permissions } : {}),
+      ...(environment !== undefined ? { environment } : {}),
       permissionMode: validatePermissionMode(d.permissionMode),
       ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
       ...(e.ts ? { requestedAt: e.ts } : {}),
@@ -1316,6 +1325,8 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     const existing = state.approvals.get(String(d.approvalId));
     if (existing) {
       existing.decision = d.decision as ApprovalDecision;
+      const automatic = automaticApprovalOf(d.automatic);
+      if (automatic) existing.automatic = automatic;
       if (typeof d.reason === "string") existing.reason = d.reason;
       if (e.actor) existing.decidedBy = e.actor;
       if (e.ts) existing.decidedAt = e.ts;
@@ -1678,6 +1689,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
           ...(a.toolKind ? { toolKind: a.toolKind } : {}),
           scopeSummary: a.summary,
           ...(a.permissions ? { permissions: a.permissions } : {}),
+          ...(a.environment !== undefined ? { environment: a.environment } : {}),
           permissionMode: a.permissionMode,
           ...(a.threadId ? { threadId: a.threadId } : {}),
         },

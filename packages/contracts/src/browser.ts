@@ -805,6 +805,13 @@ export type ClientApprovalDecision = "allow-once" | "allow-session" | "deny";
 /** How an approval ended, as the journal records it. Only the host revokes one, when nobody may decide it any more. */
 export type ApprovalDecision = ClientApprovalDecision | "revoked";
 
+/** Why the host answered a request by itself: the user had allowed it for the session, or the session has the mode full. */
+export type AutomaticApproval = "session" | "full";
+
+/** The reason that an event gives, or undefined: a decision of the user, and every decision in an older journal. */
+export const automaticApprovalOf = (raw: unknown): AutomaticApproval | undefined =>
+  raw === "session" || raw === "full" ? raw : undefined;
+
 /** What a tool does, in the words of the Agent Client Protocol (`ToolKind`, protocol version 1). */
 export const TOOL_KINDS = [
   "read",
@@ -839,6 +846,13 @@ export function requestedPermissionsOf(raw: unknown): RequestedPermission[] | un
   return list;
 }
 
+/**
+ * Where the requested permissions hold, as the agent names it in an event or an inbox item. Null if it gives no name that
+ * can be read, and undefined if nothing is said about it: no request for permissions, or an older journal.
+ */
+export const requestedEnvironmentOf = (raw: unknown): string | null | undefined =>
+  raw === undefined ? undefined : typeof raw === "string" && raw ? raw : null;
+
 /** A harness approval as the journal records it, pending (no decision) or decided (`harness.approval.list`). */
 export type ApprovalHistoryItem = {
   approvalId: string;
@@ -851,9 +865,13 @@ export type ApprovalHistoryItem = {
   summary: string;
   /** Only of a request for permissions. */
   permissions?: RequestedPermission[];
+  /** As `requestedEnvironmentOf` reads it. */
+  environment?: string | null;
   permissionMode: PermissionMode;
   requestedAt?: string;
   decision?: ApprovalDecision;
+  /** Only if the host answered by itself. */
+  automatic?: AutomaticApproval;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;
@@ -965,6 +983,7 @@ export type NormalizedTurnEvent =
       toolKind?: ToolKind;
       summary: string;
       permissions?: RequestedPermission[];
+      environment?: string | null;
     }
   | {
       type: "approval.resolved";
