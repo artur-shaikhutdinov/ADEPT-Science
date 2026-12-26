@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
+import type { HarnessDiagnosticsStore } from "../apps/server/src/config.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
 import type { HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
@@ -657,6 +658,74 @@ test("harness.models.list: a catalog is kept for 5 minutes, a failure for 15 s, 
   assert.deepEqual([(await list()).status, (await list()).message], ["default_only", "No models today"]);
   pass(1);
   assert.equal((await list()).configuredDefaultModel, "m6");
+});
+
+test("harness.profile.remove: the models, the health and the checks of the agent do not outlive it", async t => {
+  const { home, profileId, offer, list, cached, call, register, diagnostics, server, harness } = await modelsHost(t);
+  const { modelHealth, diagnostics: checks } = server as unknown as {
+    modelHealth: ModelHealthStore;
+    diagnostics: HarnessDiagnosticsStore;
+  };
+  const agent = { arguments: [path.join(path.dirname(home), "models-agent.mjs")], envRefs: ["MODEL_KEY"] };
+  const again = () => register(profileId, agent);
+  const remove = (id = profileId) => call("harness.profile.remove", { profileId: id });
+  const check = (id: string) =>
+    checks.recordConformance({
+      profileId: id,
+      cliVersion: null,
+      executablePath: null,
+      executableDigest: null,
+      transport: "acp",
+      accountKey: "default",
+      passed: true,
+      checks: [],
+    });
+  await register("acp:other", agent);
+  for (const id of [profileId, "acp:other"]) {
+    await list({ profileId: id });
+    modelHealth.recordSuccess(id, "default", "m2");
+    check(id);
+  }
+  assert.deepEqual(Object.keys(await cached()).sort(), [profileId, "acp:other"]);
+
+  // A removal that removes nothing drops nothing.
+  assert.deepEqual(await remove("acp:none"), { removed: false });
+  await assert.rejects(remove("codex"));
+  assert.deepEqual(await remove(), { removed: true });
+  assert.deepEqual(Object.keys(await cached()), ["acp:other"]);
+  assert.deepEqual(Object.keys(await diagnostics()).includes(profileId), false);
+  assert.equal(modelHealth.getSnapshot("acp:other", "default").lastVerifiedModel, "m2");
+  assert.equal((await diagnostics())["acp:other"].stale, false);
+
+  // Another agent with the same ID starts anew. Its old check is shown as out of date.
+  await again();
+  offer(["m7"]);
+  const fresh = await list();
+  assert.deepEqual([fresh.resolvedDefaultModel, fresh.verifiedModels ?? []], ["m7", []]);
+  const { stale, staleReason } = (await diagnostics())[profileId];
+  assert.deepEqual([stale, staleReason], [true, "The agent was removed"]);
+
+  // A list that is on its way when the profile goes, or is replaced, still answers, but it is not kept.
+  for (const replaced of [false, true]) {
+    await call("harness.models.resetHealth", { profileId });
+    const late = list();
+    await remove();
+    if (replaced) await again();
+    assert.equal((await late).configuredDefaultModel, "m7");
+    assert.deepEqual(Object.keys(await cached()), ["acp:other"], `replaced: ${replaced}`);
+    if (!replaced) await again();
+  }
+
+  // The same for the models that a starting session reports.
+  const start = () => harness.startSession({ profileId, allowUnverifiedAuth: true });
+  const { sessionId } = await start();
+  assert.ok((await cached())[profileId], "a session fills the cache");
+  await harness.closeSession(sessionId);
+  await call("harness.models.resetHealth", { profileId });
+  const late = start();
+  await remove();
+  await late;
+  assert.deepEqual(Object.keys(await cached()), ["acp:other"]);
 });
 
 test("harness.models.list: the default is the model that worked last, then the configured one, and never one that failed", async t => {
