@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import type { PermissionMode, TokenUsage } from "../../../contracts/src/index.ts";
+import { ServiceError, type PermissionMode, type TokenUsage } from "../../../contracts/src/index.ts";
 import {
   canonicalModelMatches,
   spawnHarnessProcess,
@@ -45,12 +45,13 @@ function streamJsonUsage(usage: unknown): TokenUsage {
 export class StreamJsonTransport implements HarnessTransportHandle {
   private readonly executable: string;
   private readonly baseArgs: string[];
-  private readonly env: NodeJS.ProcessEnv;
+  private readonly env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv);
   private cwd = process.cwd();
   private activeChild: ChildProcess | null = null;
   private cancelled = false;
 
-  constructor(executable: string, baseArgs: string[], env: NodeJS.ProcessEnv) {
+  /** Each turn starts a process of its own, so a function is asked each time. */
+  constructor(executable: string, baseArgs: string[], env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv)) {
     this.executable = executable;
     this.baseArgs = baseArgs;
     this.env = env;
@@ -81,7 +82,16 @@ export class StreamJsonTransport implements HarnessTransportHandle {
   async runTurn(opts: TurnRunOptions): Promise<TurnRunResult> {
     this.cancelled = false;
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
-    const child = spawnHarnessProcess(this.executable, this.argsFor(opts.model), this.cwd, this.env);
+    let env: NodeJS.ProcessEnv;
+    try {
+      env = typeof this.env === "function" ? this.env() : this.env;
+    } catch (err) {
+      if (!(err instanceof ServiceError)) throw err;
+      const failed = { outcome: "failed" as const, text: "", error: err.message };
+      opts.onEvent({ type: "turn.completed", sessionId: opts.sessionId, turnId: opts.turnId, ...failed });
+      return { ...failed, errorCode: err.failure.code };
+    }
+    const child = spawnHarnessProcess(this.executable, this.argsFor(opts.model), this.cwd, env);
     this.activeChild = child;
     // An agent that ends before it has read the prompt closes the pipe. Its exit code and output say what happened.
     child.stdin?.on("error", () => {});

@@ -282,6 +282,7 @@
   "center.unsafeStartLength": "The agent was not started: its arguments are too long for a batch file on Windows ({file}). Shorten them, or register the program itself (.exe or .js) instead.",
   "center.grantNeeded": "The agent {agent} was not started, because it is not allowed to use its keys. {reason}. Approve it in Settings → Credentials & Keychain.",
   "center.grantImpossible": "The agent {agent} was not started, because it is not allowed to use its keys. {reason}.",
+  "center.approvalRequiredHint": "The agent gets its keys only with an approval for the program that is installed now. Check it in Settings → Credentials & Keychain and retry.",
   "center.modelNotFoundHint": "This model is unavailable for your current account or CLI configuration. Switch to another model and retry.",
   "center.runSampleFirstError": "Open the oscillator sample or run a calculation first to generate an attempt to review.",
   "center.autoFallbackNotice": "Default model {from} was unavailable; switched to verified model {to}.",
