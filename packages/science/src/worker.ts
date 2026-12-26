@@ -95,7 +95,9 @@ export class ScienceWorkerClient {
     const request = JSON.stringify({ action, params }) + "\n";
     let refused: { reason: unknown } | undefined;
     if (before) {
-      createInterface({ input: proc.child.stdout! }).once("line", line => {
+      // Without a process there is no output either: `proc` says why.
+      const lines = proc.child.stdout && createInterface({ input: proc.child.stdout });
+      lines?.once("line", line => {
         try {
           before(JSON.parse(line) as ScienceEnvironment);
           proc.child.stdin?.end(request);
