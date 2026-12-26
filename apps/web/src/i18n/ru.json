@@ -653,6 +653,7 @@
   "approval.recordAllowOnce": "Разрешено один раз",
   "approval.recordAllowSession": "Разрешено на сессию",
   "approval.recordFullMode": "Разрешено режимом full",
+  "approval.recordPlanGate": "Без одобренного плана Plan Gate всё равно спрашивает каждый раз.",
   "approval.foldTitle": "{record} ({count})",
   "approval.foldHint": "хост ответил сам",
   "approval.recordDeny": "Отклонено",

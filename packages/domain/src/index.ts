@@ -3,6 +3,7 @@ import {
   comparisonBlocker,
   publicationEvents,
   requestedPermissionsOf,
+  approvalNarrowingOf,
   automaticApprovalOf,
   requestedEnvironmentOf,
   toolKindOf,
@@ -28,6 +29,7 @@ import {
   verificationCheckSchema,
   type AdversarialReview,
   type ApprovalDecision,
+  type ApprovalNarrowing,
   type AutomaticApproval,
   type AttemptOutcome,
   type AttemptTerminalRecord,
@@ -109,6 +111,8 @@ export type ApprovalRecord = {
   decision?: ApprovalDecision;
   /** Only if the host answered by itself. */
   automatic?: AutomaticApproval;
+  /** Only of "allow-session". */
+  narrowedBy?: ApprovalNarrowing;
   reason?: string;
   /** Journal actor and time of the ApprovalResolved event. */
   decidedBy?: string;
@@ -1327,6 +1331,8 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       existing.decision = d.decision as ApprovalDecision;
       const automatic = automaticApprovalOf(d.automatic);
       if (automatic) existing.automatic = automatic;
+      const narrowedBy = approvalNarrowingOf(d.narrowedBy);
+      if (narrowedBy) existing.narrowedBy = narrowedBy;
       if (typeof d.reason === "string") existing.reason = d.reason;
       if (e.actor) existing.decidedBy = e.actor;
       if (e.ts) existing.decidedAt = e.ts;

@@ -653,6 +653,7 @@
   "approval.recordAllowOnce": "Allowed once",
   "approval.recordAllowSession": "Allowed for the session",
   "approval.recordFullMode": "Allowed by the mode full",
+  "approval.recordPlanGate": "Without an approved plan, the Plan Gate still asks each time.",
   "approval.foldTitle": "{record} ({count})",
   "approval.foldHint": "the host answered by itself",
   "approval.recordDeny": "Denied",

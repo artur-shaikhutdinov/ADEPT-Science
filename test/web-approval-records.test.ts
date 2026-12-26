@@ -104,6 +104,18 @@ test("only a decision of the user has a name: an automatic answer has its time a
   }
 });
 
+test("a record says that the Plan Gate still asks after Allow for the session, in EN and RU", () => {
+  const user = { automatic: undefined, reason: undefined };
+  for (const [locale, text] of [
+    ["en", "Without an approved plan, the Plan Gate still asks each time."],
+    ["ru", "Без одобренного плана Plan Gate всё равно спрашивает каждый раз."],
+  ] as const) {
+    const note = `<span class="muted" data-testid="approval-narrowed">${text}</span>`;
+    assert.equal(count(chat([answer("a1", { ...user, narrowedBy: "plan-gate" })], locale), note), 1);
+    assert.equal(count(chat([answer("a1", user)], locale), "approval-narrowed"), 0);
+  }
+});
+
 test("a refusal and a request that waits stay in sight between automatic answers", () => {
   const text = chat([
     answer("a1"),

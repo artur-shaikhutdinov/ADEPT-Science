@@ -51,6 +51,7 @@ test("UX-02: Needs You decides what is pending; the journal gives the decided re
   const views = threadApprovals(
     [
       history({ approvalId: "a1", decision: "deny", decidedBy: "alice", decidedAt: "2026-12-21T10:01:00.000Z" }),
+      history({ approvalId: "a0", decision: "allow-session", narrowedBy: "plan-gate" }),
       history({ approvalId: "a2" }), // pending in the journal and in Needs You
       history({ approvalId: "a3" }), // pending in the journal, already gone from Needs You
     ],
@@ -68,14 +69,16 @@ test("UX-02: Needs You decides what is pending; the journal gives the decided re
     views.map(v => [v.approvalId, v.pending, v.decision ?? null]),
     [
       ["a1", false, "deny"],
+      ["a0", false, "allow-session"],
       ["a2", true, null],
       ["a4", true, null],
     ],
   );
   assert.equal(views[0].decidedBy, "alice");
-  assert.equal(views[2].turnId, "t2");
-  assert.equal(views[2].summary, "artifact.txt");
-  assert.equal(views[2].toolName, "Write");
+  assert.deepEqual([views[0].narrowedBy, views[1].narrowedBy], [undefined, "plan-gate"]);
+  assert.equal(views[3].turnId, "t2");
+  assert.equal(views[3].summary, "artifact.txt");
+  assert.equal(views[3].toolName, "Write");
 });
 
 test("UX-02: a decided approval wins over a stale Needs You entry", () => {

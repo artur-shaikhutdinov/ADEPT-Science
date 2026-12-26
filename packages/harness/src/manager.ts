@@ -59,6 +59,8 @@ type PendingApproval = {
   turnId: string;
   ownerClientId: string | null;
   request: ApprovalPromptRequest;
+  /** Whether the Plan Gate would hold this request now. */
+  heldByPlanGate: () => boolean;
   resolve: (decision: AgentDecision) => void;
 };
 
@@ -1039,8 +1041,9 @@ export class HarnessManager {
     const turnThreadId = input.threadId ?? live.threadId;
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
-      const planGateIsOn = Boolean(this.getPolicy?.().requirePlanGateForMutating);
-      const blockedByPlanGate = planGateIsOn && !activeApprovedPlan && !isKnownNonMutating(req);
+      const heldByPlanGate = () =>
+        Boolean(this.getPolicy?.().requirePlanGateForMutating) && !activeApprovedPlan && !isKnownNonMutating(req);
+      const blockedByPlanGate = heldByPlanGate();
       const effectiveSummary = blockedByPlanGate ? `[Plan Gate] ${req.summary}` : req.summary;
       const asked = {
         ...(req.permissions ? { permissions: req.permissions } : {}),
@@ -1113,6 +1116,7 @@ export class HarnessManager {
           turnId,
           ownerClientId: turnOwner,
           request: req,
+          heldByPlanGate,
           resolve,
         });
       });
@@ -1403,6 +1407,8 @@ export class HarnessManager {
         turnId: stored.turnId,
         approvalId: input.approvalId,
         decision: input.decision,
+        // The gate may have been switched since the request, and what counts is what comes after it.
+        ...(input.decision === "allow-session" && pending?.heldByPlanGate() ? { narrowedBy: "plan-gate" } : {}),
         ...(input.reason ? { reason: input.reason } : {}),
       },
     });

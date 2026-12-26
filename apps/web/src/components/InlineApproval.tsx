@@ -60,6 +60,11 @@ export const ApprovalRecord = React.memo(
           </span>
         )}
         {a.reason && <span className="muted">{a.reason}</span>}
+        {a.narrowedBy && (
+          <span className="muted" data-testid="approval-narrowed">
+            {t("approval.recordPlanGate")}
+          </span>
+        )}
         <PermissionList t={t} permissions={a.permissions} environment={a.environment} />
       </div>
     );

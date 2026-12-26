@@ -825,6 +825,16 @@ export type AutomaticApproval = "session" | "full";
 export const automaticApprovalOf = (raw: unknown): AutomaticApproval | undefined =>
   raw === "session" || raw === "full" ? raw : undefined;
 
+/**
+ * What makes an "Allow for the session" weaker than it reads: without an approved plan the Plan Gate still asks each time
+ * for a request like this one.
+ */
+export type ApprovalNarrowing = "plan-gate";
+
+/** The narrowing that an event gives, or undefined: there was none, or an older journal does not say so. */
+export const approvalNarrowingOf = (raw: unknown): ApprovalNarrowing | undefined =>
+  raw === "plan-gate" ? raw : undefined;
+
 /** What a tool does, in the words of the Agent Client Protocol (`ToolKind`, protocol version 1). */
 export const TOOL_KINDS = [
   "read",
@@ -886,6 +896,8 @@ export type ApprovalHistoryItem = {
   decision?: ApprovalDecision;
   /** Only if the host answered by itself. */
   automatic?: AutomaticApproval;
+  /** Only of "allow-session". */
+  narrowedBy?: ApprovalNarrowing;
   reason?: string;
   decidedBy?: string;
   decidedAt?: string;

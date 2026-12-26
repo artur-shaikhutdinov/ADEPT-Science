@@ -272,6 +272,47 @@ test("Allow for the session ends where the Plan Gate begins: after the turn of a
   assert.equal((await ask(free, MAKE)).gated, true);
 });
 
+test("the journal says when the Plan Gate narrows Allow for the session, as it is when the user decides", async t => {
+  const { manager, project, policy, session, ask, plan } = setup(t);
+  const switchGate = (on: boolean) => () => void (policy.requirePlanGateForMutating = on);
+  const narrowed: Array<string | undefined> = [];
+  const decide = async (gate: boolean, narrowedBy: "plan-gate" | undefined, ...args: Parameters<typeof ask>) => {
+    switchGate(gate)();
+    const { approvalId } = await ask(...args);
+    assert.equal(project.approvals.get(approvalId)!.narrowedBy, narrowedBy, `${narrowed.length}`);
+    narrowed.push(narrowedBy);
+  };
+  const codex = await session("supervised", "codex");
+  for (const request of ["", "[FILE]", "[PERMISSIONS]"]) {
+    await decide(true, "plan-gate", codex, request, "allow-session");
+  }
+  const acp = await session("supervised");
+  await decide(true, "plan-gate", acp, MAKE, "allow-session");
+  // Once and never mean what they say.
+  for (const decision of ["allow-once", "deny"] as const) await decide(true, undefined, codex, "", decision);
+  // The gate does not hold this one.
+  await decide(true, undefined, await session("supervised"), LOOK, "allow-session");
+  // Without the gate the host answers from now on, and says nothing about the gate.
+  await decide(false, undefined, codex, "", "deny");
+  await decide(false, undefined, await session("supervised", "codex"), "", "allow-session");
+  // Switched while the request waits.
+  const later = await session("supervised", "codex");
+  await decide(true, undefined, later, "", "allow-session", {}, switchGate(false));
+  await decide(false, "plan-gate", await session("supervised", "codex"), "", "allow-session", {}, switchGate(true));
+  switchGate(true)();
+  const planned = await session("supervised");
+  const approved = await plan(planned, MAKE, "task");
+  manager.approvePlan(approved.approvedPlanId);
+  await decide(true, undefined, planned, MAKE, "allow-session", approved);
+  const root = project.root;
+  await manager.closeAll();
+  project.close();
+  const again = new Project(root);
+  const read = [...again.approvals.values()].map(a => a.narrowedBy);
+  again.close();
+  assert.deepEqual(read, narrowed);
+});
+
 test("the journal says which answers the host gave by itself, and why", async t => {
   const { manager, project, session, ask } = setup(t, false);
   const supervised = await session("supervised", "codex");
