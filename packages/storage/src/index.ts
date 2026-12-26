@@ -47,6 +47,9 @@ import {
   validateDomainEvent,
   type ProjectState,
 } from "../../domain/src/index.ts";
+import { refuseLinks } from "./links.ts";
+
+export { isLink, refuseLinks } from "./links.ts";
 
 export type Boundary = "intent" | "object" | "event" | "index" | "ack";
 
@@ -353,6 +356,7 @@ export class Project {
     const expectedId = options.expectedProjectId;
     const identity = path.join(this.dir, "project.json");
     const notFound = () => new ServiceError("PROJECT_NOT_FOUND", "No ADEPT project in this directory: " + this.root);
+    refuseLinks(this.dir);
     if (expectedId !== undefined && !fs.existsSync(identity)) throw notFound();
     if (expectedId === undefined) {
       for (const part of ["events", "objects/sha256"]) {
@@ -400,8 +404,8 @@ export class Project {
       this.projectId = meta.projectId;
       this.state = createProjectState(this.projectId);
 
-      // The index is a cache that is emptied and rebuilt. In a project of somebody else a link could lead to another
-      // database.
+      // The index is a cache that is emptied and rebuilt. A link here is refused above; one that was put here since then
+      // could lead to another database.
       for (const file of [indexPath, indexPath + "-wal", indexPath + "-shm"]) {
         if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fs.rmSync(file);
       }

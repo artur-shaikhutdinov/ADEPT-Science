@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Project } from "./storage.ts";
+import { isLink, Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
 import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
@@ -32,8 +32,10 @@ async function openProject(client: HostClient, root: string): Promise<{ projectI
  */
 function assertNoProjectWriter(root: string) {
   const resolved = path.resolve(root);
-  const lockPath = path.join(resolved, ".adept", "writer.sqlite");
-  if (!fs.existsSync(lockPath)) return;
+  const adeptDir = path.join(resolved, ".adept");
+  const lockPath = path.join(adeptDir, "writer.sqlite");
+  // A link could lead to a file that is no lock of this project. The restore refuses an existing folder in any case.
+  if (isLink(adeptDir) || isLink(lockPath) || !fs.existsSync(lockPath)) return;
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(lockPath, { readOnly: true, timeout: 0 });

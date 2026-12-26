@@ -335,7 +335,9 @@ export type FailureCode =
   | "CONFIG_CONFLICT"
   | "PROJECT_NOT_FOUND"
   /** The project is intact, but a newer build wrote it. */
-  | "PROJECT_TOO_NEW";
+  | "PROJECT_TOO_NEW"
+  /** `.adept` is a link or has one in it: `details.link` is its path from the project folder, with "/". */
+  | "PROJECT_HAS_LINK";
 
 export type Failure = {
   version: 1;
@@ -2283,7 +2285,14 @@ export type HostRecentProject = HostProjectRegistryRecentEntry & {
 };
 
 /** A remembered project that the host did not reopen at startup. */
-export type HostRestoreSkip = { root: string; projectId: string; code: FailureCode; message: string };
+export type HostRestoreSkip = {
+  root: string;
+  projectId: string;
+  code: FailureCode;
+  message: string;
+  /** `details` of the failure, if it has any. */
+  details?: unknown;
+};
 
 /** `restore` in `host.projects.list`: `at` is null when this host did not run a restore. */
 export type HostRestoreReport = { at: string | null; skipped: HostRestoreSkip[] };
