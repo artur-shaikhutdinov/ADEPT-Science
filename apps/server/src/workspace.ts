@@ -64,15 +64,10 @@ export function listWorkspaceFiles(root: string, relDir = ""): WorkspaceFileEntr
     });
     for (const ent of entries) {
       if (out.length >= MAX_LIST_ENTRIES) break;
+      // A link, on Windows also a junction, is left out and not followed: only to look where it leads can already make
+      // Windows contact another computer. Files and folders that OneDrive manages are no links here.
+      if (ent.isSymbolicLink()) continue;
       const full = path.join(dir, ent.name);
-      if (ent.isSymbolicLink()) {
-        try {
-          const real = fs.realpathSync(full);
-          if (!isInsideBase(base, real)) continue;
-        } catch {
-          continue;
-        }
-      }
       const rel = path.relative(base, full).replace(/\\/g, "/");
       if (ent.isDirectory()) {
         if (IGNORED_DIRS.has(ent.name)) continue;
