@@ -18,7 +18,6 @@ import {
   rpcMethods,
   ServiceError,
   type EventRecord,
-  type ExecutionEngineId,
   type HostConfig,
   type HostRecentProject,
   type HostRestoreReport,
@@ -26,15 +25,12 @@ import {
   type InboxItem,
   type InboxState,
   type NormalizedTurnEvent,
-  type PermissionMode,
-  type ReproducibilitySpec,
   type RpcFrame,
   type RpcMethod,
   type RpcReqFrame,
   type RpcResFrame,
   type SampleProjectKind,
   type TerminalDataEvent,
-  PERMISSION_RANK,
 } from "../../../packages/contracts/src/index.ts";
 import { comparisonHandlers } from "./handlers/comparison.ts";
 import { dataHandlers } from "./handlers/data.ts";

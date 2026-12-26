@@ -209,8 +209,7 @@ export function projectsHandlers(host: ProjectsHost) {
       },
       "journal.unsubscribe": unsubscribe,
 
-      // Each `*.unsubscribe` ends any subscription. These two are for the subscriptions of the harness methods, which are
-      // still in `host.ts`, and move with them.
+      // Each `*.unsubscribe` ends any subscription. These two are for the subscriptions of the methods in harness.ts.
       "harness.events.unsubscribe": unsubscribe,
       "harness.wire.unsubscribe": unsubscribe,
     } satisfies UnmappedHandlers,
