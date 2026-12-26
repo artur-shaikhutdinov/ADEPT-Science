@@ -141,6 +141,14 @@ test("the settings say why an agent gets no keys, show its command, and offer th
   }
 });
 
+test("a command that would look like another one is shown with a mark for each such character", t => {
+  const args = ["safe.mjs\u202e sjm.live", "a  b", "x\ny", "z\u200b"];
+  const { row } = page(t, "en", { ...check("missing"), arguments: args });
+  const shown = "node &quot;safe.mjs[U+202E] sjm.live&quot; &quot;a  b&quot; x[U+000A]y z[U+200B]<";
+  assert.ok(row.includes(shown), row);
+  assert.match(row, /white-space:pre-wrap/);
+});
+
 test("without an answer of the host nothing can be approved, and in a browser nothing at all", t => {
   const unknown = page(t, "en");
   assert.ok(!unknown.row.includes("pill") && !unknown.row.includes(GRANT.en));

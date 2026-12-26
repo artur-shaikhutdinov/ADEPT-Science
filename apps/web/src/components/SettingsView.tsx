@@ -40,6 +40,7 @@ import {
 } from "../../../../packages/contracts/src/browser.ts";
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { visibleText } from "../lib/approvals.ts";
 import { grantProblemKey } from "../lib/startError.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
@@ -964,8 +965,14 @@ export function SettingsView(props: Props) {
                             <span className="settings-row-title">{h.name}</span>
                             <span className="settings-row-desc mono">{h.envRefs.join(", ")}</span>
                             {check && (
-                              <span className="settings-row-desc mono" style={{ overflowWrap: "anywhere" }}>
+                              // Any client can register an agent, so its command must not look like another one.
+                              <span
+                                className="settings-row-desc mono"
+                                style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+                                dir="ltr"
+                              >
                                 {[check.executable, ...check.arguments]
+                                  .map(visibleText)
                                   .map(part => (/^[^\s"]+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`))
                                   .join(" ")}
                               </span>
