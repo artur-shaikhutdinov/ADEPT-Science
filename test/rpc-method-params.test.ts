@@ -643,6 +643,171 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no attempt", { projectId }, /attemptId is required/],
     ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
   ],
+  "science.env": () => NO_OBJECT,
+  "science.cas.verify": () => {
+    const oscillator = { mode: "oscillator", massKg: 1, stiffnessNm: 9 };
+    const identity = { lhs: "x", rhs: "x" };
+    return [
+      ...NO_OBJECT,
+      ["mode", { ...identity, mode: 5 }, /mode must be a string/],
+      ...["massKg", "stiffnessNm", "displacementM", "velocityMs"].flatMap(name =>
+        [null, "abc", "", "NaN", "Infinity", true, [2], {}].map((value): InvalidRow => [
+          `${name} ${JSON.stringify(value)}`,
+          { ...oscillator, [name]: value },
+          new RegExp(`^${name} must be a number$`),
+        ]),
+      ),
+      ["no lhs", { rhs: "x" }, /lhs is required/],
+      ["no rhs", { lhs: "x" }, /rhs is required/],
+      ["another mode", { mode: "oscilator", massKg: 1 }, /lhs is required/],
+      ["blank lhs", { ...identity, lhs: " " }, /lhs is required/],
+      ["lhs", { ...identity, lhs: ["x"] }, /lhs must be a string/],
+      ["rhs", { ...identity, rhs: null }, /rhs must be a string/],
+      ["symbols", { ...identity, symbols: "x" }, /symbols must be a list of strings/],
+      ["a symbol", { ...identity, symbols: [5] }, /symbol must be a string/],
+      ["assumptions", { ...identity, assumptions: "real" }, /assumptions must be an object/],
+      ["an assumption", { ...identity, assumptions: { x: "even" } }, /An assumption must be one of: real, positive/],
+    ];
+  },
+  "science.units.check": () => {
+    const convert = { mode: "convert", value: 5, fromUnit: "m", toUnit: "km" };
+    const required = /value, fromUnit and toUnit are required/;
+    return [
+      ...NO_OBJECT,
+      ["mode", { ...convert, mode: "Convert" }, /mode must be oscillator or convert/],
+      ["value", { ...convert, value: null }, /value must be a number/],
+      ["no value", { ...convert, value: undefined }, required],
+      ["no fromUnit", { ...convert, fromUnit: undefined }, required],
+      ["no toUnit", { ...convert, toUnit: undefined }, required],
+      ["massKg", { massKg: "heavy" }, /massKg must be a number/],
+      ["stiffnessNm", { stiffnessNm: null }, /stiffnessNm must be a number/],
+      ...[
+        "fromUnit",
+        "toUnit",
+        "massUnit",
+        "stiffnessUnit",
+        "expectedUnit",
+        "trajectoryUnit",
+        "expectedLengthUnit",
+      ].map((name): InvalidRow => [name, { [name]: 5 }, new RegExp(`^${name} must be a string$`)]),
+    ];
+  },
+  "science.oscillator.editStiffness": ({ projectId, target }) => {
+    const valid = { projectId, requestId: "edit", expectedTarget: target, stiffnessNm: 9 };
+    const message = /Positive stiffness, target digest and request ID required/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no request ID", { ...valid, requestId: undefined }, message],
+      ["empty request ID", { ...valid, requestId: "" }, message],
+      ["request ID", { ...valid, requestId: 5 }, message],
+      ["expectedTarget", { ...valid, expectedTarget: "abc" }, message],
+      ["stiffness as text", { ...valid, stiffnessNm: "9" }, message],
+      ["no stiffness", { ...valid, stiffnessNm: undefined }, message],
+      ["zero", { ...valid, stiffnessNm: 0 }, message],
+    ];
+  },
+  "science.oscillator.run": ({ projectId }) => {
+    const valid = { projectId, attemptId: "N1", stiffnessNm: 9 };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no attempt", { ...valid, attemptId: undefined }, /attemptId is required/],
+      ["blank attempt", { ...valid, attemptId: " " }, /attemptId is required/],
+      ["attempt", { ...valid, attemptId: ["N1"] }, /attemptId is required/],
+      ["bindingId", { ...valid, bindingId: ["x"] }, /bindingId must be a string/],
+      ...["massKg", "stiffnessNm", "displacementM", "velocityMs", "toleranceM"].flatMap(name =>
+        [null, "2 kg", " ", "NaN", "-Infinity", false, [2], {}].map((value): InvalidRow => [
+          `${name} ${JSON.stringify(value)}`,
+          { ...valid, [name]: value },
+          new RegExp(`^${name} must be a number$`),
+        ]),
+      ),
+      ["seedUnitError", { ...valid, seedUnitError: "false" }, /seedUnitError must be a boolean/],
+      ["updateTarget", { ...valid, updateTarget: "false" }, /updateTarget must be a boolean/],
+    ];
+  },
+  "science.verify.record": ({ projectId, target }) => {
+    const check = {
+      checkId: "c1",
+      targetAttempt: "R0",
+      name: "reference",
+      engine: "custom",
+      criterion: "absolute error",
+      observed: 0,
+      passed: true,
+      sourceDigest: target,
+      envDigest: target,
+    };
+    const message = /Invalid VerificationCheck payload/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { check }, /projectId is required/],
+      ["request ID", { projectId, check, requestId: 5 }, message],
+      ["no check", { projectId }, message],
+      ["a check that is a text", { projectId, check: "x" }, message],
+      ["no checkId", { projectId, check: { ...check, checkId: undefined } }, message],
+      ["passed", { projectId, check: { ...check, passed: "true" } }, message],
+      ["observed", { projectId, check: { ...check, observed: null } }, message],
+    ];
+  },
+  "science.metrology.propagate": () => {
+    const input = { name: "R", value: 100, uncertainty: 1 };
+    const valid = { formula: "R", inputs: [input] };
+    const of = (more: object) => ({ ...valid, inputs: [{ ...input, ...more }] });
+    const samples = /monteCarloSamples must be between 500 and 200000/;
+    return [
+      ...NO_OBJECT,
+      ["formula", { ...valid, formula: " " }, /formula is required/],
+      ["no inputs", { formula: "R" }, /inputs must be a list/],
+      ["empty inputs", { ...valid, inputs: [] }, /inputs must have at least one entry/],
+      ["an input", { ...valid, inputs: ["R"] }, /Each input must be an object/],
+      ["name", of({ name: 5 }), /name of an input is required/],
+      ["value", of({ value: null }), /value of an input must be a number/],
+      ["uncertainty", of({ uncertainty: undefined }), /uncertainty of an input must be a number/],
+      ["unit", of({ unit: 5 }), /unit of an input must be a string/],
+      ["type", of({ type: "C" }), /type of an input must be one of: A, B/],
+      ["dof", of({ dof: "many" }), /dof of an input must be a number/],
+      ["distribution", of({ distribution: "gauss" }), /distribution of an input must be one of: normal, uniform/],
+      ["student_t without dof", of({ distribution: "student_t" }), /student_t needs a dof above 2/],
+      ["student_t with a small dof", of({ distribution: "Student_T", dof: 2 }), /student_t needs a dof above 2/],
+      ["correlations", { ...valid, correlations: {} }, /correlations must be a list/],
+      ["a correlation", { ...valid, correlations: [{ left: "R", right: "S", r: null }] }, /r of a correlation must be/],
+      ["correlationMatrix", { ...valid, correlationMatrix: [1] }, /correlationMatrix must be a list of lists/],
+      ["its entry", { ...valid, correlationMatrix: [[null]] }, /An entry of correlationMatrix must be a number/],
+      ["outputUnit", { ...valid, outputUnit: 5 }, /outputUnit must be a string/],
+      ["coverageProbability", { ...valid, coverageProbability: null }, /coverageProbability must be a number/],
+      ["few samples", { ...valid, monteCarloSamples: 499 }, samples],
+      ["many samples", { ...valid, monteCarloSamples: 200_001 }, samples],
+      ["half a sample", { ...valid, monteCarloSamples: 500.5 }, /monteCarloSamples must be a whole number/],
+      ["seed", { ...valid, seed: 7.5 }, /seed must be a whole number/],
+    ];
+  },
+  "science.metrology.fit": () => {
+    const valid = { x: [1, 2, 3], y: [2, 4, 6] };
+    return [
+      ...NO_OBJECT,
+      ["no x", { y: valid.y }, /x must be a list of numbers/],
+      ["an entry of x", { ...valid, x: [1, null, 3] }, /An entry of x must be a number/],
+      ["an entry of y", { ...valid, y: [2, "four", 6] }, /An entry of y must be a number/],
+      ["sigmaY", { ...valid, sigmaY: 1 }, /sigmaY must be a list of numbers/],
+      ["an entry of sigmaY", { ...valid, sigmaY: [1, null, 1] }, /An entry of sigmaY must be a number/],
+      ["model", { ...valid, model: "cubic" }, /model must be one of: linear, quadratic/],
+      ["null model", { ...valid, model: null }, /model must be one of/],
+    ];
+  },
+  "science.metrology.auditUnits": () => [
+    ...NO_OBJECT,
+    ["no source", {}, /source must be a string/],
+    ["source", { source: ["x"] }, /source must be a string/],
+  ],
+  "project.rerunVerify": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { attemptId: "R0" }, /projectId is required/],
+    ["no attempt", { projectId }, /attemptId is required/],
+    ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
+    ["requestId", { projectId, attemptId: "R0", requestId: 5 }, /requestId must be a string/],
+  ],
 };
 
 /** Every file and folder below `dir` with its size and time of change. */

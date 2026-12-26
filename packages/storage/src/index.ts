@@ -31,6 +31,7 @@ import {
   type ResultManifestV2,
   type StaleExplanation,
   type VerificationCheck,
+  type VerificationCheckInput,
 } from "../../contracts/src/index.ts";
 import {
   applyDomainEvent,
@@ -1191,7 +1192,7 @@ export class Project {
     );
   }
 
-  recordVerification(requestId: string, check: VerificationCheck) {
+  recordVerification(requestId: string, check: VerificationCheckInput) {
     return this.commit({
       requestId,
       type: "VerificationRecorded",

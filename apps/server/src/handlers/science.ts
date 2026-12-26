@@ -20,8 +20,7 @@ import { runOscillatorWorkflow, type ScienceWorkerClient } from "../../../../pac
 import { oscillatorInputs } from "../../../../packages/science/src/worker.ts";
 import type { Project } from "../../../../packages/storage/src/index.ts";
 import { rerunCalibration } from "../data.ts";
-import { forwardParams } from "../rpc-params.ts";
-import type { ProjectHost, UnmappedHandlers } from "./shared.ts";
+import type { ProjectHost, RpcHandlers } from "./shared.ts";
 
 /** The whole worker client: `runOscillatorWorkflow` takes nothing less. */
 export type ScienceHost = ProjectHost<"project"> & { science: ScienceWorkerClient };
@@ -30,7 +29,7 @@ const isOscillatorSeries = (id: string): id is "x" | "reference" | "residual" =>
   id === "x" || id === "reference" || id === "residual";
 
 export function scienceHandlers(host: ScienceHost) {
-  async function rerunVerifyAttempt(project: Project, attemptId: string, requestId?: string) {
+  async function rerunVerifyAttempt(project: Project, attemptId: string, requestId?: string | null) {
     let ev: ReturnType<Project["evidence"]>;
     try {
       ev = project.evidence(attemptId);
@@ -346,28 +345,22 @@ export function scienceHandlers(host: ScienceHost) {
   }
 
   return {
-    unmapped: {
+    mapped: {
       "science.env": () => host.science.environment(),
-      "science.cas.verify": ({ p }) =>
+      "science.cas.verify": p =>
         p.mode === "oscillator"
           ? host.science.verifyOscillatorCas(p)
           : host.science.verifyIdentityCas({
-              lhs: String(p.lhs || "0"),
-              rhs: String(p.rhs || "0"),
-              symbols: Array.isArray(p.symbols) ? p.symbols.map(String) : undefined,
-              ...(p.assumptions && typeof p.assumptions === "object" ? { assumptions: p.assumptions } : {}),
+              // The schema refuses this mode without its two sides.
+              lhs: p.lhs!,
+              rhs: p.rhs!,
+              symbols: p.symbols ?? undefined,
+              ...(p.assumptions ? { assumptions: p.assumptions } : {}),
             }),
-      "science.units.check": ({ p }) => host.science.checkUnits(p),
-      "science.oscillator.editStiffness": ({ p, projectId, requestId }) => {
+      "science.units.check": p => host.science.checkUnits(p),
+      "science.oscillator.editStiffness": ({ projectId, requestId, expectedTarget, stiffnessNm }) => {
         const project = host.requireProject(projectId).project;
-        const { expectedTarget, stiffnessNm } = p;
-        if (
-          !requestId ||
-          !Number.isFinite(stiffnessNm) ||
-          stiffnessNm <= 0 ||
-          typeof expectedTarget !== "string" ||
-          !/^[a-f0-9]{64}$/.test(expectedTarget)
-        )
+        if (!requestId)
           throw new ServiceError("INVALID_REQUEST", "Positive stiffness, target digest and request ID required");
         const prior = project.events.find(e => e.requestId === requestId);
         if (prior) {
@@ -377,7 +370,7 @@ export function scienceHandlers(host: ScienceHost) {
             prior.data.stiffnessNm !== stiffnessNm
           )
             throw new ServiceError("REQUEST_ID_REUSED", "Different oscillator edit");
-          return { target: prior.data.target };
+          return { target: String(prior.data.target) };
         }
         if (project.target !== expectedTarget) throw new ServiceError("REVIEW_CONFLICT", "Oscillator inputs changed");
         const previous = JSON.parse(project.bytes(expectedTarget).toString());
@@ -387,42 +380,40 @@ export function scienceHandlers(host: ScienceHost) {
         project.commit({ requestId, type: "TargetChanged", data: { target, previous: expectedTarget, stiffnessNm } });
         return { target };
       },
-      "science.oscillator.run": async ({ p, projectId }) => {
+      "science.oscillator.run": async ({
+        projectId,
+        bindingId,
+        stiffnessNm,
+        seedUnitError,
+        updateTarget,
+        ...inputs
+      }) => {
         const rt = host.requireProject(projectId);
         return await runOscillatorWorkflow(
           rt.project,
           {
-            attemptId: String(p.attemptId || ""),
-            ...(p.bindingId ? { bindingId: String(p.bindingId) } : {}),
-            ...(p.massKg !== undefined ? { massKg: Number(p.massKg) } : {}),
-            stiffnessNm: Number(p.stiffnessNm ?? 4),
-            ...(p.displacementM !== undefined ? { displacementM: Number(p.displacementM) } : {}),
-            ...(p.velocityMs !== undefined ? { velocityMs: Number(p.velocityMs) } : {}),
-            ...(p.toleranceM !== undefined ? { toleranceM: Number(p.toleranceM) } : {}),
-            seedUnitError: Boolean(p.seedUnitError),
-            updateTarget: p.updateTarget !== false,
+            ...inputs,
+            ...(bindingId ? { bindingId } : {}),
+            stiffnessNm: stiffnessNm ?? 4,
+            seedUnitError: seedUnitError === true,
+            updateTarget: updateTarget !== false,
           },
           host.science,
         );
       },
-      "science.verify.record": ({ p, projectId, requestId }) => {
+      "science.verify.record": ({ projectId, requestId, check }) => {
         const rt = host.requireProject(projectId);
-        const reqId = requestId || `verify/${p.check?.checkId || randomUUID()}`;
-        return rt.project.recordVerification(reqId, p.check);
+        return rt.project.recordVerification(requestId || `verify/${check.checkId}`, check);
       },
-      "science.metrology.propagate": ({ p }) => host.science.propagateUncertainty(forwardParams(p)),
-      "science.metrology.fit": ({ p }) => host.science.calibrationFit(forwardParams(p)),
-      "science.metrology.auditUnits": ({ p }) => host.science.auditUnits({ source: String(p.source || "") }),
-      "project.rerunVerify": async ({ p, projectId, requestId }) => {
+      "science.metrology.propagate": p => host.science.propagateUncertainty(p),
+      "science.metrology.fit": p => host.science.calibrationFit(p),
+      "science.metrology.auditUnits": p => host.science.auditUnits(p),
+      "project.rerunVerify": async ({ projectId, requestId, attemptId }) => {
         const rt = host.requireProject(projectId);
-        const attemptId = String(p.attemptId || "");
-        if (!attemptId) {
-          throw new ServiceError("INVALID_REQUEST", "attemptId is required for project.rerunVerify");
-        }
         if (rt.project.results.get(attemptId)?.execution?.engineId === "adept.science.calibration")
           return rerunCalibration(rt.project, attemptId, requestId || randomUUID());
         return await rerunVerifyAttempt(rt.project, attemptId, requestId);
       },
-    } satisfies UnmappedHandlers,
+    } satisfies Partial<RpcHandlers>,
   };
 }

@@ -1515,7 +1515,7 @@ function AppInner() {
     try {
       const [cas, units] = await Promise.all([
         client.request("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
-        client.request("science.units.check", { massKg: 1, stiffnessNm: 9, seedUnitError: false }),
+        client.request("science.units.check", { massKg: 1, stiffnessNm: 9 }),
       ]);
       const now = Date.now();
       const casParams = {

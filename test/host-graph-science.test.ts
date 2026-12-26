@@ -238,25 +238,26 @@ test("science.*: what the worker gets from the params", async t => {
   const oscillator = answer(t, "verifyOscillatorCas", () => ({ passed: true }));
   const identity = answer(t, "verifyIdentityCas", () => ({ passed: true }));
   await call("science.cas.verify", { mode: "oscillator", massKg: 2 });
-  await call("science.cas.verify", { lhs: "x", rhs: 1, symbols: ["x", 2], assumptions: { x: "real" } });
-  await call("science.cas.verify", { symbols: "x", assumptions: "real" });
+  await call("science.cas.verify", { lhs: "x", rhs: 1, symbols: ["x", "y"], assumptions: { x: "real" } });
+  await call("science.cas.verify", { lhs: 0, rhs: "x", symbols: null, assumptions: null });
   assert.deepEqual(oscillator, [[{ mode: "oscillator", massKg: 2 }]]);
   assert.deepEqual(identity, [
-    [{ lhs: "x", rhs: "1", symbols: ["x", "2"], assumptions: { x: "real" } }],
-    [{ lhs: "0", rhs: "0", symbols: undefined }],
+    [{ lhs: "x", rhs: "1", symbols: ["x", "y"], assumptions: { x: "real" } }],
+    [{ lhs: "0", rhs: "x", symbols: undefined }],
   ]);
   const audit = answer(t, "auditUnits", () => ({}));
-  await call("science.metrology.auditUnits", { source: 5, more: 1 });
-  await call("science.metrology.auditUnits");
-  assert.deepEqual(audit, [[{ source: "5" }], [{ source: "" }]]);
-  for (const [method, name] of [
-    ["science.units.check", "checkUnits"],
-    ["science.metrology.propagate", "propagateUncertainty"],
-    ["science.metrology.fit", "calibrationFit"],
+  await call("science.metrology.auditUnits", { source: "", more: 1 });
+  assert.deepEqual(audit, [[{ source: "" }]]);
+  const units = { mode: "convert", value: 1, fromUnit: "m", toUnit: "km" };
+  const law = { formula: "R", inputs: [{ name: "R", value: 1, uncertainty: 0.1 }] };
+  for (const [method, name, params] of [
+    ["science.units.check", "checkUnits", units],
+    ["science.metrology.propagate", "propagateUncertainty", law],
+    ["science.metrology.fit", "calibrationFit", { x: [1], y: [2] }],
   ] as const) {
     const calls = answer(t, name, () => ({}));
-    await call(method, { any: [1] });
-    assert.deepEqual(calls, [[{ any: [1] }]], method);
+    await call(method, params);
+    assert.deepEqual(calls, [[params]], method);
   }
 });
 
@@ -314,7 +315,7 @@ test("science.oscillator.run: which inputs it takes from the params", async t =>
     },
   );
   const before = (await call("project.inspect")).target;
-  const text = { massKg: "2", displacementM: "3", velocityMs: "1", toleranceM: "0.5", seedUnitError: 1 };
+  const text = { massKg: "2", displacementM: "3", velocityMs: "1", toleranceM: "0.5", seedUnitError: true };
   assert.equal(
     (await refused("science.oscillator.run", { attemptId: "A1", updateTarget: false, ...text }))[1],
     "Stop here",
@@ -356,10 +357,7 @@ test("project.rerunVerify: refusals, the request ID of the record, and calibrati
     seedRun(project, "CAL", "s", "calibration");
     seedRun(project, "OSC", "s", "oscillator");
   });
-  assert.deepEqual(await refused("project.rerunVerify", {}), [
-    "INVALID_REQUEST",
-    "attemptId is required for project.rerunVerify",
-  ]);
+  assert.deepEqual(await refused("project.rerunVerify", {}), ["INVALID_REQUEST", "attemptId is required"]);
   assert.deepEqual(await refused("project.rerunVerify", { attemptId: "none" }), [
     "ATTEMPT_NOT_FOUND",
     "No committed result for attempt 'none'",
