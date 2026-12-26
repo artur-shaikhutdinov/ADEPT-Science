@@ -8,11 +8,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import type { ChildProcess } from "node:child_process";
 import type { HarnessDiagnosticsStore } from "../apps/server/src/config.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
-import type { CredentialGrantCheck, HarnessProfile, ServiceError } from "../packages/contracts/src/index.ts";
+import type {
+  CredentialGrantCheck,
+  HarnessProfile,
+  HostConfig,
+  ServiceError,
+} from "../packages/contracts/src/index.ts";
 import { isProcessAlive } from "../packages/execution/src/index.ts";
 import { resolveMockAgentScript } from "../packages/harness-conformance/src/index.ts";
 import {
@@ -998,4 +1004,107 @@ test("the keys of a custom agent are approved for its program, its arguments and
       ["acp:program", "executable"],
     ],
   );
+});
+
+test("the approval of the keys ends with its agent, or when another command takes the ID, whichever client does it", async t => {
+  const { base, dir, keychain, profileId, list, call, refused, register, grantCheck, approve, clients } =
+    await modelsHost(t);
+  keychain.set("MODEL_KEY", "the-key");
+  const agent = { arguments: [path.join(dir, "models-agent.mjs")], envRefs: ["MODEL_KEY"] };
+  await register("acp:other", agent);
+  await approve("acp:other");
+  const file = path.join(base, "host", "host-config.json");
+  const saved = (): HostConfig => JSON.parse(fs.readFileSync(file, "utf8"));
+  const granted = () => Object.keys(saved().profileCredentialGrants).sort();
+  const events: HostConfig[] = [];
+  clients.ipc.onAnyEvent(ev => {
+    if (ev.topic === "host.config.changed") events.push(ev.payload as HostConfig);
+  });
+  await call("host.config.subscribe");
+  /** What the clients were told since the last call, and it must be what is on disk. */
+  const told = () => {
+    const configs = events.splice(0);
+    if (configs.length) assert.deepEqual(configs.at(-1), saved());
+    return configs.map(c => Object.keys(c.profileCredentialGrants).sort());
+  };
+  const both = ["acp:models", "acp:other"];
+
+  for (const client of [clients.ipc, clients.ws]) {
+    const send = (more: object, id = profileId) => {
+      const profile = { id, name: "Mine", executable: process.execPath, ...agent, ...more };
+      return call("harness.profile.register", { profile }, undefined, client);
+    };
+    const remove = (id: string) => call("harness.profile.remove", { profileId: id }, undefined, client);
+    /** Brings back the approved agent. */
+    const again = async () => {
+      await send({});
+      await approve(profileId);
+      told();
+    };
+    await again();
+
+    // The same command keeps the approval, whatever else changes, and so does a request that is refused.
+    const { revision } = saved().meta;
+    await send({});
+    await send({ name: "Renamed", tier: "tier-1", setupUrl: "https://example.org" });
+    await send({ envRefs: ["MODEL_KEY", "NEXT_KEY"] });
+    assert.equal((await grantCheck(profileId)).problem, "keys");
+    // A key that is not there cannot be given: the agent still starts, with the one that is approved.
+    assert.equal(labels(await list({ refresh: true }))[3], "the-key");
+    await send({});
+    await assert.rejects(send({ executable: "other", envRefs: [1] }));
+    await assert.rejects(remove("codex"));
+    for (const id of ["acp:none", "", "__proto__", "toString"]) assert.deepEqual(await remove(id), { removed: false });
+    assert.equal((await grantCheck(profileId)).problem, null);
+    assert.deepEqual([told(), saved().meta.revision], [[], revision]);
+
+    // Another agent with the same ID, and even the same command, has to be approved again.
+    assert.deepEqual(await remove(profileId), { removed: true });
+    assert.deepEqual([told(), granted()], [[["acp:other"]], ["acp:other"]]);
+    assert.equal(saved().meta.revision, revision + 1);
+    await send({});
+    assert.equal((await list({ refresh: true })).status, "auth_required");
+    assert.deepEqual(told(), []);
+
+    // A change ends it for good, so that going back to the approved command does not bring it back.
+    for (const other of [
+      { arguments: [...agent.arguments, "--x"] },
+      { arguments: [] },
+      { executable: "node" },
+      { nativeBinary: "node" },
+    ]) {
+      await again();
+      assert.deepEqual(granted(), both);
+      await send(other);
+      assert.deepEqual([told(), granted()], [[["acp:other"]], ["acp:other"]], JSON.stringify(other));
+      await send({});
+      assert.equal((await grantCheck(profileId)).problem, "missing");
+    }
+  }
+
+  // An approval that an older version has left behind does not count for the agent that takes the ID.
+  const { profileCredentialGrants } = saved();
+  await call("host.config.update", {
+    patch: { profileCredentialGrants: { "acp:left": profileCredentialGrants["acp:other"] } },
+  });
+  assert.deepEqual(granted(), ["acp:left", "acp:other"]);
+  await register("acp:left", agent);
+  assert.equal((await grantCheck("acp:left")).problem, "missing");
+  assert.deepEqual(granted(), ["acp:other"]);
+
+  // When the settings cannot be saved, the approved agent stays, and no other one gets its approval.
+  const rename = fs.renameSync;
+  const failing = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (to === file) throw new Error("The disk is full");
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  const failed = ["SERVICE_ERROR", "The disk is full"];
+  const taken = { id: "acp:other", name: "Taken", executable: process.execPath, arguments: ["--x"], envRefs: [] };
+  assert.deepEqual(await refused("harness.profile.remove", { profileId: "acp:other" }), failed);
+  assert.deepEqual(await refused("harness.profile.register", { profile: taken }), failed);
+  failing.mock.restore();
+  syncBuiltinESMExports();
+  const kept = await grantCheck("acp:other");
+  assert.deepEqual([kept.problem, kept.arguments], [null, agent.arguments]);
 });

@@ -231,6 +231,21 @@ export class HostConfigStore {
     };
   }
 
+  /**
+   * Ends the approval of the keys of a profile; null when there was none. `update` only adds approvals or replaces them,
+   * and only for a trusted client. This one takes away, so every client that may change the profile may cause it.
+   */
+  revokeCredentialGrant(profileId: string): HostConfig | null {
+    if (!Object.hasOwn(this.config.profileCredentialGrants, profileId)) return null;
+    const { [profileId]: _ended, ...profileCredentialGrants } = this.config.profileCredentialGrants;
+    this.replace({
+      ...this.config,
+      profileCredentialGrants,
+      meta: { ...this.config.meta, revision: this.config.meta.revision + 1, updatedAt: new Date().toISOString() },
+    });
+    return this.get();
+  }
+
   migrateFromLocalStorage(payload: {
     reviewerHarness?: string;
     reviewerModelPin?: string | null;

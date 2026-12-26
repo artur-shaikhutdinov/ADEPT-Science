@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   canonical,
   digest,
@@ -9,6 +10,11 @@ import {
 
 /** With `node` or `python` as the program only the arguments say what runs. */
 const argumentsDigestOf = (profile: HarnessProfile) => digest(canonical(profile.arguments));
+
+/** Whether both start the same command. The list of models starts `nativeBinary` when `executable` is not installed. */
+export function sameCommand(a: HarnessProfile, b: HarnessProfile): boolean {
+  return isDeepStrictEqual([a.executable, a.nativeBinary, a.arguments], [b.executable, b.nativeBinary, b.arguments]);
+}
 
 /** Why the agent does not get these keys, or null when the user has approved them for this program and these arguments. */
 function grantProblem(

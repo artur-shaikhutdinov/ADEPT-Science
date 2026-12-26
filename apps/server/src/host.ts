@@ -299,6 +299,7 @@ export class HostServer {
       getKeychainRefsSafe: () => this.getKeychainRefsSafe(),
       keychain: this.keychain,
       config: this.config,
+      broadcastConfig: cfg => this.broadcastConfig(cfg),
       diagnostics: this.diagnostics,
       modelHealth: this.modelHealth,
       modelCache: this.modelCache,
