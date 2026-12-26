@@ -5,7 +5,6 @@ import path from "node:path";
 import { bindingId as defaultBindingId, ServiceError } from "../../../../packages/contracts/src/index.ts";
 import {
   SAMPLE_PROGRESS_TOPIC,
-  sampleProgressIdSchema,
   type SampleKind,
   type SampleProgress,
 } from "../../../../packages/contracts/src/browser.ts";
@@ -14,7 +13,7 @@ import { writeSampleMarker } from "../../../../packages/storage/src/index.ts";
 import { sampleCalibration } from "../data.ts";
 import { gallery } from "../gallery.ts";
 import { paperLab } from "../paperLab.ts";
-import type { ProjectHost, ProjectRuntime, UnmappedHandlers } from "./shared.ts";
+import type { ProjectHost, ProjectRuntime, RpcHandlers } from "./shared.ts";
 
 /** What a sample needs of its project. `demoBusy` is set here: such a project cannot be closed. */
 type SampleRuntimeKey = "projectId" | "root" | "project" | "demoBusy";
@@ -41,17 +40,10 @@ export function samplesHandlers(host: SamplesHost) {
   const sampleOpens = new Map<SampleKind, SampleOpen>();
 
   return {
-    unmapped: {
-      "host.sample.open": async ({ conn, p }) => {
-        const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim() : "oscillator";
-        if (kind !== "oscillator" && kind !== "gallery" && kind !== "manuscript") {
-          throw new ServiceError("INVALID_REQUEST", "Unsupported sample project kind: " + kind);
-        }
+    mapped: {
+      "host.sample.open": async ({ kind: asked, progressId, rerun }, { conn }) => {
+        const kind = asked ?? "oscillator";
         // UX-01 (#80): optional progress for the caller only. Not journaled; only the result below means ready.
-        if (p.progressId !== undefined && !sampleProgressIdSchema.safeParse(p.progressId).success) {
-          throw new ServiceError("INVALID_REQUEST", "progressId must be 1-64 characters of [A-Za-z0-9_-]");
-        }
-        const progressId = p.progressId as string | undefined;
         // This caller's frames go to its own connection only, under its own progressId.
         const listener = progressId
           ? (frame: Omit<SampleProgress, "sample">) =>
@@ -116,7 +108,7 @@ export function samplesHandlers(host: SamplesHost) {
             const marker = JSON.parse(fs.readFileSync(markerPath, "utf8"));
             if (!marker.managedByHost || marker.kind !== "oscillator")
               throw new ServiceError("INVALID_REQUEST", "Unmanaged sample");
-            const needsWork = !oscillatorReady || Boolean(p.rerun) || (!alreadyInitialized && marker.schema === 2);
+            const needsWork = !oscillatorReady || rerun === true || (!alreadyInitialized && marker.schema === 2);
             if (needsWork && rt.demoBusy) {
               throw new ServiceError("ATTEMPT_ACTIVE", "An experiment is already running in the sample project");
             }
@@ -135,7 +127,7 @@ export function samplesHandlers(host: SamplesHost) {
                 rt.demoBusy = false;
               }
             }
-            if ((!oscillatorReady || Boolean(p.rerun)) && !rt.demoBusy) {
+            if ((!oscillatorReady || rerun === true) && !rt.demoBusy) {
               rt.demoBusy = true;
               try {
                 progress({ stage: "run", attemptId: "R1", step: 1, totalSteps: 4, sequence: rt.project.events.length });
@@ -272,6 +264,6 @@ export function samplesHandlers(host: SamplesHost) {
           rt.demoBusy = false;
         }
       },
-    } satisfies UnmappedHandlers,
+    } satisfies Partial<RpcHandlers>,
   };
 }

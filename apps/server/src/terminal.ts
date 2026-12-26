@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   ServiceError,
   type TerminalDataEvent,
+  type TerminalReplay,
   type TerminalSessionInfo,
 } from "../../../packages/contracts/src/index.ts";
 
@@ -188,14 +189,7 @@ export class TerminalManager {
     return [...this.sessions.values()].map(s => ({ ...s.info }));
   }
 
-  getBuffer(terminalId: string): {
-    buffer: string;
-    seq: number;
-    ptyGeneration: number;
-    cols: number;
-    rows: number;
-    isReplay: true;
-  } {
+  getBuffer(terminalId: string): TerminalReplay {
     const entry = this.sessions.get(terminalId);
     if (!entry) throw new ServiceError("INVALID_REQUEST", "Unknown terminal: " + terminalId);
     return {

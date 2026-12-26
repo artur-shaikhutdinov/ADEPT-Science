@@ -130,12 +130,12 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
     assert.ok(fs.existsSync(path.join(sample.root, ".adept", "sample-project.json")));
 
     // User's own project must remain completely untouched (0 attempts, 0 events)
-    const userSummary = await client.request<any>("project.inspect", {}, { projectId: userProj.projectId });
+    const userSummary = await client.request("project.inspect", {}, { projectId: userProj.projectId });
     assert.equal(userSummary.attempts.length, 0);
     assert.equal(userSummary.sequence, 0);
 
     // Accept R2 in sample project, then re-run host.sample.open -> idempotent, preserves accepted=R2 and 3 attempts
-    const sampleSum1 = await client.request<any>("project.inspect", {}, { projectId: sample.projectId });
+    const sampleSum1 = await client.request("project.inspect", {}, { projectId: sample.projectId });
     assert.equal(sampleSum1.attempts.length, 4);
     await client.request(
       "review.submit",
@@ -155,7 +155,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
       sampleId: "oscillator",
     });
     assert.equal(sampleAgain.projectId, sample.projectId);
-    const sampleSum2 = await client.request<any>("project.inspect", {}, { projectId: sample.projectId });
+    const sampleSum2 = await client.request("project.inspect", {}, { projectId: sample.projectId });
     assert.equal(sampleSum2.accepted, "R2");
     assert.equal(sampleSum2.attempts.length, 4);
   } finally {
@@ -194,13 +194,13 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
     await client.request("project.demo", {}, { projectId: pA.projectId });
     await client.request("project.demo", {}, { projectId: pB.projectId });
 
-    const inboxBefore = await client.request<{ items: Array<{ id: string; projectId: string }> }>("host.inbox.list");
+    const inboxBefore = await client.request("host.inbox.list");
     assert.equal(inboxBefore.items.length, 4);
     const uniqueIds = new Set(inboxBefore.items.map(i => i.id));
     assert.equal(uniqueIds.size, 4, "Every Needs You item across projects must have a globally unique ID");
 
     // Resolve unit-error and R2 in project A
-    const sumA = await client.request<any>("project.inspect", {}, { projectId: pA.projectId });
+    const sumA = await client.request("project.inspect", {}, { projectId: pA.projectId });
     await client.request(
       "review.submit",
       {
@@ -230,7 +230,7 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
     );
 
     // FUN-02 (#79): a rejection without a reason is refused at ingress over IPC and WebSocket alike.
-    const sumB = await client.request<any>("project.inspect", {}, { projectId: pB.projectId });
+    const sumB = await client.request("project.inspect", {}, { projectId: pB.projectId });
     const ws = (await HostClient.connect({ hostDir, transport: "ws", clientKind: "test" })).client;
     try {
       for (const [via, c] of [
@@ -262,10 +262,10 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
     } finally {
       ws.close();
     }
-    const sumBAfter = await client.request<any>("project.inspect", {}, { projectId: pB.projectId });
+    const sumBAfter = await client.request("project.inspect", {}, { projectId: pB.projectId });
     assert.equal(sumBAfter.sequence, sumB.sequence, "a refused rejection appends nothing");
 
-    const inboxAfter = await client.request<{ items: Array<{ id: string; projectId: string }> }>("host.inbox.list");
+    const inboxAfter = await client.request("host.inbox.list");
     assert.equal(inboxAfter.items.length, 2);
     assert.ok(inboxAfter.items.every(i => i.projectId === pB.projectId));
   } finally {

@@ -53,6 +53,7 @@ import {
   type LogChunkRef,
   type PermissionMode,
   type PlanApprovalScope,
+  type ProjectSummary,
   type ProposedPlan,
   type Receipt,
   type ReproducibilityVerification,
@@ -1813,7 +1814,7 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
   return items;
 }
 
-export function buildProjectSummary(state: ProjectState) {
+export function buildProjectSummary(state: ProjectState): ProjectSummary {
   return {
     projectId: state.projectId,
     bindingId: defaultBindingId,

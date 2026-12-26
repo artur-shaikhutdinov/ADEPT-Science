@@ -307,7 +307,9 @@ export class HostServer {
       ...harness.mapped,
       ...review.mapped,
       ...this.projectMethods.mapped,
+      ...samples.mapped,
       ...this.exec.mapped,
+      ...this.workspace.mapped,
       ...settings.mapped,
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,
@@ -315,10 +317,6 @@ export class HostServer {
     };
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
-      this.exec.unmapped,
-      this.workspace.unmapped,
-      this.projectMethods.unmapped,
-      samples.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
       harness.unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,

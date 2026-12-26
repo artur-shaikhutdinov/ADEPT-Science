@@ -627,11 +627,7 @@ function AppInner() {
     const remaining: ClientOutboxEntry[] = [];
     for (const item of saved) {
       try {
-        const receipt = await client.request<Receipt | null>(
-          "journal.receipt",
-          { requestId: item.requestId },
-          { projectId },
-        );
+        const receipt = await client.request("journal.receipt", { requestId: item.requestId }, { projectId });
         if (receipt) {
           await clearOutboxEntry(projectId, item.requestId);
           setAlert("");
@@ -659,15 +655,12 @@ function AppInner() {
     setSummary(sum);
     setGraph(gSnap);
     setLastSyncedAt(new Date().toISOString());
-    seqByProjectRef.current.set(projectId, sum.sequence ?? 0);
+    seqByProjectRef.current.set(projectId, sum.sequence);
 
     const objs = (gSnap?.nodes ?? []).filter(n => n.kind === "objection" && n.data).map(n => n.data as any);
-    const validIds: string[] = (sum.attempts ?? [])
-      .filter(
-        (a: any) =>
-          deriveScientificStatuses(a, objs, sum.bindingId ?? "oscillator.period").eligibleForQuantitativeComparison,
-      )
-      .map((a: any) => a.id);
+    const validIds = sum.attempts
+      .filter(a => deriveScientificStatuses(a, objs, sum.bindingId).eligibleForQuantitativeComparison)
+      .map(a => a.id);
     if (validIds.length >= 2) {
       setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
       setCompareRightId(prev =>
@@ -690,11 +683,11 @@ function AppInner() {
     if (!pid || !client) return;
     try {
       const [filesRes, gitRes, diffRes] = await Promise.all([
-        client.request<{ files: WorkspaceFileEntry[] }>("workspace.files.list", {}, { projectId: pid }),
-        client.request<WorkspaceGitStatus>("workspace.git.status", {}, { projectId: pid }),
-        client.request<WorkspaceDiffResult>("workspace.diff.turn", {}, { projectId: pid }),
+        client.request("workspace.files.list", {}, { projectId: pid }),
+        client.request("workspace.git.status", {}, { projectId: pid }),
+        client.request("workspace.diff.turn", {}, { projectId: pid }),
       ]);
-      setWorkspaceFiles(filesRes.files ?? []);
+      setWorkspaceFiles(filesRes.files);
       setGitStatus(gitRes);
       setDiffResult(diffRes);
     } catch {}
@@ -705,7 +698,7 @@ function AppInner() {
     if (!client) return;
     const { connection } = hostOrder;
     try {
-      const now = await client.request<InboxState>("host.inbox.list");
+      const now = await client.request("host.inbox.list");
       if (hostOrder.takesInbox(now, connection)) setInbox(now.items);
     } catch {}
   }, []);
@@ -985,7 +978,7 @@ function AppInner() {
       if (stale()) return;
       if (sub.snapshot) {
         setSummary(sub.snapshot);
-        seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
+        seqByProjectRef.current.set(projectId, sub.snapshot.sequence);
       }
       const asked = useAppStore.getState().askThreads();
       // In this order: a turn that ends in between is running for the first and has its answer in the second.
@@ -1326,7 +1319,7 @@ function AppInner() {
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
           const [inboxSub, nb, cfgSub] = await Promise.all([
-            client.request<InboxState>("host.inbox.subscribe"),
+            client.request("host.inbox.subscribe"),
             client.request("project.notebook").catch(() => []),
             client
               .request("host.config.subscribe")
@@ -1456,7 +1449,7 @@ function AppInner() {
           // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
           // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
           const committed = await client
-            .request<Receipt | null>("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
+            .request("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
             .catch(() => null);
           if (committed) {
             setNotice(formatReceiptNotice(locale, committed), entry.projectId);
@@ -2374,7 +2367,7 @@ function AppInner() {
       }
       const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
       terminalIdRef.current = term.terminalId;
-      lastTermSeqRef.current = { gen: Number(term.ptyGeneration ?? 1), seq: 0 };
+      lastTermSeqRef.current = { gen: term.ptyGeneration, seq: 0 };
       setTerminalId(term.terminalId);
       setTerminalChunks([]);
       setTerminalOutput("");
@@ -2383,19 +2376,15 @@ function AppInner() {
         .catch(() => null);
       if (sub?.streamId) terminalSubIdRef.current = sub.streamId;
       if (sub?.buffer) {
-        const gen = Number(sub.ptyGeneration ?? term.ptyGeneration ?? 1);
-        const seq = Number(sub.seq ?? 0);
+        const { buffer, seq, ptyGeneration: gen = term.ptyGeneration } = sub;
         lastTermSeqRef.current = { gen, seq };
-        setTerminalChunks([{ seq, data: String(sub.buffer), ptyGeneration: gen, isReplay: true }]);
-        setTerminalOutput(stripAnsi(String(sub.buffer)).slice(-128000));
+        setTerminalChunks([{ seq, data: buffer, ptyGeneration: gen, isReplay: true }]);
+        setTerminalOutput(stripAnsi(buffer).slice(-128000));
       }
       const streamSub = await client
         .request("stream.subscribe", { streamId: `term-${term.terminalId}` }, { projectId: pid })
         .catch(() => null);
       if (streamSub?.subscriptionId) terminalStreamSubIdRef.current = streamSub.subscriptionId;
-      if (streamSub?.text) {
-        setStreamOutput(stripAnsi(String(streamSub.text)).slice(-128000));
-      }
     } catch (err) {
       setAlert((err as Error).message);
     }
@@ -2669,7 +2658,7 @@ function AppInner() {
         setSampleOpening(prev => (prev && prev.kind === kind && !prev.loading ? { ...prev, progress } : prev));
     });
     try {
-      const opened = await client.request<{ projectId: string }>("host.sample.open", { kind, progressId });
+      const opened = await client.request("host.sample.open", { kind, progressId });
       off();
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {

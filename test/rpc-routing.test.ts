@@ -82,7 +82,7 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["keychain.setLocal", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
   ["keychain.deleteLocal", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
   ["project.notebook", {}, "ok"],
-  ["project.importDirectory", {}, "UNAUTHORIZED", "SERVICE_ERROR"],
+  ["project.importDirectory", {}, "UNAUTHORIZED", "INVALID_REQUEST"],
   ["journal.unsubscribe", {}, "ok"],
   ["stream.unsubscribe", {}, "ok"],
   ["terminal.unsubscribe", {}, "ok"],

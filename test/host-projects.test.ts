@@ -186,7 +186,7 @@ function solver(t: TestContext, solve: () => Promise<unknown> = () => Promise.re
 }
 
 test("project.inspect, project.demo and project.export: an unhealthy project is refused first", async t => {
-  const { call, refused, send, root } = await projectHost(t);
+  const { base, call, refused, send, root } = await projectHost(t);
   const { summary } = await send("host.projects.open", { root });
   assert.deepEqual(await call("project.inspect"), summary);
   assert.deepEqual(await send("project.inspect", { projectId: root }), summary, "by root, from the params");
@@ -194,9 +194,9 @@ test("project.inspect, project.demo and project.export: an unhealthy project is 
   t.mock.method(Project.prototype, "assertHealthy", () => {
     throw new ServiceError("CORRUPT_STORE", "Unhealthy");
   });
-  // Without a sample marker and without `dest`: their own refusals come later.
+  // Without a sample marker and with a `dest` that exists: their own refusals come later.
   for (const method of ["project.inspect", "project.demo", "project.export"])
-    assert.deepEqual(await refused(method), ["CORRUPT_STORE", "Unhealthy"], method);
+    assert.deepEqual(await refused(method, { dest: base }), ["CORRUPT_STORE", "Unhealthy"], method);
 });
 
 test("host.projects.open: a remembered project that is gone or replaced is unavailable at once", async t => {
@@ -365,13 +365,13 @@ test("host.sample.open: the kind is checked before the progress ID, and no kind 
     "INVALID_REQUEST",
     "Unsupported sample project kind: none",
   ]);
-  for (const kind of [undefined, null, 5, "", "  ", " oscillator ", " gallery "])
+  for (const kind of [undefined, null, "", "  ", " oscillator ", " gallery "])
     assert.deepEqual(await refused("host.sample.open", { kind, progressId: "" }), badId, String(kind));
 
-  // Which sample is opened without a kind, or with one that is not text.
+  // Which sample is opened without a kind.
   solver(t, () => Promise.reject(new Error("No solver")));
   const marker = path.join(hostDir, "samples", "oscillator", MARKER);
-  assert.deepEqual(await refused("host.sample.open", { kind: 5 }), ["SERVICE_ERROR", "No solver"]);
+  assert.deepEqual(await refused("host.sample.open", { kind: "" }), ["SERVICE_ERROR", "No solver"]);
   assert.equal(
     fs.readFileSync(marker, "utf8"),
     '{\n  "schema": 2,\n  "kind": "oscillator",\n  "managedByHost": true\n}',
@@ -553,7 +553,7 @@ test("journal.subscribe: the answer, then the rest of the journal once and in or
 
   const raw = await rawClient(t, hostDir);
   const start = raw.frames.length;
-  const { streamId, ...answer } = await raw.ok("journal.subscribe", { afterSequence: "5" }, meta);
+  const { streamId, ...answer } = await raw.ok("journal.subscribe", {}, meta);
   const events = journal();
   assert.deepEqual(answer, {
     projectId,
@@ -577,7 +577,7 @@ test("journal.subscribe: the answer, then the rest of the journal once and in or
   assert.deepEqual(raw.frames.slice(start + 1), journal().slice(256).map(frame));
 
   // From a cursor, with a snapshot.
-  const late = await raw.ok("journal.subscribe", { afterSequence: total, includeSnapshot: 1 }, meta);
+  const late = await raw.ok("journal.subscribe", { afterSequence: total, includeSnapshot: true }, meta);
   assert.deepEqual(late, {
     streamId: late.streamId,
     projectId,

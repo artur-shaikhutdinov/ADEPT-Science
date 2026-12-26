@@ -82,6 +82,13 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   const diff = await client.request("workspace.diff.turn", {}, { projectId: opened.projectId });
   assert.match(diff.diff, /-k = 4/);
   assert.match(diff.diff, /\+k = 9/);
+  const diffOf = async (path: string | null) =>
+    (await client.request("workspace.diff.turn", { path }, { projectId: opened.projectId })).diff;
+  assert.equal(await diffOf("model.py"), diff.diff);
+  assert.equal(await diffOf(null), diff.diff);
+  assert.equal(await diffOf(""), diff.diff);
+  assert.equal(await diffOf("other.py"), "", "only the file that was asked for");
+  await assert.rejects(diffOf("../model.py"), /escapes project root/);
 
   // 3. Interactive real PTY terminal.* push streaming, resize, UTF-8 Cyrillic, and replay-guard metadata
   const term = await client.request("terminal.open", { cols: 90, rows: 24 }, { projectId: opened.projectId });

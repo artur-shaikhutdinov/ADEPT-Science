@@ -287,6 +287,27 @@ const artifactRows = ({ projectId, target }: InvalidContext): InvalidRow[] => {
   ];
 };
 
+const onlyProjectRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", {}, /projectId is required/],
+  ["project", { projectId: [projectId] }, /projectId is required/],
+];
+
+const unsubscribeRows = (): InvalidRow[] => [
+  ...NO_OBJECT,
+  ["streamId", { streamId: 5 }, /streamId must be a string/],
+  ["subscriptionId", { subscriptionId: ["x"] }, /subscriptionId must be a string/],
+];
+
+const streamRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", { streamId: "s" }, /projectId is required/],
+  ["no stream", { projectId }, /streamId is required/],
+  ["an empty stream", { projectId, streamId: "" }, /streamId is required/],
+  ["stream", { projectId, streamId: ["s"] }, /streamId is required/],
+  ["maxChars", { projectId, streamId: "s", maxChars: "2000" }, /maxChars must be a number/],
+];
+
 const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["params are a string", "x", /params must be an object/, { projectId }],
   ["no project", { attemptId: "R0" }, /projectId is required/],
@@ -318,6 +339,60 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["project", { projectId: [projectId] }, /projectId is required/],
     ["project in meta", { projectId }, /projectId is required/, { projectId: 5 }],
   ],
+  "host.inbox.list": () => NO_OBJECT,
+  "host.inbox.subscribe": () => NO_OBJECT,
+  "project.inspect": onlyProjectRows,
+  "host.sample.open": () => [
+    ...NO_OBJECT,
+    ["an unknown kind", { kind: "nope" }, /Unsupported sample project kind: nope/],
+    ["kind", { kind: ["gallery"] }, /kind must be a string/],
+    ["an empty progressId", { progressId: "" }, /progressId must be 1-64 characters of/],
+    ["null progressId", { progressId: null }, /progressId must be 1-64 characters of/],
+    ["rerun", { rerun: "no" }, /rerun must be a boolean/],
+  ],
+  "project.demo": onlyProjectRows,
+  "project.export": ({ projectId, fresh }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { dest: fresh }, /projectId is required/],
+    ["no path", { projectId }, /dest path is required/],
+    ["a blank path", { projectId, dest: " " }, /dest path is required/],
+    ["a path in a list", { projectId, dest: [fresh] }, /dest path is required/],
+    ["a path that is a number", { projectId, dest: 5 }, /dest path is required/],
+  ],
+  "project.exportDirectory": ({ projectId, fresh }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { dest: fresh }, /projectId is required/],
+    ["no path", { projectId }, /dest path is required/],
+    ["an empty path", { projectId, dest: "" }, /dest path is required/],
+    ["a path in a list", { projectId, dest: [fresh] }, /dest path is required/],
+  ],
+  "project.importDirectory": ({ root, fresh }) => [
+    ...NO_OBJECT,
+    ["no source", { dest: fresh }, /src path is required/],
+    ["a blank source", { src: " ", dest: fresh }, /src path is required/],
+    ["no path", { src: root }, /dest path is required/],
+    ["an empty path", { src: root, dest: "" }, /dest path is required/],
+    ["a path in a list", { src: root, dest: [fresh] }, /dest path is required/],
+  ],
+  "project.notebook": () => NO_OBJECT,
+  "journal.subscribe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["afterSequence as text", { projectId, afterSequence: "3" }, /afterSequence must be a number/],
+    ["afterSequence", { projectId, afterSequence: true }, /afterSequence must be a number/],
+    ["includeSnapshot", { projectId, includeSnapshot: "false" }, /includeSnapshot must be a boolean/],
+    ["includeSnapshot as a number", { projectId, includeSnapshot: 1 }, /includeSnapshot must be a boolean/],
+  ],
+  "journal.receipt": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { requestId: "r" }, /projectId is required/],
+    ["no request ID", { projectId }, /Missing request ID/],
+    ["only the request ID in meta", {}, /Missing request ID/, { projectId, requestId: "r" }],
+    ["a blank request ID", { projectId, requestId: " " }, /Missing request ID/],
+    ["requestId", { projectId, requestId: ["r"] }, /Missing request ID/],
+  ],
+  "journal.verify": onlyProjectRows,
+  "journal.unsubscribe": unsubscribeRows,
   "host.config.get": () => NO_OBJECT,
   "host.config.update": () => {
     const message = /Invalid host configuration patch/;
@@ -451,6 +526,8 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no project", {}, /projectId is required/],
     ["sessionId", { projectId, sessionId: 5 }, /sessionId must be a string/],
   ],
+  "harness.events.unsubscribe": unsubscribeRows,
+  "harness.wire.unsubscribe": unsubscribeRows,
   "harness.plan.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],
@@ -667,6 +744,85 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["no attempt", { projectId }, /attemptId is required/],
     ["attempt", { projectId, attemptId: ["R0"] }, /attemptId is required/],
   ],
+  "exec.sandbox.probe": onlyProjectRows,
+  "jobs.load": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["count", { projectId, count: "abc" }, /count must be a number/],
+    ["an empty count", { projectId, count: "" }, /count must be a number/],
+    ["delay", { projectId, delay: true }, /delay must be a number/],
+  ],
+  "jobs.status": onlyProjectRows,
+  "jobs.lines": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { jobId: "j" }, /projectId is required/],
+    ["no job", { projectId }, /jobId is required/],
+    ["job", { projectId, jobId: ["j"] }, /jobId is required/],
+    ["from", { projectId, jobId: "j", from: "abc" }, /from must be a number/],
+    ["limit", { projectId, jobId: "j", limit: [5] }, /limit must be a number/],
+  ],
+  "jobs.cancel": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { jobId: "j" }, /projectId is required/],
+    ["no job", { projectId }, /jobId is required/],
+    ["job", { projectId, jobId: 5 }, /jobId is required/],
+  ],
+  "workspace.files.list": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["dir", { projectId, dir: [".adept"] }, /dir must be a string/],
+  ],
+  "workspace.files.read": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { path: "a.py" }, /projectId is required/],
+    ["no path", { projectId }, /File path is required/],
+    ["a path in a list", { projectId, path: ["a.py"] }, /File path is required/],
+    ["a path that is a number", { projectId, path: 5 }, /File path is required/],
+  ],
+  "workspace.git.status": onlyProjectRows,
+  "workspace.diff.turn": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["path", { projectId, path: ["a.py"] }, /path must be a string/],
+  ],
+  "terminal.open": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["cwd", { projectId, cwd: 5 }, /cwd must be a string/],
+    ["cols", { projectId, cols: "100" }, /cols must be a number/],
+    ["rows", { projectId, rows: [24] }, /rows must be a number/],
+  ],
+  "terminal.list": onlyProjectRows,
+  "terminal.input": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { terminalId: "t", data: "x" }, /projectId is required/],
+    ["no terminal", { projectId, data: "x" }, /terminalId is required/],
+    ["terminal", { projectId, terminalId: ["t"], data: "x" }, /terminalId is required/],
+    ["no data", { projectId, terminalId: "t" }, /data must be a string/],
+    ["data", { projectId, terminalId: "t", data: 5 }, /data must be a string/],
+  ],
+  "terminal.resize": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { terminalId: "t" }, /projectId is required/],
+    ["no terminal", { projectId }, /terminalId is required/],
+    ["cols", { projectId, terminalId: "t", cols: "wide" }, /cols must be a number/],
+    ["rows", { projectId, terminalId: "t", rows: true }, /rows must be a number/],
+  ],
+  "terminal.close": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { terminalId: "t" }, /projectId is required/],
+    ["no terminal", { projectId }, /terminalId is required/],
+    ["terminal", { projectId, terminalId: 5 }, /terminalId is required/],
+  ],
+  "terminal.subscribe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["terminal", { projectId, terminalId: 5 }, /terminalId must be a string/],
+  ],
+  "terminal.unsubscribe": unsubscribeRows,
+  "stream.read": streamRows,
+  "stream.subscribe": streamRows,
+  "stream.unsubscribe": unsubscribeRows,
   "graph.artifacts.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

@@ -3,8 +3,11 @@ import {
   adversarialReviewSchema,
   bindingReviewCommandSchema,
   CALIBRATION_MODELS,
+  identifier,
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
+  sampleKindSchema,
+  sampleProgressIdSchema,
   ServiceError,
   sha256Schema,
   SYMBOL_ASSUMPTIONS,
@@ -17,12 +20,14 @@ import {
   type ApprovalHistoryItem,
   type ArtifactContent,
   type AttemptLifecycle,
+  type AttemptOutcome,
   type AttemptTerminalRecord,
   type CalibrationFitResult,
   type ClientApprovalDecision,
   type ComparisonReport,
   type ConformanceSuiteReport,
   type CustomAcpProfileInput,
+  type Decision,
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
@@ -39,29 +44,40 @@ import {
   type HostRecentProject,
   type HostRestoreReport,
   type IdentityCasResult,
+  type InboxState,
   type KeychainStatus,
   type LineageChain,
   type LogStreamName,
   type OscillatorCasResult,
   type ProposedPlan,
+  type provenance,
   type Receipt,
+  type ReproducibilitySpec,
   type ReproducibilityVerification,
   type ResultManifest,
+  type ResultManifestV2Check,
   type ReviewObjection,
   type reviewObjectionInputSchema,
   type ReviewVerdict,
   type RpcReqFrame,
   type RunningTurn,
+  type SampleKind,
   type SandboxGrant,
   type SandboxReport,
   type ScienceEnvironment,
   type ScriptRunSpec,
   type StaleExplanation,
+  type TerminalReplay,
+  type TerminalSessionInfo,
   type TurnOutcome,
   type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
   type VerificationCheck,
+  type WorkspaceDiffResult,
+  type WorkspaceFileContent,
+  type WorkspaceFileEntry,
+  type WorkspaceGitStatus,
 } from "./browser.ts";
 
 /**
@@ -95,6 +111,8 @@ export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly normalize?: (fields: Record<string, unknown>) => Record<string, unknown>;
   /** The message of `INVALID_REQUEST`, for a schema whose own messages do not name the field. `details` has the issues. */
   readonly invalid?: string;
+  /** The `requestId` in the params is a value that the method looks up, not the ID of the request: `meta` has no say. */
+  readonly looksUpRequestId?: true;
   /** The codes a client may want to handle, besides `RPC_COMMON_ERRORS`. */
   readonly errors: readonly FailureCode[];
   readonly result?: ResultType<R>;
@@ -195,6 +213,11 @@ const review = adversarialReviewSchema.shape;
 const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
+const jobId = requiredText("jobId");
+/** Any text: an unknown terminal has an answer of its own, also an empty one. */
+const terminalId = z.string({ error: "terminalId is required" });
+const outputStreamId = z.string({ error: "streamId is required" }).min(1, { error: "streamId is required" });
+const maxChars = optional(z.number({ error: "maxChars must be a number" }));
 /** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
 const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
 /** An unknown value is no mistake: no node has it. Empty means any. */
@@ -229,6 +252,101 @@ const measured = z
 
 const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
+/** Which sample project. Blank means the oscillator. */
+const sampleKind = z.custom<SampleKind>().transform((value: unknown, ctx): SampleKind => {
+  const kind = typeof value === "string" ? value.trim() || "oscillator" : undefined;
+  const parsed = sampleKindSchema.safeParse(kind);
+  if (parsed.success) return parsed.data;
+  ctx.addIssue({
+    code: "custom",
+    message: kind === undefined ? "kind must be a string" : "Unsupported sample project kind: " + kind,
+  });
+  return z.NEVER;
+});
+
+/** Ends any subscription of the client, whatever its method: a stream that is not its own, or none, ends nothing. */
+const unsubscribe = returns<{ unsubscribed: boolean }>()({
+  params: z.object({
+    /** Empty counts as left out. */
+    streamId: optional(text("streamId")),
+    /** The name of the same ID in the answer of `stream.subscribe`. Only used without a `streamId`. */
+    subscriptionId: optional(text("subscriptionId")),
+  }),
+  errors: [],
+});
+
+/** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
+export type AttemptSummary = {
+  id: string;
+  bindingId: string;
+  bindingTarget: string;
+  bindingAccepted: string | null;
+  /** `complete` means that there is a result. */
+  execution: "complete" | "incomplete" | AttemptOutcome;
+  freshness: "current" | "stale";
+  /** Null without a result and a decision. */
+  review: Decision | "pending" | null;
+  receipt: Receipt | null;
+  /** The accepted attempt of its binding. */
+  published: boolean;
+  artifactDigest?: string;
+  manifestSchema?: 2;
+  primaryValue?: number | null;
+  primaryUnit?: string | null;
+  primaryLabel?: string;
+  reproducibility?: ReproducibilitySpec;
+  checks?: ResultManifestV2Check[];
+  verifications?: VerificationCheck[];
+  staleExplanation?: StaleExplanation;
+  reproducibilityVerifications?: ReproducibilityVerification[];
+  terminal?: AttemptTerminalRecord;
+  snapshot?: FrozenSnapshot;
+  sandbox?: SandboxReport;
+};
+
+/** The state of a project: the answer of `project.inspect` and `project.demo`, and a part of other answers. */
+export type ProjectSummary = {
+  projectId: string;
+  /** The default binding, which `target` and `accepted` belong to. */
+  bindingId: string;
+  /** How many events the journal has. */
+  sequence: number;
+  /** Empty before the first run. */
+  target: string;
+  accepted: string | null;
+  attempts: AttemptSummary[];
+};
+
+/** The oscillator also answers with its state. */
+export type SampleOpenResult = { projectId: string; root: string } & Partial<{
+  sequence: number;
+  summary: ProjectSummary;
+  sampleMarker: true;
+  /** The project had its runs already. */
+  alreadyInitialized: boolean;
+}>;
+
+export type JournalSubscribeResult = {
+  streamId: string;
+  projectId: string;
+  /** The first events after `afterSequence`. The others come as events of the stream. */
+  events: EventRecord[];
+  sequence: number;
+  hasMore: boolean;
+  nextAfter: number;
+  snapshot?: ProjectSummary;
+};
+
+export type JournalVerifyResult = {
+  ok: true;
+  projectId: string;
+  sequence: number;
+  objectsVerified: number;
+  totalBytes: number;
+  lastOpenMode: "incremental" | "rebuilt";
+  replayedIntoIndex: number;
+};
+
 /** One open project in `host.projects.list`. */
 export type HostProjectListItem = {
   projectId: string;
@@ -252,8 +370,7 @@ export type HostProjectsOpenResult = {
   projectId: string;
   root: string;
   sequence: number;
-  /** The same object as the result of `project.inspect`, typed when that method moves to the map. */
-  summary: Record<string, unknown>;
+  summary: ProjectSummary;
 };
 
 export type KeychainSetResult = { saved: true; envRef: string; status: KeychainStatus };
@@ -363,6 +480,22 @@ export type ExecRunLogs = {
   text: string;
 };
 
+/** The last log job of a project. */
+export type LogJob = {
+  id: string;
+  state: string;
+  pid: number;
+  /** The process that the worker has started, 0 until it is known. */
+  grandchild: number;
+  /** Counted at the end of the job. */
+  lines: number;
+};
+
+export type LogLines = { from: number; total: number; next: number; lines: string[] };
+
+/** The end of an output stream, which the host keeps outside the journal. `totalBytes` counts all of it. */
+export type StreamTail = { streamId: string; data: string; totalBytes: number };
+
 /** A committed result with what it was computed from and what was said about it since. */
 export type AttemptEvidence = {
   manifest: ResultManifest;
@@ -446,6 +579,94 @@ export const rpcMethods = {
     params: z.object({ projectId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_ACTIVE", "RECOVERY_REQUIRED"],
   }),
+  /** The items of all open projects. */
+  "host.inbox.list": returns<InboxState>()({ params: z.object({}), errors: ["RECOVERY_REQUIRED"] }),
+  /** The events of the answer's stream come after it. */
+  "host.inbox.subscribe": returns<InboxState & { streamId: string }>()({
+    params: z.object({}),
+    errors: ["RECOVERY_REQUIRED"],
+  }),
+  /** Makes the sample if it is not there yet, which can take minutes. */
+  "host.sample.open": returns<SampleOpenResult>()({
+    params: z.object({
+      kind: optional(sampleKind),
+      /** The stream ID of the `host.sample.progress` events for this client. Not `optional()`: a null was always refused. */
+      progressId: sampleProgressIdSchema.optional(),
+      /** Runs the oscillator again. */
+      rerun: optional(z.boolean({ error: "rerun must be a boolean" })),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "PROJECT_LOCKED",
+      "PROJECT_ID_CONFLICT",
+      "PROJECT_TOO_NEW",
+      "PROJECT_HAS_LINK",
+      "ATTEMPT_ACTIVE",
+      "ATTEMPT_UNCERTAIN",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "project.inspect": returns<ProjectSummary>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** Runs the oscillator in a project that is marked as its sample. */
+  "project.demo": returns<ProjectSummary>()({
+    params: z.object({ projectId }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_ACTIVE",
+      "ATTEMPT_UNCERTAIN",
+      "REVIEW_CONFLICT",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  /** One file with the journal and all objects, up to 64 MB. */
+  "project.export": returns<{ exported: string }>()({
+    localOnly: "Local only",
+    params: z.object({ projectId, dest: requiredText("dest path") }),
+    errors: ["PROJECT_NOT_OPEN", "RESOURCE_LIMIT_EXCEEDED", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  }),
+  /** A new directory with a copy of the project, which only `project.importDirectory` reads. */
+  "project.exportDirectory": returns<{ dest: string }>()({
+    localOnly: "Local only",
+    params: z.object({ projectId, dest: requiredText("dest path") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Makes a project directory from such a copy. It does not open the project. */
+  "project.importDirectory": returns<{ dest: string }>()({
+    localOnly: "Local only",
+    params: z.object({ src: requiredText("src path"), dest: requiredText("dest path") }),
+    errors: ["CORRUPT_STORE", "PROJECT_TOO_NEW"],
+  }),
+  /** The notebook trace that ships with the app. */
+  "project.notebook": returns<({ id: string } & ReturnType<typeof provenance>)[]>()({
+    params: z.object({}),
+    errors: [],
+  }),
+  /** The later pages and the new events come after the answer, in the order of the journal. */
+  "journal.subscribe": returns<JournalSubscribeResult>()({
+    params: z.object({
+      projectId,
+      /** How many events the client has. Left out or null, also for a NaN: none. */
+      afterSequence: optional(z.number({ error: "afterSequence must be a number" })),
+      includeSnapshot: optional(z.boolean({ error: "includeSnapshot must be a boolean" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** The decision that a request made, null if there is none: the client asks after it got no answer. */
+  "journal.receipt": returns<Receipt | null>()({
+    looksUpRequestId: true,
+    params: z.object({ projectId, requestId: z.custom<string>(identifier, { error: "Missing request ID" }) }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "journal.verify": returns<JournalVerifyResult>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  }),
+  "journal.unsubscribe": unsubscribe,
   "host.config.get": returns<HostConfig>()({ params: z.object({}), errors: [] }),
   /** The fields of the patch may also come flat, beside each other; the types only offer `patch`. */
   "host.config.update": returns<HostConfig>()({
@@ -637,6 +858,8 @@ export const rpcMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN"],
   }),
+  "harness.events.unsubscribe": unsubscribe,
+  "harness.wire.unsubscribe": unsubscribe,
   /** The one method that refuses unknown fields, as before the map. */
   "review.submit": returns<Receipt>()({
     params: bindingReviewCommandSchema,
@@ -760,6 +983,111 @@ export const rpcMethods = {
     params: z.object({ projectId, attemptId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
   }),
+  /** What the sandbox of this computer can enforce. */
+  "exec.sandbox.probe": returns<SandboxReport>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
+  /** Starts a job that only writes lines, for benchmarks. The host refuses a number outside its limits. */
+  "jobs.load": returns<LogJob>()({
+    params: z.object({
+      projectId,
+      /** Null counts as left out here and in `jobs.lines`: older CLIs send it for a text that is no number. */
+      count: optional(numeric("count")),
+      delay: optional(numeric("delay")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "jobs.status": returns<LogJob | null>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
+  "jobs.lines": returns<LogLines>()({
+    params: z.object({
+      projectId,
+      jobId,
+      from: optional(numeric("from")),
+      limit: optional(numeric("limit")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "jobs.cancel": returns<LogJob>()({ params: z.object({ projectId, jobId }), errors: ["PROJECT_NOT_OPEN"] }),
+  /** At most 500 entries. The host refuses a path that leads out of the project, also through a link. */
+  "workspace.files.list": returns<{ files: WorkspaceFileEntry[] }>()({
+    params: z.object({
+      projectId,
+      /** Empty means the project folder. */
+      dir: optional(text("dir")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "workspace.files.read": returns<WorkspaceFileContent>()({
+    params: z.object({ projectId, path: requiredText("File path") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "workspace.git.status": returns<WorkspaceGitStatus>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "workspace.diff.turn": returns<WorkspaceDiffResult>()({
+    params: z.object({
+      projectId,
+      /** Empty means all files. */
+      path: optional(text("path")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Starts the shell of the user. */
+  "terminal.open": returns<TerminalSessionInfo>()({
+    params: z.object({
+      projectId,
+      /** Empty means the project folder. */
+      cwd: optional(text("cwd")),
+      cols: optional(z.number({ error: "cols must be a number" })),
+      rows: optional(z.number({ error: "rows must be a number" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "terminal.list": returns<{ terminals: TerminalSessionInfo[] }>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Called for every key. */
+  "terminal.input": returns<{ accepted: boolean }>()({
+    params: z.object({ projectId, terminalId, data: text("data") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The answer has the size that the terminal got: the host keeps it inside its limits. */
+  "terminal.resize": returns<{ resized: boolean; cols: number; rows: number }>()({
+    params: z.object({
+      projectId,
+      terminalId,
+      cols: optional(numeric("cols")),
+      rows: optional(numeric("rows")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "terminal.close": returns<{ closed: boolean }>()({
+    params: z.object({ projectId, terminalId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The size and the generation are only there for one terminal. */
+  "terminal.subscribe": returns<
+    { streamId: string } & Pick<TerminalReplay, "buffer" | "seq"> & Partial<TerminalReplay>
+  >()({
+    params: z.object({
+      projectId,
+      /** Empty means all terminals of the project, from now on. */
+      terminalId: optional(text("terminalId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "terminal.unsubscribe": unsubscribe,
+  /** An unknown stream is empty. */
+  "stream.read": returns<StreamTail>()({
+    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The events have the `subscriptionId` as their stream ID: `streamId` is the output stream. */
+  "stream.subscribe": returns<StreamTail & { subscriptionId: string }>()({
+    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "stream.unsubscribe": unsubscribe,
   "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
     params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
     errors: ["PROJECT_NOT_OPEN"],
@@ -1029,7 +1357,7 @@ export function isRpcMethod(method: string): method is RpcMethod {
 
 /**
  * Checks the params of a request and returns them, or throws `INVALID_REQUEST`. `projectId` and `requestId` may come in
- * `meta` or in `params`; `meta` wins, and then the field in `params` is not looked at.
+ * `meta` or in `params`; `meta` wins, and then the field in `params` is not looked at. Only `looksUpRequestId` is different.
  */
 export function parseRpcParams<M extends RpcMethod>(
   method: M,
@@ -1046,7 +1374,7 @@ export function parseRpcParams<M extends RpcMethod>(
   const parsed = spec.params.safeParse({
     ...fields,
     projectId: meta?.projectId ?? fields.projectId,
-    requestId: meta?.requestId ?? fields.requestId,
+    requestId: spec.looksUpRequestId ? fields.requestId : (meta?.requestId ?? fields.requestId),
   });
   if (!parsed.success) {
     const { issues } = parsed.error;

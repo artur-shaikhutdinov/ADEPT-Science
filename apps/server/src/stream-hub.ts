@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import type { StreamTail } from "../../../packages/contracts/src/index.ts";
 
 export type StreamChunkEvent = {
   streamId: string;
@@ -124,7 +125,7 @@ export class StreamHub {
     }
   }
 
-  readTail(streamId: string, maxChars = 64 * 1024): { streamId: string; data: string; totalBytes: number } {
+  readTail(streamId: string, maxChars = 64 * 1024): StreamTail {
     const entry = this.getOrCreate(streamId);
     const limit = Math.max(1024, Math.min(MAX_TAIL_CHARS, maxChars));
     return {

@@ -730,7 +730,10 @@ export type RpcEvtFrame = {
  * result does. A frame announces the step that is starting; it is sent after the previous step's result is journaled.
  */
 export const SAMPLE_PROGRESS_TOPIC = "host.sample.progress";
-export const sampleProgressIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "Invalid progressId");
+const invalidProgressId = "progressId must be 1-64 characters of [A-Za-z0-9_-]";
+export const sampleProgressIdSchema = z
+  .string({ error: invalidProgressId })
+  .regex(/^[A-Za-z0-9_-]{1,64}$/, { error: invalidProgressId });
 export const sampleKindSchema = z.enum(["oscillator", "gallery", "manuscript"]);
 export const sampleProgressSchema = z
   .object({
@@ -1659,6 +1662,16 @@ export type WorkspaceFileEntry = {
   sizeBytes?: number;
 };
 
+export type WorkspaceFileContent = {
+  /** As the client sent it, with forward slashes. */
+  path: string;
+  content: string;
+  /** Of the whole file, like the digest, also when the content is cut off. */
+  sizeBytes: number;
+  digest: string;
+  truncated: boolean;
+};
+
 export type WorkspaceGitStatus = {
   isGitRepo: boolean;
   branch: string | null;
@@ -1687,6 +1700,16 @@ export type TerminalSessionInfo = {
   backend: "node-pty";
   state: "running" | "exited";
   exitCode: number | null;
+};
+
+/** What a terminal has shown until the event with this `seq`. */
+export type TerminalReplay = {
+  buffer: string;
+  seq: number;
+  ptyGeneration: number;
+  cols: number;
+  rows: number;
+  isReplay: true;
 };
 
 export type TerminalDataEvent = {
