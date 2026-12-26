@@ -2,7 +2,6 @@ import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import {
-  PERMISSION_RANK,
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type ClientOutboxEntry,
@@ -18,6 +17,7 @@ import {
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
+  type InboxState,
   type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
@@ -65,7 +65,15 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
-import { HostStateOrder } from "./lib/hostState.ts";
+import {
+  composerMode,
+  UNKNOWN_PERMISSION,
+  withChoice,
+  withoutHost,
+  withSettings,
+  type ComposerPermission,
+} from "./lib/composerPermission.ts";
+import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -215,12 +223,20 @@ function AppInner() {
       return null;
     }
   });
-  const applyProjectList = React.useCallback((list: HostProjectsListResult) => {
-    setProjects(list.projects ?? []);
-    setRecentProjects(list.recent ?? []);
-    setRestoreReport(list.restore ?? null);
-    setRegistryError(list.registryError ?? null);
-  }, []);
+  const [answers] = React.useState(() => new AnswerOrder());
+  const loadProjectList = React.useCallback(
+    async (client: WsTransportClient): Promise<HostProjectsListResult> => {
+      const asked = answers.ask();
+      const list = await client.request("host.projects.list");
+      if (!answers.takes("projects", asked)) return list;
+      setProjects(list.projects ?? []);
+      setRecentProjects(list.recent ?? []);
+      setRestoreReport(list.restore ?? null);
+      setRegistryError(list.registryError ?? null);
+      return list;
+    },
+    [answers],
+  );
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null);
   const [summary, setSummary] = React.useState<any>(null);
   const [graph, setGraph] = React.useState<GraphSnapshot | null>(null);
@@ -310,7 +326,8 @@ function AppInner() {
     return last?.speed || readSaved("adept.speed", "standard");
   });
   const [mode, setMode] = React.useState<ComposerMode>("research");
-  const [permissionMode, setPermissionMode] = React.useState<PermissionMode>("supervised");
+  const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
+  const permissionMode = composerMode(composerPermission);
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
   const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
@@ -436,12 +453,7 @@ function AppInner() {
       setHostConfig(cfg);
       if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
       setReviewerModelPin(cfg.reviewerModelPin ?? "");
-      setPermissionMode(prev => {
-        if (PERMISSION_RANK[prev] > PERMISSION_RANK[cfg.maxPermissionCeiling]) {
-          return cfg.maxPermissionCeiling;
-        }
-        return prev;
-      });
+      setComposerPermission(prev => withSettings(prev, cfg));
     },
     [hostOrder],
   );
@@ -511,6 +523,52 @@ function AppInner() {
   const terminalStreamSubIdRef = React.useRef<string | null>(null);
   const lastTermSeqRef = React.useRef<{ gen: number; seq: number }>({ gen: 0, seq: 0 });
   harnessesRef.current = harnesses;
+  const loadAgents = React.useCallback(
+    async (client: WsTransportClient) => {
+      const asked = answers.ask();
+      const { profiles } = await client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list");
+      if (!answers.takes("agents", asked)) return;
+      harnessesRef.current = profiles;
+      setHarnesses(profiles);
+    },
+    [answers],
+  );
+  const loadKeychain = React.useCallback(
+    async (client: WsTransportClient) => {
+      const asked = answers.ask();
+      const status = await client.request<KeychainStatus>("keychain.status");
+      if (answers.takes("keychain", asked)) setKeychainStatus(status);
+    },
+    [answers],
+  );
+  /** After the user has saved or deleted a key. */
+  const showKeychain = React.useCallback(
+    (status: KeychainStatus) => {
+      answers.changed("keychain");
+      setKeychainStatus(status);
+    },
+    [answers],
+  );
+  const loadDiagnostics = React.useCallback(
+    async (client: WsTransportClient) => {
+      const asked = answers.ask();
+      const { diagnostics } = await client.request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>(
+        "harness.diagnostics.list",
+      );
+      setDiagnosticsByProfile(prev =>
+        Object.fromEntries(answers.merge("diagnostic", asked, Object.entries(prev), Object.entries(diagnostics))),
+      );
+    },
+    [answers],
+  );
+  /** After a check of this agent has ended. */
+  const showDiagnostic = React.useCallback(
+    (profileId: string, diagnostic: HarnessDiagnosticRecord) => {
+      answers.changed(`diagnostic/${profileId}`);
+      setDiagnosticsByProfile(prev => ({ ...prev, [profileId]: diagnostic }));
+    },
+    [answers],
+  );
 
   const t = React.useCallback(
     (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v),
@@ -580,12 +638,11 @@ function AppInner() {
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
-    const [sum, gSnap, projList] = await Promise.all([
+    const [sum, gSnap] = await Promise.all([
       client.request("project.inspect", {}, { projectId }),
       client.request<GraphSnapshot>("graph.snapshot", {}, { projectId }),
-      client.request("host.projects.list"),
+      loadProjectList(client),
     ]);
-    applyProjectList(projList);
     // The user may have switched project meanwhile: a late reply must not show this project's results in that one.
     if (activeProjectRef.current !== projectId) return;
     setSummary(sum);
@@ -635,10 +692,10 @@ function AppInner() {
   const refreshInbox = React.useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
+    const { connection } = hostOrder;
     try {
-      const res = await client.request<{ items: InboxItem[] }>("host.inbox.list");
-      hostOrder.inboxCame();
-      setInbox(res?.items ?? []);
+      const now = await client.request<InboxState>("host.inbox.list");
+      if (hostOrder.takesInbox(now, connection)) setInbox(now.items);
     } catch {}
   }, []);
 
@@ -845,6 +902,7 @@ function AppInner() {
         setSummary(sub.snapshot);
         seqByProjectRef.current.set(projectId, sub.snapshot.sequence ?? sub.sequence ?? after);
       }
+      const asked = useAppStore.getState().askThreads();
       const [, , threadsRes] = await Promise.all([
         client.request("harness.events.subscribe", {}, { projectId }).then(keepStream, () => {}),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
@@ -853,8 +911,7 @@ function AppInner() {
         reconcileOutbox(projectId),
       ]);
       if (stale()) return;
-      const loadedThreads = threadsRes?.threads ?? [];
-      useAppStore.getState().setProjectThreads(projectId, loadedThreads);
+      const loadedThreads = useAppStore.getState().setLoadedThreads(projectId, asked, threadsRes?.threads ?? []);
       const curSlice = useAppStore.getState().getSlice(projectId);
       const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
       setStreamItems(curThread?.items ?? []);
@@ -900,8 +957,7 @@ function AppInner() {
     const { projectId, threadId } = approval;
     try {
       if (activeProjectRef.current !== projectId || (threadId && !showThread(projectId, threadId))) {
-        const list = await client.request("host.projects.list");
-        applyProjectList(list);
+        const list = await loadProjectList(client);
         if (!list.projects.some(p => p.projectId === projectId)) return;
         await selectProject(projectId);
         // The user chose another project while this one was loading.
@@ -1112,6 +1168,7 @@ function AppInner() {
           if (st !== "connected") {
             inboxLost();
             hostOrder.connectionLost();
+            setComposerPermission(withoutHost);
           }
           setConnectionError(st === "connected" ? "" : reason || "");
         });
@@ -1119,9 +1176,8 @@ function AppInner() {
         client.onEvent(ev => {
           if (!mounted) return;
           const payload = ev.payload as any;
-          if (ev.topic === "host.inbox") {
-            hostOrder.inboxCame();
-            setInbox(payload?.items ?? []);
+          if (ev.topic === "host.inbox" && payload) {
+            if (hostOrder.takesInbox(payload as InboxState)) setInbox(payload.items);
           } else if (ev.topic === "host.config.changed" && payload) {
             applyHostConfig(payload as HostConfig);
           } else if (ev.topic === "journal.event") {
@@ -1208,29 +1264,30 @@ function AppInner() {
 
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
-          const [inboxSub, catalog, nb, cfgSub, kcStatus, diagRes] = await Promise.all([
-            client.request<{ items: InboxItem[] }>("host.inbox.subscribe"),
-            client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"),
+          const [inboxSub, nb, cfgSub] = await Promise.all([
+            client.request<InboxState>("host.inbox.subscribe"),
             client.request("project.notebook").catch(() => []),
-            client.request<HostConfigSubscribeResult>("host.config.subscribe").catch(() => null),
-            client.request<KeychainStatus>("keychain.status").catch(() => null),
             client
-              .request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>("harness.diagnostics.list")
+              .request<HostConfigSubscribeResult>("host.config.subscribe")
+              .then(sub => {
+                // Now, not after the slower answers: until then the composer does not know the ceiling.
+                applyHostConfig(sub.config, connection);
+                return sub;
+              })
               .catch(() => null),
+            loadAgents(client),
+            loadKeychain(client).catch(() => {}),
+            loadDiagnostics(client).catch(() => {}),
           ]);
           if (!mounted) return;
-          if (hostOrder.takesFirstInbox(connection)) setInbox(inboxSub.items ?? []);
-          const profs = catalog.profiles ?? [];
-          setHarnesses(profs);
-          if (kcStatus) setKeychainStatus(kcStatus);
-          if (diagRes?.diagnostics) setDiagnosticsByProfile(diagRes.diagnostics);
+          if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);
+          const profs = harnessesRef.current;
 
           setHostConfigProblem(cfgSub?.configProblem ?? null);
 
           // Idempotent one-time migration of legacy localStorage reviewer/language prefs to HostConfig
           if (cfgSub?.config) {
-            let activeCfg = cfgSub.config;
-            if (!activeCfg.meta.migratedFromLocalStorageAt) {
+            if (!cfgSub.config.meta.migratedFromLocalStorageAt) {
               try {
                 const legacyRev = window.localStorage.getItem("adept.reviewerHarness");
                 const legacyPin = window.localStorage.getItem("adept.reviewerModelPin");
@@ -1242,21 +1299,18 @@ function AppInner() {
                       ...(legacyPin !== null ? { reviewerModelPin: legacyPin || null } : {}),
                     },
                   );
-                  if (mig?.config) activeCfg = mig.config;
+                  if (mig?.config) applyHostConfig(mig.config, connection);
                 }
                 window.localStorage.removeItem("adept.reviewerHarness");
                 window.localStorage.removeItem("adept.reviewerModelPin");
               } catch {}
             }
-            applyHostConfig(activeCfg, connection);
-            // Of the newest settings, which may have come during the wait, for example with a lower ceiling.
-            setPermissionMode((hostConfigRef.current ?? activeCfg).defaultPermissionMode);
-          } else if (profs.length > 1 && !profs.some(p => p.id === reviewerHarness)) {
-            setReviewerHarness(profs[1].id);
+          } else if (profs.length > 1) {
+            setReviewerHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[1].id));
           }
 
-          if (profs.length > 0 && !profs.some(p => p.id === selectedHarness)) {
-            setSelectedHarness(profs[0].id);
+          if (profs.length > 0) {
+            setSelectedHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[0].id));
           }
           setNotebook(nb ?? []);
 
@@ -1272,8 +1326,7 @@ function AppInner() {
             }
           }
           if (!targetProjectId) {
-            const list = await client.request("host.projects.list");
-            applyProjectList(list);
+            const list = await loadProjectList(client);
             targetProjectId = list.projects?.[0]?.projectId ?? null;
           }
           if (targetProjectId) {
@@ -2135,7 +2188,7 @@ function AppInner() {
     const client = clientRef.current;
     if (!client) return;
     try {
-      applyProjectList(await client.request("host.projects.list"));
+      await loadProjectList(client);
     } catch {
       // The next refresh picks the list up again.
     }
@@ -2194,13 +2247,14 @@ function AppInner() {
     seqByProjectRef.current.delete(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
     pendingSampleLoadsRef.current.delete(projectId);
-    const list = await client.request("host.projects.list").catch(() => null);
-    if (list) applyProjectList(list);
+    const list = await loadProjectList(client).catch(() => null);
     if (activeProjectRef.current !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
     if (next) {
       await selectProject(next);
     } else {
+      // It may still be loading.
+      projectLoadRef.current++;
       activeProjectRef.current = null;
       setActiveProjectId(null);
       setSummary(null);
@@ -2384,20 +2438,12 @@ function AppInner() {
   }, []);
 
   const handleRefreshKeychain = React.useCallback(() => {
-    void clientRef.current
-      ?.request<KeychainStatus>("keychain.status")
-      .then(setKeychainStatus)
-      .catch(() => {});
-  }, []);
+    if (clientRef.current) void loadKeychain(clientRef.current).catch(() => {});
+  }, [loadKeychain]);
 
   const handleRefreshDiagnostics = React.useCallback(() => {
-    void clientRef.current
-      ?.request<{ diagnostics: Record<string, HarnessDiagnosticRecord | null> }>("harness.diagnostics.list")
-      .then(res => {
-        if (res?.diagnostics) setDiagnosticsByProfile(res.diagnostics);
-      })
-      .catch(() => {});
-  }, []);
+    if (clientRef.current) void loadDiagnostics(clientRef.current).catch(() => {});
+  }, [loadDiagnostics]);
 
   const handleUpdateHostConfig = React.useCallback(
     async (patch: Record<string, unknown>) => {
@@ -2433,13 +2479,13 @@ function AppInner() {
         throw new Error("Secret writes require Desktop IPC or local CLI.");
       }
       const res = await window.adeptDesktop.setSecret(envRef, value);
-      if (res?.status) setKeychainStatus(res.status);
+      if (res?.status) showKeychain(res.status);
       else handleRefreshKeychain();
       handleProbeHarnesses();
       handleRefreshDiagnostics();
       return res;
     },
-    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain],
+    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain, showKeychain],
   );
 
   const handleDeleteSecret = React.useCallback(
@@ -2448,13 +2494,13 @@ function AppInner() {
         throw new Error("Secret deletion requires Desktop IPC or local CLI.");
       }
       const res = await window.adeptDesktop.deleteSecret(envRef);
-      if (res?.status) setKeychainStatus(res.status);
+      if (res?.status) showKeychain(res.status);
       else handleRefreshKeychain();
       handleProbeHarnesses();
       handleRefreshDiagnostics();
       return res;
     },
-    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain],
+    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain, showKeychain],
   );
 
   const handleRunConformance = React.useCallback(
@@ -2470,9 +2516,7 @@ function AppInner() {
       void client
         .request<{ diagnostic: HarnessDiagnosticRecord }>("harness.conformance.run", { profileId })
         .then(res => {
-          if (res?.diagnostic) {
-            setDiagnosticsByProfile(prev => ({ ...prev, [profileId]: res.diagnostic }));
-          }
+          if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
         })
         .catch(err => {
           const msg = (err as Error).message;
@@ -2499,9 +2543,7 @@ function AppInner() {
       void client
         .request<{ diagnostic: HarnessDiagnosticRecord }>("harness.live.probe", { profileId }, { projectId: pid })
         .then(res => {
-          if (res?.diagnostic) {
-            setDiagnosticsByProfile(prev => ({ ...prev, [profileId]: res.diagnostic }));
-          }
+          if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
         })
         .catch(err => setAlert((err as Error).message, pid))
         .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
@@ -2547,7 +2589,7 @@ function AppInner() {
       const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
-        applyProjectList(await client.request("host.projects.list"));
+        await loadProjectList(client);
         setNoticeBanner({
           projectId: null,
           text: t("welcome.sampleReadyBackground"),
@@ -2830,10 +2872,7 @@ function AppInner() {
             if (!client) return;
             void client
               .request("harness.profile.remove", { profileId })
-              .then(() => client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list"))
-              .then(catalog => {
-                setHarnesses(catalog.profiles ?? []);
-              })
+              .then(() => loadAgents(client))
               .catch(err => setAlert((err as Error).message));
           }}
           onSelectReviewerHarness={id => {
@@ -3188,7 +3227,7 @@ function AppInner() {
                   speed={speed}
                   mode={mode}
                   permissionMode={permissionMode}
-                  maxPermissionCeiling={hostConfig?.maxPermissionCeiling ?? "supervised"}
+                  maxPermissionCeiling={composerPermission.ceiling ?? "supervised"}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
                   agreePlanFirst={agreePlanFirst}
                   onToggleAgreePlanFirst={setAgreePlanFirst}
@@ -3245,9 +3284,7 @@ function AppInner() {
                     } catch {}
                   }}
                   onChangeMode={setMode}
-                  onChangePermissionMode={p => {
-                    setPermissionMode(p);
-                  }}
+                  onChangePermissionMode={p => setComposerPermission(prev => withChoice(prev, p))}
                   onChangePrompt={setPrompt}
                   onStashDraft={() => {
                     const pid = activeProjectRef.current;
@@ -3725,8 +3762,7 @@ function AppInner() {
               tier: "experimental",
             },
           });
-          const catalog = await client.request<{ profiles: HarnessProfile[] }>("harness.catalog.list");
-          setHarnesses(catalog.profiles ?? []);
+          await loadAgents(client);
           setEditingAcpProfile(null);
         }}
       />

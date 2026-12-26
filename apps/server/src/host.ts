@@ -35,6 +35,7 @@ import {
   type HostRestoreReport,
   type HostRestoreSkip,
   type InboxItem,
+  type InboxState,
   type NormalizedTurnEvent,
   type PermissionMode,
   type ComparisonAttemptSide,
@@ -245,7 +246,10 @@ export class HostServer {
   private readonly modelCache: ModelCache = new Map();
   private readonly projects = new Map<string, ProjectRuntime>();
   private readonly rootToId = new Map<string, string>();
-  private readonly inboxSubs = new Map<string, (items: InboxItem[]) => void>();
+  private readonly inboxSubs = new Map<string, (inbox: InboxState) => void>();
+  private inboxRevision = 0;
+  /** The items of `inboxRevision`, as they are sent. */
+  private inboxContent = "";
   private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
@@ -669,12 +673,26 @@ export class HostServer {
     return items;
   }
 
+  /**
+   * The inbox for a client. Not every change of it comes with a broadcast, so the revision does not count changes: each
+   * read compares the items with those of the last one. Both happen in one step, so a later state never has a lower one.
+   */
+  private readInbox(): InboxState {
+    const items = this.listInbox();
+    const content = JSON.stringify(items);
+    if (content !== this.inboxContent) {
+      this.inboxContent = content;
+      this.inboxRevision++;
+    }
+    return { revision: this.inboxRevision, items };
+  }
+
   private broadcastInbox() {
     if (this.inboxSubs.size === 0) return;
-    const items = this.listInbox();
+    const inbox = this.readInbox();
     for (const fn of this.inboxSubs.values()) {
       try {
-        fn(items);
+        fn(inbox);
       } catch {
         // A subscriber that throws must not stop the others; it gets the next inbox update.
       }
@@ -924,7 +942,7 @@ export class HostServer {
     setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
     restoreReport: () => this.restoreReport,
     registryError: () => this.registry.error,
-    listInbox: () => this.listInbox(),
+    readInbox: () => this.readInbox(),
     inboxSubs: this.inboxSubs,
     resolveAppAsset,
   });

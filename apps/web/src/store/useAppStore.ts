@@ -3,6 +3,7 @@ import type { ProposedPlan, ResearchThread, ThreadMessageItem } from "../../../.
 import type { DrawerTab } from "../components/BottomDrawer.tsx";
 import type { InspectorTab } from "../components/RightInspector.tsx";
 import type { SettingsTab } from "../components/SettingsView.tsx";
+import { AnswerOrder } from "../lib/hostState.ts";
 
 export type ProjectUiSlice = {
   threads: ResearchThread[];
@@ -86,7 +87,12 @@ type AppUiState = {
   setThreadSearchQuery: (q: string) => void;
 
   getSlice: (projectId: string | null) => ProjectUiSlice;
+  /** After a change of the user. What it changes is newer than a list that is being loaded. */
   setProjectThreads: (projectId: string, threads: ResearchThread[], activeThreadId?: string | null) => void;
+  /** Call this when `thread.list` is sent; the number is for `setLoadedThreads`. */
+  askThreads: () => number;
+  /** Shows the answer of `thread.list`, but keeps the chats that changed since it was asked for. Returns what it shows. */
+  setLoadedThreads: (projectId: string, asked: number, answer: ResearchThread[]) => ResearchThread[];
   setActiveThreadId: (projectId: string, threadId: string | null) => void;
   updateActiveThreadItems: (
     projectId: string,
@@ -104,6 +110,38 @@ type AppUiState = {
   upsertPlan: (projectId: string, plan: ProposedPlan) => void;
   setUndoArchived: (projectId: string, info: ProjectUiSlice["undoArchived"]) => void;
 };
+
+/** The project with these chats. Without `activeThreadId` the active one stays, if it is among them. */
+function withThreads(
+  s: AppUiState,
+  projectId: string,
+  threads: ResearchThread[],
+  activeThreadId?: string | null,
+): Pick<AppUiState, "byProject"> {
+  const prev = s.byProject[projectId] ?? emptySlice();
+  const savedMap = loadActiveThreadMap();
+  const savedTid = savedMap[projectId];
+  let nextActive: string | null;
+  if (activeThreadId !== undefined) {
+    nextActive = activeThreadId;
+  } else if (prev.activeThreadId && threads.some(t => t.threadId === prev.activeThreadId)) {
+    nextActive = prev.activeThreadId;
+  } else if (savedTid && threads.some(t => t.threadId === savedTid)) {
+    nextActive = savedTid;
+  } else {
+    nextActive = pickDefaultThreadId(threads);
+  }
+  saveActiveThreadId(projectId, nextActive);
+  return {
+    byProject: {
+      ...s.byProject,
+      [projectId]: { ...prev, threads, activeThreadId: nextActive },
+    },
+  };
+}
+
+const threadOrder = new AnswerOrder();
+const byThreadId = (threads: ResearchThread[]) => new Map(threads.map(th => [th.threadId, th]));
 
 export const useAppStore = create<AppUiState>((set, get) => ({
   leftRailOpen: true,
@@ -136,29 +174,22 @@ export const useAppStore = create<AppUiState>((set, get) => ({
     return get().byProject[projectId] ?? emptySlice();
   },
 
-  setProjectThreads: (projectId, threads, activeThreadId) =>
-    set(s => {
-      const prev = s.byProject[projectId] ?? emptySlice();
-      const savedMap = loadActiveThreadMap();
-      const savedTid = savedMap[projectId];
-      let nextActive: string | null;
-      if (activeThreadId !== undefined) {
-        nextActive = activeThreadId;
-      } else if (prev.activeThreadId && threads.some(t => t.threadId === prev.activeThreadId)) {
-        nextActive = prev.activeThreadId;
-      } else if (savedTid && threads.some(t => t.threadId === savedTid)) {
-        nextActive = savedTid;
-      } else {
-        nextActive = pickDefaultThreadId(threads);
-      }
-      saveActiveThreadId(projectId, nextActive);
-      return {
-        byProject: {
-          ...s.byProject,
-          [projectId]: { ...prev, threads, activeThreadId: nextActive },
-        },
-      };
-    }),
+  setProjectThreads: (projectId, threads, activeThreadId) => {
+    const before = byThreadId(get().getSlice(projectId).threads);
+    const after = byThreadId(threads);
+    for (const id of new Set([...before.keys(), ...after.keys()]))
+      if (before.get(id) !== after.get(id)) threadOrder.changed(`${projectId}/${id}`);
+    set(s => withThreads(s, projectId, threads, activeThreadId));
+  },
+
+  askThreads: () => threadOrder.ask(),
+
+  setLoadedThreads: (projectId, asked, answer) => {
+    const shown = byThreadId(get().getSlice(projectId).threads);
+    const threads = threadOrder.merge(projectId, asked, shown, byThreadId(answer)).map(([, th]) => th);
+    set(s => withThreads(s, projectId, threads));
+    return threads;
+  },
 
   setActiveThreadId: (projectId, threadId) =>
     set(s => {
@@ -178,6 +209,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
       const prev = s.byProject[projectId] ?? emptySlice();
       const tid = prev.activeThreadId ?? prev.threads[0]?.threadId ?? null;
       if (!tid) return s;
+      threadOrder.changed(`${projectId}/${tid}`);
       const nextThreads = prev.threads.map(th => {
         if (th.threadId !== tid) return th;
         result = updater(th.items);
@@ -202,6 +234,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
         result = updater([]);
         return s;
       }
+      threadOrder.changed(`${projectId}/${threadId}`);
       const nextThreads = prev.threads.map(th => {
         if (th.threadId !== threadId) return th;
         result = updater(th.items);

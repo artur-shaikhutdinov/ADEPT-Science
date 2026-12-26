@@ -436,7 +436,7 @@ test("host.inbox.*: the items of all projects, and an event with all of them aft
   });
   const raw = await rawClient(t, hostDir);
   const list = await raw.ok("host.inbox.list");
-  assert.deepEqual(Object.keys(list), ["items"]);
+  assert.deepEqual(Object.keys(list), ["revision", "items"]);
   assert.ok(list.items.length > 0);
   const { streamId, ...first } = await raw.ok("host.inbox.subscribe");
   assert.deepEqual(first, list);
@@ -446,17 +446,75 @@ test("host.inbox.*: the items of all projects, and an event with all of them aft
   await raw.upTo(before + 1);
   const now = await raw.ok("host.inbox.list");
   assert.equal(now.items.length, list.items.length - 1);
+  assert.equal(now.revision, list.revision + 1);
   // One for the journal event, one from harness.plan.reject itself.
   const events = raw.frames.slice(before).filter(f => f.kind === "evt");
   assert.ok(events.length > 0);
-  for (const event of events)
-    assert.deepEqual(event, { kind: "evt", streamId, topic: "host.inbox", payload: { items: now.items } });
+  for (const event of events) assert.deepEqual(event, { kind: "evt", streamId, topic: "host.inbox", payload: now });
 
   assert.deepEqual(await raw.ok("journal.unsubscribe", { streamId }, meta), { unsubscribed: true });
   const ended = raw.frames.length;
   await call("harness.plan.reject", { planId: "p1" });
   await raw.ok("host.ping");
   assert.equal(raw.frames.length, ended + 1, "only the answer to the ping");
+});
+
+test("host.inbox.*: other items always have a higher revision, also after a change that the host was not told of", async t => {
+  const { base, hostDir, send } = await projectHost(t, project => {
+    seedTurn(project);
+    seedPlans(project);
+  });
+  const raw = await rawClient(t, hostDir);
+  await raw.ok("host.inbox.subscribe");
+  const list = () => raw.ok("host.inbox.list");
+  const start = await list();
+  assert.deepEqual(await list(), start, "nothing changed, so the revision is the same");
+
+  // A change without an event of the inbox: the next read finds it, whoever asks.
+  const frames = raw.frames.length;
+  const mock = t.mock.method(Project.prototype, "pendingInboxItems", () => []);
+  const { client: ws } = await HostClient.connect({ hostDir, transport: "ws" });
+  t.after(() => ws.close());
+  const { streamId, ...first } = await ws.request<RpcResult>("host.inbox.subscribe");
+  assert.ok(streamId);
+  assert.deepEqual(first, { revision: start.revision + 1, items: [] });
+  assert.deepEqual(await list(), first, "all clients get the same revision");
+  mock.mock.restore();
+  assert.deepEqual(await list(), { revision: start.revision + 2, items: start.items }, "never a used one again");
+  assert.equal(raw.frames.length, frames + 2, "only the two answers");
+
+  // Projects that come and go change it too.
+  const root = path.join(base, "second");
+  const second = new Project(root);
+  seedTurn(second);
+  seedPlans(second);
+  second.close();
+  const { projectId } = await send("host.projects.open", { root });
+  const both = await list();
+  assert.equal(both.items.length, 2 * start.items.length);
+  await send("host.projects.close", { projectId });
+  assert.deepEqual(await list(), { revision: both.revision + 1, items: start.items });
+  // The order in which this client got them, events and answers.
+  const seen = raw.frames.flatMap(f => (f.kind === "evt" ? [(f.payload as RpcResult).revision] : []));
+  assert.deepEqual(seen, [both.revision, both.revision + 1]);
+});
+
+test("host.inbox.list: an answer that comes after a newer event has a lower revision", async t => {
+  const { hostDir, meta } = await projectHost(t, project => {
+    seedTurn(project);
+    seedPlans(project);
+  });
+  const raw = await rawClient(t, hostDir);
+  await raw.ok("host.inbox.subscribe");
+  const start = raw.frames.length;
+  const [list] = await raw.inOnePiece(() =>
+    Promise.all([raw.ok("host.inbox.list"), raw.ok("harness.plan.reject", { planId: "p0" }, meta)]),
+  );
+  const [first] = raw.frames.slice(start);
+  assert.ok(first.kind === "evt", "the event comes first");
+  const event = first.payload as RpcResult;
+  assert.equal(event.items.length, list.items.length - 1);
+  assert.ok(event.revision > list.revision);
 });
 
 test("*.unsubscribe: every name ends any subscription of this client, by streamId or subscriptionId", async t => {
@@ -833,7 +891,7 @@ test("*.subscribe: every event since the listener was added comes after the answ
         if (f.kind === "res") return "answer";
         assert.equal(f.streamId, streamId);
         const payload = f.payload as RpcResult;
-        return (method === "host.inbox.subscribe" ? payload.items : payload)[0];
+        return payload[0];
       }),
       ["answer", 1, 2, 3, 4, 5],
       method,
