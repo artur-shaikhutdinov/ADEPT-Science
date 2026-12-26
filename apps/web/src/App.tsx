@@ -66,6 +66,7 @@ import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
+  composerCeiling,
   composerMode,
   UNKNOWN_PERMISSION,
   withChoice,
@@ -3235,7 +3236,7 @@ function AppInner() {
                   speed={speed}
                   mode={mode}
                   permissionMode={permissionMode}
-                  maxPermissionCeiling={composerPermission.ceiling ?? "supervised"}
+                  maxPermissionCeiling={composerCeiling(composerPermission)}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
                   agreePlanFirst={agreePlanFirst}
                   onToggleAgreePlanFirst={setAgreePlanFirst}

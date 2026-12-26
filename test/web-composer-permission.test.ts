@@ -1,15 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  composerCeiling,
   composerMode,
   UNKNOWN_PERMISSION,
   withChoice,
   withoutHost,
   withSettings,
+  type ComposerPermission,
 } from "../apps/web/src/lib/composerPermission.ts";
 import { PERMISSION_RANK, type HostConfig, type PermissionMode } from "../packages/contracts/src/index.ts";
 
-// The permission mode of the composer over reconnects and changes of the settings (follow-up of #138).
+// The permission mode of the composer over reconnects and changes of the settings (follow-up of #138 and #142).
 
 const settings = (
   maxPermissionCeiling: PermissionMode,
@@ -37,16 +39,51 @@ test("a reconnect keeps the choice of the user, higher or lower than the default
   }
 });
 
-test("a new default does not change the mode, whether the user chose one or not", () => {
-  assert.equal(composerMode(withSettings(started, settings("auto", "auto"))), "auto-edit", "connected");
-  assert.equal(composerMode(withSettings(withoutHost(started), settings("auto", "auto"))), "auto-edit", "reconnected");
-  assert.equal(composerMode(withSettings(withoutHost(started), settings("auto", "supervised"))), "auto-edit");
+test("until the user chooses, the mode follows a new default, up and down", () => {
+  for (const known of [started, withoutHost(started)]) {
+    for (const mode of ["supervised", "auto-edit", "auto"] as const)
+      assert.equal(composerMode(withSettings(known, settings("auto", mode))), mode);
+  }
+  // The host lowers the default together with the ceiling, and does not raise it with the ceiling.
+  const lowered = withSettings(started, settings("supervised", "supervised"));
+  assert.equal(composerMode(lowered), "supervised");
+  assert.equal(composerMode(withSettings(lowered, settings("full", "supervised"))), "supervised");
+  assert.equal(composerMode(withSettings(lowered, settings("full", "auto"))), "auto", "changed by the user");
+});
+
+test("after a choice of the user a new default does not count", () => {
+  // Also a choice of what the default is now, and one that the ceiling limits.
+  for (const [mode, expected] of [
+    ["supervised", "supervised"],
+    ["auto-edit", "auto-edit"],
+    ["full", "auto"],
+  ] as const) {
+    const chosen = withChoice(started, mode);
+    for (const known of [chosen, withoutHost(chosen)]) {
+      for (const standard of ["supervised", "auto-edit", "auto"] as const)
+        assert.equal(composerMode(withSettings(known, settings("auto", standard))), expected);
+    }
+  }
+});
+
+test("a choice that could not count does not end following the default", () => {
+  const lost = withChoice(withoutHost(started), "supervised");
+  assert.equal(composerMode(withSettings(lost, settings("auto", "auto"))), "auto");
+});
+
+test("full stays over a reconnect as long as the ceiling allows it", () => {
+  const full = withChoice(withSettings(started, settings("full", "supervised")), "full");
+  assert.equal(composerMode(full), "full");
+  assert.equal(composerMode(withSettings(withoutHost(full), settings("full", "supervised"))), "full");
+  assert.equal(composerMode(withSettings(withoutHost(full), settings("auto", "supervised"))), "auto");
 });
 
 test("while the ceiling is not known the mode is supervised", () => {
   const lost = withoutHost(withChoice(started, "auto"));
   assert.equal(composerMode(lost), "supervised");
   // The picker offers nothing higher then, and a choice that comes anyway does not count.
+  assert.equal(composerCeiling(lost), "supervised");
+  assert.equal(composerCeiling(started), "auto");
   assert.deepEqual(withChoice(lost, "auto-edit"), lost);
   assert.equal(composerMode(withSettings(lost, settings("auto-edit", "supervised"))), "auto-edit", "lowered meanwhile");
 });
@@ -68,22 +105,38 @@ test("a choice above the ceiling does not wait for the ceiling to be raised", ()
   assert.equal(composerMode(withSettings(full, settings("full", "auto-edit"))), "auto");
 });
 
-test("no order of settings, losses and choices gives a mode above the ceiling", () => {
+test("in every state that can be reached: the ceiling holds, and only the user or a followed default raises the mode", () => {
   const modes: PermissionMode[] = ["supervised", "auto-edit", "auto", "full"];
-  const steps = [
-    ...modes.map(m => ({ ceiling: m, next: (p: typeof started) => withSettings(p, settings(m, "auto")) })),
-    ...modes.map(m => ({ ceiling: undefined, next: (p: typeof started) => withChoice(p, m) })),
-    { ceiling: null, next: withoutHost },
+  const defaults = ["supervised", "auto-edit", "auto"] as const;
+  type Settings = ReturnType<typeof settings>;
+  type Step = { choose?: PermissionMode; get?: Settings; lose?: true };
+  const steps: Step[] = [
+    ...modes.flatMap(ceiling => defaults.map(standard => ({ get: settings(ceiling, standard) }))),
+    ...modes.map(choose => ({ choose })),
+    { lose: true },
   ];
-  // Every state that can be reached, with the ceiling as the host said it last.
-  const seen = new Map<string, true>();
-  const visit = (state: typeof started, ceiling: PermissionMode | null) => {
-    const key = JSON.stringify([state, ceiling]);
+  const lowest = (...of: PermissionMode[]) => of.reduce((a, b) => (PERMISSION_RANK[b] < PERMISSION_RANK[a] ? b : a));
+  const next = (state: ComposerPermission, { choose, get }: Step) =>
+    choose ? withChoice(state, choose) : get ? withSettings(state, get) : withoutHost(state);
+  // With each state: the settings as the host said them last on this connection, and the highest mode that is allowed by
+  // the last choice and by every ceiling since. Null for the latter: the user has not chosen.
+  const seen = new Set<string>();
+  const visit = (state: ComposerPermission, now: Settings | null, choice: PermissionMode | null) => {
+    const key = JSON.stringify([state, now, choice]);
     if (seen.has(key)) return;
-    seen.set(key, true);
-    assert.ok(PERMISSION_RANK[composerMode(state)] <= PERMISSION_RANK[ceiling ?? "supervised"], key);
-    for (const step of steps) visit(step.next(state), step.ceiling === undefined ? ceiling : step.ceiling);
+    seen.add(key);
+    const expected = now ? lowest(choice ?? now.defaultPermissionMode, now.maxPermissionCeiling) : "supervised";
+    assert.equal(composerMode(state), expected, key);
+    assert.equal(composerCeiling(state), now?.maxPermissionCeiling ?? "supervised", key);
+    for (const step of steps) {
+      const { choose, get, lose } = step;
+      const after = get ?? (lose ? null : now);
+      const kept = choose && now ? choose : choice;
+      visit(next(state, step), after, kept && after ? lowest(kept, after.maxPermissionCeiling) : kept);
+    }
   };
-  visit(UNKNOWN_PERMISSION, null);
-  assert.ok(seen.size > 10);
+  visit(UNKNOWN_PERMISSION, null, null);
+  // Without a connection: no choice, or one of the 4 modes. With one, for each of the 3 defaults: no choice (4 ceilings),
+  // or one up to the ceiling (1 + 2 + 3 + 4).
+  assert.equal(seen.size, 5 + 3 * (4 + 10));
 });
