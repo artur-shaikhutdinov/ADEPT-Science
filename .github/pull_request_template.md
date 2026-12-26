@@ -18,6 +18,7 @@ None
 - [ ] `pnpm typecheck`
 - [ ] `pnpm build`
 - [ ] `pnpm test`
+- [ ] `pnpm test:stories`
 - [ ] `pnpm test:v02`
 - [ ] `pnpm test:v03`
 - [ ] `pnpm test:v04`

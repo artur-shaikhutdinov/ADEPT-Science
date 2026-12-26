@@ -12,7 +12,9 @@ review will hold you to. Start with the **Quickstart** and **Architecture** sect
 - **Python 3** with `science/requirements.txt`.
 - **Windows only:** a Rust toolchain for the sandbox helper (`pnpm build:win-sandbox`).
 - **Linux only:** `bubblewrap` for the sandbox tests, and `xvfb` (plus `dbus-x11`, `gnome-keyring` and
-  `libsecret-tools` for the keychain tests) for the Electron suites. CI installs the same packages.
+  `libsecret-tools` for the keychain tests) for the Electron suites. CI installs the same packages. In Linux
+  containers, Electron refuses to launch as `root` unless `--no-sandbox` is passed; prefer running Electron suites as a
+  non-root user under `xvfb-run -a`.
 - **Linux memory and process caps** (`test/execution-sandbox-cgroup.test.ts`) need a systemd user manager with the
   `memory` and `pids` controllers delegated (the default on current systemd, including WSL2 with systemd). A
   desktop or ssh login session has one; a CI runner or a container usually does not. Without it the tests are
@@ -37,6 +39,7 @@ pnpm lint           # oxlint, see "Lint rules" below
 pnpm typecheck
 pnpm build
 pnpm test           # unit and integration tests
+pnpm test:stories   # User Story (US-xxx) traceability and coverage matrix
 pnpm test:v02       # V-02 OS sandbox and frozen snapshot
 pnpm test:v03       # V-03 host control plane and harness conformance
 pnpm test:v04       # V-04 research graph, SymPy/SciPy/Pint and review
@@ -88,9 +91,12 @@ retry it until it passes and stay silent.
 
 - One focused change per pull request, against `main`. Pull requests are squash-merged, so the title becomes the
   commit message: use the conventional form (`fix(server): …`, `feat(web): …`, `docs: …`, `chore: …`).
+- Use the checklist in `.github/pull_request_template.md`; `.github/CODEOWNERS` automatically assigns review ownership.
 - Link the issue. Write `Closes #N` only when this pull request completes #N: GitHub closes the issue on merge.
 - Describe what changed, why, how you tested it, and anything a user will notice (a **User-visible changes** section).
-- Add a test that fails without your change for every bug fix, and tests for new behaviour.
+- Add a test that fails without your change for every bug fix, and tests for new behaviour. When implementing or
+  expanding a User Story, tag the covering test with its `US-xxx` ID and update the status column in `README.md`
+  `# User Stories` so `pnpm test:stories` stays green.
 - Dependencies: CI installs with `pnpm install --frozen-lockfile`, so a new or updated dependency must come with its
   `pnpm-lock.yaml` change in the same pull request. Add dependencies only when they are needed.
 - Never commit secrets, tokens, or `release/` workstation probe output.
@@ -108,9 +114,10 @@ These come from the architecture decisions; a pull request that breaks one will 
   writer per project.
 - **Localization:** every user-facing string goes into both `apps/web/src/i18n/en.json` and `ru.json`, never an inline
   `locale === "ru"` check.
-- **README:** the `# User Stories` section of `README.md` stays intact. Update the milestone row of the status table in
-  the same pull request: add the PR number and a short note on what it delivers, with `closes #N` for the issues it
-  closes. The squash commit SHA is not known before the merge, so leave it out.
+- **README:** the `# User Stories` section of `README.md` stays intact (keep its `Implemented` / `Partial` / `Planned`
+  status column in sync with `pnpm test:stories`). Update the milestone row of the status table in the same pull
+  request: add the PR number and a short note on what it delivers, with `closes #N` for the issues it closes. The
+  squash commit SHA is not known before the merge, so leave it out.
 - **Docs:** architecture and slice reports are kept in English and Russian. If your change affects one, say so in the
   pull request.
 
