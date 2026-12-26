@@ -2541,14 +2541,22 @@ function AppInner() {
       if (!client || !pid) return;
       setRunningDiagnosticId(profileId);
       void client
-        .request<{ diagnostic: HarnessDiagnosticRecord }>("harness.live.probe", { profileId }, { projectId: pid })
+        .request<{ diagnostic: HarnessDiagnosticRecord | null }>(
+          "harness.live.probe",
+          { profileId },
+          { projectId: pid },
+        )
         .then(res => {
           if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
         })
-        .catch(err => setAlert((err as Error).message, pid))
+        .catch(err => {
+          setAlert((err as Error).message, pid);
+          // A probe without an answer is recorded too.
+          handleRefreshDiagnostics();
+        })
         .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
     },
-    [setAlert],
+    [setAlert, handleRefreshDiagnostics],
   );
 
   const handleResetModelHealth = React.useCallback(

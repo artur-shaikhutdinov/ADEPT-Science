@@ -445,11 +445,21 @@ test("harness.live.probe: one supervised turn in the name of the client, and wha
   assert.equal(timers.running(), 1);
   timers.fire();
   assert.deepEqual(await slow, ["SERVICE_ERROR", "Live probe timed out (45s)"]);
+  // The agent was asked and did not answer. Everything else of the record stays.
+  const timedOut = (await diagnostics())[profileId];
+  assert.deepEqual(timedOut, {
+    ...recorded[profileId],
+    liveVerified: false,
+    liveModel: timedOut.liveModel,
+    liveError: "Live probe timed out (45s)",
+    liveAt: timedOut.liveAt,
+  });
+  const recordedLast = await diagnostics();
   starts.mock.mockImplementation((async () => {
     throw new Error("Does not start");
   }) as never);
   assert.deepEqual(await refused("harness.live.probe", { profileId }, projectId), ["SERVICE_ERROR", "Does not start"]);
-  assert.deepEqual(await diagnostics(), recorded);
+  assert.deepEqual(await diagnostics(), recordedLast);
 });
 
 /** The process IDs of the agents that start from now on. */
@@ -521,6 +531,8 @@ test("harness.live.probe: the agent has ended when the answer comes, however the
   for (const [index, [label, directiveOfCase, run, answer, turn]] of cases.entries()) {
     directive = directiveOfCase;
     assert.deepEqual(await run(), answer, label);
+    const { liveVerified, liveError } = (await diagnostics())[profileId];
+    if (answer === timedOut) assert.deepEqual([liveVerified, liveError], [false, timedOut[1]], label);
     assert.equal(pids.length, index + 1, label);
     assert.equal(isProcessAlive(pids[index]), false, label);
     assert.equal(open(), undefined, label);
@@ -544,9 +556,67 @@ test("harness.live.probe: the agent has ended when the answer comes, however the
   assert.match(String(reported.mock.calls.at(-1)?.arguments[0]), /live probe could not be closed: Not closed/);
 });
 
-test("close() during a live probe: its agent ends first", async t => {
-  const { root, server, projectId, harness, call, register } = await profilesHost(t);
+test("harness.live.probe: nothing is recorded for an agent that was removed or replaced meanwhile", async t => {
+  const { server, projectId, harness, call, refused, register, diagnostics } = await profilesHost(t);
+  const id = "acp:mine";
+  await register(id);
+  t.mock.method(harness, "startSession", (async () => ({ sessionId: "s9" })) as never);
+  let answer = (_turn: object) => {};
+  const sends = t.mock.method(harness, "sendTurn", (() => new Promise(resolve => (answer = resolve))) as never);
+  const timers = timersOf(t, 45_000);
+  const good = { outcome: "completed", text: "OK" };
+  const store = (server as unknown as { diagnostics: HarnessDiagnosticsStore }).diagnostics;
+  const records = t.mock.method(store, "recordLive");
+
+  for (const again of [false, true]) {
+    for (const timeout of [false, true]) {
+      const label = `${again ? "replaced" : "removed"}, ${timeout ? "no answer" : "an answer"}`;
+      await register(id);
+      const turns = sends.mock.callCount();
+      const params = { profileId: id };
+      const probe = timeout
+        ? refused("harness.live.probe", params, projectId)
+        : call("harness.live.probe", params, projectId);
+      await until("the turn starts", () => sends.mock.callCount() > turns);
+      await call("harness.profile.remove", params);
+      if (again) await register(id, { name: "Another" });
+      const before = await diagnostics();
+      if (timeout) timers.fire();
+      else answer(good);
+      if (timeout) assert.deepEqual(await probe, ["SERVICE_ERROR", "Live probe timed out (45s)"], label);
+      else {
+        const { verified, diagnostic } = (await probe) as RpcResult;
+        assert.deepEqual([verified, diagnostic], [true, null], label);
+      }
+      assert.equal(records.mock.callCount(), 0, label);
+      assert.deepEqual(await diagnostics(), before, label);
+    }
+  }
+});
+
+test("harness.live.probe: its project does not close while the agent is asked", async t => {
+  const { projectId, harness, call, refused, register, diagnostics } = await profilesHost(t);
   const { id: profileId } = await register("acp:mine");
+  const { sendTurn } = harness;
+  t.mock.method(harness, "sendTurn", ((input: Parameters<typeof sendTurn>[0]) =>
+    sendTurn.call(harness, { ...input, prompt: "[SLOW]" })) as never);
+  const timers = timersOf(t, 45_000);
+  const probe = refused("harness.live.probe", { profileId }, projectId);
+  await until("the turn starts", () => harness.hasActiveTurns() && timers.running() === 1);
+  const [code] = await refused("host.projects.close", { projectId });
+  assert.equal(code, "ATTEMPT_ACTIVE");
+  timers.fire();
+  assert.deepEqual(await probe, ["SERVICE_ERROR", "Live probe timed out (45s)"]);
+  assert.equal((await diagnostics())[profileId].liveVerified, false);
+  assert.deepEqual(await call("host.projects.close", { projectId }), { closed: projectId });
+});
+
+test("close() during a live probe: its agent ends first, and nothing is recorded", async t => {
+  const { base, root, server, projectId, harness, call, register, diagnostics } = await profilesHost(t);
+  const { id: profileId } = await register("acp:mine");
+  await call("harness.live.probe", { profileId }, projectId);
+  const recorded = (await diagnostics())[profileId];
+  assert.equal(recorded.liveVerified, true);
   const pids = agentPids(t);
   const { sendTurn } = harness;
   t.mock.method(harness, "sendTurn", ((input: Parameters<typeof sendTurn>[0]) =>
@@ -556,6 +626,8 @@ test("close() during a live probe: its agent ends first", async t => {
   await server.close();
   assert.equal(isProcessAlive(pids[0]), false);
   await answer;
+  const { records } = JSON.parse(fs.readFileSync(path.join(base, "host", "harness-diagnostics.json"), "utf8"));
+  assert.deepEqual([records[profileId].liveVerified, records[profileId].liveAt], [true, recorded.liveAt]);
   const project = new Project(root);
   const last = project.events.at(-1)!;
   project.close();

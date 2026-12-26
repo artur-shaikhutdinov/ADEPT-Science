@@ -328,6 +328,7 @@ export class HostServer {
       diagnostics: this.diagnostics,
       modelHealth: this.modelHealth,
       modelCache: this.modelCache,
+      isStopping: () => this.closed,
     });
     this.rpcHandlers = {
       ...harness.mapped,
