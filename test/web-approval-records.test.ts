@@ -118,13 +118,14 @@ const rail = (payload: Props, locale: Locale) =>
     inbox: [{ id: "p1::approval:a1", kind: "approval", projectId: "p1", projectRoot: "/p1", summary: "Look", payload }],
   });
 
-test("the card, the record and Needs You name the environment of the permissions, unless it is the local one", () => {
+test("the card, the record and Needs You name the environment of a request, unless it is the local one", () => {
   const permissions = [{ access: "read" as const, path: "/data/a" }];
   const asked = { toolName: "permissions", permissions, automatic: undefined };
-  const everywhere = (environment: string | null | undefined, locale: Locale) => [
-    chat([answer("a1", { ...asked, environment, pending: true })], locale),
-    chat([answer("a1", { ...asked, environment })], locale),
-    rail({ approvalId: "a1", ...asked, ...(environment === undefined ? {} : { environment }) }, locale),
+  const command = { toolName: "commandExecution", automatic: undefined };
+  const everywhere = (environment: string | null | undefined, locale: Locale, request: object = asked) => [
+    chat([answer("a1", { ...request, environment, pending: true })], locale),
+    chat([answer("a1", { ...request, environment })], locale),
+    rail({ approvalId: "a1", ...request, ...(environment === undefined ? {} : { environment }) }, locale),
   ];
   const bdi = '<bdi dir="ltr" class="mono approval-permission-path">';
   for (const [environment, locale, text] of [
@@ -137,11 +138,16 @@ test("the card, the record and Needs You name the environment of the permissions
       assert.ok(shown.includes(text), `${i} ${locale} ${environment}: ${shown}`);
       assert.ok(shown.indexOf(text) < shown.indexOf("/data/a"), "before the paths");
     }
+    for (const [i, shown] of everywhere(environment, locale, command).entries()) {
+      assert.ok(shown.includes(text), `command ${i} ${locale} ${environment}: ${shown}`);
+      assert.doesNotMatch(shown, /Requested permissions|Запрошенные права/);
+    }
   }
   for (const environment of ["local", undefined]) {
     for (const shown of everywhere(environment, "en")) {
       assert.ok(shown.includes("/data/a"));
       assert.equal(count(shown, "approval-environment"), 0, String(environment));
     }
+    for (const shown of everywhere(environment, "en", command)) assert.equal(count(shown, "approval-permissions"), 0);
   }
 });

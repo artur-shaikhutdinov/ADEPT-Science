@@ -860,8 +860,9 @@ export function requestedPermissionsOf(raw: unknown): RequestedPermission[] | un
 }
 
 /**
- * Where the requested permissions hold, as the agent names it in an event or an inbox item. Null if it gives no name that
- * can be read, and undefined if nothing is said about it: no request for permissions, or an older journal.
+ * Where the requested command runs or the permissions hold, as the agent names it in an event or an inbox item. Null if
+ * it gives no name that can be read, and undefined if nothing is said about it: a request for which the agent never names
+ * one, or an older journal.
  */
 export const requestedEnvironmentOf = (raw: unknown): string | null | undefined =>
   raw === undefined ? undefined : typeof raw === "string" && raw ? raw : null;

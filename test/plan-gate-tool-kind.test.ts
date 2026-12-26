@@ -447,8 +447,11 @@ test("Codex: Allow for the session on a request for permissions allows nothing e
   for (const [request, decision, gated] of [
     ["", "deny", true],
     ["[FILE]", "allow-session", true],
-    // Now the user has allowed the session on a request of this sort.
+    ["[FILE]", "deny", false],
+    // A file change does not say where it is made, so it allows no command, and a command no file change.
+    ["", "allow-session", true],
     ["", "deny", false],
+    ["[ENVIRONMENT=gpu-box]", "deny", true],
   ] as const) {
     assert.equal((await ask(id, request, decision)).gated, gated, `${request} ${decision}`);
   }
@@ -546,28 +549,27 @@ test("a journal keeps the permissions that were asked for, and leaves out a list
   assert.deepEqual(read, [["good", good], ...["none", "empty", "odd", "text"].map(id => [id, undefined])]);
 });
 
-test("a journal keeps the environment of the permissions, and one without it is read as before", t => {
+test("a journal keeps the environment of a request, and one without it is read as before", t => {
   const root = tempDir(t);
   let project = new Project(root);
   seedTurn(project);
   const permissions = [{ access: "read", path: "/a" }];
-  const base = { sessionId: "s1", turnId: "t1", toolName: "permissions", summary: "Look", permissions };
+  const base = { sessionId: "s1", turnId: "t1", summary: "Look", permissionMode: "supervised" };
   // What is no name is not taken for the absence of one.
   const cases = { old: undefined, none: null, local: "local", other: "gpu-box", empty: "", odd: 7 };
-  for (const [approvalId, environment] of Object.entries(cases)) {
-    const data = {
-      ...base,
-      approvalId,
-      permissionMode: "supervised",
-      ...(environment === undefined ? {} : { environment }),
-    };
-    project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+  for (const request of [{ toolName: "permissions", permissions }, { toolName: "commandExecution" }]) {
+    for (const [name, environment] of Object.entries(cases)) {
+      const approvalId = `${request.toolName}-${name}`;
+      const data = { ...base, ...request, approvalId, ...(environment === undefined ? {} : { environment }) };
+      project.commit({ requestId: `approval/${approvalId}/request`, type: "ApprovalRequested", data });
+    }
   }
   const read = () => [
     [...project.approvals.values()].map(a => ("environment" in a ? a.environment : "absent")),
     project.pendingInboxItems().map(i => ("environment" in i.payload ? i.payload.environment : "absent")),
   ];
-  const expected = ["absent", null, "local", "gpu-box", null, null];
+  const names = ["absent", null, "local", "gpu-box", null, null];
+  const expected = [...names, ...names];
   const written = read();
   project.close();
   project = new Project(root);

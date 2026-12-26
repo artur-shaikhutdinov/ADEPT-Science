@@ -104,6 +104,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       const reqId = ++nextReqId;
       const profile = prompt.split("[PERMISSIONS]")[1]?.trim();
       const permissions: unknown = profile?.startsWith("{") ? JSON.parse(profile) : PERMISSIONS;
+      const environmentId = /\[ENVIRONMENT=([^\]]*)\]/.exec(prompt)?.[1] ?? "local";
       send({
         id: reqId,
         ...(prompt.includes("[FILE]")
@@ -124,7 +125,7 @@ createInterface({ input: process.stdin }).on("line", line => {
               }
             : {
                 method: "item/commandExecution/requestApproval",
-                params: { command: "python check.py", reason: "Run verification script" },
+                params: { command: "python check.py", reason: "Run verification script", environmentId },
               }),
       });
       pendingApproval.set(reqId, result => {

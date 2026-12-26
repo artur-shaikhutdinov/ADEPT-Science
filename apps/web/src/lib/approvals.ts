@@ -79,7 +79,7 @@ export const visibleText = (raw: string): string =>
  */
 const LOCAL_ENVIRONMENT = "local";
 
-/** What to say about the environment of the permissions: its name, null if it has none, undefined if there is no need. */
+/** What to say about the environment of a request: its name, null if it has none, undefined if there is no need. */
 export const environmentToShow = (environment: string | null | undefined): string | null | undefined =>
   environment === LOCAL_ENVIRONMENT ? undefined : environment && visibleText(environment);
 
