@@ -30,6 +30,7 @@ import {
   type ThreadLease,
   type ToolKind,
   type TurnOutcome,
+  type WireRecord,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
 import type { Project } from "../../storage/src/index.ts";
@@ -47,15 +48,6 @@ import { StreamJsonTransport } from "./transports/stream-json.ts";
 import type { AgentDecision, ApprovalPromptRequest, HarnessTransportHandle } from "./transports/types.ts";
 import { TurnText } from "./turn-text.ts";
 import { materializeMcpConfig, materializePlaybook } from "./workspace-assets.ts";
-
-export type WireRecord = {
-  seq: number;
-  ts: string;
-  sessionId: string;
-  turnId: string | null;
-  direction: "in" | "out";
-  packet: unknown;
-};
 
 type PendingApproval = {
   approvalId: string;
@@ -1435,7 +1427,7 @@ export class HarnessManager {
     }
     // Nobody waits for this turn: if its end cannot be saved, the rejection must not stop the process.
     runPromise.catch(() => {});
-    return { sessionId: live.sessionId, turnId, status: "running" };
+    return { sessionId: live.sessionId, turnId, status: "running" as const };
   }
 
   private turnEnded(live: LiveSession, turn: ActiveTurn, result: EndedTurn["result"]) {
@@ -1583,7 +1575,7 @@ export class HarnessManager {
     return {
       sessionId: live.sessionId,
       queueId: item.queueId,
-      status: "queued",
+      status: "queued" as const,
       position,
     };
   }
@@ -1607,7 +1599,7 @@ export class HarnessManager {
           input,
         };
         live.turnQueue.unshift(item);
-        return { sessionId: live.sessionId, queueId: item.queueId, status: "queued", position: 1 };
+        return { sessionId: live.sessionId, queueId: item.queueId, status: "queued" as const, position: 1 };
       }
       return await this.sendTurn(input);
     } finally {
@@ -1867,7 +1859,7 @@ export class HarnessManager {
     }
     const targetTurn = turnId || live.activeTurnId;
     if (!targetTurn) {
-      return { sessionId, status: "idle" };
+      return { sessionId, status: "idle" as const };
     }
     this.revokePendingApprovals({ sessionId }, "Turn cancelled by user");
     await live.transport.cancelTurn(targetTurn);

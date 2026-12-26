@@ -32,6 +32,7 @@ import {
   type RpcResFrame,
   type SampleProjectKind,
   type TerminalDataEvent,
+  type WireRecord,
 } from "../../../packages/contracts/src/index.ts";
 import { comparisonHandlers } from "./handlers/comparison.ts";
 import { dataHandlers } from "./handlers/data.ts";
@@ -69,7 +70,6 @@ import {
   ProfileStore,
   type KeychainBackend,
   type ProbeEnv,
-  type WireRecord,
 } from "../../../packages/harness/src/index.ts";
 import { ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 import { isLink, refuseLinks } from "../../../packages/storage/src/links.ts";
@@ -318,7 +318,6 @@ export class HostServer {
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
       threadsHandlers(this.handlerHost).unmapped,
-      harness.unmapped,
       comparisonHandlers({ ...this.handlerHost, projects: this.projects }).unmapped,
       data.unmapped,
       library.unmapped,

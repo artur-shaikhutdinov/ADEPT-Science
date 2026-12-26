@@ -308,6 +308,45 @@ const streamRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["maxChars", { projectId, streamId: "s", maxChars: "2000" }, /maxChars must be a number/],
 ];
 
+const turnRows = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, sessionId: "s1", prompt: "Change k" };
+  return [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+    ["no session", { ...valid, sessionId: null }, /sessionId is required/],
+    ["session", { ...valid, sessionId: ["s1"] }, /sessionId is required/],
+    ["no prompt", { ...valid, prompt: undefined }, /prompt is required/],
+    ["prompt", { ...valid, prompt: ["Change k"] }, /prompt is required/],
+    ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+    ["turnId", { ...valid, turnId: 5 }, /turnId must be a string/],
+    ["threadId", { ...valid, threadId: 5 }, /threadId must be a string/],
+    ["taskId", { ...valid, taskId: 5 }, /taskId must be a string/],
+    ["mode", { ...valid, mode: "Plan" }, /mode must be plan, research or review/],
+    ["empty mode", { ...valid, mode: "" }, /mode must be plan, research or review/],
+    ["mutating", { ...valid, mutating: "true" }, /mutating must be a boolean/],
+    ["approvedPlanId", { ...valid, approvedPlanId: ["p0"] }, /approvedPlanId must be a string/],
+    ["approvedPlanRevision", { ...valid, approvedPlanRevision: "1" }, /approvedPlanRevision must be a number/],
+    ["approvedPlanDigest", { ...valid, approvedPlanDigest: 5 }, /approvedPlanDigest must be a string/],
+    ["pinnedModel", { ...valid, pinnedModel: 5 }, /pinnedModel must be a string/],
+    ["awaitCompletion", { ...valid, awaitCompletion: "no" }, /awaitCompletion must be a boolean/],
+    ["permissionMode", { ...valid, permissionMode: "supervised" }, /permissionMode is not for a turn/],
+    ["a misspelled name", { ...valid, approved_plan_digest: "d" }, /it must be written approvedPlanDigest/],
+  ];
+};
+
+/** Their other params are never refused: the stop must work. */
+const cancelRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", { sessionId: "s1" }, /projectId is required/],
+];
+
+const sessionRows = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ["params are a string", "x", /params must be an object/, { projectId }],
+  ["no project", { sessionId: "s1" }, /projectId is required/],
+  ["no session", { projectId }, /sessionId is required/],
+  ["session", { projectId, sessionId: ["s1"] }, /sessionId is required/],
+];
+
 const evidenceRows = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["params are a string", "x", /params must be an object/, { projectId }],
   ["no project", { attemptId: "R0" }, /projectId is required/],
@@ -528,6 +567,50 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   ],
   "harness.events.unsubscribe": unsubscribeRows,
   "harness.wire.unsubscribe": unsubscribeRows,
+  "harness.session.start": ({ projectId }) => {
+    const valid = { projectId, profileId: "acp:mock" };
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { profileId: "acp:mock" }, /projectId is required/],
+      ["no profile", { projectId }, /profileId is required/],
+      ["profile", { ...valid, profileId: ["acp:mock"] }, /profileId is required/],
+      ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
+      ["sessionId", { ...valid, sessionId: 5 }, /sessionId must be a string/],
+      ["model", { ...valid, model: 5 }, /model must be a string/],
+      [
+        "permissionMode",
+        { ...valid, permissionMode: "Supervised" },
+        /permissionMode must be one of: supervised, auto-/,
+      ],
+      ["empty permissionMode", { ...valid, permissionMode: "" }, /permissionMode must be one of/],
+      ["parentSessionId", { ...valid, parentSessionId: 0 }, /parentSessionId must be a string/],
+      ["empty parentSessionId", { ...valid, parentSessionId: "" }, /parentSessionId must not be empty/],
+      ["cwd", { ...valid, cwd: 5 }, /cwd must be a string/],
+      ["empty cwd", { ...valid, cwd: "" }, /cwd must not be empty/],
+      ["allowUnverifiedAuth", { ...valid, allowUnverifiedAuth: "false" }, /allowUnverifiedAuth must be a boolean/],
+      ["resumeThreadId", { ...valid, resumeThreadId: 5 }, /resumeThreadId must be a string/],
+      ["isBlindReview", { ...valid, isBlindReview: true }, /Only the host starts a blind reviewer/],
+      ["a misspelled name", { ...valid, "permission-mode": "supervised" }, /it must be written permissionMode/],
+    ];
+  },
+  "harness.session.list": onlyProjectRows,
+  "harness.turn.send": turnRows,
+  "harness.turn.queue": turnRows,
+  "harness.turn.steer": turnRows,
+  "harness.turn.interrupt": cancelRows,
+  "harness.turn.cancel": cancelRows,
+  "harness.lease.acquire": sessionRows,
+  "harness.lease.release": sessionRows,
+  "harness.wire.read": context => [
+    ...sessionRows(context),
+    ["afterSeq", { projectId: context.projectId, sessionId: "s1", afterSeq: "x" }, /afterSeq must be a number/],
+    ["limit", { projectId: context.projectId, sessionId: "s1", limit: true }, /limit must be a number/],
+  ],
+  "harness.wire.subscribe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["sessionId", { projectId, sessionId: 5 }, /sessionId must be a string/],
+  ],
   "harness.plan.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

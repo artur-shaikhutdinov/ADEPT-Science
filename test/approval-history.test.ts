@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { HostClient, HostServer } from "../apps/server/src/index.ts";
+import type { PermissionMode } from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 
 // UX-02 (#58): the chat shows a thread's approvals from the journal; Needs You carries the thread of each approval.
@@ -131,7 +132,7 @@ test("a request that the host answers by itself is never listed as waiting", asy
   const root = path.join(base, "proj");
   fs.mkdirSync(root);
   const { projectId } = await client.request("host.projects.open", { root });
-  const start = async (permissionMode: string) => {
+  const start = async (permissionMode: PermissionMode) => {
     const profile = { profileId: "acp:approval-mock", permissionMode, allowUnverifiedAuth: true };
     return (await client.request("harness.session.start", profile, { projectId })).sessionId as string;
   };

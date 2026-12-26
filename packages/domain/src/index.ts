@@ -61,25 +61,14 @@ import {
   type ReviewObjection,
   type SandboxGrant,
   type SandboxReport,
+  type SessionRecord,
   type StaleExplanation,
   type TokenUsage,
   type TurnOutcome,
   type VerificationCheck,
 } from "../../contracts/src/index.ts";
 
-export type SessionRecord = {
-  sessionId: string;
-  profileId: string;
-  provider: string;
-  model: string | null;
-  /** The mode the session started with, or the last lower one (SessionPermissionLowered). It never goes up. */
-  permissionMode: PermissionMode;
-  parentSessionId: string | null;
-  effectiveTransport: HarnessTransportKind;
-  capabilities: HarnessCapabilities;
-  cliVersion: string | null;
-  bridgeVersion: string | null;
-};
+export type { SessionRecord };
 
 export type TurnRecord = {
   turnId: string;

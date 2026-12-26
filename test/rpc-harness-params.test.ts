@@ -66,13 +66,14 @@ test("harness.session.start: which mode a session gets", async t => {
     [{ parentSessionId, permissionMode: "auto" }, "SANDBOX_DENIED"],
     [{ parentSessionId: "gone" }, "INVALID_REQUEST"],
     [{ parentSessionId: [parentSessionId] }, "INVALID_REQUEST"],
-    // Each of these asked for less than it got.
-    [{ parentSessionId: "" }, "auto"],
-    [{ parentSessionId: 0 }, "auto"],
-    [{ permission_mode: "supervised" }, "auto"],
-    [{ permissionmode: "supervised" }, "auto"],
-    [{ parent_session_id: parentSessionId }, "auto"],
-    [{ isBlindReview: true }, "auto"],
+    // Each of these asks for less than it would get.
+    [{ parentSessionId: "" }, "INVALID_REQUEST"],
+    [{ parentSessionId: 0 }, "INVALID_REQUEST"],
+    [{ permission_mode: "supervised" }, "INVALID_REQUEST"],
+    [{ permissionmode: "supervised" }, "INVALID_REQUEST"],
+    [{ parent_session_id: parentSessionId }, "INVALID_REQUEST"],
+    [{ isBlindReview: true }, "INVALID_REQUEST"],
+    [{ isBlindReview: false }, "auto"],
   ];
   // Independent of each other, but each starts an agent.
   const outcome = async ([params, mode]: (typeof table)[number]) => {
@@ -102,17 +103,17 @@ test("harness.session.start: the other params", async t => {
     ["a live session", at({ sessionId: "mine" }), "INVALID_REQUEST"],
     ["a session ID that is a number", at({ sessionId: 5 }), "INVALID_REQUEST"],
     ["a session ID that is a path", at({ sessionId: "../x" }), "INVALID_REQUEST"],
-    ["no profile (the CLI can)", {}, "HARNESS_UNAVAILABLE"],
+    ["no profile (the CLI can)", {}, "INVALID_REQUEST"],
     ["an unknown profile", at({ profileId: "acp:none" }), "HARNESS_UNAVAILABLE"],
     ["an empty profile", at({ profileId: "" }), "HARNESS_UNAVAILABLE"],
-    ["a profile that is a number", at({ profileId: 5 }), "HARNESS_UNAVAILABLE"],
-    ["a profile in a list", at({ profileId: [AGENT] }), "ok"],
-    ["a model that is a number", at({ model: 5 }), "SERVICE_ERROR"],
-    ["a folder that is a number", at({ cwd: 5 }), "SERVICE_ERROR"],
-    ["an empty folder", at({ cwd: "" }), "ok"],
-    ["an agent thread that is a number", at({ resumeThreadId: 5 }), "ok"],
-    ["allowUnverifiedAuth as text", at({ allowUnverifiedAuth: "false" }), "ok"],
-    ["params that are not an object", "x", "HARNESS_UNAVAILABLE"],
+    ["a profile that is a number", at({ profileId: 5 }), "INVALID_REQUEST"],
+    ["a profile in a list", at({ profileId: [AGENT] }), "INVALID_REQUEST"],
+    ["a model that is a number", at({ model: 5 }), "INVALID_REQUEST"],
+    ["a folder that is a number", at({ cwd: 5 }), "INVALID_REQUEST"],
+    ["an empty folder", at({ cwd: "" }), "INVALID_REQUEST"],
+    ["an agent thread that is a number", at({ resumeThreadId: 5 }), "INVALID_REQUEST"],
+    ["allowUnverifiedAuth as text", at({ allowUnverifiedAuth: "false" }), "INVALID_REQUEST"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
   await check("harness.session.start", [
     ["a closed project", START, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
@@ -134,7 +135,7 @@ test("harness.session.start: the other params", async t => {
     ["empty params (web)", {}, "ok"],
     ["no params", undefined, "ok"],
     ["unknown fields", { sessionId: 5, later: 1 }, "ok"],
-    ["params that are not an object", "x", "ok"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
 });
 
@@ -153,15 +154,15 @@ test("harness.turn.*: with the Plan Gate, which turn may change something", asyn
     [{ mutating: true }, "plan"],
     [{ mode: "research", mutating: true }, "plan"],
     [{ mode: "plan" }, "plan"],
-    // Each of these asked for less than it got.
-    [{ mode: "Plan" }, "free"],
-    [{ mode: "plam" }, "free"],
-    [{ mode: "" }, "free"],
-    [{ mode: ["plan"] }, "free"],
-    [{ mutating: "true" }, "free"],
-    [{ mutating: 1 }, "free"],
-    [{ Mutating: true }, "free"],
-    [{ permissionMode: "supervised" }, "free"],
+    // Each of these asks for less than it would get.
+    [{ mode: "Plan" }, "INVALID_REQUEST"],
+    [{ mode: "plam" }, "INVALID_REQUEST"],
+    [{ mode: "" }, "INVALID_REQUEST"],
+    [{ mode: ["plan"] }, "INVALID_REQUEST"],
+    [{ mutating: "true" }, "INVALID_REQUEST"],
+    [{ mutating: 1 }, "INVALID_REQUEST"],
+    [{ Mutating: true }, "INVALID_REQUEST"],
+    [{ permissionMode: "supervised" }, "INVALID_REQUEST"],
   ];
   for (const method of ["harness.turn.send", "harness.turn.queue", "harness.turn.steer"]) {
     for (const [params, expected] of table) {
@@ -183,11 +184,11 @@ test("harness.turn.*: with the Plan Gate, which turn may change something", asyn
     [{ approvedPlanRevision: 2 }, "plan"],
     [{ approvedPlanDigest: "another" }, "plan"],
     [{ approvedPlanId: null }, "plan"],
-    [{ approvedPlanId: 5 }, "plan"],
-    [{ taskId: 5 }, "plan"],
-    // What cannot be compared was not compared.
-    [{ approvedPlanRevision: "2" }, "approved"],
-    [{ approvedPlanDigest: 5 }, "approved"],
+    [{ approvedPlanId: 5 }, "INVALID_REQUEST"],
+    [{ taskId: 5 }, "INVALID_REQUEST"],
+    // What cannot be compared does not count as compared.
+    [{ approvedPlanRevision: "2" }, "INVALID_REQUEST"],
+    [{ approvedPlanDigest: 5 }, "INVALID_REQUEST"],
   ];
   for (const [change, expected] of plans) {
     const approved = await approve();
@@ -211,17 +212,17 @@ test("harness.turn.send, queue and steer: the other params", async t => {
       ["a language that is not known", of({ agentLang: "de", manuscriptLang: 5 }), "ok"],
       ["a session ID as a number (the CLI can)", of({ sessionId: 5 }), "ok"],
       ["a prompt that is a number (the CLI can)", of({ prompt: 5 }), "ok"],
-      ["a prompt in a list", of({ prompt: ["Derive"] }), "ok"],
-      ["a turn ID that is a number", of({ turnId: method.length }), "ok"],
-      ["a chat that is a number", of({ threadId: 5 }), "ok"],
-      ["a model that is a number", of({ pinnedModel: 5 }), "ok"],
+      ["a prompt in a list", of({ prompt: ["Derive"] }), "INVALID_REQUEST"],
+      ["a turn ID that is a number", of({ turnId: method.length }), "INVALID_REQUEST"],
+      ["a chat that is a number", of({ threadId: 5 }), "INVALID_REQUEST"],
+      ["a model that is a number", of({ pinnedModel: 5 }), "INVALID_REQUEST"],
       ["no prompt (the CLI can)", { sessionId, ...wait }, "INVALID_REQUEST"],
       ["a blank prompt", of({ prompt: " " }), "INVALID_REQUEST"],
-      ["no session", { prompt: "Derive", ...wait }, "HARNESS_UNAVAILABLE"],
+      ["no session", { prompt: "Derive", ...wait }, "INVALID_REQUEST"],
       ["an empty session ID", of({ sessionId: "" }), "HARNESS_UNAVAILABLE"],
       ["an unknown session", of({ sessionId: "gone" }), "HARNESS_UNAVAILABLE"],
       ["a session that is not live", of({ sessionId: "s1" }), "HARNESS_UNAVAILABLE"],
-      ["params that are not an object", "x", "HARNESS_UNAVAILABLE"],
+      ["params that are not an object", "x", "INVALID_REQUEST"],
     ]);
     await check(method, [
       ["a closed project", of({}), { projectId: "closed" }, "PROJECT_NOT_OPEN"],
@@ -292,7 +293,7 @@ test("harness.turn.cancel and interrupt: the stop works, whatever else is wrong"
       ["a null session", { sessionId: null }, "HARNESS_UNAVAILABLE"],
       ["an empty session ID", { sessionId: "" }, "HARNESS_UNAVAILABLE"],
       ["an unknown session", { sessionId: "gone" }, "HARNESS_UNAVAILABLE"],
-      ["params that are not an object", "x", "HARNESS_UNAVAILABLE"],
+      ["params that are not an object", "x", "INVALID_REQUEST"],
     ]);
     await check(method, [
       ["a closed project", { sessionId }, { projectId: "closed" }, "PROJECT_NOT_OPEN"],
@@ -313,7 +314,7 @@ test("harness.turn.cancel and interrupt: the stop works, whatever else is wrong"
 });
 
 test("harness.lease.* and harness.wire.read", async t => {
-  const { call, rows, runtime, start } = await fixture(t);
+  const { answer, call, rows, runtime, start } = await fixture(t);
   await start({ sessionId: "5" });
   for (const method of ["harness.lease.acquire", "harness.lease.release"]) {
     const none = method === "harness.lease.acquire" ? "INVALID_REQUEST" : "ok";
@@ -321,11 +322,11 @@ test("harness.lease.* and harness.wire.read", async t => {
       ["a session", { sessionId: "s1" }, "ok"],
       ["a session as a number", { sessionId: 5 }, "ok"],
       ["unknown fields", { sessionId: "s1", clientId: 5, later: 1 }, "ok"],
-      ["a session in a list", { sessionId: ["s1"] }, "ok"],
+      ["a session in a list", { sessionId: ["s1"] }, "INVALID_REQUEST"],
       ["an unknown session", { sessionId: "gone" }, none],
       ["an empty session ID", { sessionId: "" }, none],
-      ["no session", {}, none],
-      ["params that are not an object", "x", none],
+      ["no session", {}, "INVALID_REQUEST"],
+      ["params that are not an object", "x", "INVALID_REQUEST"],
       ["a closed project", { sessionId: 5, projectId: "closed" }, "ok"],
     ]);
   }
@@ -345,15 +346,15 @@ test("harness.lease.* and harness.wire.read", async t => {
   assert.deepEqual(await read({ sessionId: 5, afterSeq: "2", limit: "3" }), from(2, 3), "numbers as text");
   assert.deepEqual(await read({ afterSeq: null, limit: null }), from(0), "older CLIs, for a text that is no number");
   assert.deepEqual(await read({ afterSeq: -1, limit: 2 }), from(0, 2));
-  assert.deepEqual(await read({ afterSeq: "" }), from(0), "an empty text");
-  assert.deepEqual(await read({ afterSeq: "two" }), [], "a text that is no number");
-  assert.deepEqual(await read({ afterSeq: true }), from(1));
-  assert.deepEqual(await read({ limit: "two" }), from(0), "a limit that is no number is none");
+  for (const value of ["", "two", true, [2]]) {
+    assert.equal(await answer("harness.wire.read", { sessionId: "5", afterSeq: value }), "INVALID_REQUEST");
+    assert.equal(await answer("harness.wire.read", { sessionId: "5", limit: value }), "INVALID_REQUEST");
+  }
   await rows("harness.wire.read", [
     ["what the CLI sends", { sessionId: "s1", afterSeq: 0 }, "ok"],
     ["unknown fields", { sessionId: "s1", later: 1 }, "ok"],
     ["a session without a log", { sessionId: "gone" }, "ok"],
-    ["a session in a list", { sessionId: ["s1"] }, "ok"],
+    ["a session in a list", { sessionId: ["s1"] }, "INVALID_REQUEST"],
     ["no session", {}, "INVALID_REQUEST"],
     ["an empty session ID", { sessionId: "" }, "INVALID_REQUEST"],
     ["a session ID that is a path", { sessionId: "../../x" }, "INVALID_REQUEST"],
@@ -375,14 +376,13 @@ test("harness.wire.subscribe: a refused subscription leaves no listener", async 
   assert.equal(runtime.harnessWireSubs.size, 6);
   assert.equal(cleanups(), before + 6);
   await rows("harness.wire.subscribe", [
-    ["a session ID that is a number", { sessionId: 5 }, "ok"],
-    ["a session ID in a list", { sessionId: ["s1"] }, "ok"],
-    ["params that are not an object", "x", "ok"],
+    ["a session ID that is a number", { sessionId: 5 }, "INVALID_REQUEST"],
+    ["a session ID in a list", { sessionId: ["s1"] }, "INVALID_REQUEST"],
+    ["params that are not an object", "x", "INVALID_REQUEST"],
   ]);
   await check("harness.wire.subscribe", [["a closed project", {}, { projectId: "closed" }, "PROJECT_NOT_OPEN"]]);
-  // The three above gave the records of all sessions.
-  assert.equal(runtime.harnessWireSubs.size, 9);
-  assert.equal(cleanups(), before + 9);
+  assert.equal(runtime.harnessWireSubs.size, 6);
+  assert.equal(cleanups(), before + 6);
 });
 
 test("thread.*", async t => {

@@ -922,6 +922,31 @@ export type ApprovalHistoryItem = {
   decidedBy?: string;
   decidedAt?: string;
 };
+/** A session in the journal. */
+export type SessionRecord = {
+  sessionId: string;
+  profileId: string;
+  provider: string;
+  model: string | null;
+  /** The mode the session started with, or the last lower one (SessionPermissionLowered). It never goes up. */
+  permissionMode: PermissionMode;
+  parentSessionId: string | null;
+  effectiveTransport: HarnessTransportKind;
+  capabilities: HarnessCapabilities;
+  cliVersion: string | null;
+  bridgeVersion: string | null;
+};
+
+/** A message between the host and an agent, as the wire log of the session keeps it: without secrets. */
+export type WireRecord = {
+  seq: number;
+  ts: string;
+  sessionId: string;
+  turnId: string | null;
+  direction: "in" | "out";
+  packet: unknown;
+};
+
 export type TurnOutcome = "completed" | "cancelled" | "failed" | "stop_unconfirmed";
 
 export type TokenUsage = {

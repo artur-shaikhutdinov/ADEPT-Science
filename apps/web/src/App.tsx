@@ -1840,9 +1840,7 @@ function AppInner() {
     try {
       if (!opts.approvedSessionId && sessionRegistryRef.current.hasSessions(originProjectId, originThreadId)) {
         // The turn must go to a session that really has the mode the composer shows.
-        const { sessions } = await client.request<{
-          sessions: Array<{ sessionId: string; permissionMode: PermissionMode }>;
-        }>("harness.session.list", {}, { projectId: originProjectId });
+        const { sessions } = await client.request("harness.session.list", {}, { projectId: originProjectId });
         sessionRegistryRef.current.refileThread(originProjectId, originThreadId, sessions);
       }
       let sid = opts.approvedSessionId ?? sessionRegistryRef.current.getSession(sessionKey);
@@ -1857,7 +1855,7 @@ function AppInner() {
           },
           { projectId: originProjectId },
         );
-        sid = String(started.sessionId);
+        sid = started.sessionId;
         sessionRegistryRef.current.setSession(sessionKey, sid);
       }
       activeTurn.sessionId = sid;
@@ -3406,16 +3404,7 @@ function AppInner() {
                         const conflict = () => new Error(t("plan.sessionConflict"));
                         if (!tid || !planObj || planObj.threadId !== tid || planObj.projectId !== pid) throw conflict();
                         // A renderer restart clears the local registry, but the host may still own the original transport.
-                        const { sessions } = await client.request<{
-                          sessions: Array<{
-                            sessionId: string;
-                            profileId: string;
-                            model: string | null;
-                            permissionMode: PermissionMode;
-                            live: boolean;
-                            activeTurnId: string | null;
-                          }>;
-                        }>("harness.session.list", {}, { projectId: pid });
+                        const { sessions } = await client.request("harness.session.list", {}, { projectId: pid });
                         const source = sessions.find(session => session.sessionId === planObj.sessionId);
                         if (
                           !source ||
@@ -3428,7 +3417,7 @@ function AppInner() {
                         const sid = source.live
                           ? source.sessionId
                           : (
-                              await client.request<{ sessionId: string }>(
+                              await client.request(
                                 "harness.session.start",
                                 {
                                   profileId: source.profileId,
