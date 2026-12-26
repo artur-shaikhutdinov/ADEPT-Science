@@ -165,16 +165,18 @@ const CLOCK_TOLERANCE_MS = 20;
 
 /**
  * Ends an agent whose cmd.exe has gone without it. taskkill cannot find it: it goes from a living parent to its children.
- * Windows keeps the PID of the parent, but may have given it to another process, so the start time counts too.
+ * Windows keeps the PID of the parent, but may have given it to another process, so the start time counts too: in UTC,
+ * because one hour of the local clock comes twice when summer time ends.
  */
 async function endOrphans(cmd: ChildProcess): Promise<void> {
   const life = cmdLives.get(cmd);
   if (!cmd.pid || !life) return;
-  const time = (ms: number) => `[DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).LocalDateTime`;
+  const time = (ms: number) => `[DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).UtcDateTime`;
   const command =
     `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${cmd.pid}' | ` +
-    `Where-Object { $_.CreationDate -ge ${time(life.from - CLOCK_TOLERANCE_MS)} -and ` +
-    `$_.CreationDate -le ${time(life.to + CLOCK_TOLERANCE_MS)} } | ` +
+    "Where-Object { $created = $_.CreationDate.ToUniversalTime(); " +
+    `$created -ge ${time(life.from - CLOCK_TOLERANCE_MS)} -and ` +
+    `$created -le ${time(life.to + CLOCK_TOLERANCE_MS)} } | ` +
     "ForEach-Object { taskkill /T /F /PID $_.ProcessId }";
   const powershell = path.join(
     process.env.SystemRoot || "C:\\Windows",
