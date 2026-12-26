@@ -17,6 +17,7 @@ import {
   type SymbolAssumption,
   type UncertaintyReport,
   type UnitAuditResult,
+  type UnitsCheckResult,
   type VerificationCheck,
   type VerificationEngine,
 } from "../../contracts/src/index.ts";
@@ -149,7 +150,7 @@ export class ScienceWorkerClient {
   }
 
   checkUnits(params: Record<string, unknown>) {
-    return this.call<{ passed: boolean } & Record<string, unknown>>("units.check", params);
+    return this.call<UnitsCheckResult>("units.check", params);
   }
 
   solveOscillator(

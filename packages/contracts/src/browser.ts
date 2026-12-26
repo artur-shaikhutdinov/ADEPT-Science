@@ -1365,6 +1365,35 @@ export type OscillatorCasResult = {
   criterion: string;
 };
 
+/** The mode "oscillator" of `science.units.check`: the dimension of the period, and the length unit of the trajectory. */
+export type OscillatorUnitsResult = {
+  passed: boolean;
+  /** Null if the units of mass and stiffness give no time. */
+  period: number | null;
+  periodUnit: string;
+  periodDimensionality: string;
+  trajectoryUnit: string;
+  expectedLengthUnit: string;
+  /** One trajectory unit in the expected one: 1 if they agree, null if they are not both lengths. */
+  scaleFactor: number | null;
+  /** Null if the check passed. */
+  error: string | null;
+};
+
+/** The mode "convert". If it failed there is an `error` and both dimensions, else the other fields. */
+export type UnitConversionResult = {
+  passed: boolean;
+  value?: number;
+  unit?: string;
+  dimensionality?: string;
+  error?: string;
+  fromDimensionality?: string;
+  toDimensionality?: string;
+};
+
+export type UnitsCheckResult = { passed: boolean } & Partial<OscillatorUnitsResult> &
+  Omit<UnitConversionResult, "error">;
+
 export type IdentityCasResult = {
   passed: boolean;
   status: "passed" | "failed" | "inconclusive";

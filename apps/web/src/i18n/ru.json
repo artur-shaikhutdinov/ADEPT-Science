@@ -292,6 +292,8 @@
   "center.threadSaveFailed": "Не удалось сохранить историю треда: {message}",
   "center.casObserved": "{criterion} · T = {period} с",
   "center.unitsObserved": "{criterion} · получено: {observed}",
+  "center.unitsPassed": "T = {period} {periodUnit} · размерность {dimension} · траектория в {trajectoryUnit}, ожидается {expectedUnit}",
+  "center.unitsFailed": "Проверка не пройдена: {error}",
   "center.reviewMeta": "{verdict} · пакет {digest}",
   "overlay.back": "Назад",
   "inbox.kindReview": "Рецензия",

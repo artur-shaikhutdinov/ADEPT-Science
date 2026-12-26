@@ -292,6 +292,8 @@
   "center.threadSaveFailed": "Failed to save thread history: {message}",
   "center.casObserved": "{criterion} · T = {period} s",
   "center.unitsObserved": "{criterion} · observed: {observed}",
+  "center.unitsPassed": "T = {period} {periodUnit} · dimension {dimension} · trajectory in {trajectoryUnit}, expected {expectedUnit}",
+  "center.unitsFailed": "Check failed: {error}",
   "center.reviewMeta": "{verdict} · packet {digest}",
   "overlay.back": "Back",
   "inbox.kindReview": "Review",

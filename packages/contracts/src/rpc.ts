@@ -73,6 +73,7 @@ import {
   type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
+  type UnitsCheckResult,
   type VerificationCheck,
   type WorkspaceDiffResult,
   type WorkspaceFileContent,
@@ -1201,7 +1202,7 @@ export const rpcMethods = {
       .refine(p => p.mode === "oscillator" || p.rhs?.trim(), { error: "rhs is required" }),
     errors: [],
   }),
-  "science.units.check": returns<{ passed: boolean } & Record<string, unknown>>()({
+  "science.units.check": returns<UnitsCheckResult>()({
     params: z
       .strictObject({
         /** Another mode is refused: the worker would check the oscillator instead. */
