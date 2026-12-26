@@ -7,7 +7,7 @@ import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig }
 import type { KeychainBackend } from "./keychain.ts";
 import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
-import { spawnHarnessProcess } from "./transports/types.ts";
+import { spawnHarnessProcess, stopHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
 import { arrayOrNull, field, isRecord, textOf } from "./json-field.ts";
 
@@ -57,16 +57,12 @@ function defaultOnly(
   };
 }
 
-function killTree(pid: number | undefined) {
-  if (!pid) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // The process may already have exited.
-    }
+/** Ends the agent that was asked. The caller goes on only then, but its answer counts even if the agent cannot be ended. */
+async function endProbe(child: ChildProcess): Promise<void> {
+  try {
+    await stopHarnessProcess(child);
+  } catch (err) {
+    console.error(`The agent of a model probe (${child.pid}) could not be ended: ${(err as Error).message}`);
   }
 }
 
@@ -128,8 +124,7 @@ async function queryCodexAppServerModels(
       settled = true;
       clearTimeout(timer);
       rl.close();
-      killTree(child.pid);
-      resolve(res);
+      void endProbe(child).then(() => resolve(res));
     };
     const timer = setTimeout(() => finish(null), 5000);
     const send = (pkt: unknown) => {
@@ -331,8 +326,7 @@ async function queryAcpModels(
       settled = true;
       clearTimeout(timer);
       rl.close();
-      killTree(child.pid);
-      resolve(res);
+      void endProbe(child).then(() => resolve(res));
     };
     const effectiveTimeout = Math.max(250, timeoutMs);
     const timer = setTimeout(
