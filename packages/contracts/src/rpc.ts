@@ -207,6 +207,7 @@ const review = adversarialReviewSchema.shape;
 const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
+const jobId = requiredText("jobId");
 /** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
 const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
 /** An unknown value is no mistake: no node has it. Empty means any. */
@@ -468,6 +469,19 @@ export type ExecRunLogs = {
   provisional: boolean;
   text: string;
 };
+
+/** The last log job of a project. */
+export type LogJob = {
+  id: string;
+  state: string;
+  pid: number;
+  /** The process that the worker has started, 0 until it is known. */
+  grandchild: number;
+  /** Counted at the end of the job. */
+  lines: number;
+};
+
+export type LogLines = { from: number; total: number; next: number; lines: string[] };
 
 /** A committed result with what it was computed from and what was said about it since. */
 export type AttemptEvidence = {
@@ -956,6 +970,29 @@ export const rpcMethods = {
     params: z.object({ projectId, attemptId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
   }),
+  /** What the sandbox of this computer can enforce. */
+  "exec.sandbox.probe": returns<SandboxReport>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
+  /** Starts a job that only writes lines, for benchmarks. The host refuses a number outside its limits. */
+  "jobs.load": returns<LogJob>()({
+    params: z.object({
+      projectId,
+      /** Null counts as left out here and in `jobs.lines`: older CLIs send it for a text that is no number. */
+      count: optional(numeric("count")),
+      delay: optional(numeric("delay")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "jobs.status": returns<LogJob | null>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
+  "jobs.lines": returns<LogLines>()({
+    params: z.object({
+      projectId,
+      jobId,
+      from: optional(numeric("from")),
+      limit: optional(numeric("limit")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "jobs.cancel": returns<LogJob>()({ params: z.object({ projectId, jobId }), errors: ["PROJECT_NOT_OPEN"] }),
   "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
     params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
     errors: ["PROJECT_NOT_OPEN"],

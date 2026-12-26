@@ -316,7 +316,6 @@ export class HostServer {
     };
     this.unmappedHandlers = mergeUnmapped(
       this.hostMethods,
-      this.exec.unmapped,
       this.workspace.unmapped,
       threadsHandlers(this.handlerHost).unmapped,
       harness.unmapped,

@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import type { LogJob, LogLines } from "../packages/contracts/src/index.ts";
 import { endsWithin } from "../packages/execution/src/index.ts";
 import { field } from "../packages/harness/src/json-field.ts";
 import { replaceFile } from "../packages/storage/src/index.ts";
@@ -17,7 +18,7 @@ function resolveLogWorker(): string {
 
 export class LogJobs {
   private active: ChildProcess | null = null;
-  private current: { id: string; state: string; pid: number; grandchild: number; lines: number } | null = null;
+  private current: LogJob | null = null;
   private dir: string;
   constructor(projectDir: string) {
     this.dir = path.join(projectDir, "load");
@@ -31,10 +32,10 @@ export class LogJobs {
   private save() {
     replaceFile(path.join(this.dir, "latest.json"), JSON.stringify(this.current));
   }
-  status() {
+  status(): LogJob | null {
     return this.current;
   }
-  start(count = 100000, delay = 5) {
+  start(count = 100000, delay = 5): LogJob {
     if (
       this.active ||
       !Number.isInteger(count) ||
@@ -80,7 +81,7 @@ export class LogJobs {
     });
     return job;
   }
-  lines(id: string, from: number, limit = 2000) {
+  lines(id: string, from: number, limit = 2000): LogLines {
     if (
       !/^[0-9a-f-]{36}$/.test(id) ||
       !Number.isSafeInteger(from) ||
@@ -102,7 +103,7 @@ export class LogJobs {
     }
     return { from, total, next: from + n, lines: n ? buf.toString("ascii").trimEnd().split("\n") : [] };
   }
-  cancel(id: string) {
+  cancel(id: string): LogJob {
     if (this.current?.id !== id) throw Error("Unknown active job");
     if (!this.active?.pid) return this.current;
     this.current.state = "cancelling";
