@@ -21,15 +21,71 @@ export type ProbeEnv = {
   keychainRefs?: ReadonlySet<string>;
 };
 
+const MB = 1024 * 1024;
+/** A bigger program has no digest, so a custom agent gets no keys. `settings.grantProgramUnchecked` names this limit. */
+const DIGEST_LIMIT = 256 * MB;
+/**
+ * A built-in agent needs no approval: its digest only shows that its last check is out of date. Many of them have more
+ * than 100 MB, and the host would stand still for all of them at once when a window connects.
+ */
+const BUILTIN_DIGEST_LIMIT = 64 * MB;
+
+/** The last digest of each program, and the state of the file that it was made of. */
+const keptDigests = new Map<string, { state: string; digest: string }>();
+
+/** Size and `mtime` alone are easy to keep when a file is replaced. `ctime` and `ino` are not, but it is possible. */
+const fileState = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();
+
+/**
+ * The clock of a file system goes in steps, of up to 2 s on FAT. A file that is written twice within a step has the same
+ * state both times, so the digest of a file that has only just changed is not kept.
+ */
+const SETTLED_MS = 3000;
+
+/**
+ * The digest of the program as it is now, or null when it is missing, cannot be read or is too big. It always reads the
+ * whole file, which takes about 40 ms for the 90 MB of Node: ask it before an agent gets keys.
+ */
 export function computeExecutableDigest(binPath: string | null): string | null {
   if (!binPath) return null;
+  keptDigests.delete(binPath);
+  let fd: number | undefined;
   try {
-    const stat = fs.statSync(binPath);
-    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
-    return createHash("sha256").update(fs.readFileSync(binPath)).digest("hex");
+    // Before the file is read: if it changes meanwhile, the digest is kept for a state that is gone.
+    const now = Date.now();
+    const stat = fs.statSync(binPath, { bigint: true });
+    if (!stat.isFile() || stat.size > DIGEST_LIMIT) return null;
+    fd = fs.openSync(binPath, "r");
+    const hash = createHash("sha256");
+    const piece = Buffer.allocUnsafe(MB);
+    let total = 0;
+    for (let read = fs.readSync(fd, piece); read > 0; read = fs.readSync(fd, piece)) {
+      total += read;
+      if (total > DIGEST_LIMIT) return null;
+      hash.update(piece.subarray(0, read));
+    }
+    const digest = hash.digest("hex");
+    const changed = Math.max(Number(stat.mtimeMs), Number(stat.ctimeMs));
+    if (now - changed > SETTLED_MS) keptDigests.set(binPath, { state: fileState(stat), digest });
+    return digest;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** The same for what is only shown. It reads the file again only when its state has changed. */
+function keptExecutableDigest(binPath: string, limit: number): string | null {
+  try {
+    const stat = fs.statSync(binPath, { bigint: true });
+    if (stat.size > limit) return null;
+    const kept = keptDigests.get(binPath);
+    if (kept?.state === fileState(stat)) return kept.digest;
   } catch {
     return null;
   }
+  return computeExecutableDigest(binPath);
 }
 
 function isExecutableFile(candidate: string): boolean {
@@ -380,7 +436,9 @@ export function probeHarnessProfile(profile: HarnessProfile, opts: ProbeEnv = {}
   const auth = detectAuth(profile, home, env, opts.keychainRefs);
   const resolvedExecutableForDigest =
     (effectiveTransport === profile.fallbackTransport ? fallbackPath : primaryPath) ?? cliPath;
-  const executableDigest = resolvedExecutableForDigest ? computeExecutableDigest(resolvedExecutableForDigest) : null;
+  const executableDigest = resolvedExecutableForDigest
+    ? keptExecutableDigest(resolvedExecutableForDigest, profile.builtin ? BUILTIN_DIGEST_LIMIT : DIGEST_LIMIT)
+    : null;
   const { capabilities, degraded } = capabilitiesForTransport(effectiveTransport);
   const degradedControls = [...degraded];
   if (bridgeStatus === "missing" && cliStatus === "found") {

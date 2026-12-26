@@ -59,6 +59,7 @@ export function profilesHandlers(host: ProfilesHost) {
   const endGrant = (profileId: string) => {
     const config = host.config.revokeCredentialGrant(profileId);
     if (config) host.broadcastConfig(config);
+    return config !== null;
   };
 
   return {
@@ -81,6 +82,7 @@ export function profilesHandlers(host: ProfilesHost) {
         }
         return { removed };
       },
+      "harness.profile.revokeGrant": ({ profileId: pid }) => ({ revoked: endGrant(pid) }),
       "harness.profile.probe": ({ profileId, checkVersion: asked }) => {
         const checkVersion = asked !== false;
         const keychainRefs = host.getKeychainRefsSafe();

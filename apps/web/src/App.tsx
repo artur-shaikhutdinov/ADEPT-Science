@@ -2956,6 +2956,12 @@ function AppInner() {
             setEditingAcpProfile(prof);
             setCustomAcpModalOpen(true);
           }}
+          onRevokeGrant={profileId => {
+            // The host tells every window the new settings, this one too.
+            void clientRef.current
+              ?.request("harness.profile.revokeGrant", { profileId })
+              .catch(err => setAlert((err as Error).message));
+          }}
           onRemoveCustomAcp={profileId => {
             const client = clientRef.current;
             if (!client) return;

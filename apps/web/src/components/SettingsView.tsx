@@ -97,6 +97,7 @@ type Props = {
   onRefreshKeychain?: () => void;
   onOpenCustomAcpModal: () => void;
   onEditCustomAcp?: (profile: HarnessProfile) => void;
+  onRevokeGrant: (profileId: string) => void;
   onRemoveCustomAcp?: (profileId: string) => void;
   onSelectReviewerHarness: (id: string) => void;
   onChangeReviewerModelPin?: (pin: string) => void;
@@ -985,7 +986,17 @@ export function SettingsView(props: Props) {
                                 {t(check.problem ? grantProblemKey[check.problem] : "settings.grantActive")}
                               </span>
                             )}
-                            {check?.problem && isDesktop && props.onUpdateSecurityPolicy && (
+                            {Object.hasOwn(props.hostConfig?.profileCredentialGrants ?? {}, h.id) && (
+                              <button
+                                type="button"
+                                className="ghost"
+                                aria-label={t("settings.revokeAccessOf", { agent: h.name })}
+                                onClick={() => props.onRevokeGrant(h.id)}
+                              >
+                                {t("settings.revokeAccess")}
+                              </button>
+                            )}
+                            {check?.problem && check.executableDigest && isDesktop && props.onUpdateSecurityPolicy && (
                               <button
                                 type="button"
                                 className="primary"
