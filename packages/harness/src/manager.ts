@@ -460,8 +460,8 @@ export class HarnessManager {
     this.getPolicy = opts.getPolicy ?? null;
     this.onModelsDiscovered = opts.onModelsDiscovered ?? null;
     this.onLiveTurnCompleted = opts.onLiveTurnCompleted ?? null;
+    // Made by the first session, after `wireFile` has looked for links on the way.
     this.wireDir = path.join(project.dir, "streams", "harness");
-    fs.mkdirSync(this.wireDir, { recursive: true });
   }
 
   hasApprovedPlan(sessionId: string): boolean {
@@ -803,6 +803,7 @@ export class HarnessManager {
         : null;
     const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
+    fs.mkdirSync(this.wireDir, { recursive: true });
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 

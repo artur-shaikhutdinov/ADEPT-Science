@@ -175,6 +175,7 @@ test("two sessions whose IDs differ only in case would share a wire log on Windo
 
 test("a wire log that two old sessions share gives each only its own records", t => {
   const { manager, wireDir } = setup(t);
+  fs.mkdirSync(wireDir, { recursive: true });
   const log = record("S1", 1) + record("s1", 1) + record("S1", 2);
   for (const name of ["s1", "S1"]) fs.writeFileSync(path.join(wireDir, `${name}.ndjson`), log);
   const seqs = (id: string) => manager.readWire(id).map(r => [r.sessionId, r.seq]);
@@ -196,7 +197,8 @@ test("a link in the place of the wire log or of its folder is not followed", asy
       const leaked = path.join(target, linked === "parent" ? "harness" : "", "s1.ndjson");
       if (linked === "folder" || linked === "parent") {
         const place = linked === "folder" ? wireDir : path.dirname(wireDir);
-        fs.rmSync(place, { recursive: true });
+        fs.rmSync(place, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(place), { recursive: true });
         link(target, place);
         fs.writeFileSync(leaked, record("s1", 1));
         await assert.rejects(start(manager), outside, "a new ID does not help");
@@ -204,6 +206,7 @@ test("a link in the place of the wire log or of its folder is not followed", asy
         // Windows lets not everybody link a file, but a junction to a folder. It is a link just the same.
         if (linked === "file" && process.platform !== "win32") fs.writeFileSync(leaked, record("s1", 1));
         else if (linked === "file") fs.mkdirSync(leaked);
+        fs.mkdirSync(wireDir, { recursive: true });
         link(leaked, path.join(wireDir, "s1.ndjson"));
       }
       const before = fs.readdirSync(target, { recursive: true });
@@ -215,6 +218,32 @@ test("a link in the place of the wire log or of its folder is not followed", asy
       assert.equal(fs.existsSync(started), false);
     });
   }
+});
+
+test("a project whose folder for streams is a link opens, and nothing is made behind the link", async t => {
+  const outside = failsWith("CORRUPT_STORE", /outside the project/);
+  const { base, project, open, wireDir } = setup(t);
+  const streams = path.dirname(wireDir);
+  const target = path.join(base, "target");
+  for (const there of [true, false]) {
+    fs.rmSync(streams, { recursive: true, force: true });
+    if (there) fs.mkdirSync(target);
+    else fs.rmSync(target, { recursive: true });
+    fs.symlinkSync(target, streams, "junction");
+    const manager = open();
+    assert.deepEqual(manager.listSessions(), []);
+    await assert.rejects(start(manager), outside);
+    assert.throws(() => manager.readWire("s1"), outside);
+    assert.deepEqual(fs.existsSync(target) ? fs.readdirSync(target) : null, there ? [] : null);
+  }
+  // Without the link the first session makes the folder.
+  fs.rmSync(streams);
+  const manager = open();
+  assert.equal(fs.existsSync(streams), false);
+  const { sessionId } = await start(manager);
+  assert.deepEqual(fs.readdirSync(wireDir), [`${sessionId}.ndjson`]);
+  assert.ok(manager.readWire(sessionId).length > 0);
+  assert.equal(project.sessions.size, 1);
 });
 
 test("a project behind a link is no link in the project", async t => {
