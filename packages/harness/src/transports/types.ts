@@ -1,5 +1,7 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import path from "node:path";
+import { promisify } from "node:util";
 import type {
   ApprovalDecision,
   McpServerConfig,
@@ -131,12 +133,15 @@ export function spawnHarnessProcess(
     });
   }
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
-    return spawn("cmd.exe", ["/d", "/c", executable, ...args], {
+    const from = Date.now();
+    const child = spawn("cmd.exe", ["/d", "/c", executable, ...args], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    child.once("exit", () => cmdLives.set(child, { from, to: Date.now() }));
+    return child;
   }
   return spawn(executable, args, {
     cwd,
@@ -144,6 +149,49 @@ export function spawnHarnessProcess(
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
+}
+
+/** From when to when a cmd.exe with an agent has lived. Until Node reports its end, Windows gives its PID to no other. */
+const cmdLives = new WeakMap<ChildProcess, { from: number; to: number }>();
+/** `Date.now()` can be a few ms off the clock that stamps a process. */
+const CLOCK_TOLERANCE_MS = 20;
+
+/**
+ * Ends an agent whose cmd.exe has gone without it. taskkill cannot find it: it goes from a living parent to its children.
+ * Windows keeps the PID of the parent, but may have given it to another process, so the start time counts too.
+ */
+async function endOrphans(cmd: ChildProcess): Promise<void> {
+  const life = cmdLives.get(cmd);
+  if (!cmd.pid || !life) return;
+  const time = (ms: number) => `[DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).LocalDateTime`;
+  const command =
+    `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${cmd.pid}' | ` +
+    `Where-Object { $_.CreationDate -ge ${time(life.from - CLOCK_TOLERANCE_MS)} -and ` +
+    `$_.CreationDate -le ${time(life.to + CLOCK_TOLERANCE_MS)} } | ` +
+    "ForEach-Object { taskkill /T /F /PID $_.ProcessId }";
+  const powershell = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+  );
+  await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", command], {
+    timeout: 15_000,
+    windowsHide: true,
+  }).catch(() => {
+    // The caller looks whether the agent has ended.
+  });
+}
+
+/** Waits a moment for the end of a child and of its output, which an agent without its cmd.exe still holds. */
+async function waitForClose(child: ChildProcess): Promise<boolean> {
+  if (child.stdout?.closed && child.stderr?.closed) return true;
+  let timer: NodeJS.Timeout | undefined;
+  const closed = once(child, "close").then(
+    () => true,
+    () => false,
+  );
+  const inTime = await Promise.race([closed, new Promise<false>(r => (timer = setTimeout(r, 1500, false)))]);
+  clearTimeout(timer);
+  return inTime;
 }
 
 /**
@@ -156,10 +204,10 @@ export async function stopHarnessProcess(child: ChildProcess): Promise<void> {
   } catch {
     // The stdin pipe may already be closed; the process is stopped below.
   }
+  let closed = false;
   // On Linux and macOS an agent can ignore the first signal. Windows knows only the second kind.
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     if (child.exitCode !== null || child.signalCode !== null) break;
-    const closed = once(child, "close");
     if (process.platform === "win32" && child.pid) {
       try {
         spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
@@ -172,9 +220,14 @@ export async function stopHarnessProcess(child: ChildProcess): Promise<void> {
       }
     }
     child.kill(signal);
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([closed, new Promise(r => (timer = setTimeout(r, 1500)))]).catch(() => {});
-    clearTimeout(timer);
+    closed = await waitForClose(child);
+  }
+  // The cmd.exe can go alone: ended by someone else, by taskkill just before it started the agent, or above, if taskkill
+  // took too long on a busy computer.
+  if (cmdLives.has(child) && !closed && !(await waitForClose(child))) {
+    await endOrphans(child);
+    if (!(await waitForClose(child)))
+      console.error(`An agent may still run: its cmd.exe (${child.pid}) ended without it`);
   }
   child.stdout?.destroy();
   child.stderr?.destroy();
