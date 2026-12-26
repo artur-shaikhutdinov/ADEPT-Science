@@ -93,6 +93,19 @@ export type TypedArtifactKind = "quantity" | "table" | "figure" | "proof" | "met
 
 export type TypedArtifactRef = z.infer<typeof typedArtifactRefSchema>;
 
+/** A page of the bytes of an artifact, or of a part of it. */
+export type ArtifactContent = {
+  digest: string;
+  mediaType: string;
+  totalBytes: number;
+  offset: number;
+  byteLength: number;
+  encoding: "base64" | "utf8";
+  data: string;
+  /** Null after the last page. */
+  nextOffset: number | null;
+};
+
 export type ResultManifestV2Check = {
   checkId?: string;
   artifactId?: string;
@@ -1331,6 +1344,114 @@ export const verificationCheckSchema = z.object({
 });
 
 export type VerificationCheck = z.infer<typeof verificationCheckSchema>;
+/** A check as a client sends it: a field with a default may be left out. */
+export type VerificationCheckInput = z.input<typeof verificationCheckSchema>;
+
+/** The versions that a computed result depends on. A receipt records them as `environmentDigest`. */
+export type ScienceEnvironment = { python: string; sympy: string; scipy: string; numpy: string; pint: string };
+
+export const SYMBOL_ASSUMPTIONS = ["real", "positive", "nonnegative", "integer", "complex"] as const;
+export type SymbolAssumption = (typeof SYMBOL_ASSUMPTIONS)[number];
+
+export type OscillatorCasResult = {
+  passed: boolean;
+  residual: number;
+  formulaLatex: string;
+  period: number;
+  omega: number;
+  criterion: string;
+};
+
+export type IdentityCasResult = {
+  passed: boolean;
+  status: "passed" | "failed" | "inconclusive";
+  assumptions: Record<string, string>;
+  lhs: string;
+  rhs: string;
+  simplifiedDiff: string;
+  lhsLatex: string;
+  rhsLatex: string;
+};
+
+export const UNCERTAINTY_DISTRIBUTIONS = ["normal", "uniform", "triangular", "student_t"] as const;
+
+export type UncertaintyReport = {
+  formula: string;
+  formulaLatex: string;
+  value: number;
+  unit: string | null;
+  temperatureSemantics?: "absolute" | "interval" | null;
+  uncertaintyGUM: number;
+  expandedUncertaintyGUM: number;
+  coverageFactor: number;
+  effectiveDof: number | null;
+  coverageProbability: number;
+  uncertaintyMC: number;
+  mcMean: number;
+  mcMedian: number;
+  intervalLow: number;
+  intervalHigh: number;
+  asymmetric: boolean;
+  nearZero: boolean;
+  absDiffMean: number;
+  absDiffStd: number;
+  relDiffPct: number | null;
+  gumMcConsistent: boolean;
+  convergence: {
+    samples: number;
+    seed: number;
+    halfMeanDiff: number;
+    halfStdDiff: number;
+    converged: boolean;
+  };
+  budget: Array<{
+    name: string;
+    value: number;
+    uncertainty: number;
+    unit: string | null;
+    type: string;
+    dof: number | null;
+    distribution: string;
+    sensitivity: number;
+    varianceContribution: number;
+    sharePct: number;
+  }>;
+};
+
+export const CALIBRATION_MODELS = ["linear", "quadratic", "power", "exponential"] as const;
+
+export type CalibrationFitResult = {
+  model: string;
+  parameters: Record<string, number>;
+  uncertainties: Record<string, number>;
+  covarianceMatrix: number[][];
+  chi2: number;
+  dof: number;
+  reducedChi2: number | null;
+  r2: number;
+  residuals: number[];
+  series: {
+    x: number[];
+    y: number[];
+    sigmaY: number[] | null;
+    yFit: number[];
+    residuals: number[];
+  };
+  svg: string;
+};
+
+export type UnitAuditResult = {
+  passed: boolean;
+  errorCount: number;
+  warningCount: number;
+  findings: Array<{
+    severity: "error" | "warning";
+    code: string;
+    line: number;
+    message: string;
+    explanation: string;
+  }>;
+};
 
 export type ObjectionSeverity = "blocking" | "major" | "minor" | "note";
 export type ObjectionCategory = "units" | "math" | "numerical" | "provenance" | "methodology";

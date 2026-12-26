@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { isLink, Project } from "./storage.ts";
 import { bindingId, failureOf, ServiceError } from "./review.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import type { RpcParams, RpcResult } from "../apps/server/src/rpc-params.ts";
+import type { RpcParams } from "../apps/server/src/rpc-params.ts";
 import {
   validateEnvRef,
   type CustomAcpProfileInput,
@@ -14,6 +14,8 @@ import {
   type LogStreamName,
   type RpcParamsOf,
   type ScriptRunSpec,
+  type ArtifactListItem,
+  type RpcResultOf,
 } from "../packages/contracts/src/index.ts";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -464,9 +466,9 @@ async function runCommand(cmd: string, args: string[]) {
       case "artifact-list":
       case "artifact-describe": {
         const { projectId } = await openProject(client, args[0]);
-        const all = [];
+        const all: ArtifactListItem[] = [];
         for (;;) {
-          const page: RpcResult = await client.request(
+          const page: RpcResultOf<"graph.artifacts.list"> = await client.request(
             "graph.artifacts.list",
             { attemptId: args[1], offset: all.length },
             { projectId },

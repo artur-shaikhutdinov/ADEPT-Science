@@ -31,12 +31,3 @@ export function checkedParams<T extends z.ZodType>(schema: T, p: RpcParams): z.o
   const field = issues[0].path.join(".");
   throw new ServiceError("INVALID_REQUEST", (field ? `${field}: ` : "") + issues[0].message, issues);
 }
-
-/**
- * The params, unchecked, for a function that declares the input it expects, where the host hands them on as they
- * came: the code behind that function checks them (the journal's zod schema, the Python science worker). R2 (#62)
- * checks them here instead.
- */
-export function forwardParams<T>(p: RpcParams): T {
-  return p as T;
-}

@@ -137,13 +137,12 @@ test("graph.artifact*: lists artifacts, and finds one only by attempt, ID and di
   );
   for (const method of ["graph.artifact.describe", "graph.artifact.lineage"])
     for (const params of [
-      {},
       { ...key, digest: "0".repeat(64) },
       { ...key, artifactId: "U" },
       { ...key, attemptId: "" },
     ])
       assert.deepEqual(await refused(method, params), ["ARTIFACT_NOT_FOUND", "Unknown artifact"], method);
-  assert.equal((await refused("graph.artifact.get", {}))[0], "ATTEMPT_NOT_FOUND");
+  assert.equal((await refused("graph.artifact.get", { ...key, attemptId: "" }))[0], "ATTEMPT_NOT_FOUND");
 });
 
 test("project.evidence and graph.evidence.get: the same answer, by attemptId or resultId, with the figure", async t => {
@@ -154,11 +153,23 @@ test("project.evidence and graph.evidence.get: the same answer, by attemptId or 
   assert.deepEqual(evidence.lineage, await call("graph.lineage.get", { attemptId: "FIG" }));
   assert.deepEqual(await call("graph.evidence.get", { resultId: "FIG" }), evidence);
   assert.equal((await call("graph.evidence.get", { attemptId: "R0" })).svg, undefined);
-  for (const method of ["project.evidence", "graph.evidence.get"])
-    assert.deepEqual(await refused(method, {}), ["SERVICE_ERROR", "No committed result for attempt"]);
 });
 
-test("graph.impact: checks its params before the project, and names the project as the request did", async t => {
+test("project.evidence and graph.evidence.get: an attempt without a result is not found", async t => {
+  const { refused } = await graphHost(t, project => {
+    const data = {
+      target: project.json(INPUTS),
+      source: project.json("source"),
+      environment: project.json(ENVIRONMENT),
+    };
+    project.commit({ requestId: "OPEN/run", type: "RunRequested", data: { attempt: "OPEN", ...data } });
+  });
+  for (const method of ["project.evidence", "graph.evidence.get"])
+    for (const attemptId of ["none", "OPEN"])
+      assert.deepEqual(await refused(method, { attemptId }), ["ATTEMPT_NOT_FOUND", "No committed result for attempt"]);
+});
+
+test("graph.impact: refuses unknown fields, and names the project as the request did", async t => {
   const { call, refused, root, send } = await graphHost(t);
   const { sequence } = await call("graph.snapshot");
   const impact = await send("graph.impact", { nodeId: "attempt:R0" }, { projectId: root });
@@ -166,8 +177,7 @@ test("graph.impact: checks its params before the project, and names the project 
   assert.ok(Array.isArray(impact.affected));
   assert.deepEqual(await refused("graph.impact", { nodeId: "none" }), ["INVALID_REQUEST", "Unknown graph node"]);
   const closed = { projectId: "closed" };
-  assert.equal((await refused("graph.impact", { nodeId: "" }, closed))[0], "INVALID_REQUEST");
-  assert.equal((await refused("graph.impact", { nodeId: "attempt:R0", more: 1 }, closed))[0], "INVALID_REQUEST");
+  assert.equal((await refused("graph.impact", { nodeId: "attempt:R0", more: 1 }))[0], "INVALID_REQUEST");
   assert.equal((await refused("graph.impact", { nodeId: "attempt:R0" }, closed))[0], "PROJECT_NOT_OPEN");
 });
 
@@ -189,7 +199,6 @@ test("graph.query, graph.node.get, graph.lineage.get: which params they read", a
     "INVALID_REQUEST",
     "Unknown graph node: none",
   ]);
-  assert.deepEqual(await refused("graph.node.get", {}), ["INVALID_REQUEST", "Unknown graph node: "]);
 
   // The first of these that is there names the start.
   const names = ["nodeId", "bindingId", "digest", "attemptId"];
@@ -238,25 +247,26 @@ test("science.*: what the worker gets from the params", async t => {
   const oscillator = answer(t, "verifyOscillatorCas", () => ({ passed: true }));
   const identity = answer(t, "verifyIdentityCas", () => ({ passed: true }));
   await call("science.cas.verify", { mode: "oscillator", massKg: 2 });
-  await call("science.cas.verify", { lhs: "x", rhs: 1, symbols: ["x", 2], assumptions: { x: "real" } });
-  await call("science.cas.verify", { symbols: "x", assumptions: "real" });
+  await call("science.cas.verify", { lhs: "x", rhs: 1, symbols: ["x", "y"], assumptions: { x: "real" } });
+  await call("science.cas.verify", { lhs: 0, rhs: "x", symbols: null, assumptions: null });
   assert.deepEqual(oscillator, [[{ mode: "oscillator", massKg: 2 }]]);
   assert.deepEqual(identity, [
-    [{ lhs: "x", rhs: "1", symbols: ["x", "2"], assumptions: { x: "real" } }],
-    [{ lhs: "0", rhs: "0", symbols: undefined }],
+    [{ lhs: "x", rhs: "1", symbols: ["x", "y"], assumptions: { x: "real" } }],
+    [{ lhs: "0", rhs: "x", symbols: undefined }],
   ]);
   const audit = answer(t, "auditUnits", () => ({}));
-  await call("science.metrology.auditUnits", { source: 5, more: 1 });
-  await call("science.metrology.auditUnits");
-  assert.deepEqual(audit, [[{ source: "5" }], [{ source: "" }]]);
-  for (const [method, name] of [
-    ["science.units.check", "checkUnits"],
-    ["science.metrology.propagate", "propagateUncertainty"],
-    ["science.metrology.fit", "calibrationFit"],
+  await call("science.metrology.auditUnits", { source: "", more: 1 });
+  assert.deepEqual(audit, [[{ source: "" }]]);
+  const units = { mode: "convert", value: 1, fromUnit: "m", toUnit: "km" };
+  const law = { formula: "R", inputs: [{ name: "R", value: 1, uncertainty: 0.1 }] };
+  for (const [method, name, params] of [
+    ["science.units.check", "checkUnits", units],
+    ["science.metrology.propagate", "propagateUncertainty", law],
+    ["science.metrology.fit", "calibrationFit", { x: [1], y: [2] }],
   ] as const) {
     const calls = answer(t, name, () => ({}));
-    await call(method, { any: [1] });
-    assert.deepEqual(calls, [[{ any: [1] }]], method);
+    await call(method, params);
+    assert.deepEqual(calls, [[params]], method);
   }
 });
 
@@ -314,7 +324,7 @@ test("science.oscillator.run: which inputs it takes from the params", async t =>
     },
   );
   const before = (await call("project.inspect")).target;
-  const text = { massKg: "2", displacementM: "3", velocityMs: "1", toleranceM: "0.5", seedUnitError: 1 };
+  const text = { massKg: "2", displacementM: "3", velocityMs: "1", toleranceM: "0.5", seedUnitError: true };
   assert.equal(
     (await refused("science.oscillator.run", { attemptId: "A1", updateTarget: false, ...text }))[1],
     "Stop here",
@@ -356,10 +366,7 @@ test("project.rerunVerify: refusals, the request ID of the record, and calibrati
     seedRun(project, "CAL", "s", "calibration");
     seedRun(project, "OSC", "s", "oscillator");
   });
-  assert.deepEqual(await refused("project.rerunVerify", {}), [
-    "INVALID_REQUEST",
-    "attemptId is required for project.rerunVerify",
-  ]);
+  assert.deepEqual(await refused("project.rerunVerify", {}), ["INVALID_REQUEST", "attemptId is required"]);
   assert.deepEqual(await refused("project.rerunVerify", { attemptId: "none" }), [
     "ATTEMPT_NOT_FOUND",
     "No committed result for attempt 'none'",

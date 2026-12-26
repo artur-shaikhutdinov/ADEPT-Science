@@ -1406,15 +1406,15 @@ export function buildGraphSnapshot(state: ProjectState): GraphSnapshot {
   };
 }
 
-export function queryGraphNodes(
-  state: ProjectState,
-  filter: {
-    kind?: GraphNodeKind;
-    freshness?: "current" | "stale" | "unknown";
-    status?: string;
-    bindingId?: string;
-  } = {},
-): GraphNode[] {
+/** An empty filter means any. A value that no node has is allowed: it finds nothing. */
+export type GraphFilter = {
+  kind?: string | null;
+  freshness?: string | null;
+  status?: string | null;
+  bindingId?: string | null;
+};
+
+export function queryGraphNodes(state: ProjectState, filter: GraphFilter = {}): GraphNode[] {
   return [...state.nodes.values()].filter(n => {
     if (filter.kind && n.kind !== filter.kind) return false;
     if (filter.freshness && n.freshness !== filter.freshness) return false;

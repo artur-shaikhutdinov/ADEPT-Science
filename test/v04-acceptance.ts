@@ -56,7 +56,7 @@ async function main() {
       { attemptId: "R1", stiffnessNm: 4 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR1.manifest.artifacts.find((a: any) => a.kind === "quantity").value - Math.PI) < 1e-12);
+    assert.ok(Math.abs(evR1.manifest.artifacts.find(a => a.kind === "quantity").value - Math.PI) < 1e-12);
     assert.equal(evR1.verifications.length, 3);
     assert.equal(
       evR1.verifications.every((v: any) => v.passed),
@@ -65,7 +65,7 @@ async function main() {
     checks.push({
       name: "oscillator-R1-k4-pi",
       passed: true,
-      detail: `period=${evR1.manifest.artifacts.find((a: any) => a.kind === "quantity").value}`,
+      detail: `period=${evR1.manifest.artifacts.find(a => a.kind === "quantity").value}`,
     });
 
     const recR1 = await wsClient.request(
@@ -90,13 +90,11 @@ async function main() {
       { attemptId: "R2", stiffnessNm: 9 },
       { projectId: pid },
     );
-    assert.ok(
-      Math.abs(evR2.manifest.artifacts.find((a: any) => a.kind === "quantity").value - (2 * Math.PI) / 3) < 1e-12,
-    );
+    assert.ok(Math.abs(evR2.manifest.artifacts.find(a => a.kind === "quantity").value - (2 * Math.PI) / 3) < 1e-12);
     checks.push({
       name: "oscillator-R2-k9-2pi-over-3",
       passed: true,
-      detail: `period=${evR2.manifest.artifacts.find((a: any) => a.kind === "quantity").value}`,
+      detail: `period=${evR2.manifest.artifacts.find(a => a.kind === "quantity").value}`,
     });
 
     // 3. Run unit-error candidate for k=9 (without changing target) -> Pint SI units + ODE fail -> blocks normal acceptance!

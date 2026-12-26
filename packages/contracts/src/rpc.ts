@@ -2,21 +2,33 @@ import { z } from "zod";
 import {
   adversarialReviewSchema,
   bindingReviewCommandSchema,
+  CALIBRATION_MODELS,
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
   ServiceError,
+  sha256Schema,
+  SYMBOL_ASSUMPTIONS,
+  UNCERTAINTY_DISTRIBUTIONS,
   validateCustomAcpProfile,
   validateEnvRef,
   validateScriptRunSpec,
+  verificationCheckSchema,
+  type AdversarialReview,
   type ApprovalHistoryItem,
+  type ArtifactContent,
   type AttemptLifecycle,
   type AttemptTerminalRecord,
+  type CalibrationFitResult,
   type ClientApprovalDecision,
+  type ComparisonReport,
   type ConformanceSuiteReport,
   type CustomAcpProfileInput,
   type EventRecord,
   type FailureCode,
   type FrozenSnapshot,
+  type GraphEdge,
+  type GraphNode,
+  type GraphSnapshot,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProbeResult,
@@ -26,18 +38,30 @@ import {
   type HostConfigSubscribeResult,
   type HostRecentProject,
   type HostRestoreReport,
+  type IdentityCasResult,
   type KeychainStatus,
+  type LineageChain,
   type LogStreamName,
+  type OscillatorCasResult,
   type ProposedPlan,
   type Receipt,
+  type ReproducibilityVerification,
+  type ResultManifest,
+  type ReviewObjection,
   type reviewObjectionInputSchema,
   type ReviewVerdict,
   type RpcReqFrame,
   type RunningTurn,
   type SandboxGrant,
   type SandboxReport,
+  type ScienceEnvironment,
   type ScriptRunSpec,
+  type StaleExplanation,
   type TurnOutcome,
+  type TypedArtifactRef,
+  type UncertaintyReport,
+  type UnitAuditResult,
+  type VerificationCheck,
 } from "./browser.ts";
 
 /**
@@ -119,6 +143,37 @@ const checkedBy = <T, I = T>(validate: (value: unknown) => T) =>
     }
   });
 
+/**
+ * A number of a calculation or of a page. A CLI user can send it as text. Nothing else is converted, also not null, which
+ * is how JSON writes NaN: a calculation must never run with a value that the client did not send. For the same reason a
+ * number that may be left out is `.optional()` and not `optional()`, unless null means something of its own.
+ */
+const numeric = (name: string) =>
+  z.custom<number>().transform((value: unknown, ctx): number => {
+    const n = typeof value === "string" && value.trim() ? Number(value) : value;
+    if (typeof n === "number" && Number.isFinite(n)) return n;
+    ctx.addIssue({ code: "custom", message: `${name} must be a number` });
+    return z.NEVER;
+  });
+
+/** One of `values`, in upper or lower case. */
+const oneOf = <T extends string>(name: string, values: readonly T[]) =>
+  z.custom<T>().transform((value: unknown, ctx): T => {
+    const found = typeof value === "string" && values.find(v => v.toLowerCase() === value.toLowerCase());
+    if (found) return found;
+    ctx.addIssue({ code: "custom", message: `${name} must be one of: ${values.join(", ")}` });
+    return z.NEVER;
+  });
+
+/** A text that a CLI user may write as a number in JSON: `{"attemptId": 1}`, `{"lhs": "x/x", "rhs": 1}`. */
+const textOrNumber = (name: string) =>
+  z.union([z.string(), z.number()], { error: `${name} must be a string` }).transform(String);
+const requiredTextOrNumber = (name: string) =>
+  z
+    .union([z.string(), z.number()], { error: `${name} is required` })
+    .transform(String)
+    .pipe(requiredText(name));
+
 /** The ID of an open project, or its root directory (`adept host-close PROJECT`). */
 const projectId = requiredText("projectId");
 /** Identifies a retried command. Empty means that the host picks the ID. */
@@ -140,6 +195,10 @@ const review = adversarialReviewSchema.shape;
 const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
+/** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
+const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
+/** An unknown value is no mistake: no node has it. Empty means any. */
+const filter = (name: string) => optional(text(name));
 
 /** Any text: an unknown profile has an answer of its own, also an empty one. */
 const profileId = z.string({ error: "profileId is required" });
@@ -147,6 +206,26 @@ const profileId = z.string({ error: "profileId is required" });
 /** Never repeats what was sent: it may be a secret in the wrong field. */
 const envRef = checkedBy(validateEnvRef);
 const noSecret = "Secret value must be non-empty";
+
+/** An input of an uncertainty budget. */
+const measured = z
+  .object(
+    {
+      name: requiredText("name of an input"),
+      value: numeric("value of an input"),
+      uncertainty: numeric("uncertainty of an input"),
+      unit: optional(text("unit of an input")),
+      type: oneOf("type of an input", ["A", "B"]).optional(),
+      /** Null means infinitely many. */
+      dof: optional(numeric("dof of an input")),
+      distribution: oneOf("distribution of an input", UNCERTAINTY_DISTRIBUTIONS).optional(),
+    },
+    { error: "Each input must be an object" },
+  )
+  // The worker would sample a distribution with 5 degrees of freedom instead, and not say so.
+  .refine(input => input.distribution !== "student_t" || (input.dof ?? 0) > 2, {
+    error: "The distribution student_t needs a dof above 2",
+  });
 
 const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
@@ -283,6 +362,60 @@ export type ExecRunLogs = {
   provisional: boolean;
   text: string;
 };
+
+/** A committed result with what it was computed from and what was said about it since. */
+export type AttemptEvidence = {
+  manifest: ResultManifest;
+  /** The small text artifacts, by artifact ID: JSON is parsed. */
+  artifactPayloads: Record<string, unknown>;
+  /** Parsed if it is JSON, like `environment`. */
+  input: unknown;
+  source: string;
+  environment: unknown;
+  staleExplanation?: StaleExplanation;
+  reproducibilityVerifications?: ReproducibilityVerification[];
+  snapshot?: FrozenSnapshot;
+  sandbox?: SandboxReport;
+  terminal?: AttemptTerminalRecord;
+  verifications?: VerificationCheck[];
+  reviews?: AdversarialReview[];
+  objections?: ReviewObjection[];
+};
+
+/** An artifact of a committed result. The attempt, the ID and the digest together find it again. */
+export type ArtifactListItem = {
+  projectId: string;
+  attemptId: string;
+  /** The digest of the inputs of the result. */
+  inputRevision: string;
+} & Pick<TypedArtifactRef, "artifactId" | "digest" | "label" | "kind">;
+
+/** What depends on a node, as a tree: every step names its parent. */
+export type GraphImpact = {
+  /** The project as the request named it: its ID or its root directory. */
+  projectId: string;
+  sequence: number;
+  nodeId: string;
+  affected: {
+    id: string;
+    parent: string;
+    depth: number;
+    edgeId: string;
+    kind: GraphEdge["kind"];
+    /** The other ways that lead to the node. */
+    additional?: { parent: string; edgeId: string; kind: GraphEdge["kind"] }[];
+  }[];
+};
+
+/** The fields of the mode that was asked for. */
+export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult & IdentityCasResult>;
+
+/** `project.evidence` and `graph.evidence.get` are the same method. */
+const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChain }>()({
+  params: z.object({ projectId, attemptId: requiredTextOrNumber("attemptId") }),
+  normalize: fields => ({ ...fields, attemptId: fields.attemptId || fields.resultId }),
+  errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+});
 
 export const rpcMethods = {
   "host.projects.list": returns<HostProjectsListResult>()({
@@ -626,6 +759,241 @@ export const rpcMethods = {
   "exec.run.cancel": returns<ExecRunStatus>()({
     params: z.object({ projectId, attemptId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
+    params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "graph.artifact.describe": returns<{ artifact: TypedArtifactRef; lineage: LineageChain }>()({
+    params: z.object({ projectId, ...artifactKey }),
+    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifact.lineage": returns<LineageChain>()({
+    params: z.object({ projectId, ...artifactKey }),
+    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.artifact.get": returns<ArtifactContent>()({
+    params: z.object({
+      projectId,
+      attemptId: text("attemptId"),
+      artifactId: text("artifactId"),
+      /** `content` if left out. Which other parts there are depends on the kind of the artifact. */
+      part: optional(text("part")),
+      /** Null is refused: the client wanted a check and had nothing to compare with. */
+      expectedDigest: text("expectedDigest").optional(),
+      offset: optional(z.number({ error: "offset must be a number" })),
+      length: optional(z.number({ error: "length must be a number" })),
+      encoding: optional(z.enum(["base64", "utf8"], { error: "encoding must be base64 or utf8" })),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_NOT_FOUND",
+      "ARTIFACT_NOT_FOUND",
+      "EXTERNAL_DATA_MISSING",
+      "RESOURCE_LIMIT_EXCEEDED",
+      "CORRUPT_STORE",
+    ],
+  }),
+  "project.evidence": evidence,
+  "graph.evidence.get": evidence,
+  /** The only method that refuses unknown fields. */
+  "graph.impact": returns<GraphImpact>()({
+    params: z.strictObject({
+      projectId,
+      /** Not used. The CLI sends one with every method that a user names (`adept data`). */
+      requestId: z.unknown().optional(),
+      nodeId: requiredText("nodeId").max(1024, { error: "nodeId must have at most 1024 characters" }),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.snapshot": returns<GraphSnapshot>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.query": returns<{ nodes: GraphNode[] }>()({
+    params: z.object({
+      projectId,
+      kind: filter("kind"),
+      freshness: filter("freshness"),
+      status: filter("status"),
+      bindingId: filter("bindingId"),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  "graph.node.get": returns<{ node: GraphNode; edges: GraphEdge[] }>()({
+    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** `nodeId` is a node, a binding, an attempt or a digest. Each may also come under its own name. */
+  "graph.lineage.get": returns<LineageChain>()({
+    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
+    normalize: fields => ({
+      ...fields,
+      nodeId: fields.nodeId || fields.bindingId || fields.digest || fields.attemptId,
+    }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "graph.compare": returns<ComparisonReport>()({
+    params: z.object({
+      projectId,
+      leftId: requiredTextOrNumber("leftId"),
+      rightId: requiredTextOrNumber("rightId"),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
+  }),
+  "science.env": returns<ScienceEnvironment>()({ params: z.object({}), errors: [] }),
+  /** With the mode "oscillator" the period of an oscillator, otherwise whether `lhs` equals `rhs`. */
+  "science.cas.verify": returns<CasVerifyResult>()({
+    params: z
+      .object({
+        mode: optional(text("mode")),
+        massKg: numeric("massKg").optional(),
+        stiffnessNm: numeric("stiffnessNm").optional(),
+        displacementM: numeric("displacementM").optional(),
+        velocityMs: numeric("velocityMs").optional(),
+        lhs: textOrNumber("lhs").optional(),
+        rhs: textOrNumber("rhs").optional(),
+        symbols: optional(z.array(text("symbol"), { error: "symbols must be a list of strings" })),
+        assumptions: optional(
+          z.record(
+            z.string(),
+            z.enum(SYMBOL_ASSUMPTIONS, { error: `An assumption must be one of: ${SYMBOL_ASSUMPTIONS.join(", ")}` }),
+            { error: "assumptions must be an object" },
+          ),
+        ),
+      })
+      // A side that is missing, for example misspelled, must not count as 0: `{}` would be a proof.
+      .refine(p => p.mode === "oscillator" || p.lhs?.trim(), { error: "lhs is required" })
+      .refine(p => p.mode === "oscillator" || p.rhs?.trim(), { error: "rhs is required" }),
+    errors: [],
+  }),
+  "science.units.check": returns<{ passed: boolean } & Record<string, unknown>>()({
+    params: z
+      .object({
+        /** Another mode is refused: the worker would check the oscillator instead. */
+        mode: optional(z.enum(["oscillator", "convert"], { error: "mode must be oscillator or convert" })),
+        value: numeric("value").optional(),
+        fromUnit: text("fromUnit").optional(),
+        toUnit: text("toUnit").optional(),
+        massKg: numeric("massKg").optional(),
+        stiffnessNm: numeric("stiffnessNm").optional(),
+        massUnit: text("massUnit").optional(),
+        stiffnessUnit: text("stiffnessUnit").optional(),
+        expectedUnit: text("expectedUnit").optional(),
+        trajectoryUnit: text("trajectoryUnit").optional(),
+        expectedLengthUnit: text("expectedLengthUnit").optional(),
+      })
+      .refine(
+        p => p.mode !== "convert" || (p.value !== undefined && p.fromUnit !== undefined && p.toUnit !== undefined),
+        { error: "value, fromUnit and toUnit are required" },
+      ),
+    errors: [],
+  }),
+  /** The handler asks for the `requestId`, which the other methods may leave out. */
+  "science.oscillator.editStiffness": returns<{ target: string }>()({
+    params: z.object({ projectId, requestId, expectedTarget: sha256Schema, stiffnessNm: z.number().positive() }),
+    invalid: "Positive stiffness, target digest and request ID required",
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "REQUEST_ID_REUSED", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+  }),
+  /** An attempt that has a result already is not run again: its result comes back, whatever the other params say. */
+  "science.oscillator.run": returns<AttemptEvidence>()({
+    params: z.object({
+      projectId,
+      attemptId: requiredTextOrNumber("attemptId"),
+      /** Empty means the default binding. */
+      bindingId: optional(textOrNumber("bindingId")),
+      massKg: numeric("massKg").optional(),
+      stiffnessNm: numeric("stiffnessNm").optional(),
+      displacementM: numeric("displacementM").optional(),
+      velocityMs: numeric("velocityMs").optional(),
+      toleranceM: numeric("toleranceM").optional(),
+      seedUnitError: optional(z.boolean({ error: "seedUnitError must be a boolean" })),
+      /** False: the run does not make its inputs the target of the binding. */
+      updateTarget: optional(z.boolean({ error: "updateTarget must be a boolean" })),
+    }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_UNCERTAIN",
+      "ATTEMPT_ACTIVE",
+      "REQUEST_ID_REUSED",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "science.verify.record": returns<EventRecord>()({
+    params: z.object({ projectId, requestId, check: asSent(verificationCheckSchema) }),
+    invalid: "Invalid VerificationCheck payload",
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
+  }),
+  "science.metrology.propagate": returns<UncertaintyReport>()({
+    params: z.object({
+      formula: requiredText("formula"),
+      inputs: z
+        .array(measured, { error: "inputs must be a list" })
+        .min(1, { error: "inputs must have at least one entry" }),
+      correlations: optional(
+        z.array(
+          z.object(
+            {
+              left: text("left of a correlation"),
+              right: text("right of a correlation"),
+              r: numeric("r of a correlation"),
+            },
+            { error: "Each correlation must be an object" },
+          ),
+          { error: "correlations must be a list" },
+        ),
+      ),
+      correlationMatrix: optional(
+        z.array(
+          z.array(numeric("An entry of correlationMatrix"), { error: "correlationMatrix must be a list of lists" }),
+          {
+            error: "correlationMatrix must be a list of lists",
+          },
+        ),
+      ),
+      outputUnit: optional(text("outputUnit")),
+      coverageProbability: numeric("coverageProbability").optional(),
+      /** The limits of the worker, which would silently take the nearest one. */
+      monteCarloSamples: numeric("monteCarloSamples")
+        .pipe(
+          z
+            .number()
+            .int({ error: "monteCarloSamples must be a whole number" })
+            .min(500, { error: "monteCarloSamples must be between 500 and 200000" })
+            .max(200_000, { error: "monteCarloSamples must be between 500 and 200000" }),
+        )
+        .optional(),
+      seed: numeric("seed")
+        .pipe(z.number().int({ error: "seed must be a whole number" }))
+        .optional(),
+    }),
+    errors: [],
+  }),
+  "science.metrology.fit": returns<CalibrationFitResult>()({
+    params: z.object({
+      x: z.array(numeric("An entry of x"), { error: "x must be a list of numbers" }),
+      y: z.array(numeric("An entry of y"), { error: "y must be a list of numbers" }),
+      sigmaY: optional(z.array(numeric("An entry of sigmaY"), { error: "sigmaY must be a list of numbers" })),
+      model: oneOf("model", CALIBRATION_MODELS).optional(),
+    }),
+    errors: [],
+  }),
+  "science.metrology.auditUnits": returns<UnitAuditResult>()({
+    params: z.object({ source: text("source") }),
+    errors: [],
+  }),
+  "project.rerunVerify": returns<ReproducibilityVerification>()({
+    params: z.object({ projectId, requestId, attemptId: requiredTextOrNumber("attemptId") }),
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "ATTEMPT_NOT_FOUND",
+      "REPRODUCIBILITY_FAILED",
+      "REQUEST_ID_REUSED",
+      "EXTERNAL_DATA_MISSING",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
   }),
 };
 

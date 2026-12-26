@@ -10,6 +10,13 @@ import { fileURLToPath } from "node:url";
 import {
   bindingId as defaultBindingId,
   ServiceError,
+  type CalibrationFitResult,
+  type IdentityCasResult,
+  type OscillatorCasResult,
+  type ScienceEnvironment,
+  type SymbolAssumption,
+  type UncertaintyReport,
+  type UnitAuditResult,
   type VerificationCheck,
   type VerificationEngine,
 } from "../../contracts/src/index.ts";
@@ -28,9 +35,6 @@ export function resolveScienceWorkerPath(): string {
   }
   throw new ServiceError("SERVICE_ERROR", "Could not locate packages/science/python/science_worker.py");
 }
-
-/** The versions that a computed result depends on. A receipt records them as `environmentDigest`. */
-export type ScienceEnvironment = { python: string; sympy: string; scipy: string; numpy: string; pint: string };
 
 // Runs the worker for each line of the input instead of once. It stands here and not in science_worker.py, because the
 // digest of that file is the `sourceDigest` of every recorded run: a rerun is refused once the file has changed.
@@ -132,36 +136,20 @@ export class ScienceWorkerClient {
   }
 
   verifyOscillatorCas(params: { massKg?: number; stiffnessNm?: number; displacementM?: number; velocityMs?: number }) {
-    return this.call<{
-      passed: boolean;
-      residual: number;
-      formulaLatex: string;
-      period: number;
-      omega: number;
-      criterion: string;
-    }>("cas.verify_oscillator", params);
+    return this.call<OscillatorCasResult>("cas.verify_oscillator", params);
   }
 
   verifyIdentityCas(params: {
     lhs: string;
     rhs: string;
     symbols?: string[];
-    assumptions?: Record<string, "real" | "positive" | "nonnegative" | "integer" | "complex">;
+    assumptions?: Record<string, SymbolAssumption>;
   }) {
-    return this.call<{
-      passed: boolean;
-      status: "passed" | "failed" | "inconclusive";
-      assumptions: Record<string, string>;
-      lhs: string;
-      rhs: string;
-      simplifiedDiff: string;
-      lhsLatex: string;
-      rhsLatex: string;
-    }>("cas.verify_identity", params);
+    return this.call<IdentityCasResult>("cas.verify_identity", params);
   }
 
   checkUnits(params: Record<string, unknown>) {
-    return this.call<Record<string, unknown>>("units.check", params);
+    return this.call<{ passed: boolean } & Record<string, unknown>>("units.check", params);
   }
 
   solveOscillator(
@@ -211,106 +199,36 @@ export class ScienceWorkerClient {
       name: string;
       value: number;
       uncertainty: number;
-      unit?: string;
+      unit?: string | null;
       type?: "A" | "B";
       dof?: number | null;
       distribution?: "normal" | "uniform" | "triangular" | "student_t";
     }>;
-    correlations?: Array<{ left: string; right: string; r: number }>;
-    correlationMatrix?: number[][];
-    outputUnit?: string;
+    correlations?: Array<{ left: string; right: string; r: number }> | null;
+    correlationMatrix?: number[][] | null;
+    outputUnit?: string | null;
     coverageProbability?: number;
     monteCarloSamples?: number;
     seed?: number;
   }) {
-    return this.call<{
-      formula: string;
-      formulaLatex: string;
-      value: number;
-      unit: string | null;
-      temperatureSemantics?: "absolute" | "interval" | null;
-      uncertaintyGUM: number;
-      expandedUncertaintyGUM: number;
-      coverageFactor: number;
-      effectiveDof: number | null;
-      coverageProbability: number;
-      uncertaintyMC: number;
-      mcMean: number;
-      mcMedian: number;
-      intervalLow: number;
-      intervalHigh: number;
-      asymmetric: boolean;
-      nearZero: boolean;
-      absDiffMean: number;
-      absDiffStd: number;
-      relDiffPct: number | null;
-      gumMcConsistent: boolean;
-      convergence: {
-        samples: number;
-        seed: number;
-        halfMeanDiff: number;
-        halfStdDiff: number;
-        converged: boolean;
-      };
-      budget: Array<{
-        name: string;
-        value: number;
-        uncertainty: number;
-        unit: string | null;
-        type: string;
-        dof: number | null;
-        distribution: string;
-        sensitivity: number;
-        varianceContribution: number;
-        sharePct: number;
-      }>;
-    }>("metrology.propagate_uncertainty", params as Record<string, unknown>);
+    return this.call<UncertaintyReport>("metrology.propagate_uncertainty", params as Record<string, unknown>);
   }
 
   calibrationFit(params: {
     x: number[];
     y: number[];
-    sigmaY?: number[];
+    sigmaY?: number[] | null;
     model?: "linear" | "quadratic" | "power" | "exponential";
     xLabel?: string;
     yLabel?: string;
     xUnit?: string;
     yUnit?: string;
   }) {
-    return this.call<{
-      model: string;
-      parameters: Record<string, number>;
-      uncertainties: Record<string, number>;
-      covarianceMatrix: number[][];
-      chi2: number;
-      dof: number;
-      reducedChi2: number | null;
-      r2: number;
-      residuals: number[];
-      series: {
-        x: number[];
-        y: number[];
-        sigmaY: number[] | null;
-        yFit: number[];
-        residuals: number[];
-      };
-      svg: string;
-    }>("metrology.calibration_fit", params as Record<string, unknown>);
+    return this.call<CalibrationFitResult>("metrology.calibration_fit", params as Record<string, unknown>);
   }
 
   auditUnits(params: { source: string }) {
-    return this.call<{
-      passed: boolean;
-      errorCount: number;
-      warningCount: number;
-      findings: Array<{
-        severity: "error" | "warning";
-        code: string;
-        line: number;
-        message: string;
-        explanation: string;
-      }>;
-    }>("metrology.audit_units", params);
+    return this.call<UnitAuditResult>("metrology.audit_units", params);
   }
 
   verifyStatisticalEquivalence(params: {

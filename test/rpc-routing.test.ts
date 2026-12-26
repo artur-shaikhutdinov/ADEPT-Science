@@ -27,7 +27,7 @@ const NEEDS_PROJECT = list(`
   exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe
   project.inspect project.demo project.evidence project.rerunVerify
   graph.evidence.get graph.artifact.get graph.snapshot graph.query graph.node.get graph.lineage.get graph.compare
-  graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.compare.v2 graph.branch.create
+  graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.impact graph.compare.v2 graph.branch.create
   graph.deadEnd.record graph.epistemic.list graph.epistemic.record
   workspace.files.list workspace.files.read workspace.git.status workspace.diff.turn
   terminal.open terminal.list terminal.input terminal.resize terminal.close terminal.subscribe
@@ -96,21 +96,24 @@ const OTHERS: [method: string, params: object, ws: string, ipc?: string][] = [
   ["harness.conformance.run", { profileId: "none" }, "HARNESS_UNAVAILABLE"],
   ["harness.models.resetHealth", {}, "INVALID_REQUEST"],
   ["harness.models.list", {}, "ok"],
-  ["graph.impact", {}, "INVALID_REQUEST"],
   ["plot.convertAxes", {}, "SERVICE_ERROR"],
   ["library.search", { limit: 0 }, "INVALID_REQUEST"],
   ["citation.verify", {}, "INVALID_REQUEST"],
   ["tex.status", {}, "ok"],
 ];
 
-/** Methods that only ask the science worker, and what they call. The test answers instead of Python. */
+/** Methods that only ask the science worker, their params, and what they call. The test answers instead of Python. */
 const SCIENCE = [
-  ["science.env", "environment"],
-  ["science.cas.verify", "verifyIdentityCas"],
-  ["science.units.check", "checkUnits"],
-  ["science.metrology.propagate", "propagateUncertainty"],
-  ["science.metrology.fit", "calibrationFit"],
-  ["science.metrology.auditUnits", "auditUnits"],
+  ["science.env", {}, "environment"],
+  ["science.cas.verify", { lhs: "x", rhs: "x" }, "verifyIdentityCas"],
+  ["science.units.check", {}, "checkUnits"],
+  [
+    "science.metrology.propagate",
+    { formula: "R", inputs: [{ name: "R", value: 1, uncertainty: 1 }] },
+    "propagateUncertainty",
+  ],
+  ["science.metrology.fit", { x: [1], y: [1] }, "calibrationFit"],
+  ["science.metrology.auditUnits", { source: "" }, "auditUnits"],
 ] as const;
 
 /** Methods that only ask Zotero or its web service, and what they call. The test answers instead. */
@@ -154,9 +157,9 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     assert.equal(await code(ws, method, params), overWs, `${method} over WebSocket`);
     assert.equal(await code(ipc, method, params), overIpc, `${method} over IPC`);
   }
-  for (const [method, call] of SCIENCE) {
+  for (const [method, params, call] of SCIENCE) {
     t.mock.method(ScienceWorkerClient.prototype, call, () => Promise.resolve({ called: call }));
-    assert.deepEqual(await ws.request<unknown>(method, {}), { called: call }, method);
+    assert.deepEqual(await ws.request<unknown>(method, params), { called: call }, method);
   }
   for (const [method, call] of ZOTERO) {
     t.mock.method(Zotero.prototype, call, () => Promise.resolve({ called: call }));

@@ -209,7 +209,7 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
       dErrReal.verification.failedNames.length,
       "unit-error failedNames must contain zero duplicate check names",
     );
-    const graphSnap = await client.request<any>("graph.snapshot", {}, { projectId: opened.projectId });
+    const graphSnap = await client.request("graph.snapshot", {}, { projectId: opened.projectId });
     const r2CheckNodes = graphSnap.nodes.filter(
       (n: any) => n.kind === "check" && (n.data?.targetAttempt === "R2" || n.data?.attemptId === "R2"),
     );
