@@ -1,0 +1,9 @@
+# Default owner for all files in the repository.
+* @artur-shaikhutdinov
+
+# Security, execution isolation, storage integrity, control plane, contracts, and CI.
+/packages/execution/ @artur-shaikhutdinov
+/packages/storage/ @artur-shaikhutdinov
+/apps/server/ @artur-shaikhutdinov
+/packages/contracts/ @artur-shaikhutdinov
+/.github/workflows/ @artur-shaikhutdinov
