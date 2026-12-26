@@ -278,6 +278,7 @@
   "center.modelNotFoundHint": "This model is unavailable for your current account or CLI configuration. Switch to another model and retry.",
   "center.runSampleFirstError": "Open the oscillator sample or run a calculation first to generate an attempt to review.",
   "center.autoFallbackNotice": "Default model {from} was unavailable; switched to verified model {to}.",
+  "center.threadsLoadFailed": "Failed to load the threads of this project; the list may be incomplete: {message}",
   "center.threadSaveFailed": "Failed to save thread history: {message}",
   "center.casObserved": "{criterion} · T = {period} s",
   "center.unitsObserved": "{criterion} · observed: {observed}",

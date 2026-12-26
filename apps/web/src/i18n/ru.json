@@ -278,6 +278,7 @@
   "center.modelNotFoundHint": "Эта модель недоступна для текущего аккаунта или конфигурации CLI. Выберите другую модель и повторите запрос.",
   "center.runSampleFirstError": "Сначала откройте учебный пример осциллятора или выполните расчёт, чтобы создать попытку для рецензии.",
   "center.autoFallbackNotice": "Модель по умолчанию {from} недоступна; выполнен переход на проверенную модель {to}.",
+  "center.threadsLoadFailed": "Не удалось загрузить треды этого проекта, список может быть неполным: {message}",
   "center.threadSaveFailed": "Не удалось сохранить историю треда: {message}",
   "center.casObserved": "{criterion} · T = {period} с",
   "center.unitsObserved": "{criterion} · получено: {observed}",

@@ -7,7 +7,16 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
-import { cli, desktop, hostCall, OSCILLATOR_SAMPLE, removeTestDir, seedLegacyStorage } from "./desktop-fixture.ts";
+import type { ResearchThread } from "../packages/contracts/src/index.ts";
+import {
+  cli,
+  desktop,
+  hostCall,
+  OSCILLATOR_SAMPLE,
+  removeTestDir,
+  seedLegacyStorage,
+  until,
+} from "./desktop-fixture.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ADEPT V05 приемка "));
 const hostDir = path.join(tmp, "host");
@@ -303,13 +312,17 @@ try {
     const termState = await win.state(s => s.terminalText.includes("V05_TERMINAL_OK"), "terminal output received");
     assert.equal(termState.terminalText.includes("eecchhoo"), false, "xterm must not double-echo typed characters");
     await win.run("click", "terminal-close-btn");
+    // On Windows the terminal stays on screen until the host has ended the shell. Input of that time goes nowhere.
+    await win.run("typeXterm", { value: "x" });
+    await win.state(s => !s.hasTerminalInput, "terminal closed");
+    await win.run("click", "tab-evidence");
+    assert.equal((await win.run("read")).alert, null, "closing the terminal shows no error");
     record("diff-and-terminal", {
       diffHasStiffnessChange: diffState.diffText.includes("k = 9.0"),
       terminalOk: termState.terminalText.includes("V05_TERMINAL_OK"),
     });
 
     // 4. Open isolated oscillator sample + run SymPy CAS & Pint SI checks via Composer Scientific Actions popover.
-    await win.run("click", "tab-evidence");
     await win.run("click", "btn-scientific-actions");
     await win.run("click", "btn-run-oscillator");
     await win.state(
@@ -811,6 +824,60 @@ try {
       wireVerifiedRevisedSteps: true,
       executionPromptDigest: executedP1.executionPromptDigest.slice(0, 12),
     });
+
+    // 8. The user opens another project while a turn is running, and comes back.
+    /** The rail closes by itself in a small window. */
+    const inRail = async (id: string) => {
+      if (!(await win.run("read")).leftRailVisible) await win.run("click", "toggle-left-rail");
+      await win.state(s => s.leftRailVisible, "left rail open");
+      await win.run("click", id);
+    };
+    const select = async (projectId: string) => {
+      await inRail(`project-select-${projectId}`);
+      await win.state(s => s.activeProject === projectId || !s.leftRailVisible, "project selected");
+    };
+    await win.run("click", "composer-plan-gate-toggle");
+    await inRail("btn-new-thread");
+    await win.state(s => !s.streamText.includes("QA631_BLUE"), "empty thread");
+    const slowPrompt = "[SLOW] Derive the period while I look at another project";
+    await win.run("type", { id: "composer-input", value: slowPrompt });
+    await win.run("click", "composer-send");
+    await win.state(s => s.streamText.includes("tick-5 "), "the answer has begun");
+    await select(userOpened.projectId);
+    await win.state(s => !s.streamText.includes("tick-"), "chat of the other project");
+    await select(opened.projectId);
+    await win.state(
+      s => !s.hasSendButton && s.streamText.includes(slowPrompt) && s.streamText.includes("tick-1 "),
+      "the running turn still shows the message of the user and the answer so far",
+    );
+    await win.state(s => s.hasSendButton && s.streamText.includes("tick-200"), "turn ended");
+    const ended = (th: ResearchThread) => th.items.some(it => it.body.includes("tick-200"));
+    const saved = await until(
+      async (): Promise<ResearchThread[]> => (await hostCall(hostDir, "thread.list", {}, opened.projectId)).threads,
+      threads => threads.some(ended),
+      "turn saved",
+    );
+    assert.deepEqual(
+      saved.find(ended)?.items.map(it => it.body),
+      // Also the text that came while the other project was open.
+      [slowPrompt, Array.from({ length: 200 }, (_, i) => `tick-${i + 1} `).join("")],
+    );
+    record("project-switch-during-turn", { messageKept: true, answerSavedWhole: true });
+
+    // 9. Closing the last project takes its chat off the screen.
+    const stillOpen = (await hostCall(hostDir, "host.projects.list", {})).projects;
+    for (const p of stillOpen) if (p.projectId !== opened.projectId) await inRail(`project-close-${p.projectId}`);
+    await win.state(
+      s => (s.projectRows.length === 1 || !s.leftRailVisible) && s.streamText.includes("tick-200"),
+      "only the project on screen is left",
+    );
+    await inRail(`project-close-${opened.projectId}`);
+    const closed = await win.state(
+      s => !s.sequence.startsWith("Event") && !s.streamText.includes("tick-") && !s.streamText.includes(slowPrompt),
+      "no chat without a project",
+    );
+    assert.ok(closed.tutorials.length > 0, "the welcome screen");
+    record("last-project-closed", { projects: stillOpen.length, tutorials: closed.tutorials.length });
   } finally {
     await win.close();
   }

@@ -66,6 +66,7 @@ import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
+  composerCeiling,
   composerMode,
   UNKNOWN_PERMISSION,
   withChoice,
@@ -74,6 +75,7 @@ import {
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
+import { wholeAnswer, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -821,6 +823,24 @@ function AppInner() {
     }
   }, []);
 
+  const threadsFromHost = React.useCallback(
+    (projectId: string, threads: ResearchThread[]) =>
+      withRunningItems(threads, useAppStore.getState().getSlice(projectId).threads, threadId =>
+        Boolean(sessionRegistryRef.current.getActiveTurn(projectId, threadId)),
+      ),
+    [],
+  );
+  /** The answer to a change of one chat, for example of its place in the list. */
+  const replaceThread = React.useCallback(
+    (projectId: string, answer: ResearchThread, activeThreadId?: string) => {
+      const [updated] = threadsFromHost(projectId, [answer]);
+      const { getSlice, setProjectThreads } = useAppStore.getState();
+      const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
+      setProjectThreads(projectId, list, activeThreadId);
+    },
+    [threadsFromHost],
+  );
+
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   const projectLoadRef = React.useRef(0);
   const subscribeToProject = React.useCallback(
@@ -906,17 +926,24 @@ function AppInner() {
       const [, , threadsRes] = await Promise.all([
         client.request("harness.events.subscribe", {}, { projectId }).then(keepStream, () => {}),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
-        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).catch(() => ({ threads: [] })),
+        client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).then(
+          res => ({ threads: res.threads, failed: null }),
+          err => ({ threads: null, failed: (err as Error).message }),
+        ),
         refreshProjectState(projectId),
         reconcileOutbox(projectId),
       ]);
       if (stale()) return;
-      const loadedThreads = useAppStore.getState().setLoadedThreads(projectId, asked, threadsRes?.threads ?? []);
+      const loadedThreads = useAppStore
+        .getState()
+        .setLoadedThreads(projectId, asked, threadsRes.threads && threadsFromHost(projectId, threadsRes.threads));
+      if (threadsRes.failed !== null)
+        setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: threadsRes.failed }), projectId);
       const curSlice = useAppStore.getState().getSlice(projectId);
       const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
       setStreamItems(curThread?.items ?? []);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState],
+    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -1126,13 +1153,7 @@ function AppInner() {
                 { threadId: curTh.threadId, triage: targetBucket },
                 { projectId: pid },
               )
-              .then(updated => {
-                const list = useAppStore
-                  .getState()
-                  .getSlice(pid)
-                  .threads.map(x => (x.threadId === updated.threadId ? updated : x));
-                useAppStore.getState().setProjectThreads(pid, list, updated.threadId);
-              })
+              .then(updated => replaceThread(pid, updated, updated.threadId))
               .catch(() => {});
           }
         }
@@ -1140,7 +1161,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
+  }, [replaceThread, setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -1889,7 +1910,7 @@ function AppInner() {
 
       persistThreadItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
-        const rawBody = (idx >= 0 ? prev[idx].body : "") || turn?.text || "";
+        const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
         // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
         // one unified plan card (keeping raw agent text inside a collapsed <details>).
         if (turn?.proposedPlan) {
@@ -2261,6 +2282,7 @@ function AppInner() {
       setGraph(null);
       setEvidence(null);
       setSelectedAttemptId(null);
+      setStreamItems([]);
     }
   };
 
@@ -2335,7 +2357,10 @@ function AppInner() {
   const handleCloseTerminal = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !terminalId) return;
+    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
+    // From now on nothing goes to this terminal, although it is shown until the host has ended the shell. xterm also sends
+    // input by itself, for example when it loses the focus.
+    terminalIdRef.current = null;
     if (terminalSubIdRef.current) {
       await client
         .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid })
@@ -2351,7 +2376,8 @@ function AppInner() {
     try {
       await client.request("terminal.close", { terminalId }, { projectId: pid });
     } catch {}
-    terminalIdRef.current = null;
+    // The user opened another project meanwhile, and a terminal there.
+    if (terminalIdRef.current) return;
     lastTermSeqRef.current = { gen: 0, seq: 0 };
     setTerminalId(null);
     setTerminalChunks([]);
@@ -2360,7 +2386,8 @@ function AppInner() {
   const handleSendTerminal = async (data: string) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !terminalId) return;
+    // A pane that is being removed still has the function for its own terminal, which may be of the project before.
+    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
     try {
       await client.request("terminal.input", { terminalId, data }, { projectId: pid });
     } catch (err) {
@@ -2372,7 +2399,7 @@ function AppInner() {
     (cols: number, rows: number) => {
       const pid = activeProjectRef.current;
       const client = clientRef.current;
-      if (!pid || !client || !terminalId) return;
+      if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
       void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
     },
     [terminalId],
@@ -3096,13 +3123,7 @@ function AppInner() {
                       if (!pid || !client) return;
                       void client
                         .request<ResearchThread>("thread.update", { threadId: tid, triage }, { projectId: pid })
-                        .then(updated => {
-                          const list = useAppStore
-                            .getState()
-                            .getSlice(pid)
-                            .threads.map(x => (x.threadId === updated.threadId ? updated : x));
-                          useAppStore.getState().setProjectThreads(pid, list);
-                        })
+                        .then(updated => replaceThread(pid, updated))
                         .catch(err => setAlert((err as Error).message));
                     }}
                     onArchiveThread={tid => {
@@ -3235,7 +3256,7 @@ function AppInner() {
                   speed={speed}
                   mode={mode}
                   permissionMode={permissionMode}
-                  maxPermissionCeiling={composerPermission.ceiling ?? "supervised"}
+                  maxPermissionCeiling={composerCeiling(composerPermission)}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
                   agreePlanFirst={agreePlanFirst}
                   onToggleAgreePlanFirst={setAgreePlanFirst}
