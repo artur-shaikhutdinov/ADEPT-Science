@@ -37,6 +37,12 @@ const keptDigests = new Map<string, { state: string; digest: string }>();
 const fileState = (stat: fs.BigIntStats) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();
 
 /**
+ * The clock of a file system goes in steps, of up to 2 s on FAT. A file that is written twice within a step has the same
+ * state both times, so the digest of a file that has only just changed is not kept.
+ */
+const SETTLED_MS = 3000;
+
+/**
  * The digest of the program as it is now, or null when it is missing, cannot be read or is too big. It always reads the
  * whole file, which takes about 40 ms for the 90 MB of Node: ask it before an agent gets keys.
  */
@@ -46,6 +52,7 @@ export function computeExecutableDigest(binPath: string | null): string | null {
   let fd: number | undefined;
   try {
     // Before the file is read: if it changes meanwhile, the digest is kept for a state that is gone.
+    const now = Date.now();
     const stat = fs.statSync(binPath, { bigint: true });
     if (!stat.isFile() || stat.size > DIGEST_LIMIT) return null;
     fd = fs.openSync(binPath, "r");
@@ -58,7 +65,8 @@ export function computeExecutableDigest(binPath: string | null): string | null {
       hash.update(piece.subarray(0, read));
     }
     const digest = hash.digest("hex");
-    keptDigests.set(binPath, { state: fileState(stat), digest });
+    const changed = Math.max(Number(stat.mtimeMs), Number(stat.ctimeMs));
+    if (now - changed > SETTLED_MS) keptDigests.set(binPath, { state: fileState(stat), digest });
     return digest;
   } catch {
     return null;

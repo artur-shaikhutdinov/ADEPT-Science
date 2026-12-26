@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
+import { setTimeout } from "node:timers/promises";
 import {
   defaultHostConfig,
   type HarnessProfile,
@@ -116,6 +117,24 @@ test("a program that cannot be checked gets no keys, also with an approval that 
   assert.deepEqual([settings(), start()], ["executable-unknown", "executable-unknown"]);
 });
 
+test("a program that is replaced right after it was looked at is noticed, although its times have not changed", t => {
+  const { program, write, settings, approve, start } = setup(t);
+  write("one", 100);
+  const first = fs.statSync(program, { bigint: true });
+  mockFs(
+    t,
+    "statSync",
+    real =>
+      (file: string, ...rest: unknown[]) =>
+        file === program ? first : real(file, ...rest),
+  );
+  approve();
+  assert.equal(settings(), null);
+  write("two", 100);
+  assert.equal(settings(), "executable");
+  assert.equal(start(), "executable");
+});
+
 /** Makes a function of `fs` work in another way for the code under test. */
 function mockFs<K extends "openSync" | "readSync" | "statSync">(
   t: TestContext,
@@ -153,7 +172,7 @@ test("a program that cannot be read, or that grows while it is read, has no dige
   growing();
 });
 
-test("the settings read a program again when it has changed, and a start always reads it", t => {
+test("the settings read a program again when it has changed, and a start always reads it", async t => {
   const { dir, program, profile, write, probe, settings, approve, start } = setup(t);
   let reads = 0;
   mockFs(t, "openSync", real => (file: string, ...rest: unknown[]) => {
@@ -166,6 +185,11 @@ test("the settings read a program again when it has changed, and a start always 
     return reads;
   };
   write("one", 5 * MB);
+  assert.equal(readsOf(probe), 1);
+  assert.equal(readsOf(probe), 1, "it has only just changed");
+  // From here on every file has been there for a while. Then a change needs a time of its own to be seen.
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 60_000);
   assert.equal(readsOf(probe), 1);
   assert.equal(readsOf(probe), 0);
   approve();
@@ -187,12 +211,14 @@ test("the settings read a program again when it has changed, and a start always 
   fs.utimesSync(program, then, then);
   approve();
   assert.equal(settings(), null);
+  await setTimeout(50);
   write("two", 5 * MB);
   fs.utimesSync(program, then, then);
   assert.deepEqual([settings(), start()], ["executable", "executable"]);
   approve();
   assert.equal(settings(), null);
   const other = path.join(dir, "other.exe");
+  await setTimeout(50);
   write("six", 5 * MB, other);
   fs.utimesSync(other, then, then);
   fs.renameSync(other, program);
