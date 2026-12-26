@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
@@ -28,6 +29,22 @@ export function resolveScienceWorkerPath(): string {
   throw new ServiceError("SERVICE_ERROR", "Could not locate packages/science/python/science_worker.py");
 }
 
+/** The versions that a computed result depends on. A receipt records them as `environmentDigest`. */
+export type ScienceEnvironment = { python: string; sympy: string; scipy: string; numpy: string; pint: string };
+
+// Runs the worker for each line of the input instead of once. It stands here and not in science_worker.py, because the
+// digest of that file is the `sourceDigest` of every recorded run: a rerun is refused once the file has changed.
+const REQUEST_PER_LINE = `
+import io, sys
+with open(sys.argv[1], encoding='utf-8') as file:
+    worker = {'__name__': 'science_worker'}
+    exec(compile(file.read(), sys.argv[1], 'exec'), worker)
+for line in sys.stdin:
+    sys.stdin = io.StringIO(line)
+    worker['main']()
+    sys.stdout.flush()
+`;
+
 export class ScienceWorkerClient {
   readonly pythonBin: string;
   readonly workerPath: string;
@@ -39,7 +56,15 @@ export class ScienceWorkerClient {
     this.timeoutMs = opts.timeoutMs ?? 60_000;
   }
 
-  async call<T = Record<string, unknown>>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+  /**
+   * Runs an action in a Python process of its own. `before` gets the versions which that very process has loaded. The
+   * action starts when it returns, and not at all if it throws: the journal can name the environment before the run.
+   */
+  async call<T = Record<string, unknown>>(
+    action: string,
+    params: Record<string, unknown> = {},
+    before?: (environment: ScienceEnvironment) => void,
+  ): Promise<T> {
     const source = fs.readFileSync(this.workerPath, "utf8");
     const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
     const cachedPath = path.join(os.tmpdir(), `adept-science-worker-${hash}.py`);
@@ -56,18 +81,38 @@ export class ScienceWorkerClient {
         }
       }
     }
-    const proc = runExecFile(this.pythonBin, ["-I", "-X", "utf8", cachedPath], {
-      encoding: "utf8",
-      timeout: this.timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-    });
+    const proc = runExecFile(
+      this.pythonBin,
+      ["-I", "-X", "utf8", ...(before ? ["-c", REQUEST_PER_LINE] : []), cachedPath],
+      {
+        encoding: "utf8",
+        timeout: this.timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
     proc.child.stdin?.on("error", () => {});
-    proc.child.stdin?.end(JSON.stringify({ action, params }));
+    const request = JSON.stringify({ action, params }) + "\n";
+    let refused: { reason: unknown } | undefined;
+    if (before) {
+      createInterface({ input: proc.child.stdout! }).once("line", line => {
+        try {
+          before(JSON.parse(line) as ScienceEnvironment);
+          proc.child.stdin?.end(request);
+        } catch (reason) {
+          refused = { reason };
+          proc.child.kill();
+        }
+      });
+      proc.child.stdin?.write(JSON.stringify({ action: "environment" }) + "\n");
+    } else {
+      proc.child.stdin?.end(request);
+    }
     try {
       const { stdout } = await proc;
-      return JSON.parse(stdout) as T;
+      return JSON.parse(before ? stdout.slice(stdout.indexOf("\n") + 1) : stdout) as T;
     } catch (err) {
+      if (refused) throw refused.reason;
       // execFile rejects with an Error that carries the worker's stderr (a string, as encoding is utf8).
       const stderr =
         typeof err === "object" && err !== null && "stderr" in err && typeof err.stderr === "string"
@@ -81,7 +126,7 @@ export class ScienceWorkerClient {
   }
 
   environment() {
-    return this.call<{ python: string; sympy: string; scipy: string; numpy: string; pint: string }>("environment");
+    return this.call<ScienceEnvironment>("environment");
   }
 
   verifyOscillatorCas(params: { massKg?: number; stiffnessNm?: number; displacementM?: number; velocityMs?: number }) {
@@ -117,14 +162,17 @@ export class ScienceWorkerClient {
     return this.call<Record<string, unknown>>("units.check", params);
   }
 
-  solveOscillator(params: {
-    massKg?: number;
-    stiffnessNm?: number;
-    displacementM?: number;
-    velocityMs?: number;
-    toleranceM?: number;
-    seedUnitError?: boolean;
-  }) {
+  solveOscillator(
+    params: {
+      massKg?: number;
+      stiffnessNm?: number;
+      displacementM?: number;
+      velocityMs?: number;
+      toleranceM?: number;
+      seedUnitError?: boolean;
+    },
+    before?: (environment: ScienceEnvironment) => void,
+  ) {
     return this.call<{
       period: number;
       analyticalPeriod: number;
@@ -143,7 +191,7 @@ export class ScienceWorkerClient {
         blocking: boolean;
         details?: Record<string, unknown>;
       }>;
-    }>("oscillator.solve", params);
+    }>("oscillator.solve", params, before);
   }
 
   numericCompare(params: { left: number | number[]; right: number | number[]; atol?: number; rtol?: number }) {
@@ -357,43 +405,43 @@ export async function runOscillatorWorkflow(
   const sourceBytes = fs.readFileSync(worker.workerPath);
   const sourceHash = project.put(sourceBytes);
   const targetHash = project.json(caseData);
-  const envInfo = await worker.environment();
-  const envHash = project.json(envInfo);
-
-  if (input.updateTarget !== false) {
-    if (bId === defaultBindingId) {
-      project.commit({
-        requestId: `${input.attemptId}/target`,
-        type: "TargetChanged",
-        data: { target: targetHash },
-      });
-    } else {
-      project.commit({
-        requestId: `${input.attemptId}/target`,
-        type: "BindingTargetChanged",
-        data: { bindingId: bId, target: targetHash },
-      });
+  let envHash = "";
+  // The journal names the environment before the run, so the process that solves it says first which one it has.
+  const out = await worker.solveOscillator(caseData, environment => {
+    envHash = project.json(environment);
+    if (input.updateTarget !== false) {
+      if (bId === defaultBindingId) {
+        project.commit({
+          requestId: `${input.attemptId}/target`,
+          type: "TargetChanged",
+          data: { target: targetHash },
+        });
+      } else {
+        project.commit({
+          requestId: `${input.attemptId}/target`,
+          type: "BindingTargetChanged",
+          data: { bindingId: bId, target: targetHash },
+        });
+      }
     }
-  }
 
-  const fresh = !project.jobs.has(input.attemptId);
-  project.commit({
-    requestId: `${input.attemptId}/start`,
-    type: "RunRequested",
-    data: {
-      attempt: input.attemptId,
-      ...(bId === defaultBindingId ? {} : { bindingId: bId }),
-      target: targetHash,
-      source: sourceHash,
-      environment: envHash,
-    },
+    const fresh = !project.jobs.has(input.attemptId);
+    project.commit({
+      requestId: `${input.attemptId}/start`,
+      type: "RunRequested",
+      data: {
+        attempt: input.attemptId,
+        ...(bId === defaultBindingId ? {} : { bindingId: bId }),
+        target: targetHash,
+        source: sourceHash,
+        environment: envHash,
+      },
+    });
+
+    if (!fresh) {
+      throw new ServiceError("ATTEMPT_UNCERTAIN", "Interrupted attempt. Inspect it and use a new attempt ID to rerun.");
+    }
   });
-
-  if (!fresh) {
-    throw new ServiceError("ATTEMPT_UNCERTAIN", "Interrupted attempt. Inspect it and use a new attempt ID to rerun.");
-  }
-
-  const out = await worker.solveOscillator(caseData);
   const artifactHash = project.put(Buffer.from(out.svg, "utf8"));
   const { t, x, v, reference, residual } = out.samples;
   const unit = caseData.seedUnitError ? "mm" : "m";

@@ -156,11 +156,11 @@ function onListener(subs: Map<string, (event: unknown) => void>, during: (send: 
 /** Answers for Python: an oscillator run that passes its check, or fails it with the seeded unit error. */
 function solver(t: TestContext, solve: () => Promise<unknown> = () => Promise.resolve()) {
   const runs: { stiffnessNm?: number; seedUnitError?: boolean }[] = [];
-  t.mock.method(ScienceWorkerClient.prototype, "environment", () => Promise.resolve({ python: "test" }));
   t.mock.method(
     ScienceWorkerClient.prototype,
     "solveOscillator",
-    async (input: Parameters<ScienceWorkerClient["solveOscillator"]>[0]) => {
+    async (...[input, before]: Parameters<ScienceWorkerClient["solveOscillator"]>) => {
+      before?.({ python: "test", sympy: "", scipy: "", numpy: "", pint: "" });
       runs.push({ stiffnessNm: input.stiffnessNm, seedUnitError: input.seedUnitError });
       await solve();
       return {

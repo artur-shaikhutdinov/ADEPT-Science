@@ -303,10 +303,16 @@ test("science.oscillator.editStiffness: a target that is not an oscillator is re
 
 test("science.oscillator.run: which inputs it takes from the params", async t => {
   const { call, refused } = await graphHost(t);
-  answer(t, "environment", () => ENVIRONMENT);
-  const solve = answer(t, "solveOscillator", () => {
-    throw new Error("Stop here");
-  });
+  const solve: unknown[] = [];
+  t.mock.method(
+    ScienceWorkerClient.prototype,
+    "solveOscillator",
+    async (...[input, before]: Parameters<ScienceWorkerClient["solveOscillator"]>) => {
+      solve.push(input);
+      before?.({ ...ENVIRONMENT, sympy: "", scipy: "", numpy: "", pint: "" });
+      throw new Error("Stop here");
+    },
+  );
   const before = (await call("project.inspect")).target;
   const text = { massKg: "2", displacementM: "3", velocityMs: "1", toleranceM: "0.5", seedUnitError: 1 };
   assert.equal(
@@ -317,8 +323,8 @@ test("science.oscillator.run: which inputs it takes from the params", async t =>
   await refused("science.oscillator.run", { attemptId: "A2" });
   assert.notEqual((await call("project.inspect")).target, before);
   assert.deepEqual(solve, [
-    [{ massKg: 2, stiffnessNm: 4, displacementM: 3, velocityMs: 1, toleranceM: 0.5, seedUnitError: true }],
-    [INPUTS],
+    { massKg: 2, stiffnessNm: 4, displacementM: 3, velocityMs: 1, toleranceM: 0.5, seedUnitError: true },
+    INPUTS,
   ]);
 });
 
