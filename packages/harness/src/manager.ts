@@ -108,6 +108,30 @@ type LiveSession = {
   playbookPath: string | null;
 };
 
+/**
+ * A session ID is the name of its wire log, on every OS, because a project can move to another one: ASCII letters,
+ * digits, `-`, `_` and single dots between them. So it has no separator, no `..`, no `:` (a stream of another file on
+ * Windows) and no dot or space at its end, which Windows drops.
+ */
+const SESSION_ID = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+const SESSION_ID_MAX = 128;
+/** Windows takes these names for devices, also with an extension. */
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+
+function assertSessionId(sessionId: unknown): asserts sessionId is string {
+  if (
+    typeof sessionId !== "string" ||
+    sessionId.length > SESSION_ID_MAX ||
+    !SESSION_ID.test(sessionId) ||
+    WINDOWS_DEVICE.test(sessionId)
+  ) {
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      `Invalid sessionId: use at most ${SESSION_ID_MAX} letters, digits, '-', '_' and single dots between them, and no device name of Windows`,
+    );
+  }
+}
+
 export type StartSessionInput = {
   sessionId?: string;
   requestId?: string;
@@ -562,6 +586,24 @@ export class HarnessManager {
     }
   }
 
+  /** The wire log of a session: a file in the folder of the wire logs, or one that is not there yet. */
+  private wireFile(sessionId: string): string {
+    assertSessionId(sessionId);
+    const file = path.join(this.wireDir, `${sessionId}.ndjson`);
+    const inside = path.dirname(file) === this.wireDir;
+    // The project can come from somebody else, and a link in it can lead anywhere.
+    const linked = [path.dirname(this.wireDir), this.wireDir, file].find(place =>
+      fs.lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink(),
+    );
+    if (!inside || linked) {
+      throw new ServiceError("CORRUPT_STORE", "The wire log of the session is outside the project", {
+        sessionId,
+        ...(linked ? { link: linked } : {}),
+      });
+    }
+    return file;
+  }
+
   private appendWireRaw(
     sessionId: string,
     wirePath: string,
@@ -612,6 +654,12 @@ export class HarnessManager {
     // A second start would replace the live session and undo a lowering of its mode.
     if (this.sessions.has(sessionId)) {
       throw new ServiceError("INVALID_REQUEST", "Session is already live: " + sessionId);
+    }
+    // Windows and macOS would give both one wire log.
+    const key = sessionId.toLowerCase();
+    for (const other of this.project.sessions.keys()) {
+      if (other === sessionId || other.toLowerCase() !== key) continue;
+      throw new ServiceError("INVALID_REQUEST", `Session ID differs from "${other}" only in case; use a new one`);
     }
     // Started again after a restart, a session keeps the limit of its journal.
     const recorded = this.project.sessions.get(sessionId);
@@ -674,6 +722,7 @@ export class HarnessManager {
       : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
     const permissionMode = validatePermissionMode(rawPermissionMode);
     const sessionId = input.sessionId || randomUUID();
+    const wirePath = this.wireFile(sessionId);
     const parentSessionId = input.parentSessionId ?? null;
     this.assertMayStart(sessionId, parentSessionId, permissionMode);
 
@@ -735,7 +784,6 @@ export class HarnessManager {
         : null;
     const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
-    const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 
@@ -1771,14 +1819,15 @@ export class HarnessManager {
   }
 
   readWire(sessionId: string, afterSeq = 0, limit = 200): WireRecord[] {
-    const file = path.join(this.wireDir, `${sessionId}.ndjson`);
+    const file = this.wireFile(sessionId);
     if (!fs.existsSync(file)) return [];
     const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
     const out: WireRecord[] = [];
     for (const line of lines) {
       try {
         const rec = JSON.parse(line) as WireRecord;
-        if (rec.seq > afterSeq) {
+        // Two old sessions whose IDs differ only in case can share the file.
+        if (rec.sessionId === sessionId && rec.seq > afterSeq) {
           out.push(rec);
           if (out.length >= limit) break;
         }
