@@ -3,6 +3,8 @@ import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-reac
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import type { LogState } from "../lib/logJob.ts";
+import type { RunOutput } from "../lib/runOutput.ts";
+import { ProcessOutput } from "./ProcessOutput.tsx";
 import { TerminalPane, type TerminalChunk } from "./TerminalPane.tsx";
 
 export type DrawerTab = "terminal" | "wire" | "logs";
@@ -28,7 +30,7 @@ type Props = {
   onSendTerminal: (cmd: string) => void;
   onResizeTerminal: (cols: number, rows: number) => void;
   wireRecords: any[];
-  streamOutput: string;
+  runOutputs: RunOutput[];
   logState: LogState;
   showBenchControls?: boolean;
   onRunLoad: () => void;
@@ -205,11 +207,7 @@ export function BottomDrawer(props: Props) {
                   </span>
                 </div>
               )}
-              <pre className="terminal-output" data-testid="process-output">
-                {props.logState.tail.length > 0
-                  ? props.logState.tail.join("\n")
-                  : props.streamOutput || t("drawer.logsEmpty")}
-              </pre>
+              <ProcessOutput locale={props.locale} outputs={props.runOutputs} logTail={props.logState.tail} />
             </>
           )}
         </div>

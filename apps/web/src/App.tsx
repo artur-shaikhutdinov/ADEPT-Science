@@ -66,9 +66,10 @@ import { SettingsView, type HarnessProbeSummary } from "./components/SettingsVie
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
-import { useLogJob } from "./hooks/useLogJob.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
+import { useLogJob } from "./hooks/useLogJob.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
+import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
@@ -411,7 +412,6 @@ function AppInner() {
   const [terminalId, setTerminalId] = React.useState<string | null>(null);
   const [terminalOutput, setTerminalOutput] = React.useState("");
   const [terminalChunks, setTerminalChunks] = React.useState<TerminalChunk[]>([]);
-  const [streamOutput, setStreamOutput] = React.useState("");
   const [wireRecords, setWireRecords] = React.useState<any[]>([]);
   const undoTimerRef = React.useRef<number | null>(null);
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
@@ -527,6 +527,7 @@ function AppInner() {
     connection === "connected",
     probeMode,
   );
+  const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
   const localeRef = React.useRef(locale);
@@ -536,7 +537,6 @@ function AppInner() {
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   const terminalIdRef = React.useRef<string | null>(null);
   const terminalSubIdRef = React.useRef<string | null>(null);
-  const terminalStreamSubIdRef = React.useRef<string | null>(null);
   const lastTermSeqRef = React.useRef<{ gen: number; seq: number }>({ gen: 0, seq: 0 });
   harnessesRef.current = harnesses;
   const loadAgents = React.useCallback(
@@ -959,12 +959,6 @@ function AppInner() {
           .catch(() => {});
         terminalSubIdRef.current = null;
       }
-      if (terminalStreamSubIdRef.current && prevPid) {
-        void client
-          .request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: prevPid })
-          .catch(() => {});
-        terminalStreamSubIdRef.current = null;
-      }
       terminalIdRef.current = null;
       lastTermSeqRef.current = { gen: 0, seq: 0 };
       setTerminalId(null);
@@ -1310,11 +1304,6 @@ function AppInner() {
             if (raw) {
               setTerminalChunks(prev => [...prev.slice(-800), { seq, data: raw, ptyGeneration: gen }]);
               setTerminalOutput(prev => (prev + stripAnsi(raw)).slice(-128000));
-            }
-          } else if (ev.topic === "stream.chunk") {
-            const text = String(payload?.text ?? "");
-            if (text) {
-              setStreamOutput(prev => (prev + text).slice(-128000));
             }
           }
         });
@@ -2362,12 +2351,6 @@ function AppInner() {
           .catch(() => {});
         terminalSubIdRef.current = null;
       }
-      if (terminalStreamSubIdRef.current) {
-        await client
-          .request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: pid })
-          .catch(() => {});
-        terminalStreamSubIdRef.current = null;
-      }
       const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
       terminalIdRef.current = term.terminalId;
       lastTermSeqRef.current = { gen: term.ptyGeneration, seq: 0 };
@@ -2384,10 +2367,6 @@ function AppInner() {
         setTerminalChunks([{ seq, data: buffer, ptyGeneration: gen, isReplay: true }]);
         setTerminalOutput(stripAnsi(buffer).slice(-128000));
       }
-      const streamSub = await client
-        .request("stream.subscribe", { streamId: `term-${term.terminalId}` }, { projectId: pid })
-        .catch(() => null);
-      if (streamSub?.subscriptionId) terminalStreamSubIdRef.current = streamSub.subscriptionId;
     } catch (err) {
       setAlert((err as Error).message);
     }
@@ -2405,12 +2384,6 @@ function AppInner() {
         .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid })
         .catch(() => {});
       terminalSubIdRef.current = null;
-    }
-    if (terminalStreamSubIdRef.current) {
-      await client
-        .request("stream.unsubscribe", { streamId: terminalStreamSubIdRef.current }, { projectId: pid })
-        .catch(() => {});
-      terminalStreamSubIdRef.current = null;
     }
     try {
       await client.request("terminal.close", { terminalId }, { projectId: pid });
@@ -3725,7 +3698,7 @@ function AppInner() {
             onSendTerminal={cmd => void handleSendTerminal(cmd)}
             onResizeTerminal={handleResizeTerminal}
             wireRecords={wireRecords}
-            streamOutput={streamOutput}
+            runOutputs={runOutputs}
             logState={logState}
             showBenchControls={probeMode}
             onRunLoad={() => void startLogJob().catch(err => setAlert((err as Error).message))}
