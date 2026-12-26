@@ -1709,7 +1709,11 @@ export class HarnessManager {
     return { ...updated };
   }
 
+  /** The session is in the journal, or is just being started. It need not be live: a lease can wait for its next start. */
   acquireLease(sessionId: string, clientId: string): ThreadLease {
+    if (!this.project.sessions.has(sessionId) && !this.sessions.has(sessionId)) {
+      throw new ServiceError("INVALID_REQUEST", "Unknown session: " + sessionId);
+    }
     let map = this.leases.get(sessionId);
     if (!map) {
       map = new Map();
