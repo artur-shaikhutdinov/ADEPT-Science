@@ -219,10 +219,6 @@ export class ScienceWorkerClient {
     y: number[];
     sigmaY?: number[] | null;
     model?: "linear" | "quadratic" | "power" | "exponential";
-    xLabel?: string;
-    yLabel?: string;
-    xUnit?: string;
-    yUnit?: string;
   }) {
     return this.call<CalibrationFitResult>("metrology.calibration_fit", params as Record<string, unknown>);
   }

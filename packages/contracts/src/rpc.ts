@@ -87,9 +87,10 @@ import {
  * Methods move here one by one; a method that is not in the map works as before, with untyped params and result. To
  * add one:
  * 1. Write down what every client sends today. The schema must accept all of it.
- * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, never
- *    refused, so older and newer clients keep working. Declare `projectId` and `requestId` only if the method uses them;
- *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
+ * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
+ *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`). Declare `projectId` and
+ *    `requestId` only if the method uses them, any client may send them anyway; the host answers PROJECT_NOT_OPEN before
+ *    it checks the other params of a method that declares `projectId`.
  * 3. Move its handler in `apps/server/src/handlers/` from `unmapped` to `mapped`; a method that one of the `rules` there
  *    takes gets a handler of its own. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
@@ -134,6 +135,9 @@ const returns =
 /** A field that may be left out. `null` counts as left out: the host has always read it that way. */
 const optional = <T extends z.ZodType>(schema: T) => schema.nullish();
 const text = (name: string) => z.string({ error: `${name} must be a string` });
+/** The `error` of a strict object, which would also stand for an unknown field. */
+const notAnObject = (message: string) => (issue: { code: string }) =>
+  issue.code === "invalid_type" ? message : undefined;
 /** Kept as it came, not trimmed. */
 const requiredText = (name: string) =>
   z.string({ error: `${name} is required` }).refine(value => value.trim().length > 0, { error: `${name} is required` });
@@ -232,7 +236,7 @@ const noSecret = "Secret value must be non-empty";
 
 /** An input of an uncertainty budget. */
 const measured = z
-  .object(
+  .strictObject(
     {
       name: requiredText("name of an input"),
       value: numeric("value of an input"),
@@ -243,7 +247,7 @@ const measured = z
       dof: optional(numeric("dof of an input")),
       distribution: oneOf("distribution of an input", UNCERTAINTY_DISTRIBUTIONS).optional(),
     },
-    { error: "Each input must be an object" },
+    { error: notAnObject("Each input must be an object") },
   )
   // The worker would sample a distribution with 5 degrees of freedom instead, and not say so.
   .refine(input => input.distribution !== "student_t" || (input.dof ?? 0) > 2, {
@@ -860,7 +864,7 @@ export const rpcMethods = {
   }),
   "harness.events.unsubscribe": unsubscribe,
   "harness.wire.unsubscribe": unsubscribe,
-  /** The one method that refuses unknown fields, as before the map. */
+  /** Refuses unknown fields, as before the map. */
   "review.submit": returns<Receipt>()({
     params: bindingReviewCommandSchema,
     invalid: "Invalid binding review fields",
@@ -1124,12 +1128,10 @@ export const rpcMethods = {
   }),
   "project.evidence": evidence,
   "graph.evidence.get": evidence,
-  /** The only method that refuses unknown fields. */
+  /** Refuses unknown fields, like `science.*`. */
   "graph.impact": returns<GraphImpact>()({
     params: z.strictObject({
       projectId,
-      /** Not used. The CLI sends one with every method that a user names (`adept data`). */
-      requestId: z.unknown().optional(),
       nodeId: requiredText("nodeId").max(1024, { error: "nodeId must have at most 1024 characters" }),
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
@@ -1169,11 +1171,12 @@ export const rpcMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
   }),
-  "science.env": returns<ScienceEnvironment>()({ params: z.object({}), errors: [] }),
+  // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass.
+  "science.env": returns<ScienceEnvironment>()({ params: z.strictObject({}), errors: [] }),
   /** With the mode "oscillator" the period of an oscillator, otherwise whether `lhs` equals `rhs`. */
   "science.cas.verify": returns<CasVerifyResult>()({
     params: z
-      .object({
+      .strictObject({
         mode: optional(text("mode")),
         massKg: numeric("massKg").optional(),
         stiffnessNm: numeric("stiffnessNm").optional(),
@@ -1197,7 +1200,7 @@ export const rpcMethods = {
   }),
   "science.units.check": returns<{ passed: boolean } & Record<string, unknown>>()({
     params: z
-      .object({
+      .strictObject({
         /** Another mode is refused: the worker would check the oscillator instead. */
         mode: optional(z.enum(["oscillator", "convert"], { error: "mode must be oscillator or convert" })),
         value: numeric("value").optional(),
@@ -1219,13 +1222,13 @@ export const rpcMethods = {
   }),
   /** The handler asks for the `requestId`, which the other methods may leave out. */
   "science.oscillator.editStiffness": returns<{ target: string }>()({
-    params: z.object({ projectId, requestId, expectedTarget: sha256Schema, stiffnessNm: z.number().positive() }),
+    params: z.strictObject({ projectId, requestId, expectedTarget: sha256Schema, stiffnessNm: z.number().positive() }),
     invalid: "Positive stiffness, target digest and request ID required",
     errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "REQUEST_ID_REUSED", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
   }),
   /** An attempt that has a result already is not run again: its result comes back, whatever the other params say. */
   "science.oscillator.run": returns<AttemptEvidence>()({
-    params: z.object({
+    params: z.strictObject({
       projectId,
       attemptId: requiredTextOrNumber("attemptId"),
       /** Empty means the default binding. */
@@ -1248,26 +1251,27 @@ export const rpcMethods = {
       "RECOVERY_REQUIRED",
     ],
   }),
+  /** Unknown fields of the `check` are no mistake: the journal keeps them. */
   "science.verify.record": returns<EventRecord>()({
-    params: z.object({ projectId, requestId, check: asSent(verificationCheckSchema) }),
+    params: z.strictObject({ projectId, requestId, check: asSent(verificationCheckSchema) }),
     invalid: "Invalid VerificationCheck payload",
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
   }),
   "science.metrology.propagate": returns<UncertaintyReport>()({
-    params: z.object({
+    params: z.strictObject({
       formula: requiredText("formula"),
       inputs: z
         .array(measured, { error: "inputs must be a list" })
         .min(1, { error: "inputs must have at least one entry" }),
       correlations: optional(
         z.array(
-          z.object(
+          z.strictObject(
             {
               left: text("left of a correlation"),
               right: text("right of a correlation"),
               r: numeric("r of a correlation"),
             },
-            { error: "Each correlation must be an object" },
+            { error: notAnObject("Each correlation must be an object") },
           ),
           { error: "correlations must be a list" },
         ),
@@ -1299,7 +1303,7 @@ export const rpcMethods = {
     errors: [],
   }),
   "science.metrology.fit": returns<CalibrationFitResult>()({
-    params: z.object({
+    params: z.strictObject({
       x: z.array(numeric("An entry of x"), { error: "x must be a list of numbers" }),
       y: z.array(numeric("An entry of y"), { error: "y must be a list of numbers" }),
       sigmaY: optional(z.array(numeric("An entry of sigmaY"), { error: "sigmaY must be a list of numbers" })),
@@ -1308,7 +1312,7 @@ export const rpcMethods = {
     errors: [],
   }),
   "science.metrology.auditUnits": returns<UnitAuditResult>()({
-    params: z.object({ source: text("source") }),
+    params: z.strictObject({ source: text("source") }),
     errors: [],
   }),
   "project.rerunVerify": returns<ReproducibilityVerification>()({
@@ -1370,15 +1374,22 @@ export function parseRpcParams<M extends RpcMethod>(
   }
   const spec: RpcMethodSpec<z.ZodObject, unknown> = rpcMethods[method];
   const sent = given as Record<string, unknown>;
-  const fields = spec.normalize?.(sent) ?? sent;
+  const { projectId, requestId, ...fields } = spec.normalize?.(sent) ?? sent;
+  // Any request may have these two. A schema that does not declare them does not get them, so a strict one has no objection.
+  const { shape } = spec.params;
   const parsed = spec.params.safeParse({
     ...fields,
-    projectId: meta?.projectId ?? fields.projectId,
-    requestId: spec.looksUpRequestId ? fields.requestId : (meta?.requestId ?? fields.requestId),
+    ...("projectId" in shape ? { projectId: meta?.projectId ?? projectId } : {}),
+    ...("requestId" in shape ? { requestId: spec.looksUpRequestId ? requestId : (meta?.requestId ?? requestId) } : {}),
   });
   if (!parsed.success) {
     const { issues } = parsed.error;
-    throw new ServiceError("INVALID_REQUEST", spec.invalid ?? issues[0].message, issues);
+    // Named before a field that is missing: it may be the same one, misspelled.
+    const unknown = issues.find(issue => issue.code === "unrecognized_keys");
+    const message = unknown
+      ? `Unknown field: ${unknown.keys.map(key => [...unknown.path, key].join(".")).join(", ")}`
+      : (spec.invalid ?? issues[0].message);
+    throw new ServiceError("INVALID_REQUEST", message, issues);
   }
   return parsed.data as RpcParamsOf<M>;
 }

@@ -255,7 +255,7 @@ test("science.*: what the worker gets from the params", async t => {
     [{ lhs: "0", rhs: "x", symbols: undefined }],
   ]);
   const audit = answer(t, "auditUnits", () => ({}));
-  await call("science.metrology.auditUnits", { source: "", more: 1 });
+  await call("science.metrology.auditUnits", { source: "" });
   assert.deepEqual(audit, [[{ source: "" }]]);
   const units = { mode: "convert", value: 1, fromUnit: "m", toUnit: "km" };
   const law = { formula: "R", inputs: [{ name: "R", value: 1, uncertainty: 0.1 }] };
