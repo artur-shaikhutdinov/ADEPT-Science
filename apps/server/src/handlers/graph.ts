@@ -1,5 +1,6 @@
 // The research graph with the artifacts, evidence and lineage of its results: `graph.*` and `project.evidence`. Not here:
-// `graph.compare.v2`, `graph.branch.*`, `graph.deadEnd.*` and `graph.epistemic.*`, which are still in `host.ts`.
+// `graph.compare.v2` (comparison.ts), and `graph.branch.*`, `graph.deadEnd.*` and `graph.epistemic.*`, which are still in
+// `host.ts`.
 import { z } from "zod";
 import { ServiceError } from "../../../../packages/contracts/src/index.ts";
 import { previewImpact } from "../../../../packages/domain/src/impact.ts";

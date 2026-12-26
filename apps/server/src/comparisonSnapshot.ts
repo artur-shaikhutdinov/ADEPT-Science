@@ -17,7 +17,7 @@ export const snapshotInput = z.strictObject({
   confirmed: z.boolean().default(false),
   query: z.record(z.string(), z.unknown()).nullish(),
 });
-// The report that host.ts builds for graph.compare.v2, comparison.prepare, comparison.resolve and
+// The report that handlers/comparison.ts builds for graph.compare.v2, comparison.prepare, comparison.resolve and
 // comparison.snapshot.create; a snapshot keeps it without the full table.
 export type ComparisonReport = {
   schema: "adept.comparison.v2";

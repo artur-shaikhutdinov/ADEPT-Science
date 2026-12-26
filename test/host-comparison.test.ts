@@ -1,0 +1,448 @@
+// What the comparison of two resources must keep while it moves out of `host.ts` (R3, #63): `comparison.*` and
+// `graph.compare.v2`. What it refuses and in which order, what the report says, which client may write a file, when a
+// snapshot is answered from the journal, and that its table is given back in every case. How two tables are compared is in
+// table-comparison.test.ts.
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { hasActiveData } from "../apps/server/src/data.ts";
+import { refreshComparisonSide, snapshotEvidence } from "../apps/server/src/paper.ts";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
+import { dataHost, figure, quantity, seedDataset, seedResult } from "./data-fixture.ts";
+
+type Ref = ReturnType<typeof seedDataset> | ReturnType<typeof seedResult>[string];
+
+const BUILD = ["graph.compare.v2", "comparison.prepare", "comparison.resolve"];
+const TY = [
+  { id: "t", unit: "s", semanticId: "time" },
+  { id: "y", unit: "m" },
+];
+const closed = { projectId: "closed" };
+const selectTwo = ["INVALID_REQUEST", "Select two resources"];
+
+/** A table of `t` and `y = factor * t`. */
+const csv = (rows: number, factor = 1) =>
+  "t,y\n" + Array.from({ length: rows }, (_, i) => `${i},${i * factor}\n`).join("");
+
+/**
+ * A host with two open projects. The first one, which owns the comparisons, has the results R (quantities `T`, `S` with a
+ * meaning, `none` without a value, and the figure `F`) and BAD (a failed check), and the datasets `d` and `long`; the
+ * second one the result R and the dataset `d` with other values.
+ */
+async function comparisonHost(t: TestContext) {
+  const refs = {} as Record<"T" | "S" | "none" | "F" | "bad" | "d" | "long" | "T2" | "S2" | "d2" | "long2", Ref>;
+  const ROWS = 20000;
+  const host = await dataHost(t, p => {
+    const { T, S, none, F } = seedResult(p, "R", [
+      quantity(p, "T", 3),
+      quantity(p, "S", 5, "period"),
+      quantity(p, "none", null, "period"),
+      figure(p, "F", [0, 1, 2], [0, 1, 5]),
+    ]);
+    const bad = seedResult(p, "BAD", [quantity(p, "T", 4, "period")], false).T;
+    const string = { id: "name", type: "string" as const };
+    const d = seedDataset(p, "d", [...TY, string], "t,y,name\n0,0,a\n1,1,b\n2,2,c\n");
+    Object.assign(refs, { T, S, none, F, bad, d, long: seedDataset(p, "long", TY, csv(ROWS)) });
+  });
+  const other = path.join(host.base, "other");
+  const p = new Project(other);
+  const { T, S } = seedResult(p, "R", [quantity(p, "T", 6), quantity(p, "S", 10, "period")]);
+  Object.assign(refs, {
+    T2: T,
+    S2: S,
+    d2: seedDataset(p, "d", TY, "t,y\n0,0\n1,3\n"),
+    long2: seedDataset(p, "long", TY, csv(ROWS, 2)),
+  });
+  p.close();
+  await host.send("host.projects.open", { root: other });
+  const second = host.server.openProject(other).project;
+  /** The databases of the comparisons that nobody has given back. */
+  const tables = () => fs.readdirSync(host.project.dir).filter(name => name.startsWith("diff-"));
+  return { ...host, refs, other, second, tables };
+}
+
+/** Waits until the project works on `request`, or the request has ended. */
+async function active(project: Project, request: Promise<unknown>) {
+  let ended = false;
+  const end = () => (ended = true);
+  request.then(end, end);
+  while (!ended && !hasActiveData(project)) await new Promise(resolve => setImmediate(resolve));
+}
+
+/** Answers `quantity.compare` instead of the science worker, and keeps what it was asked. */
+function answerQuantity(t: TestContext, answer: () => unknown = () => ({ delta: 1, unitsCompatible: true })) {
+  const calls: unknown[][] = [];
+  t.mock.method(ScienceWorkerClient.prototype, "call", (...args: unknown[]) => {
+    calls.push(args);
+    return Promise.resolve()
+      .then(answer)
+      .then(item => ({ items: [item, "not this one"] }));
+  });
+  return calls;
+}
+
+test("a comparison: what is refused, in which order, and nothing is written", async t => {
+  const { ipc, ws, refs, root, project, second, written } = await comparisonHost(t);
+  const calls = answerQuantity(t);
+  const { T, S, F, d, T2, d2 } = refs;
+  const notOpen = ["PROJECT_NOT_OPEN", "Project is not open in host: closed"];
+  const byFolder = ["PROJECT_MISMATCH", "Use project ID"];
+  const changed = ["ARTIFACT_NOT_FOUND", "Resource changed"];
+  const otherSchema = ["INVALID_REQUEST", "Dataset schema mismatch"];
+  const same = ["INVALID_REQUEST", "Select distinct resources"];
+  const unknownTable = ["INVALID_REQUEST", "Unknown dataset revision"];
+  const zero = "0".repeat(64);
+  const rows: [label: string, params: object, expected: string[]][] = [
+    ["no refs", {}, selectTwo],
+    ["refs that are no list", { refs: { length: 2 } }, selectTwo],
+    ["one", { refs: [T] }, selectTwo],
+    ["three", { refs: [T, S, F] }, selectTwo],
+    ["a closed project", { refs: [T, { ...T2, ...closed }] }, notOpen],
+    ["a project by its folder", { refs: [{ ...T, projectId: root }, T2] }, byFolder],
+    [
+      "the first ref first",
+      {
+        refs: [
+          { ...T, projectId: root },
+          { ...T2, ...closed },
+        ],
+      },
+      byFolder,
+    ],
+    [
+      "the projects before the resources",
+      {
+        refs: [
+          { ...T, digest: zero },
+          { ...T2, projectId: root },
+        ],
+      },
+      byFolder,
+    ],
+    ["another digest", { refs: [{ ...T, digest: zero }, S] }, changed],
+    ["another input revision", { refs: [T, { ...S, inputRevision: zero }] }, changed],
+    ["an unknown artifact", { refs: [T, { ...S, artifactId: "U" }] }, changed],
+    ["an unknown attempt", { refs: [T, { ...S, attemptId: "U" }] }, changed],
+    ["a resource of the other project", { refs: [T, { ...T2, projectId: T.projectId }] }, changed],
+    [
+      "the results before the datasets",
+      {
+        refs: [
+          { ...d, revision: 9 },
+          { ...S, digest: zero },
+        ],
+      },
+      changed,
+    ],
+    ["an unknown dataset", { refs: [T, { ...d, revision: 9 }] }, unknownTable],
+    ["a dataset of the other project", { refs: [T, { ...d2, projectId: T.projectId }] }, unknownTable],
+    ["another schema", { refs: [{ ...d, schemaDigest: zero }, T] }, otherSchema],
+    ["the same result twice", { refs: [T, { ...T, label: "x" }] }, same],
+    ["the same dataset twice", { refs: [d, { ...d, label: "x" }] }, same],
+  ];
+  const before = [written(), written(second)];
+  for (const { name, refused } of [ipc, ws]) {
+    for (const method of BUILD) {
+      for (const [label, params, expected] of rows)
+        assert.deepEqual(await refused(method, params), expected, `${method} ${name}: ${label}`);
+      assert.equal((await refused(method, { refs: [T, S] }, closed))[0], "PROJECT_NOT_OPEN");
+    }
+  }
+  // comparison.snapshot.create checks its params as a whole, and before it looks at the request ID.
+  const create = "comparison.snapshot.create";
+  const meta = { requestId: "snap" };
+  assert.equal((await ws.refused(create, { refs: 1 }, { ...closed, ...meta }))[0], "PROJECT_NOT_OPEN");
+  for (const params of [{}, { refs: [T] }, { refs: [T, T2], more: 1 }, { refs: [T, T2], requestId: "snap" }]) {
+    const [code, message] = await ws.refused(create, params);
+    assert.equal(code, "SERVICE_ERROR");
+    assert.ok(Array.isArray(JSON.parse(message)), "the issues of the schema");
+  }
+  assert.deepEqual(await ws.refused(create, { refs: [T, T] }), ["SERVICE_ERROR", "Snapshot requires requestId"]);
+  for (const [label, params, expected] of rows.slice(4))
+    assert.deepEqual(await ws.refused(create, params, meta), expected, `${create}: ${label}`);
+  // The seeded dataset and the quantity have nothing in common, so there is no comparison to keep.
+  assert.deepEqual(await ipc.refused(create, { refs: [T, d] }, meta), [
+    "SERVICE_ERROR",
+    "A compatible numerical comparison is required",
+  ]);
+  assert.deepEqual([written(), written(second)], before);
+  assert.equal(calls.length, 0);
+  assert.equal(
+    project.events.some(e => e.requestId === "snap"),
+    false,
+  );
+});
+
+test("a comparison of two quantities: the report, and when the science worker is asked", async t => {
+  const { ipc, ws, refs, project, second } = await comparisonHost(t);
+  const { T, S, none, bad, F, d, T2, S2, d2 } = refs;
+  let answer: () => unknown = () => ({ delta: 5, unitsCompatible: true });
+  const calls = answerQuantity(t, () => answer());
+  const status = (p: Project, id: string) => p.compare(id, id).left;
+  const artifact = (p: Project, id: string) => p.results.get("R")!.artifacts.find(a => a.artifactId === id);
+  const report = {
+    schema: "adept.comparison.v2",
+    ownerProjectId: project.projectId,
+    sequence: [project.events.length, second.events.length],
+    statuses: [status(project, "R"), status(second, "R")],
+    allowed: true,
+  };
+  const json = (value: unknown) => JSON.parse(JSON.stringify(value));
+  const asked = (a: unknown, b: unknown) => json(["quantity.compare", { pairs: [[a, b]] }]);
+  for (const method of BUILD) {
+    for (const { name, call } of [ipc, ws]) {
+      const label = `${method} ${name}`;
+      const compare = (one: Ref, two: Ref, more = {}) => call(method, { refs: [one, two], ...more });
+      // The same meaning needs no confirmation.
+      assert.deepEqual(await compare(S, S2), json({ ...report, refs: [S, S2], quantity: answer() }), label);
+      assert.deepEqual(json(calls.splice(0)), [asked(artifact(project, "S"), artifact(second, "S"))], label);
+      assert.equal((await compare(T, T2)).reason, "confirm_semantics", label);
+      assert.equal((await compare(T, S2)).reason, "confirm_semantics", label);
+      assert.equal((await compare(T, S)).reason, "confirm_semantics", "two quantities of one result are distinct");
+      assert.equal((await compare(none, S2, { confirmed: true })).reason, "missing_value", label);
+      const failed = await compare(bad, S2, { confirmed: true });
+      assert.deepEqual([failed.allowed, failed.reason, failed.quantity], [false, "failed_checks", undefined], label);
+      assert.deepEqual(calls, [], label);
+      assert.deepEqual((await compare(T, T2, { confirmed: true })).quantity, answer(), label);
+      assert.deepEqual(json(calls.splice(0)), [asked(artifact(project, "T"), artifact(second, "T"))], label);
+      // Two kinds, or two tables without a query: only what is known about the two sides.
+      for (const [one, two, statuses] of [
+        [d2, T, [null, report.statuses[0]]],
+        [F, d, [report.statuses[0], null]],
+        [d, d2, [null, null]],
+      ] as const) {
+        const { sequence, ...rest } = await compare(one, two);
+        const { sequence: _, ...expected } = report;
+        assert.deepEqual(rest, json({ ...expected, refs: [one, two], statuses }), label);
+        assert.equal(sequence.length, 2);
+      }
+      assert.deepEqual(calls, [], label);
+    }
+  }
+  answer = () => {
+    throw new Error("No Python");
+  };
+  assert.deepEqual(await ws.refused("comparison.resolve", { refs: [S, S2] }), ["SERVICE_ERROR", "No Python"]);
+});
+
+test("a comparison of a figure and a table: the axes are checked, and the query follows the order of the refs", async t => {
+  const { ipc, ws, refs, project, tables } = await comparisonHost(t);
+  const { F, d, d2, bad } = refs;
+  const query = { seriesId: "data", x: "t", y: "y", confirmAxes: true };
+  const confirm = "Confirm numeric axes and select a series";
+  const incompatible = "Incompatible axis or column";
+  const rows: [query: object, message: string][] = [
+    [{}, confirm],
+    [{ ...query, seriesId: "" }, confirm],
+    [{ ...query, confirmAxes: false }, confirm],
+    [{ ...query, x: "y" }, confirm],
+    [{ ...query, x: "none" }, incompatible],
+    [{ ...query, y: "name" }, incompatible],
+    // The column `t` is a time, and the axis is a position.
+    [{ ...query, x: "y", y: "t" }, incompatible],
+  ];
+  for (const [bad, message] of rows)
+    for (const pair of [
+      [F, d],
+      [d, F],
+    ])
+      assert.deepEqual(await ws.refused("comparison.prepare", { refs: pair, query: bad }), [
+        "INVALID_REQUEST",
+        message,
+      ]);
+  assert.deepEqual(tables(), []);
+
+  const artifact = project.results.get("R")!.artifacts.find(a => a.artifactId === "F")!;
+  assert.ok(artifact.kind === "figure");
+  for (const [refs, keys, columns] of [
+    [
+      [F, d],
+      ["x", "t"],
+      ["y", "y"],
+    ],
+    [
+      [d2, F],
+      ["t", "x"],
+      ["y", "y"],
+    ],
+  ]) {
+    const report = await ipc.call("comparison.prepare", { refs, query: { ...query, atol: 9 } });
+    assert.deepEqual(report.query, { ...query, keys: [keys], columns: [columns] });
+    assert.equal(report.seriesDigest, artifact.seriesDigest);
+    assert.deepEqual(report.axes, [artifact.xAxis, artifact.yAxis]);
+    assert.equal(report.table.counts.matched, refs[0] === F ? 3 : 2);
+    assert.deepEqual(tables(), [`diff-${report.table.token}.sqlite`]);
+    await ipc.call("comparison.release", { token: report.table.token });
+  }
+  // Another kind has no table, whatever the query says; a failed check comes first.
+  assert.equal((await ws.call("comparison.prepare", { refs: [F, bad], query })).table, undefined);
+});
+
+test("two tables: the prepared comparison is read by both clients, written by the local one, and given back", async t => {
+  const { ipc, ws, refs, base, tables } = await comparisonHost(t);
+  const query = { keys: [["t", "t"]], columns: [["y", "y"]] };
+  const dest = path.join(base, "differences.csv");
+  const report = await ws.call("comparison.prepare", { refs: [refs.long, refs.long2], query });
+  const [a, b] = report.columns;
+  assert.deepEqual([a.length, b.length, report.query], [2, 2, query]);
+  const { token, counts, rows } = report.table;
+  assert.equal(counts.matched, 20000);
+  assert.equal(rows.length, 100);
+  assert.deepEqual(tables(), [`diff-${token}.sqlite`]);
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(await call("comparison.page", { token }), rows, name);
+    assert.deepEqual(await call("comparison.page", { token, offset: 1 }).then(page => page[0]), rows[1], name);
+    assert.deepEqual(
+      await refused("comparison.page", { token, offset: -1 }),
+      ["INVALID_REQUEST", "Invalid page"],
+      name,
+    );
+    assert.deepEqual(await refused("comparison.page", {}), ["INVALID_REQUEST", "Expired comparison"], name);
+  }
+  assert.deepEqual(await ws.refused("comparison.export", { token, dest }), [
+    "INVALID_REQUEST",
+    "Local output required",
+  ]);
+  assert.equal(fs.existsSync(dest), false);
+  assert.equal(await ipc.call("comparison.export", { token, dest }), true);
+  assert.equal(fs.readFileSync(dest, "utf8").trim().split("\n").length, 20000); // the header, and all rows but t = 0
+
+  // comparison.cancel is data.operation.cancel: it names what has run last.
+  const last = await ws.call("data.operation.get");
+  assert.deepEqual([last.state, await ipc.call("comparison.cancel", { token })], ["done", last]);
+  assert.equal(await ws.call("comparison.release", { token }), true);
+  assert.deepEqual(tables(), []);
+  assert.deepEqual(await ipc.refused("comparison.page", { token }), ["INVALID_REQUEST", "Expired comparison"]);
+  assert.equal(await ipc.call("comparison.release", { token }), true, "a second time");
+});
+
+test("comparison.cancel ends the comparison that its token names, and leaves no table", async t => {
+  const { ipc, ws, refs, project, tables, written } = await comparisonHost(t);
+  const before = written().events;
+  const query = { keys: [["t", "t"]], columns: [["y", "y"]] };
+  const params = { refs: [refs.long, refs.long2], query, operationKey: "mine" };
+  const goesOn = ipc.call("comparison.resolve", params);
+  await active(project, goesOn);
+  assert.equal((await ws.call("comparison.cancel", { token: "another" })).state, "running");
+  await ws.call("comparison.release", { token: (await goesOn).table.token });
+
+  const refused = ipc.refused("comparison.resolve", params);
+  await active(project, refused);
+  await ws.call("comparison.cancel", { token: "mine" });
+  await refused;
+  assert.equal((await ws.call("data.operation.get")).state, "cancelled");
+  assert.deepEqual(tables(), []);
+  assert.equal(written().events, before);
+});
+
+test("comparison.snapshot.create: a repeat is answered from the journal, before the projects are checked", async t => {
+  const { ipc, ws, refs, project, second, other, journal, written, send } = await comparisonHost(t);
+  const { S, T, S2, T2 } = refs;
+  const calls = answerQuantity(t);
+  const create = "comparison.snapshot.create";
+  const meta = { requestId: "snap" };
+  assert.deepEqual(await ws.refused(create, { refs: [T, T2] }, meta), [
+    "SERVICE_ERROR",
+    "A compatible numerical comparison is required",
+  ]);
+  // A snapshot keeps only the known fields of a ref.
+  const snapshot = await ws.call(create, { refs: [{ ...S, more: 1 }, S2] }, meta);
+  assert.deepEqual(snapshot.report.refs, [S, S2]);
+  const events = journal();
+  const last = events.at(-1)!;
+  assert.deepEqual(
+    [last.type, last.requestId, last.data.digest],
+    ["ComparisonSnapshotCreated", "snap", snapshot.snapshotId],
+  );
+  const { report } = snapshot;
+  assert.deepEqual(report.quantity, { delta: 1, unitsCompatible: true });
+  assert.deepEqual(
+    [report.ownerProjectId, report.confirmed, report.evidence[1]],
+    [
+      project.projectId,
+      false,
+      JSON.parse(JSON.stringify(snapshotEvidence(second, { attemptId: "R", artifactId: "S" }))),
+    ],
+  );
+  assert.equal(calls.length, 1);
+
+  await send("host.projects.close", { projectId: other });
+  const before = written();
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(await call(create, { refs: [S, S2] }, meta), snapshot, name);
+    assert.deepEqual(await call(create, { refs: [S, S2], confirmed: false }, meta), snapshot, "a default is no change");
+    const reused = ["SERVICE_ERROR", "Request ID reused"];
+    assert.deepEqual(await refused(create, { refs: [S, S2], confirmed: true }, meta), reused, name);
+    assert.deepEqual(await refused(create, { refs: [S2, S] }, meta), reused, name);
+    assert.deepEqual(await refused(create, { refs: [S, S2] }, { requestId: "R/run" }), reused, "of another method");
+    assert.equal((await refused(create, { refs: [S, S2] }, { requestId: "new" }))[0], "PROJECT_NOT_OPEN", name);
+  }
+  assert.deepEqual(written(), before);
+  assert.equal(calls.length, 1, "a repeat does not calculate again");
+});
+
+test("comparison.snapshot.create: the table is given back after success and after an error", async t => {
+  const { ws, refs, project, second, tables, written } = await comparisonHost(t);
+  const query = { keys: [["t", "t"]], columns: [["y", "y"]] };
+  const params = { refs: [refs.long, refs.long2], query };
+  const create = "comparison.snapshot.create";
+  const { report } = await ws.call(create, params, { requestId: "one" });
+  assert.deepEqual(Object.keys(report.table).sort(), ["counts", "first100"]);
+  assert.deepEqual([report.table.first100.length, report.evidence, tables()], [100, [null, null], []]);
+
+  const before = written();
+  const changed = ws.refused(create, params, { requestId: "two" });
+  await active(project, changed);
+  second.commit({ requestId: "meanwhile", type: "TargetChanged", data: { target: second.json({ k: 5 }) } });
+  assert.deepEqual(await changed, ["SERVICE_ERROR", "Source changed during comparison"]);
+  assert.deepEqual(written(), before, "no table, no snapshot and no event");
+});
+
+test("comparison.snapshot.list, get, verify, sources: the answers, and a source project that was closed", async t => {
+  const { ipc, ws, refs, project, projectId, second, other, send } = await comparisonHost(t);
+  const { S, S2, d, d2 } = refs;
+  answerQuantity(t);
+  const query = { keys: [["t", "t"]], columns: [["y", "y"]] };
+  assert.deepEqual(await ws.call("comparison.snapshot.list"), []);
+  const results = await ws.call("comparison.snapshot.create", { refs: [S, S2] }, { requestId: "results" });
+  const tables = await ws.call("comparison.snapshot.create", { refs: [d, d2], query }, { requestId: "tables" });
+  const { snapshotId } = results;
+  const [first, last] = project.events.slice(-2);
+  const sides = [project, second].map((p, i) =>
+    JSON.parse(JSON.stringify(refreshComparisonSide(p, results.report.evidence[i].binding))),
+  );
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(
+      await call("comparison.snapshot.list"),
+      [
+        { snapshotId, sequence: first.seq, label: first.data.label },
+        { snapshotId: tables.snapshotId, sequence: last.seq, label: last.data.label },
+      ],
+      name,
+    );
+    assert.deepEqual(await call("comparison.snapshot.get", { snapshotId }), results, name);
+    assert.deepEqual(await call("comparison.snapshot.verify", { snapshotId }), { snapshotId, integrity: "verified" });
+    assert.deepEqual(await call("comparison.snapshot.sources", { snapshotId }), { sides }, name);
+    assert.deepEqual(await call("comparison.snapshot.sources", { snapshotId: tables.snapshotId }), {
+      sides: [{ state: "unresolved" }, { state: "unresolved" }],
+    });
+    for (const method of ["get", "verify", "sources"].map(end => `comparison.snapshot.${end}`)) {
+      const unknown = await refused(method, { snapshotId: "0".repeat(64) });
+      assert.deepEqual(unknown, ["SERVICE_ERROR", "Unknown comparison snapshot"], method);
+      assert.equal((await refused(method, { snapshotId: "0".repeat(64) }, closed))[0], "PROJECT_NOT_OPEN");
+      // The params are strict: the project can only be named in `meta`.
+      assert.match((await refused(method, { snapshotId, projectId }))[1], /unrecognized_keys/, method);
+    }
+    assert.deepEqual(await refused("comparison.snapshot.get", { snapshotId }, { projectId: second.projectId }), [
+      "SERVICE_ERROR",
+      "Unknown comparison snapshot",
+    ]);
+  }
+  await send("host.projects.close", { projectId: other });
+  assert.deepEqual(await ws.call("comparison.snapshot.sources", { snapshotId }), {
+    sides: [sides[0], { state: "missing_source" }],
+  });
+  assert.deepEqual(await ws.call("comparison.snapshot.verify", { snapshotId }), { snapshotId, integrity: "verified" });
+});

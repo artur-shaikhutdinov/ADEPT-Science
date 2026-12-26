@@ -1,0 +1,279 @@
+// What the tables and plots must keep while they move out of `host.ts` (R3, #63): `dataset.*`, `table.*`, `plot.*`,
+// `data.*`, `science.calibration.run` and `calibration.preview`, which one rule takes by their prefix, and
+// `plot.convertAxes`. Which client may name a path of the computer, what an unknown name below a prefix answers, which
+// request ID gets into the journal, and that a refused request leaves nothing behind. What the methods calculate is in
+// scientific-*.test.ts, calibration-workflow.test.ts and v063c1-corrections.test.ts.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import { dataHost, seedDataset } from "./data-fixture.ts";
+
+const XY = [
+  { id: "x", unit: "s" },
+  { id: "y", unit: "m" },
+];
+const CSV = "x,y\n1,2\n2,4\n3,6\n4,8\n";
+const closed = { projectId: "closed" };
+
+test("an unknown name below a prefix gets the answer of the data methods, any other one that of the host", async t => {
+  let source = {};
+  const { ipc, ws, written } = await dataHost(t, project => {
+    source = seedDataset(project, "d", XY, CSV);
+  });
+  const before = written();
+  const noTable = ["INVALID_REQUEST", "Unknown dataset revision"];
+  const { token } = await ws.call("dataset.import.begin", {});
+  for (const { name, call, refused } of [ipc, ws]) {
+    for (const method of [
+      "dataset.nope",
+      "table.nope",
+      "plot.nope",
+      "data.nope",
+      "dataset.",
+      "table.",
+      "plot.",
+      "data.",
+    ]) {
+      assert.deepEqual(await refused(method), noTable, `${method} ${name}`);
+      assert.deepEqual(await refused(method, { source }), ["INVALID_REQUEST", "Dataset method"], `${method} ${name}`);
+      assert.equal((await refused(method, {}, closed))[0], "PROJECT_NOT_OPEN", `${method} ${name}`);
+    }
+    assert.deepEqual(await refused("dataset.import.nope"), ["INVALID_REQUEST", "Upload"], name);
+    assert.deepEqual(await refused("dataset.import.nope", { token }), ["INVALID_REQUEST", "Upload action"], name);
+    // The state of the last operation, which was one of the refused requests above.
+    const { id, ...operation } = await call("data.operation.nope");
+    assert.deepEqual(operation, { state: "failed", rows: 0 }, name);
+    assert.equal((await call("data.operation.get")).id, id, name);
+    for (const method of [
+      "dataset",
+      "datasets.list",
+      "Dataset.list",
+      "my.dataset.list",
+      "table",
+      "plot",
+      "data",
+      "calibration.nope",
+      "calibration.preview.more",
+      "science.calibration.nope",
+      "science.calibration.run.more",
+      "my.science.calibration.run",
+      "my.calibration.preview",
+      "graph.compare.v3",
+      "comparison.snapshot.nope",
+    ])
+      assert.deepEqual(await refused(method), ["INVALID_REQUEST", `Unsupported host method: ${method}`], name);
+  }
+  await ws.call("dataset.import.cancel", { token });
+  assert.deepEqual(written(), before);
+});
+
+test("only the local client may name a path of this computer, and the project is looked for before that", async t => {
+  let packaged = {};
+  let external = {};
+  const { ipc, ws, base, written } = await dataHost(t, project => {
+    packaged = seedDataset(project, "in", XY, CSV);
+    external = seedDataset(project, "out", XY, CSV + "5,10\n", true);
+  });
+  const file = path.join(base, "data.csv");
+  const dest = path.join(base, "copy.csv");
+  fs.writeFileSync(file, CSV + "5,10\n");
+  const rows: [method: string, params: object, message: string][] = [
+    ["dataset.import.begin", { file }, "Local only"],
+    ["dataset.relink", { source: external, file }, "Cannot relink"],
+    ["data.export", { source: packaged, dest, rawBytes: true }, "Local output required"],
+    ["data.export", { source: packaged, dest }, "Local output required"],
+  ];
+  const before = written();
+  for (const [method, params, message] of rows) {
+    assert.deepEqual(await ws.refused(method, params), ["INVALID_REQUEST", message], method);
+    for (const { refused } of [ipc, ws]) assert.equal((await refused(method, params, closed))[0], "PROJECT_NOT_OPEN");
+    // A client cannot say about itself that it is local.
+    const claim = { ...params, local: true, transport: "ipc" };
+    assert.deepEqual(await ws.refused(method, claim), ["INVALID_REQUEST", message], method);
+  }
+  assert.deepEqual(written(), before);
+  assert.equal(fs.existsSync(dest), false);
+
+  assert.deepEqual(await ipc.refused("dataset.verify", { source: external }), [
+    "EXTERNAL_DATA_MISSING",
+    "Relink dataset",
+  ]);
+  assert.equal(await ipc.call("dataset.relink", { source: external, file }), true);
+  for (const { call } of [ipc, ws]) assert.deepEqual(await call("dataset.verify", { source: external }), { ok: true });
+  await ipc.call("data.export", { source: packaged, dest, rawBytes: true });
+  assert.equal(fs.readFileSync(dest, "utf8"), CSV);
+  // The import of a local file goes on over WebSocket: only its start names the path.
+  const { token } = await ipc.call("dataset.import.begin", { file });
+  assert.equal((await ws.call("dataset.import.preview", { token, options: { format: "csv" } })).columns.length, 2);
+  assert.equal(await ws.call("dataset.import.cancel", { token }), true);
+  assert.ok(fs.existsSync(file), "the file of the user stays");
+});
+
+test("dataset.*, table.describe, data.operation.*: the answers, and where the project may be named", async t => {
+  const { ipc, ws, project, projectId, root, send } = await dataHost(t, p => {
+    seedDataset(p, "a", XY, CSV);
+    seedDataset(p, "a", XY, CSV + "5,10\n");
+    seedDataset(p, "b", XY, "x,y\n0,0\n");
+  });
+  const [a1, a2, b] = project.events.map(e => e.data.data as object);
+  const source = a1;
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(await call("dataset.list"), [a2, b], name);
+    assert.deepEqual(await call("dataset.history", { datasetId: "a" }), [a1, a2], name);
+    assert.deepEqual(await call("dataset.get", { source }), a1, name);
+    assert.deepEqual(await call("table.describe", { source }), a1, name);
+    assert.deepEqual(await refused("dataset.get", { source: { ...source, revision: 3 } }), [
+      "INVALID_REQUEST",
+      "Unknown dataset revision",
+    ]);
+  }
+  assert.deepEqual(await ws.call("data.operation.get"), { state: "idle" });
+  assert.deepEqual(await ipc.call("data.operation.cancel"), { state: "idle" });
+  assert.deepEqual(await ws.call("dataset.verify", { source }), { ok: true });
+  const done = await ws.call("data.operation.get");
+  assert.deepEqual(done, { id: done.id, state: "done", rows: 0 });
+  assert.deepEqual(await ipc.call("data.operation.cancel", { id: done.id }), done, "what has ended is not cancelled");
+
+  assert.deepEqual(await send("dataset.list", { projectId }), [a2, b], "in the params");
+  assert.deepEqual(
+    await send("dataset.list", { projectId: "closed" }, { projectId: root }),
+    [a2, b],
+    "meta comes first",
+  );
+});
+
+test("an upload over WebSocket: the request ID gets into the journal, and a repeat adds nothing", async t => {
+  const { ipc, ws, project, written, journal } = await dataHost(t);
+  const options = { format: "csv" };
+  const upload = async (text: string, offset = 0) => {
+    const { token } = await ws.call("dataset.import.begin");
+    const data = Buffer.from(text).toString("base64");
+    if (offset)
+      assert.deepEqual(await ws.refused("dataset.import.append", { token, offset, data }), [
+        "INVALID_REQUEST",
+        "Offset",
+      ]);
+    assert.equal(await ws.call("dataset.import.append", { token, offset: 0, data }), true);
+    const { columns } = await ws.call("dataset.import.preview", { token, options });
+    return { token, columns, options, datasetId: "u" };
+  };
+  const first = await upload(CSV, 7);
+  assert.deepEqual(await ipc.refused("dataset.import.commit", { ...first, packaged: false }), [
+    "INVALID_REQUEST",
+    "External source requires local input",
+  ]);
+  const dataset = await ws.call("dataset.import.commit", { ...first, requestId: "in-params" }, { requestId: "import" });
+  assert.equal(dataset.rowCount, 4);
+  const [event, ...more] = journal();
+  assert.deepEqual([event.type, event.requestId, more.length], ["DatasetRegistered", "import", 0]);
+
+  const committed = written();
+  assert.deepEqual(await ws.call("dataset.import.commit", await upload(CSV), { requestId: "import" }), dataset);
+  assert.deepEqual(written(), committed, "a repeat with the same content adds nothing");
+  const other = await upload("x,y\n7,7\n");
+  assert.deepEqual(await ws.refused("dataset.import.commit", other, { requestId: "other" }), [
+    "INVALID_REQUEST",
+    "Revision conflict",
+  ]);
+  const conflict = await ws.refused(
+    "dataset.import.commit",
+    { ...other, expectedRevision: 1 },
+    { requestId: "import" },
+  );
+  assert.equal(conflict[0], "REQUEST_ID_REUSED");
+  assert.equal(project.events.length, 1);
+  // The ID may be in the params, and without one the host makes its own.
+  await ws.call("dataset.import.commit", { ...other, expectedRevision: 1, requestId: "in-params" });
+  await ws.call("dataset.import.commit", { ...(await upload("x,y\n8,8\n")), datasetId: "v" });
+  const [, second, third] = journal();
+  assert.deepEqual([second.type, second.requestId], ["DatasetRevisionAdded", "in-params"]);
+  assert.match(third.requestId, /^[0-9a-f-]{36}$/);
+
+  const source = dataset;
+  assert.deepEqual((await ws.call("table.query", { source, offset: 3 })).rows, [[4, 4, 8]]);
+  assert.equal((await ipc.call("table.statistics", { source })).c1.mean, 5);
+  assert.equal((await ws.call("plot.query", { source, x: "c0", y: "c1" })).total, 4);
+  assert.deepEqual(await ipc.call("plot.nearest", { source, x: "c0", y: "c1", at: 2.1 }), [2, 2, 4]);
+  assert.deepEqual(await ws.call("calibration.preview", { source, x: "c0", y: "c1", model: "linear" }), {
+    total: 4,
+    valid: 4,
+    excluded: 0,
+  });
+});
+
+test("science.calibration.run: the request ID names the attempt and its events, and a repeat is refused", async t => {
+  let source = {};
+  const { ipc, ws, project, written } = await dataHost(t, p => {
+    source = seedDataset(p, "d", XY, "x,y\n1,2.1\n2,3.9\n3,6.1\n4,8\n");
+  });
+  const fit = { source, x: "x", y: "y", model: "linear" };
+  const { attemptId, report } = await ws.call("science.calibration.run", fit, { requestId: "calibrate-1" });
+  assert.equal(attemptId, "CAL-calibrat");
+  assert.equal(report.n, 4);
+  assert.deepEqual(
+    project.events.slice(1).map(e => [e.type, e.requestId]),
+    [
+      ["BindingTargetChanged", "calibrate-1/target"],
+      ["RunRequested", "calibrate-1/run"],
+      ["ResultCommitted", "calibrate-1"],
+    ],
+  );
+  const { events, files } = written();
+  assert.deepEqual(await ipc.refused("science.calibration.run", fit, { requestId: "calibrate-1" }), [
+    "INVALID_REQUEST",
+    "Attempt already exists",
+  ]);
+  const after = written();
+  assert.equal(after.events, events);
+  const left = after.files.filter(name => !files.includes(name));
+  assert.deepEqual(
+    left.filter(name => !name.startsWith("objects")),
+    [],
+    "no temporary file",
+  );
+});
+
+test("plot.convertAxes: asks the science worker for both axes, without a project", async t => {
+  const { ipc, ws, send } = await dataHost(t);
+  let answer: () => unknown = () => ({
+    // 0 and 1 of the right axis in the unit of the left one: °C to K, and km to m.
+    items: [273.15, 274.15, 0, 1000].map(convertedRight => ({ unitsCompatible: true, convertedRight })),
+  });
+  const calls: unknown[][] = [];
+  t.mock.method(ScienceWorkerClient.prototype, "call", (...args: unknown[]) => {
+    calls.push(args);
+    return Promise.resolve().then(answer);
+  });
+  const params = {
+    left: { xAxis: { unit: "K" }, yAxis: { unit: "m" } },
+    right: { xAxis: { unit: "degC" }, yAxis: { unit: 5 } },
+  };
+  const side = (unit: string, value: number) => ({ unit, value });
+  const pairs = [
+    [side("K", 0), side("degC", 0)],
+    [side("K", 0), side("degC", 1)],
+    [side("m", 0), side("5", 0)],
+    [side("m", 0), side("5", 1)],
+  ];
+  const scales = [
+    { offset: 273.15, scale: 1 },
+    { offset: 0, scale: 1000 },
+  ];
+  assert.deepEqual(await send("plot.convertAxes", params), scales);
+  for (const { call } of [ipc, ws]) assert.deepEqual(await call("plot.convertAxes", params, closed), scales);
+  assert.deepEqual(calls, Array(3).fill(["quantity.compare", { pairs }]));
+
+  answer = () => ({
+    items: [true, true, true, false].map(unitsCompatible => ({ unitsCompatible, convertedRight: 1 })),
+  });
+  assert.equal(await ws.call("plot.convertAxes", params), null);
+  answer = () => {
+    throw new Error("No Python");
+  };
+  assert.deepEqual(await ws.refused("plot.convertAxes", params), ["SERVICE_ERROR", "No Python"]);
+  assert.equal(calls.length, 5);
+  assert.equal((await ws.refused("plot.convertAxes", { left: params.left }))[0], "SERVICE_ERROR");
+  assert.equal(calls.length, 5, "params without an axis do not reach the worker");
+});
