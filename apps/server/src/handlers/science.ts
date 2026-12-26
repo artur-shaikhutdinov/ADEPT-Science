@@ -30,12 +30,9 @@ const isOscillatorSeries = (id: string): id is "x" | "reference" | "residual" =>
 
 export function scienceHandlers(host: ScienceHost) {
   async function rerunVerifyAttempt(project: Project, attemptId: string, requestId?: string | null) {
-    let ev: ReturnType<Project["evidence"]>;
-    try {
-      ev = project.evidence(attemptId);
-    } catch {
+    if (!project.results.has(attemptId))
       throw new ServiceError("ATTEMPT_NOT_FOUND", `No committed result for attempt '${attemptId}'`);
-    }
+    const ev = project.evidence(attemptId);
     const norm = normalizeResultManifest(ev.manifest);
     if (ev.manifest.schema === 2) {
       try {
