@@ -30,6 +30,7 @@ const args = process.argv.slice(2);
 const say = value => console.log(JSON.stringify(value));
 if (args.includes("--version")) console.log("echo-agent 1.0.0");
 else if (args.includes("--environment")) say(Object.entries(process.env).filter(([name]) => /^nodefaultcurrent/i.test(name)));
+else if (args.includes("models")) console.log("vendor/m1");
 else if (args.includes("--print")) say({ type: "result", result: "done" });
 else
   createInterface({ input: process.stdin }).on("line", line => {
@@ -160,11 +161,15 @@ for (const shim of ["npm", "powershell", "script"] as const) {
     assert.equal(text, "done", error);
     check("StreamJsonTransport");
 
-    for (const id of ["codex", "acp:echo"]) {
+    for (const [id, model] of [
+      ["codex", "m1"],
+      ["acp:echo", "m1"],
+      ["opencode", "vendor/m1"],
+    ]) {
       const { models } = await discoverHarnessModels(profileOf(executable, id), { env, homeDir: project }, project);
       assert.deepEqual(
         models.map(m => m.id),
-        ["", "m1"],
+        ["", model],
         id,
       );
       check(`models of ${id}`);
