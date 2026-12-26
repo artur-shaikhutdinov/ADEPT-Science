@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -662,6 +662,35 @@ test("corrupt index.sqlite fails with ERR_SQLITE_ERROR and schema 3 fails with P
     () => new Project(newerRoot),
     (err: unknown) => err instanceof ServiceError && String(err.failure?.code) === "PROJECT_TOO_NEW",
   );
+});
+
+test("fs.readFileSync mock propagates to storage ESM import via syncBuiltinESMExports", t => {
+  const root = tempRoot(t, "adept-sqlite-mock-");
+  const p1 = new Project(root);
+  p1.close();
+
+  const origReadFileSync = fs.readFileSync;
+  const projectJsonPath = path.join(root, ".adept", "project.json");
+  let sawProjectJsonRead = false;
+  const mocked = t.mock.method(fs, "readFileSync", ((file: fs.PathOrFileDescriptor, options?: unknown) => {
+    if (typeof file === "string" && path.resolve(file) === projectJsonPath) {
+      sawProjectJsonRead = true;
+    }
+    return origReadFileSync(file, options as never);
+  }) as never);
+  syncBuiltinESMExports();
+  t.after(() => {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const p2 = new Project(root);
+  try {
+    assert.equal(sawProjectJsonRead, true);
+    assert.equal(p2.projectId, p1.projectId);
+  } finally {
+    p2.close();
+  }
 });
 
 test("symlinked index.sqlite is refused pre-open and unlinked safely if placed before DatabaseSync", t => {
