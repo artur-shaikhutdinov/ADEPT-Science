@@ -137,7 +137,6 @@ test("the active chat is still remembered for the next start after a list that c
 });
 
 test("a chat with a running turn keeps its messages when the project is loaded again", () => {
-  const running = (id: string) => id === "running";
   store.setProjectThreads("turn", [thread("running", { items: [item("earlier")] }), thread("done")]);
   store.updateThreadItemsById("turn", "running", prev => [...prev, item("prompt"), item("answer so far")]);
   store.updateThreadItemsById("turn", "done", () => [item("old")]);
@@ -152,7 +151,7 @@ test("a chat with a running turn keeps its messages when the project is loaded a
   store.setLoadedThreads(
     "turn",
     asked,
-    withRunningItems(answer, slice("turn").threads, id => running(id) || id === "other"),
+    withRunningItems(answer, slice("turn").threads, id => (id === "done" ? undefined : "t")),
   );
   assert.deepEqual(
     slice("turn").threads.map(th => [th.threadId, th.title, th.triage, ...th.items.map(it => it.id)]),
@@ -167,7 +166,7 @@ test("a chat with a running turn keeps its messages when the project is loaded a
 test("without a running turn the items of the host count", () => {
   const answer = [thread("a", { items: [item("host")] })];
   assert.deepEqual(
-    withRunningItems(answer, [thread("a", { items: [item("window")] })], () => false),
+    withRunningItems(answer, [thread("a", { items: [item("window")] })], () => undefined),
     answer,
   );
 });

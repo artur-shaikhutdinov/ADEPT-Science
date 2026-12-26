@@ -43,6 +43,11 @@ export function makeSessionKey(
 export class ThreadSessionRegistry {
   private readonly sessionByKey = new Map<string, string>();
   private readonly activeTurnByThread = new Map<string, ActiveTurnRecord>();
+  /**
+   * Turns that the host has started while the one before them has not ended here yet: its answer is still on the way. The
+   * first one of a chat is next when that one is cleared.
+   */
+  private nextTurns: ActiveTurnRecord[] = [];
 
   getSession(key: string): string | undefined {
     return this.sessionByKey.get(key);
@@ -103,18 +108,32 @@ export class ThreadSessionRegistry {
     return this.activeTurnByThread.get(makeThreadKey(projectId, threadId));
   }
 
-  findActiveTurnBySession(sessionId: string): ActiveTurnRecord | undefined {
-    if (!sessionId) return undefined;
-    for (const rec of this.activeTurnByThread.values()) {
-      if (rec.sessionId === sessionId) return rec;
-    }
-    return undefined;
+  /** A turn that runs, or that is over but has not ended here yet. */
+  findTurn(sessionId: string, turnId: string): ActiveTurnRecord | undefined {
+    return [...this.activeTurnByThread.values(), ...this.nextTurns].find(
+      t => t.turnId === turnId && t.sessionId === sessionId,
+    );
+  }
+
+  /**
+   * Takes a turn that the host has just started and that this window did not send: from the queue, or for another window.
+   * Returns nothing for one that it knows.
+   */
+  startTurn(projectId: string, turn: Omit<RunningTurn, "textStart" | "text">): ActiveTurnRecord | undefined {
+    const { threadId } = turn;
+    if (!threadId || this.getActiveTurn(projectId, threadId)?.turnId === turn.turnId) return undefined;
+    if (this.findTurn(turn.sessionId, turn.turnId)) return undefined;
+    const live = { textStart: 0, text: "" };
+    const record = { ...turn, projectId, threadId, cardId: answerCardId(turn.turnId), live, awaited: false };
+    if (this.getActiveTurn(projectId, threadId)) this.nextTurns.push(record);
+    else this.setActiveTurn(record);
+    return record;
   }
 
   /** Adds the text of an event to its turn, and returns the turn. */
   addText(event: { sessionId: string; turnId: string; text: string; offset?: number }): ActiveTurnRecord | undefined {
-    const turn = this.findActiveTurnBySession(event.sessionId);
-    if (!turn || turn.turnId !== event.turnId) return undefined;
+    const turn = this.findTurn(event.sessionId, event.turnId);
+    if (!turn) return undefined;
     turn.live = joinText(turn.live, event.text, event.offset);
     return turn;
   }
@@ -127,33 +146,37 @@ export class ThreadSessionRegistry {
     for (const own of this.activeTurnByThread.values()) {
       if (own.projectId === projectId && !own.awaited) own.ended = !turns.some(t => t.turnId === own.turnId);
     }
-    for (const { threadId, textStart, text, ...turn } of turns) {
-      if (!threadId) continue;
-      const own = this.getActiveTurn(projectId, threadId);
-      if (own?.turnId === turn.turnId) {
-        own.live = joinText(own.live, text, textStart);
-      } else if (!own?.awaited) {
-        const live = { textStart, text };
-        this.setActiveTurn({ ...turn, projectId, threadId, cardId: answerCardId(turn.turnId), live, awaited: false });
-      }
+    // Those that have ended come with the chat.
+    this.nextTurns = this.nextTurns.filter(t => t.projectId !== projectId);
+    for (const { textStart, text, ...turn } of turns) {
+      if (!turn.threadId) continue;
+      const own = this.getActiveTurn(projectId, turn.threadId);
+      if (own && own.turnId !== turn.turnId && !own.awaited) this.clearActiveTurn(projectId, turn.threadId);
+      const taken = this.startTurn(projectId, turn) ?? own;
+      if (taken?.turnId === turn.turnId) taken.live = joinText(taken.live, text, textStart);
     }
   }
 
   /**
    * Ends the turn of a chat if this window does not wait for it and it is over. `saved` is the chat as the host has it, and
-   * `shown` its messages here. Returns the turn that has ended and whether the host has its answer.
+   * `shown` its messages here. Returns the turn that has ended and whether the host has its answer. Turns after it that are
+   * over, too, are not next any more.
    */
   settle(
     projectId: string,
     saved: ResearchThread,
     shown: ResearchThread["items"],
   ): { turnId: string; answered: boolean } | null {
+    this.nextTurns = this.nextTurns.filter(
+      t =>
+        t.projectId !== projectId || t.threadId !== saved.threadId || (!t.ended && !hasAnswer(saved.items, t.turnId)),
+    );
     const turn = this.getActiveTurn(projectId, saved.threadId);
     if (!turn || turn.awaited) return null;
     const { turnId } = turn;
     const answered = hasAnswer(saved.items, turnId);
     const inChat = shown.some(it => it.turnId === turnId);
-    // A turn whose message is not here was queued, for example, and this chat never shows it.
+    // A turn whose message is not here was sent by another client, for example, and this chat never shows it.
     if (inChat && !answered && !turn.ended) return null;
     this.clearActiveTurn(projectId, saved.threadId);
     return inChat || answered ? { turnId, answered } : null;
@@ -161,6 +184,10 @@ export class ThreadSessionRegistry {
 
   clearActiveTurn(projectId: string, threadId: string): void {
     this.activeTurnByThread.delete(makeThreadKey(projectId, threadId));
+    const next = this.nextTurns.find(t => t.projectId === projectId && t.threadId === threadId);
+    if (!next) return;
+    this.nextTurns = this.nextTurns.filter(t => t !== next);
+    this.setActiveTurn(next);
   }
 
   snapshotActiveTurns(): Record<string, ActiveTurnRecord> {

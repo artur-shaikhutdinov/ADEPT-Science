@@ -2,10 +2,21 @@
 // meantime. The host is a real one with the mock agent; the window is the code of `apps/web` that decides what it sends.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { joinText, savedChange, withLostAnswer, withRunningCard } from "../apps/web/src/lib/runningTurn.ts";
+import {
+  joinText,
+  savedChange,
+  withLostAnswer,
+  withRunningCard,
+  withRunningItems,
+} from "../apps/web/src/lib/runningTurn.ts";
 import { answerCardId, ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
 import { HostClient } from "../apps/server/src/index.ts";
-import type { NormalizedTurnEvent, RunningTurn, ThreadMessageItem } from "../packages/contracts/src/index.ts";
+import type {
+  NormalizedTurnEvent,
+  ResearchThread,
+  RunningTurn,
+  ThreadMessageItem,
+} from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { AcpTransport, InMemoryKeychainBackend, TURN_TEXT_LIMIT } from "../packages/harness/src/index.ts";
 import { rpcHost, seedTurn } from "./rpc-fixture.ts";
@@ -190,7 +201,7 @@ test("a turn whose message is not in the chat, as of an older window or another 
 });
 
 type Subscription = { streamId: string; runningTurns: RunningTurn[] };
-type Run = { say: (text: string) => void; end: () => void };
+type Run = { prompt: string; say: (text: string) => void; end: (outcome?: "completed" | "cancelled") => void };
 
 /** A host whose agent says what the test tells it to, and a session in it. */
 async function toldAgent(t: TestContext) {
@@ -199,16 +210,20 @@ async function toldAgent(t: TestContext) {
   const runs = new Map<string, Run>();
   t.mock.method(AcpTransport.prototype, "runTurn", (opts: Parameters<AcpTransport["runTurn"]>[0]) => {
     let whole = "";
+    // As the real one does.
+    opts.onEvent({ type: "turn.started", sessionId, turnId: opts.turnId });
     return new Promise(resolve =>
       runs.set(opts.turnId, {
+        prompt: opts.prompt,
         say: text => {
           whole += text;
           opts.onEvent({ type: "text.delta", sessionId, turnId: opts.turnId, text });
         },
-        end: () => resolve({ outcome: "completed", text: whole }),
+        end: (outcome = "completed") => resolve({ outcome, text: whole }),
       }),
     );
   });
+  t.mock.method(AcpTransport.prototype, "cancelTurn", async (turnId: string) => runs.get(turnId)?.end("cancelled"));
   const { call, threadId } = host;
   const start = async (turnId: string, more: object = { threadId }): Promise<Run> => {
     await call("harness.turn.send", { sessionId, turnId, prompt: "Derive", awaitCompletion: false, ...more });
@@ -227,7 +242,16 @@ async function toldAgent(t: TestContext) {
       client.request<Subscription>("harness.events.subscribe", { ...params }, { projectId: host.projectId });
     return { client, events, subscribe };
   };
-  return { ...host, sessionId, start, connect };
+  /** The turn that the host has started from the queue by now. */
+  const running = async (turnId: string): Promise<Run> => {
+    const limit = Date.now() + 10_000;
+    while (!runs.has(turnId)) {
+      assert.ok(Date.now() < limit, `The turn ${turnId} has not started`);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return runs.get(turnId)!;
+  };
+  return { ...host, sessionId, start, connect, runs, running };
 }
 /** Waits until all events that the host has sent so far have arrived. */
 const settle = (client: HostClient) => client.request("host.ping", {});
@@ -248,7 +272,24 @@ function chatWindow(projectId: string, threadId: string) {
       draw();
     },
     onEvent: (ev: NormalizedTurnEvent) => {
-      if (ev.type === "text.delta" && turns.addText(ev)) draw();
+      if (ev.type === "text.delta") {
+        const turn = turns.addText(ev);
+        if (turn) items = withRunningCard(items, turn, "Mock");
+      } else if (ev.type === "turn.started" && ev.threadId) {
+        return turns.startTurn(projectId, { profileId: AGENT, startedAt: 1, ...ev, threadId: ev.threadId });
+      }
+    },
+    /** The chat as the host has it, for a chat with a running turn. */
+    settle: (saved: ThreadMessageItem[]) => {
+      const chat = (shown: ThreadMessageItem[]) => ({ threadId, items: shown }) as ResearchThread;
+      const turn = turns.getActiveTurn(projectId, threadId);
+      items = withRunningItems([chat(saved)], [chat(items)], () => turn?.turnId)[0].items;
+      draw();
+      if (turns.settle(projectId, chat(saved), items)?.answered) {
+        const next = turns.getActiveTurn(projectId, threadId);
+        items = withRunningItems([chat(saved)], [chat(items)], () => next?.turnId)[0].items;
+        draw();
+      }
     },
     take: (runningTurns: RunningTurn[]) => {
       turns.takeRunningTurns(projectId, runningTurns);
@@ -487,4 +528,181 @@ test("a turn that this window waits for is not replaced by another one, and a tu
   turns.getActiveTurn("p", "chat")!.awaited = false;
   turns.takeRunningTurns("p", [running("c", "chat")]);
   assert.equal(turns.getActiveTurn("p", "chat")!.turnId, "c");
+});
+
+const said = (items: ThreadMessageItem[]) => items.map(it => `${it.kind === "user" ? "user" : it.status}: ${it.body}`);
+
+test("queued and steered messages are in the chat once the agent has them, in its order, also without a window", async t => {
+  const { call, connect, harness, journal, messages, openWindow, projectId, runs, running, sessionId, start, threads } =
+    await toldAgent(t);
+  await (await openWindow()).change(add(message("a", "First")));
+  const a = await start("a");
+  const window = await connect();
+  const ask = (method: string, turnId: string, prompt: string, more: object = {}) =>
+    window.client.request<{ status: string; position: number }>(
+      method,
+      { sessionId, turnId, prompt, awaitCompletion: false, ...more },
+      { projectId },
+    );
+  const second = await ask("harness.turn.queue", "b", "Second", { agentLang: "en" });
+  const third = await ask("harness.turn.queue", "c", "Third", { mode: "plan" });
+  assert.deepEqual([second.status, second.position, third.status, third.position], ["queued", 1, "queued", 2]);
+  assert.deepEqual(said(await messages()), ["user: First"], "nobody has sent them yet");
+  // No window is left, and the host goes on.
+  window.client.close();
+
+  // The journal has the start of the turn before the chat has its message, and the agent gets it after that.
+  const order: string[] = [];
+  const { saveMessage } = threads;
+  t.mock.method(threads, "saveMessage", (turn: Parameters<typeof saveMessage>[0]) => {
+    order.push(`${journal().at(-1)!.type} ${runs.has(turn.turnId)}`);
+    saveMessage.call(threads, turn);
+  });
+  a.say("One");
+  a.end();
+  const b = await running("b");
+  assert.match(b.prompt, /^\[ADEPT Language Policy: [^]*Second$/);
+  assert.deepEqual(said(await messages()), ["user: First", "done: One", "user: Second"]);
+  assert.deepEqual((await messages()).at(-1), {
+    id: "user-b",
+    kind: "user",
+    title: "RESEARCH · Mock (supervised)",
+    body: "Second",
+    turnId: "b",
+  });
+
+  // Steering stops the running turn and goes before what is in the queue.
+  b.say("Tw");
+  await call("harness.turn.steer", { sessionId, turnId: "s", prompt: "Instead", awaitCompletion: false });
+  const s = await running("s");
+  assert.deepEqual(said(await messages()).slice(2), ["user: Second", "cancelled: Tw", "user: Instead"]);
+  s.say("Done");
+  s.end();
+  const c = await running("c");
+  c.say("1. Look");
+  c.end();
+  await harness.closeSession(sessionId);
+  assert.deepEqual(said(await messages()).slice(4), ["user: Instead", "done: Done", "user: Third", "done: 1. Look"]);
+  const [asked, plan] = (await messages()).slice(-2);
+  assert.deepEqual([asked.title, plan.kind, plan.turnId], ["PLAN · Mock (supervised)", "plan", "c"]);
+  assert.deepEqual(order, ["TurnStarted false", "TurnStarted false", "TurnStarted false"]);
+});
+
+test("a queued message that the agent never gets is not in the chat, and does not hold up the next one", async t => {
+  const { call, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const queue = (turnId: string, more: object = {}) =>
+    call("harness.turn.queue", { sessionId, turnId, prompt: turnId, ...more });
+  // The journal has a command with this ID.
+  await queue("refused", { requestId: "session" });
+  await queue("next");
+  await queue("too late");
+  a.end();
+  await running("next");
+  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-next"]);
+  // Its session ends with the queue.
+  await harness.closeSession(sessionId);
+  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-next", "turn-next"]);
+  assert.deepEqual([...runs.keys()], ["a", "next"]);
+});
+
+test("a repeated request sends nothing twice, and a message that the window saves too is there once", async t => {
+  const { call, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+  const window = await openWindow();
+  await window.change(add(message("a")));
+  const a = await start("a");
+  const queue = (more: object) => call("harness.turn.queue", { sessionId, prompt: "Next", ...more });
+  const refused = (method: string, turnId: string) =>
+    assert.rejects(call(method, { sessionId, turnId, prompt: "Next" }), /already sent/, `${method} ${turnId}`);
+
+  const first = await queue({ turnId: "b" });
+  await queue({ requestId: "r" });
+  assert.deepEqual(await queue({ turnId: "b" }), first);
+  assert.equal((await queue({ requestId: "r" })).position, 2);
+  assert.equal(harness["sessions"].get(sessionId)!.turnQueue.length, 2);
+  await refused("harness.turn.queue", "a");
+  // This one would first stop the turn that it is.
+  await refused("harness.turn.steer", "a");
+  assert.equal(harness.runningTurns().length, 1);
+
+  // One window has saved its message before the turn starts, under an ID of its own, and another one after that.
+  const own = (turnId: string) => ({ ...message(turnId, "Next"), id: `own-${turnId}` });
+  await window.change(add(own("b")));
+  a.end();
+  const b = await running("b");
+  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "own-b"]);
+  b.end();
+  while (runs.size < 3) await new Promise(resolve => setImmediate(resolve));
+  const [, , unnamed] = [...runs.keys()];
+  await window.change(add(own(unnamed)));
+  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "own-b", "turn-b", `own-${unnamed}`]);
+  runs.get(unnamed)!.end();
+  await harness["sessions"].get(sessionId)!.activeTurnPromise;
+  for (const method of ["harness.turn.send", "harness.turn.queue", "harness.turn.steer"]) await refused(method, "b");
+  assert.equal(runs.size, 3);
+  assert.equal((await messages()).length, 6);
+});
+
+test("a window shows a turn from the queue as it runs, also when it starts before the answer of the last one is here", async t => {
+  const { call, connect, messages, openWindow, projectId, running, sessionId, start, threadId } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const { client, events, subscribe } = await connect();
+  await subscribe();
+  // `sender` has sent the first turn and waits for its answer, `watcher` has not.
+  const [sender, watcher] = [chatWindow(projectId, threadId), chatWindow(projectId, threadId)];
+  for (const window of [sender, watcher]) window.load(await messages());
+  watcher.take([{ sessionId, turnId: "a", threadId, profileId: AGENT, startedAt: 1, textStart: 0, text: "" }]);
+  sender.take([{ sessionId, turnId: "a", threadId, profileId: AGENT, startedAt: 1, textStart: 0, text: "" }]);
+  sender.turns.getActiveTurn(projectId, threadId)!.awaited = true;
+
+  for (const turnId of ["b", "c"]) await call("harness.turn.queue", { sessionId, turnId, prompt: turnId });
+  a.say("One");
+  a.end();
+  const b = await running("b");
+  b.say("Two");
+  await settle(client);
+  for (const window of [sender, watcher]) {
+    for (const ev of events) window.onEvent(ev);
+    assert.equal(window.onEvent(events.find(ev => ev.type === "turn.started" && ev.turnId === "b")!), undefined);
+    window.settle(await messages());
+  }
+  const first = ["user: Derive", "done: One", "user: b", "streaming: Two"];
+  assert.deepEqual(said(watcher.items()), first);
+  assert.equal(watcher.turns.getActiveTurn(projectId, threadId)!.turnId, "b");
+  // The answer of its request replaces the card, and only then the next turn is the running one.
+  assert.deepEqual(said(sender.items()), ["user: Derive", "streaming: One", "user: b"]);
+  assert.equal(sender.turns.getActiveTurn(projectId, threadId)!.turnId, "a");
+  // Both turns after it can be over by then.
+  events.length = 0;
+  b.end();
+  const c = await running("c");
+  c.say("Three");
+  await settle(client);
+  for (const window of [sender, watcher]) {
+    for (const ev of events) window.onEvent(ev);
+    window.settle(await messages());
+  }
+  sender.turns.clearActiveTurn(projectId, threadId);
+  assert.equal(sender.turns.getActiveTurn(projectId, threadId)!.turnId, "c", "not the one that has ended");
+  sender.settle(await messages());
+  const second = ["user: Derive", "done: One", "user: b", "done: Two", "user: c", "streaming: Three"];
+  for (const window of [sender, watcher]) assert.deepEqual(said(window.items()), second);
+
+  c.end();
+  await settle(client);
+  for (const window of [sender, watcher]) {
+    window.settle(await messages());
+    assert.deepEqual(said(window.items()), [...second.slice(0, 5), "done: Three"]);
+    assert.equal(window.turns.getActiveTurn(projectId, threadId), undefined);
+  }
+
+  // A window that comes back while its own chat still has the old messages.
+  await call("harness.turn.queue", { sessionId, turnId: "d", prompt: "d", awaitCompletion: false });
+  const d = await running("d");
+  watcher.take((await subscribe()).runningTurns);
+  watcher.settle(await messages());
+  assert.deepEqual(said(watcher.items()).slice(-2), ["user: d", "thinking: "]);
+  d.end();
 });

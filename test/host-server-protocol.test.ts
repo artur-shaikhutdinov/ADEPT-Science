@@ -439,7 +439,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
   }
 });
 
-test("HostServer revokes pending harness approvals when owning WebSocket client disconnects", async () => {
+test("a pending harness approval outlives the WebSocket client that sent the turn, and an observer answers it", async () => {
   const tmp = makeTempDir("adept-host-revoke-");
   const hostDir = path.join(tmp, "host");
   const projDir = path.join(tmp, "proj");
@@ -489,14 +489,20 @@ test("HostServer revokes pending harness approvals when owning WebSocket client 
     owner.close();
     owner = null;
 
-    await waitForCondition(
-      () =>
-        seen.some(e => e.type === "approval.resolved" && e.decision === "revoked") &&
-        seen.some(e => e.type === "turn.completed"),
+    await waitForCondition(() => (server as unknown as { clients: Set<unknown> }).clients.size === 1);
+    const { items } = await observer.request("host.inbox.list");
+    assert.deepEqual(
+      items.map((item: any) => item.payload.approvalId),
+      seen.filter(e => e.type === "approval.requested").map(e => e.approvalId),
     );
-
-    const inbox = await observer.request("host.inbox.list");
-    assert.equal(inbox.items.length, 0);
+    const approvalId = String(items[0].payload.approvalId);
+    await observer.request("harness.approval.decide", { projectId: opened.projectId, approvalId, decision: "deny" });
+    await waitForCondition(() => seen.some(e => e.type === "turn.completed"));
+    assert.deepEqual(
+      seen.filter(e => e.type === "approval.resolved").map(e => e.decision),
+      ["deny"],
+    );
+    assert.deepEqual((await observer.request("host.inbox.list")).items, []);
   } finally {
     owner?.close();
     observer?.close();

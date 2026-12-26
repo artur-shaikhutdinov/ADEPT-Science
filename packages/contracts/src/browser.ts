@@ -1013,7 +1013,13 @@ export type NormalizedTurnEvent =
       model: string | null;
       permissionMode: PermissionMode;
     }
-  | { type: "turn.started"; sessionId: string; turnId: string }
+  /**
+   * With `threadId`, for a turn of a chat, the host has already saved a message that was queued or steered. It tells a
+   * window of a turn that it did not send itself.
+   */
+  | ({ type: "turn.started"; sessionId: string; turnId: string } & Partial<
+      Pick<RunningTurn, "threadId" | "profileId" | "startedAt">
+    >)
   /** `offset` is the length of the text of this turn before it, so that a client can join it to a `RunningTurn`. */
   | { type: "text.delta"; sessionId: string; turnId: string; text: string; offset?: number }
   | { type: "tool.call"; sessionId: string; turnId: string; toolCallId: string; name: string; input?: unknown }
@@ -1834,6 +1840,34 @@ export type ThreadMessageItem = {
   /** How many characters are missing at the start of `body`, since the host keeps a limited part of the live text. */
   missingChars?: number;
 };
+
+/** Two versions of one message. A turn has one message of the user and one answer, whatever their IDs are. */
+export const sameThreadItem = (a: ThreadMessageItem, b: ThreadMessageItem) =>
+  a.id === b.id || (Boolean(a.turnId) && a.turnId === b.turnId && (a.kind === "user") === (b.kind === "user"));
+
+/**
+ * The messages `known` with those of `other` that are named in `changed`. The others in `other` never replace anything, and
+ * one that is missing there stays. A new message goes before the next one that both lists have, else to the end.
+ */
+export function mergeThreadItems(
+  known: readonly ThreadMessageItem[],
+  other: readonly ThreadMessageItem[],
+  changed: readonly string[],
+): ThreadMessageItem[] {
+  const out = [...known];
+  other.forEach((item, i) => {
+    // From a client or a file, so it can be anything.
+    if (!item || typeof item !== "object" || !changed.includes(item.id)) return;
+    const at = out.findIndex(it => sameThreadItem(it, item));
+    if (at >= 0) {
+      out[at] = item;
+      return;
+    }
+    const next = other.slice(i + 1).find(later => out.some(it => it.id === later.id));
+    out.splice(next ? out.findIndex(it => it.id === next.id) : out.length, 0, item);
+  });
+  return out;
+}
 
 export type ResearchThread = {
   threadId: string;
