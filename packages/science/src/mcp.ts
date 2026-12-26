@@ -3,70 +3,125 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { ScienceWorkerClient } from "./worker.ts";
 
+/**
+ * Refuses a call without a field that its mode needs, or with one that only another mode uses: the tool would answer
+ * `passed: true` about something that the agent did not ask.
+ */
+function checkMode<M extends string>(modes: Record<M, { needs: string[]; takes: string[] }>) {
+  return ({ mode, ...args }: { mode: M } & Record<string, unknown>, ctx: z.RefinementCtx) => {
+    const { needs, takes } = modes[mode];
+    const refuse = (what: string) => ctx.addIssue({ code: "custom", message: `${what} with the mode "${mode}"` });
+    for (const name of needs) {
+      const value = args[name];
+      if (value === undefined || (typeof value === "string" && !value.trim())) refuse(`${name} is required`);
+    }
+    for (const [name, value] of Object.entries(args)) {
+      if (value !== undefined && !needs.includes(name) && !takes.includes(name)) refuse(`${name} is not used`);
+    }
+  };
+}
+
+const OSCILLATOR = "For the mode oscillator only";
+const massKg = z.number().positive().optional().describe(`${OSCILLATOR}. 1 if left out`);
+const stiffnessNm = z.number().positive().optional().describe(`${OSCILLATOR}. 4 if left out`);
+
+// Every schema is strict: a misspelled field would be dropped, and the tool would calculate with a default.
 export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
   const server = new McpServer({
     name: "adept-science",
     version: "0.0.1",
   });
 
-  server.tool(
+  server.registerTool(
     "adept_cas_verify",
-    "Verify a symbolic mathematical identity or harmonic oscillator ODE residual via SymPy.",
     {
-      mode: z.enum(["identity", "oscillator"]).default("identity"),
-      lhs: z.string().optional(),
-      rhs: z.string().optional(),
-      symbols: z.array(z.string()).optional(),
-      massKg: z.number().positive().optional(),
-      stiffnessNm: z.number().positive().optional(),
-      displacementM: z.number().optional(),
-      velocityMs: z.number().optional(),
+      description: "Verify a symbolic mathematical identity or harmonic oscillator ODE residual via SymPy.",
+      inputSchema: z
+        .strictObject({
+          mode: z.enum(["identity", "oscillator"]).default("identity"),
+          lhs: z.string().optional().describe("Left side. Required for the mode identity"),
+          rhs: z.string().optional().describe("Right side. Required for the mode identity"),
+          symbols: z.array(z.string()).optional().describe("The symbols of both sides. For the mode identity only"),
+          massKg,
+          stiffnessNm,
+          displacementM: z.number().optional().describe(`${OSCILLATOR}. 1 if left out`),
+          velocityMs: z.number().optional().describe(`${OSCILLATOR}. 0 if left out`),
+        })
+        .superRefine(
+          checkMode({
+            identity: { needs: ["lhs", "rhs"], takes: ["symbols"] },
+            oscillator: { needs: [], takes: ["massKg", "stiffnessNm", "displacementM", "velocityMs"] },
+          }),
+        ),
     },
     async args => {
       const result =
         args.mode === "oscillator"
           ? await worker.verifyOscillatorCas(args)
           : await worker.verifyIdentityCas({
-              lhs: args.lhs ?? "0",
-              rhs: args.rhs ?? "0",
+              // The schema refuses this mode without its two sides.
+              lhs: args.lhs!,
+              rhs: args.rhs!,
               symbols: args.symbols,
             });
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_units_check",
-    "Check physical dimensional consistency and unit conversions via Pint.",
     {
-      mode: z.enum(["oscillator", "convert"]).default("oscillator"),
-      value: z.number().optional(),
-      fromUnit: z.string().optional(),
-      toUnit: z.string().optional(),
-      massKg: z.number().positive().optional(),
-      stiffnessNm: z.number().positive().optional(),
-      massUnit: z.string().optional(),
-      stiffnessUnit: z.string().optional(),
-      expectedUnit: z.string().optional(),
-      trajectoryUnit: z.string().optional(),
-      expectedLengthUnit: z.string().optional(),
+      description: "Check physical dimensional consistency and unit conversions via Pint.",
+      inputSchema: z
+        .strictObject({
+          mode: z.enum(["oscillator", "convert"]).default("oscillator"),
+          value: z.number().optional().describe("Required for the mode convert"),
+          fromUnit: z.string().optional().describe("Required for the mode convert"),
+          toUnit: z.string().optional().describe("Required for the mode convert"),
+          massKg,
+          stiffnessNm,
+          massUnit: z.string().optional().describe(`${OSCILLATOR}. kilogram if left out`),
+          stiffnessUnit: z.string().optional().describe(`${OSCILLATOR}. newton / meter if left out`),
+          expectedUnit: z.string().optional().describe(`Unit of the period. ${OSCILLATOR}. second if left out`),
+          trajectoryUnit: z.string().optional().describe(`${OSCILLATOR}. meter if left out`),
+          expectedLengthUnit: z.string().optional().describe(`${OSCILLATOR}. meter if left out`),
+        })
+        .superRefine(
+          checkMode({
+            convert: { needs: ["value", "fromUnit", "toUnit"], takes: [] },
+            oscillator: {
+              needs: [],
+              takes: [
+                "massKg",
+                "stiffnessNm",
+                "massUnit",
+                "stiffnessUnit",
+                "expectedUnit",
+                "trajectoryUnit",
+                "expectedLengthUnit",
+              ],
+            },
+          }),
+        ),
     },
     async args => {
-      const result = await worker.checkUnits(args as Record<string, unknown>);
+      const result = await worker.checkUnits(args);
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_oscillator_solve",
-    "Solve the undamped harmonic oscillator with SymPy CAS, Pint SI units, and SciPy ODE verification.",
     {
-      massKg: z.number().positive().default(1),
-      stiffnessNm: z.number().positive().default(4),
-      displacementM: z.number().default(1),
-      velocityMs: z.number().default(0),
-      toleranceM: z.number().positive().default(1e-6),
-      seedUnitError: z.boolean().default(false),
+      description: "Solve the undamped harmonic oscillator with SymPy CAS, Pint SI units, and SciPy ODE verification.",
+      inputSchema: z.strictObject({
+        massKg: z.number().positive().default(1),
+        stiffnessNm: z.number().positive().default(4),
+        displacementM: z.number().default(1),
+        velocityMs: z.number().default(0),
+        toleranceM: z.number().positive().default(1e-6),
+        seedUnitError: z.boolean().default(false),
+      }),
     },
     async args => {
       const result = await worker.solveOscillator(args);
@@ -74,14 +129,16 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_numeric_compare",
-    "Compare two numeric scalars or arrays within absolute and relative tolerances.",
     {
-      left: z.union([z.number(), z.array(z.number())]),
-      right: z.union([z.number(), z.array(z.number())]),
-      atol: z.number().nonnegative().default(1e-9),
-      rtol: z.number().nonnegative().default(1e-7),
+      description: "Compare two numeric scalars or arrays within absolute and relative tolerances.",
+      inputSchema: z.strictObject({
+        left: z.union([z.number(), z.array(z.number())]),
+        right: z.union([z.number(), z.array(z.number())]),
+        atol: z.number().nonnegative().default(1e-9),
+        rtol: z.number().nonnegative().default(1e-7),
+      }),
     },
     async args => {
       const result = await worker.numericCompare(args);
@@ -89,27 +146,37 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_metrology_propagate",
-    "Propagate measurement uncertainties via JCGM 100 (GUM with correlations & Welch-Satterthwaite) and JCGM 101 (correlated Monte Carlo).",
     {
-      formula: z.string().min(1),
-      inputs: z.array(
-        z.object({
-          name: z.string().min(1),
-          value: z.number(),
-          uncertainty: z.number().nonnegative(),
-          unit: z.string().optional(),
-          type: z.enum(["A", "B"]).optional(),
-          dof: z.number().positive().nullable().optional(),
-          distribution: z.enum(["normal", "uniform", "triangular", "student_t"]).optional(),
-        }),
-      ),
-      correlations: z.array(z.object({ left: z.string(), right: z.string(), r: z.number().min(-1).max(1) })).optional(),
-      outputUnit: z.string().optional(),
-      coverageProbability: z.number().gt(0).lt(1).default(0.95),
-      monteCarloSamples: z.number().int().min(500).max(200000).default(20000),
-      seed: z.number().int().default(42),
+      description:
+        "Propagate measurement uncertainties via JCGM 100 (GUM with correlations & Welch-Satterthwaite) and JCGM 101 (correlated Monte Carlo).",
+      inputSchema: z.strictObject({
+        formula: z.string().min(1),
+        inputs: z.array(
+          z
+            .strictObject({
+              name: z.string().min(1),
+              value: z.number(),
+              uncertainty: z.number().nonnegative(),
+              unit: z.string().optional(),
+              type: z.enum(["A", "B"]).optional(),
+              dof: z.number().positive().nullable().optional(),
+              distribution: z.enum(["normal", "uniform", "triangular", "student_t"]).optional(),
+            })
+            // The worker would take 5 degrees of freedom instead, and not say so.
+            .refine(input => input.distribution !== "student_t" || (input.dof ?? 0) > 2, {
+              error: "The distribution student_t needs a dof above 2",
+            }),
+        ),
+        correlations: z
+          .array(z.strictObject({ left: z.string(), right: z.string(), r: z.number().min(-1).max(1) }))
+          .optional(),
+        outputUnit: z.string().optional(),
+        coverageProbability: z.number().gt(0).lt(1).default(0.95),
+        monteCarloSamples: z.number().int().min(500).max(200000).default(20000),
+        seed: z.number().int().default(42),
+      }),
     },
     async args => {
       const result = await worker.propagateUncertainty(args);
@@ -117,14 +184,17 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_metrology_fit",
-    "Weighted nonlinear/linear calibration fit with reduced chi-squared, covariance matrix, residuals, and SVG plot.",
     {
-      x: z.array(z.number()).min(3),
-      y: z.array(z.number()).min(3),
-      sigmaY: z.array(z.number().positive()).optional(),
-      model: z.enum(["linear", "quadratic", "power", "exponential"]).default("linear"),
+      description:
+        "Weighted nonlinear/linear calibration fit with reduced chi-squared, covariance matrix, residuals, and SVG plot.",
+      inputSchema: z.strictObject({
+        x: z.array(z.number()).min(3),
+        y: z.array(z.number()).min(3),
+        sigmaY: z.array(z.number().positive()).optional(),
+        model: z.enum(["linear", "quadratic", "power", "exponential"]).default("linear"),
+      }),
     },
     async args => {
       const result = await worker.calibrationFit(args);
@@ -132,11 +202,14 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "adept_metrology_audit_units",
-    "Static AST dimensional audit of Python scientific source code, distinguishing hard errors from warnings.",
     {
-      source: z.string(),
+      description:
+        "Static AST dimensional audit of Python scientific source code, distinguishing hard errors from warnings.",
+      inputSchema: z.strictObject({
+        source: z.string(),
+      }),
     },
     async args => {
       const result = await worker.auditUnits(args);
