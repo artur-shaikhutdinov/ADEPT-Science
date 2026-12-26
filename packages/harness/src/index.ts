@@ -29,7 +29,6 @@ export {
   type StartedTurn,
   type SendTurnInput,
   type StartSessionInput,
-  type WireRecord,
 } from "./manager.ts";
 export { TURN_TEXT_LIMIT, TurnText } from "./turn-text.ts";
 export { AcpTransport } from "./transports/acp.ts";

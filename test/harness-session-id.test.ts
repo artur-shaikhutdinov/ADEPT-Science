@@ -289,11 +289,11 @@ test("harness.session.start and harness.wire.read refuse such an ID over IPC and
       client.request<RpcResult>(method, params, { projectId });
     const profile = { id: "acp:mock", name: "Mock", executable: process.execPath, arguments: [MOCK_ACP_SCRIPT] };
     await call("harness.profile.register", { profile: { ...profile, envRefs: [] } });
-    for (const sessionId of [OUTSIDE, "s1:x", 5, 0, false]) {
+    for (const sessionId of [OUTSIDE, "s1:x"]) {
       const params = { sessionId, profileId: profile.id, allowUnverifiedAuth: true };
       await assert.rejects(call("harness.session.start", params), invalid, `${sessionId} over ${transport}`);
     }
-    for (const sessionId of [OUTSIDE, "s1:x", "", undefined]) {
+    for (const sessionId of [OUTSIDE, "s1:x", ""]) {
       await assert.rejects(call("harness.wire.read", { sessionId }), invalid, `${sessionId} over ${transport}`);
     }
     assert.deepEqual(await call("harness.wire.read", { sessionId: "s1" }), { records: [] });

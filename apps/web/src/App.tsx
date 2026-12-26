@@ -891,7 +891,7 @@ function AppInner() {
   const restoreThread = React.useCallback(
     (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
       void clientRef.current
-        ?.request<ResearchThread>("thread.restore", { threadId, triage: prevTriage }, { projectId })
+        ?.request("thread.restore", { threadId, triage: prevTriage }, { projectId })
         .then(restored => {
           const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
           const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
@@ -990,7 +990,7 @@ function AppInner() {
         },
         () => {},
       );
-      const listed = client.request<{ threads: ResearchThread[] }>("thread.list", {}, { projectId }).then(
+      const listed = client.request("thread.list", {}, { projectId }).then(
         res => ({ threads: res.threads, failed: null }),
         err => ({ threads: null, failed: (err as Error).message }),
       );
@@ -1137,7 +1137,7 @@ function AppInner() {
         const client = clientRef.current;
         if (pid && client) {
           void client
-            .request<ResearchThread>("thread.create", { title: t("threads.new") }, { projectId: pid })
+            .request("thread.create", { title: t("threads.new") }, { projectId: pid })
             .then(created => {
               const cur = useAppStore.getState().getSlice(pid).threads;
               useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
@@ -1201,11 +1201,7 @@ function AppInner() {
             e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
           if (curTh && clientRef.current) {
             void clientRef.current
-              .request<ResearchThread>(
-                "thread.update",
-                { threadId: curTh.threadId, triage: targetBucket },
-                { projectId: pid },
-              )
+              .request("thread.update", { threadId: curTh.threadId, triage: targetBucket }, { projectId: pid })
               .then(updated => replaceThread(pid, updated, updated.threadId))
               .catch(() => {});
           }
@@ -1276,7 +1272,7 @@ function AppInner() {
                 if (turn && !turn.awaited) {
                   // The host has saved the answer by the time it gets this request.
                   void client
-                    .request<ResearchThread>("thread.history", { threadId: turn.threadId }, { projectId: pid })
+                    .request("thread.history", { threadId: turn.threadId }, { projectId: pid })
                     .then(saved => {
                       turn.ended = true;
                       settleTurns(pid, [saved]);
@@ -1775,7 +1771,7 @@ function AppInner() {
     let originThreadId = originSlice.activeThreadId ?? originSlice.threads[0]?.threadId ?? null;
     if (!originThreadId) {
       try {
-        const created = await client.request<ResearchThread>(
+        const created = await client.request(
           "thread.create",
           { title: t("threads.new") },
           { projectId: originProjectId },
@@ -1848,9 +1844,7 @@ function AppInner() {
     try {
       if (!opts.approvedSessionId && sessionRegistryRef.current.hasSessions(originProjectId, originThreadId)) {
         // The turn must go to a session that really has the mode the composer shows.
-        const { sessions } = await client.request<{
-          sessions: Array<{ sessionId: string; permissionMode: PermissionMode }>;
-        }>("harness.session.list", {}, { projectId: originProjectId });
+        const { sessions } = await client.request("harness.session.list", {}, { projectId: originProjectId });
         sessionRegistryRef.current.refileThread(originProjectId, originThreadId, sessions);
       }
       let sid = opts.approvedSessionId ?? sessionRegistryRef.current.getSession(sessionKey);
@@ -1865,7 +1859,7 @@ function AppInner() {
           },
           { projectId: originProjectId },
         );
-        sid = String(started.sessionId);
+        sid = started.sessionId;
         sessionRegistryRef.current.setSession(sessionKey, sid);
       }
       activeTurn.sessionId = sid;
@@ -2864,7 +2858,7 @@ function AppInner() {
     const client = clientRef.current;
     if (!pid || !client) return;
     void client
-      .request<ResearchThread>("thread.create", { title: t("threads.new") }, { projectId: pid })
+      .request("thread.create", { title: t("threads.new") }, { projectId: pid })
       .then(created => {
         const cur = useAppStore.getState().getSlice(pid).threads;
         useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
@@ -3165,7 +3159,7 @@ function AppInner() {
                       const client = clientRef.current;
                       if (!pid || !client) return;
                       void client
-                        .request<ResearchThread>("thread.update", { threadId: tid, triage }, { projectId: pid })
+                        .request("thread.update", { threadId: tid, triage }, { projectId: pid })
                         .then(updated => replaceThread(pid, updated))
                         .catch(err => setAlert((err as Error).message));
                     }}
@@ -3404,16 +3398,7 @@ function AppInner() {
                         const conflict = () => new Error(t("plan.sessionConflict"));
                         if (!tid || !planObj || planObj.threadId !== tid || planObj.projectId !== pid) throw conflict();
                         // A renderer restart clears the local registry, but the host may still own the original transport.
-                        const { sessions } = await client.request<{
-                          sessions: Array<{
-                            sessionId: string;
-                            profileId: string;
-                            model: string | null;
-                            permissionMode: PermissionMode;
-                            live: boolean;
-                            activeTurnId: string | null;
-                          }>;
-                        }>("harness.session.list", {}, { projectId: pid });
+                        const { sessions } = await client.request("harness.session.list", {}, { projectId: pid });
                         const source = sessions.find(session => session.sessionId === planObj.sessionId);
                         if (
                           !source ||
@@ -3426,7 +3411,7 @@ function AppInner() {
                         const sid = source.live
                           ? source.sessionId
                           : (
-                              await client.request<{ sessionId: string }>(
+                              await client.request(
                                 "harness.session.start",
                                 {
                                   profileId: source.profileId,

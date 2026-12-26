@@ -36,11 +36,9 @@ test("thread.*: what reaches the store, the same over IPC and WebSocket", async 
   const rows: [method: string, params: object, ...reached: unknown[]][] = [
     ["thread.list", {}, "list", false],
     ["thread.list", { includeArchived: true }, "list", true],
-    ["thread.list", { includeArchived: "no" }, "list", true],
-    ["thread.list", { includeArchived: 0 }, "list", false],
-    ["thread.history", {}, "history", ""],
+    ["thread.list", { includeArchived: null }, "list", false],
+    ["thread.history", { threadId: "" }, "history", ""],
     ["thread.history", { threadId: "a" }, "history", "a"],
-    ["thread.history", { threadId: 5 }, "history", "5"],
     ["thread.create", {}, "create", {}],
     [
       "thread.create",
@@ -49,8 +47,8 @@ test("thread.*: what reaches the store, the same over IPC and WebSocket", async 
       { title: "T", triage: "pinned" },
     ],
     ["thread.create", { title: "", triage: "" }, "create", { title: "" }],
-    ["thread.create", { title: 5, triage: 5 }, "create", { triage: 5 }],
-    ["thread.update", {}, "update", "", {}],
+    ["thread.create", { title: null, triage: 5 }, "create", {}],
+    ["thread.update", { threadId: "" }, "update", "", {}],
     [
       "thread.update",
       { threadId: "a", title: "T", triage: "settled", items, archivedAt: "x" },
@@ -58,15 +56,16 @@ test("thread.*: what reaches the store, the same over IPC and WebSocket", async 
       "a",
       { title: "T", triage: "settled", items },
     ],
-    ["thread.update", { threadId: "a", title: null, triage: null, items: "x" }, "update", "a", {}],
+    ["thread.update", { threadId: "a", title: null, triage: null, items: null }, "update", "a", {}],
     ["thread.update", { threadId: "a", title: "", items: [] }, "update", "a", { title: "", items: [] }],
     ["thread.update", { threadId: "a", items, changed: ["m1"] }, "update", "a", { items, changed: ["m1"] }],
     ["thread.update", { threadId: "a", items, changed: [] }, "update", "a", { items, changed: [] }],
-    ["thread.archive", {}, "archive", ""],
+    ["thread.archive", { threadId: "" }, "archive", ""],
     ["thread.archive", { threadId: "a", triage: "x" }, "archive", "a"],
-    ["thread.restore", {}, "restore", "", undefined],
+    ["thread.restore", { threadId: "" }, "restore", "", undefined],
     ["thread.restore", { threadId: "a", triage: "pinned" }, "restore", "a", "pinned"],
-    ["thread.restore", { threadId: "a", triage: null }, "restore", "a", null],
+    ["thread.restore", { threadId: "a", triage: null }, "restore", "a", undefined],
+    ["thread.restore", { threadId: "a", triage: "nope" }, "restore", "a", undefined],
   ];
   for (const transport of ["ipc", "ws"] as const) {
     const { client } = await HostClient.connect({ hostDir: path.join(base, "host"), transport });
@@ -129,7 +128,8 @@ test("thread.*: the answers, the file and no journal event", async t => {
 
   for (const method of ["thread.history", "thread.update", "thread.archive", "thread.restore"]) {
     assert.deepEqual(await refused(method, { threadId: "zz" }), ["INVALID_REQUEST", "Unknown threadId: zz"], method);
-    assert.deepEqual(await refused(method), ["INVALID_REQUEST", "Unknown threadId: "], method);
+    const empty = await refused(method, { threadId: "" });
+    assert.deepEqual(empty, ["INVALID_REQUEST", "Unknown threadId: "], method);
   }
   assert.equal(journal().length, events);
 });

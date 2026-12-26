@@ -2,15 +2,8 @@
 // `harness.turn.*`, `harness.lease.*`, `harness.approval.*`, `harness.plan.*`, `harness.events.subscribe` and
 // `harness.wire.*`. The harness manager checks the permission mode; a handler only names the client that asks. Not here: the
 // agents themselves and their models (profiles.ts), and the end of the two subscriptions (projects.ts).
-import type { NormalizedTurnEvent } from "../../../../packages/contracts/src/index.ts";
-import type { WireRecord } from "../../../../packages/harness/src/index.ts";
-import {
-  subscribeAfterAnswer,
-  type ProjectHost,
-  type RpcHandlers,
-  type UnmappedCall,
-  type UnmappedHandlers,
-} from "./shared.ts";
+import type { NormalizedTurnEvent, RpcParamsOf, WireRecord } from "../../../../packages/contracts/src/index.ts";
+import { subscribeAfterAnswer, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
 export type HarnessHost = ProjectHost<"harness" | "harnessEventSubs" | "harnessWireSubs"> & {
   /** Sends the inbox items of all open projects to its subscribers. */
@@ -18,13 +11,9 @@ export type HarnessHost = ProjectHost<"harness" | "harnessEventSubs" | "harnessW
 };
 
 export function harnessHandlers(host: HarnessHost) {
-  const cancelTurn = async ({ p, projectId }: UnmappedCall) => {
+  const cancelTurn = async ({ projectId, sessionId, turnId, timeoutMs }: RpcParamsOf<"harness.turn.cancel">) => {
     const rt = host.requireProject(projectId);
-    return await rt.harness.cancelTurn(
-      String(p.sessionId || ""),
-      p.turnId,
-      typeof p.timeoutMs === "number" ? p.timeoutMs : 4000,
-    );
+    return await rt.harness.cancelTurn(sessionId, turnId, timeoutMs ?? 4000);
   };
 
   return {
@@ -78,32 +67,28 @@ export function harnessHandlers(host: HarnessHost) {
         );
         return { streamId, runningTurns };
       },
-    } satisfies Partial<RpcHandlers>,
-    unmapped: {
-      "harness.session.start": async ({ conn, p, projectId, requestId }) => {
-        const rt = host.requireProject(projectId);
+      "harness.session.start": async (p, { conn }) => {
+        const rt = host.requireProject(p.projectId);
         return await rt.harness.startSession({
-          sessionId: p.sessionId,
-          requestId,
-          profileId: String(p.profileId || ""),
+          sessionId: p.sessionId ?? undefined,
+          requestId: p.requestId ?? undefined,
+          profileId: p.profileId,
           model: p.model ?? null,
-          permissionMode: p.permissionMode,
+          permissionMode: p.permissionMode ?? undefined,
           parentSessionId: p.parentSessionId ?? null,
-          cwd: p.cwd,
+          cwd: p.cwd ?? undefined,
           ownerClientId: conn.clientId,
-          allowUnverifiedAuth: Boolean(p.allowUnverifiedAuth),
-          ...(typeof p.resumeThreadId === "string" && p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
+          allowUnverifiedAuth: p.allowUnverifiedAuth ?? false,
+          ...(p.resumeThreadId ? { resumeThreadId: p.resumeThreadId } : {}),
         });
       },
       "harness.session.list": ({ projectId }) => {
         const rt = host.requireProject(projectId);
         return { sessions: rt.harness.listSessions() };
       },
-      "harness.turn.send": async ({ conn, p, projectId, requestId }) => {
-        const rt = host.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+      "harness.turn.send": async (p, { conn }) => {
+        const rt = host.requireProject(p.projectId);
+        const { agentLang, manuscriptLang } = p;
         let languageDirective: string | undefined;
         if (agentLang) {
           const msNote =
@@ -118,111 +103,96 @@ export function harnessHandlers(host: HarnessHost) {
               : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${msNote}]`;
         }
         return await rt.harness.sendTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
+          sessionId: p.sessionId,
+          turnId: p.turnId ?? undefined,
+          requestId: p.requestId ?? undefined,
+          ...(p.threadId ? { threadId: p.threadId } : {}),
+          ...(p.taskId ? { taskId: p.taskId } : {}),
+          prompt: p.prompt,
           ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(p.mode ? { mode: p.mode } : {}),
+          ...(p.mutating ? { mutating: true } : {}),
+          ...(p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
           ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
+          ...(p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
-          awaitCompletion: p.awaitCompletion !== false,
+          awaitCompletion: p.awaitCompletion ?? true,
         });
       },
-      "harness.turn.queue": async ({ conn, p, projectId, requestId }) => {
-        const rt = host.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+      "harness.turn.queue": async (p, { conn }) => {
+        const rt = host.requireProject(p.projectId);
+        const { agentLang, manuscriptLang } = p;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
             : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
           : undefined;
         return await rt.harness.queueTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
+          sessionId: p.sessionId,
+          turnId: p.turnId ?? undefined,
+          requestId: p.requestId ?? undefined,
+          ...(p.threadId ? { threadId: p.threadId } : {}),
+          ...(p.taskId ? { taskId: p.taskId } : {}),
+          prompt: p.prompt,
           ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(p.mode ? { mode: p.mode } : {}),
+          ...(p.mutating ? { mutating: true } : {}),
+          ...(p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
           ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
+          ...(p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
-          awaitCompletion: Boolean(p.awaitCompletion),
+          awaitCompletion: p.awaitCompletion ?? false,
         });
       },
-      "harness.turn.steer": async ({ conn, p, projectId, requestId }) => {
-        const rt = host.requireProject(projectId);
-        const rawPrompt = String(p.prompt || "");
-        const agentLang = p.agentLang === "en" || p.agentLang === "ru" ? p.agentLang : null;
-        const manuscriptLang = p.manuscriptLang === "en" || p.manuscriptLang === "ru" ? p.manuscriptLang : null;
+      "harness.turn.steer": async (p, { conn }) => {
+        const rt = host.requireProject(p.projectId);
+        const { agentLang, manuscriptLang } = p;
         const languageDirective = agentLang
           ? agentLang === "en"
             ? `[ADEPT Language Policy: Reply to the user strictly in English (EN), regardless of the language of the user's message.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
             : `[ADEPT Language Policy: Отвечай пользователю строго на русском языке (RU), независимо от языка сообщения пользователя.${manuscriptLang === "en" ? " Write manuscript/LaTeX text in English (EN)." : manuscriptLang === "ru" ? " Пиши текст рукописи и LaTeX на русском языке (RU)." : ""}]`
           : undefined;
         return await rt.harness.steerTurn({
-          sessionId: String(p.sessionId || ""),
-          turnId: p.turnId,
-          requestId,
-          ...(typeof p.threadId === "string" && p.threadId ? { threadId: p.threadId } : {}),
-          ...(typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
-          prompt: rawPrompt,
+          sessionId: p.sessionId,
+          turnId: p.turnId ?? undefined,
+          requestId: p.requestId ?? undefined,
+          ...(p.threadId ? { threadId: p.threadId } : {}),
+          ...(p.taskId ? { taskId: p.taskId } : {}),
+          prompt: p.prompt,
           ...(languageDirective ? { languageDirective } : {}),
-          ...(p.mode === "plan" || p.mode === "research" || p.mode === "review" ? { mode: p.mode } : {}),
-          ...(p.mutating === true ? { mutating: true } : {}),
-          ...(typeof p.approvedPlanId === "string" && p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
+          ...(p.mode ? { mode: p.mode } : {}),
+          ...(p.mutating ? { mutating: true } : {}),
+          ...(p.approvedPlanId ? { approvedPlanId: p.approvedPlanId } : {}),
           ...(typeof p.approvedPlanRevision === "number" ? { approvedPlanRevision: p.approvedPlanRevision } : {}),
-          ...(typeof p.approvedPlanDigest === "string" && p.approvedPlanDigest
-            ? { approvedPlanDigest: p.approvedPlanDigest }
-            : {}),
+          ...(p.approvedPlanDigest ? { approvedPlanDigest: p.approvedPlanDigest } : {}),
           pinnedModel: p.pinnedModel,
           ownerClientId: conn.clientId,
-          awaitCompletion: p.awaitCompletion !== false,
+          awaitCompletion: p.awaitCompletion ?? true,
         });
       },
       "harness.turn.interrupt": cancelTurn,
       "harness.turn.cancel": cancelTurn,
-      "harness.lease.acquire": ({ conn, p, projectId }) => {
+      "harness.lease.acquire": ({ projectId, sessionId }, { conn }) => {
         const rt = host.requireProject(projectId);
-        return rt.harness.acquireLease(String(p.sessionId || ""), conn.clientId);
+        return rt.harness.acquireLease(sessionId, conn.clientId);
       },
-      "harness.lease.release": ({ conn, p, projectId }) => {
+      "harness.lease.release": ({ projectId, sessionId }, { conn }) => {
         const rt = host.requireProject(projectId);
-        return rt.harness.releaseLease(String(p.sessionId || ""), conn.clientId);
+        return rt.harness.releaseLease(sessionId, conn.clientId);
       },
-      "harness.wire.read": ({ p, projectId }) => {
+      "harness.wire.read": ({ projectId, sessionId, afterSeq, limit }) => {
         const rt = host.requireProject(projectId);
-        return {
-          records: rt.harness.readWire(String(p.sessionId || ""), Number(p.afterSeq ?? 0), Number(p.limit ?? 200)),
-        };
+        return { records: rt.harness.readWire(sessionId, afterSeq ?? 0, limit ?? 200) };
       },
-      "harness.wire.subscribe": ({ conn, p, projectId }) => {
+      "harness.wire.subscribe": ({ projectId, sessionId }, { conn }) => {
         const rt = host.requireProject(projectId);
-        const filterSession = typeof p.sessionId === "string" ? p.sessionId : null;
         const streamId = subscribeAfterAnswer(conn, rt.harnessWireSubs, (rec: WireRecord) =>
-          filterSession && rec.sessionId !== filterSession
-            ? null
-            : { topic: "harness.wire", provisional: true, payload: rec },
+          sessionId && rec.sessionId !== sessionId ? null : { topic: "harness.wire", provisional: true, payload: rec },
         );
         return { streamId };
       },
-    } satisfies UnmappedHandlers,
+    } satisfies Partial<RpcHandlers>,
   };
 }

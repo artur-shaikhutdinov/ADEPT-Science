@@ -19,9 +19,10 @@ import {
   type RpcReqFrame,
   type RpcResultOf,
   type TerminalDataEvent,
+  type WireRecord,
 } from "../../../../packages/contracts/src/index.ts";
 import type { ScriptSupervisor } from "../../../../packages/execution/src/index.ts";
-import type { HarnessManager, WireRecord } from "../../../../packages/harness/src/index.ts";
+import type { HarnessManager } from "../../../../packages/harness/src/index.ts";
 import type { Project } from "../../../../packages/storage/src/index.ts";
 import type { LogJobs } from "../../../../src/jobs.ts";
 import type { RpcParams } from "../rpc-params.ts";

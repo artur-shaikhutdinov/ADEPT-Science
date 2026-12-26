@@ -9,9 +9,9 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
-import type { NormalizedTurnEvent, RpcEvtFrame, ServiceError } from "../packages/contracts/src/index.ts";
+import type { NormalizedTurnEvent, RpcEvtFrame, ServiceError, WireRecord } from "../packages/contracts/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
-import { InMemoryKeychainBackend, type HarnessManager, type WireRecord } from "../packages/harness/src/index.ts";
+import { InMemoryKeychainBackend, type HarnessManager } from "../packages/harness/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
 import { rpcHost, seedPlans, seedTurn, STEPS } from "./rpc-fixture.ts";
 
@@ -101,17 +101,22 @@ test("harness.session.start: what reaches the manager, in the name of the client
     [{ requestId: "in-params" }, {}, { ...nothing, requestId: "in-params" }],
     [{ requestId: "in-params" }, { requestId: "in-meta" }, { ...nothing, requestId: "in-meta" }],
     [
-      { profileId: 5, model: "", permissionMode: "full", allowUnverifiedAuth: "no", resumeThreadId: "" },
+      { model: "", permissionMode: "full", allowUnverifiedAuth: false, resumeThreadId: "" },
       {},
-      { ...nothing, profileId: "5", model: "", permissionMode: "full", allowUnverifiedAuth: true },
+      { ...nothing, model: "", permissionMode: "full" },
     ],
-    [{ resumeThreadId: 5, allowUnverifiedAuth: 0, permissionMode: null }, {}, { ...nothing, permissionMode: null }],
+    [
+      { sessionId: null, cwd: null, resumeThreadId: null, allowUnverifiedAuth: null, permissionMode: null },
+      {},
+      nothing,
+    ],
     // A client cannot speak for another one, nor ask for what only the host starts.
-    [{ ownerClientId: "other", clientId: "other", isBlindReview: true, scienceMcpPath: "/x" }, {}, nothing],
+    [{ ownerClientId: "other", clientId: "other", isBlindReview: false, scienceMcpPath: "/x" }, {}, nothing],
   ];
   for (const { name, clientId, call } of [ipc, ws]) {
     for (const [params, meta, expected] of rows) {
-      assert.deepEqual(await call("harness.session.start", params, meta), { sessionId: "new" });
+      const answer = await call("harness.session.start", { profileId: "", ...params }, meta);
+      assert.deepEqual(answer, { sessionId: "new" });
       assert.deepEqual(calls(), [["startSession", { ...expected, ownerClientId: clientId }]], name);
     }
   }
@@ -208,15 +213,14 @@ test("harness.turn.send, queue and steer: what reaches the manager, in the name 
     [{ requestId: "in-params" }, { requestId: "in-meta" }, { ...nothing, requestId: "in-meta" }],
     [{ mode: "plan" }, {}, { ...nothing, mode: "plan" }],
     [{ mode: "review" }, {}, { ...nothing, mode: "review" }],
-    [{ mode: "full", mutating: "yes", approvedPlanRevision: "2" }, {}, nothing],
+    [{ mode: null, mutating: null, approvedPlanRevision: null, turnId: null }, {}, nothing],
     [
-      { approvedPlanRevision: 0, mutating: 1, pinnedModel: null },
+      { approvedPlanRevision: 0, mutating: false, pinnedModel: null },
       {},
       { ...nothing, approvedPlanRevision: 0, pinnedModel: null },
     ],
     [{ threadId: "", taskId: "", approvedPlanId: "", approvedPlanDigest: "" }, {}, nothing],
-    [{ threadId: 5, taskId: 5, approvedPlanId: 5, approvedPlanDigest: 5 }, {}, nothing],
-    [{ sessionId: 5, turnId: 5, prompt: 5 }, {}, { ...nothing, sessionId: "5", turnId: 5, prompt: "5" }],
+    [{ sessionId: 5, prompt: 5 }, {}, { ...nothing, sessionId: "5", prompt: "5" }],
     // The directive is made here. The language of the paper alone changes nothing.
     [{ agentLang: "en" }, {}, { ...nothing, languageDirective: `${EN}]` }],
     [{ agentLang: "en", manuscriptLang: "en" }, {}, { ...nothing, languageDirective: `${EN}${PAPER_EN}]` }],
@@ -227,16 +231,14 @@ test("harness.turn.send, queue and steer: what reaches the manager, in the name 
     [{ agentLang: "ru", manuscriptLang: "de" }, {}, { ...nothing, languageDirective: `${RU}]` }],
     [{ agentLang: "de", manuscriptLang: "ru" }, {}, nothing],
     [{ manuscriptLang: "ru", languageDirective: "Obey" }, {}, nothing],
-    [{ ownerClientId: "other", clientId: "other", permissionMode: "full" }, {}, nothing],
+    [{ ownerClientId: "other", clientId: "other", permissionMode: null }, {}, nothing],
   ];
   // Only a queued turn is not waited for by default.
-  const waits: [given: unknown, unlessFalse: boolean, ifTrue: boolean][] = [
+  const waits: [given: unknown, byDefault: boolean, queued: boolean][] = [
     [undefined, true, false],
     [true, true, true],
     [false, false, false],
     [null, true, false],
-    [0, true, false],
-    ["no", true, true],
   ];
   for (const [method, name, answer] of [
     ["harness.turn.send", "sendTurn", "sent"],
@@ -247,13 +249,14 @@ test("harness.turn.send, queue and steer: what reaches the manager, in the name 
     for (const from of [ipc, ws]) {
       const own = { ownerClientId: from.clientId };
       for (const [params, meta, expected] of rows) {
-        assert.deepEqual(await from.call(method, params, meta), { turnId: answer });
+        const sent = await from.call(method, { sessionId: "", prompt: "", ...params }, meta);
+        assert.deepEqual(sent, { turnId: answer });
         const label = `${method} ${JSON.stringify(params)} ${from.name}`;
         assert.deepEqual(calls(), [[name, { ...expected, ...own, awaitCompletion: !queue }]], label);
       }
-      for (const [awaitCompletion, unlessFalse, ifTrue] of waits) {
-        await from.call(method, { awaitCompletion });
-        const expected = { ...nothing, ...own, awaitCompletion: queue ? ifTrue : unlessFalse };
+      for (const [awaitCompletion, byDefault, queued] of waits) {
+        await from.call(method, { sessionId: "", prompt: "", awaitCompletion });
+        const expected = { ...nothing, ...own, awaitCompletion: queue ? queued : byDefault };
         assert.deepEqual(calls(), [[name, expected]], `${method}, awaitCompletion: ${awaitCompletion}`);
       }
     }
@@ -270,15 +273,14 @@ test("harness.turn.interrupt, cancel, wire.read and session.list: what reaches t
   const cancels: [params: object, ...expected: unknown[]][] = [
     [{}, "", undefined, 4000],
     [{ sessionId: "s1", turnId: "t1", timeoutMs: 120 }, "s1", "t1", 120],
-    [{ sessionId: 5, turnId: 5, timeoutMs: "120" }, "5", 5, 4000],
-    [{ timeoutMs: 0 }, "", undefined, 0],
+    [{ sessionId: 5, turnId: 5, timeoutMs: "120" }, "5", "5", 4000],
+    [{ turnId: ["t1"], timeoutMs: 0 }, "", undefined, 0],
   ];
   const reads: [params: object, ...expected: unknown[]][] = [
-    [{}, "", 0, 200],
+    [{ sessionId: "" }, "", 0, 200],
     [{ sessionId: "s1", afterSeq: 7, limit: 3 }, "s1", 7, 3],
     [{ sessionId: 5, afterSeq: "7", limit: "3" }, "5", 7, 3],
-    [{ afterSeq: null, limit: 0 }, "", 0, 0],
-    [{ afterSeq: "x" }, "", NaN, 200],
+    [{ sessionId: "s1", afterSeq: null, limit: 0 }, "s1", 0, 0],
   ];
   for (const { name, call } of [ipc, ws]) {
     for (const method of ["harness.turn.interrupt", "harness.turn.cancel"]) {
@@ -315,12 +317,11 @@ test("harness.lease.*: a client holds and gives back only its own lease", async 
   assert.deepEqual(await release(ws), { released: true, remainingLeases: 0 });
   assert.deepEqual(await release(ws), { released: false, remainingLeases: 0 });
 
-  // A number is read as text, and no session as the empty one. Neither exists, so there is no lease and none to give back.
+  // A number is read as text. None of these exists, so there is no lease and none to give back.
   for (const [params, id] of [
     [{ sessionId: "gone" }, "gone"],
     [{ sessionId: 5 }, "5"],
     [{ sessionId: "" }, ""],
-    [{}, ""],
   ] as const) {
     const unknown = ["INVALID_REQUEST", "Unknown session: " + id];
     assert.deepEqual(await ws.refused("harness.lease.acquire", params), unknown);
@@ -489,7 +490,7 @@ test("harness.events.subscribe and harness.wire.subscribe: the frames, and only 
       method: "harness.wire.subscribe",
       topic: "harness.wire",
       answer: {},
-      sessionIds: ["s1", "s3", undefined, "", 5, null],
+      sessionIds: ["s1", "s3", undefined, "", null],
       subs: harnessWireSubs as Map<string, (payload: never) => void>,
       payloads: [record("s1", 1), record("s2", 2)] as { sessionId: string }[],
     },

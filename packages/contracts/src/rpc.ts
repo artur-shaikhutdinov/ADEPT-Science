@@ -34,10 +34,12 @@ import {
   type GraphEdge,
   type GraphNode,
   type GraphSnapshot,
+  type HarnessCapabilities,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProbeResult,
   type HarnessProfile,
+  type HarnessTransportKind,
   type HostConfig,
   type HostConfigPatch,
   type HostConfigSubscribeResult,
@@ -48,12 +50,14 @@ import {
   type KeychainStatus,
   type LineageChain,
   type LogStreamName,
+  type PermissionMode,
   type OscillatorCasResult,
   type ProposedPlan,
   type provenance,
   type Receipt,
   type ReproducibilitySpec,
   type ReproducibilityVerification,
+  type ResearchThread,
   type ResultManifest,
   type ResultManifestV2Check,
   type ReviewObjection,
@@ -66,15 +70,21 @@ import {
   type SandboxReport,
   type ScienceEnvironment,
   type ScriptRunSpec,
+  type SessionRecord,
   type StaleExplanation,
   type TerminalReplay,
   type TerminalSessionInfo,
+  type ThreadLease,
+  type ThreadMessageItem,
+  type ThreadTriageBucket,
+  type TokenUsage,
   type TurnOutcome,
   type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
   type UnitsCheckResult,
   type VerificationCheck,
+  type WireRecord,
   type WorkspaceDiffResult,
   type WorkspaceFileContent,
   type WorkspaceFileEntry,
@@ -97,6 +107,7 @@ import {
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
  *
  * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
+ * If a dropped field could give an agent more rights than the client meant, set `exactNames`.
  */
 
 /** Marks the result type of a method. It is never set: results are not checked at runtime. */
@@ -115,6 +126,11 @@ export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly invalid?: string;
   /** The `requestId` in the params is a value that the method looks up, not the ID of the request: `meta` has no say. */
   readonly looksUpRequestId?: true;
+  /**
+   * Refuses an unknown field whose name differs from a known one only in case, "-" or "_". For methods whose params say
+   * what an agent may do: without it `permission_mode` is dropped, and the session gets more rights than the client meant.
+   */
+  readonly exactNames?: true;
   /** The codes a client may want to handle, besides `RPC_COMMON_ERRORS`. */
   readonly errors: readonly FailureCode[];
   readonly result?: ResultType<R>;
@@ -260,6 +276,81 @@ const measured = z
 
 const approvalDecisions = ["allow-once", "allow-session", "deny"] as const satisfies ClientApprovalDecision[];
 
+/** A session of an agent. An unknown one, also an empty one, has an answer of its own. A CLI user may write a number. */
+const sessionId = z.union([z.string(), z.number()], { error: "sessionId is required" }).transform(String);
+const permissionModes = ["supervised", "auto-edit", "auto", "full"] as const satisfies PermissionMode[];
+/** Another language than these is no mistake: the agent gets no rule about it. */
+const language = z.enum(["en", "ru"]).nullish().catch(undefined);
+
+/** A turn for a session: it says what the agent may do, so nothing that is wrong counts as left out. */
+const turn = {
+  params: z.object({
+    projectId,
+    requestId,
+    sessionId,
+    /** Empty: the host picks the ID. */
+    turnId: optional(text("turnId")),
+    /** The chat, whose saved messages get the answer. Empty means none, here and in the other texts. */
+    threadId: optional(text("threadId")),
+    taskId: optional(text("taskId")),
+    prompt: z.union([z.string(), z.number()], { error: "prompt is required" }).transform(String),
+    /** Left out: "research". With "plan" the agent may only propose a plan. */
+    mode: optional(z.enum(["plan", "research", "review"], { error: "mode must be plan, research or review" })),
+    /** The task changes files. With the Plan Gate it then needs an approved plan. */
+    mutating: optional(z.boolean({ error: "mutating must be a boolean" })),
+    approvedPlanId: optional(text("approvedPlanId")),
+    /** The revision and digest that the user saw. With another one the plan does not count as approved. */
+    approvedPlanRevision: optional(z.number({ error: "approvedPlanRevision must be a number" })),
+    approvedPlanDigest: optional(text("approvedPlanDigest")),
+    /** Left out: the model of the session. */
+    pinnedModel: optional(text("pinnedModel")),
+    agentLang: language,
+    /** Only used with `agentLang`. */
+    manuscriptLang: language,
+    /** False: the answer comes when the turn has started. Left out it counts as true, only for a queued turn as false. */
+    awaitCompletion: optional(z.boolean({ error: "awaitCompletion must be a boolean" })),
+    /** A session has its mode from its start. Dropped here, it would look as if the turn had these rights. */
+    permissionMode: z
+      .null({ error: "permissionMode is not for a turn: it belongs to the start of the session" })
+      .optional(),
+  }),
+  exactNames: true,
+  errors: [
+    "PROJECT_NOT_OPEN",
+    "HARNESS_UNAVAILABLE",
+    "ATTEMPT_ACTIVE",
+    "SANDBOX_DENIED",
+    "MODEL_PIN_VIOLATION",
+    "REQUEST_ID_REUSED",
+    "RECOVERY_REQUIRED",
+  ],
+} as const;
+
+/** The stop must work: a wrong field is never refused, only a session that is not live. */
+const cancelTurn = returns<TurnCancelResult>()({
+  params: z.object({
+    projectId,
+    sessionId: z.string(),
+    /** The running turn is stopped, whatever this says. */
+    turnId: z.string().optional(),
+    /** How long the host waits for the end of the turn: 4 s if left out or not a number. */
+    timeoutMs: z.number().optional().catch(undefined),
+  }),
+  normalize: ({ sessionId, turnId, ...fields }) => ({
+    ...fields,
+    sessionId: String(sessionId || ""),
+    turnId: turnId && (typeof turnId === "string" || typeof turnId === "number") ? String(turnId) : undefined,
+  }),
+  errors: ["PROJECT_NOT_OPEN", "HARNESS_UNAVAILABLE", "RECOVERY_REQUIRED"],
+});
+
+/** A chat. An unknown one, also an empty one, has an answer of its own. */
+const threadId = z.string({ error: "threadId is required" });
+const triageBuckets = ["pinned", "active", "working", "settled", "archived"] as const satisfies ThreadTriageBucket[];
+/** Where the window shows a chat. An unknown bucket counts as none. */
+const triage = z.enum(triageBuckets).nullish().catch(undefined);
+const notItemIds = "changed must be an array of item IDs";
+
 /** Which sample project. Blank means the oscillator. */
 const sampleKind = z.custom<SampleKind>().transform((value: unknown, ctx): SampleKind => {
   const kind = typeof value === "string" ? value.trim() || "oscillator" : undefined;
@@ -400,6 +491,62 @@ export type HarnessLiveProbeResult = {
   /** Null when nothing was recorded: the agent was removed or replaced meanwhile, or the host stops. */
   diagnostic: HarnessDiagnosticRecord | null;
 };
+
+export type SessionStartResult = {
+  sessionId: string;
+  /** The journal event of the start. */
+  seq: number;
+  profileId: string;
+  model: string | null;
+  requestedModel: string | null;
+  /** What the agent said that it uses. Null if it did not say. */
+  resolvedModel: string | null;
+  modelSelectionVerified: boolean;
+  modelVerificationReason?: string;
+  /** What the session got, also if the client asked for no mode. */
+  permissionMode: PermissionMode;
+  effectiveTransport: HarnessTransportKind;
+  capabilities: HarnessCapabilities;
+  degradedControls: HarnessProbeResult["degradedControls"];
+  cliVersion: string | null;
+  bridgeVersion: string | null;
+};
+
+/** A session in the journal, live or not. */
+export type SessionListItem = SessionRecord & { live: boolean; activeTurnId: string | null };
+
+/** What a turn has at its end. */
+type TurnEnd = {
+  outcome: TurnOutcome;
+  text: string;
+  responseDigest: string;
+  wireStreamId: string;
+  requestedModel: string | null;
+  resolvedModel: string | null;
+  modelSelectionVerified: boolean;
+  modelVerificationReason: string;
+  effectiveModel: string;
+  /** The requested model was not there, and the host took a verified one. */
+  fallbackNotice: { from: string; to: string };
+  proposedPlan: ProposedPlan;
+  /** The turn carried out this plan. */
+  approvedPlanId: string;
+  executionPromptDigest: string;
+  usage: TokenUsage;
+  error: string;
+  errorCode: string;
+};
+
+/** The end of the turn, or the status "running" for a client that does not wait for it. */
+export type TurnSendResult = { sessionId: string; turnId: string; status?: "running" } & Partial<TurnEnd>;
+
+/** The same if the turn could start at once. A queued one has no ID yet. */
+export type TurnQueueResult = { sessionId: string } & Partial<
+  TurnEnd & { turnId: string; status: "running" | "queued"; queueId: string; position: number }
+>;
+
+/** "idle": there was no turn to stop. */
+export type TurnCancelResult = { sessionId: string; status?: "idle"; turnId?: string; outcome?: TurnOutcome };
 
 export type ApprovalDecideResult = {
   approvalId: string;
@@ -870,6 +1017,87 @@ export const rpcMethods = {
     errors: ["PROJECT_NOT_OPEN"],
   }),
   "harness.events.unsubscribe": unsubscribe,
+  /** Starts an agent, which can take many seconds. */
+  "harness.session.start": returns<SessionStartResult>()({
+    params: z.object({
+      projectId,
+      requestId,
+      /** Empty: the host picks the ID. */
+      sessionId: optional(text("sessionId")),
+      profileId,
+      /** Blank means the default of the agent. */
+      model: optional(text("model")),
+      /** Left out: the default of the settings, but never more than the parent has. */
+      permissionMode: optional(
+        z.enum(permissionModes, { error: `permissionMode must be one of: ${permissionModes.join(", ")}` }),
+      ),
+      /** The session never gets more rights than this one. Empty is refused: without a parent there is no such limit. */
+      parentSessionId: optional(
+        text("parentSessionId").min(1, { error: "parentSessionId must not be empty; leave it out for no parent" }),
+      ),
+      /** Left out: the project folder. */
+      cwd: optional(text("cwd").min(1, { error: "cwd must not be empty" })),
+      /** Starts the agent also if it does not look logged in. */
+      allowUnverifiedAuth: optional(z.boolean({ error: "allowUnverifiedAuth must be a boolean" })),
+      /** A thread of the agent itself, to go on with. Empty means a new one. */
+      resumeThreadId: optional(text("resumeThreadId")),
+      /** Dropped, it would give the client a normal session instead of one that cannot see the project. */
+      isBlindReview: optional(z.literal(false, { error: "Only the host starts a blind reviewer (review.dispatch)" })),
+    }),
+    exactNames: true,
+    errors: [
+      "PROJECT_NOT_OPEN",
+      "HARNESS_UNAVAILABLE",
+      "SANDBOX_DENIED",
+      "APPROVAL_REQUIRED",
+      "MODEL_SELECTION_REJECTED",
+      "MODEL_SELECTION_MISMATCH",
+      "REQUEST_ID_REUSED",
+      "CORRUPT_STORE",
+      "RECOVERY_REQUIRED",
+    ],
+  }),
+  "harness.session.list": returns<{ sessions: SessionListItem[] }>()({
+    params: z.object({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** A session runs one turn at a time: with another one this is ATTEMPT_ACTIVE. */
+  "harness.turn.send": returns<TurnSendResult>()(turn),
+  /** The turn starts after the running one and those that wait already. */
+  "harness.turn.queue": returns<TurnQueueResult>()(turn),
+  /** Stops the running turn first. If it does not end in time, the new one waits at the front of the queue. */
+  "harness.turn.steer": returns<TurnQueueResult>()(turn),
+  "harness.turn.interrupt": cancelTurn,
+  "harness.turn.cancel": cancelTurn,
+  /** A lease says that a client is at work with a session. */
+  "harness.lease.acquire": returns<ThreadLease>()({
+    params: z.object({ projectId, sessionId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "harness.lease.release": returns<{ released: boolean; remainingLeases: number }>()({
+    params: z.object({ projectId, sessionId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "harness.wire.read": returns<{ records: WireRecord[] }>()({
+    params: z.object({
+      projectId,
+      sessionId,
+      /** Null counts as left out, here and in `limit`: older CLIs send it for a text that is no number. */
+      afterSeq: optional(numeric("afterSeq")),
+      /** 200 if left out. */
+      limit: optional(numeric("limit")),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE"],
+  }),
+  /** The events of the answer's stream come after it. */
+  "harness.wire.subscribe": returns<{ streamId: string }>()({
+    params: z.object({
+      projectId,
+      /** Empty means all sessions. */
+      sessionId: optional(text("sessionId")),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   "harness.wire.unsubscribe": unsubscribe,
   /** Refuses unknown fields, as before the map. */
   "review.submit": returns<Receipt>()({
@@ -883,6 +1111,47 @@ export const rpcMethods = {
       "REQUEST_ID_REUSED",
       "RECOVERY_REQUIRED",
     ],
+  }),
+  "thread.list": returns<{ threads: ResearchThread[] }>()({
+    params: z.object({
+      projectId,
+      includeArchived: optional(z.boolean({ error: "includeArchived must be a boolean" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "thread.history": returns<ResearchThread>()({
+    params: z.object({ projectId, threadId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "thread.create": returns<ResearchThread>()({
+    params: z.object({ projectId, title: optional(text("title")), triage }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "thread.update": returns<ResearchThread>()({
+    params: z.object({
+      projectId,
+      threadId,
+      /** Blank keeps the current one. */
+      title: optional(text("title")),
+      triage,
+      /** Kept as they came. */
+      items: optional(z.array(z.custom<ThreadMessageItem>(), { error: "items must be a list" })),
+      /**
+       * The IDs of the items that are new or different: only these are taken from `items`. Left out, as by older clients,
+       * `items` replaces all. So null is refused: this client did not ask for that.
+       */
+      changed: z.array(z.string({ error: notItemIds }), { error: notItemIds }).optional(),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "thread.archive": returns<ResearchThread>()({
+    params: z.object({ projectId, threadId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Without a bucket, and with "archived", the chat becomes active. */
+  "thread.restore": returns<ResearchThread>()({
+    params: z.object({ projectId, threadId, triage }),
+    errors: ["PROJECT_NOT_OPEN"],
   }),
   "review.record": returns<EventRecord>()({
     params: z.object({
@@ -1369,6 +1638,14 @@ export function isRpcMethod(method: string): method is RpcMethod {
   return Object.hasOwn(rpcMethods, method);
 }
 
+function assertExactNames(fields: object, known: string[]) {
+  const plain = (name: string) => name.toLowerCase().replace(/[-_]/g, "");
+  for (const name of Object.keys(fields)) {
+    const meant = known.includes(name) ? undefined : known.find(k => plain(k) === plain(name));
+    if (meant) throw new ServiceError("INVALID_REQUEST", `Unknown field ${name}: it must be written ${meant}`);
+  }
+}
+
 /**
  * Checks the params of a request and returns them, or throws `INVALID_REQUEST`. `projectId` and `requestId` may come in
  * `meta` or in `params`; `meta` wins, and then the field in `params` is not looked at. Only `looksUpRequestId` is different.
@@ -1383,6 +1660,7 @@ export function parseRpcParams<M extends RpcMethod>(
     throw new ServiceError("INVALID_REQUEST", `${method}: params must be an object`);
   }
   const spec: RpcMethodSpec<z.ZodObject, unknown> = rpcMethods[method];
+  if (spec.exactNames) assertExactNames(given, Object.keys(spec.params.shape));
   const sent = given as Record<string, unknown>;
   const { projectId, requestId, ...fields } = spec.normalize?.(sent) ?? sent;
   // Any request may have these two. A schema that does not declare them does not get them, so a strict one has no objection.
