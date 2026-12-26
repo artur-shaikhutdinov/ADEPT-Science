@@ -309,6 +309,7 @@
   "inspector.statusPending": "Ожидает",
   "inspector.statusComplete": "Завершено",
   "inspector.statusIncomplete": "Не завершено",
+  "inspector.statusFailed": "Ошибка",
   "inspector.freshnessCurrent": "актуально",
   "inspector.freshnessStale": "устарело",
   "inspector.reasonStale": "устарело",

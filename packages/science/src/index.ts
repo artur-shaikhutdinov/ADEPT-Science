@@ -1,4 +1,5 @@
 export {
+  REQUEST_PER_FILE,
   resolveScienceWorkerPath,
   runOscillatorWorkflow,
   ScienceWorkerClient,

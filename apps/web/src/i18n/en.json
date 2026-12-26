@@ -309,6 +309,7 @@
   "inspector.statusPending": "Pending",
   "inspector.statusComplete": "Complete",
   "inspector.statusIncomplete": "Incomplete",
+  "inspector.statusFailed": "Failed",
   "inspector.freshnessCurrent": "current",
   "inspector.freshnessStale": "stale",
   "inspector.reasonStale": "stale",

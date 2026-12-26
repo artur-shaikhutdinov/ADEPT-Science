@@ -399,6 +399,10 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     const grant = { envRefs: ["A_KEY"], executableDigest: null, grantedAt: "x" };
     return [
       ...NO_OBJECT,
+      ["a patch that is a text", { patch: "x" }, /patch must be an object/],
+      ["a patch that is a list", { patch: [] }, /patch must be an object/],
+      ["null patch", { patch: null, reviewerHarness: "codex" }, /patch must be an object/],
+      ["expectedRevision", { patch: {}, expectedRevision: "0" }, /expectedRevision must be a number/],
       ["reviewerHarness", { patch: { reviewerHarness: null } }, message],
       ["flat", { reviewerHarness: 5 }, message],
       ["full as the default", { patch: { defaultPermissionMode: "full" } }, /'full' cannot be set/],

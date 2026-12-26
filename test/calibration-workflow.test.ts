@@ -51,6 +51,25 @@ test("CAL1 weighted SciPy, QR, repeat, version invalidation", async t => {
   assert.equal(p.summary().attempts[0].freshness, "stale");
   assert.ok(p.verify().ok);
 });
+test("a sample whose calibration was cut short gets another one, and only one", async t => {
+  const { p, call } = fixture(t);
+  const stop = p.onCommit(e => {
+    if (e.type === "RunRequested") void call("data.operation.cancel");
+  });
+  await assert.rejects(sampleCalibration(p), /Cancelled by client request/);
+  stop();
+  await sampleCalibration(p);
+  const { length } = p.events;
+  await sampleCalibration(p);
+  assert.equal(p.events.length, length);
+  assert.deepEqual(
+    p.summary().attempts.map(a => [a.id, a.execution]),
+    [
+      ["CAL1", "cancelled"],
+      ["CAL1-2", "complete"],
+    ],
+  );
+});
 test("four block models agree with known parameters", async t => {
   const { call, load, dir } = fixture(t);
   const file = path.join(dir, "measure.csv");

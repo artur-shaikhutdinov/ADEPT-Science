@@ -5,11 +5,15 @@
 // scientific-*.test.ts, calibration-workflow.test.ts and v063c1-corrections.test.ts.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import childProcess, { type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { dataRpc } from "../apps/server/src/data.ts";
 import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
 import { digest } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
+import type { Project } from "../packages/storage/src/index.ts";
 import { dataHost, quantity, seedDataset, seedResult } from "./data-fixture.ts";
 
 const XY = [
@@ -279,17 +283,43 @@ test("data.export: it writes the table and its provenance or neither, and never 
   assert.equal(project.events.length, 1);
 });
 
-/** A host with the dataset `d` to fit a line to; `calculated` counts how often a calibration has started Python. */
+/**
+ * A host with the dataset `d` to fit a line to; `calculated` counts how often a calibration has started Python.
+ * `atStart` is called once, when the next one does, and may return another program to start.
+ */
 async function calibrationHost(t: TestContext) {
   let source = {};
   const host = await dataHost(t, p => {
     source = seedDataset(p, "d", XY, "x,y\n1,2.1\n2,3.9\n3,6.1\n4,8\n");
   });
-  const { environment } = ScienceWorkerClient.prototype;
-  const { mock } = t.mock.method(ScienceWorkerClient.prototype, "environment", environment);
+  const python: { count: number; atStart?: (() => string | void) | undefined; child?: ChildProcess } = { count: 0 };
+  const { spawn } = childProcess;
+  const mock = t.mock.method(childProcess, "spawn", (program: string, args: string[], options: object) => {
+    if (!args.some(arg => arg.endsWith("table_worker.py"))) return spawn(program, args, options);
+    python.count++;
+    const { atStart } = python;
+    python.atStart = undefined;
+    return (python.child = spawn(atStart?.() || program, args, options));
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
   const fit = { source, x: "x", y: "y", model: "linear" };
-  return { ...host, fit, environment: mock, calculated: () => mock.callCount() };
+  return { ...host, fit, python, calculated: () => python.count };
 }
+/** Calls `act` once, when the next run is in the journal and before its fit starts. */
+function onRunRequested(project: Project, act: () => void) {
+  const stop = project.onCommit(e => {
+    if (e.type !== "RunRequested") return;
+    stop();
+    act();
+  });
+}
+const cancel = (project: Project) => void dataRpc(project, "data.operation.cancel", {});
+const execution = (project: Project) =>
+  Object.fromEntries(project.summary().attempts.map(a => [a.id, [a.execution, a.freshness]]));
 const RUN = "science.calibration.run";
 const RERUN = "project.rerunVerify";
 const reused = ["REQUEST_ID_REUSED", "The request ID belongs to another request"];
@@ -299,7 +329,7 @@ test("science.calibration.run: the request ID names the attempt and its events, 
   const { ipc, ws, project, projectId, root, send, written, journal, fit, calculated } = await calibrationHost(t);
   const meta = { requestId: "calibrate-1" };
   const first = await ws.call(RUN, fit, meta);
-  assert.equal(first.attemptId, "CAL-calibrat");
+  assert.equal(first.attemptId, "CAL-" + digest("calibrate-1").slice(0, 12));
   assert.equal(first.report.n, 4);
   assert.deepEqual(
     project.events.slice(1).map(e => [e.type, e.requestId]),
@@ -319,7 +349,7 @@ test("science.calibration.run: the request ID names the attempt and its events, 
     const count = calculated();
     for (const { name, call, refused } of [ipc, ws]) {
       assert.deepEqual(await call(RUN, fit, meta), first, name);
-      const defaults = { sigma: "", filters: [], search: "", any: false, block: false, attemptId: "CAL-calibrat" };
+      const defaults = { sigma: "", filters: [], search: "", any: false, block: false, attemptId: first.attemptId };
       assert.deepEqual(await call(RUN, { ...fit, ...defaults }, meta), first, "a default is no change");
       assert.deepEqual(await call(RERUN, { attemptId: first.attemptId }, { requestId: "verify-1" }), verified, name);
       for (const [label, params] of [
@@ -335,12 +365,8 @@ test("science.calibration.run: the request ID names the attempt and its events, 
       for (const requestId of ["calibrate-1/run", "d/1", "verify-1"])
         assert.deepEqual(await refused(RUN, fit, { requestId }), reused, `the ID ${requestId} ${name}`);
       assert.deepEqual(await refused(RERUN, { attemptId: first.attemptId }, meta), reused, name);
-      // Another request for the same attempt; without a name of its own, the first 8 characters of the ID make it.
-      for (const [params, requestId] of [
-        [{ attemptId: first.attemptId }, "other"],
-        [{}, "calibrate-2"],
-      ] as const)
-        assert.deepEqual(await refused(RUN, { ...fit, ...params }, { requestId }), taken, name);
+      // Another request for the same attempt.
+      assert.deepEqual(await refused(RUN, { ...fit, attemptId: first.attemptId }, { requestId: "other" }), taken, name);
       assert.deepEqual(await refused(RUN, fit, { requestId: 1 }), ["INVALID_REQUEST", "requestId must be a string"]);
     }
     assert.deepEqual(written(), before);
@@ -367,13 +393,36 @@ test("science.calibration.run: the request ID names the attempt and its events, 
   assert.equal(calculated(), 2);
 });
 
+test("science.calibration.run: the whole request ID names the attempt, and one that an older version named is found", async t => {
+  const { ipc, ws, written, fit, calculated } = await calibrationHost(t);
+  // What an older version left for a request without a name of its own.
+  const older = await ipc.call(RUN, { ...fit, attemptId: "CAL-calibrat" }, { requestId: "calibrate-1" });
+  const few = { ...fit, filters: [{ id: "x", op: ">", value: 2 }] };
+  const before = written();
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(await call(RUN, fit, { requestId: "calibrate-1" }), older, name);
+    assert.deepEqual(await refused(RUN, few, { requestId: "calibrate-1" }), reused, name);
+    // Not the attempt of this request, but one that the client names itself.
+    const named = { ...fit, attemptId: "CAL-other" };
+    assert.deepEqual(await refused(RUN, named, { requestId: "calibrate-1" }), reused, name);
+  }
+  assert.deepEqual([written(), calculated()], [before, 1]);
+  const ids = ["calibrate-2", "calibrate-3"];
+  const next = [];
+  for (const requestId of ids) next.push((await ipc.call(RUN, fit, { requestId })).attemptId);
+  assert.deepEqual(
+    next,
+    ids.map(id => "CAL-" + digest(id).slice(0, 12)),
+  );
+});
+
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {
-  const { ipc, ws, written, journal, fit, environment, calculated } = await calibrationHost(t);
+  const { ipc, ws, written, journal, fit, python, calculated } = await calibrationHost(t);
   const meta = { requestId: "calibrate-1" };
-  // While Python fails, both get its error, and the ID can be used again.
-  environment.mockImplementationOnce(() => Promise.reject(new Error("No Python")));
+  // While there is no Python, no run is requested: both get the error, and the ID can be used again.
+  python.atStart = () => "no-python";
   const before = written().events;
-  const failed = ["SERVICE_ERROR", "No Python"];
+  const failed = ["SERVICE_ERROR", "spawn no-python ENOENT"];
   assert.deepEqual(await Promise.all([ipc, ws].map(({ refused }) => refused(RUN, fit, meta))), [failed, failed]);
   assert.deepEqual([calculated(), written().events], [1, before]);
 
@@ -400,14 +449,151 @@ test("science.calibration.run: equal requests at the same time are calculated on
   );
 });
 
+test("science.calibration.run: the journal has the run before the fit starts, with the environment of that process", async t => {
+  const { ipc, project, journal, fit, python } = await calibrationHost(t);
+  let atRequest: unknown;
+  onRunRequested(project, () => {
+    const { stdin } = python.child!;
+    // The process reads what to do from its input, and that is still open and has only the question for the versions.
+    atRequest = [python.count, stdin!.writableEnded, project.results.size, execution(project)];
+  });
+  const { attemptId } = await ipc.call(RUN, { ...fit, attemptId: "mine" }, { requestId: "calibrate-1" });
+  assert.deepEqual(atRequest, [1, false, 0, { mine: ["incomplete", "current"] }]);
+  const run = journal().find(e => e.type === "RunRequested")!.data;
+  assert.equal(run.environment, project.json(await new ScienceWorkerClient().environment()));
+  assert.equal(run.environment, project.results.get(attemptId)!.environmentDigest);
+  assert.equal(python.count, 1, "one process for the versions and the fit");
+  assert.deepEqual(
+    project.graphSnapshot().edges.filter(e => e.kind === "targets" && e.from === "attempt:mine").length,
+    1,
+  );
+});
+
+test("science.calibration.run: a fit that fails or is cancelled ends in the journal, and a repeat gets the same answer", async t => {
+  const { ipc, ws, server, project, projectId, root, send, written, journal, fit, calculated } =
+    await calibrationHost(t);
+  const good = await ipc.call(RUN, { ...fit, attemptId: "good" }, { requestId: "good" });
+  const few = { ...fit, filters: [{ id: "x", op: ">", value: 2 }] };
+  const ends = [
+    ["bad", few, "failed", ["INVALID_REQUEST", "Insufficient degrees of freedom"]],
+    ["stopped", { ...fit, sigma: "y" }, "cancelled", ["INVALID_REQUEST", "Cancelled by client request"]],
+  ] as const;
+  for (const [attemptId, params, outcome, answer] of ends) {
+    if (outcome === "cancelled") onRunRequested(project, () => cancel(project));
+    const count = calculated();
+    const { events } = written();
+    const send = ({ refused }: typeof ipc) => refused(RUN, { ...params, attemptId }, { requestId: attemptId });
+    assert.deepEqual(await Promise.all([send(ipc), send(ws)]), [answer, answer], outcome);
+    assert.equal((await ipc.call("data.operation.get")).state, outcome);
+    assert.equal(calculated(), count + 1);
+    // No target: it would make the good result outdated.
+    const [run, end, ...more] = journal().slice(events);
+    assert.deepEqual([run.type, run.requestId, more], ["RunRequested", attemptId + "/run", []]);
+    assert.deepEqual([end.type, end.requestId], ["AttemptTerminal", attemptId]);
+    const { reason } = project.terminals.get(attemptId)!;
+    assert.deepEqual([end.data.outcome, reason, end.data.code], [outcome, answer[1], answer[0]]);
+    assert.deepEqual(execution(project)[attemptId], [outcome, "stale"]);
+    assert.deepEqual(execution(project).good, ["complete", "current"]);
+  }
+  assert.deepEqual(
+    written().files.filter(name => name.endsWith(".csv")),
+    [],
+  );
+
+  const before = written();
+  const count = calculated();
+  const repeats = async () => {
+    for (const { name, refused, call } of [ipc, ws]) {
+      for (const [attemptId, params, , answer] of ends) {
+        const meta = { requestId: attemptId };
+        assert.deepEqual(await refused(RUN, { ...params, attemptId }, meta), answer, name);
+        assert.deepEqual(await refused(RUN, { ...params, attemptId, any: true }, meta), reused, name);
+        assert.deepEqual(await refused(RUN, { ...params, attemptId: "other" }, meta), reused, name);
+        assert.deepEqual(await refused(RUN, { ...params, attemptId }, { requestId: "new" }), taken, name);
+      }
+      assert.deepEqual(await call(RUN, { ...fit, attemptId: "good" }, { requestId: "good" }), good, name);
+    }
+  };
+  await repeats();
+  assert.deepEqual(written(), before);
+  await send("host.projects.close", { projectId });
+  await send("host.projects.open", { root });
+  await repeats();
+  assert.deepEqual([journal().length, calculated()], [before.events, count]);
+
+  // The target changes with the first good result for it.
+  await ipc.call(RUN, { ...fit, sigma: "y", attemptId: "new" }, { requestId: "new" });
+  const now = execution(server.openProject(root).project);
+  assert.deepEqual(
+    [now.new, now.good],
+    [
+      ["complete", "current"],
+      ["complete", "stale"],
+    ],
+  );
+  assert.deepEqual(
+    journal()
+      .slice(before.events)
+      .map(e => e.requestId),
+    ["new/run", "new/target", "new"],
+  );
+});
+
+test("science.calibration.run: cancelled before the run is in the journal, it leaves nothing, and the ID is free", async t => {
+  const { ipc, project, written, fit, python } = await calibrationHost(t);
+  const before = written().events;
+  const meta = { requestId: "calibrate-1" };
+  const stop = () => cancel(project);
+  for (const cancelLater of [
+    () => setImmediate(stop),
+    // The process has stated its versions, but the host has not read them yet.
+    () => queueMicrotask(() => python.child!.stdout!.prependOnceListener("data", stop)),
+  ]) {
+    python.atStart = () => void cancelLater();
+    await ipc.refused(RUN, fit, meta);
+    assert.equal((await ipc.call("data.operation.get")).state, "cancelled");
+    assert.equal(written().events, before);
+  }
+  assert.equal((await ipc.call(RUN, fit, meta)).report.n, 4);
+});
+
+test("science.calibration.run: a host that ends during the fit leaves a run that the next one marks as unknown", async t => {
+  const { ipc, ws, server, base, project, projectId, send, fit, calculated } = await calibrationHost(t);
+  const root = path.join(base, "after");
+  const copy = () => fs.cpSync(project.root, root, { recursive: true, filter: file => !/\.sqlite(-\w+)?$/.test(file) });
+  onRunRequested(project, copy);
+  await ipc.call(RUN, fit, { requestId: "calibrate-1" });
+  await send("host.projects.close", { projectId });
+  await send("host.projects.open", { root });
+  const count = calculated();
+  const attempts = () => server.openProject(root).project.summary().attempts;
+  const [{ id, execution: outcome }, ...more] = attempts();
+  assert.deepEqual([outcome, more], ["unknown", []]);
+  for (const { name, refused } of [ipc, ws]) {
+    assert.equal((await refused(RUN, fit, { requestId: "calibrate-1" }))[0], "ATTEMPT_UNCERTAIN", name);
+    const other = await refused(RUN, { ...fit, model: "quadratic" }, { requestId: "calibrate-1" });
+    assert.deepEqual(other, reused, name);
+    const end = await refused(RUN, { ...fit, attemptId: id }, { requestId: `reconcile/${id}/unknown` });
+    assert.deepEqual(end, reused, "the ID of the event that ended it");
+  }
+  assert.equal(calculated(), count);
+  await ipc.call(RUN, fit, { requestId: "2-calibrate" });
+  // Opened again, an ended run gets no second end.
+  await send("host.projects.close", { projectId });
+  await send("host.projects.open", { root });
+  assert.deepEqual(
+    attempts().map(a => a.execution),
+    ["unknown", "complete"],
+  );
+});
+
 test("science.calibration.run: an attempt that another run has taken meanwhile leaves no trace", async t => {
-  const { ipc, project, written, fit, environment } = await calibrationHost(t);
+  const { ipc, project, written, fit, python } = await calibrationHost(t);
   let before = written().events;
-  environment.mockImplementationOnce(async () => {
+  python.atStart = () => {
     seedResult(project, "mine", [quantity(project, "T", 1)]);
     before = written().events;
-    return {} as never;
-  });
+  };
   assert.deepEqual(await ipc.refused(RUN, { ...fit, attemptId: "mine" }, { requestId: "calibrate-1" }), taken);
   assert.equal(written().events, before);
 });
