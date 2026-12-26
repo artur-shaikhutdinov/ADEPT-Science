@@ -34,6 +34,10 @@ test("PR-B1.2 P0: ThreadSessionRegistry isolates sessions and active turns per p
     cardId: "card-1",
     sessionId: "sess-A-t1",
     startedAt: 1000,
+    profileId: "codex",
+    turnId: "turn-1",
+    live: { textStart: 0, text: "" },
+    awaited: true,
   });
   reg.setActiveTurn({
     projectId: "projA",
@@ -41,19 +45,23 @@ test("PR-B1.2 P0: ThreadSessionRegistry isolates sessions and active turns per p
     cardId: "card-2",
     sessionId: "sess-A-t2",
     startedAt: 2000,
+    profileId: "codex",
+    turnId: "turn-2",
+    live: { textStart: 0, text: "" },
+    awaited: true,
   });
 
   assert.equal(reg.findActiveTurnBySession("sess-A-t1")?.threadId, "thread1");
   assert.equal(reg.findActiveTurnBySession("sess-A-t2")?.threadId, "thread2");
   assert.equal(reg.findActiveTurnBySession("unknown-sess"), undefined);
 
-  // Archiving thread1 evicts only thread1's sessions & active turn
+  // Archiving thread1 evicts only thread1's sessions. Its turn goes on, and the user can undo this
   const removed = reg.deleteByThread("projA", "thread1");
   assert.deepEqual(removed, ["sess-A-t1"]);
   assert.equal(reg.getSession(k1), undefined);
   assert.equal(reg.getSession(k2), "sess-A-t2");
   assert.equal(reg.getSession(k3), "sess-B-t1");
-  assert.equal(reg.getActiveTurn("projA", "thread1"), undefined);
+  assert.equal(reg.getActiveTurn("projA", "thread1")?.cardId, "card-1");
   assert.equal(reg.getActiveTurn("projA", "thread2")?.cardId, "card-2");
 });
 

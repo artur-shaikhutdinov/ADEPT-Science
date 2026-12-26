@@ -998,7 +998,8 @@ export type NormalizedTurnEvent =
       permissionMode: PermissionMode;
     }
   | { type: "turn.started"; sessionId: string; turnId: string }
-  | { type: "text.delta"; sessionId: string; turnId: string; text: string }
+  /** `offset` is the length of the text of this turn before it, so that a client can join it to a `RunningTurn`. */
+  | { type: "text.delta"; sessionId: string; turnId: string; text: string; offset?: number }
   | { type: "tool.call"; sessionId: string; turnId: string; toolCallId: string; name: string; input?: unknown }
   | { type: "tool.result"; sessionId: string; turnId: string; toolCallId: string; status: string; output?: unknown }
   | { type: "diff.updated"; sessionId: string; turnId: string; diff: string; files?: string[] }
@@ -1025,6 +1026,22 @@ export type NormalizedTurnEvent =
     }
   | { type: "usage.reported"; sessionId: string; turnId: string; usage: TokenUsage }
   | { type: "turn.completed"; sessionId: string; turnId: string; outcome: TurnOutcome; text: string; error?: string };
+
+/**
+ * A turn that runs while a client subscribes to the events, with its text so far. The first event after the answer goes on
+ * where `text` ends. As all live text it is provisional and never evidence. The host keeps a limited part of it: if
+ * `textStart` is not 0, as many characters are missing before `text`; only the end of the turn brings all of them.
+ */
+export type RunningTurn = {
+  sessionId: string;
+  turnId: string;
+  /** Null if its client named no chat. */
+  threadId: string | null;
+  profileId: string;
+  startedAt: number;
+  textStart: number;
+  text: string;
+};
 
 export type InboxItem = {
   id: string;
@@ -1633,8 +1650,13 @@ export type ThreadMessageItem = {
   errorCode?: string;
   retryContext?: { prompt: string; mode: "plan" | "research" | "review" };
   modelProvenance?: ModelProvenance;
-  /** Host turn of an assistant card, once known; approvals of this turn are shown with the card (UX-02). */
+  /**
+   * Host turn of the card; approvals of this turn are shown with it (UX-02). The message of the user that began the turn
+   * has it too: under it the host saves the answer, so also when no window is there any more.
+   */
   turnId?: string;
+  /** How many characters are missing at the start of `body`, since the host keeps a limited part of the live text. */
+  missingChars?: number;
 };
 
 export type ResearchThread = {

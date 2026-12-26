@@ -316,6 +316,11 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["requestId in meta", valid, /requestId must be a string/, { requestId: { q: 1 } }],
     ];
   },
+  "harness.events.subscribe": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", {}, /projectId is required/],
+    ["sessionId", { projectId, sessionId: 5 }, /sessionId must be a string/],
+  ],
   "harness.plan.list": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

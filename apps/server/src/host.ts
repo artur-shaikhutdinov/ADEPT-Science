@@ -790,6 +790,7 @@ export class HostServer {
     recoverDataStaging(project);
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();
+    const threads = new ThreadStore(project.projectId, project.dir);
     const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
       scienceMcpPath,
@@ -820,9 +821,9 @@ export class HostServer {
           model: info.model,
         });
       },
+      onTurnEnded: turn => threads.saveAnswer(turn),
     });
     const terminals = new TerminalManager(project.projectId, resolved);
-    const threads = new ThreadStore(project.projectId, project.dir);
     const jobs = new LogJobs(project.dir);
 
     const journalSubs = new Map<string, (e: EventRecord) => void>();

@@ -480,23 +480,27 @@ test("harness.events.subscribe and harness.wire.subscribe: the frames, and only 
     {
       method: "harness.events.subscribe",
       topic: "harness.event",
+      answer: { runningTurns: [] } as object,
+      sessionIds: ["s1", "s3", undefined, "", null],
       subs: harnessEventSubs as Map<string, (payload: never) => void>,
       payloads: [event("s1", "t1"), event("s2", "t2")] as { sessionId: string }[],
     },
     {
       method: "harness.wire.subscribe",
       topic: "harness.wire",
+      answer: {},
+      sessionIds: ["s1", "s3", undefined, "", 5, null],
       subs: harnessWireSubs as Map<string, (payload: never) => void>,
       payloads: [record("s1", 1), record("s2", 2)] as { sessionId: string }[],
     },
   ];
-  for (const { method, topic, subs, payloads } of cases) {
+  for (const { method, topic, answer, sessionIds, subs, payloads } of cases) {
     for (const { name, client, call } of [ipc, ws]) {
-      for (const sessionId of ["s1", "s3", undefined, "", 5, null]) {
+      for (const sessionId of sessionIds) {
         const frames: RpcEvtFrame[] = [];
         const stop = client.onAnyEvent(ev => frames.push(ev));
         const { streamId, ...rest } = await call(method, { sessionId });
-        assert.deepEqual(rest, {}, "the answer has only the stream");
+        assert.deepEqual(rest, answer);
         assert.equal(subs.size, 1);
         for (const payload of payloads) for (const send of subs.values()) send(payload as never);
         assert.deepEqual(await call(method.replace("subscribe", "unsubscribe"), { streamId }), { unsubscribed: true });
