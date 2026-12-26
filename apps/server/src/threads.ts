@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../../packages/harness/src/json-field.ts";
+import { replaceFile } from "../../../packages/storage/src/index.ts";
 import {
   ServiceError,
   type ResearchThread,
@@ -53,9 +54,8 @@ export class ThreadStore {
 
   private save() {
     try {
-      const tmp = this.filePath + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ schema: 1, projectId: this.projectId, threads: this.threads }, null, 2));
-      fs.renameSync(tmp, this.filePath);
+      const { projectId, threads } = this;
+      replaceFile(this.filePath, JSON.stringify({ schema: 1, projectId, threads }, null, 2));
     } catch {
       // Best effort: the threads stay in memory and the next change tries the save again.
     }

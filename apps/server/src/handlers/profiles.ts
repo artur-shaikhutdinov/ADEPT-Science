@@ -32,7 +32,11 @@ export type ProfilesHost = ProjectHost<"harness"> & {
   diagnostics: Pick<HarnessDiagnosticsStore, "evaluate" | "recordConformance" | "recordLive" | "invalidateProfile">;
   modelHealth: Pick<ModelHealthStore, "getSnapshot" | "invalidateProfile">;
   modelCache: Pick<ModelCache, "get" | "set" | "delete" | "entries">;
+  /** The host stops: it ends the agents itself, so their failures say nothing about them. */
+  isStopping: () => boolean;
 };
+
+const PROBE_TIMEOUT = "Live probe timed out (45s)";
 
 export function profilesHandlers(host: ProfilesHost) {
   return {
@@ -146,6 +150,21 @@ export function profilesHandlers(host: ProfilesHost) {
         const homeDir = host.probeEnv.homeDir ?? os.homedir();
         const accountKey = prof.id === "codex" ? resolveCodexAccountKey(homeDir) : "default";
         const modelPin = typeof p.model === "string" && p.model.trim() ? p.model.trim() : null;
+        /** Records nothing when the host ended the probe itself, or when the agent was removed or replaced meanwhile. */
+        const record = (verified: boolean, model: string | null, error: string | null) =>
+          host.isStopping() || host.profiles.get(pid) !== prof
+            ? null
+            : host.diagnostics.recordLive({
+                profileId: prof.id,
+                cliVersion: probe.cliVersion,
+                executablePath: probe.cliPath,
+                executableDigest: probe.executableDigest ?? null,
+                transport: probe.effectiveTransport,
+                accountKey,
+                verified,
+                model,
+                error,
+              });
         const sess = await rt.harness.startSession({
           profileId: prof.id,
           model: modelPin,
@@ -155,6 +174,7 @@ export function profilesHandlers(host: ProfilesHost) {
         });
         try {
           let probeTimer: NodeJS.Timeout | undefined;
+          const timedOut = new Error(PROBE_TIMEOUT);
           const turn = await Promise.race([
             rt.harness.sendTurn({
               sessionId: sess.sessionId,
@@ -164,30 +184,25 @@ export function profilesHandlers(host: ProfilesHost) {
               awaitCompletion: true,
             }),
             new Promise<never>((_, rej) => {
-              probeTimer = setTimeout(() => rej(new Error("Live probe timed out (45s)")), 45_000);
+              probeTimer = setTimeout(() => rej(timedOut), 45_000);
             }),
-          ]).finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
+          ])
+            .catch(err => {
+              // The agent was asked and gave no answer: an earlier "verified" is no longer true.
+              if (err === timedOut) record(false, sess.resolvedModel ?? null, PROBE_TIMEOUT);
+              throw err;
+            })
+            .finally(() => clearTimeout(probeTimer)); // Without this the process stays alive until the timeout.
           // With awaitCompletion the turn has finished; sendTurn returns the "running" shape only without it.
           if (!("outcome" in turn)) throw new ServiceError("HARNESS_UNAVAILABLE", "Live probe turn did not finish");
           const verified = turn.outcome === "completed" && String(turn.text || "").trim().length > 0;
           const resolvedModel = turn.resolvedModel ?? sess.resolvedModel ?? turn.effectiveModel ?? null;
-          const record = host.diagnostics.recordLive({
-            profileId: prof.id,
-            cliVersion: probe.cliVersion,
-            executablePath: probe.cliPath,
-            executableDigest: probe.executableDigest ?? null,
-            transport: probe.effectiveTransport,
-            accountKey,
-            verified,
-            model: resolvedModel,
-            error: turn.error ?? null,
-          });
           return {
             verified,
             outcome: turn.outcome,
             resolvedModel,
             modelSelectionVerified: Boolean(turn.modelSelectionVerified),
-            diagnostic: record,
+            diagnostic: record(verified, resolvedModel, turn.error ?? null),
           };
         } finally {
           // By now the outcome is recorded, whatever happens to the agent. At the time limit its turn still runs.

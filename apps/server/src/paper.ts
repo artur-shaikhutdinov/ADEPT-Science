@@ -22,7 +22,7 @@ import {
   type ManuscriptIssue,
 } from "../../../packages/contracts/src/paper.ts";
 import { duplicateSource, searchLibrary } from "./librarySearch.ts";
-import type { Project } from "../../../packages/storage/src/index.ts";
+import { replaceFile, type Project } from "../../../packages/storage/src/index.ts";
 import type { EventRecord } from "../../../packages/contracts/src/index.ts";
 import type { StoredComparison } from "./comparisonSnapshot.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
@@ -623,8 +623,7 @@ export function paperRpc(
       fp,
     };
     fs.mkdirSync(path.dirname(draft), { recursive: true });
-    fs.writeFileSync(draft + ".tmp", JSON.stringify(next), { mode: 0o600 });
-    fs.renameSync(draft + ".tmp", draft);
+    replaceFile(draft, JSON.stringify(next), 0o600);
     return next;
   }
   if (method === "manuscript.draft.discard") {

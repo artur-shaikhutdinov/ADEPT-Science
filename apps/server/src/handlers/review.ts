@@ -1,6 +1,7 @@
 // The reviews of a result: the user's decision, a review made outside the host, and the blind review, where the host gives
 // another agent a frozen packet of the evidence: `review.*`. The reviewer's session is always supervised.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   bindingId as defaultBindingId,
@@ -72,6 +73,10 @@ function extractFirstJsonObject(raw: string): unknown | null {
   }
 }
 
+/** Without it a strict reviewer takes the packet for a forged one. Only for a packet in which the path was replaced. */
+const HIDDEN_PATH_NOTE =
+  "In `environment`, <PROJECT_ROOT> replaces the local path of the project; `environmentDigest` is the hash of the environment as recorded, without this replacement.";
+
 function buildFrozenEvidencePacket(project: Project, attemptId: string, bindingId: string) {
   const ev = project.evidence(attemptId);
   const norm = normalizeResultManifest(ev.manifest, bindingId);
@@ -108,6 +113,8 @@ function buildFrozenEvidencePacket(project: Project, attemptId: string, bindingI
   return {
     packet,
     digest,
+    /** Whether the reviewer gets another environment than the recorded one. */
+    pathHidden: !isDeepStrictEqual(packet.environment, ev.environment),
     sourceLength: rawSource.length,
     sourceTruncated,
     maxSourceChars,
@@ -201,6 +208,7 @@ export function reviewHandlers(host: ReviewHost) {
       "You are an independent blind scientific reviewer auditing a frozen evidence packet.",
       "Do NOT call any tools or modify files. Reply with ONLY a strict JSON object matching:",
       '{"verdict":"approve"|"request-changes"|"reject","summary":"<1-2 sentence audit>","objections":[{"objectionId":"<id>","severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
+      ...(built.pathHidden ? [HIDDEN_PATH_NOTE] : []),
       "Frozen EvidencePacket:",
       JSON.stringify(evidencePacket),
     ].join("\n");

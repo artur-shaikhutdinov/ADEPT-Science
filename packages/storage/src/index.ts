@@ -92,6 +92,17 @@ export function publishFile(file: string, bytes: Buffer) {
 }
 
 /**
+ * Replaces a small file in one step, without waiting for the disk. A project can come from somebody else, so what is there
+ * under the temporary name goes first: a link would lead the text into another file.
+ */
+export function replaceFile(file: string, text: string, mode = 0o666) {
+  const tmp = file + ".tmp";
+  fs.rmSync(tmp, { force: true });
+  fs.writeFileSync(tmp, text, { flag: "wx", mode });
+  fs.renameSync(tmp, file);
+}
+
+/**
  * Marks a project as a sample that the host made, in `.adept/sample-project.json`. The journal does not know of it.
  * `indent` is that of the JSON; 0 puts it on one line.
  */
@@ -389,6 +400,11 @@ export class Project {
       this.projectId = meta.projectId;
       this.state = createProjectState(this.projectId);
 
+      // The index is a cache that is emptied and rebuilt. In a project of somebody else a link could lead to another
+      // database.
+      for (const file of [indexPath, indexPath + "-wal", indexPath + "-shm"]) {
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fs.rmSync(file);
+      }
       indexExisted = fs.existsSync(indexPath);
       this.index = new DatabaseSync(indexPath);
       this.index.exec(`

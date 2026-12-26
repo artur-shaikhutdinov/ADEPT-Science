@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { endsWithin } from "../packages/execution/src/index.ts";
 import { field } from "../packages/harness/src/json-field.ts";
+import { replaceFile } from "../packages/storage/src/index.ts";
 
 function resolveLogWorker(): string {
   const here = fileURLToPath(import.meta.url);
@@ -28,9 +29,7 @@ export class LogJobs {
     }
   }
   private save() {
-    const file = path.join(this.dir, "latest.json");
-    fs.writeFileSync(file + ".tmp", JSON.stringify(this.current));
-    fs.renameSync(file + ".tmp", file);
+    replaceFile(path.join(this.dir, "latest.json"), JSON.stringify(this.current));
   }
   status() {
     return this.current;

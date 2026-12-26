@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import type { McpServerConfig } from "../../contracts/src/index.ts";
+import { replaceFile } from "../../storage/src/index.ts";
 
 export function materializeMcpConfig(
   projectRoot: string,
@@ -31,7 +32,7 @@ export function materializeMcpConfig(
     ),
   };
   try {
-    fs.writeFileSync(configPath, JSON.stringify(mcpJson, null, 2) + "\n", "utf8");
+    replaceFile(configPath, JSON.stringify(mcpJson, null, 2) + "\n");
   } catch {
     // The MCP config is a convenience for the harness; the turn runs without it.
   }

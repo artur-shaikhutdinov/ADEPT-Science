@@ -193,13 +193,14 @@ async function until<T>(what: string, ready: () => T | undefined | null | false)
   }
 }
 
-const promptOf = (packet: object, directive?: string) =>
+const promptOf = (packet: object, directive?: string, note?: string) =>
   [
     "[ADEPT_BLIND_REVIEW]",
     ...(directive ? [directive] : []),
     "You are an independent blind scientific reviewer auditing a frozen evidence packet.",
     "Do NOT call any tools or modify files. Reply with ONLY a strict JSON object matching:",
     '{"verdict":"approve"|"request-changes"|"reject","summary":"<1-2 sentence audit>","objections":[{"objectionId":"<id>","severity":"blocking"|"major"|"minor"|"note","category":"units"|"math"|"numerical"|"provenance"|"methodology","summary":"<text>"}]}',
+    ...(note ? [note] : []),
     "Frozen EvidencePacket:",
     JSON.stringify(packet),
   ].join("\n");
@@ -334,8 +335,13 @@ test("the packet names the project neither in the preview nor for the reviewer, 
   const turns = t.mock.method(harness, "sendTurn");
   const answer = await dispatch({ expectedPacketDigest: preview.digest });
   assert.equal(answer.evidencePacketDigest, preview.digest);
-  const sent = JSON.parse(turns.mock.calls[0].arguments[0].prompt.split("Frozen EvidencePacket:\n")[1]);
-  assert.deepEqual(sent, packet);
+  // The packet as the preview has it, and outside it the reason why the environment does not match its digest. A packet
+  // with the environment as recorded comes without this line: see the next tests.
+  const note =
+    "In `environment`, <PROJECT_ROOT> replaces the local path of the project; `environmentDigest` is the hash of the environment as recorded, without this replacement.";
+  const { prompt } = turns.mock.calls[0].arguments[0];
+  assert.equal(prompt, promptOf(JSON.parse(prompt.split("\n").at(-1)!), undefined, note));
+  assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)!), packet);
 });
 
 test("review.dispatch: a supervised blind session of the client, one turn, and the review in the journal", async t => {
