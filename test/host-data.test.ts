@@ -329,7 +329,7 @@ test("science.calibration.run: the request ID names the attempt and its events, 
   const { ipc, ws, project, projectId, root, send, written, journal, fit, calculated } = await calibrationHost(t);
   const meta = { requestId: "calibrate-1" };
   const first = await ws.call(RUN, fit, meta);
-  assert.equal(first.attemptId, "CAL-calibrat");
+  assert.equal(first.attemptId, "CAL-" + digest("calibrate-1").slice(0, 12));
   assert.equal(first.report.n, 4);
   assert.deepEqual(
     project.events.slice(1).map(e => [e.type, e.requestId]),
@@ -349,7 +349,7 @@ test("science.calibration.run: the request ID names the attempt and its events, 
     const count = calculated();
     for (const { name, call, refused } of [ipc, ws]) {
       assert.deepEqual(await call(RUN, fit, meta), first, name);
-      const defaults = { sigma: "", filters: [], search: "", any: false, block: false, attemptId: "CAL-calibrat" };
+      const defaults = { sigma: "", filters: [], search: "", any: false, block: false, attemptId: first.attemptId };
       assert.deepEqual(await call(RUN, { ...fit, ...defaults }, meta), first, "a default is no change");
       assert.deepEqual(await call(RERUN, { attemptId: first.attemptId }, { requestId: "verify-1" }), verified, name);
       for (const [label, params] of [
@@ -365,12 +365,8 @@ test("science.calibration.run: the request ID names the attempt and its events, 
       for (const requestId of ["calibrate-1/run", "d/1", "verify-1"])
         assert.deepEqual(await refused(RUN, fit, { requestId }), reused, `the ID ${requestId} ${name}`);
       assert.deepEqual(await refused(RERUN, { attemptId: first.attemptId }, meta), reused, name);
-      // Another request for the same attempt; without a name of its own, the first 8 characters of the ID make it.
-      for (const [params, requestId] of [
-        [{ attemptId: first.attemptId }, "other"],
-        [{}, "calibrate-2"],
-      ] as const)
-        assert.deepEqual(await refused(RUN, { ...fit, ...params }, { requestId }), taken, name);
+      // Another request for the same attempt.
+      assert.deepEqual(await refused(RUN, { ...fit, attemptId: first.attemptId }, { requestId: "other" }), taken, name);
       assert.deepEqual(await refused(RUN, fit, { requestId: 1 }), ["INVALID_REQUEST", "requestId must be a string"]);
     }
     assert.deepEqual(written(), before);
@@ -395,6 +391,29 @@ test("science.calibration.run: the request ID names the attempt and its events, 
   }
   assert.equal(journal().length, revision.events);
   assert.equal(calculated(), 2);
+});
+
+test("science.calibration.run: the whole request ID names the attempt, and one that an older version named is found", async t => {
+  const { ipc, ws, written, fit, calculated } = await calibrationHost(t);
+  // What an older version left for a request without a name of its own.
+  const older = await ipc.call(RUN, { ...fit, attemptId: "CAL-calibrat" }, { requestId: "calibrate-1" });
+  const few = { ...fit, filters: [{ id: "x", op: ">", value: 2 }] };
+  const before = written();
+  for (const { name, call, refused } of [ipc, ws]) {
+    assert.deepEqual(await call(RUN, fit, { requestId: "calibrate-1" }), older, name);
+    assert.deepEqual(await refused(RUN, few, { requestId: "calibrate-1" }), reused, name);
+    // Not the attempt of this request, but one that the client names itself.
+    const named = { ...fit, attemptId: "CAL-other" };
+    assert.deepEqual(await refused(RUN, named, { requestId: "calibrate-1" }), reused, name);
+  }
+  assert.deepEqual([written(), calculated()], [before, 1]);
+  const ids = ["calibrate-2", "calibrate-3"];
+  const next = [];
+  for (const requestId of ids) next.push((await ipc.call(RUN, fit, { requestId })).attemptId);
+  assert.deepEqual(
+    next,
+    ids.map(id => "CAL-" + digest(id).slice(0, 12)),
+  );
 });
 
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {

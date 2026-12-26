@@ -425,7 +425,8 @@ const calibrationInputs = (q: RpcParams) => ({
   block: !!q.block,
 });
 // Without a name of its own an attempt gets one from its request, so that a repeat of the request means the same attempt.
-const calibrationAttempt = (q: RpcParams, id: string): string => q.rerun || q.attemptId || "CAL-" + id.slice(0, 8);
+const calibrationAttempt = (q: RpcParams, id: string): string =>
+  q.rerun || q.attemptId || "CAL-" + digest(id).slice(0, 12);
 /** What a calibration request asks for, as one text: equal requests have the same one. */
 const calibrationKey = (rerun: boolean, attemptId: string, inputs: string) => canonical([rerun, attemptId, inputs]);
 const calibrationBinding = (parts: unknown[]) => "calibration." + digest(canonical(parts)).slice(0, 24);
@@ -477,12 +478,16 @@ const calibrating = new WeakMap<Project, Map<string, CalibrationAnswer>>();
 /** A request that was sent again gets the answer of the first one, also while that one is still calculated. */
 async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => Promise<RpcResult>) {
   if (typeof id !== "string") invalid("requestId must be a string");
-  const key = calibrationKey(!!q.rerun, calibrationAttempt(q, id), digest(canonical(calibrationInputs(q))));
+  const inputs = digest(canonical(calibrationInputs(q)));
+  const key = calibrationKey(!!q.rerun, calibrationAttempt(q, id), inputs);
+  // Older versions took the beginning of the request ID.
+  const olderKey = q.rerun || q.attemptId ? key : calibrationKey(false, "CAL-" + id.slice(0, 8), inputs);
   const active = calibrating.get(p) ?? new Map<string, CalibrationAnswer>();
   calibrating.set(p, active);
   const prior = active.get(id) ?? committedCalibration(p, id);
   if (prior) {
-    if (prior.key !== key) throw new ServiceError("REQUEST_ID_REUSED", "The request ID belongs to another request");
+    if (prior.key !== key && prior.key !== olderKey)
+      throw new ServiceError("REQUEST_ID_REUSED", "The request ID belongs to another request");
     return prior.answer();
   }
   const answer = start();
