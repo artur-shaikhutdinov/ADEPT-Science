@@ -168,6 +168,19 @@ export const quantity = (
   digest: project.json({ artifactId, value }),
 });
 
+/** A table of numbers, as a run or a calibration makes it. */
+export const table = (project: Project, artifactId: string, columns: Column[], csv: string): TypedArtifactRef => ({
+  artifactSchemaVersion: 2,
+  artifactId,
+  kind: "table",
+  label: artifactId,
+  mediaType: "text/csv",
+  format: "csv",
+  columns: tableColumns(columns),
+  rowCount: csv.trim().split("\n").length - 1,
+  digest: project.put(Buffer.from(csv)),
+});
+
 /** A figure with the series `data` of `y` over `t`. */
 export function figure(project: Project, artifactId: string, x: number[], y: number[]): TypedArtifactRef {
   const xAxis = { semanticId: "time", label: "t", unit: "s" };

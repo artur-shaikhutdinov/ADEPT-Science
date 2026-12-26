@@ -221,9 +221,10 @@ function history(p: Project): DatasetRecord[] {
 const link = (p: Project, h: string) => path.join(p.dir, "external-" + h + ".local");
 // `s` is the client's reference to a table: { attemptId, artifactId, digest } or { datasetId, revision, digest }.
 export function source(p: Project, s: unknown): TableSource {
-  const attemptId = field(s, "attemptId");
-  if (attemptId) {
-    const a = p.results.get(String(attemptId))?.artifacts.find(a => a.artifactId === field(s, "artifactId"));
+  if (sourceKind(s) === "artifact") {
+    const a = p.results
+      .get(String(field(s, "attemptId")))
+      ?.artifacts.find(a => a.artifactId === field(s, "artifactId"));
     if (a?.kind !== "table" || a.digest !== field(s, "digest")) invalid("Unknown table");
     return { ...a, packaged: true, options: { format: a.format } };
   }
@@ -233,6 +234,16 @@ export function source(p: Project, s: unknown): TableSource {
   );
   if (!d) invalid("Unknown dataset revision");
   return d;
+}
+/**
+ * What a client's reference names: an artifact of a result by `attemptId`, or a revision of a dataset by `datasetId`. Only
+ * a result has checks and objections, so who judges a reference and who reads it must both ask here. One that names both
+ * is refused: the window never sends such a reference, and whichever half counted, the client could mean the other one.
+ */
+export function sourceKind(ref: unknown): "artifact" | "dataset" {
+  const artifact = Boolean(field(ref, "attemptId"));
+  if (artifact && field(ref, "datasetId")) invalid("Name a result or a dataset, not both");
+  return artifact ? "artifact" : "dataset";
 }
 async function indexArgs(p: Project, d: TableSource, verify = false) {
   const dir = path.join(p.dir, "indexes");
@@ -941,7 +952,10 @@ export async function prepareComparison(owner: Project, projects: Project[], q: 
   const refs = q.refs;
   const descriptors = projects.map((p, i): SeriesSource | TableSource => {
     const ref = refs[i];
-    const a = p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId);
+    const a =
+      sourceKind(ref) === "artifact"
+        ? p.results.get(ref.attemptId)?.artifacts.find(x => x.artifactId === ref.artifactId)
+        : undefined;
     if (a?.kind === "figure" && a.digest === ref.digest && a.seriesDigest && a.xAxis && a.yAxis && q.query.seriesId) {
       return {
         seriesFile: cas(p, a.seriesDigest),

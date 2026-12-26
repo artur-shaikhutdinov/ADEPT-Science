@@ -6,11 +6,11 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { hasActiveData } from "../apps/server/src/data.ts";
+import { hasActiveData, prepareComparison } from "../apps/server/src/data.ts";
 import { refreshComparisonSide, snapshotEvidence } from "../apps/server/src/paper.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
-import { dataHost, figure, quantity, seedDataset, seedResult } from "./data-fixture.ts";
+import { dataHost, figure, quantity, seedDataset, seedResult, table } from "./data-fixture.ts";
 
 type Ref = ReturnType<typeof seedDataset> | ReturnType<typeof seedResult>[string];
 
@@ -225,6 +225,85 @@ test("a comparison of two quantities: the report, and when the science worker is
     throw new Error("No Python");
   };
   assert.deepEqual(await ws.refused("comparison.resolve", { refs: [S, S2] }), ["SERVICE_ERROR", "No Python"]);
+});
+
+test("a ref that names a result and a dataset is refused, so the checks of what is read always count", async t => {
+  let failed = {} as Ref;
+  let passed = {} as Ref;
+  let plot = {} as Ref;
+  let dataset = {} as Ref;
+  let revision = {} as Ref;
+  const { ipc, ws, project, written } = await dataHost(t, p => {
+    failed = seedResult(p, "BAD", [table(p, "rows", TY, "t,y\n0,0\n1,5\n")], false).rows;
+    ({ rows: passed, F: plot } = seedResult(p, "GOOD", [
+      table(p, "rows", TY, "t,y\n0,0\n1,1\n"),
+      figure(p, "F", [0, 1], [0, 1]),
+    ]));
+    dataset = seedDataset(p, "d", TY, "t,y\n0,0\n1,2\n");
+    revision = seedDataset(p, "d", TY, "t,y\n0,0\n1,3\n");
+  });
+  const query = { keys: [["t", "t"]], columns: [["y", "y"]] };
+  const both = ["INVALID_REQUEST", "Name a result or a dataset, not both"];
+  const before = written();
+  for (const { name, call, refused } of [ipc, ws]) {
+    for (const method of BUILD) {
+      const label = `${method} ${name}`;
+      const compare = (one: object, two: object) => call(method, { refs: [one, two], query });
+      const blocked = (report: { allowed: boolean; reason?: string; table?: object }) =>
+        assert.deepEqual([report.allowed, report.reason, report.table], [false, "failed_checks", undefined], label);
+      blocked(await compare(failed, dataset));
+      blocked(await compare(dataset, failed));
+      for (const ref of [
+        { ...failed, datasetId: "x" },
+        { ...passed, datasetId: "x" },
+        { ...failed, ...dataset },
+        { ...dataset, attemptId: "x" },
+      ])
+        for (const refs of [
+          [ref, dataset],
+          [passed, ref],
+        ])
+          assert.deepEqual(await refused(method, { refs, query }), both, label);
+      // A field without a value names nothing.
+      for (const datasetId of [null, ""]) blocked(await compare({ ...failed, datasetId }, dataset));
+      const report = await compare({ ...dataset, attemptId: null }, passed);
+      assert.deepEqual([report.allowed, report.statuses[0], report.table.counts.matched], [true, null, 2], label);
+      await call("comparison.release", { token: report.table.token });
+      const revisions = await compare(dataset, revision);
+      assert.deepEqual([revisions.allowed, revisions.table.counts.matched], [true, 2], "two revisions are distinct");
+      await call("comparison.release", { token: revisions.table.token });
+    }
+    // The methods that read one table have the same rule.
+    for (const method of ["dataset.get", "table.query", "dataset.verify", "science.calibration.run"])
+      assert.deepEqual(await refused(method, { source: { ...failed, datasetId: "x" } }), both, `${method} ${name}`);
+  }
+  assert.equal(written().events, before.events);
+  const axes = { seriesId: "data", x: "t", y: "y", confirmAxes: true };
+  const direct = { refs: [{ ...plot, datasetId: "x" }, dataset], query: axes };
+  await assert.rejects(prepareComparison(project, [project, project], direct), { message: both[1] });
+
+  // The schema of a snapshot drops the fields of the other kind, before the checks are read.
+  const create = "comparison.snapshot.create";
+  assert.deepEqual(
+    await ws.refused(create, { refs: [{ ...failed, datasetId: "x" }, dataset], query }, { requestId: "bad" }),
+    ["SERVICE_ERROR", "A compatible numerical comparison is required"],
+  );
+  assert.equal(project.events.length, before.events);
+  const { report } = await ws.call(
+    create,
+    {
+      refs: [
+        { ...passed, datasetId: "x" },
+        { ...dataset, attemptId: "x" },
+      ],
+      query,
+    },
+    { requestId: "good" },
+  );
+  assert.deepEqual(report.refs, [passed, dataset]);
+  const figures = await ws.call(create, { ...direct, refs: [...direct.refs].reverse() }, { requestId: "figure" });
+  assert.deepEqual(figures.report.refs, [dataset, plot]);
+  assert.deepEqual(report.statuses, [JSON.parse(JSON.stringify(project.compare("GOOD", "GOOD").left)), null]);
 });
 
 test("a comparison of a figure and a table: the axes are checked, and the query follows the order of the refs", async t => {
