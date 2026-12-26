@@ -186,12 +186,21 @@ apps/
 ## Quickstart
 
 ### Prerequisites
-- **Node.js** `24.12+` (24.x) and **pnpm** (`11.25.0`, pinned in `package.json`)
-- **Python 3** with scientific dependencies:
+- **Node.js `24.12+`** (`>=24.12 <25` in `package.json`, required for native TypeScript type stripping and `node:sqlite`) and **pnpm `11.25.0`** (`corepack enable` picks up `packageManager`).
+- **Python `3.12+`** (CI runs `3.14`) in a virtual environment (`venv`) for the scientific worker (`science/requirements.txt`).
+- **Linux:**
+  - `bubblewrap` (`bwrap`) for OS sandbox execution and tests (`sudo apt-get install -y bubblewrap`). On Ubuntu 24.04+, unprivileged user namespaces may require `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+  - `xvfb`, `dbus-x11`, `gnome-keyring`, and `libsecret-tools` for Electron E2E and keychain tests (run Electron suites under `xvfb-run -a`).
+  - A `systemd` user manager with delegated `memory` and `pids` cgroup v2 controllers for `test/execution-sandbox-cgroup.test.ts` (CI enables lingering and sets `ADEPT_REQUIRE_CGROUP_LIMITS=1`).
+  - Electron sandbox permissions: non-root setups configure `node_modules/electron/dist/chrome-sandbox` as `root:root` mode `4755` (as CI does); when running Electron as `root` inside containers/CI without SUID `chrome-sandbox`, `--no-sandbox` is required.
+- **Windows:**
+  - Rust toolchain (`cargo`) + `pnpm build:win-sandbox` to build `adept-win-sandbox.exe` (when Cargo output is absent, `scripts/build.mjs` also supports a `.NET Framework` `csc.exe` fallback for `AdeptWinSandbox.cs`).
 
 ```sh
 pnpm install --frozen-lockfile
 node node_modules/electron/install.js
+python -m venv .venv
+# Activate .venv (Linux/macOS: . .venv/bin/activate | Windows PowerShell: .venv\Scripts\Activate.ps1)
 python -m pip install -r science/requirements.txt
 ```
 
@@ -208,7 +217,7 @@ pnpm test               # Run all unit, storage, sandbox, conformance, clean-roo
 pnpm test:v02           # V-02 OS sandbox & frozen snapshot acceptance
 pnpm test:v03           # V-03 Host control plane & multi-harness conformance acceptance
 pnpm test:v04           # V-04 Research graph, SymPy/SciPy/Pint & adversarial review acceptance
-pnpm test:v05           # V-05 Electron 45 E2E acceptance (EN/RU, KaTeX, Needs You, PTY, review)
+pnpm test:v05           # V-05 Electron 45 E2E acceptance (EN/RU, KaTeX, Needs You, PTY, review; Linux: xvfb-run -a)
 ```
 
 ### Run Web UI, Desktop App & Portable Build

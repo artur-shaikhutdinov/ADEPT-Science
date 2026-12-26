@@ -45,13 +45,27 @@ export type LinuxProbeDeps = ScopeProbeDeps & {
   isExecutable: (file: string) => boolean;
 };
 
+export function formatLinuxCheckReason(
+  command: string,
+  res: { status: number | null; error?: Error | undefined; stderr?: string | null | undefined },
+): string {
+  const err = res.error as NodeJS.ErrnoException | undefined;
+  if (err?.code === "ENOENT" && path.posix.basename(command) === "bwrap") {
+    return "bubblewrap (bwrap) was not found on PATH; install it (e.g., sudo apt-get install -y bubblewrap) to enable the Linux sandbox".slice(
+      0,
+      300,
+    );
+  }
+  return (res.error?.message || res.stderr?.trim() || command + " check exited " + res.status).slice(0, 300);
+}
+
 const defaultLinuxProbeDeps: LinuxProbeDeps = {
   ...defaultScopeProbeDeps,
   check: (command, args) => {
     const res = spawnSync(command, args, { encoding: "utf8", timeout: 5000 });
     return {
       status: res.status,
-      reason: (res.error?.message || res.stderr?.trim() || command + " check exited " + res.status).slice(0, 300),
+      reason: formatLinuxCheckReason(command, res),
     };
   },
   isExecutable: file => {

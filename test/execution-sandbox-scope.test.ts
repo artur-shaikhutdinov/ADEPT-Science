@@ -23,7 +23,12 @@ import {
   type ScopeObservation,
   type ScopeProbeDeps,
 } from "../packages/execution/src/resource-scope.ts";
-import { buildLinuxSpawn, probeLinuxSandbox, type LinuxProbeDeps } from "../packages/execution/src/sandbox-linux.ts";
+import {
+  buildLinuxSpawn,
+  formatLinuxCheckReason,
+  probeLinuxSandbox,
+  type LinuxProbeDeps,
+} from "../packages/execution/src/sandbox-linux.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { ScriptSupervisor } from "../packages/execution/src/supervisor.ts";
 import { sandboxedRunError } from "../packages/execution/src/sandbox-runner.ts";
@@ -290,6 +295,35 @@ test("Linux probe report moves mem-limit and proc-limit between enforced and deg
   assert.equal(noBwrap.report.driver, "none");
   assert.equal(noBwrap.scope, null);
   assert.ok(noBwrap.report.degradedControls.some(d => d.control === "mem-limit"));
+});
+
+test("Linux probe formats missing bubblewrap (ENOENT) into an actionable diagnostic", () => {
+  const enoent = Object.assign(new Error("spawnSync bwrap ENOENT"), { code: "ENOENT" });
+  for (const cmd of ["bwrap", "/usr/bin/bwrap"]) {
+    const reason = formatLinuxCheckReason(cmd, { status: null, error: enoent, stderr: "" });
+    assert.match(reason, /bubblewrap \(bwrap\) was not found on PATH/);
+    assert.match(reason, /sudo apt-get install -y bubblewrap/);
+    assert.ok(reason.length <= 300, reason);
+  }
+  assert.equal(
+    formatLinuxCheckReason("bwrap", { status: 1, stderr: "  bwrap: permission denied \n" }),
+    "bwrap: permission denied",
+  );
+
+  const probe = probeLinuxSandbox({
+    ...fakeScopeDeps(),
+    isExecutable: () => false,
+    check: command => ({
+      status: null,
+      reason: formatLinuxCheckReason(command, { status: null, error: enoent, stderr: "" }),
+    }),
+  });
+  assert.equal(probe.report.driver, "none");
+  assert.equal(probe.scope, null);
+  for (const item of probe.report.degradedControls) {
+    assert.match(item.reason, /bubblewrap \(bwrap\) was not found on PATH/);
+    assert.match(item.reason, /sudo apt-get install -y bubblewrap/);
+  }
 });
 
 function spawnOpts(probe: SandboxReport, scope: typeof HOST | null) {

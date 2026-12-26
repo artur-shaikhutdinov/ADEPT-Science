@@ -42,6 +42,14 @@ test("sandbox scrubs host secrets, enforces timeout/output limits, and blocks FS
   });
 
   const probe = probeSandbox();
+  if (process.platform === "linux" && probe.driver === "none") {
+    assert.fail(
+      "Linux OS sandbox driver (bubblewrap / bwrap) is unavailable. " +
+        "Install bubblewrap (e.g., `sudo apt-get install -y bubblewrap`) and on Ubuntu 24.04+ ensure unprivileged user namespaces are permitted (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). " +
+        "probe.degradedControls=" +
+        JSON.stringify(probe.degradedControls),
+    );
+  }
   assert.notEqual(probe.driver, "none", "OS sandbox driver must be available: " + JSON.stringify(probe));
 
   const project = new Project(ws);

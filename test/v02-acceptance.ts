@@ -83,6 +83,14 @@ try {
   const probeResp = cli(root, "sandbox-probe");
   assert.equal(probeResp.status, 0);
   record({ scenario: "sandbox-probe", probe: probeResp.value });
+  if (process.platform === "linux" && probeResp.value.driver === "none") {
+    assert.fail(
+      "Linux OS sandbox driver (bubblewrap / bwrap) is unavailable. " +
+        "Install bubblewrap (e.g., `sudo apt-get install -y bubblewrap`) and on Ubuntu 24.04+ ensure unprivileged user namespaces are permitted (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). " +
+        "probe.degradedControls=" +
+        JSON.stringify(probeResp.value.degradedControls),
+    );
+  }
 
   const startFrozen = cli(
     root,
