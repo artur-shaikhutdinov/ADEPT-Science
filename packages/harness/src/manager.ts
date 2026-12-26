@@ -255,6 +255,8 @@ const GRANT_PROBLEMS: Record<CredentialGrantProblem, (ref: string) => string> = 
   missing: ref => `requires explicit credential grant for ${ref}`,
   keys: ref => `requires explicit credential grant for ${ref}`,
   executable: ref => `executable changed; re-approval required for ${ref}`,
+  "executable-unknown": ref => `was approved without a check of its executable; re-approval required for ${ref}`,
+  "executable-unchecked": ref => `cannot get ${ref}: its executable is missing, cannot be read or is over 256 MB`,
   arguments: ref => `arguments changed; re-approval required for ${ref}`,
   "arguments-unknown": ref => `was approved before its arguments counted; re-approval required for ${ref}`,
 };
@@ -275,7 +277,9 @@ export function buildHarnessEnv(
   }
 
   const secretValues: string[] = [];
-  const executableDigest = computeExecutableDigest(resolvedBin);
+  // Not the digest that the probe keeps: this one decides whether the agent gets the keys.
+  const asksForGrant = !profile.builtin && policy && profile.envRefs.length > 0;
+  const executableDigest = asksForGrant ? computeExecutableDigest(resolvedBin) : null;
 
   for (const ref of profile.envRefs) {
     let keychainVal: string | null = null;

@@ -985,7 +985,7 @@ export function SettingsView(props: Props) {
                                 {t(check.problem ? grantProblemKey[check.problem] : "settings.grantActive")}
                               </span>
                             )}
-                            {check?.problem && isDesktop && props.onUpdateSecurityPolicy && (
+                            {check?.problem && check.executableDigest && isDesktop && props.onUpdateSecurityPolicy && (
                               <button
                                 type="button"
                                 className="primary"

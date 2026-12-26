@@ -2182,6 +2182,7 @@ export type HarnessDiagnosticRecord = {
 
 export const profileCredentialGrantSchema = z.object({
   envRefs: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)).default([]),
+  /** Null when the program was not checked, as in an older version for one over 64 MB. Such a grant gives no key. */
   executableDigest: sha256Schema.nullable().default(null),
   /** Null in a grant from before the arguments counted. Such a grant gives no key: nobody knows what was approved. */
   argumentsDigest: sha256Schema.nullable().default(null),
@@ -2192,9 +2193,11 @@ export type ProfileCredentialGrant = z.infer<typeof profileCredentialGrantSchema
 
 /**
  * Why a custom agent does not get its keys: they were not approved, it names a key that was not approved, its program or
- * its arguments are others than the approved ones, or the approval does not say for which arguments it was.
+ * its arguments are others than the approved ones, or the approval does not say for which program or arguments it was.
+ * With "executable-unchecked" no approval helps: the program is missing, cannot be read or is too big for a digest.
  */
-export type CredentialGrantProblem = "missing" | "keys" | "executable" | "arguments" | "arguments-unknown";
+export type CredentialGrantProblem =
+  "missing" | "keys" | "executable" | "executable-unknown" | "executable-unchecked" | "arguments" | "arguments-unknown";
 
 /** What the host says about the keys of a custom agent. An approval gives the two digests back as they are here. */
 export type CredentialGrantCheck = {

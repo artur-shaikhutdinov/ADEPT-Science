@@ -70,6 +70,14 @@ const PROBLEMS: Record<CredentialGrantProblem, Record<Locale, string>> = {
     en: "Executable changed — re-approval required",
     ru: "Исполняемый файл изменился — нужно повторное одобрение",
   },
+  "executable-unknown": {
+    en: "Approved without a check of its executable — re-approval required",
+    ru: "Одобрено без проверки исполняемого файла — нужно повторное одобрение",
+  },
+  "executable-unchecked": {
+    en: "Executable is missing, cannot be read or is over 256 MB — it cannot be approved",
+    ru: "Исполняемый файл не найден, не читается или больше 256 МБ — одобрить его нельзя",
+  },
   arguments: {
     en: "Arguments changed — re-approval required",
     ru: "Аргументы изменились — нужно повторное одобрение",
@@ -86,7 +94,7 @@ const check = (problem: CredentialGrantProblem | null): CredentialGrantCheck => 
   problem,
   executable: "node",
   arguments: ["C:\\my agents\\agent.mjs", "--acp", "", 'a "b"'],
-  executableDigest: null,
+  executableDigest: problem === "executable-unchecked" ? null : "b".repeat(64),
   argumentsDigest: "a".repeat(64),
 });
 
@@ -122,6 +130,10 @@ test("the settings say why an agent gets no keys, show its command, and offer th
         row.includes("node &quot;C:\\my agents\\agent.mjs&quot; --acp &quot;&quot; &quot;a \\&quot;b\\&quot;&quot;<"),
         "the command",
       );
+      if (problem === "executable-unchecked") {
+        assert.ok(!row.includes(GRANT[locale]), "an approval would not help");
+        continue;
+      }
       assert.ok(row.includes(GRANT[locale]));
       press(GRANT[locale]);
       const { grantedAt, ...grant } = (sent[0]!.profileCredentialGrants as Record<string, Record<string, unknown>>)[
@@ -130,7 +142,7 @@ test("the settings say why an agent gets no keys, show its command, and offer th
       assert.equal(typeof grantedAt, "string");
       assert.deepEqual(grant, {
         envRefs: ["MY_KEY", "OTHER"],
-        executableDigest: null,
+        executableDigest: "b".repeat(64),
         argumentsDigest: "a".repeat(64),
       });
     }
@@ -163,8 +175,8 @@ test("a start that lacks the approval says in the language of the window why, an
     const t: Translate = (key, vars) => translate(locale, key, vars);
     for (const [grantProblem, text] of Object.entries(PROBLEMS)) {
       const shown = startError(t, error({ profileId: "acp:mine", grantProblem }));
-      for (const part of ["acp:mine", text[locale], t("settings.tabCredentials")])
-        assert.ok(shown.includes(part), shown);
+      for (const part of ["acp:mine", text[locale]]) assert.ok(shown.includes(part), shown);
+      assert.equal(shown.includes(t("settings.tabCredentials")), grantProblem !== "executable-unchecked", shown);
     }
     for (const details of [undefined, null, {}, { grantProblem: "from a newer host" }]) {
       assert.equal(startError(t, error(details)), "as the host says");

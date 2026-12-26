@@ -7,6 +7,8 @@ export const grantProblemKey: Record<CredentialGrantProblem, MessageKey> = {
   missing: "settings.grantMissing",
   keys: "settings.grantKeysChanged",
   executable: "settings.grantDigestMismatch",
+  "executable-unknown": "settings.grantProgramUnknown",
+  "executable-unchecked": "settings.grantProgramUnchecked",
   arguments: "settings.grantArgumentsChanged",
   "arguments-unknown": "settings.grantArgumentsUnknown",
 };
@@ -21,6 +23,9 @@ export function startError(t: Translate, error: unknown): string {
   if (unsafe?.reason === "length") return t("center.unsafeStartLength", params);
   const grant = details as { grantProblem?: CredentialGrantProblem; profileId?: string } | null | undefined;
   const problem = grant?.grantProblem && grantProblemKey[grant.grantProblem];
-  if (problem) return t("center.grantNeeded", { agent: grant.profileId ?? "", reason: t(problem) });
+  if (problem) {
+    const text = grant.grantProblem === "executable-unchecked" ? "center.grantImpossible" : "center.grantNeeded";
+    return t(text, { agent: grant.profileId ?? "", reason: t(problem) });
+  }
   return (error as Error).message;
 }

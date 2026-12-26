@@ -23,10 +23,12 @@ function grantProblem(
   policy: HostConfig,
   envRefs: string[],
 ): CredentialGrantProblem | null {
+  // First, because no approval can help here. Two programs without a digest are not the same one.
+  if (!executableDigest) return "executable-unchecked";
   const grant = policy.profileCredentialGrants[profile.id];
   if (!grant) return "missing";
   if (envRefs.some(ref => !grant.envRefs.includes(ref))) return "keys";
-  // Null on both sides is a program too big for a digest. On one side only, it is not the program that was approved.
+  if (!grant.executableDigest) return "executable-unknown";
   if (grant.executableDigest !== executableDigest) return "executable";
   if (!grant.argumentsDigest) return "arguments-unknown";
   return grant.argumentsDigest === argumentsDigestOf(profile) ? null : "arguments";

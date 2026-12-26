@@ -996,13 +996,25 @@ test("the keys of a custom agent are approved for its program, its arguments and
   assert.equal((await grantCheck("acp:program")).problem, null);
   fakeProgram(bin, "mine", "2");
   assert.equal((await grantCheck("acp:program")).problem, "executable");
-  // One that was approved unseen, and one that can no longer be checked: over 64 MB there is no digest.
+  // One that was approved unseen, one that can no longer be checked, over 256 MB, and one that is not installed.
   await approve("acp:program", { executableDigest: null });
-  assert.equal((await grantCheck("acp:program")).problem, "executable");
+  assert.equal((await grantCheck("acp:program")).problem, "executable-unknown");
   await approve("acp:program");
-  fs.truncateSync(program, 64 * 1024 * 1024 + 1);
+  const approved = fs.readFileSync(program);
+  fs.truncateSync(program, 256 * 1024 * 1024 + 1);
   const big = await grantCheck("acp:program");
-  assert.deepEqual([big.executableDigest, big.problem], [null, "executable"]);
+  assert.deepEqual([big.executableDigest, big.problem], [null, "executable-unchecked"]);
+  fs.rmSync(program);
+  assert.equal((await list({ profileId: "acp:program", refresh: true })).status, "not_installed");
+  const start = { profileId: "acp:program", allowUnverifiedAuth: true };
+  assert.deepEqual(await refused("harness.session.start", start, projectId), [
+    "HARNESS_UNAVAILABLE",
+    `Harness 'Mine' (${program}) is not installed`,
+  ]);
+  // Its approval stays, and holds again when the same program is back.
+  fs.writeFileSync(program, approved, { mode: 0o755 });
+  assert.equal((await grantCheck("acp:program")).problem, null);
+  fs.rmSync(program);
 
   // Who needs no approval gets no answer about one.
   await register("acp:keyless");
@@ -1012,7 +1024,7 @@ test("the keys of a custom agent are approved for its program, its arguments and
     [
       [profileId, null],
       ["acp:digest", "missing"],
-      ["acp:program", "executable"],
+      ["acp:program", "executable-unchecked"],
     ],
   );
 });
