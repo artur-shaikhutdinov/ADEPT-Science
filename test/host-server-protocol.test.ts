@@ -495,7 +495,7 @@ test("a pending harness approval outlives the WebSocket client that sent the tur
       items.map((item: any) => item.payload.approvalId),
       seen.filter(e => e.type === "approval.requested").map(e => e.approvalId),
     );
-    const { approvalId } = items[0].payload;
+    const approvalId = String(items[0].payload.approvalId);
     await observer.request("harness.approval.decide", { projectId: opened.projectId, approvalId, decision: "deny" });
     await waitForCondition(() => seen.some(e => e.type === "turn.completed"));
     assert.deepEqual(

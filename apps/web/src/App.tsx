@@ -841,7 +841,7 @@ function AppInner() {
     (projectId: string, threads: ResearchThread[]) => {
       const running = (threadId: string) => sessionRegistryRef.current.getActiveTurn(projectId, threadId);
       const shown = useAppStore.getState().getSlice(projectId).threads;
-      return withRunningItems(threads, shown, threadId => Boolean(running(threadId))).map(th => {
+      return withRunningItems(threads, shown, threadId => running(threadId)?.turnId).map(th => {
         const turn = running(th.threadId);
         return turn ? { ...th, items: withCard(th.items, turn) } : th;
       });
@@ -861,13 +861,15 @@ function AppInner() {
     [threadsFromHost],
   );
   /**
-   * Ends the turns that this window does not wait for, once the host has their answers. `threads` are as the host has them.
+   * Shows what only the host has of chats with a running turn, and ends the turns that this window does not wait for, once
+   * the host has their answers. `threads` are as the host has them.
    */
   const settleTurns = React.useCallback(
     (projectId: string, threads: ResearchThread[]) => {
       const registry = sessionRegistryRef.current;
       const { getSlice } = useAppStore.getState();
       for (const th of threads) {
+        if (registry.getActiveTurn(projectId, th.threadId)) replaceThread(projectId, th);
         const shown = getSlice(projectId).threads.find(x => x.threadId === th.threadId)?.items ?? [];
         const settled = registry.settle(projectId, th, shown);
         if (settled?.answered) replaceThread(projectId, th);
@@ -1272,8 +1274,8 @@ function AppInner() {
               void refreshApprovals(pid);
               if (payload.type === "TurnCompleted") {
                 const { sessionId, turnId } = payload.data;
-                const turn = sessionRegistryRef.current.findActiveTurnBySession(sessionId);
-                if (turn && !turn.awaited && turn.turnId === turnId) {
+                const turn = sessionRegistryRef.current.findTurn(sessionId, turnId);
+                if (turn && !turn.awaited) {
                   // The host has saved the answer by the time it gets this request.
                   void client
                     .request<ResearchThread>("thread.history", { threadId: turn.threadId }, { projectId: pid })
@@ -1291,6 +1293,22 @@ function AppInner() {
             if (p?.type === "text.delta" && typeof p.text === "string") {
               const turn = sessionRegistryRef.current.addText(p);
               if (turn) changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn));
+            } else if (p?.type === "turn.started") {
+              const pid = activeProjectRef.current;
+              const take = () => pid && sessionRegistryRef.current.startTurn(pid, p);
+              if (pid && take()) {
+                setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+                // The host has saved its message before this event.
+                void client
+                  .request<ResearchThread>("thread.history", { threadId: p.threadId }, { projectId: pid })
+                  .then(saved => {
+                    // A list of chats from before this turn may have come meanwhile, and the turn was dropped with it.
+                    take();
+                    settleTurns(pid, [saved]);
+                  })
+                  // Without a connection, the next subscription tells.
+                  .catch(() => {});
+              }
             }
           } else if (ev.topic === "harness.wire") {
             setWireRecords(prev => [...prev.slice(-150), payload]);
@@ -2028,7 +2046,12 @@ function AppInner() {
         return copy;
       });
     } finally {
-      if (activeTurn.awaited) sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
+      if (activeTurn.awaited) {
+        sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
+        // The host may have started the next one from the queue before its answer came here.
+        const next = sessionRegistryRef.current.getActiveTurn(originProjectId, originThreadId);
+        if (next) changeThreadItems(originProjectId, originThreadId, prev => withCard(prev, next));
+      }
       setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
     }
   };

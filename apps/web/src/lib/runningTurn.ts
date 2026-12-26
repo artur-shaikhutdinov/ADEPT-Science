@@ -1,4 +1,9 @@
-import type { ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
+import {
+  mergeThreadItems,
+  sameThreadItem,
+  type ResearchThread,
+  type ThreadMessageItem,
+} from "../../../../packages/contracts/src/browser.ts";
 
 /** The part of the text of a turn that is known: `text`, and that it begins at the offset `textStart`. */
 export type LiveText = { textStart: number; text: string };
@@ -17,15 +22,18 @@ export function joinText(known: LiveText, text: string, offset = known.textStart
 /** What a chat shows of a running turn. */
 type ShownTurn = { cardId: string; turnId: string; startedAt: number; live: LiveText };
 
+/** An answer that is still being written. */
+const isUnfinished = (it: ThreadMessageItem) => it.status === "thinking" || it.status === "streaming";
+
 const isAnswer = (it: ThreadMessageItem, turnId: string) => it.kind !== "user" && it.turnId === turnId;
 
 /** Whether the chat has the answer of this turn, or an earlier end of it. */
 export const hasAnswer = (items: readonly ThreadMessageItem[], turnId: string) =>
-  items.some(it => isAnswer(it, turnId) && it.status !== "thinking" && it.status !== "streaming");
+  items.some(it => isAnswer(it, turnId) && !isUnfinished(it));
 
 /**
  * The messages with the card of a running turn and its text so far. Without the message that began the turn, this chat does
- * not show it: the user has queued it, for example.
+ * not show it: another client has sent it, for example.
  */
 export function withRunningCard(items: ThreadMessageItem[], turn: ShownTurn, title: string): ThreadMessageItem[] {
   const { cardId, turnId, startedAt, live } = turn;
@@ -52,17 +60,37 @@ export const withLostAnswer = (items: ThreadMessageItem[], turnId: string, error
   });
 
 /**
- * Chats as the host sent them, but with the items of the window where a turn of this window is running. Its answer is
- * saved when it ends, so until then the host does not have the answer so far.
+ * What a window shows of a chat, with what only the host has: a message that was queued or steered, and the answer of a
+ * turn that has ended meanwhile. The card of the running turn stays, for the host does not have its text so far.
  */
+export function withSavedItems(
+  shown: ThreadMessageItem[],
+  saved: ThreadMessageItem[],
+  runningTurnId: string | undefined,
+): ThreadMessageItem[] {
+  const news = saved.filter(it => {
+    const own = shown.find(s => sameThreadItem(s, it));
+    return !own || (isUnfinished(own) && own.turnId !== runningTurnId);
+  });
+  return news.length
+    ? mergeThreadItems(
+        shown,
+        saved,
+        news.map(it => it.id),
+      )
+    : shown;
+}
+
+/** Chats as the host sent them, but where a turn is running, with the items of the window. */
 export const withRunningItems = (
   answer: ResearchThread[],
   shown: ResearchThread[],
-  isRunning: (threadId: string) => boolean,
+  runningTurnId: (threadId: string) => string | undefined,
 ): ResearchThread[] =>
   answer.map(th => {
-    const own = isRunning(th.threadId) ? shown.find(s => s.threadId === th.threadId) : undefined;
-    return own ? { ...th, items: own.items } : th;
+    const turnId = runningTurnId(th.threadId);
+    const own = turnId ? shown.find(s => s.threadId === th.threadId) : undefined;
+    return own ? { ...th, items: withSavedItems(own.items, th.items, turnId) } : th;
   });
 
 /**
@@ -73,7 +101,7 @@ export function savedChange(
   before: ThreadMessageItem[],
   after: ThreadMessageItem[],
 ): { items: ThreadMessageItem[]; changed: string[] } | null {
-  const items = after.filter(it => it.status !== "thinking" && it.status !== "streaming");
+  const items = after.filter(it => !isUnfinished(it));
   const known = new Set(before);
   const changed = items.filter(it => !known.has(it)).map(it => it.id);
   return changed.length ? { items, changed } : null;

@@ -164,6 +164,17 @@ export type StartSessionInput = {
   isBlindReview?: boolean;
 };
 
+/** A turn of a chat that came by queue or steer and has started, for the one who keeps the chats. */
+export type StartedTurn = {
+  threadId: string;
+  turnId: string;
+  /** What the user has written. */
+  prompt: string;
+  mode: EndedTurn["mode"];
+  profile: HarnessProfile;
+  permissionMode: PermissionMode;
+};
+
 /** A turn of a chat that has ended, for the one who keeps the chats. */
 export type EndedTurn = {
   threadId: string;
@@ -467,6 +478,7 @@ export class HarnessManager {
   private readonly onModelsDiscovered: ((profile: HarnessProfile, models: HarnessModelsResult) => void) | null;
   private readonly onLiveTurnCompleted:
     ((info: { profileId: string; model: string | null; accountKey: string }) => void) | null;
+  private readonly onQueuedTurnStarted: ((turn: StartedTurn) => void) | null;
   private readonly onTurnEnded: ((turn: EndedTurn) => void) | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
@@ -488,6 +500,8 @@ export class HarnessManager {
       /** With the profile that the session was started with; another one can have its ID by now. */
       onModelsDiscovered?: (profile: HarnessProfile, models: HarnessModelsResult) => void;
       onLiveTurnCompleted?: (info: { profileId: string; model: string | null; accountKey: string }) => void;
+      /** After the journal has the start of the turn, and before its agent gets the message. */
+      onQueuedTurnStarted?: (turn: StartedTurn) => void;
       /** After the journal has the end of the turn, and before its client gets the answer. */
       onTurnEnded?: (turn: EndedTurn) => void;
     } = {},
@@ -501,6 +515,7 @@ export class HarnessManager {
     this.getPolicy = opts.getPolicy ?? null;
     this.onModelsDiscovered = opts.onModelsDiscovered ?? null;
     this.onLiveTurnCompleted = opts.onLiveTurnCompleted ?? null;
+    this.onQueuedTurnStarted = opts.onQueuedTurnStarted ?? null;
     this.onTurnEnded = opts.onTurnEnded ?? null;
     // Made by the first session, after `wireFile` has looked for links on the way.
     this.wireDir = path.join(project.dir, "streams", "harness");
@@ -1019,12 +1034,21 @@ export class HarnessManager {
     return live;
   }
 
-  async sendTurn(input: SendTurnInput) {
+  /** An agent gets a message once, also if a client repeats its request because it had no answer. */
+  private assertNewTurn(turnId: string | undefined) {
+    if (turnId && this.project.turns.has(turnId)) {
+      throw new ServiceError("INVALID_REQUEST", "This turn was already sent: " + turnId);
+    }
+  }
+
+  /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
+  async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
     const live = this.openSession(input.sessionId);
     if (live.activeTurnId) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Session already has an active turn: " + live.activeTurnId);
     }
+    this.assertNewTurn(input.turnId);
     const policy = this.getPolicy ? this.getPolicy() : null;
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
@@ -1099,6 +1123,15 @@ export class HarnessManager {
       text: new TurnText(),
     };
     live.activeTurn = turn;
+    if (queued && turn.threadId) {
+      const { threadId, mode } = turn;
+      const { profile, permissionMode } = live;
+      try {
+        this.onQueuedTurnStarted?.({ threadId, turnId, prompt: input.prompt, mode, profile, permissionMode });
+      } catch {
+        // The agent gets the message, also if the chat could not be saved.
+      }
+    }
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
       const heldByPlanGate = () =>
@@ -1200,6 +1233,11 @@ export class HarnessManager {
     const emitScrubbedEvent = (ev: NormalizedTurnEvent) => {
       if (ev.type === "text.delta") {
         emitText(textScrubber.push(ev.text));
+        return;
+      }
+      if (ev.type === "turn.started") {
+        const { threadId, startedAt } = turn;
+        this.emitEvent({ ...ev, threadId, profileId: live.profile.id, startedAt });
         return;
       }
       if (ev.type === "tool.result") {
@@ -1556,13 +1594,25 @@ export class HarnessManager {
       this.lowerSession(live, policy.maxPermissionCeiling);
     }
     const next = live.turnQueue.shift()!;
-    void this.sendTurn({ ...next.input, awaitCompletion: false }).catch(() => {});
+    void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(() => {
+      // It has not started. The others do not wait for it.
+      this.drainQueue(live);
+    });
   }
 
   async queueTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
+    this.assertNewTurn(input.turnId);
     if (!live.activeTurnId) {
-      return await this.sendTurn(input);
+      return await this.sendTurn(input, { queued: true });
+    }
+    const { turnId, requestId } = input;
+    const before = live.turnQueue.findIndex(
+      ({ input: given }) => (turnId && given.turnId === turnId) || (requestId && given.requestId === requestId),
+    );
+    if (before >= 0) {
+      const { queueId } = live.turnQueue[before];
+      return { sessionId: live.sessionId, queueId, status: "queued" as const, position: before + 1 };
     }
     const item: QueuedTurnItem & { input: SendTurnInput } = {
       queueId: randomUUID(),
@@ -1591,6 +1641,7 @@ export class HarnessManager {
 
   async steerTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
+    this.assertNewTurn(input.turnId);
     live.steering = true;
     try {
       if (live.activeTurnId) {
@@ -1610,7 +1661,7 @@ export class HarnessManager {
         live.turnQueue.unshift(item);
         return { sessionId: live.sessionId, queueId: item.queueId, status: "queued", position: 1 };
       }
-      return await this.sendTurn(input);
+      return await this.sendTurn(input, { queued: true });
     } finally {
       live.steering = false;
       this.drainQueue(live);

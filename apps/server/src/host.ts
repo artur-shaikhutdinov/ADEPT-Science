@@ -813,6 +813,7 @@ export class HostServer {
           model: info.model,
         });
       },
+      onQueuedTurnStarted: turn => threads.saveMessage(turn),
       onTurnEnded: turn => threads.saveAnswer(turn),
     });
     const terminals = new TerminalManager(project.projectId, resolved);

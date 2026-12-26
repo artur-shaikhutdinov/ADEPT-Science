@@ -26,6 +26,7 @@ export {
   buildHarnessEnv,
   HarnessManager,
   type EndedTurn,
+  type StartedTurn,
   type SendTurnInput,
   type StartSessionInput,
   type WireRecord,
