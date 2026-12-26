@@ -87,7 +87,8 @@ test("host.config.update: a patch, or its fields beside each other, and what it 
       "ok",
     ],
     ["flat", { reviewerHarness: "codex" }, undefined, "ok"],
-    ["flat, null patch", { patch: null, reviewerModelPin: "m1" }, undefined, "ok"],
+    ["flat, a model", { reviewerModelPin: "m1", expectedRevision: null }, undefined, "ok"],
+    ["flat, null patch", { patch: null, reviewerModelPin: "m2" }, undefined, "INVALID_REQUEST"],
     ["no fields", {}, undefined, "ok"],
     ["unknown fields", { patch: { later: 1, meta: { revision: 99 } }, later: 1 }, undefined, "ok"],
     [
@@ -97,8 +98,10 @@ test("host.config.update: a patch, or its fields beside each other, and what it 
       "ok",
     ],
     ["no revision", { patch: {}, expectedRevision: null }, undefined, "ok"],
-    // Such a revision has never been compared.
-    ["a revision that is not a number", { patch: {}, expectedRevision: "99" }, undefined, "ok"],
+    ["a revision that is a text", { patch: {}, expectedRevision: "0" }, undefined, "INVALID_REQUEST"],
+    ["a revision in a list", { patch: {}, expectedRevision: [0] }, undefined, "INVALID_REQUEST"],
+    ["a revision that is a boolean", { patch: {}, expectedRevision: false }, undefined, "INVALID_REQUEST"],
+    ["flat, a revision that is a text", { reviewerModelPin: "m2", expectedRevision: "" }, undefined, "INVALID_REQUEST"],
     ["another revision", { patch: { reviewerHarness: 5 }, expectedRevision: 99 }, undefined, "CONFIG_CONFLICT"],
     [
       "full as the default",
@@ -119,9 +122,12 @@ test("host.config.update: a patch, or its fields beside each other, and what it 
       "INVALID_REQUEST",
     ],
     // `adept config set` sends whatever JSON the user types.
-    ["CLI, a text", { patch: "x" }, undefined, "ok"],
-    ["CLI, a number", { patch: 5 }, undefined, "ok"],
-    ["CLI, a list", { patch: [{ maxPermissionCeiling: "supervised" }] }, undefined, "ok"],
+    ["CLI, a text", { patch: "x" }, undefined, "INVALID_REQUEST"],
+    ["CLI, an empty text", { patch: "" }, undefined, "INVALID_REQUEST"],
+    ["CLI, a number", { patch: 5 }, undefined, "INVALID_REQUEST"],
+    ["CLI, a boolean", { patch: false }, undefined, "INVALID_REQUEST"],
+    ["CLI, null", { patch: null }, undefined, "INVALID_REQUEST"],
+    ["CLI, a list", { patch: [{ maxPermissionCeiling: "supervised" }] }, undefined, "INVALID_REQUEST"],
     ["params that are not an object", "x", undefined, "INVALID_REQUEST"],
   ]);
   const { meta, ...rest } = await send("host.config.get", {});
@@ -159,7 +165,9 @@ test("host.config.update: a WebSocket client learns that it may not, whatever el
     const label = JSON.stringify(patch);
     assert.equal(await overWs("host.config.update", { patch }), "UNAUTHORIZED", label);
     assert.equal(await overWs("host.config.update", patch), "UNAUTHORIZED", `flat ${label}`);
-    assert.equal(await overWs("host.config.update", { patch, expectedRevision: "0" }), "UNAUTHORIZED", label);
+    // Only what is no request at all is refused before.
+    assert.equal(await overWs("host.config.update", { patch, expectedRevision: "0" }), "INVALID_REQUEST", label);
+    assert.equal(await overWs("host.config.update", { patch: [patch] }), "INVALID_REQUEST", label);
   }
   assert.deepEqual(config.config, before);
   assert.equal(await overWs("host.config.update", { patch: { maxPermissionCeiling: "supervised" } }), "ok");
@@ -390,6 +398,11 @@ test("a secret in the wrong field or of the wrong type is not repeated in the an
     ["host.config.update", { patch: { defaultPermissionMode: secret } }],
     ["host.config.update", { patch: { languages: { ui: secret } } }],
     ["host.config.update", { patch: { profileModelDefaults: { [secret]: secret } } }],
+    ["host.config.update", { patch: secret }],
+    ["host.config.update", { patch: [secret, { [secret]: secret }] }],
+    ["host.config.update", { patch: {}, expectedRevision: secret }],
+    ["host.config.update", { patch: {}, expectedRevision: { [secret]: secret } }],
+    ["host.config.update", { [secret]: secret, expectedRevision: secret }],
     ["host.config.update", grants(secret)],
     ["host.config.update", grants({ [KEY]: secret })],
     ["host.config.update", grants({ [secret]: { ...grant, envRefs: 5 } })],

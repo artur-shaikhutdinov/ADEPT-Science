@@ -668,18 +668,21 @@ export const rpcMethods = {
   }),
   "journal.unsubscribe": unsubscribe,
   "host.config.get": returns<HostConfig>()({ params: z.object({}), errors: [] }),
-  /** The fields of the patch may also come flat, beside each other; the types only offer `patch`. */
+  /** Without a `patch` its fields may also come flat, beside each other; the types only offer `patch`. */
   "host.config.update": returns<HostConfig>()({
     params: z.object({
       /**
-       * Not checked here. The host checks it together with the saved settings, and only after the question who may change
-       * them: a WebSocket client that raises the ceiling or approves keys gets UNAUTHORIZED, whatever else is wrong.
+       * Its fields are not checked here. The host checks them together with the saved settings, and only after the question
+       * who may change them: a WebSocket client that raises the ceiling or approves keys gets UNAUTHORIZED, whatever else
+       * is wrong in the patch.
        */
-      patch: z.custom<HostConfigPatch>(),
-      /** The revision that the user saw: another one is a CONFIG_CONFLICT. One that is not a number is not compared. */
-      expectedRevision: optional(z.number()).catch(undefined),
+      patch: z.custom<HostConfigPatch>(value => typeof value === "object" && value !== null && !Array.isArray(value), {
+        error: "patch must be an object",
+      }),
+      /** The revision that the user saw: another one is a CONFIG_CONFLICT. Without one nothing is compared. */
+      expectedRevision: optional(z.number({ error: "expectedRevision must be a number" })),
     }),
-    normalize: fields => ({ ...fields, patch: fields.patch ?? fields }),
+    normalize: fields => ({ ...fields, patch: fields.patch === undefined ? fields : fields.patch }),
     errors: ["CONFIG_CONFLICT", "SANDBOX_DENIED"],
   }),
   /** Takes over what an older window kept in its browser storage, once. */
