@@ -1,13 +1,13 @@
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig } from "../../contracts/src/index.ts";
 import type { KeychainBackend } from "./keychain.ts";
 import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
-import { spawnHarnessProcess } from "./transports/types.ts";
+import { spawnHarnessProcess, stopHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
 import { arrayOrNull, field, isRecord, textOf } from "./json-field.ts";
 
@@ -57,16 +57,12 @@ function defaultOnly(
   };
 }
 
-function killTree(pid: number | undefined) {
-  if (!pid) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // The process may already have exited.
-    }
+/** Ends the agent that was asked. The caller goes on only then, but its answer counts even if the agent cannot be ended. */
+async function endProbe(child: ChildProcess): Promise<void> {
+  try {
+    await stopHarnessProcess(child);
+  } catch (err) {
+    console.error(`The agent of a model probe (${child.pid}) could not be ended: ${(err as Error).message}`);
   }
 }
 
@@ -128,8 +124,7 @@ async function queryCodexAppServerModels(
       settled = true;
       clearTimeout(timer);
       rl.close();
-      killTree(child.pid);
-      resolve(res);
+      void endProbe(child).then(() => resolve(res));
     };
     const timer = setTimeout(() => finish(null), 5000);
     const send = (pkt: unknown) => {
@@ -140,6 +135,8 @@ async function queryCodexAppServerModels(
       }
     };
     child.on("error", () => finish(null));
+    // An agent can close its input early. The timeout or the close handler finishes it.
+    child.stdin?.on("error", () => {});
     child.on("close", () => finish(null));
     rl.on("line", line => {
       try {
@@ -193,16 +190,57 @@ async function queryCodexAppServerModels(
   });
 }
 
-function queryOpenCodeModels(executable: string, env: NodeJS.ProcessEnv): DiscoveredModel[] | null {
-  const res = spawnSync(executable, ["models"], {
-    encoding: "utf8",
-    timeout: 8000,
-    env,
-    windowsHide: true,
+/** More than any list of models. */
+const MAX_MODEL_LIST = 1024 * 1024;
+
+/** What an agent prints, or null if this is not all: it failed, printed too much, or did not end in time. */
+async function outputOf(
+  executable: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<string | null> {
+  let child: ChildProcess;
+  try {
+    child = spawnHarnessProcess(executable, args, cwd, env);
+  } catch {
+    // It cannot be started safely. The start of a session says why.
+    return null;
+  }
+  return await new Promise<string | null>(resolve => {
+    let output = "";
+    let settled = false;
+    const finish = (res: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void endProbe(child).then(() => resolve(res));
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    child.on("error", () => finish(null));
+    child.on("close", code => finish(code === 0 ? output : null));
+    child.stdin?.on("error", () => {});
+    child.stdin?.end();
+    child.stderr?.resume();
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      if (output.length > MAX_MODEL_LIST) finish(null);
+    });
   });
-  if (res.status !== 0 || !res.stdout) return null;
-  const lines = res.stdout
+}
+
+async function queryOpenCodeModels(
+  executable: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<DiscoveredModel[] | null> {
+  const output = await outputOf(executable, ["models"], cwd, env, 8000);
+  if (!output) return null;
+  const lines = output
     .split(/\r?\n/)
+    // After the last line break: nothing, or the beginning of a name.
+    .slice(0, -1)
     .map(l => l.trim())
     .filter(l => l && !l.startsWith("#") && /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l));
   if (lines.length === 0) return null;
@@ -331,8 +369,7 @@ async function queryAcpModels(
       settled = true;
       clearTimeout(timer);
       rl.close();
-      killTree(child.pid);
-      resolve(res);
+      void endProbe(child).then(() => resolve(res));
     };
     const effectiveTimeout = Math.max(250, timeoutMs);
     const timer = setTimeout(
@@ -356,6 +393,8 @@ async function queryAcpModels(
     child.on("error", err =>
       finish(defaultOnly(profile, "default_only", `Failed to launch ${profile.name}: ${err.message}`)),
     );
+    // An agent can close its input early. The timeout or the close handler finishes it.
+    child.stdin?.on("error", () => {});
     child.on("close", () =>
       finish(defaultOnly(profile, "default_only", stderrBuf.trim() ? stderrBuf.trim().slice(0, 240) : undefined)),
     );
@@ -485,7 +524,7 @@ export async function discoverHarnessModels(
   }
 
   if (profile.id === "opencode") {
-    const oc = queryOpenCodeModels(execPath, env);
+    const oc = await queryOpenCodeModels(execPath, cwd, env);
     if (oc && oc.length > 1) {
       return enrichWithHealth({ profileId: profile.id, status: "live", models: oc });
     }
