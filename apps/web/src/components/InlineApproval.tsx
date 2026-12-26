@@ -39,8 +39,9 @@ export const ApprovalRecord = React.memo(
     const decision = a.decision ?? "revoked";
     const allowed = decision === "allow-once" || decision === "allow-session";
     const when = formatTime(a.decidedAt, locale);
-    // The journal has a name for each event. Nobody made this decision, so it must not look like a click of the user.
-    const by = a.automatic ? undefined : a.decidedBy;
+    // The journal has a name for each event. The host made this decision (only the host revokes), so it must not look like a
+    // click of the user.
+    const by = a.automatic || decision === "revoked" ? undefined : a.decidedBy;
     return (
       <div
         className={`approval-record ${allowed ? "allowed" : "refused"}`}

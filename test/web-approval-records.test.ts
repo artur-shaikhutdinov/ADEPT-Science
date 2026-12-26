@@ -80,7 +80,7 @@ test("several automatic answers are one closed button that says how many it open
   assert.match(chat([answer("a1", mode)]), /<strong>Allowed by the mode full<\/strong>/);
 });
 
-test("only a decision of the user has a name: an automatic answer has its time alone", () => {
+test("only a decision of the user has a name: an automatic answer or a revoked request has its time alone", () => {
   const time = (locale: Locale) => new Date("2026-12-21T10:00:00.000Z").toLocaleTimeString(locale);
   for (const locale of ["en", "ru"] as const) {
     for (const automatic of ["session", "full"] as const) {
@@ -98,6 +98,9 @@ test("only a decision of the user has a name: an automatic answer has its time a
       }
       assert.equal(count(chat([answer("a1", { automatic, decidedAt: undefined })], locale), "muted mono"), 0);
     }
+    const revoked = chat([answer("a1", { decision: "revoked", automatic: undefined, reason: "Turn ended" })], locale);
+    assert.equal(count(revoked, "alice"), 0, revoked);
+    assert.equal(count(revoked, `<span class="muted mono">${time(locale)}</span>`), 1, revoked);
     // Also with the words of the host as the reason, and in an older journal, which does not say who answered.
     const user = chat([answer("a1", { automatic: undefined })], locale);
     assert.ok(user.includes(`alice · ${time(locale)}`), user);
