@@ -297,11 +297,9 @@ export class ScriptSupervisor {
         },
       });
       if (ownFolder && rtState) {
-        this.writeStateFile(attemptId, {
-          ...rtState,
-          state: "unknown",
-          finishedAt: new Date().toISOString(),
-        });
+        // Without `process` and `proof`, as at the end of a run: the PID may already belong to another program.
+        const { process: _process, proof: _proof, ...rest } = rtState;
+        this.writeStateFile(attemptId, { ...rest, state: "unknown", finishedAt: new Date().toISOString() });
       }
       markedUnknown.push(attemptId);
     }

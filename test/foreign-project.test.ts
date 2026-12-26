@@ -271,6 +271,10 @@ test("a state file ends no process that this host did not start in this project"
   const exited = once(child, "exit");
   assert.deepEqual(reconcile(key), ["own"]);
   await exited;
+  // From now on the PID can belong to another program, so nothing about the process stays.
+  const { finishedAt, ...state } = JSON.parse(fs.readFileSync(path.join(attempts, "own", "state.json"), "utf8"));
+  assert.ok(Date.parse(finishedAt));
+  assert.deepEqual(state, { attemptId: "own", state: "unknown", pid: claim.pid });
 });
 
 test("a copy of a project does not end the run of the original", async t => {
