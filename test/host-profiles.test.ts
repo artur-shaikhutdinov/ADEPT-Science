@@ -992,6 +992,13 @@ test("the keys of a custom agent are approved for its program, its arguments and
   assert.equal((await grantCheck("acp:program")).problem, null);
   fakeProgram(bin, "mine", "2");
   assert.equal((await grantCheck("acp:program")).problem, "executable");
+  // One that was approved unseen, and one that can no longer be checked: over 64 MB there is no digest.
+  await approve("acp:program", { executableDigest: null });
+  assert.equal((await grantCheck("acp:program")).problem, "executable");
+  await approve("acp:program");
+  fs.truncateSync(program, 64 * 1024 * 1024 + 1);
+  const big = await grantCheck("acp:program");
+  assert.deepEqual([big.executableDigest, big.problem], [null, "executable"]);
 
   // Who needs no approval gets no answer about one.
   await register("acp:keyless");

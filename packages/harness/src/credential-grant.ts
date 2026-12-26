@@ -26,7 +26,8 @@ function grantProblem(
   const grant = policy.profileCredentialGrants[profile.id];
   if (!grant) return "missing";
   if (envRefs.some(ref => !grant.envRefs.includes(ref))) return "keys";
-  if (grant.executableDigest && executableDigest && grant.executableDigest !== executableDigest) return "executable";
+  // Null on both sides is a program too big for a digest. On one side only, it is not the program that was approved.
+  if (grant.executableDigest !== executableDigest) return "executable";
   if (!grant.argumentsDigest) return "arguments-unknown";
   return grant.argumentsDigest === argumentsDigestOf(profile) ? null : "arguments";
 }
