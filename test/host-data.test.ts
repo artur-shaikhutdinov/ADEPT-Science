@@ -7,6 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
+import { digest } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { dataHost, seedDataset } from "./data-fixture.ts";
 
@@ -201,6 +203,80 @@ test("an upload over WebSocket: the request ID gets into the journal, and a repe
     valid: 4,
     excluded: 0,
   });
+});
+
+test("data.export: it writes the table and its provenance or neither, and never over a file of the user", async t => {
+  let source = {};
+  const { ipc, base, project } = await dataHost(t, p => {
+    source = seedDataset(p, "d", XY, CSV);
+  });
+  const folder = path.join(base, "out");
+  fs.mkdirSync(folder);
+  const dest = path.join(folder, "rows.csv");
+  const beside = dest + ".provenance.json";
+  const files = () =>
+    Object.fromEntries(fs.readdirSync(folder).map(name => [name, fs.readFileSync(path.join(folder, name), "utf8")]));
+  const empty = () => {
+    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
+  };
+  const inTheWay = (file: string) => ["INVALID_REQUEST", `File exists: ${path.basename(file)}`];
+  // What the window shows for such an answer, which comes to it through Electron.
+  const shown = ([, message]: string[]) =>
+    exportErrorText(
+      (key, params) => `${key} ${JSON.stringify(params)}`,
+      new Error("Error invoking remote method 'desktop:dataset': Error: " + message),
+    );
+
+  for (const taken of [[beside], [dest], [dest, beside]]) {
+    for (const file of taken) fs.writeFileSync(file, "of the user");
+    const before = files();
+    const answer = await ipc.refused("data.export", { source, dest });
+    assert.deepEqual(files(), before, String(taken));
+    assert.deepEqual(answer, inTheWay(taken[0]), String(taken));
+    assert.equal(shown(answer), `data.exportFileExists {"file":"${path.basename(taken[0])}"}`);
+    empty();
+  }
+  assert.match(shown(await ipc.refused("data.export", { source })), /Local output required$/);
+  // The raw bytes have no provenance file, so one that is there does not matter.
+  fs.writeFileSync(beside, "of the user");
+  await ipc.call("data.export", { source, dest, rawBytes: true });
+  assert.deepEqual(files(), { "rows.csv": CSV, "rows.csv.provenance.json": "of the user" });
+  assert.deepEqual(await ipc.refused("data.export", { source, dest, rawBytes: true }), inTheWay(dest));
+  empty();
+
+  // A file that the user makes while the export works, just before the first file gets its name. The second time in a
+  // folder without hard links, as on a USB stick with exFAT.
+  const { link } = fs.promises;
+  for (const links of [true, false]) {
+    let made = "";
+    const mock = t.mock.method(fs.promises, "link", async (from: string, to: string) => {
+      if (made) fs.writeFileSync(made, "of the user");
+      made = "";
+      if (!links) throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" });
+      return link(from, to);
+    });
+    for (const [file, params] of [
+      [dest, {}],
+      [beside, {}],
+      [dest, { rawBytes: true }],
+    ] as const) {
+      made = file;
+      const answer = await ipc.refused("data.export", { source, dest, ...params });
+      assert.deepEqual(files(), { [path.basename(file)]: "of the user" });
+      assert.deepEqual(answer, inTheWay(file));
+      empty();
+    }
+    await ipc.call("data.export", { source, dest });
+    assert.deepEqual(Object.keys(files()), ["rows.csv", "rows.csv.provenance.json"]);
+    empty();
+    mock.mock.restore();
+  }
+
+  assert.deepEqual(await ipc.call("data.export", { source, dest }), { rows: 4 });
+  const { [path.basename(dest)]: rows, [path.basename(beside)]: provenance, ...others } = files();
+  assert.deepEqual([rows.split("\r\n").slice(0, 2), others], [["x [s],y [m]", "1.0,2.0"], {}]);
+  assert.deepEqual(JSON.parse(provenance), { source, sha: digest(rows), rows: 4, query: { source } });
+  assert.equal(project.events.length, 1);
 });
 
 test("science.calibration.run: the request ID names the attempt and its events, and a repeat is refused", async t => {

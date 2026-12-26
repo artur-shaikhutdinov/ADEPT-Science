@@ -87,6 +87,28 @@ async function copy(src: string, dest: string) {
   await fp.mkdir(path.dirname(dest), { recursive: true });
   return hash(src, dest);
 }
+// exportErrorText() in the window reads the name from this message.
+const inTheWay = (file: string) => invalid("File exists: " + path.basename(file));
+/** Removes a file that the host has made itself. If that fails, the result of the command is still the one to report. */
+const discard = (file: string) => fp.rm(file, { force: true }).catch(() => {});
+/**
+ * Gives finished files their names, all of them or none. A name that is taken is refused: a rename would replace that
+ * file. Each pair is the temporary file, which stays, and the name.
+ */
+async function placeNew(files: [temp: string, dest: string][]) {
+  const placed: string[] = [];
+  try {
+    for (const [temp, dest] of files) {
+      // Not every file system has hard links, for example exFAT.
+      await fp.link(temp, dest).catch(() => fp.copyFile(temp, dest, fs.constants.COPYFILE_EXCL));
+      placed.push(dest);
+    }
+  } catch (error) {
+    for (const file of placed) await discard(file);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") inTheWay(files[placed.length][1]);
+    throw error;
+  }
+}
 export async function publish(p: Project, src: string, packaged = true) {
   const tmp = path.join(p.dir, uid() + ".part");
   try {
@@ -464,12 +486,16 @@ export async function dataRpc(
   if (method === "data.export") {
     if (!local || !q.dest) invalid("Local output required");
     const dest = path.resolve(q.dest);
-    if (fs.existsSync(dest)) invalid("Destination exists");
-    if (q.rawBytes === true) {
-      if (Array.isArray(args.file)) {
-        const temp = dest + "." + uid() + ".tmp";
-        const digest = createHash("sha256");
-        try {
+    const raw = q.rawBytes === true;
+    const provenance = dest + ".provenance.json";
+    for (const file of raw ? [dest] : [dest, provenance]) if (fs.existsSync(file)) inTheWay(file);
+    const temp = dest + "." + uid() + ".tmp";
+    const provenanceTemp = temp + ".json";
+    try {
+      if (raw) {
+        let sha: string;
+        if (Array.isArray(args.file)) {
+          const digest = createHash("sha256");
           const stream = await fp.open(temp, "wx");
           try {
             for (const part of args.file)
@@ -481,32 +507,29 @@ export async function dataRpc(
           } finally {
             await stream.close();
           }
-          await fp.rename(temp, dest);
-          return { digest: digest.digest("hex") };
-        } finally {
-          await fp.rm(temp, { force: true });
+          sha = digest.digest("hex");
+        } else {
+          sha = await copy(args.file, temp);
+          if (sha !== d.digest) invalid("Changed during export");
         }
+        await placeNew([[temp, dest]]);
+        return { digest: sha };
       }
-      const sha = await copy(args.file, dest);
-      if (sha !== d.digest) {
-        await fp.unlink(dest);
-        invalid("Changed during export");
-      }
-      return { digest: sha };
-    }
-    const temp = dest + "." + uid() + ".tmp";
-    try {
       const result = await run<{ rows: number }>(p, { ...args, query: q, action: method, out: temp });
       const sha = await hash(temp);
-      await fp.rename(temp, dest);
-      fs.writeFileSync(
-        dest + ".provenance.json",
+      await fp.writeFile(
+        provenanceTemp,
         JSON.stringify({ source: q.source, sha, rows: result.rows, query: { ...q, dest: undefined } }),
         { flag: "wx" },
       );
+      // The provenance first: if the host ends between the two, no table is left that looks complete without it.
+      await placeNew([
+        [provenanceTemp, provenance],
+        [temp, dest],
+      ]);
       return result;
     } finally {
-      await fp.rm(temp, { force: true });
+      for (const file of [temp, provenanceTemp]) await discard(file);
     }
   }
   return run(p, { ...args, query: q, action: method });

@@ -788,6 +788,7 @@
   "data.artifactMismatch": "Артефакт не совпадает со своим размером или SHA-256",
   "data.exportNeedsDesktop": "Для потокового экспорта откройте Desktop",
   "data.exportTableNeedsDesktop": "Экспорт полной таблицы доступен в Desktop",
+  "data.exportFileExists": "Экспорт не выполнен: в папке уже есть файл «{file}». Выберите другое имя.",
   "data.addFilter": "Фильтр",
   "data.statistics": "Статистика",
   "data.statVariable": "Величина",

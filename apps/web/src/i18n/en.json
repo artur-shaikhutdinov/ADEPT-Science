@@ -788,6 +788,7 @@
   "data.artifactMismatch": "The artifact does not match its size or SHA-256",
   "data.exportNeedsDesktop": "Use Desktop for streaming export",
   "data.exportTableNeedsDesktop": "Use Desktop to export the full table",
+  "data.exportFileExists": "Nothing was exported: the folder already has a file \"{file}\". Choose a new name.",
   "data.addFilter": "Filter",
   "data.statistics": "Statistics",
   "data.statVariable": "Variable",
