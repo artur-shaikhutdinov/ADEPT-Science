@@ -138,6 +138,7 @@
   "notice.openProjectPrompt": "Enter absolute path to project directory:",
   "notice.projectTooNew": "“{name}” was saved by a newer version of ADEPT Science. Update ADEPT Science to open it. The project was not changed.",
   "notice.projectHasLink": "“{name}” was not opened: {link} is a link, and a link in the project data can lead out of the project. Put the real file or folder in its place, or delete the link. The project was not changed.",
+  "notice.projectBusy": "The project was not closed, because something is still running in it: a script, an agent, a data operation or the making of a PDF. Wait until it ends or cancel it, then close the project.",
   "picker.favorites": "Favorites",
   "picker.searchPlaceholder": "Search models…",
   "picker.reasoning": "Reasoning",

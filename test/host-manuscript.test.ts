@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { snapshotInput, storeSnapshot } from "../apps/server/src/comparisonSnapshot.ts";
 import { digest } from "../packages/contracts/src/index.ts";
 import type { Project } from "../packages/storage/src/index.ts";
@@ -460,4 +461,110 @@ test("a document reads the other open projects that it links to, also for its PD
     unresolved,
   );
   assert.deepEqual(compiled, []);
+});
+
+/** A running `method` for the manuscript `m`. `work` is what the engine does; it gets the end of `finish()` as a promise. */
+async function heldRun(host: Host, method: string, work: (signal: AbortSignal, finish: Promise<void>) => unknown) {
+  const { doc } = await cited(host);
+  const dest = path.join(host.base, "paper");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  engine.work = () => {
+    started.resolve();
+    return work(compiled.at(-1)!.signal, finish.promise);
+  };
+  const run = host.ipc.call(method, { ...doc, dest, includePdf: true }, { requestId: "export" });
+  // Kept for later, so that a failure before the end of the test is not an unhandled rejection.
+  run.catch(() => {});
+  await Promise.race([started.promise, run]);
+  return { run, dest, finish: finish.resolve };
+}
+
+const aborted = (signal: AbortSignal) =>
+  new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
+const publications = (project: Project) => project.events.filter(e => e.type === "PublicationExported").length;
+
+for (const method of ["tex.compile", "manuscript.export"]) {
+  test(`${method}: its project stays open and the host does not stop until TeX has ended`, async t => {
+    t.after(() => ((engine.work = () => {}), (compiled.length = 0)));
+    const host = await dataHost(t);
+    const { ipc, ws, project } = host;
+    const { run, dest, finish } = await heldRun(host, method, (_, finished) => finished);
+    for (const { name, refused } of [ipc, ws]) {
+      assert.equal((await refused("host.projects.close"))[0], "ATTEMPT_ACTIVE", name);
+      assert.equal((await refused("host.shutdown"))[0], "ATTEMPT_ACTIVE", name);
+    }
+    assert.equal(compiled.at(-1)!.signal.aborted, false);
+    finish();
+    await run;
+    const exported = method === "manuscript.export";
+    assert.equal(fs.existsSync(dest), exported);
+    assert.equal(publications(project), exported ? 1 : 0);
+
+    // A run that fails does not hold the project either.
+    engine.work = () => Promise.reject(new Error("TeX failed"));
+    const doc = await ipc.call("manuscript.document.get", { manuscriptId: "m" });
+    const params = { manuscriptId: "m", expectedRevision: doc.revision, baseDigest: doc.baseDigest };
+    assert.deepEqual(await ipc.refused("tex.compile", params), ["SERVICE_ERROR", "TeX failed"]);
+    assert.deepEqual(await ipc.call("host.projects.close"), { closed: project.projectId });
+  });
+}
+
+test("a cancel that comes when TeX has already ended still leaves no folder", async t => {
+  t.after(() => ((engine.work = () => {}), (compiled.length = 0)));
+  const host = await dataHost(t);
+  const { run, dest } = await heldRun(host, "manuscript.export", aborted);
+  assert.deepEqual(await host.ws.call("tex.cancel"), { cancelled: true });
+  await assert.rejects(run, /TeX cancelled/);
+  assert.equal(fs.existsSync(dest), false);
+  assert.equal(publications(host.project), 0);
+});
+
+const ends = {
+  "fails at the cancel": (signal: AbortSignal) =>
+    aborted(signal).then(() => Promise.reject(new Error("TeX cancelled"))),
+  "has just ended": aborted,
+  "takes a moment to end": (signal: AbortSignal) => aborted(signal).then(() => pause(300)),
+  "does not end": () => new Promise(() => {}),
+};
+for (const [how, work] of Object.entries(ends)) {
+  test(`close() cancels a TeX run that ${how}, and nothing is exported`, { timeout: 20_000 }, async t => {
+    t.after(() => ((engine.work = () => {}), (compiled.length = 0)));
+    const host = await dataHost(t);
+    const { server, project } = host;
+    const { dest } = await heldRun(host, "manuscript.export", work);
+    let ended = false;
+    void server["projects"].get(project.projectId)!.texRun!.ended.then(() => (ended = true));
+    const started = performance.now();
+    await server.close();
+    const elapsed = performance.now() - started;
+    assert.equal(compiled.at(-1)!.signal.aborted, true);
+    const stuck = how === "does not end";
+    assert.equal(ended, !stuck, "close() waits for the end, but not for ever");
+    assert.ok(stuck ? elapsed > 4900 && elapsed < 9500 : elapsed < 4000, `close() took ${Math.round(elapsed)} ms`);
+    await pause(100);
+    assert.equal(fs.existsSync(dest), false);
+    assert.equal(publications(project), 0);
+  });
+}
+
+test("a TeX run that starts while its project closes leaves no folder, also if the project is open again", async t => {
+  t.after(() => ((engine.work = () => {}), (compiled.length = 0)));
+  for (const reopen of [false, true]) {
+    const host = await dataHost(t);
+    const { ipc, server, project, root } = host;
+    // Closing the agents can take seconds.
+    const agents = Promise.withResolvers<void>();
+    const { harness } = server.openProject(root);
+    const closeAll = harness.closeAll.bind(harness);
+    harness.closeAll = () => agents.promise.then(closeAll);
+    const closing = server.closeProject(project.projectId);
+    const { run, dest, finish } = await heldRun(host, "manuscript.export", (_, finished) => finished);
+    agents.resolve();
+    await closing;
+    if (reopen) await ipc.call("host.projects.open", { root });
+    finish();
+    await assert.rejects(run, (err: { failure: { code: string } }) => err.failure.code === "PROJECT_NOT_OPEN");
+    assert.equal(fs.existsSync(dest), false);
+  }
 });
