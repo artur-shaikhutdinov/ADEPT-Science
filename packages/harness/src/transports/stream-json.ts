@@ -13,6 +13,7 @@ import {
   type TurnRunResult,
 } from "./types.ts";
 import { readAgentLines } from "./agent-lines.ts";
+import { batchFileCommand, isBatchFile } from "./batch-file.ts";
 import { arrayOrNull, field, textOf } from "../json-field.ts";
 
 // What this transport reads from a stream-json CLI (Claude Code, Cursor): one JSON packet per stdout line. The shapes
@@ -23,6 +24,10 @@ import { arrayOrNull, field, textOf } from "../json-field.ts";
 // - Text: `delta.text`, `event.delta.text`, or for `type: "assistant"` the `text` of each `message.content` entry;
 //   a `type: "result"` packet's `result` is the text when no other text came.
 // - Token counts: `usage.input_tokens` (else `inputTokens`), and so on for output and total.
+//
+// The prompt goes to the CLI over stdin, up to its end, as UTF-8. Both CLIs read it there in print mode if no argument is a
+// prompt. As an argument it would be read by others first: by cmd.exe, if the CLI is a .cmd file on Windows, and by the CLI
+// itself as an option, if it starts with a dash. It would also stand in the list of processes.
 
 /** Token counts from a stream-json usage object; a count that is not a number is left out. */
 function streamJsonUsage(usage: unknown): TokenUsage {
@@ -58,6 +63,8 @@ export class StreamJsonTransport implements HarnessTransportHandle {
     _options?: TransportStartOptions,
   ): Promise<TransportStartResult> {
     this.cwd = cwd;
+    // The process starts with the first turn, but a model name or an argument that it cannot get is refused now.
+    if (isBatchFile(this.executable)) batchFileCommand(this.executable, this.argsFor(model));
     return {
       remoteSessionId: "stream-" + randomUUID(),
       requestedModel: model,
@@ -67,13 +74,18 @@ export class StreamJsonTransport implements HarnessTransportHandle {
     };
   }
 
+  private argsFor(model: string | null): string[] {
+    return [...this.baseArgs, ...(model ? ["--model", model] : [])];
+  }
+
   async runTurn(opts: TurnRunOptions): Promise<TurnRunResult> {
     this.cancelled = false;
     opts.onEvent({ type: "turn.started", sessionId: opts.sessionId, turnId: opts.turnId });
-    const args = [...this.baseArgs, ...(opts.model ? ["--model", opts.model] : []), opts.prompt];
-    const child = spawnHarnessProcess(this.executable, args, this.cwd, this.env);
+    const child = spawnHarnessProcess(this.executable, this.argsFor(opts.model), this.cwd, this.env);
     this.activeChild = child;
-    child.stdin?.end();
+    // An agent that ends before it has read the prompt closes the pipe. Its exit code and output say what happened.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(opts.prompt, "utf8");
 
     let text = "";
     let usage: TokenUsage | undefined;

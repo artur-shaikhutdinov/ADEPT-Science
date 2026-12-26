@@ -344,6 +344,14 @@ export type Failure = {
   details?: unknown;
 };
 
+/** `details.unsafeStart` of HARNESS_UNAVAILABLE: why an agent that is a batch file on Windows was not started. */
+export type UnsafeStart = {
+  reason: "argument" | "path" | "length";
+  /** What cannot be passed. The argument itself is left out, since it can hold a key. */
+  character?: string;
+  executable: string;
+};
+
 export class ServiceError extends Error {
   readonly failure: Failure;
   constructor(code: FailureCode, message: string, details?: unknown) {

@@ -37,10 +37,11 @@ await once(test, "data");
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 1000);
 const out = m => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
-if (process.argv.includes("--print")) out({ type: "assistant", message: { content: [{ text: "started" }] } });
+const print = process.argv.includes("--print");
+if (print) out({ type: "assistant", message: { content: [{ text: "started" }] } });
 createInterface({ input: process.stdin }).on("line", line => {
+  if (print || silent) return;
   const { id, method, params } = JSON.parse(line);
-  if (silent) return;
   if (method === "session/new") out({ id, result: { sessionId: "s", models: { currentModelId: "first" } } });
   else if (method === "thread/start") out({ id, result: { thread: { id: "t" } } });
   else if (method === "session/prompt") {

@@ -63,6 +63,7 @@ import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
 import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
+import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import {
@@ -1678,7 +1679,7 @@ function AppInner() {
       }
     } catch (err) {
       setNotice("");
-      setAlert((err as Error).message, originProjectId);
+      setAlert(startError(t, err), originProjectId);
     } finally {
       setBusy(false);
     }
@@ -1978,7 +1979,7 @@ function AppInner() {
       if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
         sessionRegistryRef.current.deleteSession(sessionKey);
       }
-      const msg = (err as Error).message;
+      const msg = startError(t, err);
       const elapsedMs = Date.now() - startedAt;
       setAlert(msg, originProjectId);
       persistThreadItems(originProjectId, originThreadId, prev => {
@@ -2577,13 +2578,13 @@ function AppInner() {
           if (res?.diagnostic) showDiagnostic(profileId, res.diagnostic);
         })
         .catch(err => {
-          setAlert((err as Error).message, pid);
+          setAlert(startError(t, err), pid);
           // A probe without an answer is recorded too.
           handleRefreshDiagnostics();
         })
         .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
     },
-    [setAlert, handleRefreshDiagnostics],
+    [setAlert, handleRefreshDiagnostics, t],
   );
 
   const handleResetModelHealth = React.useCallback(

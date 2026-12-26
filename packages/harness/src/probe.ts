@@ -11,6 +11,7 @@ import type {
   HarnessProfile,
   HarnessTransportKind,
 } from "../../contracts/src/index.ts";
+import { batchFileCommand, isBatchFile } from "./transports/batch-file.ts";
 
 export type ProbeEnv = {
   env?: NodeJS.ProcessEnv;
@@ -111,18 +112,19 @@ function readVersion(binPath: string): { ok: boolean; version: string | null } {
     const out = (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0] || null;
     return { ok: r.status === 0, version: out };
   }
-  const useCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(binPath);
-  const r = useCmd
-    ? spawnSync("cmd.exe", ["/d", "/c", binPath, "--version"], {
-        encoding: "utf8",
-        timeout: 5000,
-        windowsHide: true,
-      })
-    : spawnSync(binPath, ["--version"], {
-        encoding: "utf8",
-        timeout: 5000,
-        windowsHide: true,
-      });
+  let start: { command: string; args: string[]; windowsVerbatimArguments?: boolean };
+  try {
+    start = isBatchFile(binPath) ? batchFileCommand(binPath, ["--version"]) : { command: binPath, args: ["--version"] };
+  } catch {
+    // Its path cannot be passed safely. The start of a session says why.
+    return { ok: false, version: null };
+  }
+  const r = spawnSync(start.command, start.args, {
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+    windowsVerbatimArguments: start.windowsVerbatimArguments,
+  });
   if (r.error) return { ok: false, version: null };
   const firstLine = (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0]?.trim() || null;
   return { ok: r.status === 0 || Boolean(firstLine), version: firstLine };

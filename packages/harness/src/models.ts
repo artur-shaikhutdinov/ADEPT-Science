@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig } from "../../contracts/src/index.ts";
 import type { KeychainBackend } from "./keychain.ts";
@@ -111,7 +111,13 @@ async function queryCodexAppServerModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): Promise<DiscoveredModel[] | null> {
-  const child = spawnHarnessProcess(executable, ["app-server"], cwd, env);
+  let child: ChildProcess;
+  try {
+    child = spawnHarnessProcess(executable, ["app-server"], cwd, env);
+  } catch {
+    // It cannot be started safely. The start of a session says why.
+    return null;
+  }
   const rl = createInterface({ input: child.stdout! });
   child.stderr?.resume();
 
@@ -306,7 +312,12 @@ async function queryAcpModels(
   env: NodeJS.ProcessEnv,
   timeoutMs = 25_000,
 ): Promise<HarnessModelsResult> {
-  const child = spawnHarnessProcess(executable, args, cwd, env);
+  let child: ChildProcess;
+  try {
+    child = spawnHarnessProcess(executable, args, cwd, env);
+  } catch (err) {
+    return defaultOnly(profile, "default_only", (err as Error).message);
+  }
   const rl = createInterface({ input: child.stdout! });
   let stderrBuf = "";
   child.stderr?.on("data", chunk => {
