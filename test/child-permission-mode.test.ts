@@ -86,6 +86,7 @@ function setup(t: { after: (fn: () => unknown) => void }) {
   };
   return {
     project,
+    policy,
     manager,
     open,
     modelHealth,
@@ -151,6 +152,88 @@ test("a parent that is not live after a restart can only have a supervised child
     (err: ServiceError) => denied(err) && /not live/.test(err.message),
   );
   assert.equal((await start(next, { parentSessionId })).permissionMode, "supervised");
+});
+
+/** The modes that can be the default of the settings, from the lowest. */
+const MODES = ["supervised", "auto-edit", "auto"] as const;
+
+test("a child without a mode gets the default of the settings, but never more than its parent has", async t => {
+  const { project, policy, manager } = setup(t);
+  policy.maxPermissionCeiling = "full";
+  const wireLogs = () => fs.readdirSync(path.join(project.dir, "streams", "harness")).length;
+  for (const [rank, parentMode] of MODES.entries()) {
+    const { sessionId: parentSessionId } = await start(manager, { permissionMode: parentMode });
+    for (const [defaultRank, defaultMode] of MODES.entries()) {
+      policy.defaultPermissionMode = defaultMode;
+      const { sessionId, permissionMode } = await start(manager, { parentSessionId });
+      const label = `default ${defaultMode}, parent ${parentMode}`;
+      assert.equal(permissionMode, MODES[Math.min(rank, defaultRank)], label);
+      assert.equal(project.sessions.get(sessionId)?.permissionMode, permissionMode, label);
+      await manager.closeSession(sessionId);
+    }
+    // A mode that is asked for is never lowered in silence.
+    const count = [project.sessions.size, wireLogs()];
+    for (const permissionMode of [...MODES.slice(rank + 1), "full"] as const) {
+      await assert.rejects(start(manager, { parentSessionId, permissionMode }), denied, `${permissionMode} asked`);
+    }
+    assert.deepEqual([project.sessions.size, wireLogs()], count, "refused before its agent was started");
+  }
+});
+
+test("a child without a mode follows a parent that was lowered, and its agent is told so", async t => {
+  const { policy, manager, setCeiling } = setup(t);
+  policy.defaultPermissionMode = "auto";
+  const { sessionId: parentSessionId } = await start(manager, { permissionMode: "auto" });
+  for (const [lowered, sandbox, approvalPolicy] of [
+    ["auto", "workspace-write", "never"],
+    ["auto-edit", "workspace-write", "on-request"],
+    ["supervised", "read-only", "on-request"],
+  ] as const) {
+    setCeiling(lowered);
+    setCeiling("auto");
+    const child = await start(manager, { profileId: "codex", parentSessionId });
+    assert.equal(child.permissionMode, lowered);
+    const [params] = sent(manager, child.sessionId, "thread/start");
+    assert.deepEqual([field(params, "sandbox"), field(params, "approvalPolicy")], [sandbox, approvalPolicy]);
+  }
+});
+
+test("a child without a mode of a parent that is not live is supervised, whatever the default", async t => {
+  const { policy, manager, open } = setup(t);
+  policy.defaultPermissionMode = "auto";
+  const { sessionId: parentSessionId } = await start(manager);
+  await manager.closeAll();
+  const next = open();
+  assert.equal((await start(next, { parentSessionId })).permissionMode, "supervised");
+  await assert.rejects(
+    start(next, { parentSessionId: "none" }),
+    (err: ServiceError) => err.failure?.code === "INVALID_REQUEST" && /Unknown parent session/.test(err.message),
+  );
+});
+
+test("a child without a mode whose parent changes while its agent starts never ends up above it", async t => {
+  const { project, policy, manager, setCeiling } = setup(t);
+  policy.defaultPermissionMode = "auto";
+  const { sessionId: parentSessionId } = await start(manager);
+  // Its agent has already been started with "auto".
+  const tooHigh = start(manager, { parentSessionId });
+  setCeiling("auto-edit");
+  setCeiling("auto");
+  await assert.rejects(tooHigh, denied);
+  assert.equal(project.sessions.size, 1);
+
+  const same = start(manager, { parentSessionId });
+  setCeiling("auto-edit");
+  assert.equal((await same).permissionMode, "auto-edit", "a ceiling that is not below its mode changes nothing");
+});
+
+test("the ceiling holds for a child without a mode, and for a session without a parent", async t => {
+  const { policy, manager, setCeiling } = setup(t);
+  policy.defaultPermissionMode = "auto";
+  const { sessionId: parentSessionId } = await start(manager);
+  setCeiling("auto-edit");
+  await assert.rejects(start(manager), denied, "the default is above the ceiling now");
+  assert.equal((await start(manager, { parentSessionId })).permissionMode, "auto-edit");
 });
 
 test("starting a live session again does not give it its first mode back", async t => {

@@ -108,6 +108,30 @@ type LiveSession = {
   playbookPath: string | null;
 };
 
+/**
+ * A session ID is the name of its wire log, on every OS, because a project can move to another one: ASCII letters,
+ * digits, `-`, `_` and single dots between them. So it has no separator, no `..`, no `:` (a stream of another file on
+ * Windows) and no dot or space at its end, which Windows drops.
+ */
+const SESSION_ID = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+const SESSION_ID_MAX = 128;
+/** Windows takes these names for devices, also with an extension. */
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+
+function assertSessionId(sessionId: unknown): asserts sessionId is string {
+  if (
+    typeof sessionId !== "string" ||
+    sessionId.length > SESSION_ID_MAX ||
+    !SESSION_ID.test(sessionId) ||
+    WINDOWS_DEVICE.test(sessionId)
+  ) {
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      `Invalid sessionId: use at most ${SESSION_ID_MAX} letters, digits, '-', '_' and single dots between them, and no device name of Windows`,
+    );
+  }
+}
+
 export type StartSessionInput = {
   sessionId?: string;
   requestId?: string;
@@ -562,6 +586,24 @@ export class HarnessManager {
     }
   }
 
+  /** The wire log of a session: a file in the folder of the wire logs, or one that is not there yet. */
+  private wireFile(sessionId: string): string {
+    assertSessionId(sessionId);
+    const file = path.join(this.wireDir, `${sessionId}.ndjson`);
+    const inside = path.dirname(file) === this.wireDir;
+    // The project can come from somebody else, and a link in it can lead anywhere.
+    const linked = [path.dirname(this.wireDir), this.wireDir, file].find(place =>
+      fs.lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink(),
+    );
+    if (!inside || linked) {
+      throw new ServiceError("CORRUPT_STORE", "The wire log of the session is outside the project", {
+        sessionId,
+        ...(linked ? { link: linked } : {}),
+      });
+    }
+    return file;
+  }
+
   private appendWireRaw(
     sessionId: string,
     wirePath: string,
@@ -608,10 +650,34 @@ export class HarnessManager {
       : session.permissionMode;
   }
 
+  /**
+   * The highest mode a child of this session may have now. A journal from before SessionPermissionLowered, or one whose
+   * write failed, does not show that a parent was lowered before the host restarted, so one that is not live gives only
+   * the lowest.
+   */
+  private childLimit(parent: SessionRecord): PermissionMode {
+    return this.sessions.has(parent.sessionId) ? this.currentMode(parent) : "supervised";
+  }
+
+  /** The mode of a session that is started without one: the default of the settings, but not above its parent. */
+  private defaultMode(parentSessionId: string | null, policy: HostConfig | null): PermissionMode {
+    const mode = policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE;
+    // assertMayStart refuses a parent that does not exist.
+    const parent = parentSessionId ? this.project.sessions.get(parentSessionId) : undefined;
+    const limit = parent ? this.childLimit(parent) : mode;
+    return PERMISSION_RANK[mode] > PERMISSION_RANK[limit] ? limit : mode;
+  }
+
   private assertMayStart(sessionId: string, parentSessionId: string | null, mode: PermissionMode) {
     // A second start would replace the live session and undo a lowering of its mode.
     if (this.sessions.has(sessionId)) {
       throw new ServiceError("INVALID_REQUEST", "Session is already live: " + sessionId);
+    }
+    // Windows and macOS would give both one wire log.
+    const key = sessionId.toLowerCase();
+    for (const other of this.project.sessions.keys()) {
+      if (other === sessionId || other.toLowerCase() !== key) continue;
+      throw new ServiceError("INVALID_REQUEST", `Session ID differs from "${other}" only in case; use a new one`);
     }
     // Started again after a restart, a session keeps the limit of its journal.
     const recorded = this.project.sessions.get(sessionId);
@@ -625,11 +691,10 @@ export class HarnessManager {
     if (!parent) {
       throw new ServiceError("INVALID_REQUEST", "Unknown parent session: " + parentSessionId);
     }
+    const limit = this.childLimit(parent);
     if (this.sessions.has(parentSessionId)) {
-      enforcePermissionCeiling(this.currentMode(parent), mode);
-    } else if (mode !== "supervised") {
-      // A journal from before SessionPermissionLowered, or one whose write failed, does not show that the parent was
-      // lowered before the host restarted.
+      enforcePermissionCeiling(limit, mode);
+    } else if (mode !== limit) {
       throw new ServiceError(
         "SANDBOX_DENIED",
         `Parent session ${parentSessionId} is not live, so its current permission mode is unknown: its child can only be 'supervised', not '${mode}'`,
@@ -669,12 +734,11 @@ export class HarnessManager {
     if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
       throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
     }
-    const rawPermissionMode = reviewFolder
-      ? "supervised"
-      : (input.permissionMode ?? policy?.defaultPermissionMode ?? DEFAULT_PERMISSION_MODE);
-    const permissionMode = validatePermissionMode(rawPermissionMode);
     const sessionId = input.sessionId || randomUUID();
+    const wirePath = this.wireFile(sessionId);
     const parentSessionId = input.parentSessionId ?? null;
+    const askedMode = reviewFolder ? "supervised" : input.permissionMode;
+    const permissionMode = validatePermissionMode(askedMode ?? this.defaultMode(parentSessionId, policy));
     this.assertMayStart(sessionId, parentSessionId, permissionMode);
 
     const keychainRefs = this.keychain ? new Set(this.keychain.listRefs()) : undefined;
@@ -735,7 +799,6 @@ export class HarnessManager {
         : null;
     const requestedModel = manualModelPin ? input.model!.trim() : profileDefaultModel || preferredVerified;
 
-    const wirePath = path.join(this.wireDir, `${sessionId}.ndjson`);
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
 
@@ -1661,7 +1724,11 @@ export class HarnessManager {
     return { ...updated };
   }
 
+  /** The session is in the journal, or is just being started. It need not be live: a lease can wait for its next start. */
   acquireLease(sessionId: string, clientId: string): ThreadLease {
+    if (!this.project.sessions.has(sessionId) && !this.sessions.has(sessionId)) {
+      throw new ServiceError("INVALID_REQUEST", "Unknown session: " + sessionId);
+    }
     let map = this.leases.get(sessionId);
     if (!map) {
       map = new Map();
@@ -1771,14 +1838,15 @@ export class HarnessManager {
   }
 
   readWire(sessionId: string, afterSeq = 0, limit = 200): WireRecord[] {
-    const file = path.join(this.wireDir, `${sessionId}.ndjson`);
+    const file = this.wireFile(sessionId);
     if (!fs.existsSync(file)) return [];
     const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
     const out: WireRecord[] = [];
     for (const line of lines) {
       try {
         const rec = JSON.parse(line) as WireRecord;
-        if (rec.seq > afterSeq) {
+        // Two old sessions whose IDs differ only in case can share the file.
+        if (rec.sessionId === sessionId && rec.seq > afterSeq) {
           out.push(rec);
           if (out.length >= limit) break;
         }

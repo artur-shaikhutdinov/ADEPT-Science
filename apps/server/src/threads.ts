@@ -122,10 +122,11 @@ export class ThreadStore {
     return { ...found, items: [...found.items] };
   }
 
-  restore(threadId: string, triage: ThreadTriageBucket = "active"): ResearchThread {
+  /** An unknown bucket counts as none, as in `create`. */
+  restore(threadId: string, triage?: ThreadTriageBucket): ResearchThread {
     const found = this.threads.find(t => t.threadId === threadId);
     if (!found) throw new ServiceError("INVALID_REQUEST", "Unknown threadId: " + threadId);
-    found.triage = triage === "archived" ? "active" : triage;
+    found.triage = triage && triage !== "archived" && VALID_BUCKETS.has(triage) ? triage : "active";
     found.archivedAt = null;
     found.updatedAt = new Date().toISOString();
     this.save();

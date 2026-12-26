@@ -141,12 +141,19 @@ test("harness.session.start: supervised by default, never above the ceiling or t
   await ipc.call("host.config.update", { patch: { maxPermissionCeiling: "auto", defaultPermissionMode: "auto" } });
   for (const from of [ipc, ws]) {
     assert.equal(await code(from, { permissionMode: "full" }), "SANDBOX_DENIED", from.name);
-    // The default of the settings is above this parent, and so is the mode that is asked for.
     const parentSessionId = supervised.sessionId;
-    assert.equal(await code(from, { parentSessionId }), "SANDBOX_DENIED", from.name);
     assert.equal(await code(from, { parentSessionId, permissionMode: "auto" }), "SANDBOX_DENIED", from.name);
   }
   assert.equal(journal().length, before, "a refused session leaves no event");
+  // The default of the settings is above this parent, so a child that asks for no mode gets the one of its parent.
+  for (const [from, params] of [
+    [ipc, {}],
+    [ws, { permissionMode: null }],
+  ] as const) {
+    const child = await start(from, { parentSessionId: supervised.sessionId, ...params });
+    assert.equal(child.permissionMode, "supervised", from.name);
+    assert.equal(journal().at(-1)!.data.permissionMode, "supervised");
+  }
 
   const auto = await start(ws);
   assert.equal(auto.permissionMode, "auto");
@@ -290,7 +297,7 @@ test("harness.turn.interrupt, cancel, wire.read and session.list: what reaches t
 });
 
 test("harness.lease.*: a client holds and gives back only its own lease", async t => {
-  const { ipc, ws } = await harnessHost(t);
+  const { harness, ipc, ws } = await harnessHost(t);
   const lease = await ipc.call("harness.lease.acquire", { sessionId: "s1", clientId: ws.clientId });
   const { leaseId, acquiredAt } = lease;
   assert.ok(leaseId && Date.parse(acquiredAt));
@@ -308,11 +315,27 @@ test("harness.lease.*: a client holds and gives back only its own lease", async 
   assert.deepEqual(await release(ws), { released: true, remainingLeases: 0 });
   assert.deepEqual(await release(ws), { released: false, remainingLeases: 0 });
 
-  // A number is read as text, and no session as the empty one.
-  assert.equal((await ws.call("harness.lease.acquire", { sessionId: 5 })).sessionId, "5");
-  assert.equal((await ws.call("harness.lease.acquire")).sessionId, "");
-  assert.deepEqual(await release(ws, { sessionId: "5" }), { released: true, remainingLeases: 0 });
-  assert.deepEqual(await release(ws, {}), { released: true, remainingLeases: 0 });
+  // A number is read as text, and no session as the empty one. Neither exists, so there is no lease and none to give back.
+  for (const [params, id] of [
+    [{ sessionId: "gone" }, "gone"],
+    [{ sessionId: 5 }, "5"],
+    [{ sessionId: "" }, ""],
+    [{}, ""],
+  ] as const) {
+    const unknown = ["INVALID_REQUEST", "Unknown session: " + id];
+    assert.deepEqual(await ws.refused("harness.lease.acquire", params), unknown);
+    assert.deepEqual(await release(ws, params), { released: false, remainingLeases: 0 });
+  }
+
+  // A live session, while it runs and after its end: the journal still has it.
+  await registerAgent(ipc);
+  const { sessionId } = await ipc.call("harness.session.start", { profileId: AGENT, allowUnverifiedAuth: true });
+  const params = { sessionId };
+  assert.equal((await ws.call("harness.lease.acquire", params)).sessionId, sessionId);
+  assert.deepEqual(await release(ipc, params), { released: true, remainingLeases: 1 }, "its start gave a lease");
+  await harness.closeSession(sessionId);
+  assert.deepEqual(await release(ws, params), { released: false, remainingLeases: 0 });
+  assert.equal((await ws.call("harness.lease.acquire", params)).sessionId, sessionId);
 });
 
 test("harness.approval.* and harness.plan.*: what reaches the manager, and the lease and the inbox after a decision", async t => {

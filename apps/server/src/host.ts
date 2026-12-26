@@ -787,7 +787,8 @@ export class HostServer {
       keychain: this.keychain,
       getPolicy: () => this.config.get(),
       onModelsDiscovered: (pid, discovered) => {
-        if (discovered.models.length > 1) {
+        // The profile may have been removed while its session started.
+        if (discovered.models.length > 1 && this.profiles.get(pid)) {
           this.modelCache.set(pid, { fetchedAt: Date.now(), result: discovered });
         }
       },

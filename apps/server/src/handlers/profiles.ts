@@ -29,7 +29,7 @@ export type ProfilesHost = ProjectHost<"harness"> & {
   /** Only for `harness.models.list`: the agent that is asked for its models gets the keys that the user granted. */
   keychain: KeychainBackend;
   config: Pick<HostConfigStore, "get">;
-  diagnostics: Pick<HarnessDiagnosticsStore, "evaluate" | "recordConformance" | "recordLive">;
+  diagnostics: Pick<HarnessDiagnosticsStore, "evaluate" | "recordConformance" | "recordLive" | "invalidateProfile">;
   modelHealth: Pick<ModelHealthStore, "getSnapshot" | "invalidateProfile">;
   modelCache: Pick<ModelCache, "get" | "set" | "delete" | "entries">;
 };
@@ -39,7 +39,17 @@ export function profilesHandlers(host: ProfilesHost) {
     unmapped: {
       "harness.catalog.list": () => ({ profiles: host.profiles.list() }),
       "harness.profile.register": ({ p }) => host.profiles.register(p.profile ?? p),
-      "harness.profile.remove": ({ p }) => ({ removed: host.profiles.remove(String(p.profileId || "")) }),
+      "harness.profile.remove": ({ p }) => {
+        const pid = String(p.profileId || "");
+        const removed = host.profiles.remove(pid);
+        if (removed) {
+          // Another agent can get the same ID later.
+          host.modelCache.delete(pid);
+          host.modelHealth.invalidateProfile(pid);
+          host.diagnostics.invalidateProfile(pid, "The agent was removed");
+        }
+        return { removed };
+      },
       "harness.profile.probe": ({ p }) => {
         const checkVersion = p.checkVersion !== false;
         const keychainRefs = host.getKeychainRefsSafe();
@@ -261,7 +271,8 @@ export function profilesHandlers(host: ProfilesHost) {
               ...(res.message ? { message: res.message } : {}),
             });
           }
-          host.modelCache.set(pid, { fetchedAt: now, result: res });
+          // The profile may have been removed, or replaced, while its agent was asked.
+          if (host.profiles.get(pid) === prof) host.modelCache.set(pid, { fetchedAt: now, result: res });
           return res;
         }
         const byProfile: Record<string, unknown> = {};
