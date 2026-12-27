@@ -618,7 +618,7 @@ function AppInner() {
     if (!client || sendingReviewRef.current) return;
     await reconcileOutbox(client, projectId, receipt => {
       setAlert("");
-      setNotice(formatReceiptNotice(locale, receipt), projectId);
+      setNotice(formatReceiptNotice(localeRef.current, receipt), projectId);
     });
   }, []);
 
