@@ -7,7 +7,7 @@ import { createProjectCommands } from "../apps/web/src/lib/projectOpening.ts";
 import { useBanners } from "../apps/web/src/store/banners.ts";
 import { selection, useNavigation } from "../apps/web/src/store/navigation.ts";
 import { openProjectId, useProjectData } from "../apps/web/src/store/projectData.ts";
-import { useProjectList } from "../apps/web/src/store/projectList.ts";
+import { dismissRestoreNotice, loadProjectList, useProjectList } from "../apps/web/src/store/projectList.ts";
 import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import { app, chatsOf, data, itemsOf, settled, text } from "./web-command-fixture.ts";
@@ -22,11 +22,7 @@ beforeEach(() => {
   useProjectData.setState(useProjectData.getInitialState(), true);
   useNavigation.setState(useNavigation.getInitialState(), true);
   useProjectList.setState(useProjectList.getInitialState(), true);
-  useAppStore.setState({
-    byProject: {},
-    inspectorTab: "evidence",
-    rightRailOpen: false,
-  });
+  useAppStore.setState({ byProject: {}, inspectorTab: "evidence", rightRailOpen: false });
   useBanners.setState({ alert: null, notice: null });
 });
 
@@ -34,29 +30,13 @@ beforeEach(() => {
 function theWindow() {
   const log: string[] = [];
   const held = new Set<string>();
-  const waiting: {
-    method: string;
-    params: any;
-    go: (answer?: unknown) => void;
-    fail: (e: Error) => void;
-  }[] = [];
+  const waiting: { method: string; params: any; go: (answer?: unknown) => void; fail: (e: Error) => void }[] = [];
   const answers: Record<string, (params: any, projectId: string) => unknown> = {
-    "journal.subscribe": (_, id) => ({
-      streamId: `journal ${id}`,
-      snapshot: { projectId: id, sequence: 3 },
-    }),
-    "harness.events.subscribe": (_, id) => ({
-      streamId: `events ${id}`,
-      runningTurns: [],
-    }),
+    "journal.subscribe": (_, id) => ({ streamId: `journal ${id}`, snapshot: { projectId: id, sequence: 3 } }),
+    "harness.events.subscribe": (_, id) => ({ streamId: `events ${id}`, runningTurns: [] }),
     "harness.wire.subscribe": (_, id) => ({ streamId: `wire ${id}` }),
-    "thread.list": (_, id) => ({
-      threads: [{ threadId: `chat of ${id}`, title: "", triage: "active", items: [] }],
-    }),
-    "host.projects.list": () => ({
-      projects: [{ projectId: "A" }, { projectId: "B" }],
-      recent: [],
-    }),
+    "thread.list": (_, id) => ({ threads: [{ threadId: `chat of ${id}`, title: "", triage: "active", items: [] }] }),
+    "host.projects.list": () => ({ projects: [{ projectId: "A" }, { projectId: "B" }], recent: [] }),
     "host.projects.open": ({ root }) => ({ projectId: root }),
     "host.projects.close": () => ({}),
     "host.sample.open": () => ({ projectId: "S" }),
@@ -82,16 +62,10 @@ function theWindow() {
   const dispatcher = createDispatcher({
     client: () => client,
     openProject: openProjectId,
-    showError: (message, projectId) =>
-      useBanners.setState({
-        alert: { text: message, projectId: projectId ?? null },
-      }),
+    showError: (message, projectId) => useBanners.setState({ alert: { text: message, projectId: projectId ?? null } }),
   });
   const { chats, registry } = chatsOf(dispatcher);
-  const decisions = {
-    held: null as string | null,
-    dropped: [] as (string | null)[],
-  };
+  const decisions = { held: null as string | null, dropped: [] as (string | null)[] };
   const refreshed: string[] = [];
   const folder = { picked: null as string | null };
   const projects = createProjectCommands({
@@ -121,14 +95,7 @@ function theWindow() {
     await settled();
   };
   const progress = (streamId: string, step: number) => {
-    const payload = {
-      sample: "oscillator",
-      stage: "run",
-      attemptId: "R1",
-      step,
-      totalSteps: 4,
-      sequence: 1,
-    };
+    const payload = { sample: "oscillator", stage: "run", attemptId: "R1", step, totalSteps: 4, sequence: 1 };
     for (const listener of [...listeners]) listener({ topic: SAMPLE_PROGRESS_TOPIC, streamId, payload });
   };
   return {
@@ -155,10 +122,7 @@ test("a project that is opened has its streams, its chats and its results", asyn
   assert.deepEqual([app().getSlice("A").loaded, app().getSlice("A").activeThreadId], [true, "chat of A"]);
   assert.deepEqual([data().of("A").sequence, refreshed, decisions.dropped], [3, ["A"], ["A"]]);
   log.length = 0;
-  useNavigation.setState({
-    graphView: { mode: "focus" } as never,
-    focusedNodeId: "n",
-  });
+  useNavigation.setState({ graphView: { mode: "focus" } as never, focusedNodeId: "n" });
   useBanners.setState({ alert: { projectId: "A", text: "of A" } });
   await projects.open("B");
   assert.deepEqual(
@@ -212,23 +176,14 @@ test("a switch while the project before is being left opens only the last one", 
 test("the terminal of the project before ends", async () => {
   const { projects, log } = theWindow();
   await projects.open("A");
-  data().change("A", ({ terminal }) => ({
-    terminal: { ...terminal, streamId: "T" },
-  }));
+  data().change("A", ({ terminal }) => ({ terminal: { ...terminal, streamId: "T" } }));
   await projects.open("B");
   assert.ok(log.includes("terminal.unsubscribe A"));
 });
 
 test("a turn that runs in the host is running here, unless the user has gone elsewhere", async () => {
   const { projects, answers, held, release, registry } = theWindow();
-  const running = {
-    threadId: "t",
-    sessionId: "s",
-    profileId: "codex",
-    startedAt: 1,
-    textStart: 0,
-    text: "",
-  };
+  const running = { threadId: "t", sessionId: "s", profileId: "codex", startedAt: 1, textStart: 0, text: "" };
   answers["harness.events.subscribe"] = (_, id) => ({
     streamId: `events ${id}`,
     runningTurns: [{ ...running, turnId: `turn of ${id}` }],
@@ -265,10 +220,7 @@ test("chats that cannot be read leave those that are there, and the user hears o
   await release("thread.list", new Error("no list"));
   await again;
   assert.equal(app().getSlice("A").threads.length, 1);
-  assert.deepEqual(banners().alert, {
-    projectId: "A",
-    text: text("center.threadsLoadFailed", { message: "no list" }),
-  });
+  assert.deepEqual(banners().alert, { projectId: "A", text: text("center.threadsLoadFailed", { message: "no list" }) });
 });
 
 test("the open Diff tab asks for the files of the project that comes, once", async () => {
@@ -297,14 +249,7 @@ test("a folder is opened as a project, and a refusal is explained", async () => 
     [{ code: "OTHER" }, "refused"],
   ] as const) {
     const done = projects.openFolder();
-    await release(
-      "host.projects.open",
-      new ClientRpcError({
-        version: 1,
-        message: "refused",
-        ...failure,
-      } as never),
-    );
+    await release("host.projects.open", new ClientRpcError({ version: 1, message: "refused", ...failure } as never));
     await done;
     assert.equal(banners().alert?.text, explained);
   }
@@ -312,24 +257,14 @@ test("a folder is opened as a project, and a refusal is explained", async () => 
 
 test("a recent project is selected if it is open, and else opened again without creating anything", async () => {
   const { projects, log, held, waiting, release } = theWindow();
-  const recent = (more: object) =>
-    ({
-      available: true,
-      projectId: "A",
-      root: "A",
-      ...more,
-    }) as HostRecentProject;
+  const recent = (more: object) => ({ available: true, projectId: "A", root: "A", ...more }) as HostRecentProject;
   await projects.openRecent(recent({ available: false }));
   assert.deepEqual(log, []);
   await projects.openRecent(recent({ isOpen: true }));
   assert.ok(!log.some(l => l.startsWith("host.projects.open")));
   held.add("host.projects.open");
   const again = projects.openRecent(recent({ projectId: "B", root: "folder" }));
-  assert.deepEqual(waiting[0].params, {
-    root: "folder",
-    mustExist: true,
-    expectedProjectId: "B",
-  });
+  assert.deepEqual(waiting[0].params, { root: "folder", mustExist: true, expectedProjectId: "B" });
   log.length = 0;
   await release("host.projects.open", new Error("gone"));
   await again;
@@ -377,11 +312,7 @@ test("a project with work that runs stays open", async () => {
   const done = projects.close("A");
   await release(
     "host.projects.close",
-    new ClientRpcError({
-      version: 1,
-      code: "ATTEMPT_ACTIVE",
-      message: "x",
-    } as never),
+    new ClientRpcError({ version: 1, code: "ATTEMPT_ACTIVE", message: "x" } as never),
   );
   await done;
   assert.deepEqual([openProjectId(), banners().alert?.text], ["A", "notice.projectBusy"]);
@@ -480,6 +411,20 @@ test("a sample that cannot be opened leaves its card free", async () => {
   await release("host.sample.open", new Error("no disk"));
   await done;
   assert.deepEqual([opening(), listeners.size, banners().alert?.text], [null, 0, "no disk"]);
+});
+
+test("the window says what the host could not open again, until the user has seen it", async () => {
+  const saved: Record<string, string> = {};
+  const localStorage = { setItem: (key: string, value: string) => void (saved[key] = value) };
+  Object.assign(globalThis, { window: { localStorage } });
+  const restore = { at: "now", skipped: [{ root: "A", code: "PROJECT_LOCKED" }] };
+  const request = async () => ({ projects: [], recent: [], restore, registryError: "broken" });
+  await loadProjectList({ request } as never);
+  const list = useProjectList.getState();
+  assert.deepEqual([list.restore, list.registryError, list.dismissedRestoreAt], [restore, "broken", null]);
+  dismissRestoreNotice("now");
+  Reflect.deleteProperty(globalThis, "window");
+  assert.deepEqual([useProjectList.getState().dismissedRestoreAt, Object.values(saved)], ["now", ["now"]]);
 });
 
 test("the requests for an attempt of the project before are out of date", async () => {
