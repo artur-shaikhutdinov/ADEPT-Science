@@ -26,7 +26,7 @@ import {
 } from "../../../packages/contracts/src/browser.ts";
 import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
-import { translate, type Locale } from "./i18n/index.ts";
+import type { Locale, Translate } from "./i18n/index.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
 import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
@@ -71,6 +71,7 @@ import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
 import { useLogJob } from "./hooks/useLogJob.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
+import { useTranslate } from "./hooks/useTranslate.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
 import { sendFollowUp } from "./lib/followUp.ts";
@@ -154,16 +155,16 @@ function saveThreadModelPref(key: string, pref: ThreadModelPref) {
   } catch {}
 }
 
-function formatReceiptNotice(locale: Locale, r: Receipt): string {
+function formatReceiptNotice(t: Translate, r: Receipt): string {
   const decNorm = (r.decision ?? "").toLowerCase();
   const localizedDecision = (
     decNorm === "accepted"
-      ? translate(locale, "inspector.statusAccepted")
+      ? t("inspector.statusAccepted")
       : decNorm === "rejected"
-        ? translate(locale, "inspector.statusRejected")
+        ? t("inspector.statusRejected")
         : r.decision
   ).toLowerCase();
-  return translate(locale, "inspector.receiptLine", {
+  return t("inspector.receiptLine", {
     candidate: r.candidate,
     decision: localizedDecision,
     actor: r.actor ?? "unknown",
@@ -371,7 +372,7 @@ function AppInner() {
     if (entry.projectId !== openProjectId()) {
       setNoticeBanner({
         projectId: null,
-        text: translate(localeRef.current, "decision.droppedNotActive", { candidate: entry.candidate }),
+        text: t("decision.droppedNotActive", { candidate: entry.candidate }),
       });
       return;
     }
@@ -506,8 +507,7 @@ function AppInner() {
   );
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const sendingReviewRef = React.useRef(false);
-  const localeRef = React.useRef(locale);
-  localeRef.current = locale;
+  const t = useTranslate(locale);
   const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   harnessesRef.current = harnesses;
@@ -556,11 +556,6 @@ function AppInner() {
     [answers],
   );
 
-  const t = React.useCallback(
-    (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v),
-    [locale],
-  );
-
   React.useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
@@ -600,7 +595,7 @@ function AppInner() {
     if (!client || sendingReviewRef.current) return;
     await reconcileOutbox(client, projectId, receipt => {
       setAlert("");
-      setNotice(formatReceiptNotice(localeRef.current, receipt), projectId);
+      setNotice(formatReceiptNotice(t, receipt), projectId);
     });
   }, []);
 
@@ -712,7 +707,7 @@ function AppInner() {
       // Not tied to a project, so it stays visible while the switch is still loading and after it.
       setNoticeBanner({
         projectId: null,
-        text: translate(localeRef.current, "decision.droppedOnSwitch", { candidate: dropped.candidate }),
+        text: t("decision.droppedOnSwitch", { candidate: dropped.candidate }),
       });
     }
   }, []);
@@ -756,7 +751,7 @@ function AppInner() {
         const settled = registry.settle(projectId, th, shown);
         if (settled?.answered) replaceThread(projectId, th);
         else if (settled) {
-          const message = translate(localeRef.current, "center.answerLost");
+          const message = t("center.answerLost");
           persistThreadItems(projectId, th.threadId, prev => withLostAnswer(prev, settled.turnId, message));
         }
       }
@@ -856,8 +851,7 @@ function AppInner() {
         const [{ threads, failed }] = await Promise.all([listed, subscribed]);
         if (stale()) return;
         useAppStore.getState().setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
-        if (failed !== null)
-          setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: failed }), projectId);
+        if (failed !== null) setAlert(t("center.threadsLoadFailed", { message: failed }), projectId);
         settleTurns(projectId, threads ?? []);
       };
       await Promise.all([
@@ -1214,12 +1208,12 @@ function AppInner() {
       try {
         await sendDecision(command, entry, isRetry, {
           committed: async receipt => {
-            setNotice(formatReceiptNotice(locale, receipt), projectId);
+            setNotice(formatReceiptNotice(t, receipt), projectId);
             await Promise.all([refreshProjectState(projectId), refreshInbox()]);
           },
           refused: (code, message, winning) =>
             setAlert(
-              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
+              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(t, winning) : ""}`,
               projectId,
             ),
           needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
