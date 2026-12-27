@@ -161,6 +161,9 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
   },
 }));
 
+/** The project that is open now. A component that shows it reads `activeProjectId` from the store instead. */
+export const openProjectId = () => useProjectData.getState().activeProjectId;
+
 /** The open project, or an empty one. */
 export const openData = (s: ProjectDataState): ProjectData =>
   (s.activeProjectId && s.byProject[s.activeProjectId]) || EMPTY;
