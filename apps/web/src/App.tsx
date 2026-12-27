@@ -27,13 +27,8 @@ import {
 import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
-import {
-  clearOutboxEntry,
-  getOutboxStorage,
-  listOutboxEntries,
-  saveOutboxEntry,
-  subscribeOutboxStorage,
-} from "./store/outbox.ts";
+import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
+import { createChat, sendDecision } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   chooseCompared,
@@ -49,7 +44,8 @@ import {
   readResults,
   readWorkspace,
   reconcileOutbox,
-  terminalTakesInput,
+  resizeTerminal,
+  sendToTerminal,
 } from "./store/projectQueries.ts";
 import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
@@ -96,6 +92,7 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
+import { createDispatcher, quiet, type Command } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
@@ -106,21 +103,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
-import {
-  buildDecisionEntry,
-  DecisionHold,
-  isLegacyReasonlessReject,
-  SerialReviewSender,
-  type HeldDecision,
-} from "./lib/reviewDecision.ts";
-
-const TERMINAL_CONFLICT_CODES = new Set([
-  "REVIEW_CONFLICT",
-  "CANDIDATE_INELIGIBLE",
-  "REQUEST_ID_REUSED",
-  "INVALID_REQUEST",
-  "PROJECT_MISMATCH",
-]);
+import { buildDecisionEntry, DecisionHold, SerialReviewSender, type HeldDecision } from "./lib/reviewDecision.ts";
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
 /** The link for which the host refused a project, or null if that was not the reason. */
@@ -513,6 +496,9 @@ function AppInner() {
   const undoArchived = activeSlice?.undoArchived ?? null;
 
   const clientRef = React.useRef<WsTransportClient | null>(null);
+  const [{ dispatch, dispatchHost }] = React.useState(() =>
+    createDispatcher({ client: () => clientRef.current, openProject: openProjectId, showError: setAlert }),
+  );
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
   const { logState, startLogJob, cancelLogJob } = useLogJob(
@@ -627,12 +613,10 @@ function AppInner() {
     if (client) await readResults(client, projectId, () => loadProjectList(client));
   }, []);
 
-  const refreshWorkspace = React.useCallback(async (projectId?: string) => {
-    const pid = projectId ?? openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    await readWorkspace(client, pid).catch(() => {});
-  }, []);
+  const refreshWorkspace = React.useCallback(
+    (project?: string) => dispatch(({ client, projectId }) => readWorkspace(client, projectId), { project, ...quiet }),
+    [dispatch],
+  );
 
   const refreshInbox = React.useCallback(async () => {
     const client = clientRef.current;
@@ -652,26 +636,23 @@ function AppInner() {
   // together. Resolves with the error, if the decision was refused or not sent.
   const decideApproval = React.useCallback(
     async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
-      const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
       if (approvalBusyRef.current.has(key)) return null;
-      if (!client) return t("approval.notSent");
+      if (!clientRef.current) return t("approval.notSent");
       approvalBusyRef.current.add(key);
       setApprovalBusy(new Set(approvalBusyRef.current));
-      const failed = await client
-        .request("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }, { projectId })
-        .then(
-          () => null,
-          err => (err as Error).message,
-        );
-      if (failed) setAlert(failed, projectId);
+      let failed: string | null = null;
+      await dispatch(
+        ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
+        { project: projectId, error: err => (failed = (err as Error).message) },
+      );
       void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
         approvalBusyRef.current.delete(key);
         setApprovalBusy(new Set(approvalBusyRef.current));
       });
       return failed;
     },
-    [refreshApprovals, refreshInbox, setAlert, t],
+    [dispatch, refreshApprovals, refreshInbox, t],
   );
 
   React.useEffect(() => {
@@ -690,7 +671,6 @@ function AppInner() {
 
   const persistThreadItems = React.useCallback(
     (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
-      const client = clientRef.current;
       const slice = useAppStore.getState().getSlice(originProjectId);
       const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
       if (!tid) {
@@ -700,15 +680,14 @@ function AppInner() {
       let before: WorkbenchItem[] = [];
       const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
       const change = savedChange(before, next);
-      if (client && change) {
-        void client
-          .request("thread.update", { threadId: tid, ...change }, { projectId: originProjectId })
-          .catch(err => {
-            setAlert(t("center.threadSaveFailed", { message: (err as Error).message }), originProjectId);
-          });
+      if (change) {
+        void dispatch(({ send }) => send("thread.update", { threadId: tid, ...change }), {
+          project: originProjectId,
+          error: err => t("center.threadSaveFailed", { message: (err as Error).message }),
+        });
       }
     },
-    [setAlert, t],
+    [dispatch, t],
   );
 
   /** Changes the card of a plan in the chat that has it, also if another one is open now. */
@@ -793,19 +772,18 @@ function AppInner() {
   /** Brings an archived chat back, to the top of the list. Its turn may have gone on in the meantime. */
   const restoreThread = React.useCallback(
     (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
-      void clientRef.current
-        ?.request("thread.restore", { threadId, triage: prevTriage }, { projectId })
-        .then(restored => {
-          const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-          const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
-          setProjectThreads(projectId, [restored, ...others], threadId);
-          replaceThread(projectId, restored, threadId);
-          setUndoArchived(projectId, null);
-          settleTurns(projectId, [restored]);
-        })
-        .catch(() => {});
+      const restore = async ({ send }: Command) => {
+        const restored = await send("thread.restore", { threadId, triage: prevTriage });
+        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
+        const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
+        setProjectThreads(projectId, [restored, ...others], threadId);
+        replaceThread(projectId, restored, threadId);
+        setUndoArchived(projectId, null);
+        settleTurns(projectId, [restored]);
+      };
+      void dispatch(restore, { project: projectId, ...quiet });
     },
-    [replaceThread, settleTurns],
+    [dispatch, replaceThread, settleTurns],
   );
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
@@ -1008,29 +986,13 @@ function AppInner() {
       }
       if (action === "new-thread") {
         e.preventDefault();
-        const pid = openProjectId();
-        const client = clientRef.current;
-        if (pid && client) {
-          void client
-            .request("thread.create", { title: t("threads.new") }, { projectId: pid })
-            .then(created => {
-              const cur = useAppStore.getState().getSlice(pid).threads;
-              useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-            })
-            .catch(() => {});
-        }
+        void dispatch(command => createChat(command, t("threads.new")), quiet);
         return;
       }
       if (action === "undo-archive") {
         const pid = openProjectId();
-        const client = clientRef.current;
         const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
-        if (
-          pid &&
-          client &&
-          undo &&
-          !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")
-        ) {
+        if (pid && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
           e.preventDefault();
           restoreThread(pid, undo);
         }
@@ -1070,11 +1032,11 @@ function AppInner() {
           const curTh = slice.threads[idx];
           const targetBucket: ThreadTriageBucket =
             e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
-          if (curTh && clientRef.current) {
-            void clientRef.current
-              .request("thread.update", { threadId: curTh.threadId, triage: targetBucket }, { projectId: pid })
-              .then(updated => replaceThread(pid, updated, updated.threadId))
-              .catch(() => {});
+          if (curTh) {
+            void dispatch(async ({ projectId, send }) => {
+              const updated = await send("thread.update", { threadId: curTh.threadId, triage: targetBucket });
+              replaceThread(projectId, updated, updated.threadId);
+            }, quiet);
           }
         }
       }
@@ -1082,6 +1044,7 @@ function AppInner() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    dispatch,
     replaceThread,
     restoreThread,
     setDrawerOpen,
@@ -1238,86 +1201,36 @@ function AppInner() {
     };
   }, []);
 
-  const showOutbox = async (projectId: string) =>
-    changeProject(projectId, { outbox: await listOutboxEntries(projectId) });
-
   const submitReview = (entry: ClientOutboxEntry, isRetry = false) => reviewSenderRef.current!.submit(entry, isRetry);
 
   // Runs one review send. SerialReviewSender makes sure only one runs at a time (FUN-02).
   const sendReview = async (entry: ClientOutboxEntry, isRetry: boolean) => {
-    const client = clientRef.current;
-    if (!client) return;
-    sendingReviewRef.current = true;
-    setBusy(true);
-    setAlert("");
-    setNotice("");
-    try {
-      if (!isRetry) {
-        await saveOutboxEntry(entry);
-        await showOutbox(entry.projectId);
-      }
-      const receipt = await client.request(
-        "review.submit",
-        {
-          projectId: entry.projectId,
-          bindingId: entry.bindingId,
-          candidate: entry.candidate,
-          decision: entry.decision,
-          requestId: entry.requestId,
-          expectedAccepted: entry.expectedAccepted,
-          expectedTarget: entry.expectedTarget,
-          ...(entry.reason ? { reason: entry.reason } : {}),
-        },
-        { projectId: entry.projectId, requestId: entry.requestId },
-      );
-      await clearOutboxEntry(entry.projectId, entry.requestId);
-      await showOutbox(entry.projectId);
-      setNotice(formatReceiptNotice(locale, receipt), entry.projectId);
-      await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
-    } catch (err) {
-      const code = err instanceof ClientRpcError ? err.failure.code : "TRANSPORT_ERROR";
-      if (TERMINAL_CONFLICT_CODES.has(code)) {
-        await clearOutboxEntry(entry.projectId, entry.requestId);
-        await showOutbox(entry.projectId);
-        const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
-        if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {
-          // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
-          // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
-          const committed = await client
-            .request("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
-            .catch(() => null);
-          if (committed) {
-            setNotice(formatReceiptNotice(locale, committed), entry.projectId);
-            await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
-          } else {
+    const { projectId, candidate, requestId } = entry;
+    const send = async (command: Command) => {
+      sendingReviewRef.current = true;
+      setBusy(true);
+      setAlert("");
+      setNotice("");
+      try {
+        await sendDecision(command, entry, isRetry, {
+          committed: async receipt => {
+            setNotice(formatReceiptNotice(locale, receipt), projectId);
+            await Promise.all([refreshProjectState(projectId), refreshInbox()]);
+          },
+          refused: (code, message, winning) =>
             setAlert(
-              t("decision.legacyRejectCleared", { candidate: entry.candidate, requestId: entry.requestId }),
-              entry.projectId,
-            );
-          }
-          return;
-        }
-        if (code === "REVIEW_CONFLICT") {
-          changeProject(entry.projectId, {
-            reviewConflict: {
-              candidate: entry.candidate,
-              attemptedDecision: entry.decision,
-              winningReceipt: winning && typeof winning === "object" ? winning : null,
-              message: (err as Error).message,
-            },
-          });
-        }
-        setAlert(
-          `${code} · ${(err as Error).message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
-          entry.projectId,
-        );
-      } else {
-        setAlert(t("notice.reviewStatusCheck", { message: (err as Error).message }), entry.projectId);
+              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
+              projectId,
+            ),
+          needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
+          unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
+        });
+      } finally {
+        sendingReviewRef.current = false;
+        setBusy(false);
       }
-    } finally {
-      sendingReviewRef.current = false;
-      setBusy(false);
-    }
+    };
+    await dispatch(send, { project: projectId });
   };
   sendReviewRef.current = sendReview;
 
@@ -1396,8 +1309,7 @@ function AppInner() {
 
   const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
     const originProjectId = openProjectId();
-    const client = clientRef.current;
-    if (!originProjectId || !client || (summary && summary.projectId !== originProjectId)) return;
+    if (!originProjectId || (summary && summary.projectId !== originProjectId)) return;
     const attempts: any[] = summary?.attempts ?? [];
     const candidateId = overrideAttemptId ?? selectedAttemptId;
     const targetAttempt =
@@ -1412,33 +1324,25 @@ function AppInner() {
       (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
       summary?.bindingId ??
       "oscillator.period";
-    await openPacket(client, originProjectId, targetAttempt, bindingId).catch(err =>
-      setAlert((err as Error).message, originProjectId),
-    );
+    await dispatch(({ client, projectId }) => openPacket(client, projectId, targetAttempt, bindingId));
   };
 
   const handleConfirmCrossReview = async () => {
-    const originProjectId = openProjectId();
-    const client = clientRef.current;
     const reviewPreview = openData(useProjectData.getState()).packet?.preview;
-    if (!originProjectId || !client || !reviewPreview) return;
-    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    changeProject(originProjectId, { packet: null });
-    setBusy(true);
-    setAlert("");
-    setNotice(t("center.reviewDispatching"), originProjectId);
-    try {
-      const dispatched = await client.request(
-        "review.dispatch",
-        {
-          attempt: reviewPreview.attemptId,
-          bindingId: reviewPreview.bindingId,
-          reviewerProfileId: reviewerHarness,
-          ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
-          expectedPacketDigest: reviewPreview.digest,
-        },
-        { projectId: originProjectId },
-      );
+    if (!reviewPreview) return;
+    const review = async ({ projectId: originProjectId, send }: Command) => {
+      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
+      changeProject(originProjectId, { packet: null });
+      setBusy(true);
+      setAlert("");
+      setNotice(t("center.reviewDispatching"), originProjectId);
+      const dispatched = await send("review.dispatch", {
+        attempt: reviewPreview.attemptId,
+        bindingId: reviewPreview.bindingId,
+        reviewerProfileId: reviewerHarness,
+        ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
+        expectedPacketDigest: reviewPreview.digest,
+      });
       await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
       const reviewMetaParams = {
         verdict: String(dispatched.verdict ?? ""),
@@ -1464,12 +1368,12 @@ function AppInner() {
       if (openProjectId() === originProjectId) {
         setInspectorTab("graph");
       }
-    } catch (err) {
+    };
+    const error = (err: unknown) => {
       setNotice("");
-      setAlert(startError(t, err), originProjectId);
-    } finally {
-      setBusy(false);
-    }
+      return startError(t, err);
+    };
+    await dispatch(command => review(command).finally(() => setBusy(false)), { error });
   };
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
@@ -2103,56 +2007,24 @@ function AppInner() {
     return t("restore.reasonOther", { code });
   };
 
-  const handleOpenTerminal = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    try {
-      await openTerminal(client, pid);
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleOpenTerminal = () => dispatch(({ client, projectId }) => openTerminal(client, projectId));
 
-  const handleCloseTerminal = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (pid && client) await closeTerminal(client, pid, terminalId);
-  };
+  const handleCloseTerminal = () => dispatch(({ client, projectId }) => closeTerminal(client, projectId, terminalId));
 
-  const handleSendTerminal = async (data: string) => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    // A pane that is being removed still has the function for its own terminal, which may be of the project before.
-    if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
-    try {
-      await client.request("terminal.input", { terminalId, data }, { projectId: pid });
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleSendTerminal = (data: string) =>
+    dispatch(({ client, projectId }) => sendToTerminal(client, projectId, terminalId, data));
 
   const handleResizeTerminal = React.useCallback(
-    (cols: number, rows: number) => {
-      const pid = openProjectId();
-      const client = clientRef.current;
-      if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
-      void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
-    },
-    [terminalId],
+    (cols: number, rows: number) =>
+      void dispatch(({ client, projectId }) => resizeTerminal(client, projectId, terminalId, { cols, rows }), quiet),
+    [dispatch, terminalId],
   );
 
-  const handleVerifyStore = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    try {
-      const res = await client.request("journal.verify", {}, { projectId: pid });
-      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), pid);
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleVerifyStore = () =>
+    dispatch(async ({ projectId, send }) => {
+      const res = await send("journal.verify");
+      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
+    });
 
   const handleDecideObjection = async (
     projectId: string,
@@ -2162,21 +2034,18 @@ function AppInner() {
     reason: string,
     resolvedByAttempt?: string,
   ) => {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const decision = {
-        reviewId,
-        objectionId,
-        status,
-        reason: reason.trim(),
-        ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
-      };
+    const decision = {
+      reviewId,
+      objectionId,
+      status,
+      reason: reason.trim(),
+      ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
+    };
+    const decide = async ({ client }: Command) => {
       if (!(await decideObjection(client, projectId, decision))) return;
       await Promise.all([refreshProjectState(projectId), refreshInbox()]);
-    } catch (err) {
-      setAlert((err as Error).message, projectId);
-    }
+    };
+    await dispatch(decide, { project: projectId });
   };
 
   const handleProbeHarnesses = React.useCallback(() => {
@@ -2539,12 +2408,9 @@ function AppInner() {
         label: f.path,
         hint: `${f.sizeBytes ?? 0} B`,
         run: () => {
-          const pid = openProjectId();
           setRightRailOpen(true);
           setInspectorTab("diff");
-          if (pid) {
-            if (clientRef.current) void readFile(clientRef.current, pid, f.path).catch(() => {});
-          }
+          void dispatch(({ client, projectId }) => readFile(client, projectId, f.path), quiet);
         },
       })),
   ];
@@ -2553,18 +2419,7 @@ function AppInner() {
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
   const activeThreadTitle = activeThread?.title ?? "";
 
-  const handleCreateThread = () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    void client
-      .request("thread.create", { title: t("threads.new") }, { projectId: pid })
-      .then(created => {
-        const cur = useAppStore.getState().getSlice(pid).threads;
-        useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-      })
-      .catch(err => setAlert((err as Error).message, pid));
-  };
+  const handleCreateThread = () => void dispatch(command => createChat(command, t("threads.new")));
 
   return (
     <div className={`shell ${resizingPanel ? "is-resizing" : ""}`}>
@@ -2847,50 +2702,31 @@ function AppInner() {
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
-                    onSetThreadTriage={(tid, triage) => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
-                      void client
-                        .request("thread.update", { threadId: tid, triage }, { projectId: pid })
-                        .then(updated => replaceThread(pid, updated))
-                        .catch(err => setAlert((err as Error).message, pid));
-                    }}
+                    onSetThreadTriage={(tid, triage) =>
+                      void dispatch(async ({ projectId, send }) =>
+                        replaceThread(projectId, await send("thread.update", { threadId: tid, triage })),
+                      )
+                    }
                     onArchiveThread={tid => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
                       const prevTh = projectThreads.find(x => x.threadId === tid);
-                      void client
-                        .request("thread.archive", { threadId: tid }, { projectId: pid })
-                        .then(() => {
-                          sessionRegistryRef.current.deleteByThread(pid, tid);
-                          setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                          const next = useAppStore
-                            .getState()
-                            .getSlice(pid)
-                            .threads.filter(x => x.threadId !== tid);
-                          useAppStore.getState().setProjectThreads(pid, next);
-                          if (prevTh) {
-                            useAppStore.getState().setUndoArchived(pid, {
-                              threadId: tid,
-                              title: prevTh.title,
-                              prevTriage: prevTh.triage,
-                            });
-                            if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-                            undoTimerRef.current = window.setTimeout(() => {
-                              useAppStore.getState().setUndoArchived(pid, null);
-                            }, 5000);
-                          }
-                          if (next.length === 0) changeProject(pid, { unsavedCards: [] });
-                        })
-                        .catch(err => setAlert((err as Error).message, pid));
+                      void dispatch(async ({ projectId: pid, send }) => {
+                        await send("thread.archive", { threadId: tid });
+                        sessionRegistryRef.current.deleteByThread(pid, tid);
+                        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+                        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
+                        const next = getSlice(pid).threads.filter(x => x.threadId !== tid);
+                        setProjectThreads(pid, next);
+                        if (prevTh) {
+                          setUndoArchived(pid, { threadId: tid, title: prevTh.title, prevTriage: prevTh.triage });
+                          if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+                          undoTimerRef.current = window.setTimeout(() => setUndoArchived(pid, null), 5000);
+                        }
+                        if (next.length === 0) changeProject(pid, { unsavedCards: [] });
+                      });
                     }}
                     onUndoArchive={() => {
                       const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client || !undoArchived) return;
-                      restoreThread(pid, undoArchived);
+                      if (pid && undoArchived) restoreThread(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
                     onDecideApproval={decideApproval}
@@ -3354,12 +3190,7 @@ function AppInner() {
                     }
                     workspaceFiles={files}
                     selectedFile={selectedFile}
-                    onReadFile={rel => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
-                      void readFile(client, pid, rel).catch(err => setAlert((err as Error).message, pid));
-                    }}
+                    onReadFile={rel => void dispatch(({ client, projectId }) => readFile(client, projectId, rel))}
                     gitStatus={gitStatus}
                     diffResult={diff}
                     notebook={notebook}
