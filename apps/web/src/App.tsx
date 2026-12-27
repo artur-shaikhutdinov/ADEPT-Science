@@ -58,7 +58,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette.
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import { answerCardId, ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
+import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -91,8 +91,8 @@ import {
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { approvePlan, PlanSessionConflict, sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
-import { wholeAnswer } from "./lib/runningTurn.ts";
+import { runTurn, type TurnRequest } from "./lib/runTurn.ts";
+import { approvePlan, PlanSessionConflict, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -1250,240 +1250,6 @@ function AppInner() {
     }).finally(() => setLoadingProfileId(curr => (curr === profileId ? null : curr)));
   }, []);
 
-  /** Runs a turn in this chat of the project of `command`, with this agent, whatever is open or becomes open. */
-  const executeTurn = async (
-    command: Command,
-    originThreadId: string,
-    agent: TurnAgent,
-    opts: { userText: string; effectiveMode: ComposerMode; clearDraft: boolean; approved?: ProposedPlan },
-  ) => {
-    const { projectId: originProjectId } = command;
-    const { profileId, model, permissionMode } = agent;
-    const userText = opts.userText.trim();
-    if (!userText) return;
-    const profileDisplayName = harnesses.find(h => h.id === profileId)?.name ?? profileId;
-    const resolvedDefault = modelsByProfile[profileId]?.resolvedDefaultModel;
-    const initialModelLabel = model || resolvedDefault || "";
-    const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
-    const startedAt = Date.now();
-    // The host uses this ID, so the message is saved with it before the turn is sent, and approvals find the card (UX-02).
-    const turnId = crypto.randomUUID();
-    const pendingId = answerCardId(turnId);
-
-    if (opts.clearDraft) setPrompt("");
-    const { activeThreadId } = useAppStore.getState().getSlice(originProjectId);
-    if (openProjectId() === originProjectId && activeThreadId === originThreadId) setAlert("");
-    const retryContext: NonNullable<WorkbenchItem["retryContext"]> = {
-      prompt: userText,
-      mode: opts.effectiveMode,
-    };
-
-    const appendInitial = (prev: WorkbenchItem[]): WorkbenchItem[] => [
-      ...prev,
-      {
-        id: `user-${startedAt}`,
-        kind: "user",
-        title: `${opts.effectiveMode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
-        body: userText,
-        turnId,
-      },
-      {
-        id: pendingId,
-        kind: "assistant",
-        title: activeTitle,
-        body: "",
-        status: "thinking",
-        startedAt,
-        retryContext,
-        turnId,
-      },
-    ];
-    chats.changeItems(originProjectId, originThreadId, appendInitial);
-
-    // Mark thread active immediately (even while session.start is in flight)
-    const activeTurn: ActiveTurnRecord = {
-      projectId: originProjectId,
-      threadId: originThreadId,
-      cardId: pendingId,
-      sessionId: registry.getSession(sessionKeyOf(originProjectId, originThreadId, agent)) ?? "",
-      startedAt,
-      profileId,
-      turnId,
-      live: { textStart: 0, text: "" },
-      awaited: true,
-    };
-    registry.setActiveTurn(activeTurn);
-    showTurns();
-    let sent = false;
-
-    try {
-      const message = {
-        turnId,
-        taskId: `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`,
-        prompt: userText,
-        mode: opts.effectiveMode,
-        ...(opts.effectiveMode === "research" && agreePlanFirst ? { mutating: true } : {}),
-        agentLang,
-        manuscriptLang,
-      };
-      const begins = (sessionId: string) => {
-        activeTurn.sessionId = sessionId;
-        showTurns();
-        sent = true;
-      };
-      const turn = await sendTurn(command, registry, originThreadId, agent, message, begins, opts.approved);
-      const elapsedMs = Date.now() - startedAt;
-      const finalStatus: WorkbenchItem["status"] =
-        turn?.outcome === "cancelled"
-          ? "cancelled"
-          : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
-            ? "error"
-            : "done";
-      const resolveDisplayLabel = (modelId?: string | null): string => {
-        if (!modelId) return "";
-        const list = modelsByProfile[profileId]?.models ?? [];
-        const hit = list.find(m => m.id === modelId);
-        return hit?.label || modelId;
-      };
-      const resolvedModelId: string | null =
-        typeof turn?.resolvedModel === "string" && turn.resolvedModel.trim() ? turn.resolvedModel.trim() : null;
-      const requestedModelId: string | null =
-        typeof turn?.requestedModel === "string" && turn.requestedModel.trim()
-          ? turn.requestedModel.trim()
-          : model || null;
-      const displayModel = resolveDisplayLabel(resolvedModelId || requestedModelId);
-      const resolvedTitle = displayModel ? `${profileDisplayName} · ${displayModel}` : activeTitle;
-      const modelProvenance =
-        resolvedModelId || requestedModelId || turn?.modelSelectionVerified !== undefined
-          ? {
-              requestedModel: requestedModelId,
-              resolvedModel: resolvedModelId,
-              displayLabel: displayModel || undefined,
-              verified: Boolean(turn?.modelSelectionVerified),
-              ...(typeof turn?.modelVerificationReason === "string" && turn.modelVerificationReason
-                ? { warning: turn.modelVerificationReason }
-                : {}),
-            }
-          : undefined;
-      const errorMessage: string | undefined =
-        typeof turn?.error === "string" && turn.error.trim().length > 0 ? turn.error : undefined;
-      const errorCode: string | undefined =
-        typeof turn?.errorCode === "string" && turn.errorCode.trim().length > 0 ? turn.errorCode : undefined;
-
-      if (turn?.fallbackNotice?.from && turn?.fallbackNotice?.to) {
-        setNotice(
-          t("center.autoFallbackNotice", {
-            from: String(turn.fallbackNotice.from),
-            to: String(turn.fallbackNotice.to),
-          }),
-          originProjectId,
-        );
-      }
-
-      chats.changeItems(originProjectId, originThreadId, prev => {
-        const idx = prev.findIndex(x => x.id === pendingId);
-        const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
-        const missingChars = rawBody === turn?.text ? undefined : prev[idx]?.missingChars;
-        // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
-        // one unified plan card (keeping raw agent text inside a collapsed <details>).
-        if (turn?.proposedPlan) {
-          const planCard: WorkbenchItem = {
-            id: `plan-${turn.proposedPlan.planId}`,
-            kind: "plan",
-            title: turn.proposedPlan.title,
-            body: rawBody,
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            plan: turn.proposedPlan,
-            retryContext,
-          };
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = planCard;
-            return copy;
-          }
-          return [...prev, planCard];
-        }
-        if (idx >= 0) {
-          const copy = [...prev];
-          const existing = copy[idx];
-          copy[idx] = {
-            ...existing,
-            title: resolvedTitle,
-            body: rawBody,
-            missingChars,
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            ...(errorMessage ? { errorMessage } : {}),
-            ...(errorCode ? { errorCode } : {}),
-            retryContext,
-          };
-          return copy;
-        }
-        return [
-          ...prev,
-          {
-            id: `turn-${turn?.turnId ?? startedAt}`,
-            kind: "assistant",
-            title: resolvedTitle,
-            body: turn?.text || "",
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            ...(errorMessage ? { errorMessage } : {}),
-            ...(errorCode ? { errorCode } : {}),
-            retryContext,
-          },
-        ];
-      });
-      if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
-        handleLoadModels(profileId, false);
-      }
-      if (openProjectId() === originProjectId) {
-        await refreshProjectState(originProjectId);
-      }
-      void refreshInbox();
-    } catch (err) {
-      if (sent && err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") {
-        // The host may go on with the turn. The next subscription tells, and until then the card stays as it is.
-        activeTurn.awaited = false;
-        return;
-      }
-      if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
-        registry.deleteSession(sessionKeyOf(originProjectId, originThreadId, agent));
-      }
-      const msg = startError(t, err);
-      const elapsedMs = Date.now() - startedAt;
-      setAlert(msg, originProjectId);
-      chats.changeItems(originProjectId, originThreadId, prev => {
-        const idx = prev.findIndex(x => x.id === pendingId);
-        if (idx < 0) return prev;
-        const copy = [...prev];
-        copy[idx] = {
-          ...copy[idx],
-          status: "error",
-          elapsedMs,
-          errorMessage: msg,
-          retryContext,
-        };
-        return copy;
-      });
-    } finally {
-      if (activeTurn.awaited) {
-        registry.clearActiveTurn(originProjectId, originThreadId);
-        // The host may have started the next one from the queue before its answer came here.
-        const next = registry.getActiveTurn(originProjectId, originThreadId);
-        if (next) chats.showTurn(next);
-      }
-      showTurns();
-    }
-  };
-
   const resolveActiveThreadSessionId = (): string | null => {
     const pid = openProjectId();
     if (!pid) return null;
@@ -1494,13 +1260,39 @@ function AppInner() {
     return registry.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
   };
 
+  /** Runs a turn in this chat with the agent of the composer as it is now. */
+  const executeTurn = (
+    command: Command,
+    threadId: string,
+    turn: Pick<TurnRequest, "userText" | "effectiveMode" | "approved">,
+  ) => {
+    const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
+    const models = modelsByProfile[selectedHarness];
+    return runTurn(
+      command,
+      threadId,
+      composerAgent,
+      { ...turn, agreePlanFirst, agentLang, manuscriptLang, profileDisplayName, models },
+      {
+        registry,
+        chats,
+        showTurns,
+        t,
+        loadModels: handleLoadModels,
+        refreshResults: refreshProjectState,
+        refreshInbox,
+      },
+    );
+  };
+
   /** Runs a turn in the chat that is shown, or in a new one if there is none. */
   const runShownChat = (userText: string, effectiveMode: ComposerMode, clearDraft: boolean) =>
     dispatch(async command => {
       if (!userText.trim()) return;
       const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
       const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
-      await executeTurn(command, threadId, composerAgent, { userText, effectiveMode, clearDraft });
+      if (clearDraft) setPrompt("");
+      await executeTurn(command, threadId, { userText, effectiveMode });
     });
 
   const handleSendTurn = () => runShownChat(prompt, mode, true);
@@ -1523,10 +1315,9 @@ function AppInner() {
         show: change =>
           chats.changePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
         run: approved =>
-          executeTurn(command, card.plan.threadId, composerAgent, {
+          executeTurn(command, card.plan.threadId, {
             userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
             effectiveMode: "research",
-            clearDraft: false,
             approved,
           }),
       });
