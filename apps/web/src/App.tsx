@@ -48,6 +48,7 @@ import {
   readFile,
   readResults,
   readWorkspace,
+  reconcileOutbox,
   terminalTakesInput,
 } from "./store/projectQueries.ts";
 import { useAppStore } from "./store/useAppStore.ts";
@@ -612,26 +613,13 @@ function AppInner() {
     } catch {}
   };
 
-  const reconcileOutbox = React.useCallback(async (projectId: string) => {
+  const refreshOutbox = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (!client || sendingReviewRef.current) return;
-    const saved = await listOutboxEntries(projectId);
-    const remaining: ClientOutboxEntry[] = [];
-    for (const item of saved) {
-      try {
-        const receipt = await client.request("journal.receipt", { requestId: item.requestId }, { projectId });
-        if (receipt) {
-          await clearOutboxEntry(projectId, item.requestId);
-          setAlert("");
-          setNotice(formatReceiptNotice(locale, receipt), projectId);
-        } else {
-          remaining.push(item);
-        }
-      } catch {
-        remaining.push(item);
-      }
-    }
-    changeProject(projectId, { outbox: remaining });
+    await reconcileOutbox(client, projectId, receipt => {
+      setAlert("");
+      setNotice(formatReceiptNotice(locale, receipt), projectId);
+    });
   }, []);
 
   const refreshProjectState = React.useCallback(async (projectId: string) => {
@@ -899,10 +887,10 @@ function AppInner() {
         showThreads(),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
         refreshProjectState(projectId),
-        reconcileOutbox(projectId),
+        refreshOutbox(projectId),
       ]);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
+    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -1143,7 +1131,7 @@ function AppInner() {
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
             void refreshProjectState(pid);
-            void reconcileOutbox(pid);
+            void refreshOutbox(pid);
             void refreshApprovals(pid);
           },
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),

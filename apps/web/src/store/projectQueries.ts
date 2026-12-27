@@ -1,8 +1,14 @@
-import type { EvidencePacketPreview, RpcParamsOf } from "../../../../packages/contracts/src/index.ts";
+import type {
+  ClientOutboxEntry,
+  EvidencePacketPreview,
+  Receipt,
+  RpcParamsOf,
+} from "../../../../packages/contracts/src/index.ts";
 import { comparablePair, readCompared, type ComparedPair } from "../lib/comparedResults.ts";
 import type { ScientificSelectionManager } from "../lib/scientificSelection.ts";
 import { stripAnsi } from "../lib/terminalText.ts";
 import type { WsTransportClient } from "../transport/client.ts";
+import { clearOutboxEntry, listOutboxEntries } from "./outbox.ts";
 import { NO_TERMINAL, openProjectId, ownResults, useProjectData } from "./projectData.ts";
 import { useAppStore } from "./useAppStore.ts";
 
@@ -101,6 +107,28 @@ export async function decideObjection(
   if (openProjectId() !== projectId) return false;
   await client.request("review.objection.decide", decision, { projectId });
   return true;
+}
+
+/** Asks the host for the receipt of each decision that is still in the outbox. Those with one are done. */
+export async function reconcileOutbox(
+  client: Client,
+  projectId: string,
+  done: (receipt: Receipt) => void,
+): Promise<void> {
+  const outbox: ClientOutboxEntry[] = [];
+  for (const entry of await listOutboxEntries(projectId)) {
+    const { requestId } = entry;
+    try {
+      const receipt = await client.request("journal.receipt", { requestId }, { projectId });
+      if (receipt) {
+        await clearOutboxEntry(projectId, requestId);
+        done(receipt);
+      } else outbox.push(entry);
+    } catch {
+      outbox.push(entry);
+    }
+  }
+  data().change(projectId, { outbox });
 }
 
 /** Reads the approvals of the chat that is open in the project. Without an answer the last ones stay. */

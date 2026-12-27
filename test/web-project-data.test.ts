@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
 import { ScientificSelectionManager } from "../apps/web/src/lib/scientificSelection.ts";
 import { ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
+import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "../apps/web/src/store/outbox.ts";
 import { openData, ownResults, shownResults, useProjectData } from "../apps/web/src/store/projectData.ts";
 import {
   chooseCompared,
@@ -16,6 +17,7 @@ import {
   readFile,
   readResults,
   readWorkspace,
+  reconcileOutbox,
   terminalTakesInput,
 } from "../apps/web/src/store/projectQueries.ts";
 import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
@@ -553,4 +555,33 @@ test("terminal: a stream that is answered after its terminal has gone is ended",
   await host.answer("terminal.unsubscribe", "A", {});
   await opening;
   assert.deepEqual([open().terminal.output, data().of("A").terminal.output], ["", ""]);
+});
+
+test("outbox: a decision with a receipt is done, the others stay, each in its project", async () => {
+  // Without IndexedDB the outbox is in memory here.
+  const entry = (projectId: string, requestId: string) =>
+    ({ projectId, requestId, savedAt: "2026-01-01T00:00:00Z" }) as unknown as Parameters<typeof saveOutboxEntry>[0];
+  for (const [projectId, id] of [
+    ["A", "done"],
+    ["A", "unknown"],
+    ["A", "failed"],
+    ["B", "done"],
+  ])
+    await saveOutboxEntry(entry(projectId, id));
+  const host = fakeHost();
+  data().openProject("A");
+  const receipts: unknown[] = [];
+  const reading = reconcileOutbox(host.client, "A", receipt => receipts.push(receipt));
+  await settled();
+  data().openProject("B");
+  await host.answer("journal.receipt", "A", { status: "accepted" });
+  await host.answer("journal.receipt", "A", null);
+  host.take("journal.receipt", "A").fail(new Error("offline"));
+  await reading;
+  assert.deepEqual(receipts, [{ status: "accepted" }]);
+  const ids = (entries: { requestId: string }[]) => entries.map(e => e.requestId);
+  assert.deepEqual(ids(data().of("A").outbox), ["unknown", "failed"]);
+  assert.deepEqual(ids(open().outbox), [], "the project that is open now has its own");
+  assert.deepEqual(ids(await listOutboxEntries()), ["unknown", "failed", "done"]);
+  for (const e of await listOutboxEntries()) await clearOutboxEntry(e.projectId, e.requestId);
 });
