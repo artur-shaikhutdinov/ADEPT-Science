@@ -23,6 +23,7 @@ import {
   type Receipt,
   type ResearchThread,
   type SampleKind,
+  type ScientificPlotPayload,
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
 import type { EvidencePacketPreview, HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
@@ -81,6 +82,7 @@ import { sendFollowUp } from "./lib/followUp.ts";
 import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
+import { comparablePair, readCompared, type ComparedPair } from "./lib/comparedResults.ts";
 import {
   composerCeiling,
   composerMode,
@@ -99,7 +101,6 @@ import {
   restoreScienceViews,
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
-import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import {
   buildDecisionEntry,
@@ -648,23 +649,14 @@ function AppInner() {
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
-    const { summary: sum, graph: gSnap } = await readResults(client, projectId, () => loadProjectList(client));
+    const { summary: sum } = await readResults(client, projectId, () => loadProjectList(client));
     // The user may have switched project meanwhile: a late reply must not choose what is compared in that one.
     if (openProjectId() !== projectId) return;
 
-    const objs = (gSnap?.nodes ?? []).filter(n => n.kind === "objection" && n.data).map(n => n.data as any);
-    const validIds = sum.attempts
-      .filter(a => deriveScientificStatuses(a, objs, sum.bindingId).eligibleForQuantitativeComparison)
-      .map(a => a.id);
-    if (validIds.length >= 2) {
-      setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
-      setCompareRightId(prev =>
-        prev && validIds.includes(prev) && prev !== validIds[0]
-          ? prev
-          : validIds.includes("R2")
-            ? "R2"
-            : validIds[validIds.length - 1],
-      );
+    const chosen = (pair: ComparedPair) => comparablePair(sum, pair);
+    if (chosen({ leftId: "", rightId: "" })) {
+      setCompareLeftId(leftId => chosen({ leftId, rightId: "" }).leftId);
+      setCompareRightId(rightId => chosen({ leftId: "", rightId }).rightId);
     } else {
       setComparison(null);
       setLeftEvidence(null);
@@ -1457,64 +1449,14 @@ function AppInner() {
       return;
     }
     const reqSeq = ++compareReqSeqRef.current;
-    const loadEvidence = async (attemptId: string) => {
-      const ev: any = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
-      const figure = ev.manifest.artifacts.find(a => a.kind === "figure" && a.origin === "numeric");
-      if (!figure) return ev;
-      return {
-        ...ev,
-        plot: await artifact(
-          (m, p) => client.request(m, p, { projectId: pid }),
-          {
-            attemptId,
-            artifactId: figure.artifactId,
-            digest: figure.seriesDigest,
-          },
-          t,
-        ),
-      };
-    };
-    void Promise.all([
-      client
-        .request("graph.compare", { leftId: compareLeftId, rightId: compareRightId }, { projectId: pid })
-        .catch(() => null),
-      loadEvidence(compareLeftId).catch(() => null),
-      loadEvidence(compareRightId).catch(() => null),
-    ]).then(async ([cmp, leftEv, rightEv]) => {
-      const l = leftEv?.plot,
-        r = rightEv?.plot;
-      if (l && r) {
-        const axes = ["xAxis", "yAxis"];
-        if (axes.some(k => l[k].semanticId !== r[k].semanticId)) rightEv.plot = null;
-        else if (axes.some(k => l[k].unit !== r[k].unit)) {
-          const fields = g => ({ xAxis: g.xAxis, yAxis: g.yAxis });
-          const conversion = await client
-            .request("plot.convertAxes", { left: fields(l), right: fields(r) }, { projectId: pid })
-            .catch(() => null);
-          if (!conversion) rightEv.plot = null;
-          else {
-            const [x, y] = conversion;
-            rightEv.plot = {
-              ...r,
-              xAxis: l.xAxis,
-              yAxis: l.yAxis,
-              conversion,
-              series: r.series.map(s => ({
-                ...s,
-                x: s.x.map(n => n * x.scale + x.offset),
-                y: s.y.map(n => (n == null ? null : n * y.scale + y.offset)),
-                yErr: s.yErr?.map(n => (n == null ? null : n * Math.abs(y.scale))),
-                yLow: s.yLow?.map(n => (n == null ? null : n * y.scale + y.offset)),
-                yHigh: s.yHigh?.map(n => (n == null ? null : n * y.scale + y.offset)),
-              })),
-            };
-          }
-        }
-      }
+    const pair = { leftId: compareLeftId, rightId: compareRightId };
+    const readPlot = (figure: object) =>
+      artifact((m, p) => client.request(m, p, { projectId: pid }), figure, t) as Promise<ScientificPlotPayload>;
+    void readCompared(client, pid, pair, readPlot).then(results => {
       if (compareReqSeqRef.current !== reqSeq || openProjectId() !== pid) return;
-      setComparison(cmp);
-      setLeftEvidence(leftEv);
-      setRightEvidence(rightEv);
+      setComparison(results.comparison);
+      setLeftEvidence(results.left);
+      setRightEvidence(results.right);
     });
   }, [activeProjectId, compareLeftId, compareRightId]);
 
