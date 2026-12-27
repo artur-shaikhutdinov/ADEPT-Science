@@ -3,7 +3,8 @@ import {
   identifier,
   type AttemptOutcome,
   type AttemptTerminalRecord,
-  type Decision,
+  type DecisionHistoryEntry,
+  type DecisionStatus,
   type EventRecord,
   type FrozenSnapshot,
   type HostRecentProject,
@@ -30,8 +31,11 @@ export type AttemptSummary = {
   execution: "complete" | "incomplete" | AttemptOutcome;
   freshness: "current" | "stale";
   /** Null without a result and a decision. */
-  review: Decision | "pending" | null;
+  review: DecisionStatus | "pending" | null;
+  /** Of the decision in force, so null after its withdrawal. */
   receipt: Receipt | null;
+  /** All decisions on this attempt and their withdrawals, oldest first. Only there once it was decided. */
+  decisionHistory?: DecisionHistoryEntry[];
   /** The accepted attempt of its binding. */
   published: boolean;
   artifactDigest?: string;
@@ -200,7 +204,7 @@ export const projectsMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
   }),
-  /** The decision that a request made, null if there is none: the client asks after it got no answer. */
+  /** The decision or withdrawal that a request made, null if there is none: the client asks after it got no answer. */
   "journal.receipt": returns<Receipt | null>()({
     looksUpRequestId: true,
     params: z.object({ projectId, requestId: z.custom<string>(identifier, { error: "Missing request ID" }) }),

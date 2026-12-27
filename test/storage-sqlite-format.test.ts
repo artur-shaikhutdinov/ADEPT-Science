@@ -198,7 +198,7 @@ test("on-disk .adept layout, 16-byte SQLite magic headers, writer lock, WAL file
   ]) {
     assert.ok(key in snapshotHead, `snapshot-head.json missing ${key}`);
   }
-  assert.equal(snapshotHead.schema, "v063b");
+  assert.equal(snapshotHead.schema, "v063b-withdrawn");
   assert.equal(snapshotHead.projectId, p.projectId);
   assert.equal(snapshotHead.headSeq, 1);
 

@@ -2,13 +2,18 @@ import {
   deduplicateScientificChecks,
   bindingId as defaultBindingId,
   ServiceError,
+  type BindingState,
+  type DecisionHistoryEntry,
   type EventRecord,
   type Receipt,
   type ReviewObjection,
+  type WithdrawalReceipt,
 } from "../../contracts/src/index.ts";
 import type { ProjectState } from "./state.ts";
 
+/** The receipt of a decision or of its withdrawal. */
 export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
+  if (e.type === "BindingDecisionWithdrawn") return withdrawalReceiptFromEvent(projectId, e);
   if (e.type !== "Accepted" && e.type !== "Rejected") {
     throw new ServiceError("REQUEST_ID_REUSED", "ID belongs to another operation");
   }
@@ -25,6 +30,43 @@ export function receiptFromEvent(projectId: string, e: EventRecord): Receipt {
     ...(typeof e.data.reason === "string" ? { reason: e.data.reason } : {}),
     ...(typeof e.ts === "string" && e.ts ? { at: e.ts } : {}),
   };
+}
+
+export function withdrawalReceiptFromEvent(projectId: string, e: EventRecord): WithdrawalReceipt {
+  const d = e.data;
+  if (
+    e.type !== "BindingDecisionWithdrawn" ||
+    (d.previousDecision !== "Accepted" && d.previousDecision !== "Rejected")
+  ) {
+    throw new ServiceError("REQUEST_ID_REUSED", "ID belongs to another operation");
+  }
+  return {
+    projectId,
+    bindingId: typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId,
+    requestId: e.requestId,
+    seq: e.seq,
+    eventId: e.eventId,
+    actor: e.actor,
+    decision: "Withdrawn",
+    candidate: String(d.attempt),
+    reason: String(d.reason),
+    previousDecision: d.previousDecision,
+    withdrawnEventId: String(d.withdrawnEventId),
+    withdrawnSeq: Number(d.withdrawnSeq),
+    ...(typeof e.ts === "string" && e.ts ? { at: e.ts } : {}),
+  };
+}
+
+/**
+ * The acceptance that a citation recorded at `seq` relied on. A citation marked as historical keeps it after the
+ * acceptance was withdrawn (#110); whether an acceptance is in force is in `binding.decisions`.
+ */
+export function acceptanceBefore(
+  binding: BindingState | undefined,
+  attemptId: string,
+  seq: number,
+): DecisionHistoryEntry | undefined {
+  return binding?.decisionHistory.findLast(h => h.candidate === attemptId && h.decision === "Accepted" && h.seq < seq);
 }
 
 /**

@@ -1,10 +1,10 @@
-import type { Decision, ReviewObjection } from "./review.ts";
+import type { DecisionStatus, ReviewObjection } from "./review.ts";
 
 export type ComparisonAttemptSide = {
   attemptId: string;
   bindingId: string;
   freshness: "current" | "stale" | "unknown";
-  review: Decision | "pending" | null;
+  review: DecisionStatus | "pending" | null;
   published: boolean;
   eligibleForAcceptance: boolean;
   blockingReasons: string[];

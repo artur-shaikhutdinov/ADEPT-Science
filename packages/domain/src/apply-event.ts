@@ -21,6 +21,7 @@ import {
   type AttemptTerminalRecord,
   type BindingRevision,
   type BindingState,
+  type DecisionHistoryEntry,
   type EventRecord,
   type FrozenFileEntry,
   type FrozenSnapshot,
@@ -31,6 +32,7 @@ import {
   type HarnessTransportKind,
   type PlanApprovalScope,
   type ProposedPlan,
+  type Receipt,
   type ResultManifest,
   type ReviewObjection,
   type SandboxGrant,
@@ -39,7 +41,7 @@ import {
   type TurnOutcome,
 } from "../../contracts/src/index.ts";
 import { propagateStaleFrom } from "./graph.ts";
-import { receiptFromEvent } from "./review.ts";
+import { receiptFromEvent, withdrawalReceiptFromEvent } from "./review.ts";
 import type { JobRecord, ProjectState } from "./state.ts";
 
 function ensureBinding(state: ProjectState, bId: string, label?: string): BindingState {
@@ -51,6 +53,7 @@ function ensureBinding(state: ProjectState, bId: string, label?: string): Bindin
       target: "",
       accepted: null,
       revisions: [],
+      decisionHistory: [],
       decisions: {},
       reviews: {},
     };
@@ -59,6 +62,23 @@ function ensureBinding(state: ProjectState, bId: string, label?: string): Bindin
     b.label = label;
   }
   return b;
+}
+
+/** Called before the event changes the binding: an entry has the target and the published candidate it found. */
+function historyEntry(binding: BindingState, receipt: Receipt): DecisionHistoryEntry {
+  const { seq, eventId, requestId, candidate, decision, actor, reason, at } = receipt;
+  return {
+    seq,
+    eventId,
+    requestId,
+    candidate,
+    decision,
+    target: binding.target,
+    previousAccepted: binding.accepted,
+    actor,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(at ? { at } : {}),
+  };
 }
 
 function upsertNode(state: ProjectState, seq: number, node: Omit<GraphNode, "createdSeq" | "updatedSeq">) {
@@ -545,6 +565,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
     const bId = receipt.bindingId;
     const binding = ensureBinding(state, bId);
 
+    binding.decisionHistory.push(historyEntry(binding, receipt));
     binding.decisions[attempt] = e.type;
     binding.reviews[attempt] = receipt;
     if (bId === defaultBindingId) {
@@ -580,6 +601,44 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       if (prevAccepted && state.nodes.has(`attempt:${prevAccepted}`)) {
         addEdge(state, e.seq, "supersedes", `attempt:${attempt}`, `attempt:${prevAccepted}`);
       }
+    }
+  } else if (e.type === "BindingDecisionWithdrawn") {
+    const receipt = withdrawalReceiptFromEvent(state.projectId, e);
+    const { bindingId: bId, candidate: attempt, previousDecision, withdrawnEventId, withdrawnSeq } = receipt;
+    const binding = ensureBinding(state, bId);
+    binding.decisionHistory.push({ ...historyEntry(binding, receipt), previousDecision, withdrawnEventId });
+    binding.decisions[attempt] = "Withdrawn";
+    delete binding.reviews[attempt];
+    if (bId === defaultBindingId) {
+      state.decisions.set(attempt, "Withdrawn");
+      state.reviews.delete(attempt);
+    }
+
+    const bindingNodeId = `binding:${bId}`;
+    if (previousDecision === "Accepted") {
+      // Unbound, not back to the candidate before: that one may be outdated or blocked by now, and nobody has
+      // decided to publish it again. `revisions` and the edges of the acceptance stay as the record of what was published.
+      binding.accepted = null;
+      if (bId === defaultBindingId) state.accepted = null;
+      upsertNode(state, e.seq, {
+        id: bindingNodeId,
+        kind: "binding",
+        label: binding.label,
+        status: "unbound",
+        digest: binding.target,
+        data: { bindingId: bId, target: binding.target, accepted: null },
+      });
+    }
+    if (state.nodes.has(`attempt:${attempt}`) && state.nodes.has(bindingNodeId)) {
+      addEdge(state, e.seq, "withdraws", `attempt:${attempt}`, bindingNodeId, {
+        seq: e.seq,
+        previousDecision,
+        withdrawnEventId,
+        withdrawnSeq,
+      });
+    }
+    if (previousDecision === "Accepted") {
+      propagateStaleFrom(state, bindingNodeId, e.seq, `Acceptance of ${attempt} on binding ${bId} was withdrawn`);
     }
   } else if (e.type === "SessionStarted") {
     const sessionId = String(d.sessionId);

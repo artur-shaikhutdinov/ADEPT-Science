@@ -6,7 +6,7 @@ import type {
   AutomaticApproval,
   AttemptTerminalRecord,
   BindingState,
-  Decision,
+  DecisionStatus,
   EventRecord,
   FrozenSnapshot,
   GraphEdge,
@@ -88,7 +88,8 @@ export type ProjectState = {
   results: Map<string, ResultManifest>;
   terminals: Map<string, AttemptTerminalRecord>;
   chunks: Map<string, LogChunkRef[]>;
-  decisions: Map<string, Decision>;
+  /** Of the default binding, like `target` and `accepted`. */
+  decisions: Map<string, DecisionStatus>;
   reviews: Map<string, Receipt>;
   requests: Map<string, EventRecord>;
   sessions: Map<string, SessionRecord>;

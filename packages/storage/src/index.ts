@@ -7,6 +7,7 @@ import { userInfo } from "node:os";
 import {
   bindingId,
   bindingReviewCommand,
+  bindingWithdrawCommand,
   canonical,
   checkHash,
   digest,
@@ -17,7 +18,7 @@ import {
   type Command,
   type ArtifactContent,
   type ComparisonReport,
-  type Decision,
+  type DecisionStatus,
   type EpistemicNodeRecord,
   type EventRecord,
   type FrozenFileEntry,
@@ -32,6 +33,7 @@ import {
   type StaleExplanation,
   type VerificationCheck,
   type VerificationCheckInput,
+  type WithdrawalReceipt,
 } from "../../contracts/src/index.ts";
 import {
   applyDomainEvent,
@@ -47,6 +49,7 @@ import {
   receiptFromEvent,
   UnknownEventError,
   validateDomainEvent,
+  withdrawalReceiptFromEvent,
   type ProjectState,
 } from "../../domain/src/index.ts";
 import { refuseLinks } from "./links.ts";
@@ -68,6 +71,14 @@ export type ProjectOptions = {
 
 const DEFAULT_SEGMENT_MAX_EVENTS = 4096;
 const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The format of `snapshot-head.json`. A build that opens a project from it does not look at the events in it again, so an
+ * older build would take over a state made by events that it does not know, instead of refusing the project with
+ * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type, and with
+ * the shape of ProjectState. "v063b" was the format before `BindingDecisionWithdrawn` (#110).
+ */
+const CHECKPOINT_SCHEMA = "v063b-withdrawn";
 
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 
@@ -168,10 +179,10 @@ function invalidCheckpoint(field: string): never {
 }
 
 /** How a checkpoint value is checked, derived from its type in ProjectState so that the two cannot disagree. */
-type ValueKind<V> = V extends Decision ? "decision" : V extends readonly unknown[] ? "list" : "object";
+type ValueKind<V> = V extends DecisionStatus ? "decision" : V extends readonly unknown[] ? "list" : "object";
 
 function isValueOfKind(v: unknown, kind: "decision" | "list" | "object"): boolean {
-  if (kind === "decision") return v === "Accepted" || v === "Rejected";
+  if (kind === "decision") return v === "Accepted" || v === "Rejected" || v === "Withdrawn";
   if (kind === "list") return Array.isArray(v) && v.every(isRecord);
   return isRecord(v);
 }
@@ -455,7 +466,7 @@ export class Project {
 
           if (
             metaSchema?.value === "v063b" &&
-            snap?.schema === "v063b" &&
+            snap?.schema === CHECKPOINT_SCHEMA &&
             snap.projectId === this.projectId &&
             metaProject?.value === this.projectId &&
             seq >= 0 &&
@@ -796,7 +807,7 @@ export class Project {
         snapshotPath,
         Buffer.from(
           JSON.stringify({
-            schema: "v063b",
+            schema: CHECKPOINT_SCHEMA,
             projectId: this.projectId,
             headSeq: this.state.events.length,
             headFingerprint: head?.fingerprint ?? "",
@@ -1027,9 +1038,11 @@ export class Project {
         rows++;
       }
     }
-    const insertEdge = this.index.prepare(
-      "INSERT OR IGNORE INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)",
-    );
+    // The same edge comes again when a withdrawn candidate is accepted or withdrawn once more: then the state has the new one.
+    const insertEdge = this.index.prepare(`
+      INSERT INTO graph_edges(id, kind, from_node, to_node, created_seq, data_json) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET created_seq = excluded.created_seq, data_json = excluded.data_json
+    `);
     for (const ed of this.state.edges.values()) {
       if (ed.createdSeq >= minSeq) {
         insertEdge.run(ed.id, ed.kind, ed.from, ed.to, ed.createdSeq, ed.data ? JSON.stringify(ed.data) : null);
@@ -1062,7 +1075,9 @@ export class Project {
     `);
     for (const b of this.state.bindings.values()) {
       const bindNode = this.state.nodes.get(`binding:${b.bindingId}`);
-      if (!bindNode || bindNode.updatedSeq >= minSeq) {
+      // A decision that publishes nothing changes the binding without its node.
+      const decidedSeq = b.decisionHistory.at(-1)?.seq ?? 0;
+      if (!bindNode || bindNode.updatedSeq >= minSeq || decidedSeq >= minSeq) {
         upsertBind.run(b.bindingId, b.label, b.target, b.accepted, JSON.stringify(b));
         rows++;
       }
@@ -1195,6 +1210,32 @@ export class Project {
           expectedTarget: r.expectedTarget,
           expectedAccepted: r.expectedAccepted,
           ...(r.reason === undefined ? {} : { reason: r.reason }),
+        },
+      }),
+    );
+  }
+
+  /** Withdraws the decision in force on a candidate with an event of its own (#110). The decision stays in the journal. */
+  withdrawDecision(value: unknown): WithdrawalReceipt {
+    const w = bindingWithdrawCommand(value);
+    this.checkProject(w.projectId);
+    // From the journal and not from the state: a repeated request finds the same decision after its withdrawal too, so it
+    // has the same fingerprint and gets the same receipt. Without such an event the validation refuses it.
+    const withdrawn = this.state.events.find(e => e.eventId === w.withdrawnEventId);
+    return withdrawalReceiptFromEvent(
+      this.projectId,
+      this.commit({
+        requestId: w.requestId,
+        type: "BindingDecisionWithdrawn",
+        data: {
+          ...(w.bindingId === bindingId ? {} : { bindingId: w.bindingId }),
+          attempt: w.candidate,
+          withdrawnEventId: w.withdrawnEventId,
+          withdrawnSeq: withdrawn?.seq ?? null,
+          previousDecision: withdrawn?.type ?? null,
+          expectedTarget: w.expectedTarget,
+          expectedAccepted: w.expectedAccepted,
+          reason: w.reason,
         },
       }),
     );
