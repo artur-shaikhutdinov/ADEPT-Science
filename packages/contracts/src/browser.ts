@@ -1,26 +1,7 @@
 import { z } from "zod";
+import { bindingId, identifier, sha256Schema, bindingIdSchema } from "./primitives.ts";
 
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-  if (value && typeof value === "object") {
-    return (
-      "{" +
-      Object.entries(value)
-        .filter(([, v]) => v !== undefined)
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([k, v]) => JSON.stringify(k) + ":" + canonical(v))
-        .join(",") +
-      "}"
-    );
-  }
-  return JSON.stringify(value);
-}
-
-export function checkHash(hash: unknown): asserts hash is string {
-  if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
-    throw Error("Invalid object digest");
-  }
-}
+export * from "./primitives.ts";
 
 export type CellExecution = {
   executionId: string;
@@ -283,7 +264,6 @@ export function provenance(trace: CellExecution[], id: string) {
   return { status: "observed" as const, execution: result, predecessors: chain };
 }
 
-export const bindingId = "oscillator.period";
 export type Decision = "Accepted" | "Rejected";
 
 export type Review = {
@@ -416,10 +396,6 @@ export function failureOf(error: unknown, fallback: FailureCode = "SERVICE_ERROR
         code: fallback,
         message: error instanceof Error ? error.message : String(error),
       };
-}
-
-export function identifier(value: unknown): value is string {
-  return typeof value === "string" && !!value.trim() && value.length <= 512;
 }
 
 export const REVIEW_REASON_MAX = 2048;
@@ -1206,10 +1182,6 @@ export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
 // --- V-04 canonical research graph, verification checks, adversarial reviews, and bindings ---
 
 export type JournalFormat = "segmented" | "per-file";
-
-export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/, "Expected 64-char hex SHA-256 digest");
-
-export const bindingIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,127}$/, "Invalid bindingId format");
 
 export const bindingReviewCommandSchema = z
   .object({
