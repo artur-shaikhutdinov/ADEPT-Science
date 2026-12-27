@@ -6,7 +6,13 @@ import fs from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { canonical, digest, ServiceError, publicationEvents } from "../../../packages/contracts/src/index.ts";
+import {
+  canonical,
+  digest,
+  isDecided,
+  ServiceError,
+  publicationEvents,
+} from "../../../packages/contracts/src/index.ts";
 import {
   bindingInput,
   canonicalLocator,
@@ -21,6 +27,7 @@ import {
   type ManuscriptIssue,
 } from "../../../packages/contracts/src/paper.ts";
 import { duplicateSource, searchLibrary } from "./librarySearch.ts";
+import { acceptanceBefore } from "../../../packages/domain/src/index.ts";
 import { replaceFile, type Project } from "../../../packages/storage/src/index.ts";
 import type {
   EventRecord,
@@ -79,7 +86,12 @@ function legacyDocument(project: Project, manuscriptId: string): Doc | undefined
     const b = getBinding(project, { key, attemptId: f.attemptId, artifactId: f.artifactId });
     if (f.manifestDigest !== b.manifestDigest || f.artifactDigest !== b.artifactDigest || f.bindingId !== b.bindingId)
       fail("Legacy fragment digest mismatch");
-    if (f.historical) b.historical = f.nodeId;
+    if (f.historical) {
+      b.historical = f.nodeId;
+      // Also if it was withdrawn since then (#110).
+      const acceptance = acceptanceBefore(project.bindings.get(b.bindingId), f.attemptId, f.seq);
+      if (acceptance) b.reviewEventId = acceptance.eventId;
+    }
     if (b.kind !== "quantity") b.value += " [" + b.artifactDigest.slice(0, 12) + "]";
     bindings.push(b);
     importedFragments.push({ fragmentId: f.fragmentId, revision: f.revision, nodeId: f.nodeId, key, seq: f.seq });
@@ -115,7 +127,16 @@ export function snapshotEvidence(project: Project, ref: { attemptId: string; art
     educational: project.results.get(ref.attemptId)?.metadata?.educational === true,
   };
 }
-function status(project: Project, b: Binding) {
+/** Whether a decision accepted what `b` cites, in force or withdrawn since then. */
+function wasAccepted(project: Project, b: Binding) {
+  const history = project.bindings.get(b.bindingId)?.decisionHistory ?? [];
+  return history.some(h => h.eventId === b.reviewEventId && h.candidate === b.attemptId && h.decision === "Accepted");
+}
+/**
+ * `recorded`: `b` is a citation of a saved document. One that is marked as historical there keeps the acceptance it was
+ * marked with after its withdrawal (#110). To mark it takes an acceptance in force.
+ */
+function status(project: Project, b: Binding, recorded = false) {
   const m = project.results.get(b.attemptId),
     bind = project.bindings.get(b.bindingId);
   if (!m || !bind) return "missing_source";
@@ -134,12 +155,11 @@ function status(project: Project, b: Binding) {
     return "failed_checks";
   if (a.kind === "proof" && (a.status !== "verified" || a.sorryCount || a.unapprovedAxioms.length))
     return "unverified_proof";
-  if (
-    bind.decisions[b.attemptId] !== "Accepted" ||
-    !b.reviewEventId ||
-    bind.reviews[b.attemptId]?.eventId !== b.reviewEventId
-  )
-    return "candidate_pending";
+  const inForce =
+    bind.decisions[b.attemptId] === "Accepted" &&
+    !!b.reviewEventId &&
+    bind.reviews[b.attemptId]?.eventId === b.reviewEventId;
+  if (!inForce && !(recorded && b.historical && wasAccepted(project, b))) return "candidate_pending";
   if (b.historical) return "historical";
   if (
     bind.accepted !== b.attemptId &&
@@ -154,7 +174,7 @@ function status(project: Project, b: Binding) {
       r =>
         r.bindingId === b.bindingId &&
         r.attempt.inputRevision === bind.target &&
-        !bind.decisions[r.attempt.attemptId] &&
+        !isDecided(bind.decisions[r.attempt.attemptId]) &&
         !project.staleExplanation("attempt:" + r.attempt.attemptId),
     )
   )
@@ -166,11 +186,13 @@ function status(project: Project, b: Binding) {
     : "stale";
 }
 function candidate(project: Project, b: Binding) {
-  const attemptId = project.bindings.get(b.bindingId)?.accepted ?? conflict();
+  const bind = project.bindings.get(b.bindingId);
+  const attemptId = bind?.accepted ?? conflict();
   const matches = project.results
     .get(attemptId)
     ?.artifacts.filter(a => a.kind === b.kind && (a.semanticId ?? a.artifactId) === b.semanticId);
-  if (matches?.length !== 1 || (attemptId === b.attemptId && b.reviewEventId)) conflict();
+  if (matches?.length !== 1 || (attemptId === b.attemptId && b.reviewEventId === bind?.reviews[attemptId]?.eventId))
+    conflict();
   const next = getBinding(project, {
     key: b.key,
     attemptId,
@@ -422,7 +444,7 @@ export function paperRpc(
     const issues: ManuscriptIssue[] = [];
     const bindings = doc.bindings.map(b => ({
       ...b,
-      status: doc.proposals.some(v => v.key === b.key) ? "proposal_pending" : status(project, b),
+      status: doc.proposals.some(v => v.key === b.key) ? "proposal_pending" : status(project, b, true),
     }));
     const tree = manuscriptTree(doc.text);
     const tokens = scan(doc.text, tree);
