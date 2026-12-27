@@ -526,6 +526,28 @@ const tableColumns = z.custom<DatasetColumn[]>().superRefine((value, ctx) => {
 /** The token of an import. An unknown one has an answer of its own. */
 const uploadToken = text("token");
 
+/** Refuses the fields that only another mode uses. Null counts as left out. */
+function refuseFields<P extends object>(
+  params: P,
+  names: readonly (keyof P & string)[],
+  mode: string,
+  ctx: z.RefinementCtx,
+) {
+  const given = names.filter(name => params[name] != null);
+  if (given.length) ctx.addIssue({ code: "custom", message: `Only the mode "${mode}" uses ${given.join(", ")}` });
+}
+
+/** What `science.units.check` takes for the oscillator. */
+const oscillatorUnits = [
+  "massKg",
+  "stiffnessNm",
+  "massUnit",
+  "stiffnessUnit",
+  "expectedUnit",
+  "trajectoryUnit",
+  "expectedLengthUnit",
+] as const;
+
 /** An operation on the tables of a project. The answer is always about the last one, also if another one is named. */
 const operation = {
   projectId,
@@ -1766,7 +1788,8 @@ export const rpcMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
   }),
-  // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass.
+  // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass. A field of
+  // the other mode is refused too, as in the tools of the agents: the answer would be about something that nobody asked.
   "science.env": returns<ScienceEnvironment>()({ params: z.strictObject({}), errors: [] }),
   /** With the mode "oscillator" the period of an oscillator, otherwise whether `lhs` equals `rhs`. */
   "science.cas.verify": returns<CasVerifyResult>()({
@@ -1788,6 +1811,11 @@ export const rpcMethods = {
           ),
         ),
       })
+      .superRefine((p, ctx) =>
+        p.mode === "oscillator"
+          ? refuseFields(p, ["lhs", "rhs", "symbols", "assumptions"], "identity", ctx)
+          : refuseFields(p, ["massKg", "stiffnessNm", "displacementM", "velocityMs"], "oscillator", ctx),
+      )
       // A side that is missing, for example misspelled, must not count as 0: `{}` would be a proof.
       .refine(p => p.mode === "oscillator" || p.lhs?.trim(), { error: "lhs is required" })
       .refine(p => p.mode === "oscillator" || p.rhs?.trim(), { error: "rhs is required" }),
@@ -1796,7 +1824,7 @@ export const rpcMethods = {
   "science.units.check": returns<UnitsCheckResult>()({
     params: z
       .strictObject({
-        /** Another mode is refused: the worker would check the oscillator instead. */
+        /** The oscillator if it is left out. Another mode is refused: the worker would check the oscillator instead. */
         mode: optional(z.enum(["oscillator", "convert"], { error: "mode must be oscillator or convert" })),
         value: numeric("value").optional(),
         fromUnit: text("fromUnit").optional(),
@@ -1809,6 +1837,11 @@ export const rpcMethods = {
         trajectoryUnit: text("trajectoryUnit").optional(),
         expectedLengthUnit: text("expectedLengthUnit").optional(),
       })
+      .superRefine((p, ctx) =>
+        p.mode === "convert"
+          ? refuseFields(p, oscillatorUnits, "oscillator", ctx)
+          : refuseFields(p, ["value", "fromUnit", "toUnit"], "convert", ctx),
+      )
       .refine(
         p => p.mode !== "convert" || (p.value !== undefined && p.fromUnit !== undefined && p.toUnit !== undefined),
         { error: "value, fromUnit and toUnit are required" },
