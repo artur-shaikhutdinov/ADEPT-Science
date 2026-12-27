@@ -2741,7 +2741,8 @@ export const rpcMethods = {
   /**
    * The outcome of a plan that was applied with the request ID `zotero-` and its ID, also if the answer was lost. Null if
    * there is none. `written: false` says that the write is not in Zotero. The host does not wait for it any more then, and
-   * the change can be sent again with a new plan.
+   * the change can be sent again with a new plan. After REVIEW_CONFLICT with `ZoteroRecordChanged` the host does not wait
+   * either: the record has other contents, so the user has to look at it before a new plan.
    */
   "zotero.sync.receipt": returns<ZoteroSyncResult | { key: string; written: false } | null>()({
     localOnly: zoteroOnly,

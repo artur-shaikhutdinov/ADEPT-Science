@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   applyBatch,
+  changedRecord,
   inWords,
   nothingWritten,
   planToCheck,
@@ -183,7 +184,7 @@ test("a source whose earlier write is open stops a batch, and the receipt of tha
 test("the window says in its language that Zotero does not answer, and keeps the code and the details", () => {
   const say = (locale: "en" | "ru", error: unknown) => {
     const catalog = JSON.parse(fs.readFileSync(`apps/web/src/i18n/${locale}.json`, "utf8"));
-    return inWords(key => catalog[key], error);
+    return inWords((key, vars) => catalog[key].replace("{key}", String(vars?.key)), error);
   };
   const texts: [details: object, en: RegExp, ru: RegExp][] = [
     [{ zotero: "desktop", sent: false }, /Start Zotero/, /Запустите Zotero/],
@@ -204,6 +205,16 @@ test("the window says in its language that Zotero does not answer, and keeps the
         assert.deepEqual(said.failure, { ...error.failure, message: said.message });
       }
     }
+  const changed = failure("REVIEW_CONFLICT", "Zotero conflict", { changedRecord: "ABCD2345" });
+  for (const [locale, text] of [
+    ["en", /record ABCD2345 in Zotero has other contents/],
+    ["ru", /записи ABCD2345 в Zotero отличается/],
+  ] as const) {
+    const said = say(locale, changed);
+    assert.ok(said instanceof ClientRpcError);
+    assert.match(said.message, text);
+    assert.equal(changedRecord(said), "ABCD2345");
+  }
   // The host itself is lost, or this is not about Zotero at all.
   for (const other of [failure("TRANSPORT_ERROR"), failure("REVIEW_CONFLICT", "x", { version: 8 }), Error("x"), "x"])
     assert.equal(say("ru", other), other);

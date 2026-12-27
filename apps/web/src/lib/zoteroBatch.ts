@@ -1,4 +1,9 @@
-import type { FailureCode, ZoteroUncertain, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
+import type {
+  FailureCode,
+  ZoteroRecordChanged,
+  ZoteroUncertain,
+  ZoteroUnreachable,
+} from "../../../../packages/contracts/src/browser.ts";
 import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
 
@@ -48,6 +53,12 @@ export function planToCheck(e: unknown): string | undefined {
   return ((e as ClientRpcError).failure.details as ZoteroUncertain | undefined)?.planId;
 }
 
+/** The record whose contents are not those of the write, if a receipt has failed with that. Nothing waits for it any more. */
+export function changedRecord(e: unknown): string | undefined {
+  if (codeOf(e) !== "REVIEW_CONFLICT") return undefined;
+  return ((e as ClientRpcError).failure.details as ZoteroRecordChanged | undefined)?.changedRecord;
+}
+
 /** These would meet the next record too: the key does not allow it, Zotero wants a pause, or it is not there. */
 const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
   "UNAUTHORIZED",
@@ -55,8 +66,10 @@ const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
   "TRANSPORT_ERROR",
 ]);
 
-/** The error with a message in the language of the window, if Zotero does not answer. Its code and details stay. */
+/** The error with a message in the language of the window, if there is one for it. Its code and details stay. */
 export function inWords(t: Translate, e: unknown): unknown {
+  const key = changedRecord(e);
+  if (key) return new ClientRpcError({ ...(e as ClientRpcError).failure, message: t("zotero.recordChanged", { key }) });
   const zotero = unreachable(e);
   if (!zotero) return e;
   const web = zotero.zotero === "web";

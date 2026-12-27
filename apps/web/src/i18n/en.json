@@ -1070,6 +1070,7 @@
   "zotero.noConfirmation": "No confirmation received. Check the receipt and the Zotero record before sending again.",
   "zotero.noReceipt": "No local receipt. Nothing was resent.",
   "zotero.notWritten": "This change is not in Zotero: the record is not there, or it is as it was before. To send the change again, preview it again.",
+  "zotero.recordChanged": "The record {key} in Zotero has other contents than were sent. ADEPT does not wait for this change any more, and has sent nothing again. Select the record in the list and preview the change again to see the differences.",
   "zotero.readbackMatched": "Fields matched on readback",
   "zotero.confirmed": "Confirmed",
   "zotero.checkReceipt": "Check receipt",
