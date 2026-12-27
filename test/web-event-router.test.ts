@@ -49,6 +49,7 @@ function windowOf(open: string | null) {
     showText: turn => calls.push(["showText", turn.projectId, turn.threadId, turn.live.text]),
     showTurns: note("showTurns"),
     queue: note("queue"),
+    chatsSaving: note("chatsSaving"),
     wire: note("wire"),
     terminal: note("terminal"),
   });
@@ -92,11 +93,14 @@ test("the inbox, the settings, wire records and terminal text each go to their o
   w.send("host.inbox", inbox);
   w.send("host.config.changed", config);
   w.send("harness.wire", record);
+  w.send("chats.saving", { notSaved: "full" });
+  w.send("chats.saving", { notSaved: "full" }, { streamId: "ended" });
   w.send("terminal.data", text);
   assert.deepEqual(w.news(), [
     ["inbox", inbox],
     ["settings", config],
     ["wire", "A", record],
+    ["chatsSaving", "A", { notSaved: "full" }],
     ["terminal", text],
   ]);
   w.send("host.sample.progress", { stage: "run" });

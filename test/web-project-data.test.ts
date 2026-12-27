@@ -116,6 +116,7 @@ test("B1: with an attempt R2 in two projects, no late answer or event of one sho
     },
     savedChat: () => new Promise(() => {}),
     settleTurns: () => {},
+    chatsSaving: () => {},
     showText: () => {},
     showTurns: () => {},
     queue: data().showQueue,

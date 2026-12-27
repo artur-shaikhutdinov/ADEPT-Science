@@ -103,7 +103,10 @@ export function createProjectCommands(
         // Now, since its events come right after it.
         if (stale()) return;
         registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
-        useProjectData.getState().change(projectId, { queue: sub.queuedTurns ?? [] });
+        useProjectData.getState().change(projectId, {
+          queue: sub.queuedTurns ?? [],
+          chatsNotSaved: sub.chatsNotSaved ?? null,
+        });
       },
       err => logError("The turns of the project do not show while they run", err),
     );

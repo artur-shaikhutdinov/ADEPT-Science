@@ -233,11 +233,13 @@ export const harnessMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
   }),
-  /** The events of the answer's stream come after it. A host from before `runningTurns` or `queuedTurns` leaves it out. */
+  /** The events of the answer's stream come after it. An older host leaves out what it does not know. */
   "harness.events.subscribe": returns<{
     streamId: string;
     runningTurns?: RunningTurn[];
     queuedTurns?: QueuedTurnItem[];
+    /** Why the chats of the project cannot be saved, or null. A change comes in the stream, as `chats.saving`. */
+    chatsNotSaved?: string | null;
   }>()({
     params: z.object({
       projectId,

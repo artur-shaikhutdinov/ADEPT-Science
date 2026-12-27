@@ -220,6 +220,25 @@ test("what waits in the host is shown after each opening, unless the user has go
   assert.deepEqual(queue("A"), [], "an older host does not say");
 });
 
+test("that the chats cannot be saved is known after each opening", async () => {
+  const { projects, answers } = theWindow();
+  let chatsNotSaved: string | null | undefined = "ENOSPC";
+  answers["harness.events.subscribe"] = () => ({ streamId: "events", runningTurns: [], chatsNotSaved });
+  const known = async () => {
+    await projects.open("A");
+    return data().of("A").chatsNotSaved;
+  };
+  assert.equal(await known(), "ENOSPC");
+  const again = projects.open("A");
+  assert.equal(data().of("A").chatsNotSaved, "ENOSPC", "it does not go for a moment");
+  await again;
+  await projects.open("B");
+  chatsNotSaved = null;
+  assert.equal(await known(), null);
+  chatsNotSaved = undefined;
+  assert.equal(await known(), null, "an older host does not say");
+});
+
 test("a turn that runs in the host is running here, unless the user has gone elsewhere", async () => {
   const { projects, answers, held, release, registry } = theWindow();
   const running = { threadId: "t", sessionId: "s", profileId: "codex", startedAt: 1, textStart: 0, text: "" };

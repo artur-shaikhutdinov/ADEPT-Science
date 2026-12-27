@@ -6,13 +6,19 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { ThreadStore } from "../apps/server/src/threads.ts";
+import type { ChatsSaving } from "../packages/contracts/src/index.ts";
 
 function setUp(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-chats-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const log: string[] = [];
   t.mock.method(console, "error", (line: string) => log.push(line));
-  return { dir, file: path.join(dir, "threads.json"), log, open: () => new ThreadStore("p", dir) };
+  return {
+    dir,
+    file: path.join(dir, "threads.json"),
+    log,
+    open: (heard?: (s: ChatsSaving) => void) => new ThreadStore("p", dir, heard),
+  };
 }
 
 test("a damaged file is kept, and the new chat names it", t => {
@@ -51,9 +57,12 @@ test("a file that cannot be read stays as it is", t => {
   assert.equal(open().list()[0].title, "A");
 });
 
-test("a save that fails is in the log once until one works", t => {
+test("a save that fails is said once, in the log and to the window, and also that one works again", t => {
   const { file, log, open } = setUp(t);
-  const store = open();
+  const heard: ChatsSaving[] = [];
+  const store = open(saving => heard.push(saving));
+  store.create();
+  assert.deepEqual([heard, store.notSaved], [[], null]);
   fs.rmSync(file);
   // A folder at this place cannot be replaced by a file.
   fs.mkdirSync(path.join(file, "x"), { recursive: true });
@@ -61,7 +70,12 @@ test("a save that fails is in the log once until one works", t => {
   store.create();
   assert.equal(log.length, 1);
   assert.match(log[0], /CHATS_NOT_SAVED/);
+  const { notSaved } = store;
+  assert.ok(notSaved && log[0].includes(notSaved.replace(/\s+/g, " ")), "with the same reason");
+  assert.deepEqual(heard, [{ notSaved }]);
   fs.rmSync(file, { recursive: true });
   store.create();
-  assert.equal(open().list().length, 4);
+  store.create();
+  assert.deepEqual([heard, store.notSaved], [[{ notSaved }, { notSaved: null }], null]);
+  assert.equal(open().list().length, 6);
 });

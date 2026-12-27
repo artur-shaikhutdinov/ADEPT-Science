@@ -57,6 +57,8 @@ export type ProjectData = {
   terminal: ProjectTerminal;
   /** The messages that wait for the end of a running turn, as the host has them. They are not in their chats yet. */
   queue: QueuedTurnItem[];
+  /** Why the host cannot save the chats, or null. Each opening tells it again. */
+  chatsNotSaved: string | null;
   /** What the centre shows if the project has no chat, for example after quick checks. */
   unsavedCards: WorkbenchItem[];
 };
@@ -91,6 +93,7 @@ const LEFT = { ...FRESH, packet: null };
 const EMPTY: ProjectData = {
   ...LEFT,
   sequence: 0,
+  chatsNotSaved: null,
   outbox: [],
   approvals: null,
   files: [],

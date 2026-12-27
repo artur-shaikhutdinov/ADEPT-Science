@@ -254,6 +254,7 @@
   "restore.reasonOther": "could not be opened ({code})",
   "restore.hint": "Reopen them from Recent projects on the start screen once they are available.",
   "restore.dismiss": "Dismiss",
+  "center.chatsNotSaved": "The chats of this project cannot be saved: {reason}. New messages are kept only until ADEPT closes the project. ADEPT tries again with the next message or change in a chat.",
   "restore.registryError": "The list of recent projects could not be loaded or saved: {error}",
   "welcome.exploreTitle": "Tutorial projects",
   "welcome.sampleBadge": "Sample project",

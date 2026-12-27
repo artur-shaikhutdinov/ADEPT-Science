@@ -1,4 +1,5 @@
 import type {
+  ChatsSaving,
   EventRecord,
   HostConfig,
   InboxState,
@@ -18,6 +19,7 @@ type PushPayloads = {
   "host.config.changed": HostConfig;
   "journal.event": EventRecord;
   "harness.event": NormalizedTurnEvent;
+  "chats.saving": ChatsSaving;
   "harness.wire": WireRecord;
   "terminal.data": TerminalDataEvent;
 };
@@ -49,6 +51,7 @@ export type EventTargets = {
   showTurns: () => void;
   /** All that waits in a session now. */
   queue: (projectId: string, sessionId: string, waiting: QueuedTurnItem[]) => void;
+  chatsSaving: (projectId: string, saving: ChatsSaving) => void;
   wire: (projectId: string, record: WireRecord) => void;
   terminal: (event: TerminalDataEvent) => void;
 };
@@ -111,10 +114,11 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
     else if (frame.topic === "host.config.changed") to.settings(frame.payload);
     else if (frame.topic === "journal.event") journalEvent(frame.payload, frame.seq);
     else if (frame.topic === "terminal.data") to.terminal(frame.payload);
-    else if (frame.topic === "harness.event" || frame.topic === "harness.wire") {
+    else if (frame.topic === "harness.event" || frame.topic === "chats.saving" || frame.topic === "harness.wire") {
       const pid = to.projectOfStream(frame.streamId);
       if (!pid) return;
       if (frame.topic === "harness.event") harnessEvent(pid, frame.payload);
+      else if (frame.topic === "chats.saving") to.chatsSaving(pid, frame.payload);
       else to.wire(pid, frame.payload);
     }
   };

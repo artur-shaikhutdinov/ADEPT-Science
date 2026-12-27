@@ -2,10 +2,15 @@
 // `harness.turn.*`, `harness.lease.*`, `harness.approval.*`, `harness.plan.*`, `harness.events.subscribe` and
 // `harness.wire.*`. The harness manager checks the permission mode; a handler only names the client that asks. Not here: the
 // agents themselves and their models (profiles.ts), and the end of the two subscriptions (projects.ts).
-import type { NormalizedTurnEvent, RpcParamsOf, WireRecord } from "../../../../packages/contracts/src/index.ts";
+import type {
+  ChatsSaving,
+  NormalizedTurnEvent,
+  RpcParamsOf,
+  WireRecord,
+} from "../../../../packages/contracts/src/index.ts";
 import { subscribeAfterAnswer, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export type HarnessHost = ProjectHost<"harness" | "harnessEventSubs" | "harnessWireSubs"> & {
+export type HarnessHost = ProjectHost<"harness" | "harnessEventSubs" | "harnessWireSubs" | "threads"> & {
   /** Sends the inbox items of all open projects to its subscribers. */
   broadcastInbox: () => void;
 };
@@ -63,10 +68,13 @@ export function harnessHandlers(host: HarnessHost) {
         // In the same step as the subscription: its first event goes on where the text of these turns ends.
         const runningTurns = rt.harness.runningTurns(sessionId || undefined);
         const queuedTurns = rt.harness.queuedTurns(sessionId || undefined);
-        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
-          sessionId && ev.sessionId !== sessionId ? null : { topic: "harness.event", provisional: true, payload: ev },
-        );
-        return { streamId, runningTurns, queuedTurns };
+        const chatsNotSaved = rt.threads.notSaved;
+        const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent | ChatsSaving) => {
+          if ("notSaved" in ev) return { topic: "chats.saving", provisional: true, payload: ev };
+          if (sessionId && ev.sessionId !== sessionId) return null;
+          return { topic: "harness.event", provisional: true, payload: ev };
+        });
+        return { streamId, runningTurns, queuedTurns, chatsNotSaved };
       },
       "harness.session.start": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
