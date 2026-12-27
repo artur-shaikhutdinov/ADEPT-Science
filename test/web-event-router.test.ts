@@ -1,0 +1,168 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
+import { ThreadSessionRegistry, type ActiveTurnRecord } from "../apps/web/src/lib/sessionRegistry.ts";
+import type { ResearchThread, RpcEvtFrame } from "../packages/contracts/src/index.ts";
+
+// Where the window takes what the host sends without being asked (R4, #64). No React and no Electron: the targets record
+// their calls, and the answers of the host come when the test says so.
+
+function windowOf(open: string | null) {
+  const calls: unknown[][] = [];
+  const saved: { projectId: string; threadId: string; answer: (items?: unknown[]) => void; fail: () => void }[] = [];
+  const registry = new ThreadSessionRegistry();
+  const note =
+    (name: string) =>
+    (...args: unknown[]) =>
+      void calls.push([name, ...args]);
+  const window = {
+    calls,
+    open,
+    registry,
+    saved,
+    /** The calls since the last time. */
+    news: () => calls.splice(0),
+  };
+  const route = createEventRouter({
+    activeProject: () => window.open,
+    registry,
+    inbox: note("inbox"),
+    settings: note("settings"),
+    projectChanged: note("projectChanged"),
+    savedChat: (projectId, threadId) => {
+      const { promise, resolve, reject } = Promise.withResolvers<ResearchThread>();
+      const answer = (items: unknown[] = []) => resolve({ threadId, items } as ResearchThread);
+      saved.push({ projectId, threadId, answer, fail: () => reject(new Error("no connection")) });
+      return promise;
+    },
+    settleTurns: (projectId, [chat]) =>
+      calls.push(["settleTurns", projectId, chat.threadId, registry.getActiveTurn(projectId, chat.threadId)?.ended]),
+    showText: turn => calls.push(["showText", turn.projectId, turn.threadId, turn.live.text]),
+    showTurns: note("showTurns"),
+    wire: note("wire"),
+    terminal: note("terminal"),
+  });
+  const send = (topic: string, payload: unknown, more: Partial<RpcEvtFrame> = {}) =>
+    route({ kind: "evt", streamId: "stream", topic, payload, ...more });
+  return Object.assign(window, { send });
+}
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+const completed = (projectId: string, turnId: string) => ({
+  type: "TurnCompleted",
+  projectId,
+  seq: 8,
+  data: { sessionId: "s", turnId },
+});
+const started = (turnId: string, threadId?: string) => ({
+  type: "turn.started",
+  sessionId: "s",
+  turnId,
+  ...(threadId ? { threadId, profileId: "acp:mock", startedAt: 1 } : {}),
+});
+const turn = (projectId: string, turnId: string, awaited: boolean): ActiveTurnRecord => ({
+  projectId,
+  threadId: "chat",
+  turnId,
+  awaited,
+  sessionId: "s",
+  cardId: `turn-${turnId}`,
+  startedAt: 1,
+  profileId: "acp:mock",
+  live: { textStart: 0, text: "" },
+});
+
+test("the inbox, the settings, wire records and terminal text each go to their own place", () => {
+  const w = windowOf("A");
+  const inbox = { revision: 1, items: [] };
+  const config = { meta: { revision: 2 } };
+  const record = { seq: 1, sessionId: "s" };
+  const text = { terminalId: "t", projectId: "A", data: "x" };
+  w.send("host.inbox", inbox);
+  w.send("host.config.changed", config);
+  w.send("harness.wire", record);
+  w.send("terminal.data", text);
+  assert.deepEqual(w.news(), [
+    ["inbox", inbox],
+    ["settings", config],
+    ["wire", record],
+    ["terminal", text],
+  ]);
+  w.send("host.sample.progress", { stage: "run" });
+  w.send("host.inbox", null);
+  assert.deepEqual(w.news(), [], "a topic for others, and a frame without content");
+});
+
+test("only the journal of the open project makes the window read it again", () => {
+  const w = windowOf("A");
+  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 5 }, { seq: 6 });
+  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 7 });
+  w.send("journal.event", { type: "ReviewCommitted", projectId: "B", seq: 9 }, { seq: 9 });
+  assert.deepEqual(w.news(), [
+    ["projectChanged", "A", 6],
+    ["projectChanged", "A", 7],
+  ]);
+  w.open = null;
+  w.send("journal.event", { type: "ReviewCommitted", projectId: "A", seq: 8 });
+  assert.deepEqual(w.news(), []);
+});
+
+test("the end of a turn brings its saved chat, unless this window waits for the answer itself", async () => {
+  const w = windowOf("A");
+  w.registry.setActiveTurn(turn("A", "t", true));
+  w.send("journal.event", completed("A", "t"));
+  w.send("journal.event", completed("A", "unknown"));
+  assert.deepEqual(w.saved, []);
+
+  w.registry.getActiveTurn("A", "chat")!.awaited = false;
+  w.send("journal.event", completed("A", "t"));
+  assert.deepEqual([w.saved[0].projectId, w.saved[0].threadId], ["A", "chat"]);
+  assert.equal(w.registry.getActiveTurn("A", "chat")!.ended, undefined, "not before the answer is here");
+  w.news();
+  w.saved[0].answer();
+  await settled();
+  assert.deepEqual(w.news(), [["settleTurns", "A", "chat", true]], "it counts as ended by then");
+
+  w.registry.setActiveTurn(turn("A", "u", false));
+  w.send("journal.event", completed("A", "u"));
+  w.news();
+  w.saved[1].fail();
+  await settled();
+  assert.deepEqual(w.news(), []);
+  assert.equal(w.registry.getActiveTurn("A", "chat")!.ended, undefined, "the next subscription tells");
+});
+
+test("text goes to the chat of its turn, whatever is open", () => {
+  const w = windowOf("B");
+  w.registry.setActiveTurn(turn("A", "t", true));
+  const text = (more: object) => ({ type: "text.delta", sessionId: "s", turnId: "t", text: "One", offset: 0, ...more });
+  w.send("harness.event", text({}));
+  w.send("harness.event", text({}));
+  w.send("harness.event", text({ turnId: "another" }));
+  w.send("harness.event", { type: "tool.call", sessionId: "s", turnId: "t", toolCallId: "c", name: "read" });
+  assert.deepEqual(w.news(), [
+    ["showText", "A", "chat", "One"],
+    ["showText", "A", "chat", "One"],
+  ]);
+});
+
+test("a turn that the host has started is shown at once and again with its saved chat", async () => {
+  const w = windowOf("A");
+  w.send("harness.event", started("t", "chat"));
+  assert.deepEqual(w.news(), [["showTurns"]]);
+  assert.equal(w.registry.getActiveTurn("A", "chat")!.turnId, "t");
+  // An older list of running turns came in between.
+  w.registry.clearActiveTurn("A", "chat");
+  w.saved[0].answer();
+  await settled();
+  assert.deepEqual(w.news(), [["settleTurns", "A", "chat", undefined]]);
+  assert.equal(w.registry.getActiveTurn("A", "chat")!.turnId, "t");
+
+  w.send("harness.event", started("t", "chat"));
+  w.send("harness.event", started("without a chat"));
+  assert.deepEqual([w.news(), w.saved.length], [[], 1], "nothing new");
+  w.send("harness.event", started("u", "other"));
+  w.saved[1].fail();
+  await settled();
+  assert.deepEqual(w.news(), [["showTurns"]], "without the saved chat it still runs");
+});

@@ -85,6 +85,7 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
+import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
 import {
@@ -1253,61 +1254,25 @@ function AppInner() {
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
-        client.onEvent(ev => {
-          if (!mounted) return;
-          const payload = ev.payload as any;
-          if (ev.topic === "host.inbox" && payload) {
-            if (hostOrder.takesInbox(payload as InboxState)) setInbox(payload.items);
-          } else if (ev.topic === "host.config.changed" && payload) {
-            applyHostConfig(payload as HostConfig);
-          } else if (ev.topic === "journal.event") {
-            const pid = activeProjectRef.current;
-            if (pid && payload?.projectId === pid) {
-              seqByProjectRef.current.set(pid, ev.seq ?? payload.seq ?? 0);
-              void refreshProjectState(pid);
-              void reconcileOutbox(pid);
-              void refreshApprovals(pid);
-              if (payload.type === "TurnCompleted") {
-                const { sessionId, turnId } = payload.data;
-                const turn = sessionRegistryRef.current.findTurn(sessionId, turnId);
-                if (turn && !turn.awaited) {
-                  // The host has saved the answer by the time it gets this request.
-                  void client
-                    .request("thread.history", { threadId: turn.threadId }, { projectId: pid })
-                    .then(saved => {
-                      turn.ended = true;
-                      settleTurns(pid, [saved]);
-                    })
-                    // Without a connection, the next subscription tells.
-                    .catch(() => {});
-                }
-              }
-            }
-          } else if (ev.topic === "harness.event") {
-            const p = payload;
-            if (p?.type === "text.delta" && typeof p.text === "string") {
-              const turn = sessionRegistryRef.current.addText(p);
-              if (turn) changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn));
-            } else if (p?.type === "turn.started") {
-              const pid = activeProjectRef.current;
-              const take = () => pid && sessionRegistryRef.current.startTurn(pid, p);
-              if (pid && take()) {
-                setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                // The host has saved its message before this event.
-                void client
-                  .request<ResearchThread>("thread.history", { threadId: p.threadId }, { projectId: pid })
-                  .then(saved => {
-                    // A list of chats from before this turn may have come meanwhile, and the turn was dropped with it.
-                    take();
-                    settleTurns(pid, [saved]);
-                  })
-                  // Without a connection, the next subscription tells.
-                  .catch(() => {});
-              }
-            }
-          } else if (ev.topic === "harness.wire") {
-            setWireRecords(prev => [...prev.slice(-150), payload]);
-          } else if (ev.topic === "terminal.data") {
+        const routeEvent = createEventRouter({
+          activeProject: () => activeProjectRef.current,
+          registry: sessionRegistryRef.current,
+          inbox: state => {
+            if (hostOrder.takesInbox(state)) setInbox(state.items);
+          },
+          settings: applyHostConfig,
+          projectChanged: (pid, sequence) => {
+            seqByProjectRef.current.set(pid, sequence);
+            void refreshProjectState(pid);
+            void reconcileOutbox(pid);
+            void refreshApprovals(pid);
+          },
+          savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
+          settleTurns,
+          showText: turn => changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn)),
+          showTurns: () => setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns()),
+          wire: record => setWireRecords(prev => [...prev.slice(-150), record]),
+          terminal: payload => {
             const tid = String(payload?.terminalId ?? "");
             if (terminalIdRef.current && tid && tid !== terminalIdRef.current) return;
             const raw = String(payload?.data ?? "");
@@ -1321,7 +1286,10 @@ function AppInner() {
               setTerminalChunks(prev => [...prev.slice(-800), { seq, data: raw, ptyGeneration: gen }]);
               setTerminalOutput(prev => (prev + stripAnsi(raw)).slice(-128000));
             }
-          }
+          },
+        });
+        client.onEvent(ev => {
+          if (mounted) routeEvent(ev);
         });
 
         const syncAfterConnect = async () => {
