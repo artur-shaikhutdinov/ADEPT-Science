@@ -82,6 +82,8 @@ try {
   await ensureHost(hostDir);
   const probeResp = cli(root, "sandbox-probe");
   assert.equal(probeResp.status, 0);
+  // Pre-existing git repos open untrusted (#53); trust this fixture so frozen snapshot captures git metadata even if OS git sandbox is unavailable.
+  assert.equal(cli(root, "trust").status, 0);
   record({ scenario: "sandbox-probe", probe: probeResp.value });
   if (process.platform === "linux" && probeResp.value.driver === "none") {
     assert.fail(
