@@ -1,15 +1,16 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
-import { appFile } from "./app-files.ts";
+import { appFile, builtFile, runsFromSources } from "./app-files.ts";
 import { resolveHostDir } from "./host-dir.ts";
 import { digest } from "./node.ts";
 
-// The two Windows helpers are built with ADEPT. Where one is missing, it is compiled on this computer, once, with the
-// compiler of .NET. One helper gets the keys of the user and the other starts the scripts, so nobody else may put a
-// program in their place. That rules out the temporary folder: agents may write there, also in a sandbox of their own.
-// A digest would not help: the compiler writes a new ID into each program, so only a list of our own could tell a right
-// one, and the list would need such a folder too.
+// The two Windows helpers are built with ADEPT. Where one is missing, ADEPT compiles it, once, with the compiler of
+// .NET, but only when it runs from the sources. An app without its helpers is damaged, and it says so. One helper gets
+// the keys of the user and the other starts the scripts, so nobody else may put a program in their place. That rules
+// out the temporary folder: agents may write there, also in a sandbox of their own. A digest would not help: the
+// compiler writes a new ID into each program, so only a list of our own could tell a right one, and the list would need
+// such a folder too.
 
 let hostDir: string | undefined;
 
@@ -18,11 +19,18 @@ export function keepHelpersIn(dir: string) {
   hostDir = dir;
 }
 
+/** Why there is no helper `name`, for the user. */
+export const helperMissing = (name: string) =>
+  runsFromSources()
+    ? `${name}.exe could not be compiled`
+    : `${builtFile(name + ".exe")} is missing. Install ADEPT again, or run "pnpm build" in its repository`;
+
 /**
  * The compiled helper `name` from the C# file `source` of ADEPT, or null if there is none. It lies in the host folder, and
- * its name tells the source that it was made of.
+ * its name tells the source that it was made of. A bundle never compiles one.
  */
 export function compiledHelper(name: string, source: string): string | null {
+  if (!runsFromSources()) return null;
   const csSource = appFile(source);
   const csc = path.join(
     process.env.SystemRoot || "C:\\Windows",

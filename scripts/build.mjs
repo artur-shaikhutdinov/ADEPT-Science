@@ -157,6 +157,16 @@ if (process.platform === "win32") {
   }
 }
 
+if (process.platform === "win32") {
+  for (const name of ["adept-win-sandbox.exe", "adept-win-keychain.exe"]) {
+    if (!existsSync("dist/" + name)) {
+      console.warn(
+        `[build] dist/${name} is missing. ADEPT from dist will report its sandbox or keychain as unavailable.`,
+      );
+    }
+  }
+}
+
 // Bundle resolved node-pty runtime into dist/node_modules/node-pty so dist/host-daemon.mjs
 // works identically in dev, clean-room os.tmpdir(), and packaged Electron without node_modules bloat.
 const nodePtyPkg = path.resolve("node_modules/node-pty");

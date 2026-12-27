@@ -1,4 +1,14 @@
+const { existsSync } = require("node:fs");
+const path = require("node:path");
+
 module.exports = {
+  // The app compiles no helper itself: without them it would have no keychain and no sandbox.
+  beforePack({ electronPlatformName }) {
+    if (electronPlatformName !== "win32") return;
+    for (const name of ["adept-win-keychain.exe", "adept-win-sandbox.exe"]) {
+      if (!existsSync(path.join(__dirname, "../../dist", name))) throw new Error(`dist/${name} is missing`);
+    }
+  },
   appId: "science.adept.desktop",
   productName: "ADEPT Science",
   executableName: "adept-science",
@@ -10,8 +20,6 @@ module.exports = {
     "fixtures/**",
     "science/**",
     "packages/science/python/**",
-    "packages/execution/native/win-sandbox-cs/**",
-    "packages/harness/native/win-keychain-cs/**",
     "!node_modules/**",
     "!**/__pycache__/**",
     "!.p0/**",

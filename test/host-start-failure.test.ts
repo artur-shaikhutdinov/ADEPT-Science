@@ -79,13 +79,16 @@ async function spoilAddress(t: TestContext, hostDir: string): Promise<RegExp> {
   return /listen E[A-Z]+/;
 }
 
-/** The temporary folder of this process and of the daemons that it starts. */
+/** The temporary folder of this process and of the daemons that it starts. On Linux it has the socket only as a second choice. */
 function setTempFolder(t: TestContext, dir: string) {
-  const before = process.env.TMPDIR;
+  const before = { TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
   process.env.TMPDIR = dir;
+  delete process.env.XDG_RUNTIME_DIR;
   t.after(() => {
-    if (before === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = before;
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 }
 

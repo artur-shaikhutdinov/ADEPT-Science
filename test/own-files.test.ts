@@ -85,6 +85,9 @@ const windows = process.platform === "win32";
 console.log(JSON.stringify({
   keychain: windows && new OsKeychainStore(process.argv.at(-1)).probe().available,
   sandbox: windows && probeWindowsSandbox().helper,
+  why: windows
+    ? [new OsKeychainStore(process.argv.at(-1)).probe().reason, probeWindowsSandbox().report.degradedControls[0]?.reason]
+    : [],
   worker: found(resolveScienceWorkerPath),
   agents: ["acp", "codex"].map(kind => found(() => resolveMockAgentScript(kind))),
   kimi: resolveExecutable("kimi", [], { env: {}, homeDir: process.argv.at(-1) }),
@@ -106,7 +109,6 @@ function setUp(t: TestContext, planted = {}) {
   plant(start, planted);
   plantInTemp(temp);
   // The sandbox needs no Python here: without one its probe ends at once.
-  // Compiled helpers go to the host folder.
   const env: NodeJS.ProcessEnv = { ...process.env, ADEPT_PYTHON: "adept-no-python", ADEPT_HOST_DIR: hostDir };
   // Only Windows has helpers, and elsewhere the host has its socket in the temp folder: on macOS the path of a socket may
   // have 103 characters, too few for a folder in here.
@@ -145,6 +147,10 @@ async function bundleReport(app: string) {
   return outfile;
 }
 
+/** Whether the reason names the file that `app` should have, and what to do. */
+const isMissing = (app: string) => (reason: string, i: number) =>
+  reason.includes(path.join(app, i ? SANDBOX_EXE : KEYCHAIN_EXE) + " is missing. Install ADEPT again");
+
 for (const programs of [true, false]) {
   const planted = programs ? "programs" : "C# sources of the helpers";
 
@@ -176,7 +182,9 @@ for (const programs of [true, false]) {
     assert.deepEqual(ran(), []);
     // Without its helper the sandbox is off, and a script that needs it is refused.
     const none = windows ? null : false;
-    assert.deepEqual(found, { keychain: false, sandbox: none, worker: null, agents: [null, null], kimi: null });
+    const { why, ...rest } = found;
+    assert.deepEqual(rest, { keychain: false, sandbox: none, worker: null, agents: [null, null], kimi: null });
+    assert.deepEqual(why.map(isMissing(app)), windows ? [true, true] : []);
   });
 }
 
@@ -193,18 +201,33 @@ test("a bundle finds the files of its own app", async t => {
   assert.deepEqual(ran(), windows ? own : []);
 });
 
-test("a bundle compiles the helpers from the sources of its own app", { skip: !windows }, async t => {
-  const { app, start, hostDir, run, ran } = setUp(t, { programs: false });
-  // The compiler of .NET takes its references from the current folder first, and this one is damaged.
-  put(start, "System.dll", "planted");
+test("a bundle compiles no helper, also from the sources of its own app", { skip: !windows }, async t => {
+  const { app, hostDir, run, ran } = setUp(t, { programs: false });
   for (const name of SOURCES) put(app, name, fs.readFileSync(path.join(repo, name), "utf8"));
-  const found = run(await bundleReport(app));
+  const { keychain, sandbox, why } = run(await bundleReport(app));
+  assert.deepEqual({ keychain, sandbox }, { keychain: false, sandbox: null });
+  assert.deepEqual(why.map(isMissing(app)), [true, true]);
   assert.deepEqual(ran(), []);
-  assert.equal(found.keychain, true);
+  assert.equal(fs.existsSync(path.join(hostDir, "helpers")), false);
+});
+
+test("the compiler takes nothing from the current folder", { skip: !windows }, t => {
+  const { start, hostDir, env } = setUp(t, { programs: false });
+  // It looks for its references there first, and this one is damaged.
+  put(start, "System.dll", "planted");
+  const at = JSON.stringify(pathToFileURL(path.join(repo, "packages/contracts/src/index.ts")).href);
+  const code = SOURCES.map((name, i) => `compiledHelper("helper-${i}", ${JSON.stringify(name)})`).join(", ");
+  const { stdout, stderr } = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import { compiledHelper } from ${at}; console.log(JSON.stringify([${code}]))`],
+    { cwd: start, env, encoding: "utf8", windowsHide: true },
+  );
   const helpers = path.join(hostDir, "helpers");
-  assert.equal(path.dirname(found.sandbox ?? ""), helpers);
-  const compiled = fs.readdirSync(helpers).map(name => name.replace(/-[0-9a-f]{16}\.exe$/, ""));
-  assert.deepEqual(compiled.sort(), ["adept-win-keychain", "adept-win-sandbox"]);
+  assert.deepEqual(
+    JSON.parse(stdout || "[]").map((file: string | null) => path.dirname(file ?? "")),
+    [helpers, helpers],
+    stderr,
+  );
 });
 
 for (const own of [false, true])

@@ -54,67 +54,130 @@ export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
   };
 }
 
+/**
+ * How long a client waits for the answer to its hello. One step of a busy host can take long: up to 29 s were measured for
+ * the first grant of a Python folder, and 9 s for the replay of a large journal.
+ */
+const ANSWER_LIMIT_MS = 60_000;
+/** How long a client that was refused reads the files of the host again: a new host writes them after it listens. */
+const REREAD_MS = 1000;
+
+type ConnectOptions = {
+  hostDir?: string;
+  transport?: HostTransportMode;
+  clientKind?: string;
+  tokenOverride?: string;
+  wsUrlOverride?: string;
+  ipcEndpointOverride?: string;
+  answerLimitMs?: number;
+};
+
+/** The ID that the running host left in its folder, or undefined. Other users cannot read it there. */
+function hostIdIn(dir: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8")).hostId;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The temporary folder is open to all users, so another one can have a socket at the address of a host that has ended. It
+ * would get the key. Windows does not tell Node whose a pipe is; there only the ID of the host shows that it is the right one.
+ */
+function refuseForeignSocket(endpoint: string, hostDir: string) {
+  if (process.platform === "win32") return;
+  const { uid } = fs.lstatSync(endpoint);
+  if (uid === process.getuid!() || uid === fs.statSync(hostDir).uid) return;
+  throw new ServiceError("UNAUTHORIZED", `The socket ${endpoint} belongs to another user`);
+}
+
 export class HostClient {
   private nextId = 0;
   private pending = new Map<string, { ok: (v: RpcResult) => void; fail: (e: Error) => void }>();
   private eventHandlers = new Map<string, (ev: RpcEvtFrame) => void>();
   private anyEventHandlers = new Set<(ev: RpcEvtFrame) => void>();
   private sendRaw!: (text: string) => void;
-  private closeRaw!: () => void;
+  private closeRaw = () => {};
   private closed = false;
 
-  static async connect(
-    opts: {
-      hostDir?: string;
-      transport?: HostTransportMode;
-      clientKind?: string;
-      tokenOverride?: string;
-      wsUrlOverride?: string;
-      ipcEndpointOverride?: string;
-    } = {},
-  ): Promise<{ client: HostClient; hello: RpcResult }> {
+  static async connect(opts: ConnectOptions = {}): Promise<{ client: HostClient; hello: RpcResult }> {
+    const rereadUntil = performance.now() + REREAD_MS;
+    for (;;) {
+      try {
+        return await HostClient.connectOnce(opts);
+      } catch (error) {
+        const keyFromFile = (opts.tokenOverride ?? process.env.ADEPT_HOST_TOKEN) === undefined;
+        const refused = error instanceof ServiceError && error.failure.code === "UNAUTHORIZED";
+        if (!keyFromFile || !refused || performance.now() >= rereadUntil) throw error;
+        await wait(50);
+      }
+    }
+  }
+
+  private static async connectOnce(opts: ConnectOptions): Promise<{ client: HostClient; hello: RpcResult }> {
     const dir = resolveHostDir(opts.hostDir);
-    const token =
-      opts.tokenOverride ??
-      process.env.ADEPT_HOST_TOKEN ??
-      fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
+    const givenToken = opts.tokenOverride ?? process.env.ADEPT_HOST_TOKEN;
+    const token = givenToken ?? fs.readFileSync(path.join(dir, "session.key"), "utf8").trim();
     const client = new HostClient();
 
-    if (opts.transport === "ws") {
-      const url =
-        opts.wsUrlOverride ??
-        process.env.ADEPT_WS_URL ??
-        JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8")).url;
-      await client.openWs(url);
-    } else {
-      const endpoint =
-        opts.ipcEndpointOverride ??
-        process.env.ADEPT_IPC_ENDPOINT ??
-        (fs.existsSync(path.join(dir, "endpoint"))
-          ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
-          : hostIpcAddress(dir));
-      await client.openIpc(endpoint);
-    }
+    const greet = async (): Promise<RpcResult> => {
+      if (opts.transport === "ws") {
+        const url =
+          opts.wsUrlOverride ??
+          process.env.ADEPT_WS_URL ??
+          JSON.parse(fs.readFileSync(path.join(dir, "ws.json"), "utf8")).url;
+        await client.openWs(url);
+      } else {
+        const endpoint =
+          opts.ipcEndpointOverride ??
+          process.env.ADEPT_IPC_ENDPOINT ??
+          (fs.existsSync(path.join(dir, "endpoint"))
+            ? fs.readFileSync(path.join(dir, "endpoint"), "utf8").trim()
+            : hostIpcAddress(dir));
+        refuseForeignSocket(endpoint, dir);
+        await client.openIpc(endpoint);
+      }
+      const hello = await client.requestByName("host.hello", {
+        protocolVersion: PROTOCOL_VERSION,
+        token,
+        clientKind: opts.clientKind ?? "cli",
+        clientVersion: "0.0.1",
+      });
+      // Any program can say yes. Only the host knows its ID, and it gives it to nobody without the key.
+      if (givenToken === undefined && hello?.hostId !== hostIdIn(dir)) {
+        throw new ServiceError("UNAUTHORIZED", "Another program answers at the address of the ADEPT host");
+      }
+      return hello;
+    };
 
-    const hello = await client.requestByName("host.hello", {
-      protocolVersion: PROTOCOL_VERSION,
-      token,
-      clientKind: opts.clientKind ?? "cli",
-      clientVersion: "0.0.1",
+    const limit = opts.answerLimitMs ?? ANSWER_LIMIT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const silence = new Promise<never>((_, reject) => {
+      const error = new ServiceError("TRANSPORT_ERROR", `The ADEPT host did not answer within ${limit / 1000} s`);
+      timer = setTimeout(() => reject(error), limit);
     });
-    return { client, hello };
+    try {
+      return { client, hello: await Promise.race([greet(), silence]) };
+    } catch (error) {
+      // An open connection would keep the process alive.
+      client.close();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private openIpc(endpoint: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const sock = net.createConnection(endpoint);
+      this.closeRaw = () => sock.destroy();
       sock.setEncoding("utf8");
       let settled = false;
       let buf = "";
       sock.once("connect", () => {
         settled = true;
         this.sendRaw = text => sock.write(text + "\n");
-        this.closeRaw = () => sock.destroy();
         resolve();
       });
       sock.on("data", (chunk: string) => {
@@ -141,11 +204,11 @@ export class HostClient {
   private openWs(url: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const ws = new globalThis.WebSocket(url);
+      this.closeRaw = () => ws.close();
       let settled = false;
       ws.addEventListener("open", () => {
         settled = true;
         this.sendRaw = text => ws.send(text);
-        this.closeRaw = () => ws.close();
         resolve();
       });
       ws.addEventListener("message", ev => {
@@ -246,13 +309,24 @@ function normalizeEntry(p: string): string {
 const LOCK_RETRY_MS = 500;
 /** How long to wait after the daemon ended: its error message can still be on the way, or another host may answer. */
 const EXIT_GRACE_MS = 1000;
+/** For the first question, when a host may be busy. If it does not answer, another start does it no harm: it has the lock. */
+const FIRST_ANSWER_MS = 30_000;
+/** For each later one. It is short, because the daemon can report an error meanwhile. */
+const NEXT_ANSWER_MS = 5000;
+/** Startup includes loading the scientific adapters on cold machines. */
+const STARTUP_LIMIT_MS = 30_000;
 
-export async function ensureHost(hostDir?: string): Promise<string> {
+/** Returns the folder of a host that answers, and starts one if none does. The limits are for tests. */
+export async function ensureHost(
+  hostDir?: string,
+  firstAnswerMs = FIRST_ANSWER_MS,
+  startupLimitMs = STARTUP_LIMIT_MS,
+): Promise<string> {
   const dir = resolveHostDir(hostDir);
   fs.mkdirSync(dir, { recursive: true });
   const expectedEntry = daemonEntryPath();
   try {
-    const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+    const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc", answerLimitMs: firstAnswerMs });
     try {
       const info = await client.request("host.info");
       const runningEntry = typeof info?.daemonEntry === "string" ? info.daemonEntry : "";
@@ -276,7 +350,11 @@ export async function ensureHost(hostDir?: string): Promise<string> {
     }
     for (let i = 0; i < 60; i++) {
       try {
-        const { client: probe } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+        const { client: probe } = await HostClient.connect({
+          hostDir: dir,
+          transport: "ipc",
+          answerLimitMs: NEXT_ANSWER_MS,
+        });
         probe.close();
         await wait(40);
       } catch {
@@ -284,11 +362,13 @@ export async function ensureHost(hostDir?: string): Promise<string> {
       }
     }
   } catch {
-    // No daemon answers in this folder, or the stale one has shut down: start a new one below.
+    // No daemon of this folder answers, or the stale one has shut down: start a new one below.
   }
 
   let startupError = "";
   let retryAt = Infinity;
+  /** Another host has the lock of the folder. */
+  let locked = false;
   /** Set when the daemon ended before it answered. Nobody else starts one for this client, so it stops waiting then. */
   let ended: { at: number; how: string } | undefined;
   const startDaemon = () => {
@@ -307,7 +387,8 @@ export async function ensureHost(hostDir?: string): Promise<string> {
     });
     // The holder of the lock is either about to answer below, or it is stopping and the next daemon can take over.
     child.on("exit", (code, signal) => {
-      if (code === DAEMON_EXIT.locked) retryAt = performance.now() + LOCK_RETRY_MS;
+      locked = code === DAEMON_EXIT.locked;
+      if (locked) retryAt = performance.now() + LOCK_RETRY_MS;
       else ended = { at: performance.now(), how: signal ?? `exit code ${code}` };
     });
     child.unref();
@@ -315,22 +396,22 @@ export async function ensureHost(hostDir?: string): Promise<string> {
   };
   startDaemon();
 
-  // Startup includes loading the scientific adapters on cold machines. Allow
-  // contention with concurrent launchers, but return as soon as IPC is ready.
-  const startupDeadline = performance.now() + 30000;
+  // Allow contention with concurrent launchers, but return as soon as IPC is ready.
+  const startupDeadline = performance.now() + startupLimitMs;
   while (performance.now() < startupDeadline) {
-    if (startupError) throw Error(startupError);
     try {
-      const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc" });
+      const { client } = await HostClient.connect({ hostDir: dir, transport: "ipc", answerLimitMs: NEXT_ANSWER_MS });
       client.close();
       return dir;
     } catch {
       await wait(50);
     }
+    if (startupError) throw Error(startupError);
     if (ended && performance.now() >= ended.at + EXIT_GRACE_MS) {
       throw Error(`The ADEPT host in ${dir} ended during its start (${ended.how})`);
     }
     if (performance.now() >= retryAt) startDaemon();
   }
+  if (locked) throw Error(`Another ADEPT host holds ${dir} but does not answer`);
   throw Error("Could not start ADEPT host server in " + dir);
 }

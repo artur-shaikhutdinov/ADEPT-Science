@@ -18,6 +18,12 @@ if (process.env.ADEPT_TEST_CSV)
     filePaths: [process.env.ADEPT_TEST_CSV],
   });
 
+// Nobody would close this box, and it stops the whole app. The suite sees the exit code.
+require("electron").dialog.showErrorBox = (title, content) => {
+  console.error(`${title}\n${content}`);
+  require("node:fs").writeFileSync(path.join(folder, "error-box.json"), JSON.stringify({ title, content }));
+};
+
 // #111: the suites record OS notifications instead of showing them on the screen of whoever runs them. The app gets
 // this class in place of Electron's: on Windows even creating a real notification adds a shortcut to the Start menu.
 const notices = [];

@@ -6,6 +6,7 @@ import {
   appFile,
   builtFile,
   compiledHelper,
+  helperMissing,
   runsFromSources,
   type SandboxControl,
   type SandboxDegradedControl,
@@ -176,7 +177,7 @@ export function probeWindowsSandbox(): { helper: string | null; report: SandboxR
   if (cachedProbe && (!cachedProbe.helper || fs.existsSync(cachedProbe.helper))) return cachedProbe;
   const helper = findWinSandboxHelper();
   if (!helper) {
-    const reason = "Windows sandbox helper binary unavailable";
+    const reason = "Windows sandbox helper unavailable: " + helperMissing("adept-win-sandbox");
     const report: SandboxReport = {
       platform: "win32",
       driver: "none",

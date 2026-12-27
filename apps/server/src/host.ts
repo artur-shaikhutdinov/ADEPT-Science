@@ -106,13 +106,35 @@ export function hostIpcAddress(hostDir: string): string {
     0,
     32,
   );
-  return process.platform === "win32"
-    ? `\\\\.\\pipe\\adept-host-${key}`
-    : path.join(os.tmpdir(), `adept-host-${key}.sock`);
+  if (process.platform === "win32") return `\\\\.\\pipe\\adept-host-${key}`;
+  const name = `adept-host-${key}.sock`;
+  const runtimeDir = privateRuntimeDir();
+  const socket = runtimeDir && path.join(runtimeDir, name);
+  return socket && Buffer.byteLength(socket) <= SOCKET_PATH_LIMIT ? socket : path.join(os.tmpdir(), name);
+}
+
+/**
+ * The folder that Linux makes for each user who logs in, or undefined. No other user can reach a socket there, or put one
+ * in its place, unlike in the temporary folder. Not every process of the user knows it: a client takes the address from
+ * the file `endpoint` of the running host and not from here.
+ */
+function privateRuntimeDir(): string | undefined {
+  const dir = process.env.XDG_RUNTIME_DIR;
+  if (process.platform !== "linux" || !dir || !path.isAbsolute(dir)) return undefined;
+  try {
+    const stat = fs.lstatSync(dir);
+    const own = stat.isDirectory() && stat.uid === process.getuid!() && (stat.mode & 0o777) === 0o700;
+    return own ? dir : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** How many bytes the path of a socket may have, without the zero at its end. Windows has named pipes instead. */
 const SOCKET_PATH_LIMIT = process.platform === "linux" ? 107 : 103;
+
+/** How often the host looks whether its socket is still there. */
+const SOCKET_CHECK_MS = 5000;
 
 /** The system says only EINVAL for such a path. */
 function checkSocketPath(socket: string) {
@@ -191,8 +213,8 @@ export class HostServer {
   readonly hostDir: string;
   readonly hostId: string;
   readonly token: string;
-  readonly ipcEndpoint: string;
   readonly daemonEntry: string;
+  ipcEndpoint = "";
   wsUrl = "";
   httpUrl = "";
   wsPort = 0;
@@ -224,6 +246,7 @@ export class HostServer {
   private readonly configSubs = new Map<string, (cfg: HostConfig) => void>();
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
+  private socketCheck?: NodeJS.Timeout;
   private wsServer: http.Server | null = null;
   private closed = false;
   private closing?: Promise<void>;
@@ -245,7 +268,6 @@ export class HostServer {
     keepHelpersIn(this.hostDir);
     this.hostId = randomUUID();
     this.token = randomBytes(32).toString("hex");
-    this.ipcEndpoint = hostIpcAddress(this.hostDir);
     this.daemonEntry = path.resolve(options.daemonEntry ?? fileURLToPath(import.meta.url));
     this.runKey = loadRunKey(path.join(this.hostDir, "run.key"));
     this.profiles = new ProfileStore(this.hostDir);
@@ -324,11 +346,6 @@ export class HostServer {
 
   /** Opens the ports. If it fails, one of them can be open and the lock is still held: call `close()`. */
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
-    checkSocketPath(this.ipcEndpoint);
-    if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) {
-      fs.unlinkSync(this.ipcEndpoint);
-    }
-
     const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer), {
       staticWebDir: this.options.staticWebDir,
     });
@@ -337,16 +354,7 @@ export class HostServer {
     this.httpUrl = ws.httpUrl;
     this.wsPort = ws.port;
 
-    await new Promise<void>((resolve, reject) => {
-      const srv = net.createServer(sock => this.attachIpcClient(sock));
-      this.ipcServer = srv;
-      srv.on("error", reject);
-      srv.listen(this.ipcEndpoint, resolve);
-    });
-    if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
-
-    fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
-    fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
+    await this.openSocket();
     fs.writeFileSync(
       path.join(this.hostDir, "ws.json"),
       JSON.stringify({
@@ -359,6 +367,11 @@ export class HostServer {
       }),
       { mode: 0o600 },
     );
+    // Last: a client with the new key also finds the new address and the new ID.
+    fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
+    if (process.platform !== "win32") {
+      this.socketCheck = setInterval(() => void this.restoreSocket(), SOCKET_CHECK_MS).unref();
+    }
 
     return {
       ipcEndpoint: this.ipcEndpoint,
@@ -367,6 +380,36 @@ export class HostServer {
       wsPort: this.wsPort,
       hostId: this.hostId,
     };
+  }
+
+  /** Opens the socket, or the pipe, and tells the clients where it is. */
+  private async openSocket() {
+    this.ipcEndpoint = hostIpcAddress(this.hostDir);
+    checkSocketPath(this.ipcEndpoint);
+    if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) fs.unlinkSync(this.ipcEndpoint);
+    await new Promise<void>((resolve, reject) => {
+      const srv = net.createServer(sock => this.attachIpcClient(sock));
+      this.ipcServer = srv;
+      srv.on("error", reject);
+      srv.listen(this.ipcEndpoint, resolve);
+    });
+    if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
+    fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
+  }
+
+  /**
+   * The folder of the socket can go while the host runs: `$XDG_RUNTIME_DIR` ends with the last login of the user, and the
+   * temporary folder is cleaned. No client could reach the host then, and its lock would let no other host start.
+   */
+  private async restoreSocket() {
+    if (this.closed || fs.existsSync(this.ipcEndpoint)) return;
+    // Clients that are connected stay so.
+    this.ipcServer?.close();
+    try {
+      await this.openSocket();
+    } catch (error) {
+      console.error("The socket of the host is gone and could not be opened again: " + (error as Error).message);
+    }
   }
 
   private attachIpcClient(sock: net.Socket) {
@@ -1019,6 +1062,7 @@ export class HostServer {
 
   private async stop() {
     this.closed = true;
+    clearInterval(this.socketCheck);
     // No new connection from here on; the servers have closed when the last connection has ended.
     const serversClosed = [this.ipcServer, this.wsServer].map(
       server => new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve())),
