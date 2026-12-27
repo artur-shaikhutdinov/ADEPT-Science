@@ -35,6 +35,7 @@ import type {
   StoredComparison,
 } from "../../../packages/contracts/src/index.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
+import { withdrawalNote, withdrawnAcceptance, type WithdrawnAcceptance } from "./withdrawnCitations.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
 import { originalRecords } from "./bibRecords.ts";
@@ -637,8 +638,31 @@ export function paperRpc(
     return true;
   }
   if (legacy && method.startsWith("manuscript.export")) fail("Save the imported manuscript before exporting");
+  /** What the text cites as historical and was withdrawn since then. It does not stop an export, but the export says so. */
+  const withdrawnCitations = (view: ReturnType<typeof analyze>) => {
+    const found = new Map<string, WithdrawnAcceptance>();
+    const add = (peer: Project | undefined, b: Binding | undefined) => {
+      const withdrawn = peer && b && withdrawnAcceptance(peer, b, b.reviewEventId);
+      if (withdrawn) found.set(canonical([peer.projectId, b.artifactId, b.reviewEventId]), withdrawn);
+    };
+    for (const { type, key } of view.resolved) {
+      if (type === "comparison") {
+        const event = events.find(e => e.type === "ComparisonSnapshotCreated" && e.data.digest === key);
+        const { refs, evidence }: Partial<StoredComparison> = event ? data(event) : {};
+        for (const [index, side] of (evidence ?? []).entries()) {
+          const id = refs?.[index]?.projectId;
+          add(id === project.projectId ? project : id === undefined ? undefined : resolveProject?.(id), side?.binding);
+        }
+      } else if (!["cite", "number", "equation", "eqref", "placeholder", "comparison-current"].includes(type)) {
+        const b = view.bindings.find(b => b.key === key);
+        if (b?.historical) add(project, b);
+      }
+    }
+    return [...found.values()];
+  };
   if (method === "manuscript.export.source") {
     const view = analyze();
+    const notes = withdrawnCitations(view).map(w => withdrawalNote(w, view.language === "ru"));
     const mode = z.enum(["draft", "final"]).parse(p.mode);
     const format = z.enum(["tex", "md", "bib"]).parse(p.format);
     if (mode === "final" && !view.allowed)
@@ -651,10 +675,10 @@ export function paperRpc(
             { ...view, text: view.rendered },
             warning,
             references(project, view.sources),
-            linkedAssets(project, view),
+            linkedAssets(project, view) + texNotes(notes),
           )
         : format === "md"
-          ? warning + "# " + view.title + "\n\n" + view.rendered
+          ? warning + "# " + view.title + "\n\n" + view.rendered + mdNotes(notes)
           : Object.values(view.sources)
               .map(hash => bibEntry(JSON.parse(project.bytes(hash).toString())))
               .join("\n");
@@ -673,7 +697,7 @@ export function paperRpc(
     const view = analyze();
     const publicationId = fingerprint([project.projectId, requestId]);
     if (z.boolean().default(false).parse(p.includePdf) !== Boolean(compiled)) fail("PDF must be compiled by the host");
-    const { hashes } = publish(project, view, p, compiled);
+    const { hashes } = publish(project, view, withdrawnCitations(view), p, compiled);
     return save(
       "PublicationExported",
       "publication",
@@ -914,8 +938,16 @@ type PaperView = Doc & {
   resolved: (ReturnType<typeof scan>[number] & { value: string })[];
   allowed: boolean;
 };
+const mdNotes = (notes: string[]) => notes.map(n => "\n\n" + n.replace(/[\\[\]*_\x60<>|#$]/g, "\\$&")).join("");
+const texNotes = (notes: string[]) => notes.map(n => "\n\\par\\noindent " + escapeTex(n) + "\n").join("");
 // `p` is the params of the host RPC request (see rpc-params.ts).
-function publish(project: Project, view: PaperView, p: RpcParams, compiled?: CompiledPaper) {
+function publish(
+  project: Project,
+  view: PaperView,
+  withdrawn: WithdrawnAcceptance[],
+  p: RpcParams,
+  compiled?: CompiledPaper,
+) {
   if (!view.allowed && p.mode !== "draft")
     throw new ServiceError("CANDIDATE_INELIGIBLE", "Unresolved issues", view.issues);
   const dest = path.resolve(z.string().min(1).parse(p.dest));
@@ -986,14 +1018,15 @@ function publish(project: Project, view: PaperView, p: RpcParams, compiled?: Com
           : token.value;
       markdown = markdown.slice(0, token.at) + value + markdown.slice(token.at + token.raw.length);
     }
-    write("manuscript.md", prefix + "# " + view.title + "\n\n" + markdown);
+    const notes = withdrawn.map(w => withdrawalNote(w, view.language === "ru"));
+    write("manuscript.md", prefix + "# " + view.title + "\n\n" + markdown + mdNotes(notes));
     write(
       "manuscript.tex",
       paperTex(
         { ...view, text: view.rendered },
         prefix,
         references(project, view.sources),
-        linkedAssets(project, view),
+        linkedAssets(project, view) + texNotes(notes),
       ),
     );
     if (compiled) {
@@ -1017,6 +1050,7 @@ function publish(project: Project, view: PaperView, p: RpcParams, compiled?: Com
           projectId: project.projectId,
           sequence: project.events.length,
           document: view,
+          ...(withdrawn.length ? { withdrawnAcceptances: withdrawn } : {}),
           assets: Object.fromEntries(assets),
           tex: compiled && {
             ...compiled.kit,

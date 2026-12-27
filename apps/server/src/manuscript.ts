@@ -14,6 +14,7 @@ import { acceptanceBefore } from "../../../packages/domain/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
 import type { RpcParams } from "./rpc-params.ts";
+import { withdrawalNote, withdrawnAcceptance } from "./withdrawnCitations.ts";
 
 function invalid(message: string): never {
   throw new ServiceError("INVALID_REQUEST", message);
@@ -304,6 +305,8 @@ function exportDocument(project: Project, heads: ReturnType<typeof currentFragme
       const { a, m, receipt: inForce } = describe(project, f.attemptId, f.artifactId);
       const relied = historicalAcceptance(project, f);
       const receipt = relied ? project.receipt(project.projectId, relied.requestId) : inForce;
+      const withdrawn = withdrawnAcceptance(project, f, relied?.eventId);
+      const note = withdrawn ? "\n\n" + withdrawalNote(withdrawn) : "";
       const prefix = f.status === "current" ? "" : "[" + f.status + " · " + f.attemptId + "] ";
       const [before, after] = f.template.split("{{result}}");
       const name = "a-" + a.digest + "-" + f.seq;
@@ -366,12 +369,13 @@ function exportDocument(project: Project, heads: ReturnType<typeof currentFragme
             unit: a.kind === "quantity" ? a.unit : null,
           }),
         );
-      markdown.push("<!-- " + f.nodeId + " -->\n" + md(prefix + before) + body + md(after));
-      latex.push("% " + f.nodeId + "\n" + tex(prefix + before) + bodyTex + tex(after) + "\\par");
+      markdown.push("<!-- " + f.nodeId + " -->\n" + md(prefix + before) + body + md(after + note));
+      latex.push("% " + f.nodeId + "\n" + tex(prefix + before) + bodyTex + tex(after + note) + "\\par");
       return {
         ...f,
         files,
         receipt,
+        ...(withdrawn ? { withdrawal: withdrawn.withdrawal } : {}),
         sourceDigest: m.sourceDigest,
         environmentDigest: m.environmentDigest,
         inputDigests: m.inputDigests,
