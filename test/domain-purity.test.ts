@@ -10,6 +10,7 @@ import {
   validateDomainEvent,
 } from "../packages/domain/src/index.ts";
 import { canonical, digest, type EventRecord } from "../packages/contracts/src/index.ts";
+import { nodeImports } from "./import-graph.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -29,7 +30,7 @@ test("packages/domain has zero Node I/O imports and respects ADR-001 dependency 
   const domainFiles = readAllTs(path.join(repoRoot, "packages/domain/src"));
   assert.ok(domainFiles.length > 0);
   for (const { file, source } of domainFiles) {
-    assert.doesNotMatch(source, /from\s+["']node:/, `${file} must not import node:* modules`);
+    assert.deepEqual(nodeImports(path.join(repoRoot, file)), [], `${file} must not import Node modules`);
     assert.doesNotMatch(
       source,
       /packages\/(storage|execution)|src\/(storage|service)/,
