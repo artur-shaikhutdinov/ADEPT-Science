@@ -16,6 +16,7 @@ import type { layoutOf } from "./layout.ts";
 import { createNavigationCommands, type NavigationPage } from "./navigationCommands.ts";
 import { createNeedsYouCommands } from "./needsYouCommands.ts";
 import { createProjectCommands } from "./projectOpening.ts";
+import { runQuickChecks } from "./quickChecks.ts";
 import { ThreadSessionRegistry } from "./sessionRegistry.ts";
 
 export type WindowCommands = ReturnType<typeof createWindowCommands>;
@@ -94,6 +95,7 @@ export function createWindowCommands(to: {
   return {
     ...dispatcher,
     t,
+    runQuickChecks: () => dispatch(command => runQuickChecks(command, chats, t)),
     hostOrder,
     registry,
     showTurns,

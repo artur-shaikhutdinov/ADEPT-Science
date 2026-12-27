@@ -2,7 +2,7 @@ import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type ScientificPlotPayload, type ThreadTriageBucket } from "../../../packages/contracts/src/browser.ts";
+import { type ScientificPlotPayload } from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { agentName, useAgents } from "./store/agents.ts";
 import { setAlert, setNotice } from "./store/banners.ts";
@@ -26,13 +26,13 @@ import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
 import { BottomDrawer } from "./components/BottomDrawer.tsx";
 import { CenterStage } from "./components/CenterStage.tsx";
-import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { makeThreadKey } from "./lib/sessionRegistry.ts";
 import { RightInspector } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
+import { ResizeHandle } from "./components/ResizeHandle.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
@@ -42,15 +42,16 @@ import { useLogJob } from "./hooks/useLogJob.ts";
 import { usePreferences } from "./hooks/usePreferences.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
+import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
 import { runQuickChecks } from "./lib/quickChecks.ts";
-import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
 import { quiet } from "./lib/dispatcher.ts";
 import { layoutOf } from "./lib/layout.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
+import { Palette } from "./views/Palette.tsx";
 import { CustomAgent, Settings } from "./views/Settings.tsx";
 import { isRefusedProject, openFailureText } from "./lib/projectFailures.ts";
 import { createWindowCommands } from "./lib/windowCommands.ts";
@@ -159,14 +160,12 @@ function AppInner() {
     prevNarrowRef.current = isNarrow;
   }, [isNarrow, setLeftRailOpen, setRightRailOpen]);
 
-  const {
-    sizes: panelSizes,
-    dragging: resizingPanel,
-    startDrag: startPanelDrag,
-    nudge: nudgePanel,
-    resetPanel,
-    resetAllPanels,
-  } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
+  const panels = useResizablePanels(
+    viewport.w,
+    viewport.h,
+    leftRailOpen && !leftIsOverlay,
+    rightRailOpen && !rightIsOverlay,
+  );
 
   const composer = useComposer(activeProjectId, activeThreadId);
 
@@ -243,109 +242,7 @@ function AppInner() {
 
   React.useEffect(() => decisions.start(), [decisions]);
 
-  // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
-  React.useEffect(() => {
-    const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
-    const onKey = (e: KeyboardEvent) => {
-      const action = matchShortcut(e, isMac);
-      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (action === "command-palette") {
-        e.preventDefault();
-        setPaletteOpen(v => !v);
-        return;
-      }
-      if (action === "settings") {
-        e.preventDefault();
-        setViewMode(useAppStore.getState().viewMode === "settings" ? "workspace" : "settings");
-        return;
-      }
-      if (mod && !e.altKey && !e.shiftKey && e.code === "KeyJ") {
-        e.preventDefault();
-        setDrawerOpen(v => !v);
-        return;
-      }
-      if (action === "toggle-left-rail") {
-        e.preventDefault();
-        setLeftRailOpen(v => !v);
-        return;
-      }
-      if (action === "toggle-right-rail") {
-        e.preventDefault();
-        setRightRailOpen(v => !v);
-        return;
-      }
-      if (action === "thread-search") {
-        e.preventDefault();
-        setThreadSearchOpen(v => !v);
-        return;
-      }
-      if (action === "new-thread") {
-        e.preventDefault();
-        void dispatch(command => createChat(command, t("threads.new")), quiet);
-        return;
-      }
-      if (action === "undo-archive") {
-        const pid = openProjectId();
-        const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
-        if (pid && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
-          e.preventDefault();
-          void chats.restore(pid, undo);
-        }
-        return;
-      }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          navigation.back();
-          return;
-        }
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          navigation.forward();
-          return;
-        }
-      }
-      if (!mod && !e.altKey) {
-        const tag = (document.activeElement as HTMLElement)?.tagName || "";
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-        const pid = openProjectId();
-        if (!pid) return;
-        const slice = useAppStore.getState().getSlice(pid);
-        if (slice.threads.length === 0) return;
-        const idx = Math.max(
-          0,
-          slice.threads.findIndex(th => th.threadId === slice.activeThreadId),
-        );
-        if (e.code === "KeyJ" || e.code === "KeyK") {
-          const nextIdx =
-            e.code === "KeyJ"
-              ? (idx + 1) % slice.threads.length
-              : (idx - 1 + slice.threads.length) % slice.threads.length;
-          const nextTh = slice.threads[nextIdx];
-          if (nextTh) useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
-        } else if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") {
-          const curTh = slice.threads[idx];
-          const targetBucket: ThreadTriageBucket =
-            e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
-          if (curTh) {
-            void dispatch(command => chats.move(command, curTh.threadId, targetBucket, curTh.threadId), quiet);
-          }
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [
-    chats,
-    dispatch,
-    navigation,
-    setDrawerOpen,
-    setLeftRailOpen,
-    setPaletteOpen,
-    setRightRailOpen,
-    setThreadSearchOpen,
-    t,
-  ]);
+  useShortcuts(commands);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -469,8 +366,6 @@ function AppInner() {
     };
   }, []);
 
-  const handleRunChecks = () => dispatch(command => runQuickChecks(command, chats, t));
-
   React.useEffect(() => {
     const pid = activeProjectId;
     const client = clientRef.current;
@@ -539,118 +434,6 @@ function AppInner() {
     setInspectorTab("evidence");
     beginImport(n => n + 1);
   };
-  const paletteActions: PaletteAction[] = [
-    {
-      id: "import-data",
-      group: "commands",
-      label: t("common.importData"),
-      run: openImport,
-    },
-    {
-      id: "open-settings",
-      group: "commands",
-      label: t("palette.openSettings"),
-      hint: "Ctrl+,",
-      run: () => setViewMode("settings"),
-    },
-    {
-      id: "lang-en",
-      group: "commands",
-      label: t("palette.switchEn"),
-      hint: "EN",
-      run: () => setLocale("en"),
-    },
-    {
-      id: "lang-ru",
-      group: "commands",
-      label: t("palette.switchRu"),
-      hint: "RU",
-      run: () => setLocale("ru"),
-    },
-    {
-      id: "toggle-theme",
-      group: "commands",
-      label: t("palette.toggleTheme"),
-      hint: theme,
-      run: toggleTheme,
-    },
-    {
-      id: "toggle-drawer",
-      group: "commands",
-      label: t("palette.toggleDrawer"),
-      hint: "Ctrl+J",
-      run: () => setDrawerOpen(v => !v),
-    },
-    {
-      id: "run-osc",
-      group: "commands",
-      label: t("composer.sampleOscillatorIsolated"),
-      run: () => void commands.projects.openOscillator(),
-    },
-    {
-      id: "run-checks",
-      group: "commands",
-      label: t("center.quickChecks"),
-      run: () => void handleRunChecks(),
-    },
-    {
-      id: "tab-diff",
-      group: "commands",
-      label: t("inspector.tabDiff"),
-      run: () => {
-        setRightRailOpen(true);
-        setInspectorTab("diff");
-        void refreshWorkspace();
-      },
-    },
-    {
-      id: "tab-graph",
-      group: "commands",
-      label: t("inspector.tabGraph"),
-      run: () => {
-        setRightRailOpen(true);
-        setInspectorTab("graph");
-      },
-    },
-    ...projects.map(p => ({
-      id: `proj-${p.projectId}`,
-      group: "projects" as const,
-      label: formatProjectDisplayName(p.root, projects),
-      hint: `seq ${p.sequence}`,
-      run: () => void commands.projects.open(p.projectId),
-    })),
-    ...projectThreads.map(th => ({
-      id: `thread-${th.threadId}`,
-      group: "threads" as const,
-      label: th.title,
-      hint: th.triage,
-      run: () => {
-        const pid = openProjectId();
-        if (pid) useAppStore.getState().setActiveThreadId(pid, th.threadId);
-      },
-    })),
-    ...((summary?.attempts ?? []) as any[]).map(a => ({
-      id: `attempt-${a.id}`,
-      group: "attempts" as const,
-      label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
-      hint: a.published ? t("inspector.published") : a.freshness || "",
-      run: () => void navigation.loadEvidence(summary.projectId, a.id),
-    })),
-    ...files
-      .filter(f => f.kind === "file")
-      .slice(0, 30)
-      .map(f => ({
-        id: `file-${f.path}`,
-        group: "files" as const,
-        label: f.path,
-        hint: `${f.sizeBytes ?? 0} B`,
-        run: () => {
-          setRightRailOpen(true);
-          setInspectorTab("diff");
-          void dispatch(({ client, projectId }) => readFile(client, projectId, f.path), quiet);
-        },
-      })),
-  ];
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
   const activeProjectTrusted = activeProject ? activeProject.trusted : undefined;
@@ -666,7 +449,7 @@ function AppInner() {
     );
 
   return (
-    <div className={`shell ${resizingPanel ? "is-resizing" : ""}`}>
+    <div className={`shell ${panels.dragging ? "is-resizing" : ""}`}>
       <DecisionHoldLayer
         locale={locale}
         held={heldDecision}
@@ -683,7 +466,7 @@ function AppInner() {
           isDesktop={bootstrapRef.current?.clientKind === "desktop"}
           permissionMode={composer.permissionMode}
           approvalNotices={noticeSwitch}
-          onResetPanelSizes={resetAllPanels}
+          onResetPanelSizes={panels.resetAllPanels}
         />
       ) : (
         <>
@@ -771,7 +554,7 @@ function AppInner() {
                   <LeftRail
                     locale={locale}
                     theme={theme}
-                    width={panelSizes.left}
+                    width={panels.sizes.left}
                     isOverlay={leftIsOverlay}
                     isFullscreen={isNarrow}
                     projects={projects}
@@ -818,29 +601,7 @@ function AppInner() {
                     onToggleTheme={toggleTheme}
                     onCloseOverlay={() => setLeftRailOpen(false)}
                   />
-                  {!leftIsOverlay && (
-                    <div
-                      className={`resize-handle-v ${resizingPanel === "left" ? "active" : ""}`}
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={t("resize.leftRail")}
-                      aria-valuenow={panelSizes.left}
-                      tabIndex={0}
-                      title={t("resize.leftRail")}
-                      data-testid="resize-left-rail"
-                      onMouseDown={e => startPanelDrag("left", e)}
-                      onDoubleClick={() => resetPanel("left")}
-                      onKeyDown={e => {
-                        if (e.key === "ArrowRight") {
-                          e.preventDefault();
-                          nudgePanel("left", 16);
-                        } else if (e.key === "ArrowLeft") {
-                          e.preventDefault();
-                          nudgePanel("left", -16);
-                        }
-                      }}
-                    />
-                  )}
+                  {!leftIsOverlay && <ResizeHandle side="left" panels={panels} t={t} />}
                 </>
               )}
 
@@ -926,7 +687,7 @@ function AppInner() {
                   onRejectPlan={planId => void turns.rejectPlan(planId)}
                   onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
                   onQuickOscillator={() => void commands.projects.openOscillator()}
-                  onQuickChecks={() => void handleRunChecks()}
+                  onQuickChecks={() => void commands.runQuickChecks()}
                   onQuickCrossReview={() => void openCrossReview(dispatch, t)}
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
@@ -937,36 +698,14 @@ function AppInner() {
               </Desk>
               {rightRailOpen && (
                 <>
-                  {!rightIsOverlay && (
-                    <div
-                      className={`resize-handle-v ${resizingPanel === "right" ? "active" : ""}`}
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={t("resize.rightRail")}
-                      aria-valuenow={panelSizes.right}
-                      tabIndex={0}
-                      title={t("resize.rightRail")}
-                      data-testid="resize-right-rail"
-                      onMouseDown={e => startPanelDrag("right", e)}
-                      onDoubleClick={() => resetPanel("right")}
-                      onKeyDown={e => {
-                        if (e.key === "ArrowLeft") {
-                          e.preventDefault();
-                          nudgePanel("right", 16);
-                        } else if (e.key === "ArrowRight") {
-                          e.preventDefault();
-                          nudgePanel("right", -16);
-                        }
-                      }}
-                    />
-                  )}
+                  {!rightIsOverlay && <ResizeHandle side="right" panels={panels} t={t} />}
                   <RightInspector
                     scienceEpoch={view.scienceEpoch}
                     dataClient={clientRef.current}
                     importSignal={importSignal}
                     dataProject={activeProjectId}
                     locale={locale}
-                    width={panelSizes.right}
+                    width={panels.sizes.right}
                     isOverlay={rightIsOverlay}
                     isFullscreen={isNarrow}
                     onCloseOverlay={() => setRightRailOpen(false)}
@@ -1065,9 +804,9 @@ function AppInner() {
             locale={locale}
             theme={theme}
             open={drawerOpen}
-            height={panelSizes.bottom}
+            height={panels.sizes.bottom}
             isOverlay={isShort}
-            resizing={resizingPanel === "bottom"}
+            resizing={panels.dragging === "bottom"}
             tab={drawerTab}
             onToggleOpen={() => {
               setDrawerOpen(v => {
@@ -1080,9 +819,9 @@ function AppInner() {
               });
             }}
             onSelectTab={setDrawerTab}
-            onStartResize={e => startPanelDrag("bottom", e)}
-            onNudgeHeight={delta => nudgePanel("bottom", delta)}
-            onResetHeight={() => resetPanel("bottom")}
+            onStartResize={e => panels.startDrag("bottom", e)}
+            onNudgeHeight={delta => panels.nudge("bottom", delta)}
+            onResetHeight={() => panels.resetPanel("bottom")}
             terminalId={terminalId}
             terminalChunks={terminal.chunks}
             terminalOutput={terminal.output}
@@ -1125,12 +864,7 @@ function AppInner() {
         onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
 
-      <CommandPalette
-        locale={locale}
-        open={paletteOpen}
-        actions={paletteActions}
-        onClose={() => setPaletteOpen(false)}
-      />
+      <Palette commands={commands} preferences={preferences} openImport={openImport} />
 
       <CustomAgent agents={agents} locale={locale} />
     </div>
