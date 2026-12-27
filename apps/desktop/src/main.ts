@@ -94,13 +94,7 @@ function assertTrustedSender(event: IpcMainInvokeEvent, label: string) {
 async function withLocalHostIpc<T>(fn: (client: HostClient) => Promise<T>): Promise<T> {
   const hostDir = resolvedHostDir ?? (await ensureHost(process.env.ADEPT_HOST_DIR));
   resolvedHostDir = hostDir;
-  const info = readHostConnectionInfo(hostDir);
-  const { client } = await HostClient.connect({
-    hostDir,
-    transport: "ipc",
-    ipcEndpointOverride: info.ipcEndpoint,
-    tokenOverride: info.token,
-  });
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc" });
   try {
     return await fn(client);
   } finally {

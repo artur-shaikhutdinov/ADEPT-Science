@@ -345,8 +345,6 @@ export class HostServer {
     });
     if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
 
-    fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
-    fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
     fs.writeFileSync(
       path.join(this.hostDir, "ws.json"),
       JSON.stringify({
@@ -359,6 +357,9 @@ export class HostServer {
       }),
       { mode: 0o600 },
     );
+    fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });
+    // Last: a client with the new key also finds the new address and the new ID.
+    fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
 
     return {
       ipcEndpoint: this.ipcEndpoint,
