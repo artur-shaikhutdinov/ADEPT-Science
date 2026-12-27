@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import {
   appFile,
   builtFile,
-  digest,
+  compiledHelper,
   runsFromSources,
   type SandboxControl,
   type SandboxDegradedControl,
@@ -88,43 +88,7 @@ function findWinSandboxHelper(): string | null {
     if (fs.existsSync(c)) return c;
   }
 
-  // Fallback: compile the tiny Win32 P/Invoke helper once using built-in Windows .NET csc.exe.
-  const csSource = appFile("packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs");
-  const csc = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "Microsoft.NET",
-    "Framework64",
-    "v4.0.30319",
-    "csc.exe",
-  );
-  if (!fs.existsSync(csSource) || !fs.existsSync(csc)) return null;
-
-  const sourceBytes = fs.readFileSync(csSource);
-  const hash = digest(sourceBytes).slice(0, 16);
-  const cacheDir = path.join(os.tmpdir(), "adept-win-sandbox-cache");
-  fs.mkdirSync(cacheDir, { recursive: true });
-  const compiled = path.join(cacheDir, `adept-win-sandbox-${hash}.exe`);
-  if (fs.existsSync(compiled)) return compiled;
-
-  const tmpOut = compiled + "." + process.pid + ".tmp.exe";
-  const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${tmpOut}`, csSource], {
-    // csc.exe looks for System.dll and its other references in the current folder first.
-    cwd: path.dirname(csc),
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-  });
-  if (res.status === 0 && fs.existsSync(tmpOut)) {
-    try {
-      fs.renameSync(tmpOut, compiled);
-    } catch {
-      if (fs.existsSync(tmpOut)) fs.rmSync(tmpOut, { force: true });
-    }
-    if (fs.existsSync(compiled)) return compiled;
-  } else if (fs.existsSync(tmpOut)) {
-    fs.rmSync(tmpOut, { force: true });
-  }
-  return null;
+  return compiledHelper("adept-win-sandbox", "packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs");
 }
 
 /**
@@ -208,7 +172,8 @@ function isTimeout(res: { error?: Error }): boolean {
 }
 
 export function probeWindowsSandbox(): { helper: string | null; report: SandboxReport } {
-  if (cachedProbe) return cachedProbe;
+  // A compiled helper can go with the folder of its host.
+  if (cachedProbe && (!cachedProbe.helper || fs.existsSync(cachedProbe.helper))) return cachedProbe;
   const helper = findWinSandboxHelper();
   if (!helper) {
     const reason = "Windows sandbox helper binary unavailable";

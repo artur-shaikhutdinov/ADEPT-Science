@@ -283,7 +283,7 @@ test("a batch file in a folder that npm's batch files cannot name is refused", o
     // The list of agents and models goes on without it.
     const probe = probeHarnessProfile(profile, { env, homeDir: cwd });
     assert.deepEqual([probe.cliStatus, probe.cliVersion], ["broken", null]);
-    const models = await discoverHarnessModels(profile, { env, homeDir: cwd }, cwd);
+    const models = await discoverHarnessModels(profile, { env, homeDir: cwd });
     assert.equal(models.status, "default_only");
     assert.match(models.message!, /was not started/);
     assert.deepEqual(fs.readdirSync(cwd), []);

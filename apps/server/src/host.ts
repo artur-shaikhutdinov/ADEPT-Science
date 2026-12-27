@@ -16,8 +16,10 @@ import {
   digest,
   failureOf,
   isRpcMethod,
+  keepHelpersIn,
   parseRpcParams,
   PROTOCOL_VERSION,
+  resolveHostDir,
   rpcMethods,
   ServiceError,
   type EventRecord,
@@ -102,12 +104,7 @@ const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
 /** WebSocket close code for every pre-auth rejection (RFC 6455 §7.4.1: policy violation). */
 const WS_POLICY_VIOLATION = 1008;
 
-export function resolveHostDir(explicit?: string): string {
-  if (explicit) return path.resolve(explicit);
-  if (process.env.ADEPT_HOST_DIR) return path.resolve(process.env.ADEPT_HOST_DIR);
-  if (process.env.ADEPT_HOME) return path.resolve(process.env.ADEPT_HOME, "host");
-  return path.join(os.homedir(), ".adept", "host");
-}
+export { resolveHostDir };
 
 export function hostIpcAddress(hostDir: string): string {
   const real = fs.existsSync(hostDir) ? fs.realpathSync(hostDir) : path.resolve(hostDir);
@@ -118,6 +115,19 @@ export function hostIpcAddress(hostDir: string): string {
   return process.platform === "win32"
     ? `\\\\.\\pipe\\adept-host-${key}`
     : path.join(os.tmpdir(), `adept-host-${key}.sock`);
+}
+
+/** How many bytes the path of a socket may have, without the zero at its end. Windows has named pipes instead. */
+const SOCKET_PATH_LIMIT = process.platform === "linux" ? 107 : 103;
+
+/** The system says only EINVAL for such a path. */
+function checkSocketPath(socket: string) {
+  const size = Buffer.byteLength(socket);
+  if (process.platform === "win32" || size <= SOCKET_PATH_LIMIT) return;
+  throw new Error(
+    `The path of the temporary folder is too long for the socket of the ADEPT host: ${socket} has ${size} bytes, ` +
+      `and this system allows ${SOCKET_PATH_LIMIT}. Set TMPDIR to a folder with a shorter path.`,
+  );
 }
 
 export type OpenProjectOptions = {
@@ -238,6 +248,7 @@ export class HostServer {
       throw e;
     }
 
+    keepHelpersIn(this.hostDir);
     this.hostId = randomUUID();
     this.token = randomBytes(32).toString("hex");
     this.ipcEndpoint = hostIpcAddress(this.hostDir);
@@ -317,7 +328,9 @@ export class HostServer {
     this.unmappedHandlers = mergeUnmapped(this.hostMethods);
   }
 
+  /** Opens the ports. If it fails, one of them can be open and the lock is still held: call `close()`. */
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
+    checkSocketPath(this.ipcEndpoint);
     if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) {
       fs.unlinkSync(this.ipcEndpoint);
     }
@@ -334,11 +347,9 @@ export class HostServer {
       const srv = net.createServer(sock => this.attachIpcClient(sock));
       this.ipcServer = srv;
       srv.on("error", reject);
-      srv.listen(this.ipcEndpoint, () => {
-        if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
-        resolve();
-      });
+      srv.listen(this.ipcEndpoint, resolve);
     });
+    if (process.platform !== "win32") fs.chmodSync(this.ipcEndpoint, 0o600);
 
     fs.writeFileSync(path.join(this.hostDir, "session.key"), this.token, { mode: 0o600 });
     fs.writeFileSync(path.join(this.hostDir, "endpoint"), this.ipcEndpoint, { mode: 0o600 });

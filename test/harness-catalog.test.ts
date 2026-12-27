@@ -200,7 +200,7 @@ test("discoverHarnessModels reads live Codex models_cache.json and reports not_i
       }),
     );
 
-    const res = await discoverHarnessModels(codex, { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome }, tmp);
+    const res = await discoverHarnessModels(codex, { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome });
     assert.equal(res.status, "cache");
     assert.equal(res.models.length, 2);
     assert.equal(res.models[0].isDefault, true);
@@ -220,11 +220,10 @@ test("discoverHarnessModels reads live Codex models_cache.json and reports not_i
       envRefs: [],
       tier: "experimental",
     };
-    const missingRes = await discoverHarnessModels(
-      missingProfile,
-      { env: { PATH: fakeBin, Path: fakeBin }, homeDir: fakeHome },
-      tmp,
-    );
+    const missingRes = await discoverHarnessModels(missingProfile, {
+      env: { PATH: fakeBin, Path: fakeBin },
+      homeDir: fakeHome,
+    });
     assert.equal(missingRes.status, "not_installed");
     assert.equal(missingRes.models.length, 1);
     assert.equal(missingRes.models[0].isDefault, true);

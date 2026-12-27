@@ -7,10 +7,16 @@ import { ServiceError } from "../../contracts/src/index.ts";
 // The working folder of a blind reviewer: new, empty and outside the project, so that an agent that looks around finds
 // neither the author's chat nor other reviews. It is no sandbox: the agent can still read every path that the user can.
 
-export type ReviewFolder = {
+//
+// An agent that is only asked for its version or its models gets such a folder, too. It would otherwise start where the
+// host was started, and could read the settings of a project there.
+
+export type AgentFolder = {
   dir: string;
   /** Deletes the folder, after its agent has ended. Never fails: a folder that stays is only reported. */
   remove(): Promise<void>;
+  /** The same for a caller that cannot wait. Usually the folder is gone at once; if something holds it, a moment later. */
+  removeSoon(): void;
 };
 
 /** The path without links and, on Windows and macOS, in the spelling of the disk; as it came if there is nothing. */
@@ -27,24 +33,51 @@ function isWithin(root: string, place: string): boolean {
   return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative));
 }
 
-const FOLDER_PREFIX = "adept-blind-review-";
+const REVIEW_PREFIX = "adept-blind-review-";
+const PROBE_PREFIX = "adept-agent-probe-";
+
+/** Whether the folder `dir` is there. Throws if it is not the one that `made` describes. */
+function isThere(dir: string, made: fs.BigIntStats): boolean {
+  const now = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!now) return false;
+  if (!now.isDirectory() || now.dev !== made.dev || now.ino !== made.ino) {
+    throw new Error("something else has taken its place");
+  }
+  return true;
+}
 
 /** Deletes the folder `dir` if it is still the one that `made` describes. */
 async function removeFolder(dir: string, made: fs.BigIntStats): Promise<void> {
   try {
-    const now = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-    if (!now) return;
-    if (!now.isDirectory() || now.dev !== made.dev || now.ino !== made.ino) {
-      throw new Error("something else has taken its place");
-    }
+    if (!isThere(dir, made)) return;
     // Links in the folder are deleted, not followed. Windows can hold a folder for a moment after its process has ended.
     await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   } catch (err) {
-    console.error(`The folder of a blind reviewer was not deleted (${dir}): ${(err as Error).message}`);
+    console.error(`The temporary folder of an agent was not deleted (${dir}): ${(err as Error).message}`);
   }
 }
 
-export function createReviewFolder(projectRoot: string): ReviewFolder {
+function newFolder(parent: string, prefix: string): AgentFolder {
+  // On Linux and macOS only the user can open it. On Windows it gets the rights of the user's temporary folder.
+  const dir = fs.mkdtempSync(path.join(parent, prefix));
+  const made = fs.lstatSync(dir, { bigint: true });
+  return {
+    dir,
+    remove: () => removeFolder(dir, made),
+    removeSoon: () => {
+      try {
+        if (isThere(dir, made)) fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        void removeFolder(dir, made);
+      }
+    },
+  };
+}
+
+/** The folder for an agent that is only asked for its version or its models. */
+export const createProbeFolder = (): AgentFolder => newFolder(realPath(os.tmpdir()), PROBE_PREFIX);
+
+export function createReviewFolder(projectRoot: string): AgentFolder {
   const parent = realPath(os.tmpdir());
   if (isWithin(realPath(projectRoot), parent)) {
     throw new ServiceError(
@@ -52,28 +85,23 @@ export function createReviewFolder(projectRoot: string): ReviewFolder {
       `A blind reviewer must work outside the project, but the temporary folder ${parent} is in the project`,
     );
   }
-  // On Linux and macOS only the user can open it. On Windows it gets the rights of the user's temporary folder.
-  const dir = fs.mkdtempSync(path.join(parent, FOLDER_PREFIX));
-  const made = fs.lstatSync(dir, { bigint: true });
-  return {
-    dir,
-    remove: () => removeFolder(dir, made),
-  };
+  return newFolder(parent, REVIEW_PREFIX);
 }
 
 /** A review takes minutes, so nobody uses a folder that is this old. */
 const LEFT_BEHIND_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Deletes the folders that reviewers of a crashed host have left in the temporary folder. Other hosts and tests use the same
+ * Deletes the folders that the agents of a crashed host have left in the temporary folder. Other hosts and tests use the same
  * one, so only a folder that has not changed for a day goes. Never fails. `now` is only for tests.
  */
-export async function sweepReviewFolders(now = Date.now()): Promise<void> {
+export async function sweepAgentFolders(now = Date.now()): Promise<void> {
   try {
     const parent = realPath(os.tmpdir());
     for (const name of await fs.promises.readdir(parent)) {
       // As mkdtemp names them.
-      if (!name.startsWith(FOLDER_PREFIX) || !/^[a-z0-9]{6}$/i.test(name.slice(FOLDER_PREFIX.length))) continue;
+      const prefix = [REVIEW_PREFIX, PROBE_PREFIX].find(start => name.startsWith(start));
+      if (!prefix || !/^[a-z0-9]{6}$/i.test(name.slice(prefix.length))) continue;
       const dir = path.join(parent, name);
       const found = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
       // For a link or a junction this is false. Windows does not tell whose it is: there each user has a temporary folder.
@@ -84,7 +112,7 @@ export async function sweepReviewFolders(now = Date.now()): Promise<void> {
       if (now - Number(changed) > LEFT_BEHIND_MS) await removeFolder(dir, found);
     }
   } catch (err) {
-    console.error("Old folders of blind reviewers were not deleted: " + (err as Error).message);
+    console.error("Old temporary folders of agents were not deleted: " + (err as Error).message);
   }
 }
 

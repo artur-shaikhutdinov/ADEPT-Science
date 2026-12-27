@@ -172,12 +172,10 @@ const CLOCK_TOLERANCE_MS = 20;
  * Windows keeps the PID of the parent, but may have given it to another process, so the start time counts too: in UTC,
  * because one hour of the local clock comes twice when summer time ends.
  */
-async function endOrphans(cmd: ChildProcess): Promise<void> {
-  const life = cmdLives.get(cmd);
-  if (!cmd.pid || !life) return;
+export async function endOrphans(cmdPid: number, life: { from: number; to: number }): Promise<void> {
   const time = (ms: number) => `[DateTimeOffset]::FromUnixTimeMilliseconds(${ms}).UtcDateTime`;
   const command =
-    `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${cmd.pid}' | ` +
+    `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${cmdPid}' | ` +
     "Where-Object { $created = $_.CreationDate.ToUniversalTime(); " +
     `$created -ge ${time(life.from - CLOCK_TOLERANCE_MS)} -and ` +
     `$created -le ${time(life.to + CLOCK_TOLERANCE_MS)} } | ` +
@@ -234,8 +232,9 @@ export async function stopHarnessProcess(child: ChildProcess): Promise<void> {
   }
   // The cmd.exe can go alone: ended by someone else, by taskkill just before it started the agent, or above, if taskkill
   // took too long on a busy computer.
-  if (cmdLives.has(child) && !closed && !(await waitForClose(child))) {
-    await endOrphans(child);
+  const life = cmdLives.get(child);
+  if (life && child.pid && !closed && !(await waitForClose(child))) {
+    await endOrphans(child.pid, life);
     if (!(await waitForClose(child)))
       console.error(`An agent may still run: its cmd.exe (${child.pid}) ended without it`);
   }

@@ -100,7 +100,7 @@ async function setup(t: TestContext, protocol: "acp" | "codex" | "opencode", mod
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const discover = (timeoutMs = 20_000) =>
-    discoverHarnessModels(profile, { env: process.env, homeDir: dir }, dir, null, { timeoutMs });
+    discoverHarnessModels(profile, { env: process.env, homeDir: dir }, null, { timeoutMs });
   return { agents, alive, discover };
 }
 

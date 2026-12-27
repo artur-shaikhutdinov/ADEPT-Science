@@ -554,6 +554,6 @@ createInterface({ input: process.stdin }).on("line", line => {
   const codex = { ...BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!, executable: script, searchSubdirs: [] };
   delete codex.nativeBinary;
   delete codex.fallbackExecutable;
-  const found = await discoverHarnessModels(codex, { env: process.env, homeDir: home }, home);
+  const found = await discoverHarnessModels(codex, { env: process.env, homeDir: home });
   assert.deepEqual([found.status, found.models.map(m => m.label)], ["live", ["Codex Default", SHOWN, "m2"]]);
 });

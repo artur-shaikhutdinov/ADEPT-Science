@@ -166,7 +166,7 @@ for (const shim of ["npm", "powershell", "script"] as const) {
       ["acp:echo", "m1"],
       ["opencode", "vendor/m1"],
     ]) {
-      const { models } = await discoverHarnessModels(profileOf(executable, id), { env, homeDir: project }, project);
+      const { models } = await discoverHarnessModels(profileOf(executable, id), { env, homeDir: project });
       assert.deepEqual(
         models.map(m => m.id),
         ["", model],

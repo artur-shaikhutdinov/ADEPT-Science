@@ -1,10 +1,9 @@
 import * as fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  appFile,
   builtFile,
+  compiledHelper,
   digest,
   ENV_REF_RE,
   ServiceError,
@@ -90,41 +89,7 @@ function findWinKeychainHelper(): string | null {
   const built = builtFile("adept-win-keychain.exe");
   if (fs.existsSync(built)) return built;
 
-  const csSource = appFile("packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs");
-  const csc = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "Microsoft.NET",
-    "Framework64",
-    "v4.0.30319",
-    "csc.exe",
-  );
-  if (!fs.existsSync(csSource) || !fs.existsSync(csc)) return null;
-
-  const hash = digest(fs.readFileSync(csSource)).slice(0, 16);
-  const cacheDir = path.join(os.tmpdir(), "adept-win-keychain-cache");
-  fs.mkdirSync(cacheDir, { recursive: true });
-  const compiled = path.join(cacheDir, `adept-win-keychain-${hash}.exe`);
-  if (fs.existsSync(compiled)) return compiled;
-
-  const tmpOut = `${compiled}.${process.pid}.tmp.exe`;
-  const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${tmpOut}`, csSource], {
-    // csc.exe looks for System.dll and its other references in the current folder first.
-    cwd: path.dirname(csc),
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-  });
-  if (res.status === 0 && fs.existsSync(tmpOut)) {
-    try {
-      fs.renameSync(tmpOut, compiled);
-    } catch {
-      if (fs.existsSync(tmpOut)) fs.rmSync(tmpOut, { force: true });
-    }
-    if (fs.existsSync(compiled)) return compiled;
-  } else if (fs.existsSync(tmpOut)) {
-    fs.rmSync(tmpOut, { force: true });
-  }
-  return null;
+  return compiledHelper("adept-win-keychain", "packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs");
 }
 
 /**

@@ -712,7 +712,11 @@ test("harness.models.list: a catalog is kept for 5 minutes, a failure for 15 s, 
 
   const live = await list();
   assert.equal(live.status, "live");
-  assert.deepEqual(labels(live), ["Mine Default (M1)", "M1", "M2", "no key", process.cwd()]);
+  const folder = labels(live).at(-1);
+  assert.deepEqual(labels(live), ["Mine Default (M1)", "M1", "M2", "no key", folder]);
+  // Not the folder of the host, which can be the project of someone else.
+  assert.match(path.basename(folder), /^adept-agent-probe-/);
+  assert.equal(fs.existsSync(folder), false);
   assert.deepEqual(await cached(), { [profileId]: live });
 
   offer(["m3"]);

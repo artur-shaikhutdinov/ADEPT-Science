@@ -291,7 +291,7 @@ export function profilesHandlers(host: ProfilesHost) {
           if (!refresh && cached && now - cached.fetchedAt < activeTtl) {
             return enrichCached(cached.result);
           }
-          const res = await discoverHarnessModels(prof, host.probeEnv, process.cwd(), healthSnap, {
+          const res = await discoverHarnessModels(prof, host.probeEnv, healthSnap, {
             keychain: host.keychain,
             policy: host.config.get(),
             timeoutMs: timeoutMs ?? undefined,

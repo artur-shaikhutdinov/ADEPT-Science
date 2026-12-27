@@ -10,9 +10,10 @@ import { pathToFileURL } from "node:url";
 import { defaultHostConfig, type HarnessProfile, type HarnessTransportKind } from "../packages/contracts/src/index.ts";
 import { BUILTIN_HARNESS_PROFILES, HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
 import {
+  createProbeFolder,
   createReviewFolder,
   hideProjectPath,
-  sweepReviewFolders,
+  sweepAgentFolders,
   withoutProjectPath,
 } from "../packages/harness/src/review-folder.ts";
 import { Project } from "../packages/storage/src/index.ts";
@@ -198,8 +199,11 @@ test("the folder of a reviewer that does not start is removed", async t => {
   await assert.rejects(
     manager.startSession({ profileId: "acp:curious", allowUnverifiedAuth: true, isBlindReview: true }),
   );
-  assert.equal(made.mock.callCount(), 1);
-  assert.equal(fs.existsSync(made.mock.calls[0].result as string), false);
+  // The other one is for the question about its version.
+  const folders = made.mock.calls.map(call => call.result as string);
+  const names = folders.map(dir => path.basename(dir).slice(0, -6));
+  assert.deepEqual(names.sort(), ["adept-agent-probe-", "adept-blind-review-"]);
+  assert.deepEqual(folders.filter(fs.existsSync), []);
 });
 
 test("a folder that cannot be deleted is reported and does not stop the end of the session", async t => {
@@ -250,7 +254,7 @@ test("a temporary folder in the project is refused: a reviewer there would be in
   }
 });
 
-test("sweepReviewFolders deletes only the old folders of reviewers", async t => {
+test("sweepAgentFolders deletes only the old folders of agents", async t => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "adept-blind-sweep-")));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const [temp, outside] = ["temp", "outside"].map(name => path.join(base, name));
@@ -264,6 +268,8 @@ test("sweepReviewFolders deletes only the old folders of reviewers", async t => 
 
   const left = createReviewFolder(path.join(base, "proj")).dir;
   assert.equal(path.dirname(left), temp);
+  const asked = createProbeFolder().dir;
+  assert.equal(path.dirname(asked), temp);
   fs.mkdirSync(path.join(left, "a"));
   fs.writeFileSync(path.join(left, "a", "notes.txt"), "x", { mode: 0o444 });
   fs.symlinkSync(outside, path.join(left, "a", "link"), "junction");
@@ -271,26 +277,27 @@ test("sweepReviewFolders deletes only the old folders of reviewers", async t => 
   const others = ["adept-blind-review-", "abcde", "abcdefg", "abc.ef", "abcdef.bak"].map((end, i) =>
     i ? "adept-blind-review-" + end : end,
   );
+  others.push("adept-agent-probe-mine", "adept-agent-abcdef");
   others.push("old-adept-blind-review-abcdef", "ADEPT-blind-review-abcdeg", "adept-blind-folder-abcdef");
   for (const name of others) fs.mkdirSync(named(name));
   fs.writeFileSync(named("adept-blind-review-aFile1"), "x");
   fs.symlinkSync(outside, named("adept-blind-review-aLink1"), "junction");
   others.push("adept-blind-review-aFile1", "adept-blind-review-aLink1");
   const all = fs.readdirSync(temp).sort();
-  assert.equal(all.length, others.length + 1);
+  assert.equal(all.length, others.length + 2);
 
   // Not yet a day old, whatever the agent has done to the time of its folder.
   const [hour, now] = [60 * 60 * 1000, Date.now()];
   const files = () => fs.readdirSync(temp).sort();
-  await sweepReviewFolders(now + 23 * hour);
+  await sweepAgentFolders(now + 23 * hour);
   fs.utimesSync(left, 0, 0);
-  await sweepReviewFolders();
+  await sweepAgentFolders();
   assert.deepEqual(files(), all);
   if (process.getuid) {
     // Of another user.
     const mine = process.getuid();
     const uid = t.mock.method(process, "getuid", () => mine + 1);
-    await sweepReviewFolders(now + 25 * hour);
+    await sweepAgentFolders(now + 25 * hour);
     uid.mock.restore();
     assert.deepEqual(files(), all);
   }
@@ -303,19 +310,19 @@ test("sweepReviewFolders deletes only the old folders of reviewers", async t => 
     if (args[0] === left) throw new Error("EBUSY");
     return rm(...args);
   });
-  await sweepReviewFolders(now + 25 * hour);
+  await sweepAgentFolders(now + 25 * hour);
   failing.mock.restore();
-  assert.deepEqual([fs.existsSync(left), fs.existsSync(second)], [true, false]);
+  assert.deepEqual([left, second, asked].map(fs.existsSync), [true, false, false]);
   assert.equal(reported.mock.callCount(), 1);
   assert.match(String(reported.mock.calls[0].arguments[0]), /EBUSY/);
 
-  await sweepReviewFolders(now + 25 * hour);
+  await sweepAgentFolders(now + 25 * hour);
   assert.deepEqual(files(), others.sort());
   assert.deepEqual(fs.readdirSync(outside), ["keep.txt"]);
   assert.equal(reported.mock.callCount(), 1);
 
   link = "none";
-  await sweepReviewFolders(now + 25 * hour);
+  await sweepAgentFolders(now + 25 * hour);
   assert.match(String(reported.mock.calls[1].arguments[0]), /ENOENT/);
 });
 

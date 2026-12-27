@@ -71,7 +71,7 @@ test("PR-B1.1 P1-1: Codex modelNotFound when model is in models_cache.json (prio
     };
 
     // Before runtime failure, configured default is gpt-6.3-astra (even though it's in models_cache.json).
-    const before = await discoverHarnessModels(codexProfile, probeEnv, tmp, store.getSnapshot("codex", accountKey));
+    const before = await discoverHarnessModels(codexProfile, probeEnv, store.getSnapshot("codex", accountKey));
     assert.equal(before.configuredDefaultModel, "gpt-6.3-astra");
     assert.equal(before.resolvedDefaultModel, "gpt-6.3-astra");
 
@@ -82,18 +82,13 @@ test("PR-B1.1 P1-1: Codex modelNotFound when model is in models_cache.json (prio
     assert.equal(isModelNotFoundError(undefined, "ECONNRESET network error"), false);
 
     store.recordUnavailable("codex", accountKey, "gpt-6.3-astra", errMsg);
-    const afterFail = await discoverHarnessModels(codexProfile, probeEnv, tmp, store.getSnapshot("codex", accountKey));
+    const afterFail = await discoverHarnessModels(codexProfile, probeEnv, store.getSnapshot("codex", accountKey));
     assert.ok(afterFail.defaultModelWarning?.includes("gpt-6.3-astra"));
     assert.ok(afterFail.unavailableModels?.some(u => u.id === "gpt-6.3-astra"));
 
     // User manually switches to gpt-6-sol and it succeeds -> becomes preferred verified Default.
     store.recordSuccess("codex", accountKey, "gpt-6-sol");
-    const afterVerify = await discoverHarnessModels(
-      codexProfile,
-      probeEnv,
-      tmp,
-      store.getSnapshot("codex", accountKey),
-    );
+    const afterVerify = await discoverHarnessModels(codexProfile, probeEnv, store.getSnapshot("codex", accountKey));
     assert.equal(afterVerify.resolvedDefaultModel, "gpt-6-sol");
     assert.ok(afterVerify.verifiedModels?.includes("gpt-6-sol"));
 
