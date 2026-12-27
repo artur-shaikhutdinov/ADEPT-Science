@@ -1,13 +1,13 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   type ClientApprovalDecision,
   type ApprovalHistoryItem,
   type ClientOutboxEntry,
   type ComparisonReport,
   type Decision,
-  type GraphSnapshot,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -17,7 +17,6 @@ import {
   type HostRecentProject,
   type HostRestoreReport,
   type InboxItem,
-  type InboxState,
   type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
@@ -25,9 +24,6 @@ import {
   type ResearchThread,
   type SampleKind,
   type ThreadTriageBucket,
-  type WorkspaceDiffResult,
-  type WorkspaceFileEntry,
-  type WorkspaceGitStatus,
 } from "../../../packages/contracts/src/browser.ts";
 import type { EvidencePacketPreview, HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
@@ -39,10 +35,19 @@ import {
   saveOutboxEntry,
   subscribeOutboxStorage,
 } from "./store/outbox.ts";
+import { openData, shownResults, useProjectData } from "./store/projectData.ts";
+import {
+  closeTerminal,
+  endTerminalStream,
+  openTerminal,
+  readFile,
+  readResults,
+  readWorkspace,
+  terminalTakesInput,
+} from "./store/projectQueries.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
-import { stripAnsi, type TerminalChunk } from "./components/TerminalPane.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import type { ComposerMode } from "./components/ComposerIsland.tsx";
 import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
@@ -57,7 +62,7 @@ import {
   makeThreadKey,
   type ActiveTurnRecord,
 } from "./lib/sessionRegistry.ts";
-import { RightInspector, type InspectorTab, type ReviewConflictBanner } from "./components/RightInspector.tsx";
+import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
@@ -85,6 +90,7 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
+import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
 import {
@@ -116,6 +122,8 @@ const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.
 const linkIn = (failure: { code: string; details?: unknown }): string | null =>
   failure.code === "PROJECT_HAS_LINK" ? String((failure.details as { link?: unknown } | undefined)?.link ?? "") : null;
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
+
+const { change: changeProject } = useProjectData.getState();
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -254,9 +262,12 @@ function AppInner() {
     },
     [answers],
   );
-  const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null);
-  const [summary, setSummary] = React.useState<any>(null);
-  const [graph, setGraph] = React.useState<GraphSnapshot | null>(null);
+  const activeProjectId = useProjectData(s => s.activeProjectId);
+  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal } = useProjectData(openData);
+  const { terminalId } = terminal;
+  const results = useProjectData(useShallow(shownResults));
+  const { graph, syncedAt } = results;
+  const summary: any = results.summary;
   const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
   const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
@@ -281,7 +292,6 @@ function AppInner() {
   } | null>(null);
   const approvalBusyRef = React.useRef(new Set<string>());
   const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
-  const [outbox, setOutbox] = React.useState<ClientOutboxEntry[]>([]);
 
   const [harnesses, setHarnesses] = React.useState<HarnessProfile[]>([]);
   const [probeMap, setProbeMap] = React.useState<Record<string, HarnessProbeSummary>>({});
@@ -312,8 +322,6 @@ function AppInner() {
   const [reviewModalOpen, setReviewModalOpen] = React.useState(false);
   const [reviewPreview, setReviewPreview] = React.useState<EvidencePacketPreview | null>(null);
   const [loadingReviewPreview, setLoadingReviewPreview] = React.useState(false);
-  const [reviewConflict, setReviewConflict] = React.useState<ReviewConflictBanner | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = React.useState<string | null>(null);
   const [selectedAttemptId, setSelectedAttemptId] = React.useState<string | null>(null);
   const [compareLeftId, setCompareLeftId] = React.useState<string>("");
   const [compareRightId, setCompareRightId] = React.useState<string>("");
@@ -333,6 +341,7 @@ function AppInner() {
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const compareReqSeqRef = React.useRef(0);
+  const previewReqSeqRef = React.useRef(0);
   const restoringThreadPrefRef = React.useRef(false);
   const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
     const last = loadThreadModelPrefs().__last__;
@@ -404,17 +413,6 @@ function AppInner() {
       hold.dispose();
     };
   }, []);
-  const [workspaceFiles, setWorkspaceFiles] = React.useState<WorkspaceFileEntry[]>([]);
-  const [selectedFile, setSelectedFile] = React.useState<{ path: string; content: string; digest: string } | null>(
-    null,
-  );
-  const [gitStatus, setGitStatus] = React.useState<WorkspaceGitStatus | null>(null);
-  const [diffResult, setDiffResult] = React.useState<WorkspaceDiffResult | null>(null);
-
-  const [terminalId, setTerminalId] = React.useState<string | null>(null);
-  const [terminalOutput, setTerminalOutput] = React.useState("");
-  const [terminalChunks, setTerminalChunks] = React.useState<TerminalChunk[]>([]);
-  const [wireRecords, setWireRecords] = React.useState<any[]>([]);
   const undoTimerRef = React.useRef<number | null>(null);
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
@@ -530,16 +528,12 @@ function AppInner() {
     probeMode,
   );
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
-  const seqByProjectRef = React.useRef<Map<string, number>>(new Map());
   const sendingReviewRef = React.useRef(false);
   const localeRef = React.useRef(locale);
   localeRef.current = locale;
   const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
   const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
-  const terminalIdRef = React.useRef<string | null>(null);
-  const terminalSubIdRef = React.useRef<string | null>(null);
-  const lastTermSeqRef = React.useRef<{ gen: number; seq: number }>({ gen: 0, seq: 0 });
   harnessesRef.current = harnesses;
   const loadAgents = React.useCallback(
     async (client: WsTransportClient) => {
@@ -644,23 +638,15 @@ function AppInner() {
         remaining.push(item);
       }
     }
-    setOutbox(remaining);
+    changeProject(projectId, { outbox: remaining });
   }, []);
 
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
-    const [sum, gSnap] = await Promise.all([
-      client.request("project.inspect", {}, { projectId }),
-      client.request("graph.snapshot", {}, { projectId }),
-      loadProjectList(client),
-    ]);
-    // The user may have switched project meanwhile: a late reply must not show this project's results in that one.
+    const { summary: sum, graph: gSnap } = await readResults(client, projectId, () => loadProjectList(client));
+    // The user may have switched project meanwhile: a late reply must not choose what is compared in that one.
     if (activeProjectRef.current !== projectId) return;
-    setSummary(sum);
-    setGraph(gSnap);
-    setLastSyncedAt(new Date().toISOString());
-    seqByProjectRef.current.set(projectId, sum.sequence);
 
     const objs = (gSnap?.nodes ?? []).filter(n => n.kind === "objection" && n.data).map(n => n.data as any);
     const validIds = sum.attempts
@@ -686,16 +672,7 @@ function AppInner() {
     const pid = projectId ?? activeProjectRef.current;
     const client = clientRef.current;
     if (!pid || !client) return;
-    try {
-      const [filesRes, gitRes, diffRes] = await Promise.all([
-        client.request("workspace.files.list", {}, { projectId: pid }),
-        client.request("workspace.git.status", {}, { projectId: pid }),
-        client.request("workspace.diff.turn", {}, { projectId: pid }),
-      ]);
-      setWorkspaceFiles(filesRes.files);
-      setGitStatus(gitRes);
-      setDiffResult(diffRes);
-    } catch {}
+    await readWorkspace(client, pid).catch(() => {});
   }, []);
 
   const refreshInbox = React.useCallback(async () => {
@@ -943,33 +920,27 @@ function AppInner() {
       if (prevPid !== projectId) {
         setGraphView(undefined);
         setGraphFocusedNodeId(null);
+        // A packet of the project before must not be sent from this one.
+        previewReqSeqRef.current++;
+        setReviewModalOpen(false);
       }
+      const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
+      if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
       activeProjectRef.current = projectId;
-      setActiveProjectId(projectId);
+      useProjectData.getState().openProject(projectId);
+      // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
+      if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
       selectionRef.current.invalidateProject(projectId);
       setEvidence(null);
       setSelectedAttemptId(null);
-      setReviewConflict(null);
       setLeftEvidence(null);
       setRightEvidence(null);
       setCompareLeftId("");
       setCompareRightId("");
       setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
-      setWireRecords([]);
-      if (terminalSubIdRef.current && prevPid) {
-        void client
-          .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: prevPid })
-          .catch(() => {});
-        terminalSubIdRef.current = null;
-      }
-      terminalIdRef.current = null;
-      lastTermSeqRef.current = { gen: 0, seq: 0 };
-      setTerminalId(null);
-      setTerminalChunks([]);
-      setTerminalOutput("");
 
-      const after = seqByProjectRef.current.get(projectId) ?? 0;
+      const after = useProjectData.getState().of(projectId).sequence;
       const sub = await client.request(
         "journal.subscribe",
         { afterSequence: after, includeSnapshot: true },
@@ -977,10 +948,7 @@ function AppInner() {
       );
       keepStream(sub);
       if (stale()) return;
-      if (sub.snapshot) {
-        setSummary(sub.snapshot);
-        seqByProjectRef.current.set(projectId, sub.snapshot.sequence);
-      }
+      if (sub.snapshot) changeProject(projectId, { summary: sub.snapshot, sequence: sub.snapshot.sequence });
       const asked = useAppStore.getState().askThreads();
       // In this order: a turn that ends in between is running for the first and has its answer in the second.
       const subscribed = client.request("harness.events.subscribe", {}, { projectId }).then(
@@ -1142,7 +1110,7 @@ function AppInner() {
             .then(created => {
               const cur = useAppStore.getState().getSlice(pid).threads;
               useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-              setStreamItems([]);
+              if (activeProjectRef.current === pid) setStreamItems([]);
             })
             .catch(() => {});
         }
@@ -1253,75 +1221,29 @@ function AppInner() {
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
+        const routeEvent = createEventRouter({
+          activeProject: () => activeProjectRef.current,
+          projectOfStream: useAppStore.getState().projectOfStream,
+          registry: sessionRegistryRef.current,
+          inbox: state => {
+            if (hostOrder.takesInbox(state)) setInbox(state.items);
+          },
+          settings: applyHostConfig,
+          projectChanged: (pid, sequence) => {
+            changeProject(pid, { sequence });
+            void refreshProjectState(pid);
+            void reconcileOutbox(pid);
+            void refreshApprovals(pid);
+          },
+          savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
+          settleTurns,
+          showText: turn => changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn)),
+          showTurns: () => setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns()),
+          wire: useProjectData.getState().addWireRecord,
+          terminal: useProjectData.getState().addTerminalText,
+        });
         client.onEvent(ev => {
-          if (!mounted) return;
-          const payload = ev.payload as any;
-          if (ev.topic === "host.inbox" && payload) {
-            if (hostOrder.takesInbox(payload as InboxState)) setInbox(payload.items);
-          } else if (ev.topic === "host.config.changed" && payload) {
-            applyHostConfig(payload as HostConfig);
-          } else if (ev.topic === "journal.event") {
-            const pid = activeProjectRef.current;
-            if (pid && payload?.projectId === pid) {
-              seqByProjectRef.current.set(pid, ev.seq ?? payload.seq ?? 0);
-              void refreshProjectState(pid);
-              void reconcileOutbox(pid);
-              void refreshApprovals(pid);
-              if (payload.type === "TurnCompleted") {
-                const { sessionId, turnId } = payload.data;
-                const turn = sessionRegistryRef.current.findTurn(sessionId, turnId);
-                if (turn && !turn.awaited) {
-                  // The host has saved the answer by the time it gets this request.
-                  void client
-                    .request("thread.history", { threadId: turn.threadId }, { projectId: pid })
-                    .then(saved => {
-                      turn.ended = true;
-                      settleTurns(pid, [saved]);
-                    })
-                    // Without a connection, the next subscription tells.
-                    .catch(() => {});
-                }
-              }
-            }
-          } else if (ev.topic === "harness.event") {
-            const p = payload;
-            if (p?.type === "text.delta" && typeof p.text === "string") {
-              const turn = sessionRegistryRef.current.addText(p);
-              if (turn) changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn));
-            } else if (p?.type === "turn.started") {
-              const pid = activeProjectRef.current;
-              const take = () => pid && sessionRegistryRef.current.startTurn(pid, p);
-              if (pid && take()) {
-                setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                // The host has saved its message before this event.
-                void client
-                  .request<ResearchThread>("thread.history", { threadId: p.threadId }, { projectId: pid })
-                  .then(saved => {
-                    // A list of chats from before this turn may have come meanwhile, and the turn was dropped with it.
-                    take();
-                    settleTurns(pid, [saved]);
-                  })
-                  // Without a connection, the next subscription tells.
-                  .catch(() => {});
-              }
-            }
-          } else if (ev.topic === "harness.wire") {
-            setWireRecords(prev => [...prev.slice(-150), payload]);
-          } else if (ev.topic === "terminal.data") {
-            const tid = String(payload?.terminalId ?? "");
-            if (terminalIdRef.current && tid && tid !== terminalIdRef.current) return;
-            const raw = String(payload?.data ?? "");
-            const gen = Number(payload?.ptyGeneration ?? 1);
-            const seq = Number(payload?.seq ?? 0);
-            if (gen === lastTermSeqRef.current.gen && seq <= lastTermSeqRef.current.seq && seq > 0) {
-              return;
-            }
-            lastTermSeqRef.current = { gen, seq };
-            if (raw) {
-              setTerminalChunks(prev => [...prev.slice(-800), { seq, data: raw, ptyGeneration: gen }]);
-              setTerminalOutput(prev => (prev + stripAnsi(raw)).slice(-128000));
-            }
-          }
+          if (mounted) routeEvent(ev);
         });
 
         const syncAfterConnect = async () => {
@@ -1414,6 +1336,9 @@ function AppInner() {
     };
   }, []);
 
+  const showOutbox = async (projectId: string) =>
+    changeProject(projectId, { outbox: await listOutboxEntries(projectId) });
+
   const submitReview = (entry: ClientOutboxEntry, isRetry = false) => reviewSenderRef.current!.submit(entry, isRetry);
 
   // Runs one review send. SerialReviewSender makes sure only one runs at a time (FUN-02).
@@ -1427,7 +1352,7 @@ function AppInner() {
     try {
       if (!isRetry) {
         await saveOutboxEntry(entry);
-        setOutbox(await listOutboxEntries(entry.projectId));
+        await showOutbox(entry.projectId);
       }
       const receipt = await client.request(
         "review.submit",
@@ -1444,14 +1369,14 @@ function AppInner() {
         { projectId: entry.projectId, requestId: entry.requestId },
       );
       await clearOutboxEntry(entry.projectId, entry.requestId);
-      setOutbox(await listOutboxEntries(entry.projectId));
+      await showOutbox(entry.projectId);
       setNotice(formatReceiptNotice(locale, receipt), entry.projectId);
       await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
     } catch (err) {
       const code = err instanceof ClientRpcError ? err.failure.code : "TRANSPORT_ERROR";
       if (TERMINAL_CONFLICT_CODES.has(code)) {
         await clearOutboxEntry(entry.projectId, entry.requestId);
-        setOutbox(await listOutboxEntries(entry.projectId));
+        await showOutbox(entry.projectId);
         const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
         if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {
           // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
@@ -1471,11 +1396,13 @@ function AppInner() {
           return;
         }
         if (code === "REVIEW_CONFLICT") {
-          setReviewConflict({
-            candidate: entry.candidate,
-            attemptedDecision: entry.decision,
-            winningReceipt: winning && typeof winning === "object" ? winning : null,
-            message: (err as Error).message,
+          changeProject(entry.projectId, {
+            reviewConflict: {
+              candidate: entry.candidate,
+              attemptedDecision: entry.decision,
+              winningReceipt: winning && typeof winning === "object" ? winning : null,
+              message: (err as Error).message,
+            },
           });
         }
         setAlert(
@@ -1637,6 +1564,8 @@ function AppInner() {
       setAlert(t("center.runSampleFirstError"), originProjectId);
       return;
     }
+    const reqSeq = ++previewReqSeqRef.current;
+    const late = () => previewReqSeqRef.current !== reqSeq;
     setReviewModalOpen(true);
     setLoadingReviewPreview(true);
     setReviewPreview(null);
@@ -1652,12 +1581,12 @@ function AppInner() {
         },
         { projectId: originProjectId },
       );
-      setReviewPreview(prev);
+      if (!late()) setReviewPreview(prev);
     } catch (err) {
       setAlert((err as Error).message, originProjectId);
-      setReviewModalOpen(false);
+      if (!late()) setReviewModalOpen(false);
     } finally {
-      setLoadingReviewPreview(false);
+      if (!late()) setLoadingReviewPreview(false);
     }
   };
 
@@ -2307,7 +2236,7 @@ function AppInner() {
       setNoticeBanner({ projectId: null, text: t("decision.droppedNotActive", { candidate }) });
     }
     useAppStore.getState().setProjectStreamIds(projectId, []);
-    seqByProjectRef.current.delete(projectId);
+    useProjectData.getState().forgetProject(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
     pendingSampleLoadsRef.current.delete(projectId);
     const list = await loadProjectList(client).catch(() => null);
@@ -2319,9 +2248,7 @@ function AppInner() {
       // It may still be loading.
       projectLoadRef.current++;
       activeProjectRef.current = null;
-      setActiveProjectId(null);
-      setSummary(null);
-      setGraph(null);
+      useProjectData.getState().leaveProject();
       setEvidence(null);
       setSelectedAttemptId(null);
       setStreamItems([]);
@@ -2362,65 +2289,27 @@ function AppInner() {
     const client = clientRef.current;
     if (!pid || !client) return;
     try {
-      if (terminalSubIdRef.current) {
-        await client
-          .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid })
-          .catch(() => {});
-        terminalSubIdRef.current = null;
-      }
-      const term = await client.request("terminal.open", { cols: 100, rows: 24 }, { projectId: pid });
-      terminalIdRef.current = term.terminalId;
-      lastTermSeqRef.current = { gen: term.ptyGeneration, seq: 0 };
-      setTerminalId(term.terminalId);
-      setTerminalChunks([]);
-      setTerminalOutput("");
-      const sub = await client
-        .request("terminal.subscribe", { terminalId: term.terminalId }, { projectId: pid })
-        .catch(() => null);
-      if (sub?.streamId) terminalSubIdRef.current = sub.streamId;
-      if (sub?.buffer) {
-        const { buffer, seq, ptyGeneration: gen = term.ptyGeneration } = sub;
-        lastTermSeqRef.current = { gen, seq };
-        setTerminalChunks([{ seq, data: buffer, ptyGeneration: gen, isReplay: true }]);
-        setTerminalOutput(stripAnsi(buffer).slice(-128000));
-      }
+      await openTerminal(client, pid);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
   const handleCloseTerminal = async () => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
-    // From now on nothing goes to this terminal, although it is shown until the host has ended the shell. xterm also sends
-    // input by itself, for example when it loses the focus.
-    terminalIdRef.current = null;
-    if (terminalSubIdRef.current) {
-      await client
-        .request("terminal.unsubscribe", { streamId: terminalSubIdRef.current }, { projectId: pid })
-        .catch(() => {});
-      terminalSubIdRef.current = null;
-    }
-    try {
-      await client.request("terminal.close", { terminalId }, { projectId: pid });
-    } catch {}
-    // The user opened another project meanwhile, and a terminal there.
-    if (terminalIdRef.current) return;
-    lastTermSeqRef.current = { gen: 0, seq: 0 };
-    setTerminalId(null);
-    setTerminalChunks([]);
+    if (pid && client) await closeTerminal(client, pid, terminalId);
   };
 
   const handleSendTerminal = async (data: string) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
     // A pane that is being removed still has the function for its own terminal, which may be of the project before.
-    if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
+    if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
     try {
       await client.request("terminal.input", { terminalId, data }, { projectId: pid });
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2428,7 +2317,7 @@ function AppInner() {
     (cols: number, rows: number) => {
       const pid = activeProjectRef.current;
       const client = clientRef.current;
-      if (!pid || !client || !terminalId || terminalId !== terminalIdRef.current) return;
+      if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
       void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
     },
     [terminalId],
@@ -2440,9 +2329,9 @@ function AppInner() {
     if (!pid || !client) return;
     try {
       const res = await client.request("journal.verify", {}, { projectId: pid });
-      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }));
+      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), pid);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2827,7 +2716,7 @@ function AppInner() {
       hint: a.published ? t("inspector.published") : a.freshness || "",
       run: () => void handleLoadEvidence(a.id),
     })),
-    ...workspaceFiles
+    ...files
       .filter(f => f.kind === "file")
       .slice(0, 30)
       .map(f => ({
@@ -2840,10 +2729,7 @@ function AppInner() {
           setRightRailOpen(true);
           setInspectorTab("diff");
           if (pid) {
-            void clientRef.current
-              ?.request("workspace.files.read", { path: f.path }, { projectId: pid })
-              .then(setSelectedFile)
-              .catch(() => {});
+            if (clientRef.current) void readFile(clientRef.current, pid, f.path).catch(() => {});
           }
         },
       })),
@@ -2863,9 +2749,9 @@ function AppInner() {
       .then(created => {
         const cur = useAppStore.getState().getSlice(pid).threads;
         useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-        setStreamItems([]);
+        if (activeProjectRef.current === pid) setStreamItems([]);
       })
-      .catch(err => setAlert((err as Error).message));
+      .catch(err => setAlert((err as Error).message, pid));
   };
 
   return (
@@ -3138,7 +3024,7 @@ function AppInner() {
                     outbox={outbox}
                     pendingPlans={(activeSlice?.plans ?? []).filter(pl => pl.status === "pending")}
                     connected={connection === "connected"}
-                    lastSyncedAt={lastSyncedAt}
+                    lastSyncedAt={syncedAt}
                     onRetryOutbox={entry => void submitReview(entry, true)}
                     onSelectProject={pid => {
                       void selectProject(pid);
@@ -3162,7 +3048,7 @@ function AppInner() {
                       void client
                         .request("thread.update", { threadId: tid, triage }, { projectId: pid })
                         .then(updated => replaceThread(pid, updated))
-                        .catch(err => setAlert((err as Error).message));
+                        .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onArchiveThread={tid => {
                       const pid = activeProjectRef.current;
@@ -3190,11 +3076,11 @@ function AppInner() {
                               useAppStore.getState().setUndoArchived(pid, null);
                             }, 5000);
                           }
-                          if (activeThreadId === tid) {
+                          if (activeProjectRef.current === pid && activeThreadId === tid) {
                             setStreamItems(next[0]?.items ?? []);
                           }
                         })
-                        .catch(err => setAlert((err as Error).message));
+                        .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onUndoArchive={() => {
                       const pid = activeProjectRef.current;
@@ -3291,7 +3177,7 @@ function AppInner() {
                     review: a.review,
                   }))}
                   bindingId={summary?.bindingId ?? "oscillator.period"}
-                  workspaceFiles={workspaceFiles}
+                  workspaceFiles={files}
                   searchOpen={threadSearchOpen}
                   searchQuery={threadSearchQuery}
                   sendingTurn={Boolean(
@@ -3482,7 +3368,7 @@ function AppInner() {
                         updatePlanCard(pid, planId, card => ({ ...card, plan: updated }));
                         void refreshInbox();
                       })
-                      .catch(err => setAlert((err as Error).message));
+                      .catch(err => setAlert((err as Error).message, pid));
                   }}
                   onRevisePlan={(planId, steps, summary) => {
                     const pid = activeProjectRef.current;
@@ -3629,7 +3515,9 @@ function AppInner() {
                       void handleOpenCrossReviewModal(attemptId);
                     }}
                     reviewConflict={reviewConflict}
-                    onDismissConflict={() => setReviewConflict(null)}
+                    onDismissConflict={() =>
+                      activeProjectId && changeProject(activeProjectId, { reviewConflict: null })
+                    }
                     onRefreshState={() => {
                       if (activeProjectRef.current) void refreshProjectState(activeProjectRef.current);
                     }}
@@ -3654,18 +3542,16 @@ function AppInner() {
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
                       void handleDecideObjection(revId, objId, status, reason, resolvedByAttempt)
                     }
-                    workspaceFiles={workspaceFiles}
+                    workspaceFiles={files}
                     selectedFile={selectedFile}
                     onReadFile={rel => {
                       const pid = activeProjectRef.current;
-                      if (!pid) return;
-                      void clientRef.current
-                        ?.request("workspace.files.read", { path: rel }, { projectId: pid })
-                        .then(setSelectedFile)
-                        .catch(err => setAlert((err as Error).message, pid));
+                      const client = clientRef.current;
+                      if (!pid || !client) return;
+                      void readFile(client, pid, rel).catch(err => setAlert((err as Error).message, pid));
                     }}
                     gitStatus={gitStatus}
-                    diffResult={diffResult}
+                    diffResult={diff}
                     notebook={notebook}
                     onRefreshWorkspace={() => void refreshWorkspace()}
                     onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
@@ -3701,13 +3587,13 @@ function AppInner() {
             onNudgeHeight={delta => nudgePanel("bottom", delta)}
             onResetHeight={() => resetPanel("bottom")}
             terminalId={terminalId}
-            terminalChunks={terminalChunks}
-            terminalOutput={terminalOutput}
+            terminalChunks={terminal.chunks}
+            terminalOutput={terminal.output}
             onOpenTerminal={() => void handleOpenTerminal()}
             onCloseTerminal={() => void handleCloseTerminal()}
             onSendTerminal={cmd => void handleSendTerminal(cmd)}
             onResizeTerminal={handleResizeTerminal}
-            wireRecords={wireRecords}
+            wireRecords={wire}
             runOutputs={runOutputs}
             logState={logState}
             showBenchControls={probeMode}

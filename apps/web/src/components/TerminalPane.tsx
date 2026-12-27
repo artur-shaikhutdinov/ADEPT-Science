@@ -52,14 +52,6 @@ const LIGHT_THEME = {
 // Orca replay-guard: ignore terminal auto-responses to DA/DSR/OSC queries during scrollback replay.
 const AUTO_REPLY_RE = /^\x1b(?:\[\??[\d;]*[cRn]|\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\))/;
 
-export function stripAnsi(input: string): string {
-  return input
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b[@-Z\\-_]/g, "")
-    .replace(/\r/g, "");
-}
-
 export function TerminalPane(props: Props) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const termRef = React.useRef<Terminal | null>(null);

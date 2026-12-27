@@ -1,0 +1,114 @@
+import type {
+  EventRecord,
+  HostConfig,
+  InboxState,
+  NormalizedTurnEvent,
+  ResearchThread,
+  RpcEvtFrame,
+  TerminalDataEvent,
+  WireRecord,
+} from "../../../../packages/contracts/src/browser.ts";
+import type { ActiveTurnRecord, ThreadSessionRegistry } from "./sessionRegistry.ts";
+
+/** What the host sends without being asked, by topic. */
+type PushPayloads = {
+  "host.inbox": InboxState;
+  "host.config.changed": HostConfig;
+  "journal.event": EventRecord;
+  "harness.event": NormalizedTurnEvent;
+  "harness.wire": WireRecord;
+  "terminal.data": TerminalDataEvent;
+};
+type PushFrame = {
+  [T in keyof PushPayloads]: Omit<RpcEvtFrame, "topic" | "payload"> & { topic: T; payload: PushPayloads[T] | null };
+}[keyof PushPayloads];
+
+type StartedTurn = Parameters<ThreadSessionRegistry["startTurn"]>[1];
+
+export type EventTargets = {
+  /** The project that is open now. */
+  activeProject: () => string | null;
+  /**
+   * The project of a stream. The events of agents do not name their project. Those of a stream that this window has ended
+   * can still be on their way when another project is open: they are left out.
+   */
+  projectOfStream: (streamId: string) => string | undefined;
+  registry: Pick<ThreadSessionRegistry, "addText" | "findTurn" | "startTurn">;
+  inbox: (state: InboxState) => void;
+  settings: (config: HostConfig) => void;
+  /** The journal of the open project has a new event: what was read from the project is out of date. */
+  projectChanged: (projectId: string, sequence: number) => void;
+  /** Asks the host for a chat as it is saved. */
+  savedChat: (projectId: string, threadId: string) => Promise<ResearchThread>;
+  settleTurns: (projectId: string, threads: ResearchThread[]) => void;
+  /** Text of a turn has come. */
+  showText: (turn: ActiveTurnRecord) => void;
+  /** Another turn is running. */
+  showTurns: () => void;
+  wire: (projectId: string, record: WireRecord) => void;
+  terminal: (event: TerminalDataEvent) => void;
+};
+
+/** Takes each push frame to the state that it changes. Topics that this window does not know are left out. */
+export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => void {
+  const journalEvent = (event: EventRecord, seq: number | undefined) => {
+    const pid = to.activeProject();
+    if (!pid || event.projectId !== pid) return;
+    to.projectChanged(pid, seq ?? event.seq ?? 0);
+    if (event.type === "TurnCompleted") {
+      const { sessionId, turnId } = event.data as { sessionId: string; turnId: string };
+      const turn = to.registry.findTurn(sessionId, turnId);
+      if (turn && !turn.awaited) {
+        // The host has saved the answer by the time it gets this request.
+        void to
+          .savedChat(pid, turn.threadId)
+          .then(saved => {
+            turn.ended = true;
+            to.settleTurns(pid, [saved]);
+          })
+          // Without a connection, the next subscription tells.
+          .catch(() => {});
+      }
+    }
+  };
+
+  const harnessEvent = (pid: string, event: NormalizedTurnEvent) => {
+    if (event.type === "text.delta" && typeof event.text === "string") {
+      const turn = to.registry.addText(event);
+      if (turn) to.showText(turn);
+    } else if (event.type === "turn.started") {
+      const { threadId } = event;
+      if (!threadId) return;
+      // With a chat the host also says which agent it is and when the turn began.
+      const take = () => to.registry.startTurn(pid, event as StartedTurn);
+      if (take()) {
+        to.showTurns();
+        // The host has saved its message before this event.
+        void to
+          .savedChat(pid, threadId)
+          .then(saved => {
+            // A list of chats from before this turn may have come meanwhile, and the turn was dropped with it.
+            take();
+            to.settleTurns(pid, [saved]);
+          })
+          // Without a connection, the next subscription tells.
+          .catch(() => {});
+      }
+    }
+  };
+
+  return raw => {
+    const frame = raw as PushFrame;
+    if (!frame.payload) return;
+    if (frame.topic === "host.inbox") to.inbox(frame.payload);
+    else if (frame.topic === "host.config.changed") to.settings(frame.payload);
+    else if (frame.topic === "journal.event") journalEvent(frame.payload, frame.seq);
+    else if (frame.topic === "terminal.data") to.terminal(frame.payload);
+    else if (frame.topic === "harness.event" || frame.topic === "harness.wire") {
+      const pid = to.projectOfStream(frame.streamId);
+      if (!pid) return;
+      if (frame.topic === "harness.event") harnessEvent(pid, frame.payload);
+      else to.wire(pid, frame.payload);
+    }
+  };
+}
