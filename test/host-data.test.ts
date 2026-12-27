@@ -703,6 +703,17 @@ async function nextHost(
   }
 }
 
+test("a cancel without a name stops nothing, also if the host itself sends it", async t => {
+  const { ipc, project, fit } = await calibrationHost(t);
+  const cancelled: Promise<unknown>[] = [];
+  onRunRequested(project, () => {
+    for (const params of [{}, { id: "", token: "" }])
+      cancelled.push(dataRpc(project, "data.operation.cancel", params).catch((err: ServiceError) => err.failure.code));
+  });
+  assert.equal((await ipc.call(RUN, fit)).report.n, 4);
+  assert.deepEqual(await Promise.all(cancelled), ["INVALID_REQUEST", "INVALID_REQUEST"]);
+});
+
 test("close() cancels a calibration: the journal has its end, nothing is left, and a repeat gets that answer", async t => {
   const { ipc, server, base, root, project, fit, python } = await calibrationHost(t);
   const good = await ipc.call(RUN, { ...fit, attemptId: "good" }, { requestId: "good" });
