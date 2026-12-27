@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/contracts/src/index.ts";
 import { comparablePair, readCompared, type ComparedPair } from "../lib/comparedResults.ts";
 import type { ScientificSelectionManager } from "../lib/scientificSelection.ts";
+import { logError } from "../lib/logError.ts";
 import { stripAnsi } from "../lib/terminalText.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import { clearOutboxEntry, listOutboxEntries } from "./outbox.ts";
@@ -137,7 +138,10 @@ export async function readApprovals(client: Client, projectId: string): Promise<
   const threadId = openThread();
   if (!threadId) return;
   const asked = data().ask();
-  const answer = await client.request("harness.approval.list", { threadId }, { projectId }).catch(() => null);
+  const answer = await client.request("harness.approval.list", { threadId }, { projectId }).catch(error => {
+    logError("The approvals of the chat were not read", error);
+    return null;
+  });
   if (!answer || openThread() !== threadId) return;
   data().answer(projectId, "approvals", asked, { approvals: { threadId, items: answer.approvals ?? [] } });
 }
@@ -159,7 +163,7 @@ export async function readFile(client: Client, projectId: string, path: string):
   data().answer(projectId, "file", asked, { selectedFile });
 }
 
-/** Ends the stream of a terminal. Its shell goes on. */
+/** Ends the stream of a terminal. Its shell goes on. If that fails, the window leaves out what still comes. */
 export async function endTerminalStream(client: Client, projectId: string, streamId: string): Promise<void> {
   await client.request("terminal.unsubscribe", { streamId }, { projectId }).catch(() => {});
 }

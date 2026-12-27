@@ -81,7 +81,9 @@ export class WsTransportClient {
     for (const fn of this.statusListeners) {
       try {
         fn(next, reason);
-      } catch {}
+      } catch (err) {
+        console.error("A listener for the connection failed:", err);
+      }
     }
   }
 
@@ -126,7 +128,9 @@ export class WsTransportClient {
             for (const fn of this.reconnectListeners) {
               try {
                 fn();
-              } catch {}
+              } catch (err) {
+                console.error("A listener for the new connection failed:", err);
+              }
             }
           }
         } catch (err) {
@@ -178,7 +182,9 @@ export class WsTransportClient {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         try {
           this.ws.send(JSON.stringify({ kind: "ping", ts: Date.now() }));
-        } catch {}
+        } catch {
+          // The socket is closing, and its close event does the rest.
+        }
       }
     }, 15000);
   }
@@ -219,6 +225,7 @@ export class WsTransportClient {
     try {
       frame = JSON.parse(raw) as RpcFrame;
     } catch {
+      console.error("A message of the host is not JSON");
       return;
     }
     if (frame.kind === "res") {
@@ -234,7 +241,9 @@ export class WsTransportClient {
       for (const fn of this.eventListeners) {
         try {
           fn(frame);
-        } catch {}
+        } catch (err) {
+          console.error(`A listener for ${frame.topic} failed:`, err);
+        }
       }
     }
   }
@@ -285,7 +294,9 @@ export class WsTransportClient {
     this.clearTimers();
     try {
       this.ws?.close();
-    } catch {}
+    } catch {
+      // It was not open yet. Nothing is sent over it any more.
+    }
     this.ws = null;
     this.authenticated = false;
     this.setStatus("disconnected");

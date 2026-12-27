@@ -4,6 +4,7 @@ import type {
 } from "../../../../packages/contracts/src/browser.ts";
 import type { ProjectSummary, RpcResultOf } from "../../../../packages/contracts/src/rpc.ts";
 import type { WsTransportClient } from "../transport/client.ts";
+import { logError } from "./logError.ts";
 import { deriveScientificStatuses } from "./scientificStatus.ts";
 
 type Client = Pick<WsTransportClient, "request">;
@@ -31,6 +32,12 @@ export function comparablePair(summary: ProjectSummary, { leftId, rightId }: Com
   };
 }
 
+/** The comparison shows a dash for what is null. */
+const unread = (what: string) => (error: unknown) => {
+  logError(`${what} was not read for the comparison`, error);
+  return null;
+};
+
 /** The plot in the units of `to`, or null if the two cannot be drawn on the same axes. */
 async function onSameAxes(client: Client, projectId: string, to: ScientificPlot, plot: ScientificPlot) {
   const axes = ["xAxis", "yAxis"] as const;
@@ -39,7 +46,7 @@ async function onSameAxes(client: Client, projectId: string, to: ScientificPlot,
   const fields = (g: ScientificPlot) => ({ xAxis: g.xAxis, yAxis: g.yAxis });
   const conversion = await client
     .request("plot.convertAxes", { left: fields(to), right: fields(plot) }, { projectId })
-    .catch(() => null);
+    .catch(unread("The conversion of the units"));
   if (!conversion) return null;
   const [x, y] = conversion;
   const value = (n: number | null) => (n == null ? null : n * y.scale + y.offset);
@@ -75,9 +82,9 @@ export async function readCompared(
     return { ...evidence, plot: await readPlot({ attemptId, artifactId, digest }) };
   };
   const [comparison, left, right] = await Promise.all([
-    client.request("graph.compare", { leftId, rightId }, { projectId }).catch(() => null),
-    evidenceOf(leftId).catch(() => null),
-    evidenceOf(rightId).catch(() => null),
+    client.request("graph.compare", { leftId, rightId }, { projectId }).catch(unread("The difference")),
+    evidenceOf(leftId).catch(unread(leftId)),
+    evidenceOf(rightId).catch(unread(rightId)),
   ]);
   if (left?.plot && right?.plot) right.plot = await onSameAxes(client, projectId, left.plot, right.plot);
   return { comparison, left, right };

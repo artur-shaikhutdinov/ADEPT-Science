@@ -287,6 +287,25 @@ test("the output of script runs: characters that are cut, and bytes that are no 
   await until(() => texts()["r stdout"].endsWith("b\uFFFD"), "the last bytes");
 });
 
+test("the output of script runs: the same error of an active run is in the console once", async t => {
+  const error = t.mock.method(console, "error", () => {});
+  let requests = 0;
+  const client = {
+    request: async () => {
+      requests++;
+      throw new Error("The output is damaged");
+    },
+  } as unknown as Client;
+  const reader = new RunOutputReader(client, "p", () => {});
+  t.after(() => reader.stop());
+  reader.follow([active("r")]);
+  await until(() => requests >= 4, "two rounds");
+  assert.deepEqual(
+    error.mock.calls.map(call => call.arguments),
+    [["The output of a run was not read: The output is damaged"]],
+  );
+});
+
 test("the output of script runs: only the end of a long output, and the last runs", async t => {
   const { write, asked, reader, texts, outputs } = memoryHost();
   t.after(() => reader.stop());

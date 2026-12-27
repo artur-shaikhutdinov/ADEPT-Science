@@ -2,6 +2,7 @@ import { Context } from "../ScientificWorkspace.tsx";
 import React, { useState as state, useRef, useMemo } from "react";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { createPortal } from "react-dom";
+import { logError } from "../../lib/logError.ts";
 import { sample, extent, save, sha } from "../../lib/plot/sample.ts";
 import { useLayer } from "../../hooks/useLayerStack.ts";
 import type { Translate } from "../../i18n/index.ts";
@@ -21,7 +22,9 @@ export function useView(key: string, initial: any) {
         const n = { ...prev, ...patch };
         try {
           localStorage.setItem("view:" + key, JSON.stringify(n));
-        } catch {}
+        } catch {
+          // The view lasts as long as the window.
+        }
         return n;
       }),
   ] as const;
@@ -194,6 +197,7 @@ export function Plot({
           .then(row => {
             if (ok && row) locate(row);
           })
+          // The pin stays at the point that is drawn.
           .catch(() => {}),
       160,
     );
@@ -606,7 +610,10 @@ export function Plot({
           <button
             aria-label={t("plot.copyPoint")}
             title={t("plot.copyPoint")}
-            onClick={() => navigator.clipboard.writeText(px + "\t" + py)}
+            onClick={() =>
+              // The coordinates are next to the button.
+              navigator.clipboard.writeText(px + "\t" + py).catch(e => logError("The point was not copied", e))
+            }
           >
             ⧉
           </button>

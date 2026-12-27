@@ -97,7 +97,9 @@ export function TerminalPane(props: Props) {
         if (term.cols > 0 && term.rows > 0) {
           onResizeRef.current(term.cols, term.rows);
         }
-      } catch {}
+      } catch {
+        // xterm cannot measure a pane that is hidden or being removed. The next change of its size fits it.
+      }
     };
 
     const raf = requestAnimationFrame(doFit);

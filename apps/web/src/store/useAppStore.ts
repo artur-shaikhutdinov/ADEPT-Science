@@ -41,7 +41,9 @@ function saveActiveThreadId(projectId: string, threadId: string | null): void {
       delete map[projectId];
     }
     window.localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, JSON.stringify(map));
-  } catch {}
+  } catch {
+    // The next window opens another chat of the project first.
+  }
 }
 
 function pickDefaultThreadId(threads: ResearchThread[]): string | null {

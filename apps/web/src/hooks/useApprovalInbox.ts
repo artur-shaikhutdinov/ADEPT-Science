@@ -79,7 +79,9 @@ export function useApprovalInbox(opts: {
       wanted.current = value;
       try {
         window.localStorage.setItem(NOTICES_KEY, value ? "on" : "off");
-      } catch {}
+      } catch {
+        // The choice lasts as long as the window.
+      }
       // Turned on, too: a request that came just before is an old one.
       watch.forget();
       if (value) return;

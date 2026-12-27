@@ -76,6 +76,7 @@ export function ZoteroBatch({
             </button>
             <button
               onClick={() => {
+                // A plan that stays in the host is never carried out without a click here.
                 for (const row of rows)
                   if (row.plan && !row.applied && !row.uncertain)
                     void call("sync.cancel", { planId: row.plan.planId }).catch(() => {});
