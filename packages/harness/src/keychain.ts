@@ -6,6 +6,7 @@ import {
   compiledHelper,
   digest,
   ENV_REF_RE,
+  helperMissing,
   ServiceError,
   validateEnvRef,
   type KeychainBackendKind,
@@ -144,7 +145,8 @@ export class OsKeychainStore implements KeychainBackend {
     if (process.platform === "win32") {
       const helper = findWinKeychainHelper();
       if (!helper) {
-        return { available: false, backend: "none", reason: "Windows Credential Manager helper unavailable" };
+        const reason = "Windows Credential Manager helper unavailable: " + helperMissing("adept-win-keychain");
+        return { available: false, backend: "none", reason };
       }
       const res = spawnSync(helper, ["--probe"], {
         encoding: "utf8",
