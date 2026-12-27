@@ -3,9 +3,6 @@ import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
-  type ClientApprovalDecision,
-  type ClientOutboxEntry,
-  type Decision,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -14,28 +11,27 @@ import {
   type HostConfigProblem,
   type HostRecentProject,
   type HostRestoreReport,
-  type InboxItem,
   type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
-  type Receipt,
-  type ResearchThread,
   type SampleKind,
   type ScientificPlotPayload,
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
-import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
-import { translate, type Locale } from "./i18n/index.ts";
+import type { Locale } from "./i18n/index.ts";
+import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
+import { createChats, showChat } from "./store/chats.ts";
+import { useDecidingApprovals } from "./store/decidingApprovals.ts";
+import { setReason, useDecisions } from "./store/decisions.ts";
+import { forgetGraphView, historyChanged, selection, useNavigation } from "./store/navigation.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
-import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
+import { createChat, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   chooseCompared,
   closeTerminal,
-  decideObjection,
   endTerminalStream,
-  openPacket,
   openTerminal,
   readApprovals,
   readComparison,
@@ -43,62 +39,48 @@ import {
   readFile,
   readResults,
   readWorkspace,
-  reconcileOutbox,
   resizeTerminal,
   sendToTerminal,
 } from "./store/projectQueries.ts";
-import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
+import { isOpenInHost, loadProjectList, useProjectList } from "./store/projectList.ts";
+import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
-import type { ComposerMode } from "./components/ComposerIsland.tsx";
-import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
-import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
+import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import { answerCardId, ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
+import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
-import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
-import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
+import { useComposer } from "./hooks/useComposer.ts";
 import { useLogJob } from "./hooks/useLogJob.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
+import { useTranslate } from "./hooks/useTranslate.ts";
+import { readSaved } from "./lib/readSaved.ts";
+import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
-import { sendFollowUp } from "./lib/followUp.ts";
-import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
-import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
-import {
-  composerCeiling,
-  composerMode,
-  UNKNOWN_PERMISSION,
-  withChoice,
-  withoutHost,
-  withSettings,
-  type ComposerPermission,
-} from "./lib/composerPermission.ts";
+import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
+import { createDecisionCommands } from "./lib/decisionCommands.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
+import { layoutOf } from "./lib/layout.ts";
+import { createNeedsYouCommands } from "./lib/needsYouCommands.ts";
+import { createNavigationCommands } from "./lib/navigationCommands.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { approvePlan, PlanSessionConflict, sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
-import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
-import {
-  ScientificSelectionManager,
-  captureScienceViews,
-  restoreScienceViews,
-  type ScientificSelection,
-} from "./lib/scientificSelection.ts";
+import { turnCommands } from "./lib/turnCommands.ts";
+import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
-import { buildDecisionEntry, DecisionHold, SerialReviewSender, type HeldDecision } from "./lib/reviewDecision.ts";
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
 /** The link for which the host refused a project, or null if that was not the reason. */
@@ -107,68 +89,14 @@ const linkIn = (failure: { code: string; details?: unknown }): string | null =>
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 const { change: changeProject } = useProjectData.getState();
-const { updateThreadItemsById: changeThreadItems } = useAppStore.getState();
+const { setBusy } = useAppStore.getState();
 
-function readSaved<T extends string>(key: string, fallback: T): T {
-  try {
-    const v = window.localStorage.getItem(key);
-    return (v as T) || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-type ThreadModelPref = {
-  harnessId: string;
-  modelPin: string;
-  reasoning: ReasoningEffort;
-  speed: SpeedMode;
-};
-
-const THREAD_MODEL_PREFS_KEY = "adept.threadModelPrefs.v1";
 /** The restore report (`restore.at`) whose notice the user dismissed (FUN-03). */
 const RESTORE_NOTICE_DISMISSED_KEY = "adept.restoreNoticeDismissedAt";
 
 function formatRootName(root: string): string {
   const parts = root.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? root;
-}
-
-function loadThreadModelPrefs(): Record<string, ThreadModelPref> {
-  try {
-    const raw = localStorage.getItem(THREAD_MODEL_PREFS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveThreadModelPref(key: string, pref: ThreadModelPref) {
-  try {
-    const all = loadThreadModelPrefs();
-    all[key] = pref;
-    all.__last__ = pref;
-    localStorage.setItem(THREAD_MODEL_PREFS_KEY, JSON.stringify(all));
-  } catch {}
-}
-
-function formatReceiptNotice(locale: Locale, r: Receipt): string {
-  const decNorm = (r.decision ?? "").toLowerCase();
-  const localizedDecision = (
-    decNorm === "accepted"
-      ? translate(locale, "inspector.statusAccepted")
-      : decNorm === "rejected"
-        ? translate(locale, "inspector.statusRejected")
-        : r.decision
-  ).toLowerCase();
-  return translate(locale, "inspector.receiptLine", {
-    candidate: r.candidate,
-    decision: localizedDecision,
-    actor: r.actor ?? "unknown",
-    seq: r.seq,
-  });
 }
 
 export function App() {
@@ -191,40 +119,13 @@ function AppInner() {
   const [connectionError, setConnectionError] = React.useState("");
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
-  const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
-  const [noticeBanner, setNoticeBanner] = React.useState<{
-    projectId: string | null;
-    text: string;
-    /** UX-01 (#80): one optional button, e.g. to open a sample that became ready in the background. */
-    action?: { label: string; testId: string; run: () => void };
-  } | null>(null);
-  const [busy, setBusy] = React.useState(false);
+  const { alert, notice } = useBanners();
+  const busy = useAppStore(s => s.busy);
   // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
   const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
   const sampleOpeningRef = React.useRef(false);
-  const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
 
-  const setAlert = React.useCallback((text: string, pid?: string | null) => {
-    if (!text) {
-      setAlertBanner(null);
-    } else {
-      setAlertBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
-    }
-  }, []);
-
-  const setNotice = React.useCallback((text: string, pid?: string | null) => {
-    if (!text) {
-      setNoticeBanner(null);
-    } else {
-      setNoticeBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
-    }
-  }, []);
-
-  const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
-  // FUN-03: host recents, the startup restore report and registry problems, from host.projects.list.
-  const [recentProjects, setRecentProjects] = React.useState<HostRecentProject[]>([]);
-  const [restoreReport, setRestoreReport] = React.useState<HostRestoreReport | null>(null);
-  const [registryError, setRegistryError] = React.useState<string | null>(null);
+  const { projects, recent: recentProjects, restore: restoreReport, registryError } = useProjectList();
   const [dismissedRestoreAt, setDismissedRestoreAt] = React.useState<string | null>(() => {
     try {
       return window.localStorage.getItem(RESTORE_NOTICE_DISMISSED_KEY);
@@ -233,19 +134,6 @@ function AppInner() {
     }
   });
   const [answers] = React.useState(() => new AnswerOrder());
-  const loadProjectList = React.useCallback(
-    async (client: WsTransportClient): Promise<HostProjectsListResult> => {
-      const asked = answers.ask();
-      const list = await client.request("host.projects.list");
-      if (!answers.takes("projects", asked)) return list;
-      setProjects(list.projects ?? []);
-      setRecentProjects(list.recent ?? []);
-      setRestoreReport(list.restore ?? null);
-      setRegistryError(list.registryError ?? null);
-      return list;
-    },
-    [answers],
-  );
   const activeProjectId = useProjectData(s => s.activeProjectId);
   const projectData = useProjectData(openData);
   const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
@@ -268,12 +156,10 @@ function AppInner() {
   } = useApprovalInbox({
     locale,
     projects,
-    open: target => void openApproval(target),
-    decide: click => void decideFromNotice(click),
+    open: target => void needsYou.openApproval(target),
+    decide: click => void needsYou.decideFromNotice(click),
   });
-  // UX-02: the approvals being decided (`projectId::approvalId`).
-  const approvalBusyRef = React.useRef(new Set<string>());
-  const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
+  const approvalBusy = useDecidingApprovals(s => s.keys);
 
   const [harnesses, setHarnesses] = React.useState<HarnessProfile[]>([]);
   const [probeMap, setProbeMap] = React.useState<Record<string, HarnessProbeSummary>>({});
@@ -285,50 +171,15 @@ function AppInner() {
   const [hostConfig, setHostConfig] = React.useState<HostConfig | null>(null);
   const hostConfigRef = React.useRef<HostConfig | null>(null);
   const [hostConfigProblem, setHostConfigProblem] = React.useState<HostConfigProblem | null>(null);
-  const [agreePlanFirst, setAgreePlanFirst] = React.useState(false);
   const [keychainStatus, setKeychainStatus] = React.useState<KeychainStatus | null>(null);
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [runningDiagnosticId, setRunningDiagnosticId] = React.useState<string | null>(null);
   const [conformanceErrorByProfile, setConformanceErrorByProfile] = React.useState<Record<string, string>>({});
-  const [selectedHarness, setSelectedHarness] = React.useState(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.harnessId || "codex";
-  });
   const [reviewerHarness, setReviewerHarness] = React.useState<string>("kimi");
   const [reviewerModelPin, setReviewerModelPin] = React.useState<string>("");
   const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
-  const [modelPin, setModelPin] = React.useState(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.modelPin || "";
-  });
-  const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
-  const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
-  const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
-  const [graphFullscreen, setGraphFullscreen] = React.useState(false);
-  const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
-  const [navVersion, setNavVersion] = React.useState(0);
-  const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
-  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection; keepThread?: boolean } | null>(
-    null,
-  );
-  const [scienceEpoch, setScienceEpoch] = React.useState(0);
-  const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
+  const view = useNavigation();
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const restoringThreadPrefRef = React.useRef(false);
-  const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.reasoning || readSaved("adept.reasoning", "medium");
-  });
-  const [speed, setSpeed] = React.useState<SpeedMode>(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.speed || readSaved("adept.speed", "standard");
-  });
-  const [mode, setMode] = React.useState<ComposerMode>("research");
-  const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
-  const permissionMode = composerMode(composerPermission);
-  /** What the composer shows now. A turn that has begun, or a plan that is approved, keeps its own. */
-  const composerAgent: TurnAgent = { profileId: selectedHarness, model: modelPin, permissionMode };
-  const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
@@ -355,38 +206,7 @@ function AppInner() {
   const setThreadSearchQuery = useAppStore(s => s.setThreadSearchQuery);
   const byProject = useAppStore(s => s.byProject);
 
-  const [filter, setFilter] = React.useState("");
-  const [reasons, setReasons] = React.useState<Record<string, string>>({});
-  // FUN-02 (#79): a confirmed decision waits here for 10 s (Undo / Send now) before it reaches the outbox.
-  const [heldDecision, setHeldDecision] = React.useState<HeldDecision | null>(null);
-  // Sends one review at a time; a decision that becomes ready while another is in flight is queued, not dropped.
-  const sendReviewRef = React.useRef<(entry: ClientOutboxEntry, isRetry: boolean) => Promise<void>>(async () => {});
-  const reviewSenderRef = React.useRef<SerialReviewSender | null>(null);
-  reviewSenderRef.current ??= new SerialReviewSender((entry, isRetry) => sendReviewRef.current(entry, isRetry));
-  const decisionHoldRef = React.useRef<DecisionHold | null>(null);
-  // Where focus goes back to when the hold ends (the data-testid of the button that opened the confirm step).
-  const [holdReturnFocus, setHoldReturnFocus] = React.useState<string | null>(null);
-  decisionHoldRef.current ??= new DecisionHold(entry => {
-    // Fail closed: a held decision only ever commits for the project that is still open.
-    if (entry.projectId !== openProjectId()) {
-      setNoticeBanner({
-        projectId: null,
-        text: translate(localeRef.current, "decision.droppedNotActive", { candidate: entry.candidate }),
-      });
-      return;
-    }
-    void reviewSenderRef.current!.submit(entry, false);
-  });
-  React.useEffect(() => {
-    const hold = decisionHoldRef.current!;
-    const off = hold.subscribe(setHeldDecision);
-    // Closing the window during the hold sends nothing: the held decision only ever lived in memory.
-    return () => {
-      off();
-      hold.dispose();
-    };
-  }, []);
-  const undoTimerRef = React.useRef<number | null>(null);
+  const { reasons, held: heldDecision, returnFocusTo } = useDecisions();
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
   const activeThreadId = activeSlice?.activeThreadId ?? null;
@@ -404,11 +224,7 @@ function AppInner() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const isNarrow = viewport.w < 1000;
-  const isMedium = viewport.w >= 1000 && viewport.w < 1280;
-  const isShortViewport = viewport.h < 650;
-  const leftIsOverlay = isNarrow || (isMedium && rightRailOpen);
-  const rightIsOverlay = isNarrow;
+  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layoutOf(viewport.w, viewport.h, rightRailOpen);
 
   // On initial narrow load, avoid covering the canvas with both overlays at once.
   const prevNarrowRef = React.useRef(isNarrow);
@@ -429,6 +245,8 @@ function AppInner() {
     resetAllPanels,
   } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
 
+  const composer = useComposer(activeProjectId, activeThreadId);
+
   /** Unless newer settings are applied already. `connection`: the one they were asked for on, if a wait came after. */
   const applyHostConfig = React.useCallback(
     (cfg: HostConfig, connection?: number) => {
@@ -437,41 +255,10 @@ function AppInner() {
       setHostConfig(cfg);
       if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
       setReviewerModelPin(cfg.reviewerModelPin ?? "");
-      setComposerPermission(prev => withSettings(prev, cfg));
+      composer.applySettings(cfg);
     },
     [hostOrder],
   );
-
-  useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
-
-  // Per-thread harness & model persistence across thread switches and restarts
-  React.useEffect(() => {
-    if (!activeProjectId || !activeThreadId) return;
-    const key = makeThreadKey(activeProjectId, activeThreadId);
-    const prefs = loadThreadModelPrefs();
-    const saved = prefs[key];
-    if (saved) {
-      restoringThreadPrefRef.current = true;
-      setSelectedHarness(saved.harnessId || "codex");
-      setModelPin(saved.modelPin || "");
-      if (saved.reasoning) setReasoning(saved.reasoning);
-      if (saved.speed) setSpeed(saved.speed);
-      queueMicrotask(() => {
-        restoringThreadPrefRef.current = false;
-      });
-    }
-  }, [activeProjectId, activeThreadId]);
-
-  React.useEffect(() => {
-    if (restoringThreadPrefRef.current) return;
-    const key = activeProjectId && activeThreadId ? makeThreadKey(activeProjectId, activeThreadId) : "__last__";
-    saveThreadModelPref(key, {
-      harnessId: selectedHarness,
-      modelPin,
-      reasoning,
-      speed,
-    });
-  }, [activeProjectId, activeThreadId, selectedHarness, modelPin, reasoning, speed]);
 
   useLayer({
     id: "overlay-left-rail",
@@ -505,12 +292,15 @@ function AppInner() {
     probeMode,
   );
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
-  const sendingReviewRef = React.useRef(false);
-  const localeRef = React.useRef(locale);
-  localeRef.current = locale;
-  const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
+  const t = useTranslate(locale);
+  const [registry] = React.useState(() => new ThreadSessionRegistry());
+  const showTurns = React.useCallback(() => setActiveTurnsByThread(registry.snapshotActiveTurns()), [registry]);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   harnessesRef.current = harnesses;
+  const [chats] = React.useState(() => {
+    const agentName = (id: string) => harnessesRef.current.find(h => h.id === id)?.name ?? id;
+    return createChats({ dispatch, t, registry, agentName, showTurns });
+  });
   const loadAgents = React.useCallback(
     async (client: HostCommand["client"]) => {
       const asked = answers.ask();
@@ -556,11 +346,6 @@ function AppInner() {
     [answers],
   );
 
-  const t = React.useCallback(
-    (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(locale, k, v),
-    [locale],
-  );
-
   React.useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
@@ -595,15 +380,6 @@ function AppInner() {
     } catch {}
   };
 
-  const refreshOutbox = React.useCallback(async (projectId: string) => {
-    const client = clientRef.current;
-    if (!client || sendingReviewRef.current) return;
-    await reconcileOutbox(client, projectId, receipt => {
-      setAlert("");
-      setNotice(formatReceiptNotice(localeRef.current, receipt), projectId);
-    });
-  }, []);
-
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (client) await readResults(client, projectId, () => loadProjectList(client));
@@ -628,29 +404,6 @@ function AppInner() {
     if (clientRef.current) await readApprovals(clientRef.current, projectId);
   }, []);
 
-  // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
-  // together. Resolves with the error, if the decision was refused or not sent.
-  const decideApproval = React.useCallback(
-    async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
-      const key = `${projectId}::${approvalId}`;
-      if (approvalBusyRef.current.has(key)) return null;
-      if (!clientRef.current) return t("approval.notSent");
-      approvalBusyRef.current.add(key);
-      setApprovalBusy(new Set(approvalBusyRef.current));
-      let failed: string | null = null;
-      await dispatch(
-        ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
-        { project: projectId, error: err => (failed = (err as Error).message) },
-      );
-      void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
-        approvalBusyRef.current.delete(key);
-        setApprovalBusy(new Set(approvalBusyRef.current));
-      });
-      return failed;
-    },
-    [dispatch, refreshApprovals, refreshInbox, t],
-  );
-
   React.useEffect(() => {
     if (activeProjectId && activeThreadId && connection === "connected") void refreshApprovals(activeProjectId);
   }, [activeProjectId, activeThreadId, connection, refreshApprovals]);
@@ -665,128 +418,22 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
-  const persistThreadItems = React.useCallback(
-    (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
-      const slice = useAppStore.getState().getSlice(originProjectId);
-      const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
-      if (!tid) {
-        changeProject(originProjectId, ({ unsavedCards }) => ({ unsavedCards: updater(unsavedCards) }));
-        return;
-      }
-      let before: WorkbenchItem[] = [];
-      const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
-      const change = savedChange(before, next);
-      if (change) {
-        void dispatch(({ send }) => send("thread.update", { threadId: tid, ...change }), {
-          project: originProjectId,
-          error: err => t("center.threadSaveFailed", { message: (err as Error).message }),
-        });
-      }
-    },
-    [dispatch, t],
+  const [decisions] = React.useState(() =>
+    createDecisionCommands({
+      dispatch,
+      client: () => clientRef.current,
+      t,
+      refreshResults: refreshProjectState,
+      refreshInbox,
+    }),
   );
-
-  /** Changes the card of a plan in the chat that has it, also if another one is open now. */
-  const updatePlanCard = (
-    projectId: string,
-    planId: string,
-    change: (card: WorkbenchItem, plan: ProposedPlan) => WorkbenchItem,
-  ) => {
-    const chat = chatOfPlan(projectId, planId);
-    if (!chat) return;
-    persistThreadItems(projectId, chat.threadId, prev =>
-      prev.map(it => (it.plan?.planId === planId ? change(it, it.plan) : it)),
-    );
-  };
-
-  /**
-   * FUN-02: a project switch is starting. Drop a held decision that belongs to another project now, synchronously,
-   * before anything is awaited, so its timer cannot fire mid-switch. `null` means the target is not known yet (a
-   * project or sample is about to be opened), and any held decision is dropped.
-   */
-  const dropHeldDecisionForSwitch = React.useCallback((targetProjectId: string | null) => {
-    const hold = decisionHoldRef.current;
-    if (!hold?.current) return;
-    const dropped = targetProjectId === null ? hold.undo() : hold.dropUnlessProject(targetProjectId);
-    if (dropped) {
-      // Not tied to a project, so it stays visible while the switch is still loading and after it.
-      setNoticeBanner({
-        projectId: null,
-        text: translate(localeRef.current, "decision.droppedOnSwitch", { candidate: dropped.candidate }),
-      });
-    }
-  }, []);
-
-  const withCard = React.useCallback((items: WorkbenchItem[], turn: ActiveTurnRecord) => {
-    const agent = harnessesRef.current.find(h => h.id === turn.profileId)?.name;
-    return withRunningCard(items, turn, agent ?? turn.profileId);
-  }, []);
-  const threadsFromHost = React.useCallback(
-    (projectId: string, threads: ResearchThread[]) => {
-      const running = (threadId: string) => sessionRegistryRef.current.getActiveTurn(projectId, threadId);
-      const shown = useAppStore.getState().getSlice(projectId).threads;
-      return withRunningItems(threads, shown, threadId => running(threadId)?.turnId).map(th => {
-        const turn = running(th.threadId);
-        return turn ? { ...th, items: withCard(th.items, turn) } : th;
-      });
-    },
-    [withCard],
-  );
-  /** The answer to a change of one chat, for example of its place in the list. */
-  const replaceThread = React.useCallback(
-    (projectId: string, answer: ResearchThread, activeThreadId?: string) => {
-      const [updated] = threadsFromHost(projectId, [answer]);
-      const { getSlice, setProjectThreads } = useAppStore.getState();
-      const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
-      setProjectThreads(projectId, list, activeThreadId);
-    },
-    [threadsFromHost],
-  );
-  /**
-   * Shows what only the host has of chats with a running turn, and ends the turns that this window does not wait for, once
-   * the host has their answers. `threads` are as the host has them.
-   */
-  const settleTurns = React.useCallback(
-    (projectId: string, threads: ResearchThread[]) => {
-      const registry = sessionRegistryRef.current;
-      const { getSlice } = useAppStore.getState();
-      for (const th of threads) {
-        if (registry.getActiveTurn(projectId, th.threadId)) replaceThread(projectId, th);
-        const shown = getSlice(projectId).threads.find(x => x.threadId === th.threadId)?.items ?? [];
-        const settled = registry.settle(projectId, th, shown);
-        if (settled?.answered) replaceThread(projectId, th);
-        else if (settled) {
-          const message = translate(localeRef.current, "center.answerLost");
-          persistThreadItems(projectId, th.threadId, prev => withLostAnswer(prev, settled.turnId, message));
-        }
-      }
-      setActiveTurnsByThread(registry.snapshotActiveTurns());
-    },
-    [persistThreadItems, replaceThread],
-  );
-
-  /** Brings an archived chat back, to the top of the list. Its turn may have gone on in the meantime. */
-  const restoreThread = React.useCallback(
-    (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
-      const restore = async ({ send }: Command) => {
-        const restored = await send("thread.restore", { threadId, triage: prevTriage });
-        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-        const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
-        setProjectThreads(projectId, [restored, ...others], threadId);
-        replaceThread(projectId, restored, threadId);
-        setUndoArchived(projectId, null);
-        settleTurns(projectId, [restored]);
-      };
-      void dispatch(restore, { project: projectId, ...quiet });
-    },
-    [dispatch, replaceThread, settleTurns],
-  );
+  React.useEffect(() => decisions.start(), [decisions]);
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   const projectLoadRef = React.useRef(0);
   const subscribeToProject = React.useCallback(
     async (projectId: string) => {
-      dropHeldDecisionForSwitch(projectId);
+      decisions.dropForSwitch(projectId);
       const client = clientRef.current;
       if (!client) return;
       const load = ++projectLoadRef.current;
@@ -817,17 +464,15 @@ function AppInner() {
         setProjectStreamIds(projectId, [...getSlice(projectId).activeStreamIds, streamId]);
       };
       if (prevPid !== projectId) {
-        setGraphView(undefined);
-        setGraphFocusedNodeId(null);
+        forgetGraphView();
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
       useProjectData.getState().openProject(projectId);
       // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
       if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
-      selectionRef.current.invalidateProject(projectId);
-      setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
-      setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
+      selection.invalidateProject(projectId);
+      dropOtherBanners(projectId);
 
       const after = useProjectData.getState().of(projectId).sequence;
       const sub = await client.request(
@@ -844,7 +489,7 @@ function AppInner() {
         sub => {
           keepStream(sub);
           // Now, since its events come right after it.
-          if (!stale()) sessionRegistryRef.current.takeRunningTurns(projectId, sub.runningTurns ?? []);
+          if (!stale()) registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
         },
         () => {},
       );
@@ -855,20 +500,37 @@ function AppInner() {
       const showThreads = async () => {
         const [{ threads, failed }] = await Promise.all([listed, subscribed]);
         if (stale()) return;
-        useAppStore.getState().setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
-        if (failed !== null)
-          setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: failed }), projectId);
-        settleTurns(projectId, threads ?? []);
+        useAppStore.getState().setLoadedThreads(projectId, asked, threads && chats.fromHost(projectId, threads));
+        if (failed !== null) setAlert(t("center.threadsLoadFailed", { message: failed }), projectId);
+        chats.settleTurns(projectId, threads ?? []);
       };
       await Promise.all([
         showThreads(),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
         refreshProjectState(projectId),
-        refreshOutbox(projectId),
+        decisions.refreshOutbox(projectId),
       ]);
     },
-    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
+    [chats, decisions, refreshProjectState, registry],
   );
+
+  const [navigation] = React.useState(() => {
+    const inspector = inspectorScrollRef;
+    return createNavigationCommands({
+      dispatch,
+      openProject: subscribeToProject,
+      page: {
+        scrollTop: () => inspector.current?.scrollTop ?? 0,
+        scrollTo: top =>
+          requestAnimationFrame(() => {
+            if (inspector.current) inspector.current.scrollTop = top;
+          }),
+        focus: testId =>
+          requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.focus()),
+        width: () => window.innerWidth,
+      },
+    });
+  });
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
   // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
@@ -884,65 +546,24 @@ function AppInner() {
         setAlert((err as Error).message);
       }
     },
-    [subscribeToProject, setAlert],
+    [subscribeToProject],
   );
 
-  const showThread = (projectId: string, threadId: string): boolean => {
-    const { getSlice, setActiveThreadId } = useAppStore.getState();
-    if (!getSlice(projectId).threads.some(th => th.threadId === threadId)) return false;
-    setActiveThreadId(projectId, threadId);
-    return true;
-  };
-
-  /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
-  const openApproval = async (approval: ApprovalTarget) => {
-    const client = clientRef.current;
-    if (!client) return;
-    setViewMode("workspace");
-    setGraphFullscreen(false);
-    if (!approval) return setLeftRailOpen(true);
-    const { projectId, threadId } = approval;
-    try {
-      if (openProjectId() !== projectId || (threadId && !showThread(projectId, threadId))) {
-        const list = await loadProjectList(client);
-        if (!list.projects.some(p => p.projectId === projectId)) return;
-        await selectProject(projectId);
-        // The user chose another project while this one was loading.
-        if (openProjectId() !== projectId) return;
-      }
-      const target = selectionRef.current.select({
-        projectId,
-        threadId,
-        objectKind: "thread",
-        objectId: threadId ?? "root",
-        inspectorTab: "evidence",
-        mode: "compact",
-      });
-      setDeskRestore({ target, keepThread: true });
-      setNavVersion(v => v + 1);
-      if (rightIsOverlay) setRightRailOpen(false);
-      if (!threadId || !showThread(projectId, threadId)) {
-        // A request without a chat is only in Needs You.
-        setLeftRailOpen(true);
-        return;
-      }
-      if (leftIsOverlay) setLeftRailOpen(false);
-      // The earlier decisions of the chat stand above the approval and would push it out of view again.
-      await refreshApprovals(projectId);
-      revealApproval();
-    } catch (err) {
-      setAlert((err as Error).message);
-    }
-  };
-
-  /** A button of an approval notification (#111). If the decision did not go through, the user has to see that. */
-  const decideFromNotice = async ({ projectId, threadId, approvalId, decision, reason }: ApprovalClick) => {
-    const failed = await decideApproval(projectId, approvalId, decision, reason);
-    if (!failed) return;
-    void window.adeptDesktop?.approvalFailed?.();
-    await openApproval({ projectId, threadId });
-    setAlert(failed, null);
-  };
+  const [needsYou] = React.useState(() =>
+    createNeedsYouCommands({
+      dispatch,
+      client: () => clientRef.current,
+      t,
+      navigation,
+      openProject: subscribeToProject,
+      selectProject,
+      refreshInbox,
+      refreshApprovals,
+      layout: () => layoutOf(window.innerWidth, window.innerHeight, useAppStore.getState().rightRailOpen),
+      revealApproval,
+      decisionFailed: () => void window.adeptDesktop?.approvalFailed?.(),
+    }),
+  );
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
@@ -990,19 +611,19 @@ function AppInner() {
         const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
         if (pid && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
           e.preventDefault();
-          restoreThread(pid, undo);
+          void chats.restore(pid, undo);
         }
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
-          handleNavBack();
+          navigation.back();
           return;
         }
         if (e.key === "ArrowRight") {
           e.preventDefault();
-          handleNavForward();
+          navigation.forward();
           return;
         }
       }
@@ -1029,10 +650,7 @@ function AppInner() {
           const targetBucket: ThreadTriageBucket =
             e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
           if (curTh) {
-            void dispatch(async ({ projectId, send }) => {
-              const updated = await send("thread.update", { threadId: curTh.threadId, triage: targetBucket });
-              replaceThread(projectId, updated, updated.threadId);
-            }, quiet);
+            void dispatch(command => chats.move(command, curTh.threadId, targetBucket, curTh.threadId), quiet);
           }
         }
       }
@@ -1040,9 +658,9 @@ function AppInner() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    chats,
     dispatch,
-    replaceThread,
-    restoreThread,
+    navigation,
     setDrawerOpen,
     setLeftRailOpen,
     setPaletteOpen,
@@ -1078,7 +696,7 @@ function AppInner() {
           if (st !== "connected") {
             inboxLost();
             hostOrder.connectionLost();
-            setComposerPermission(withoutHost);
+            composer.hostLost();
           }
           setConnectionError(st === "connected" ? "" : reason || "");
         });
@@ -1086,7 +704,7 @@ function AppInner() {
         const routeEvent = createEventRouter({
           activeProject: openProjectId,
           projectOfStream: useAppStore.getState().projectOfStream,
-          registry: sessionRegistryRef.current,
+          registry,
           inbox: state => {
             if (hostOrder.takesInbox(state)) setInbox(state.items);
           },
@@ -1094,13 +712,13 @@ function AppInner() {
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
             void refreshProjectState(pid);
-            void refreshOutbox(pid);
+            void decisions.refreshOutbox(pid);
             void refreshApprovals(pid);
           },
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
-          settleTurns,
-          showText: turn => changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn)),
-          showTurns: () => setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns()),
+          settleTurns: chats.settleTurns,
+          showText: chats.showTurn,
+          showTurns,
           wire: useProjectData.getState().addWireRecord,
           terminal: useProjectData.getState().addTerminalText,
         });
@@ -1152,9 +770,7 @@ function AppInner() {
             setReviewerHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[1].id));
           }
 
-          if (profs.length > 0) {
-            setSelectedHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[0].id));
-          }
+          composer.keepKnownAgent(profs);
           setNotebook(nb ?? []);
 
           let targetProjectId = openProjectId();
@@ -1198,96 +814,7 @@ function AppInner() {
     };
   }, []);
 
-  const submitReview = (entry: ClientOutboxEntry, isRetry = false) => reviewSenderRef.current!.submit(entry, isRetry);
-
-  // Runs one review send. SerialReviewSender makes sure only one runs at a time (FUN-02).
-  const sendReview = async (entry: ClientOutboxEntry, isRetry: boolean) => {
-    const { projectId, candidate, requestId } = entry;
-    const send = async (command: Command) => {
-      sendingReviewRef.current = true;
-      setBusy(true);
-      setAlert("");
-      setNotice("");
-      try {
-        await sendDecision(command, entry, isRetry, {
-          committed: async receipt => {
-            setNotice(formatReceiptNotice(locale, receipt), projectId);
-            await Promise.all([refreshProjectState(projectId), refreshInbox()]);
-          },
-          refused: (code, message, winning) =>
-            setAlert(
-              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
-              projectId,
-            ),
-          needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
-          unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
-        });
-      } finally {
-        sendingReviewRef.current = false;
-        setBusy(false);
-      }
-    };
-    await dispatch(send, { project: projectId });
-  };
-  sendReviewRef.current = sendReview;
-
-  /** FUN-02: the user confirmed a decision. Hold it for 10 s; returns false if nothing was held. */
-  const handleDecideReview = (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
-    // Its graph too: whether a result can be accepted follows from the objections there.
-    if (!summary || ownResults(useProjectData.getState()) !== summary.projectId) return false;
-    const entry = buildDecisionEntry(summary, candidate, decision, reasons[candidate], crypto.randomUUID(), new Date());
-    if (!entry) return false;
-    setHoldReturnFocus(returnFocusTo);
-    return decisionHoldRef.current!.hold(entry);
-  };
-
-  const handleUndoDecision = () => {
-    const undone = decisionHoldRef.current?.undo();
-    if (undone) setNotice(t("decision.undone", { candidate: undone.candidate }), undone.projectId);
-  };
-
-  const handleRunChecks = async () => {
-    const check = async ({ projectId: originProjectId, send }: Command) => {
-      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-      setBusy(true);
-      setAlert("");
-      const [cas, units] = await Promise.all([
-        send("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
-        send("science.units.check", { massKg: 1, stiffnessNm: 9 }),
-      ]);
-      const now = Date.now();
-      const casParams = {
-        criterion: String(cas.criterion ?? "SymPy"),
-        period: Number(cas.period ?? 0).toFixed(6),
-      };
-      const unitsText = unitsCardText(units);
-      persistThreadItems(originProjectId, originThreadId, prev => [
-        ...prev,
-        {
-          id: `cas-${now}`,
-          kind: "cas",
-          title: t("center.casTitle"),
-          titleKey: "center.casTitle",
-          passed: Boolean(cas.passed),
-          body: t("center.casObserved", casParams),
-          bodyKey: "center.casObserved",
-          bodyParams: casParams,
-          tex: cas.formulaLatex || String.raw`m\ddot{x} + kx = 0 \implies T = 2\pi\sqrt{\frac{m}{k}}`,
-        },
-        {
-          id: `units-${now}`,
-          kind: "units",
-          title: t("center.unitsTitle"),
-          titleKey: "center.unitsTitle",
-          passed: units.passed,
-          body: t(unitsText.key, unitsText.params),
-          bodyKey: unitsText.key,
-          bodyParams: unitsText.params,
-        },
-      ]);
-    };
-    await dispatch(command => check(command).finally(() => setBusy(false)));
-  };
+  const handleRunChecks = () => dispatch(command => runQuickChecks(command, chats, t));
 
   React.useEffect(() => {
     const pid = activeProjectId;
@@ -1298,74 +825,11 @@ function AppInner() {
     void readComparison(client, pid, readPlot);
   }, [activeProjectId, compareLeftId, compareRightId]);
 
-  const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
-    const originProjectId = openProjectId();
-    if (!originProjectId || (summary && summary.projectId !== originProjectId)) return;
-    const attempts: any[] = summary?.attempts ?? [];
-    const candidateId = overrideAttemptId ?? selectedAttemptId;
-    const targetAttempt =
-      (candidateId && attempts.some(a => a.id === candidateId) ? candidateId : null) ??
-      attempts[attempts.length - 1]?.id ??
-      null;
-    if (!targetAttempt) {
-      setAlert(t("center.runSampleFirstError"), originProjectId);
-      return;
-    }
-    const bindingId =
-      (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
-      summary?.bindingId ??
-      "oscillator.period";
-    await dispatch(({ client, projectId }) => openPacket(client, projectId, targetAttempt, bindingId));
-  };
-
-  const handleConfirmCrossReview = async () => {
-    const reviewPreview = openData(useProjectData.getState()).packet?.preview;
-    if (!reviewPreview) return;
-    const review = async ({ projectId: originProjectId, send }: Command) => {
-      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-      changeProject(originProjectId, { packet: null });
-      setBusy(true);
-      setAlert("");
-      setNotice(t("center.reviewDispatching"), originProjectId);
-      const dispatched = await send("review.dispatch", {
-        attempt: reviewPreview.attemptId,
-        bindingId: reviewPreview.bindingId,
-        reviewerProfileId: reviewerHarness,
-        ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
-        expectedPacketDigest: reviewPreview.digest,
-      });
-      await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
-      const reviewMetaParams = {
-        verdict: String(dispatched.verdict ?? ""),
-        digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
-      };
-      persistThreadItems(originProjectId, originThreadId, prev => [
-        ...prev,
-        {
-          id: dispatched.reviewId,
-          kind: "review",
-          title: t("center.crossReviewTitle", { reviewer: reviewerHarness }),
-          titleKey: "center.crossReviewTitle",
-          titleParams: { reviewer: reviewerHarness },
-          passed: dispatched.verdict === "approve",
-          meta: t("center.reviewMeta", reviewMetaParams),
-          metaKey: "center.reviewMeta",
-          metaParams: reviewMetaParams,
-          body: dispatched.summary,
-          attemptRefs: [reviewPreview.attemptId],
-        },
-      ]);
-      setNotice("");
-      if (openProjectId() === originProjectId) {
-        setInspectorTab("graph");
-      }
-    };
-    const error = (err: unknown) => {
-      setNotice("");
-      return startError(t, err);
-    };
-    await dispatch(command => review(command).finally(() => setBusy(false)), { error });
-  };
+  const confirmReview = () =>
+    confirmCrossReview(
+      { dispatch, chats, t, refreshResults: refreshProjectState, refreshInbox },
+      { profileId: reviewerHarness, model: reviewerModelPin },
+    );
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
     const load = async ({ send }: HostCommand) => {
@@ -1396,448 +860,33 @@ function AppInner() {
     }).finally(() => setLoadingProfileId(curr => (curr === profileId ? null : curr)));
   }, []);
 
-  /** Runs a turn in this chat of the project of `command`, with this agent, whatever is open or becomes open. */
-  const executeTurn = async (
-    command: Command,
-    originThreadId: string,
-    agent: TurnAgent,
-    opts: { userText: string; effectiveMode: ComposerMode; clearDraft: boolean; approved?: ProposedPlan },
-  ) => {
-    const { projectId: originProjectId } = command;
-    const { profileId, model, permissionMode } = agent;
-    const userText = opts.userText.trim();
-    if (!userText) return;
-    const profileDisplayName = harnesses.find(h => h.id === profileId)?.name ?? profileId;
-    const resolvedDefault = modelsByProfile[profileId]?.resolvedDefaultModel;
-    const initialModelLabel = model || resolvedDefault || "";
-    const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
-    const startedAt = Date.now();
-    // The host uses this ID, so the message is saved with it before the turn is sent, and approvals find the card (UX-02).
-    const turnId = crypto.randomUUID();
-    const pendingId = answerCardId(turnId);
-
-    if (opts.clearDraft) setPrompt("");
-    const { activeThreadId } = useAppStore.getState().getSlice(originProjectId);
-    if (openProjectId() === originProjectId && activeThreadId === originThreadId) setAlert("");
-    const retryContext: NonNullable<WorkbenchItem["retryContext"]> = {
-      prompt: userText,
-      mode: opts.effectiveMode,
-    };
-
-    const appendInitial = (prev: WorkbenchItem[]): WorkbenchItem[] => [
-      ...prev,
-      {
-        id: `user-${startedAt}`,
-        kind: "user",
-        title: `${opts.effectiveMode.toUpperCase()} · ${profileDisplayName} (${permissionMode})`,
-        body: userText,
-        turnId,
+  const turns = turnCommands(
+    {
+      dispatch,
+      registry,
+      chats,
+      showTurns,
+      t,
+      loadModels: handleLoadModels,
+      refreshResults: refreshProjectState,
+      refreshInbox,
+    },
+    {
+      agent: {
+        profileId: composer.selectedHarness,
+        model: composer.modelPin,
+        permissionMode: composer.permissionMode,
       },
-      {
-        id: pendingId,
-        kind: "assistant",
-        title: activeTitle,
-        body: "",
-        status: "thinking",
-        startedAt,
-        retryContext,
-        turnId,
-      },
-    ];
-    persistThreadItems(originProjectId, originThreadId, appendInitial);
-
-    // Mark thread active immediately (even while session.start is in flight)
-    const activeTurn: ActiveTurnRecord = {
-      projectId: originProjectId,
-      threadId: originThreadId,
-      cardId: pendingId,
-      sessionId: sessionRegistryRef.current.getSession(sessionKeyOf(originProjectId, originThreadId, agent)) ?? "",
-      startedAt,
-      profileId,
-      turnId,
-      live: { textStart: 0, text: "" },
-      awaited: true,
-    };
-    sessionRegistryRef.current.setActiveTurn(activeTurn);
-    setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-    let sent = false;
-
-    try {
-      const message = {
-        turnId,
-        taskId: `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`,
-        prompt: userText,
-        mode: opts.effectiveMode,
-        ...(opts.effectiveMode === "research" && agreePlanFirst ? { mutating: true } : {}),
-        agentLang,
-        manuscriptLang,
-      };
-      const begins = (sessionId: string) => {
-        activeTurn.sessionId = sessionId;
-        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-        sent = true;
-      };
-      const registry = sessionRegistryRef.current;
-      const turn = await sendTurn(command, registry, originThreadId, agent, message, begins, opts.approved);
-      const elapsedMs = Date.now() - startedAt;
-      const finalStatus: WorkbenchItem["status"] =
-        turn?.outcome === "cancelled"
-          ? "cancelled"
-          : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
-            ? "error"
-            : "done";
-      const resolveDisplayLabel = (modelId?: string | null): string => {
-        if (!modelId) return "";
-        const list = modelsByProfile[profileId]?.models ?? [];
-        const hit = list.find(m => m.id === modelId);
-        return hit?.label || modelId;
-      };
-      const resolvedModelId: string | null =
-        typeof turn?.resolvedModel === "string" && turn.resolvedModel.trim() ? turn.resolvedModel.trim() : null;
-      const requestedModelId: string | null =
-        typeof turn?.requestedModel === "string" && turn.requestedModel.trim()
-          ? turn.requestedModel.trim()
-          : model || null;
-      const displayModel = resolveDisplayLabel(resolvedModelId || requestedModelId);
-      const resolvedTitle = displayModel ? `${profileDisplayName} · ${displayModel}` : activeTitle;
-      const modelProvenance =
-        resolvedModelId || requestedModelId || turn?.modelSelectionVerified !== undefined
-          ? {
-              requestedModel: requestedModelId,
-              resolvedModel: resolvedModelId,
-              displayLabel: displayModel || undefined,
-              verified: Boolean(turn?.modelSelectionVerified),
-              ...(typeof turn?.modelVerificationReason === "string" && turn.modelVerificationReason
-                ? { warning: turn.modelVerificationReason }
-                : {}),
-            }
-          : undefined;
-      const errorMessage: string | undefined =
-        typeof turn?.error === "string" && turn.error.trim().length > 0 ? turn.error : undefined;
-      const errorCode: string | undefined =
-        typeof turn?.errorCode === "string" && turn.errorCode.trim().length > 0 ? turn.errorCode : undefined;
-
-      if (turn?.fallbackNotice?.from && turn?.fallbackNotice?.to) {
-        setNotice(
-          t("center.autoFallbackNotice", {
-            from: String(turn.fallbackNotice.from),
-            to: String(turn.fallbackNotice.to),
-          }),
-          originProjectId,
-        );
-      }
-
-      persistThreadItems(originProjectId, originThreadId, prev => {
-        const idx = prev.findIndex(x => x.id === pendingId);
-        const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
-        const missingChars = rawBody === turn?.text ? undefined : prev[idx]?.missingChars;
-        // P2-3: When a ProposedPlan is returned, replace the pending assistant card in-place with
-        // one unified plan card (keeping raw agent text inside a collapsed <details>).
-        if (turn?.proposedPlan) {
-          const planCard: WorkbenchItem = {
-            id: `plan-${turn.proposedPlan.planId}`,
-            kind: "plan",
-            title: turn.proposedPlan.title,
-            body: rawBody,
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            plan: turn.proposedPlan,
-            retryContext,
-          };
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = planCard;
-            return copy;
-          }
-          return [...prev, planCard];
-        }
-        if (idx >= 0) {
-          const copy = [...prev];
-          const existing = copy[idx];
-          copy[idx] = {
-            ...existing,
-            title: resolvedTitle,
-            body: rawBody,
-            missingChars,
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            ...(errorMessage ? { errorMessage } : {}),
-            ...(errorCode ? { errorCode } : {}),
-            retryContext,
-          };
-          return copy;
-        }
-        return [
-          ...prev,
-          {
-            id: `turn-${turn?.turnId ?? startedAt}`,
-            kind: "assistant",
-            title: resolvedTitle,
-            body: turn?.text || "",
-            status: finalStatus,
-            elapsedMs,
-            ...(typeof turn?.turnId === "string" ? { turnId: turn.turnId } : {}),
-            ...(modelProvenance ? { modelProvenance } : {}),
-            ...(errorMessage ? { errorMessage } : {}),
-            ...(errorCode ? { errorCode } : {}),
-            retryContext,
-          },
-        ];
-      });
-      if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
-        handleLoadModels(profileId, false);
-      }
-      if (openProjectId() === originProjectId) {
-        await refreshProjectState(originProjectId);
-      }
-      void refreshInbox();
-    } catch (err) {
-      if (sent && err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") {
-        // The host may go on with the turn. The next subscription tells, and until then the card stays as it is.
-        activeTurn.awaited = false;
-        return;
-      }
-      if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
-        sessionRegistryRef.current.deleteSession(sessionKeyOf(originProjectId, originThreadId, agent));
-      }
-      const msg = startError(t, err);
-      const elapsedMs = Date.now() - startedAt;
-      setAlert(msg, originProjectId);
-      persistThreadItems(originProjectId, originThreadId, prev => {
-        const idx = prev.findIndex(x => x.id === pendingId);
-        if (idx < 0) return prev;
-        const copy = [...prev];
-        copy[idx] = {
-          ...copy[idx],
-          status: "error",
-          elapsedMs,
-          errorMessage: msg,
-          retryContext,
-        };
-        return copy;
-      });
-    } finally {
-      if (activeTurn.awaited) {
-        sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
-        // The host may have started the next one from the queue before its answer came here.
-        const next = sessionRegistryRef.current.getActiveTurn(originProjectId, originThreadId);
-        if (next) changeThreadItems(originProjectId, originThreadId, prev => withCard(prev, next));
-      }
-      setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-    }
-  };
-
-  const resolveActiveThreadSessionId = (): string | null => {
-    const pid = openProjectId();
-    if (!pid) return null;
-    const tid = useAppStore.getState().getSlice(pid).activeThreadId;
-    if (!tid) return null;
-    const activeTurn = sessionRegistryRef.current.getActiveTurn(pid, tid);
-    if (activeTurn?.sessionId) return activeTurn.sessionId;
-    return sessionRegistryRef.current.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
-  };
-
-  /** Runs a turn in the chat that is shown, or in a new one if there is none. */
-  const runShownChat = (userText: string, effectiveMode: ComposerMode, clearDraft: boolean) =>
-    dispatch(async command => {
-      if (!userText.trim()) return;
-      const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
-      const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
-      await executeTurn(command, threadId, composerAgent, { userText, effectiveMode, clearDraft });
-    });
-
-  const handleSendTurn = () => runShownChat(prompt, mode, true);
-
-  const handleRetryTurn = (retryCtx: NonNullable<WorkbenchItem["retryContext"]>) =>
-    runShownChat(retryCtx.prompt, retryCtx.mode as ComposerMode, false);
-
-  const handleCancelTurn = async () => {
-    const sessionId = resolveActiveThreadSessionId();
-    if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
-  };
-
-  /** The user has clicked Approve: from now on it does not matter what is open. */
-  const handleApprovePlan = (planId: string) => {
-    const approve = async (command: Command) => {
-      const { projectId } = command;
-      const card = chatOfPlan(projectId, planId)?.items.find(it => it.plan?.planId === planId);
-      if (!card) return;
-      await approvePlan(command, sessionRegistryRef.current, card.plan, composerAgent, {
-        show: change =>
-          updatePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
-        run: approved =>
-          executeTurn(command, card.plan.threadId, composerAgent, {
-            userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
-            effectiveMode: "research",
-            clearDraft: false,
-            approved,
-          }),
-      });
-    };
-    void dispatch(approve, {
-      error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
-    });
-  };
-
-  /** A message for the turn that is running in the chat that is shown. */
-  const handleFollowUp = (how: "queue" | "steer") => {
-    const sessionId = resolveActiveThreadSessionId();
-    const text = prompt.trim();
-    if (!sessionId || !text) return;
-    void dispatch(({ client, projectId }) => {
-      useAppStore.getState().pushPromptHistory(projectId, text);
-      setPrompt("");
-      const message = { sessionId, prompt: text, mode, agentLang, manuscriptLang };
-      return sendFollowUp(client, how, projectId, message);
-    });
-  };
-
-  /** Shows an attempt of `projectId`, unless another project is open by now. */
-  const handleLoadEvidence = async (
-    projectId: string | undefined,
-    attemptId: string,
-    opts: { pushHistory?: boolean; targetTab?: InspectorTab; preserveScroll?: boolean } = {},
-  ) => {
-    const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
-    const pid = openProjectId();
-    if (!pid || projectId !== pid) return;
-    changeProject(pid, { selectedAttemptId: attemptId });
-    setRightRailOpen(true);
-    setInspectorTab(targetTab);
-    if (pushHistory) {
-      selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-      restoreScienceViews();
-      selectionRef.current.select({
-        projectId: pid,
-        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
-        objectKind: "attempt",
-        objectId: attemptId,
-        inspectorTab: targetTab,
-        filter,
-        scrollPosition: 0,
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        compare:
-          compareLeftId && compareRightId
-            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
-            : undefined,
-      });
-      selectionRef.current.saveToStorage();
-      setNavVersion(v => v + 1);
-    }
-    const shown = await dispatch(({ client }) => readEvidence(client, selectionRef.current, pid, attemptId));
-    if (shown && !preserveScroll) {
-      requestAnimationFrame(() => {
-        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
-      });
-    }
-  };
-
-  const handleSelectInspectorTab = (nextTab: InspectorTab) => {
-    const pid = openProjectId();
-    setInspectorTab(nextTab);
-    if (pid) {
-      selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-      restoreScienceViews();
-      selectionRef.current.select({
-        projectId: pid,
-        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
-        objectKind: nextTab === "graph" ? "graph" : nextTab === "notebook" ? "notebook" : "attempt",
-        objectId: selectedAttemptId || "root",
-        inspectorTab: nextTab,
-        filter,
-        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        compare:
-          compareLeftId && compareRightId
-            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
-            : undefined,
-      });
-      selectionRef.current.saveToStorage();
-      setNavVersion(v => v + 1);
-    }
-  };
-
-  const handleSelectAttemptFromGraph = (attemptId: string) => {
-    if (!graph || graph.projectId !== openProjectId()) return;
-    // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
-    selectionRef.current.updateCurrent({
-      inspectorTab: "graph",
-      graphDepth,
-      graphView,
-      graphFullscreen,
-      focusedNodeId: graphFocusedNodeId,
-      filter,
-      scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-    });
-    setGraphFullscreen(false);
-    void handleLoadEvidence(graph.projectId, attemptId, { pushHistory: true, targetTab: "evidence" });
-  };
-
-  const applyRestoredSelection = async (sel: ScientificSelection | null) => {
-    if (!sel) return;
-    setNavVersion(v => v + 1);
-    if (sel.projectId !== openProjectId()) {
-      await subscribeToProject(sel.projectId);
-      // The user chose another project while this one was loading.
-      if (sel.projectId !== openProjectId()) return;
-    }
-    setDeskRestore({ target: sel });
-    restoreScienceViews(sel.scienceViews);
-    setScienceEpoch(v => v + 1);
-    if (sel.filter !== undefined) setFilter(sel.filter);
-    setGraphView(sel.graphView);
-    if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
-    setGraphFullscreen(Boolean(sel.graphFullscreen));
-    setGraphFocusedNodeId(sel.focusedNodeId ?? null);
-    if (sel.compare) {
-      const { leftAttemptId: leftId, rightAttemptId: rightId } = sel.compare;
-      changeProject(sel.projectId, ({ compared }) => ({ compared: { ...compared, leftId, rightId } }));
-      setCompareMode(sel.compare.mode);
-    }
-    setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
-    setInspectorTab(sel.inspectorTab);
-    if (sel.workspaceTab) return;
-    if (["attempt", "compare", "graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
-      await handleLoadEvidence(sel.projectId, sel.objectId, {
-        pushHistory: false,
-        targetTab: sel.inspectorTab,
-        preserveScroll: true,
-      });
-    }
-    if (sel.scrollPosition !== undefined) {
-      requestAnimationFrame(() => {
-        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = sel.scrollPosition!;
-      });
-    }
-    if (sel.focusTestId) {
-      requestAnimationFrame(() => {
-        const el = document.querySelector(`[data-testid="${sel.focusTestId}"]`) as HTMLElement | null;
-        el?.focus();
-      });
-    }
-  };
-
-  const handleNavBack = () => {
-    selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.back(sel => projects.some(p => p.projectId === sel.projectId));
-    void applyRestoredSelection(target);
-  };
-
-  const handleNavForward = () => {
-    selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.forward(sel => projects.some(p => p.projectId === sel.projectId));
-    void applyRestoredSelection(target);
-  };
+      agentName: harnesses.find(h => h.id === composer.selectedHarness)?.name ?? composer.selectedHarness,
+      models: modelsByProfile[composer.selectedHarness],
+      prompt: composer.prompt,
+      clearPrompt: () => composer.setPrompt(""),
+      mode: composer.mode,
+      agreePlanFirst: composer.agreePlanFirst,
+      agentLang,
+      manuscriptLang,
+    },
+  );
 
   const handleOpenProject = async () => {
     if (!clientRef.current) return;
@@ -1848,7 +897,7 @@ function AppInner() {
       picked = window.prompt(t("notice.openProjectPrompt"));
     }
     if (!picked) return;
-    dropHeldDecisionForSwitch(null);
+    decisions.dropForSwitch(null);
     await dispatchHost(
       async ({ send }) => subscribeToProject((await send("host.projects.open", { root: picked })).projectId),
       { error: err => openFailureText(err, picked) },
@@ -1904,13 +953,7 @@ function AppInner() {
       error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
     });
     if (!closed) return;
-    // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).
-    const hold = decisionHoldRef.current;
-    if (hold?.current?.entry.projectId === projectId) {
-      const candidate = hold.current.entry.candidate;
-      hold.undo();
-      setNoticeBanner({ projectId: null, text: t("decision.droppedNotActive", { candidate }) });
-    }
+    decisions.dropForClosed(projectId);
     useAppStore.getState().setProjectStreamIds(projectId, []);
     useProjectData.getState().forgetProject(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
@@ -1974,28 +1017,6 @@ function AppInner() {
       const res = await send("journal.verify");
       setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
     });
-
-  const handleDecideObjection = async (
-    projectId: string,
-    reviewId: string,
-    objectionId: string,
-    status: "addressed" | "waived" | "rejected",
-    reason: string,
-    resolvedByAttempt?: string,
-  ) => {
-    const decision = {
-      reviewId,
-      objectionId,
-      status,
-      reason: reason.trim(),
-      ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
-    };
-    const decide = async ({ client }: Command) => {
-      if (!(await decideObjection(client, projectId, decision))) return;
-      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
-    };
-    await dispatch(decide, { project: projectId });
-  };
 
   const handleProbeHarnesses = React.useCallback(() => {
     void dispatchHost(async ({ send }) => {
@@ -2168,19 +1189,15 @@ function AppInner() {
       const opened = await client.request("host.sample.open", { kind, progressId });
       off();
       const switchedAway = openProjectId() !== startedIn && openProjectId() !== opened.projectId;
-      if (switchedAway || decisionHoldRef.current?.current) {
+      if (switchedAway || decisions.isHolding()) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
         await loadProjectList(client);
-        setNoticeBanner({
-          projectId: null,
-          text: t("welcome.sampleReadyBackground"),
-          action: {
-            label: t("welcome.sampleOpenNow"),
-            testId: "notice-open-sample",
-            run: () => {
-              setNotice("");
-              void selectProject(opened.projectId);
-            },
+        setNotice(t("welcome.sampleReadyBackground"), null, {
+          label: t("welcome.sampleOpenNow"),
+          testId: "notice-open-sample",
+          run: () => {
+            setNotice("");
+            void selectProject(opened.projectId);
           },
         });
         return;
@@ -2220,7 +1237,7 @@ function AppInner() {
         ),
       );
       if (!alreadyHasCard) {
-        persistThreadItems(projectId, sampleThreadId, prev => [
+        chats.changeItems(projectId, sampleThreadId, prev => [
           ...prev,
           {
             id: "oscillator-sample-card",
@@ -2337,7 +1354,7 @@ function AppInner() {
       group: "attempts" as const,
       label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
-      run: () => void handleLoadEvidence(summary.projectId, a.id),
+      run: () => void navigation.loadEvidence(summary.projectId, a.id),
     })),
     ...files
       .filter(f => f.kind === "file")
@@ -2373,9 +1390,9 @@ function AppInner() {
       <DecisionHoldLayer
         locale={locale}
         held={heldDecision}
-        returnFocusTo={holdReturnFocus}
-        onUndo={handleUndoDecision}
-        onSendNow={() => void decisionHoldRef.current?.sendNow()}
+        returnFocusTo={returnFocusTo}
+        onUndo={decisions.undo}
+        onSendNow={decisions.sendNow}
       />
       <SampleProgressAnnounce locale={locale} opening={sampleOpening} />
       {viewMode === "settings" ? (
@@ -2398,7 +1415,7 @@ function AppInner() {
           conformanceErrorByProfile={conformanceErrorByProfile}
           reviewerHarness={reviewerHarness}
           reviewerModelPin={reviewerModelPin}
-          permissionMode={permissionMode}
+          permissionMode={composer.permissionMode}
           activeTab={settingsTab}
           onSelectTab={setSettingsTab}
           onBack={() => setViewMode("workspace")}
@@ -2494,9 +1511,9 @@ function AppInner() {
             onOpenPalette={() => setPaletteOpen(true)}
           />
 
-          {alertBanner && (!alertBanner.projectId || alertBanner.projectId === activeProjectId) && (
+          {isShown(alert, activeProjectId) && (
             <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }}>
-              <span>{alertBanner.text}</span>
+              <span>{alert.text}</span>
               <button
                 type="button"
                 className="ghost"
@@ -2569,12 +1586,12 @@ function AppInner() {
               {t("restore.registryError", { error: registryError })}
             </div>
           )}
-          {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
+          {isShown(notice, activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
-              <span>{noticeBanner.text}</span>
-              {noticeBanner.action && (
-                <button type="button" onClick={noticeBanner.action.run} data-testid={noticeBanner.action.testId}>
-                  {noticeBanner.action.label}
+              <span>{notice.text}</span>
+              {notice.action && (
+                <button type="button" onClick={notice.action.run} data-testid={notice.action.testId}>
+                  {notice.action.label}
                 </button>
               )}
               <button
@@ -2590,25 +1607,25 @@ function AppInner() {
           )}
 
           <DeskProvider
-            paperTask={paperTask}
-            clearPaperTask={() => setPaperTask(null)}
+            paperTask={view.paperTask}
+            clearPaperTask={() => useNavigation.setState({ paperTask: null })}
             key={activeProjectId}
             pid={activeProjectId}
             tid={activeThreadId}
             locale={locale}
             projects={projects}
             client={clientRef.current}
-            manager={selectionRef.current}
-            restore={deskRestore}
-            historyBack={handleNavBack}
-            historyForward={handleNavForward}
-            onHistoryChange={() => setNavVersion(v => v + 1)}
-            epoch={scienceEpoch}
-            openAttempt={id => void handleLoadEvidence(activeProjectId, id)}
+            manager={selection}
+            restore={view.deskRestore}
+            historyBack={navigation.back}
+            historyForward={navigation.forward}
+            onHistoryChange={historyChanged}
+            epoch={view.scienceEpoch}
+            openAttempt={id => void navigation.loadEvidence(activeProjectId, id)}
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
-              if (tid !== activeThreadId) showThread(activeProjectId, tid);
+              if (tid !== activeThreadId) showChat(activeProjectId, tid);
             }}
             openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
@@ -2641,7 +1658,7 @@ function AppInner() {
                     pendingPlans={(activeSlice?.plans ?? []).filter(pl => pl.status === "pending")}
                     connected={connection === "connected"}
                     lastSyncedAt={syncedAt}
-                    onRetryOutbox={entry => void submitReview(entry, true)}
+                    onRetryOutbox={decisions.retry}
                     onSelectProject={pid => {
                       void selectProject(pid);
                       if (leftIsOverlay) setLeftRailOpen(false);
@@ -2655,57 +1672,19 @@ function AppInner() {
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
-                    onSetThreadTriage={(tid, triage) =>
-                      void dispatch(async ({ projectId, send }) =>
-                        replaceThread(projectId, await send("thread.update", { threadId: tid, triage })),
-                      )
-                    }
+                    onSetThreadTriage={(tid, triage) => void dispatch(command => chats.move(command, tid, triage))}
                     onArchiveThread={tid => {
-                      const prevTh = projectThreads.find(x => x.threadId === tid);
-                      void dispatch(async ({ projectId: pid, send }) => {
-                        await send("thread.archive", { threadId: tid });
-                        sessionRegistryRef.current.deleteByThread(pid, tid);
-                        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-                        const next = getSlice(pid).threads.filter(x => x.threadId !== tid);
-                        setProjectThreads(pid, next);
-                        if (prevTh) {
-                          setUndoArchived(pid, { threadId: tid, title: prevTh.title, prevTriage: prevTh.triage });
-                          if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-                          undoTimerRef.current = window.setTimeout(() => setUndoArchived(pid, null), 5000);
-                        }
-                        if (next.length === 0) changeProject(pid, { unsavedCards: [] });
-                      });
+                      const chat = projectThreads.find(x => x.threadId === tid);
+                      if (chat) void dispatch(command => chats.archive(command, chat));
                     }}
                     onUndoArchive={() => {
                       const pid = openProjectId();
-                      if (pid && undoArchived) restoreThread(pid, undoArchived);
+                      if (pid && undoArchived) void chats.restore(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
-                    onDecideApproval={decideApproval}
+                    onDecideApproval={needsYou.decide}
                     onInspectInboxItem={item => {
-                      const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
-                      const go = async () => {
-                        if (item.projectId !== openProjectId()) {
-                          await subscribeToProject(item.projectId);
-                          // The user chose another project while this one was loading.
-                          if (item.projectId !== openProjectId()) return;
-                        }
-                        if (item.kind === "plan") {
-                          if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
-                          return;
-                        }
-                        setRightRailOpen(true);
-                        setInspectorTab(targetTab);
-                        if (item.kind === "manuscript") setPaperTask(item);
-                        if (item.targetAttemptId) {
-                          changeProject(item.projectId, { selectedAttemptId: item.targetAttemptId });
-                          if (targetTab === "evidence") {
-                            await handleLoadEvidence(item.projectId, item.targetAttemptId);
-                          }
-                        }
-                      };
-                      void go();
+                      void needsYou.inspect(item);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onOpenSettings={() => setViewMode("settings")}
@@ -2750,18 +1729,18 @@ function AppInner() {
                   probeMap={probeMap}
                   modelsByProfile={modelsByProfile}
                   loadingProfileId={loadingProfileId}
-                  selectedHarness={selectedHarness}
+                  selectedHarness={composer.selectedHarness}
                   reviewerHarness={reviewerHarness}
-                  modelPin={modelPin}
-                  reasoning={reasoning}
-                  speed={speed}
-                  mode={mode}
-                  permissionMode={permissionMode}
-                  maxPermissionCeiling={composerCeiling(composerPermission)}
+                  modelPin={composer.modelPin}
+                  reasoning={composer.reasoning}
+                  speed={composer.speed}
+                  mode={composer.mode}
+                  permissionMode={composer.permissionMode}
+                  maxPermissionCeiling={composer.permissionCeiling}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
-                  agreePlanFirst={agreePlanFirst}
-                  onToggleAgreePlanFirst={setAgreePlanFirst}
-                  prompt={prompt}
+                  agreePlanFirst={composer.agreePlanFirst}
+                  onToggleAgreePlanFirst={composer.setAgreePlanFirst}
+                  prompt={composer.prompt}
                   draftStash={draftStash}
                   promptHistory={promptHistory}
                   attempts={(summary?.attempts ?? []).map((a: any) => ({
@@ -2783,13 +1762,13 @@ function AppInner() {
                   busy={busy}
                   sampleOpening={sampleOpening}
                   connected={connection === "connected"}
-                  openModelPickerSeq={openModelPickerSeq}
+                  openModelPickerSeq={composer.modelPickerSeq}
                   items={shownItems}
                   loading={wasInProject && Boolean(activeProjectId) && !activeSlice?.loaded}
                   approvals={activeThreadApprovals}
                   approvalBusy={activeApprovalBusy}
                   onDecideApproval={(approvalId, decision) => {
-                    if (activeProjectId) decideApproval(activeProjectId, approvalId, decision);
+                    if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
                   }}
                   onSelectProject={pid => void selectProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
@@ -2797,81 +1776,36 @@ function AppInner() {
                   onCreateThread={handleCreateThread}
                   onOpenSampleProject={() => void handleOpenOscillatorSample()}
                   onLoadModels={handleLoadModels}
-                  onSelectModel={(harnessId, pin) => {
-                    setSelectedHarness(harnessId);
-                    setModelPin(pin);
-                  }}
+                  onSelectModel={composer.selectModel}
                   onSelectReviewerHarness={setReviewerHarness}
-                  onChangeReasoning={r => {
-                    setReasoning(r);
-                    try {
-                      window.localStorage.setItem("adept.reasoning", r);
-                    } catch {}
-                  }}
-                  onChangeSpeed={s => {
-                    setSpeed(s);
-                    try {
-                      window.localStorage.setItem("adept.speed", s);
-                    } catch {}
-                  }}
-                  onChangeMode={setMode}
-                  onChangePermissionMode={p => setComposerPermission(prev => withChoice(prev, p))}
-                  onChangePrompt={setPrompt}
-                  onStashDraft={() => {
-                    const pid = openProjectId();
-                    if (!pid || !prompt.trim()) return;
-                    useAppStore.getState().stashDraft(pid, prompt);
-                    setPrompt("");
-                  }}
-                  onRestoreDraft={idx => {
-                    const pid = openProjectId();
-                    if (!pid) return;
-                    const d = useAppStore.getState().popDraft(pid, idx);
-                    if (d) setPrompt(d);
-                  }}
+                  onChangeReasoning={composer.changeReasoning}
+                  onChangeSpeed={composer.changeSpeed}
+                  onChangeMode={composer.setMode}
+                  onChangePermissionMode={composer.choosePermission}
+                  onChangePrompt={composer.setPrompt}
+                  onStashDraft={composer.stashDraft}
+                  onRestoreDraft={composer.restoreDraft}
                   onChangeSearchQuery={setThreadSearchQuery}
                   onCloseSearch={() => {
                     setThreadSearchOpen(false);
                     setThreadSearchQuery("");
                   }}
-                  onSendTurn={() => {
-                    const pid = openProjectId();
-                    if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
-                    void handleSendTurn();
-                  }}
-                  onQueueTurn={() => handleFollowUp("queue")}
-                  onSteerTurn={() => handleFollowUp("steer")}
-                  onCancelTurn={() => void handleCancelTurn()}
-                  onRetryTurn={ctx => void handleRetryTurn(ctx)}
-                  onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
-                  onApprovePlan={handleApprovePlan}
-                  onRejectPlan={planId =>
-                    void dispatch(async ({ projectId, send }) => {
-                      if (!chatOfPlan(projectId, planId)) return;
-                      const updated = await send("harness.plan.reject", { planId });
-                      updatePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
-                      void refreshInbox();
-                    })
-                  }
-                  onRevisePlan={(planId, steps, summary) =>
-                    void dispatch(async ({ projectId, send }) => {
-                      if (!chatOfPlan(projectId, planId)) return;
-                      const updated = await send("harness.plan.revise", {
-                        planId,
-                        steps,
-                        ...(summary ? { summary } : {}),
-                      });
-                      updatePlanCard(projectId, planId, card => ({ ...card, title: updated.title, plan: updated }));
-                      void refreshInbox();
-                    })
-                  }
+                  onSendTurn={() => void turns.send()}
+                  onQueueTurn={() => void turns.followUp("queue")}
+                  onSteerTurn={() => void turns.followUp("steer")}
+                  onCancelTurn={() => void turns.cancel()}
+                  onRetryTurn={ctx => void turns.retry(ctx)}
+                  onSwitchModel={composer.openModelPicker}
+                  onApprovePlan={planId => void turns.approvePlan(planId)}
+                  onRejectPlan={planId => void turns.rejectPlan(planId)}
+                  onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
                   onQuickOscillator={() => void handleOpenOscillatorSample()}
                   onQuickChecks={() => void handleRunChecks()}
-                  onQuickCrossReview={() => void handleOpenCrossReviewModal()}
+                  onQuickCrossReview={() => void openCrossReview(dispatch, t)}
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
                     setRightRailOpen(true);
-                    void handleLoadEvidence(activeProjectId, id);
+                    void navigation.loadEvidence(activeProjectId, id);
                   }}
                 />
               </Desk>
@@ -2901,7 +1835,7 @@ function AppInner() {
                     />
                   )}
                   <RightInspector
-                    scienceEpoch={scienceEpoch}
+                    scienceEpoch={view.scienceEpoch}
                     dataClient={clientRef.current}
                     importSignal={importSignal}
                     dataProject={activeProjectId}
@@ -2911,89 +1845,48 @@ function AppInner() {
                     isFullscreen={isNarrow}
                     onCloseOverlay={() => setRightRailOpen(false)}
                     tab={inspectorTab}
-                    onSelectTab={handleSelectInspectorTab}
-                    canNavBack={navVersion >= 0 && selectionRef.current.canBack()}
-                    canNavForward={navVersion >= 0 && selectionRef.current.canForward()}
-                    onNavBack={handleNavBack}
-                    onNavForward={handleNavForward}
+                    onSelectTab={navigation.selectTab}
+                    canNavBack={selection.canBack()}
+                    canNavForward={selection.canForward()}
+                    onNavBack={navigation.back}
+                    onNavForward={navigation.forward}
                     scrollRef={inspectorScrollRef}
                     onScrollInspector={scrollTop => {
-                      selectionRef.current.updateCurrent({ scrollPosition: scrollTop });
+                      selection.updateCurrent({ scrollPosition: scrollTop });
                     }}
                     selectedAttemptId={selectedAttemptId}
                     compareLeftId={compareLeftId}
                     compareRightId={compareRightId}
-                    compareMode={compareMode}
+                    compareMode={view.compareMode}
                     leftEvidence={compared.left}
                     rightEvidence={compared.right}
                     resultsAreOwn={resultsAreOwn}
-                    onChangeCompareLeft={id => {
-                      if (!chooseCompared({ leftId: id })) return;
-                      selectionRef.current.updateCurrent({
-                        compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
-                      });
-                    }}
-                    onChangeCompareRight={id => {
-                      if (!chooseCompared({ rightId: id })) return;
-                      selectionRef.current.updateCurrent({
-                        compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
-                      });
-                    }}
-                    onChangeCompareMode={m => {
-                      setCompareMode(m);
-                      selectionRef.current.updateCurrent({
-                        compare: { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: m },
-                      });
-                    }}
+                    onChangeCompareLeft={leftId => navigation.compare({ leftId })}
+                    onChangeCompareRight={rightId => navigation.compare({ rightId })}
+                    onChangeCompareMode={navigation.setCompareMode}
                     graphViewport={
                       activeProjectId
-                        ? selectionRef.current.getGraphViewport(activeProjectId, selectedAttemptId || "root")
+                        ? selection.getGraphViewport(activeProjectId, selectedAttemptId || "root")
                         : undefined
                     }
                     onGraphViewportChange={vp => {
                       if (activeProjectId) {
-                        selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
+                        selection.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
                       }
                     }}
-                    graphView={graphView}
-                    onGraphView={view => {
-                      setGraphView(view);
-                      const navigation = selectionRef.current;
-                      const current = navigation.getCurrent();
-                      if (current && current.projectId === activeProjectId) {
-                        navigation.select({
-                          ...current,
-                          inspectorTab: "graph",
-                          graphView: view,
-                          graphDepth,
-                          graphFullscreen,
-                          focusedNodeId: graphFocusedNodeId,
-                          scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-                        });
-                        navigation.saveToStorage();
-                        setNavVersion(v => v + 1);
-                      }
-                    }}
-                    graphDepth={graphDepth}
-                    onChangeGraphDepth={d => {
-                      setGraphDepth(d);
-                      selectionRef.current.updateCurrent({ graphDepth: d });
-                    }}
-                    graphFullscreen={graphFullscreen}
-                    onChangeGraphFullscreen={fs => {
-                      setGraphFullscreen(fs);
-                      selectionRef.current.updateCurrent({ graphFullscreen: fs });
-                    }}
-                    graphFocusedNodeId={graphFocusedNodeId}
-                    onChangeGraphFocusedNodeId={id => {
-                      setGraphFocusedNodeId(id);
-                      selectionRef.current.updateCurrent({ focusedNodeId: id });
-                    }}
-                    onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
+                    graphView={view.graphView}
+                    onGraphView={navigation.showGraphView}
+                    graphDepth={view.graphDepth}
+                    onChangeGraphDepth={graphDepth => navigation.adjust({ graphDepth })}
+                    graphFullscreen={view.graphFullscreen}
+                    onChangeGraphFullscreen={graphFullscreen => navigation.adjust({ graphFullscreen })}
+                    graphFocusedNodeId={view.focusedNodeId}
+                    onChangeGraphFocusedNodeId={focusedNodeId => navigation.adjust({ focusedNodeId })}
+                    onSelectAttemptFromGraph={navigation.selectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
                       if (!summary || summary.projectId !== openProjectId()) return;
                       changeProject(summary.projectId, { selectedAttemptId: attemptId });
-                      void handleOpenCrossReviewModal(attemptId);
+                      void openCrossReview(dispatch, t, attemptId);
                     }}
                     reviewConflict={reviewConflict}
                     onDismissConflict={() =>
@@ -3006,23 +1899,20 @@ function AppInner() {
                     graph={graph}
                     comparison={compared.comparison}
                     evidence={evidence}
-                    filter={filter}
-                    onChangeFilter={v => {
-                      setFilter(v);
-                      selectionRef.current.updateCurrent({ filter: v });
-                    }}
+                    filter={view.filter}
+                    onChangeFilter={filter => navigation.adjust({ filter })}
                     reasons={reasons}
-                    onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
+                    onChangeReason={setReason}
                     busy={busy}
                     connected={connection === "connected"}
                     outbox={outbox}
-                    onDecideReview={handleDecideReview}
+                    onDecideReview={decisions.decide}
                     heldDecision={heldDecision}
-                    onRetryOutbox={entry => void submitReview(entry, true)}
-                    onLoadEvidence={id => void handleLoadEvidence(summary?.projectId, id)}
+                    onRetryOutbox={decisions.retry}
+                    onLoadEvidence={id => void navigation.loadEvidence(summary?.projectId, id)}
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
                       graph &&
-                      void handleDecideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
+                      void decisions.decideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
                     }
                     workspaceFiles={files}
                     selectedFile={selectedFile}
@@ -3038,7 +1928,7 @@ function AppInner() {
                     onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
                       const tag = meta ? ` (${meta.revision}, ${meta.side} L${lineNum})` : ` L${lineNum}`;
                       const snippet = `<file path="${filePath}"/>${tag}: \`${lineText.trim().slice(0, 80)}\`\n`;
-                      setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
+                      composer.setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
                     }}
                   />
                 </>
@@ -3050,7 +1940,7 @@ function AppInner() {
             theme={theme}
             open={drawerOpen}
             height={panelSizes.bottom}
-            isOverlay={isShortViewport}
+            isOverlay={isShort}
             resizing={resizingPanel === "bottom"}
             tab={drawerTab}
             onToggleOpen={() => {
@@ -3105,7 +1995,7 @@ function AppInner() {
           void handleUpdateHostConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
         }}
         onLoadModels={id => handleLoadModels(id, false)}
-        onConfirm={() => void handleConfirmCrossReview()}
+        onConfirm={() => void confirmReview()}
         onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
 

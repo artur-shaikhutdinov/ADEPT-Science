@@ -75,6 +75,8 @@ type AppUiState = {
   inspectorTab: InspectorTab;
   paletteOpen: boolean;
   customAcpModalOpen: boolean;
+  /** Quick checks, a cross review or a decision is on its way. */
+  busy: boolean;
   threadSearchOpen: boolean;
   threadSearchQuery: string;
   /** False when the browser did not take the text of the composer: it is lost with the window. */
@@ -90,6 +92,7 @@ type AppUiState = {
   setInspectorTab: (tab: InspectorTab) => void;
   setPaletteOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setCustomAcpModalOpen: (v: boolean) => void;
+  setBusy: (busy: boolean) => void;
   setThreadSearchOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setThreadSearchQuery: (q: string) => void;
   setDraftsSaved: (saved: boolean) => void;
@@ -173,6 +176,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   inspectorTab: "evidence",
   paletteOpen: false,
   customAcpModalOpen: false,
+  busy: false,
   threadSearchOpen: false,
   threadSearchQuery: "",
   draftsSaved: true,
@@ -187,6 +191,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   setInspectorTab: inspectorTab => set({ inspectorTab }),
   setPaletteOpen: v => set(s => ({ paletteOpen: typeof v === "function" ? v(s.paletteOpen) : v })),
   setCustomAcpModalOpen: customAcpModalOpen => set({ customAcpModalOpen }),
+  setBusy: busy => set({ busy }),
   setThreadSearchOpen: v => set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
   setThreadSearchQuery: threadSearchQuery => set({ threadSearchQuery }),
   setDraftsSaved: draftsSaved => set({ draftsSaved }),

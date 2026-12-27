@@ -257,7 +257,7 @@ async function toldAgent(t: TestContext) {
 /** Waits until all events that the host has sent so far have arrived. */
 const settle = (client: HostClient) => client.request("host.ping", {});
 
-/** What a window has of one chat: its messages and turns, as `App.tsx` keeps them. */
+/** What a window has of one chat: its messages and turns, as `store/chats.ts` keeps them. */
 function chatWindow(projectId: string, threadId: string) {
   const turns = new ThreadSessionRegistry();
   let items: ThreadMessageItem[] = [];
