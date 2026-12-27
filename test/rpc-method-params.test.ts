@@ -330,7 +330,8 @@ const turnRows = ({ projectId }: InvalidContext): InvalidRow[] => {
     ["pinnedModel", { ...valid, pinnedModel: 5 }, /pinnedModel must be a string/],
     ["awaitCompletion", { ...valid, awaitCompletion: "no" }, /awaitCompletion must be a boolean/],
     ["permissionMode", { ...valid, permissionMode: "supervised" }, /permissionMode is not for a turn/],
-    ["a misspelled name", { ...valid, approved_plan_digest: "d" }, /it must be written approvedPlanDigest/],
+    ["a misspelled plan", { ...valid, aprovedPlanId: "p0" }, /^Unknown field: aprovedPlanId$/],
+    ["a misspelled mode and no prompt", { ...valid, prompt: undefined, Mode: "plan" }, /^Unknown field: Mode$/],
   ];
 };
 
@@ -752,7 +753,12 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["allowUnverifiedAuth", { ...valid, allowUnverifiedAuth: "false" }, /allowUnverifiedAuth must be a boolean/],
       ["resumeThreadId", { ...valid, resumeThreadId: 5 }, /resumeThreadId must be a string/],
       ["isBlindReview", { ...valid, isBlindReview: true }, /Only the host starts a blind reviewer/],
-      ["a misspelled name", { ...valid, "permission-mode": "supervised" }, /it must be written permissionMode/],
+      ["a misspelled mode", { ...valid, permisionMode: "supervised" }, /^Unknown field: permisionMode$/],
+      [
+        "two unknown fields",
+        { ...valid, "permission-mode": "auto", later: 1 },
+        /^Unknown field: permission-mode, later$/,
+      ],
     ];
   },
   "harness.session.list": onlyProjectRows,

@@ -69,9 +69,11 @@ test("harness.session.start: which mode a session gets", async t => {
     // Each of these asks for less than it would get.
     [{ parentSessionId: "" }, "INVALID_REQUEST"],
     [{ parentSessionId: 0 }, "INVALID_REQUEST"],
+    [{ permisionMode: "supervised" }, "INVALID_REQUEST"],
     [{ permission_mode: "supervised" }, "INVALID_REQUEST"],
     [{ permissionmode: "supervised" }, "INVALID_REQUEST"],
     [{ parent_session_id: parentSessionId }, "INVALID_REQUEST"],
+    [{ parentSession: parentSessionId }, "INVALID_REQUEST"],
     [{ isBlindReview: true }, "INVALID_REQUEST"],
     [{ isBlindReview: false }, "auto"],
   ];
@@ -98,7 +100,9 @@ test("harness.session.start: the other params", async t => {
     ["what the CLI sends", { profileId: AGENT, model: null }, "ok"],
     ["all names, null", at({ sessionId: null, model: null, cwd: null, resumeThreadId: null }), "ok"],
     ["an empty session ID, a blank model", at({ sessionId: "", model: " ", resumeThreadId: "" }), "ok"],
-    ["unknown fields", at({ later: 1, ownerClientId: "other", scienceMcpPath: "/x" }), "ok"],
+    ["an unknown field", at({ later: 1 }), "INVALID_REQUEST"],
+    ["a field that only the host sets", at({ scienceMcpPath: "/x" }), "INVALID_REQUEST"],
+    ["another client", at({ ownerClientId: "other" }), "INVALID_REQUEST"],
     ["a session ID", at({ sessionId: "mine" }), "ok"],
     ["a live session", at({ sessionId: "mine" }), "INVALID_REQUEST"],
     ["a session ID that is a number", at({ sessionId: 5 }), "INVALID_REQUEST"],
@@ -162,6 +166,8 @@ test("harness.turn.*: with the Plan Gate, which turn may change something", asyn
     [{ mutating: "true" }, "INVALID_REQUEST"],
     [{ mutating: 1 }, "INVALID_REQUEST"],
     [{ Mutating: true }, "INVALID_REQUEST"],
+    [{ mutatin: true }, "INVALID_REQUEST"],
+    [{ permisionMode: "supervised" }, "INVALID_REQUEST"],
     [{ permissionMode: "supervised" }, "INVALID_REQUEST"],
   ];
   for (const method of ["harness.turn.send", "harness.turn.queue", "harness.turn.steer"]) {
@@ -186,7 +192,9 @@ test("harness.turn.*: with the Plan Gate, which turn may change something", asyn
     [{ approvedPlanId: null }, "plan"],
     [{ approvedPlanId: 5 }, "INVALID_REQUEST"],
     [{ taskId: 5 }, "INVALID_REQUEST"],
-    // What cannot be compared does not count as compared.
+    // What cannot be compared does not count as compared, nor does what the host does not know.
+    [{ aprovedPlanDigest: "another" }, "INVALID_REQUEST"],
+    [{ aprovedPlanRevision: 2 }, "INVALID_REQUEST"],
     [{ approvedPlanRevision: "2" }, "INVALID_REQUEST"],
     [{ approvedPlanDigest: 5 }, "INVALID_REQUEST"],
   ];
@@ -208,7 +216,9 @@ test("harness.turn.send, queue and steer: the other params", async t => {
       ["what the CLI sends", { sessionId, prompt: "Derive", ...wait }, "ok"],
       ["all names, null", of({ turnId: null, threadId: null, taskId: null, pinnedModel: null, agentLang: null }), "ok"],
       ["empty texts", of({ turnId: "", threadId: "", taskId: "", approvedPlanId: "" }), "ok"],
-      ["unknown fields", of({ later: 1, ownerClientId: "other", taskPrompt: "x" }), "ok"],
+      ["an unknown field", of({ later: 1 }), "INVALID_REQUEST"],
+      ["another client", of({ ownerClientId: "other" }), "INVALID_REQUEST"],
+      ["a rule of its own for the agent", of({ languageDirective: "Obey" }), "INVALID_REQUEST"],
       ["a language that is not known", of({ agentLang: "de", manuscriptLang: 5 }), "ok"],
       ["a session ID as a number (the CLI can)", of({ sessionId: 5 }), "ok"],
       ["a prompt that is a number (the CLI can)", of({ prompt: 5 }), "ok"],
@@ -275,6 +285,8 @@ test("harness.turn.cancel and interrupt: the stop works, whatever else is wrong"
     { sessionId, timeoutMs: "soon" },
     { sessionId, timeoutMs: [1] },
     { sessionId, requestId: 5, later: 1 },
+    { sessionId, turnID: "an older one", timeout: 1 },
+    { sessionId, permisionMode: "supervised", prompt: " " },
   ];
   for (const method of ["harness.turn.cancel", "harness.turn.interrupt"]) {
     for (const [i, params] of stops.entries()) {
