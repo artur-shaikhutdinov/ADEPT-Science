@@ -1,10 +1,12 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { moveInvalidAside } from "./config.ts";
 import { isRecord } from "../../../packages/harness/src/json-field.ts";
 import type { EndedTurn, StartedTurn } from "../../../packages/harness/src/index.ts";
 import { replaceFile } from "../../../packages/storage/src/index.ts";
 import {
+  logFailure,
   mergeThreadItems,
   sameThreadItem,
   ServiceError,
@@ -48,10 +50,28 @@ function answerItem({ profile, mode, startedAt, result }: EndedTurn, prompt: str
   };
 }
 
+/** Tells the user in the new chat why the old ones are gone. The window has the text in its language. */
+function chatsLostItem(kept: string | null, file: string): ThreadMessageItem {
+  return {
+    id: "chats-lost",
+    kind: "assistant",
+    title: "The chats of this project could not be loaded",
+    titleKey: "center.chatsLostTitle",
+    body: kept
+      ? `The file with the chats is damaged. It was kept as ${kept}.`
+      : `${file} could not be read. It stays as it is, and new messages are not saved until the project is opened again.`,
+    bodyKey: kept ? "center.chatsDamaged" : "center.chatsUnreadable",
+    bodyParams: { file: kept ?? file },
+  };
+}
+
 export class ThreadStore {
   private readonly projectId: string;
   private readonly filePath: string;
   private threads: ResearchThread[] = [];
+  /** The file could not be read, so a save would overwrite chats that nobody has seen. */
+  private keepFile = false;
+  private saveFailed = false;
 
   constructor(projectId: string, adeptDir: string) {
     this.projectId = projectId;
@@ -59,19 +79,43 @@ export class ThreadStore {
     this.load();
   }
 
-  private load() {
-    if (fs.existsSync(this.filePath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-        if (Array.isArray(parsed?.threads)) {
-          this.threads = parsed.threads.filter(
-            (t: unknown) => isRecord(t) && typeof t.threadId === "string" && typeof t.title === "string",
-          );
-        }
-      } catch {
-        this.threads = [];
-      }
+  /** Reads the chats. If that fails, returns the message for the user. */
+  private readChats(): ThreadMessageItem | null {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      logFailure("CHATS_NOT_READ", this.filePath, error);
+      this.keepFile = true;
+      return chatsLostItem(null, this.filePath);
     }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed?.threads)) throw Error("It has no list of threads");
+      this.threads = parsed.threads.filter(
+        (t: unknown) => isRecord(t) && typeof t.threadId === "string" && typeof t.title === "string",
+      );
+      return null;
+    } catch {
+      return this.setAside();
+    }
+  }
+
+  private setAside(): ThreadMessageItem {
+    try {
+      const kept = moveInvalidAside(this.filePath);
+      logFailure("CHATS_DAMAGED", this.filePath, `kept as ${kept}`);
+      return chatsLostItem(kept, this.filePath);
+    } catch (error) {
+      logFailure("CHATS_DAMAGED", `${this.filePath} could not be moved aside`, error);
+      this.keepFile = true;
+      return chatsLostItem(null, this.filePath);
+    }
+  }
+
+  private load() {
+    const lost = this.readChats();
     if (this.threads.length === 0) {
       const now = new Date().toISOString();
       this.threads.push({
@@ -79,7 +123,7 @@ export class ThreadStore {
         projectId: this.projectId,
         title: "Research Session",
         triage: "active",
-        items: [],
+        items: lost ? [lost] : [],
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
@@ -89,11 +133,15 @@ export class ThreadStore {
   }
 
   private save() {
+    if (this.keepFile) return;
     try {
       const { projectId, threads } = this;
       replaceFile(this.filePath, JSON.stringify({ schema: 1, projectId, threads }, null, 2));
-    } catch {
-      // Best effort: the threads stay in memory and the next change tries the save again.
+      this.saveFailed = false;
+    } catch (error) {
+      // The threads stay in memory and the next change tries the save again. The log says it once, not for each change.
+      if (!this.saveFailed) logFailure("CHATS_NOT_SAVED", this.filePath, error);
+      this.saveFailed = true;
     }
   }
 
