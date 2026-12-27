@@ -67,6 +67,9 @@ import {
   type TurnOutcome,
   type VerificationCheck,
 } from "../../contracts/src/index.ts";
+import { enforcePermissionCeiling } from "./permissions.ts";
+
+export * from "./permissions.ts";
 
 export type { SessionRecord };
 
@@ -108,17 +111,6 @@ export type ApprovalRecord = {
   decidedBy?: string;
   decidedAt?: string;
 };
-
-export function enforcePermissionCeiling(parentMode: PermissionMode, requestedMode: PermissionMode): PermissionMode {
-  if (PERMISSION_RANK[requestedMode] > PERMISSION_RANK[parentMode]) {
-    throw new ServiceError(
-      "SANDBOX_DENIED",
-      `Delegated permission mode '${requestedMode}' exceeds parent mode '${parentMode}'`,
-      { parentMode, requestedMode },
-    );
-  }
-  return requestedMode;
-}
 
 export type JobRecord = {
   bindingId: string;
