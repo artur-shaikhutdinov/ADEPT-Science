@@ -16,6 +16,7 @@ import { Maximize2, Minimize2, ScanSearch } from "lucide-react";
 import type { GraphSnapshot } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
+import type { Params } from "../lib/dispatcher.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
 
@@ -35,7 +36,10 @@ type Props = {
   onChangeFullscreen?: (fs: boolean) => void;
   focusedNodeId?: string | null;
   onChangeFocusedNodeId?: (id: string | null) => void;
-  onBranch?: (method: string, params: Record<string, string>) => Promise<unknown>;
+  onBranch?: (
+    method: "graph.branch.create" | "graph.deadEnd.record",
+    params: Params<"graph.branch.create">,
+  ) => Promise<unknown>;
   onSelectAttempt: (attemptId: string) => void;
 };
 

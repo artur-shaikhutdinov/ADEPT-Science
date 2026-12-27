@@ -36,6 +36,7 @@ import type { ProjectSummary, RpcResultOf } from "../../../../packages/contracts
 import { translate, type Locale } from "../i18n/index.ts";
 import type { ComparedEvidence } from "../lib/comparedResults.ts";
 import { deriveGitSurfaceState, parseUnifiedDiff } from "../lib/diffParser.ts";
+import { requestsOf } from "../lib/dispatcher.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
 import {
   deriveScientificStatuses,
@@ -638,7 +639,7 @@ export function RightInspector(props: Props) {
         )}
 
         {props.tab === "evidence" && desk?.current && desk.current.left.kind !== "manuscript" && (
-          <ContextInspector key={desk.current.key} />
+          <ContextInspector key={desk.current.key} tab={desk.current} />
         )}
         {props.tab === "evidence" && (!desk?.current || desk.current.left.kind === "manuscript") && (
           <>
@@ -757,7 +758,7 @@ export function RightInspector(props: Props) {
                           <button
                             data-testid={`open-center-${r.id}`}
                             disabled={!r.artifactDigest || !props.resultsAreOwn}
-                            onClick={() => desk.openResult(r.id)}
+                            onClick={() => void desk?.openResult(r.id)}
                             style={{ fontSize: 11.5, padding: "3px 8px" }}
                           >
                             ↖ {t("stand.direct")}
@@ -1166,8 +1167,7 @@ export function RightInspector(props: Props) {
             <ProvenanceGraph
               onBranch={
                 desk && props.resultsAreOwn
-                  ? (method, params) =>
-                      desk.client.request(method, params, { projectId: desk.pid, requestId: crypto.randomUUID() })
+                  ? (method, params) => requestsOf(desk.client, desk.pid)(method, params)
                   : undefined
               }
               locale={props.locale}
