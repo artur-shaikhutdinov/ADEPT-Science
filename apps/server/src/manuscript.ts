@@ -7,6 +7,7 @@ import {
   epistemicNodeRecordSchema,
   ServiceError,
   scientificTableSchema,
+  type ManuscriptFragment as Fragment,
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
@@ -23,21 +24,6 @@ function key(value: unknown) {
   if (typeof value !== "string" || !/^[\p{L}\p{N}_.-]{1,80}$/u.test(value)) invalid("Invalid logical ID");
   return value;
 }
-type Fragment = {
-  fragmentId: string;
-  revision: number;
-  attemptId: string;
-  artifactId: string;
-  bindingId: string;
-  template: string;
-  text: string;
-  historical: boolean;
-  artifactDigest: string;
-  manifestDigest: string;
-  label: string;
-  proposal?: Fragment;
-  action: string;
-};
 // The params of the host RPC request (see rpc-params.ts).
 type Input = RpcParams;
 function records(project: Project) {

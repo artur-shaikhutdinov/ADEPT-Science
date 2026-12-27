@@ -49,13 +49,11 @@ import { reviewHandlers } from "./handlers/review.ts";
 import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
 import {
-  findUnmapped,
   mergeUnmapped,
   type ProjectRuntime,
   type RpcCall,
   type RpcHandlers,
   type UnmappedHandlers,
-  type UnmappedRule,
 } from "./handlers/shared.ts";
 import { settingsHandlers } from "./handlers/settings.ts";
 import { threadsHandlers } from "./handlers/threads.ts";
@@ -298,9 +296,6 @@ export class HostServer {
       modelCache: this.modelCache,
       isStopping: () => this.closed,
     });
-    const library = libraryHandlers(this.handlerHost);
-    const zotero = zoteroHandlers({ ...this.handlerHost, zotero: this.zotero });
-    const manuscript = manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject });
     this.rpcHandlers = {
       ...harness.mapped,
       ...threadsHandlers(this.handlerHost).mapped,
@@ -315,10 +310,11 @@ export class HostServer {
       ...scienceHandlers(this.handlerHost).mapped,
       ...dataHandlers(this.handlerHost).mapped,
       ...comparisonHandlers({ ...this.handlerHost, projects: this.projects }).mapped,
+      ...libraryHandlers(this.handlerHost).mapped,
+      ...zoteroHandlers({ ...this.handlerHost, zotero: this.zotero }).mapped,
+      ...manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject }).mapped,
     };
-    this.unmappedHandlers = mergeUnmapped(this.hostMethods, library.unmapped, zotero.unmapped, manuscript.unmapped);
-    // The manuscripts last: their rules also match methods of the library.
-    this.unmappedRules = [...library.rules, ...zotero.rules, ...manuscript.rules];
+    this.unmappedHandlers = mergeUnmapped(this.hostMethods);
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -967,10 +963,8 @@ export class HostServer {
 
   /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers;
-  /** The other methods, by name: `hostMethods` and those of `handlers/` that are not in the map yet. */
+  /** The other methods, by name: only `hostMethods` is not in the map yet. */
   private readonly unmappedHandlers: UnmappedHandlers;
-  /** What takes a method that has no name in `unmappedHandlers`, in this order. */
-  private readonly unmappedRules: readonly UnmappedRule[];
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
@@ -1015,9 +1009,10 @@ export class HostServer {
     }
 
     if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
-    const handler = findUnmapped(this.unmappedHandlers, this.unmappedRules, req.method, p);
-    if (!handler) throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
-    return handler({ conn, method: req.method, p, projectId, requestId });
+    // Not a name that every object inherits.
+    if (!Object.hasOwn(this.unmappedHandlers, req.method))
+      throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
+    return this.unmappedHandlers[req.method]({ conn, method: req.method, p, projectId, requestId });
   }
 
   /** Stops the host. Every call returns the same promise, which ends when the lock is released. */

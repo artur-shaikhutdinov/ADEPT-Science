@@ -93,74 +93,68 @@ async function linked(host: Host) {
   return { doc: await createDocument(ipc, `{{comparison-current:${snapshotId}}}`), peer };
 }
 
-test("the name and the params decide between the two generations of manuscripts, in the order of the rules", async t => {
+test("the ID of a document decides between the two generations of manuscripts", async t => {
   const { ipc, ws, written } = await dataHost(t);
   const before = written();
-  const fragment = { fragmentId: "f" };
-  const document = { ...fragment, manuscriptId: "none" };
+  const head = { expectedRevision: 1, baseDigest: "0".repeat(64) };
+  const binding = { key: "T", attemptId: "R1", artifactId: "T" };
+  // Methods of both: the params of a document, and those of a fragment.
+  const both: [method: string, document: object, fragment: object][] = [
+    ["manuscript.bind", { ...head, binding }, { attemptId: "R1", artifactId: "T" }],
+    ["manuscript.proposeUpdate", { ...head, key: "T" }, {}],
+    ["manuscript.acceptUpdate", { ...head, key: "T" }, {}],
+    ["manuscript.keepPrevious", { ...head, key: "T" }, {}],
+    ["manuscript.markHistorical", { ...head, key: "T", reason: "Old" }, {}],
+  ];
   const older = ["INVALID_REQUEST", "requestId required"];
   for (const { name, call, refused } of [ipc, ws]) {
-    // Documents, whatever the params.
+    for (const [method, more, rest] of both) {
+      const label = `${method} ${name}`;
+      const document = { manuscriptId: "none", ...more };
+      const fragment = { fragmentId: "f", ...rest };
+      assert.deepEqual(await refused(method, document), conflict, label);
+      assert.deepEqual(await refused(method, fragment), older, label);
+      // Not a fragment, although no document has this ID.
+      for (const manuscriptId of [null, "", 0, false])
+        assert.match((await refused(method, { ...fragment, manuscriptId }))[1], /^manuscriptId must /, label);
+      // The fields of one are unknown to the other.
+      assert.match((await refused(method, { ...document, fragmentId: "f" }))[1], /^Unknown field: fragmentId$/, label);
+      assert.match((await refused(method, { ...fragment, baseDigest: "x" }))[1], /^Unknown field: baseDigest$/, label);
+      for (const params of [fragment, document, {}])
+        assert.equal((await refused(method, params, closed))[0], "PROJECT_NOT_OPEN", label);
+    }
+    assert.deepEqual(await call("manuscript.list"), [], name);
+    assert.deepEqual(await call("manuscript.document.list"), [], name);
+    assert.deepEqual(await call("publication.list"), [], name);
+    assert.deepEqual(await call("graph.epistemic.list"), [], name);
     for (const method of [
+      "library",
       "library.nope",
       "library.search.more",
+      "citation",
+      "publication",
       "publication.nope",
       "publication.",
+      "manuscript",
+      "manuscript.",
+      "manuscript.nope",
+      "manuscript.document",
       "manuscript.document.nope",
       "manuscript.document.",
+      "manuscript.documents.list",
       "manuscript.revision.nope",
       "manuscript.draft.nope",
       "manuscript.binding.nope",
-      "manuscript.validate",
-      "graph.branch.nope",
-      "graph.branch.",
-      "graph.deadEnd.nope",
-    ]) {
-      const [code, message] = await refused(method, fragment);
-      assert.equal(code, "SERVICE_ERROR", `${method} ${name}`);
-      assert.equal(JSON.parse(message)[0].message, "Invalid input: expected string, received undefined", method);
-      assert.deepEqual(await refused(method, document), conflict, `${method} ${name}`);
-      assert.equal((await refused(method, document, closed))[0], "PROJECT_NOT_OPEN", `${method} ${name}`);
-    }
-    // Documents if there is the ID of one, else fragments.
-    for (const method of [
-      "manuscript.nope",
-      "manuscript.bind",
-      "manuscript.proposeUpdate",
-      "manuscript.documents.list",
-      "manuscript.document",
       "manuscript.validate.more",
-      "manuscript.export.source",
-      "manuscript.",
-    ]) {
-      assert.deepEqual(await refused(method, document), conflict, `${method} ${name}`);
-      for (const manuscriptId of [undefined, null, "", 0, false])
-        assert.deepEqual(await refused(method, { ...fragment, manuscriptId }), older, `${method} ${name}`);
-      assert.equal((await refused(method, { manuscriptId: 1 }))[0], "SERVICE_ERROR", `${method} ${name}`);
-      for (const params of [fragment, document])
-        assert.equal((await refused(method, params, closed))[0], "PROJECT_NOT_OPEN", `${method} ${name}`);
-    }
-    assert.deepEqual(await call("manuscript.list"), [], name);
-    assert.deepEqual(await refused("manuscript.list", document), conflict, name);
-    assert.deepEqual(await call("manuscript.document.list"), [], name);
-    assert.deepEqual(await call("publication.list"), [], name);
-    // The research graph, also with the ID of a document.
-    for (const more of [{}, { manuscriptId: "none" }]) {
-      assert.deepEqual(await call("graph.epistemic.list", more), [], name);
-      const unknown = ["INVALID_REQUEST", "Unknown graph method"];
-      for (const method of ["graph.epistemic.nope", "graph.epistemic."])
-        assert.deepEqual(await refused(method, { nodeId: "n", ...more }), unknown, `${method} ${name}`);
-    }
-    for (const method of [
-      "library",
-      "citation",
-      "publication",
-      "manuscript",
       "manuscripts.list",
       "graph.branch",
+      "graph.branch.nope",
       "graph.branches.list",
       "graph.deadEnd",
+      "graph.deadEnd.nope",
       "graph.epistemic",
+      "graph.epistemic.",
+      "graph.epistemic.nope",
       "tex.nope",
       "tex.",
       "tex.compile.more",
@@ -170,7 +164,7 @@ test("the name and the params decide between the two generations of manuscripts,
       "my.citation.list",
       "my.graph.epistemic.list",
     ])
-      assert.deepEqual(await refused(method, document), unsupported(method), name);
+      assert.deepEqual(await refused(method, { manuscriptId: "none" }), unsupported(method), name);
   }
   assert.deepEqual(written(), before);
 });
@@ -242,20 +236,17 @@ test("manuscript.export: only over IPC, before anything else; the ID of a docume
   const document = { ...doc, dest };
   const needsId = ["INVALID_REQUEST", "requestId required"];
   assert.deepEqual(await ipc.refused("manuscript.export", document), needsId);
-  // `includePdf` counts only as the value true and with a document.
-  assert.equal(
-    (await ipc.refused("manuscript.export", { ...document, includePdf: 1 }, { requestId: "e" }))[0],
-    "SERVICE_ERROR",
-  );
-  assert.deepEqual(await ipc.refused("manuscript.export", { includePdf: true }), [
-    "INVALID_REQUEST",
-    "Destination required",
-  ]);
+  const noPdf = ["INVALID_REQUEST", "includePdf must be a boolean"];
+  assert.deepEqual(await ipc.refused("manuscript.export", { ...document, includePdf: 1 }, { requestId: "e" }), noPdf);
+  // Fragments have no PDF.
+  const unknown = ["INVALID_REQUEST", "Unknown field: includePdf"];
+  assert.deepEqual(await ipc.refused("manuscript.export", { dest, includePdf: true }), unknown);
+  assert.deepEqual(await ipc.refused("manuscript.export"), ["INVALID_REQUEST", "Local output required"]);
   assert.deepEqual(written(), before);
   assert.deepEqual(fs.readdirSync(base), files);
 
   // Fragments: no request ID and no event.
-  const fragments = await ipc.call("manuscript.export", { dest, includePdf: true });
+  const fragments = await ipc.call("manuscript.export", { dest });
   assert.equal(fragments.dest, dest);
   assert.deepEqual(fs.readdirSync(dest).sort(), [
     "data",
@@ -284,9 +275,8 @@ test("tex.compile: both clients, final unless the request says draft; it writes 
     for (const method of ["tex.compile", "tex.cancel"])
       assert.equal((await refused(method, doc, closed))[0], "PROJECT_NOT_OPEN", `${method} ${name}`);
     const source = await call("manuscript.export.source", { ...doc, mode: "final", format: "tex" });
-    // The request ID is that of another request, and the params have fields for other methods: neither counts.
-    const more = { format: "md", includePdf: true, dest: "nowhere" };
-    assert.deepEqual(await call("tex.compile", { ...doc, ...more }, { requestId: "source" }), {
+    // The request ID is that of another request, which does not count.
+    assert.deepEqual(await call("tex.compile", doc, { requestId: "source" }), {
       revision: 1,
       kit: KIT,
       sourceDigest: source.sha256,
@@ -300,8 +290,8 @@ test("tex.compile: both clients, final unless the request says draft; it writes 
     );
     assert.deepEqual(await refused("tex.compile", { ...doc, expectedRevision: 2 }), conflict, name);
     assert.deepEqual(await refused("tex.compile", { ...doc, baseDigest: "other" }), conflict, name);
-    assert.equal((await refused("tex.compile"))[0], "SERVICE_ERROR", name);
-    assert.equal((await refused("tex.compile", { ...doc, mode: "none" }))[0], "SERVICE_ERROR", name);
+    assert.equal((await refused("tex.compile"))[0], "INVALID_REQUEST", name);
+    assert.equal((await refused("tex.compile", { ...doc, mode: "none" }))[0], "INVALID_REQUEST", name);
     assert.deepEqual(compiled, [], name);
   }
   assert.deepEqual(written(), before);
@@ -350,11 +340,11 @@ test(
         });
       };
       const params = { ...doc, dest, includePdf: true };
-      const run = ipc.refused(method, params, { requestId: "export" });
+      const run = ipc.refused(method, method === "tex.compile" ? doc : params, { requestId: "export" });
       // Or the run has ended: then the next line fails, and nothing waits for ever.
       await Promise.race([started.promise, run]);
-      // The run comes before the params of a second one.
-      assert.deepEqual(await ws.refused("tex.compile"), active);
+      // The run comes before the revision of a second one.
+      assert.deepEqual(await ws.refused("tex.compile", { ...doc, expectedRevision: 9 }), active);
       assert.deepEqual(await ipc.refused("tex.compile", doc), active);
       assert.deepEqual(await ipc.refused("manuscript.export", params, { requestId: "second" }), active);
       // An export without a PDF does not need the engine: this one fails for its own reason.
@@ -473,7 +463,8 @@ async function heldRun(host: Host, method: string, work: (signal: AbortSignal, f
     started.resolve();
     return work(compiled.at(-1)!.signal, finish.promise);
   };
-  const run = host.ipc.call(method, { ...doc, dest, includePdf: true }, { requestId: "export" });
+  const params = method === "tex.compile" ? doc : { ...doc, dest, includePdf: true };
+  const run = host.ipc.call(method, params, { requestId: "export" });
   // Kept for later, so that a failure before the end of the test is not an unhandled rejection.
   run.catch(() => {});
   await Promise.race([started.promise, run]);

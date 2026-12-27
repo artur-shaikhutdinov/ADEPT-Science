@@ -78,6 +78,8 @@ import {
   type ScienceEnvironment,
   type ScriptRunSpec,
   type SessionRecord,
+  epistemicNodeRecordSchema,
+  type EpistemicNodeRecord,
   type StaleExplanation,
   type TablePage,
   type TableStatistics,
@@ -99,7 +101,16 @@ import {
   type WorkspaceFileEntry,
   type WorkspaceGitStatus,
 } from "./browser.ts";
-import type { ManuscriptBinding } from "./paper.ts";
+import type { ManuscriptBinding, ManuscriptIssue } from "./paper.ts";
+import {
+  bindingInput,
+  documentInput,
+  logicalId,
+  sourceInput,
+  type CitationRecord,
+  type ManuscriptDocument,
+} from "./paperInput.ts";
+import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
@@ -668,6 +679,156 @@ const namesSnapshot = z.object({ projectId, snapshotId: sha256Schema });
 /** The digest is a good one, but the project has no snapshot with it: ARTIFACT_NOT_FOUND, as for any other artifact. */
 const readsSnapshot = ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "CORRUPT_STORE"] as const;
 
+/** A whole number, for example a revision. It is never converted: a repeated command must match the first one. */
+const whole = (name: string, min = 0) => {
+  const error = `${name} must be a whole number${min ? ` from ${min}` : ""}`;
+  return z.number({ error }).int({ error }).min(min, { error });
+};
+/** Passes on what `schema` finds wrong in `value`. An unknown field keeps its code: its message is made from its name. */
+const addIssues = (
+  ctx: z.RefinementCtx,
+  schema: z.ZodType,
+  value: unknown,
+  named = (text: string, _: string) => text,
+) => {
+  for (const issue of schema.safeParse(value).error?.issues ?? []) {
+    const path = [...issue.path];
+    if (issue.code === "unrecognized_keys") ctx.addIssue({ code: issue.code, keys: issue.keys, path });
+    else ctx.addIssue({ code: "custom", message: named(issue.message, path.join(".")), path });
+  }
+};
+/** The same as `asSent` for an object, and the message says which of its fields is wrong. */
+const objectAsSent = <T extends z.ZodType>(name: string, schema: T) =>
+  z
+    .custom<z.input<T>>()
+    .superRefine((value, ctx) =>
+      addIssues(ctx, schema, value, (message, path) => `${name}${path && "."}${path}: ${message}`),
+    );
+/** The params of a method that takes several kinds of them: `pick` says which schema they must match. They stay as sent. */
+const oneOfKinds = <S extends z.ZodRawShape>(shape: S, pick: (fields: Record<string, unknown>) => z.ZodType) =>
+  z.looseObject(shape).superRefine((fields, ctx) => addIssues(ctx, pick(fields), fields));
+
+const citationId = logicalId("citationId");
+/** Left out, `library.search` answers with every record; with `limit` with a page of them, without the BibTeX. */
+const searchLibrary = returns<CitationRevision[] | LibraryPage>()({
+  params: z.strictObject({
+    projectId,
+    search: text("search").max(512, { error: "search must have at most 512 characters" }).optional(),
+    offset: whole("offset").optional(),
+    limit: whole("limit", 1).max(100, { error: "limit must be at most 100" }).optional(),
+  }),
+  errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
+});
+/** The codes of a command on the library or a manuscript: it is recorded with a digest of its params, see `REQUEST_ID_REUSED`. */
+const changesPaper = [
+  "PROJECT_NOT_OPEN",
+  "REVIEW_CONFLICT",
+  "REQUEST_ID_REUSED",
+  "CORRUPT_STORE",
+  "RECOVERY_REQUIRED",
+] as const;
+const readsPaper = ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"] as const;
+/** A new source, or a new revision of one. `expectedRevision` is the last one that the client knows, 0 for a new source. */
+const saveCitation = returns<CitationRevision>()({
+  params: z.strictObject({
+    projectId,
+    requestId,
+    citationId,
+    expectedRevision: whole("expectedRevision"),
+    source: objectAsSent("source", sourceInput),
+  }),
+  errors: [...changesPaper],
+});
+/** A PDF of a source. A client may send the whole entry of `library.attachment.list`. */
+const attachment = { projectId, attachmentId: text("attachmentId"), pdfDigest: text("pdfDigest") };
+
+const manuscriptId = logicalId("manuscriptId");
+const fragmentId = logicalId("fragmentId");
+const documentMode = z.enum(["draft", "final"], { error: "mode must be draft or final" });
+const place = whole("at");
+/** The window also sends the revision that it shows, which a read does not need. */
+const readsDocument = z.object({ projectId, manuscriptId });
+/** The document as the client knows it. With another revision the host answers REVIEW_CONFLICT. */
+const documentHead = {
+  projectId,
+  manuscriptId,
+  expectedRevision: whole("expectedRevision"),
+  baseDigest: text("baseDigest"),
+};
+/** The params of a change of a document. Nothing is dropped: it would silently be missing in the new revision. */
+const changesDocument = <S extends z.ZodRawShape>(more: S) => z.strictObject({ ...documentHead, requestId, ...more });
+const changedDocument = returns<ManuscriptRevision>();
+const viewsDocument = returns<ManuscriptView>()({ params: readsDocument, errors: [...readsPaper, "REVIEW_CONFLICT"] });
+const manuscriptDocument = objectAsSent("document", documentInput);
+const manuscriptBinding = objectAsSent("binding", bindingInput);
+const includesPdf = z.boolean({ error: "includePdf must be a boolean" }).optional();
+/** Either `key` or `keys`: which results of the document a decision is for. */
+const bindingKeys = {
+  key: logicalId("key").optional(),
+  keys: optional(
+    z
+      .array(logicalId("Each of keys"), { error: "keys must be a list" })
+      .nonempty({ error: "keys must name at least one result" }),
+  ),
+};
+const oneKeyOrKeys = ({ key, keys }: { key?: string | undefined; keys?: string[] | null | undefined }) =>
+  (key === undefined) !== (keys == null);
+const decidesDocument = <S extends z.ZodRawShape>(more: S) =>
+  changesDocument({ ...bindingKeys, ...more }).refine(
+    fields => oneKeyOrKeys(fields as { key?: string; keys?: string[] }),
+    {
+      error: "Name either key or keys",
+    },
+  );
+/** The params of a change of a fragment. A new one has no revision yet, which may also be written as 0. */
+const changesFragment = <S extends z.ZodRawShape>(more: S) =>
+  z.strictObject({ projectId, requestId, fragmentId, expectedRevision: optional(whole("expectedRevision")), ...more });
+const fragmentText = { template: filter("template"), label: filter("label") };
+/** `manuscript.export` and its preview for fragments. */
+const fragmentsExport = {
+  projectId,
+  mode: optional(documentMode),
+  format: optional(z.enum(["markdown", "latex", "both"], { error: "format must be markdown, latex or both" })),
+};
+/**
+ * A method that two generations of manuscripts have: with a `manuscriptId` the params are for that document, without one
+ * for the older fragments. A `manuscriptId` that is null or empty is a mistake and does not mean the fragments.
+ */
+const forDocumentOr = (document: z.ZodType, fragment: z.ZodType) =>
+  oneOfKinds({ projectId, requestId, manuscriptId: manuscriptId.optional() }, fields =>
+    fields.manuscriptId === undefined ? fragment : document,
+  );
+const changedManuscript = returns<ManuscriptRevision | EpistemicNodeRecord>();
+const ineligible = "CANDIDATE_INELIGIBLE";
+
+/** A branch of the research: a dead end of a hypothesis, or a new hypothesis after a dead end. */
+const recordsBranch = returns<{ title: string; reason: string; from: string; revision: number }>()({
+  params: z.strictObject({
+    projectId,
+    requestId,
+    /** The node that it starts at. */
+    from: text("from"),
+    nodeId: logicalId("nodeId"),
+    title: text("title").min(1, { error: "title is required" }),
+    reason: requiredText("reason"),
+  }),
+  errors: [...changesPaper],
+});
+const graphFilters = { kind: filter("kind"), bindingId: filter("bindingId") };
+const epistemicNode = z.strictObject({ projectId, nodeId: text("nodeId"), ...graphFilters });
+
+const zoteroOnly = "Trusted local connection required";
+const zoteroLibrary = { projectId, connection: zoteroConnection };
+/** Of the first item of a page. */
+const zoteroStart = whole("start").max(10_000_000, { error: "start must be at most 10 000 000" });
+const zoteroPage = z.strictObject({
+  ...zoteroLibrary,
+  query: optional(text("query").max(256, { error: "query must have at most 256 characters" })),
+  start: optional(zoteroStart),
+});
+/** What a client got from `zotero.sync.preview`. */
+const zoteroPlan = { projectId, planId: z.uuid({ error: "planId must be the ID of a preview" }) };
+
 /** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
 export type AttemptSummary = {
   id: string;
@@ -718,6 +879,228 @@ export type SampleOpenResult = { projectId: string; root: string } & Partial<{
   /** The project had its runs already. */
   alreadyInitialized: boolean;
 }>;
+
+/** A source of the library at one revision. */
+export type CitationRevision = CitationRecord & {
+  citationId: string;
+  revision: number;
+  /** The places in the source that an author has read, for example "p. 5". */
+  read: string[];
+};
+
+export type LibraryPage = {
+  items: Omit<CitationRevision, "original" | "resolvedBibTeX">[];
+  /** Of the first item. It is less than the one asked for if there are fewer sources now. */
+  offset: number;
+  total: number;
+  /** All sources, also those that the search does not find. */
+  librarySize: number;
+};
+
+/** How a source differs from its record in a registry. */
+export type CitationCheck = {
+  citationId: string;
+  revision: number;
+  provider: "Crossref" | "DataCite" | "arXiv";
+  /** The DOI or the arXiv ID that was looked up. */
+  id: string;
+  comparisons: { field: string; local: string; remote: string; status: "missing" | "match" | "different" }[];
+};
+
+export type LibraryAttachment = {
+  attachmentId: string;
+  citationId: string;
+  citationRevision: number;
+  pdfDigest: string;
+  size: number;
+  mediaType: "application/pdf";
+};
+
+/** A note or a highlight that was imported from Zotero. */
+export type LibraryMaterial = {
+  attachmentId: string;
+  citationId: string;
+  citationRevision: number;
+  kind: "note" | "annotation";
+  /** The record in Zotero that it belongs to, its own key and its version there. */
+  parent: string;
+  key: string;
+  version: number;
+  context: string;
+  change: { note: string } | { text: string; comment: string; page: string; position: string };
+};
+
+/** A manuscript at one revision, as the journal keeps it. */
+export type ManuscriptRevision = ManuscriptDocument & {
+  manuscriptId: string;
+  revision: number;
+  archived: boolean;
+  bindings: ManuscriptBinding[];
+  /** Updates of bindings that the author has not decided about. */
+  proposals: ManuscriptBinding[];
+  /** The digest of each cited source by its key. */
+  sources: Record<string, string>;
+  /** The numbers that need no result, by their place in the text. Older versions kept a text. */
+  exceptions: Record<
+    string,
+    | string
+    | {
+        role: "constant" | "example" | "structural" | "citation";
+        actor: string;
+        revision: number;
+        source?: { key: string; locator: string; at: number; digest: string };
+      }
+  >;
+  /** The fragments that the document was made from. */
+  importedFragments?: { fragmentId: string; revision: number; nodeId: string; key: string; seq: number }[];
+};
+
+/** The last revision, checked against the results and the sources of today. */
+export type ManuscriptView = Omit<ManuscriptRevision, "bindings"> & {
+  bindings: (ManuscriptBinding & { status: string })[];
+  issues: ManuscriptIssue[];
+  /** The text with the values in the place of the references. */
+  rendered: string;
+  resolved: {
+    type: string;
+    key: string;
+    at: number;
+    raw: string;
+    locator?: string;
+    value: string;
+    signature: string;
+  }[];
+  /** The citations whose page an author has read. */
+  verifiedLocators: { key: string; locator: string; at: number; digest: string }[];
+  baseDigest: string;
+  /** Nothing is open, so a final version can be exported. */
+  allowed: boolean;
+};
+
+export type ManuscriptSummary = {
+  manuscriptId: string;
+  title: string;
+  authors: string;
+  revision: number;
+  archived: boolean;
+};
+
+/** Text that is not a revision yet. `fp` is the digest of the command that saved it: the next one names it. */
+export type ManuscriptDraft = { text: string; baseDigest: string; requestId: string; fp: string };
+
+/** A sentence with one result, from before there were documents. */
+export type ManuscriptFragment = {
+  fragmentId: string;
+  revision: number;
+  attemptId: string;
+  artifactId: string;
+  bindingId: string;
+  template: string;
+  text: string;
+  historical: boolean;
+  artifactDigest: string;
+  manifestDigest: string;
+  label: string;
+  proposal?: ManuscriptFragment;
+  action: string;
+};
+type RecordedFragment = ManuscriptFragment & {
+  actor: string | null;
+  at: string | null;
+  nodeId: string;
+  seq: number;
+  staleExplanation: StaleExplanation | null;
+};
+export type FragmentHead = RecordedFragment & { status: string };
+
+export type FragmentsReport = {
+  projectId: string;
+  sequence: number;
+  issues: { fragmentId: string; status: string }[];
+  mode: "draft" | "final";
+  format: "markdown" | "latex" | "both";
+  allowed: boolean;
+};
+
+export type Publication = {
+  publicationId: string;
+  revision: 1;
+  manuscriptId: string;
+  documentRevision: number;
+  baseDigest: string;
+  mode: "draft" | "final";
+  /** The digest of each file in the folder. */
+  hashes: Record<string, string>;
+};
+
+/** A node of the research graph as the journal has it. */
+export type EpistemicNode = EpistemicNodeRecord & {
+  seq: number;
+  actor: string | null;
+  at: string | null;
+  staleExplanation: StaleExplanation | null;
+  freshness?: "current" | "stale" | "unknown";
+};
+
+export type TexStatus = {
+  available: boolean;
+  reason?: string;
+  driver?: string;
+  engineHash?: string;
+  noticesHash?: string;
+  bundleHash?: string;
+  files?: number;
+};
+
+export type TexResult = {
+  revision: number;
+  kit: { engineHash: string; noticesHash?: string; bundleHash: string; files: number };
+  /** Of the LaTeX source. */
+  sourceDigest: string;
+  digest: string;
+  /** In Base64. */
+  pdf: string;
+};
+
+/** A record of a Zotero library, as a list shows it. */
+export type ZoteroRecord = {
+  key: string;
+  version: number;
+  title: string;
+  /** The Zotero that has answered. A client sends it back: another one may have another record under this key. */
+  server: string;
+  /** The source of this project that it is linked to. */
+  citationId?: string;
+};
+
+export type ZoteroChangesPage = {
+  /** All records that have changed since the last exchange. */
+  count: number;
+  offset: number;
+  /** The sources whose records are no longer in Zotero. */
+  unavailable: string[];
+  items: ZoteroRecord[];
+};
+
+/** What `zotero.sync.apply` would do. A plan ends after five minutes. */
+export type ZoteroPlan = {
+  planId: string;
+  server: string;
+  /** Of the record in Zotero, if there is one. */
+  version?: number;
+  before: Record<string, unknown> | null;
+  change: Record<string, unknown>;
+  /** The next fields are only there for a source. Its version in Zotero at the last exchange. */
+  baseVersion?: number | null;
+  /** Fields that both sides have changed since then. */
+  conflicts?: string[];
+  retained?: string[];
+  skipped?: string[];
+};
+
+/** What Zotero has saved, or the source, note or highlight that the project has now. */
+export type ZoteroSyncResult =
+  { key: string; version: number | string | null; reconciled?: true } | CitationRevision | LibraryMaterial;
 
 export type JournalSubscribeResult = {
   streamId: string;
@@ -2143,6 +2526,409 @@ export const rpcMethods = {
     params: namesSnapshot,
     errors: [...readsSnapshot],
   }),
+  "library.search": searchLibrary,
+  "citation.list": searchLibrary,
+  "citation.get": returns<CitationRevision>()({
+    params: z.object({ projectId, citationId }),
+    errors: [...readsPaper],
+  }),
+  /** The revisions of a source; an unknown one has none. */
+  "citation.history": returns<CitationRevision[]>()({
+    params: z.object({ projectId, citationId }),
+    errors: [...readsPaper],
+  }),
+  "citation.create": saveCitation,
+  "citation.import.apply": saveCitation,
+  "citation.update": saveCitation,
+  /** The author has read the source at this place. Refuses other fields of the source: they would not be saved. */
+  "citation.confirmReading": returns<CitationRevision>()({
+    params: z.strictObject({
+      projectId,
+      requestId,
+      citationId,
+      expectedRevision: whole("expectedRevision"),
+      locator: requiredText("locator"),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** All sources. There is no selection, so a field that would be one is refused. */
+  "citation.exportBibTeX": returns<string>()({ params: z.strictObject({ projectId }), errors: [...readsPaper] }),
+  /** The records of a BibTeX file, for `citation.import.apply`. */
+  "citation.import.preview": returns<CitationRecord[]>()({
+    params: z.strictObject({
+      projectId,
+      text: text("text").max(4_000_000, { error: "text must have at most 4 000 000 characters" }),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
+  }),
+  /** Asks a registry for the record with the DOI or the arXiv ID of the source. Nothing else leaves the host. */
+  "citation.verify": returns<CitationCheck>()({
+    params: z.strictObject({
+      projectId,
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+      provider: z.enum(["Crossref", "DataCite", "arXiv"], { error: "provider must be Crossref, DataCite or arXiv" }),
+    }),
+    errors: [...readsPaper],
+  }),
+  /** Copies a PDF of this computer into the project. Needs a `requestId`. */
+  "library.attachment.import": returns<LibraryAttachment>()({
+    localOnly: "Local PDF import requires a local connection",
+    params: z.strictObject({
+      projectId,
+      requestId,
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+      file: requiredText("file"),
+    }),
+    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  /** The PDF files of a source; an unknown one has none. */
+  "library.attachment.list": returns<LibraryAttachment[]>()({
+    params: z.object({ projectId, citationId: text("citationId") }),
+    errors: [...readsPaper],
+  }),
+  /** The next five notes and highlights of a source from `start`. `next` is null at the end. */
+  "library.attachment.materials": returns<{ items: LibraryMaterial[]; next: number | null }>()({
+    params: z.object({ projectId, citationId: text("citationId"), start: optional(whole("start")) }),
+    errors: [...readsPaper],
+  }),
+  /** The next MiB of a PDF from `offset`, in Base64. */
+  "library.attachment.open": returns<{ offset: number; total: number; next: number; bytes: string }>()({
+    params: z.object({ ...attachment, offset: optional(whole("offset")) }),
+    errors: [...readsPaper],
+  }),
+  "library.attachment.verify": returns<LibraryAttachment & { verified: true }>()({
+    params: z.object(attachment),
+    errors: [...readsPaper],
+  }),
+  /** Whether Zotero runs on this computer and lets other programs in. */
+  "zotero.status": returns<{ server: string | null; version: string | null; available: boolean }>()({
+    localOnly: zoteroOnly,
+    params: z.object({}),
+    errors: [],
+  }),
+  /** Keeps a key of the Zotero web service in the keychain, after a request with it. No message repeats the params. */
+  "zotero.connect": returns<{ userID?: unknown; access?: unknown }>()({
+    localOnly: zoteroOnly,
+    params: z.object({
+      key: z
+        .string({ error: "key is required" })
+        .regex(/^[A-Za-z0-9]{16,128}$/, { error: "A Zotero key has 16 to 128 letters and digits" }),
+    }),
+    errors: [],
+  }),
+  "zotero.search": returns<ZoteroRecord[]>()({
+    localOnly: zoteroOnly,
+    params: zoteroPage,
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "zotero.collections": returns<Pick<ZoteroRecord, "key" | "version" | "title">[]>()({
+    localOnly: zoteroOnly,
+    params: zoteroPage,
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Asks for the changes since the last time, with `rescan` for all records, and answers with a page of those to review. */
+  "zotero.changes": returns<ZoteroChangesPage>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      start: whole("start").optional(),
+      rescan: z.boolean({ error: "rescan must be a boolean" }).optional(),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The notes or the highlights of a record. `next` is the start of the next page. */
+  "zotero.material.list": returns<{
+    items: { key: string; version: number; summary: string }[];
+    next: number | null;
+    server: string;
+  }>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      kind: z.enum(["note", "annotation"], { error: "kind must be note or annotation" }),
+      parent: zoteroKey("parent"),
+      start: optional(whole("start").max(1_000_000, { error: "start must be at most 1 000 000" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The PDF files of a record that Zotero itself keeps. */
+  "zotero.pdf.list": returns<Omit<ZoteroRecord, "citationId">[]>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({ ...zoteroLibrary, parent: zoteroKey("parent") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Copies a PDF of `zotero.pdf.list` into the project. Needs a `requestId`. */
+  "zotero.pdf.import": returns<LibraryAttachment>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      requestId,
+      parent: zoteroKey("parent"),
+      key: zoteroKey("key"),
+      server: text("server"),
+      version: whole("version"),
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+    }),
+    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  /** Compares a source, a note, a highlight or a collection with Zotero. Changes nothing. */
+  "zotero.sync.preview": returns<ZoteroPlan>()({
+    localOnly: zoteroOnly,
+    params: oneOfKinds({ projectId }, ({ kind, parent }) =>
+      (kind === "collection"
+        ? collectionPreview
+        : kind !== undefined || parent !== undefined
+          ? materialPreview
+          : citationPreview
+      ).extend({ projectId }),
+    ),
+    errors: [...readsPaper],
+  }),
+  /** Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. */
+  "zotero.sync.apply": returns<ZoteroSyncResult>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroPlan,
+      requestId,
+      /** Overwrites fields that both sides have changed. */
+      resolveConflicts: flag("resolveConflicts"),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** Gives up a plan. Needs a `requestId`. */
+  "zotero.sync.cancel": returns<true>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({ ...zoteroPlan, requestId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The outcome of a plan that the desktop app has applied, also if its answer was lost. Null if there is none. */
+  "zotero.sync.receipt": returns<ZoteroSyncResult | null>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject(zoteroPlan),
+    errors: [...readsPaper],
+  }),
+  "publication.list": returns<Publication[]>()({ params: z.object({ projectId }), errors: [...readsPaper] }),
+  "publication.get": returns<Publication>()({
+    params: z.object({ projectId, publicationId: text("publicationId") }),
+    errors: [...readsPaper],
+  }),
+  "graph.deadEnd.record": recordsBranch,
+  "graph.branch.create": recordsBranch,
+  /** The nodes of the research graph. A misspelled filter would not count, so it is refused. */
+  "graph.epistemic.list": returns<EpistemicNode[]>()({
+    params: z.strictObject({ projectId, ...graphFilters, freshness: filter("freshness") }),
+    errors: [...readsPaper],
+  }),
+  /** The last revision of a node, or with the ID of a revision that one. */
+  "graph.epistemic.get": returns<EpistemicNode>()({ params: epistemicNode, errors: [...readsPaper] }),
+  "graph.epistemic.history": returns<EpistemicNode[]>()({ params: epistemicNode, errors: [...readsPaper] }),
+  "graph.epistemic.record": returns<EpistemicNodeRecord>()({
+    params: z.strictObject({
+      projectId,
+      requestId,
+      nodeId: logicalId("nodeId"),
+      kind: z.enum(epistemicNodeRecordSchema.shape.kind.options, { error: "kind must be a kind of node" }),
+      label: requiredText("label").refine(value => value.trim().length <= 512, {
+        error: "label must have at most 512 characters",
+      }),
+      /** Left out or 0 for a new node. */
+      expectedRevision: optional(whole("expectedRevision")),
+      data: optional(z.record(z.string(), z.unknown(), { error: "data must be an object" })),
+      edges: optional(
+        z.array(
+          z.strictObject(
+            {
+              targetId: text("targetId of an edge"),
+              kind: z.enum(["dependsOn", "cites", "derivedFrom", "supports", "contradicts"], {
+                error: "kind of an edge must be dependsOn, cites, derivedFrom, supports or contradicts",
+              }),
+            },
+            { error: notAnObject("Each edge must be an object") },
+          ),
+          { error: "edges must be a list" },
+        ),
+      ),
+    }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.document.list": returns<ManuscriptSummary[]>()({
+    params: z.object({ projectId }),
+    errors: [...readsPaper],
+  }),
+  /** The document as it is now. The three other methods with this answer have other names for the same question. */
+  "manuscript.document.get": viewsDocument,
+  "manuscript.validate": viewsDocument,
+  "manuscript.impact": viewsDocument,
+  "manuscript.binding.list": viewsDocument,
+  "manuscript.document.create": changedDocument({
+    params: z.strictObject({
+      projectId,
+      requestId,
+      manuscriptId,
+      expectedRevision: whole("expectedRevision"),
+      document: manuscriptDocument,
+    }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.document.update": changedDocument({
+    params: changesDocument({ document: manuscriptDocument }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.document.archive": changedDocument({ params: changesDocument({}), errors: [...changesPaper] }),
+  "manuscript.document.restore": changedDocument({ params: changesDocument({}), errors: [...changesPaper] }),
+  /** Copies the last revision to the new document `newId`. */
+  "manuscript.document.duplicate": changedDocument({
+    params: changesDocument({
+      newId: logicalId("newId"),
+      title: requiredText("title").refine(value => value.trim().length <= 300, {
+        error: "title must have at most 300 characters",
+      }),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** The revisions of a document; an unknown one has none. */
+  "manuscript.revision.list": returns<
+    { logicalId: string; revision: number; commandDigest?: string; digest: string; action: string; seq: number }[]
+  >()({ params: readsDocument, errors: [...readsPaper] }),
+  "manuscript.revision.get": returns<ManuscriptRevision>()({
+    params: z.object({ projectId, manuscriptId, revision: whole("revision", 1) }),
+    errors: [...readsPaper],
+  }),
+  "manuscript.revision.diff": returns<{ before: ManuscriptRevision; after: ManuscriptRevision }>()({
+    params: z.object({ projectId, manuscriptId, a: whole("a", 1), b: whole("b", 1) }),
+    errors: [...readsPaper],
+  }),
+  /** Like `manuscript.document.update`, and it can say which draft the client has seen: null for none. */
+  "manuscript.revision.save": changedDocument({
+    params: changesDocument({
+      document: manuscriptDocument,
+      expectedDraft: z.string({ error: "expectedDraft must be a string or null" }).nullable().optional(),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** Makes an older revision the next one. */
+  "manuscript.revision.restore": changedDocument({
+    params: changesDocument({ revision: whole("revision", 1) }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.draft.get": returns<ManuscriptDraft | null>()({
+    params: readsDocument,
+    errors: [...readsPaper, "REVIEW_CONFLICT"],
+  }),
+  /** Needs a `requestId`. `previous` is the `fp` of the draft that this one takes the place of, left out if there is none. */
+  "manuscript.draft.save": returns<ManuscriptDraft>()({
+    params: changesDocument({
+      text: text("text").max(2_000_000, { error: "text must have at most 2 000 000 characters" }),
+      previous: text("previous").optional(),
+    }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.draft.discard": returns<true>()({
+    params: changesDocument({ previous: text("previous").optional() }),
+    errors: [...changesPaper],
+  }),
+  /** Another result for a binding, of the same kind and unit. */
+  "manuscript.rebind": changedDocument({
+    params: changesDocument({ binding: manuscriptBinding }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.binding.remove": changedDocument({
+    params: changesDocument({ key: logicalId("key") }),
+    errors: [...changesPaper],
+  }),
+  "manuscript.applyChangeSet": changedDocument({ params: decidesDocument({}), errors: [...changesPaper] }),
+  /** Takes the newest revision of the source that is cited at `at`. */
+  "manuscript.citation.refresh": changedDocument({ params: changesDocument({ at: place }), errors: [...changesPaper] }),
+  /** Why the number at `at` needs no result. With the role "citation" it is from the citation at `citationAt`. */
+  "manuscript.classify": changedDocument({
+    params: changesDocument({
+      at: place,
+      role: z.enum(["constant", "example", "structural", "citation"], {
+        error: "role must be constant, example, structural or citation",
+      }),
+      citationAt: optional(whole("citationAt")),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** One file of a document as text, at most 1 MiB. */
+  "manuscript.export.source": returns<{
+    content: string;
+    sha256: string;
+    format: "tex" | "md" | "bib";
+    revision: number;
+  }>()({
+    params: z.strictObject({
+      ...documentHead,
+      mode: documentMode,
+      format: z.enum(["tex", "md", "bib"], { error: "format must be tex, md or bib" }),
+    }),
+    errors: [...readsPaper, "REVIEW_CONFLICT", ineligible, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  "manuscript.list": returns<FragmentHead[]>()({ params: z.strictObject({ projectId }), errors: [...readsPaper] }),
+  "manuscript.get": returns<FragmentHead>()({
+    params: z.strictObject({ projectId, fragmentId }),
+    errors: [...readsPaper],
+  }),
+  "manuscript.history": returns<RecordedFragment[]>()({
+    params: z.strictObject({ projectId, fragmentId }),
+    errors: [...readsPaper],
+  }),
+  /** Puts a result into a document, at its end or at `at`; or makes a fragment with it. */
+  "manuscript.bind": changedManuscript({
+    params: forDocumentOr(
+      changesDocument({ binding: manuscriptBinding, at: optional(place) }),
+      changesFragment({
+        ...fragmentText,
+        attemptId: text("attemptId"),
+        artifactId: text("artifactId"),
+        historical: flag("historical"),
+      }),
+    ),
+    errors: [...changesPaper, ineligible],
+  }),
+  "manuscript.proposeUpdate": changedManuscript({
+    params: forDocumentOr(decidesDocument({}), changesFragment({ ...fragmentText, artifactId: filter("artifactId") })),
+    errors: [...changesPaper, ineligible],
+  }),
+  "manuscript.acceptUpdate": changedManuscript({
+    params: forDocumentOr(decidesDocument({}), changesFragment({})),
+    errors: [...changesPaper],
+  }),
+  "manuscript.keepPrevious": changedManuscript({
+    params: forDocumentOr(decidesDocument({}), changesFragment({})),
+    errors: [...changesPaper],
+  }),
+  /** Only a document keeps the reason. */
+  "manuscript.markHistorical": changedManuscript({
+    params: forDocumentOr(decidesDocument({ reason: requiredText("reason") }), changesFragment(fragmentText)),
+    errors: [...changesPaper, ineligible],
+  }),
+  /** Writes a document, with a `requestId`, or all fragments into the new folder `dest`. Only a document can have a PDF. */
+  "manuscript.export": returns<Publication | (FragmentsReport & { dest: string; hashes: Record<string, string> })>()({
+    localOnly: "Local export only",
+    params: forDocumentOr(
+      changesDocument({ dest: outputFile, mode: documentMode.optional(), includePdf: includesPdf }),
+      z.strictObject({ ...fragmentsExport, requestId, dest: outputFile }),
+    ),
+    errors: [...changesPaper, ineligible, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  "manuscript.export.preview": returns<ManuscriptView | FragmentsReport>()({
+    params: oneOfKinds({ projectId, manuscriptId: manuscriptId.optional() }, fields =>
+      fields.manuscriptId === undefined ? z.strictObject(fragmentsExport) : readsDocument,
+    ),
+    errors: [...readsPaper, "REVIEW_CONFLICT"],
+  }),
+  "tex.status": returns<TexStatus>()({ params: z.object({}), errors: [] }),
+  /** Left out, `mode` is "final", which a document with open issues refuses. Nothing is saved. */
+  "tex.compile": returns<TexResult>()({
+    params: z.strictObject({ ...documentHead, mode: optional(documentMode) }),
+    errors: [...readsPaper, "REVIEW_CONFLICT", ineligible, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  /** Ends the TeX run of the project, whoever started it. Whatever else is in the params, it must work. */
+  "tex.cancel": returns<{ cancelled: boolean }>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
 };
 
 type RpcMethodMap = typeof rpcMethods;

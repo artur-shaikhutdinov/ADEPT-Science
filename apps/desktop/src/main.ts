@@ -282,13 +282,9 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (pick.canceled) return null;
-    return withLocalHostIpc(client =>
-      client.request(
-        "library.attachment.import",
-        { citationId: params.citationId, expectedRevision: params.expectedRevision, file: pick.filePaths[0] },
-        meta,
-      ),
-    );
+    const { citationId, expectedRevision } = params as RpcParamsOf<"library.attachment.import">;
+    const input = { citationId, expectedRevision, file: pick.filePaths[0] };
+    return withLocalHostIpc(client => client.request("library.attachment.import", input, meta));
   }
   if (action === "publish") {
     const pick = await dialog.showSaveDialog(win!, { defaultPath: "publication-" + params.expectedRevision });
@@ -310,8 +306,9 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
     );
   }
   if (action === "connect") {
-    if (typeof params.key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(params.key)) throw Error("Invalid Zotero key");
-    return withLocalHostIpc(client => client.request("zotero.connect", { key: params.key }, meta));
+    const { key } = params;
+    if (typeof key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(key)) throw Error("Invalid Zotero key");
+    return withLocalHostIpc(client => client.request("zotero.connect", { key }, meta));
   }
   if (
     ![

@@ -1,9 +1,12 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { math } from "micromark-extension-math";
 import { mathFromMarkdown } from "mdast-util-math";
+import { logical, type bindingInput } from "./paperInput.ts";
+
+export * from "./paperInput.ts";
 
 export function manuscriptTree(source: string) {
   return fromMarkdown(source, {
@@ -22,55 +25,6 @@ type MdNode = {
 export function displayFormula(source: string, node: { type: string; position?: { start: { offset?: number } } }) {
   return node.type === "math" || source.startsWith("$$", node.position?.start.offset);
 }
-export const logical = z.string().regex(/^[\p{L}\p{N}_.-]{1,80}$/u);
-export const templates = [
-  "article",
-  "report",
-  "ieee",
-  "conference",
-  "aps",
-  "preprint",
-  "springer",
-  "elsevier",
-] as const;
-export const templateNames = {
-  article: "ADEPT Article",
-  report: "ADEPT Research Report",
-  ieee: "IEEE Journal",
-  conference: "IEEE Conference",
-  aps: "REVTeX APS",
-  preprint: "REVTeX Preprint",
-  springer: "Springer Nature · sn-jnl",
-  elsevier: "Elsevier · elsarticle",
-};
-export const documentInput = z.strictObject({
-  title: z.string().trim().min(1).max(300),
-  authors: z.string().max(1000).default(""),
-  language: z.enum(["en", "ru"]).default("en"),
-  template: z.enum(templates).default("article"),
-  text: z.string().max(2000000),
-});
-export type ManuscriptDocument = z.infer<typeof documentInput>;
-export const sourceInput = z.strictObject({
-  citeKey: logical,
-  title: z.string().min(1),
-  authors: z.string().default(""),
-  year: z.string().default(""),
-  journal: z.string().default(""),
-  doi: z.string().default(""),
-  url: z.string().default(""),
-  arxiv: z.string().default(""),
-  original: z.string().default(""),
-  resolvedBibTeX: z.string().optional(),
-});
-export type CitationRecord = z.infer<typeof sourceInput>;
-export const bindingInput = z.strictObject({
-  key: logical,
-  attemptId: z.string().min(1),
-  artifactId: z.string().min(1),
-  digits: z.number().int().min(0).max(16).optional(),
-  metric: z.string().optional(),
-});
 export type ManuscriptBinding = z.infer<typeof bindingInput> & {
   bindingId: string;
   artifactDigest: string;

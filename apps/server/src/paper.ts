@@ -18,36 +18,20 @@ import {
   manuscriptTree,
   scan,
   type ManuscriptBinding as Binding,
-  type ManuscriptDocument,
   type ManuscriptIssue,
 } from "../../../packages/contracts/src/paper.ts";
 import { duplicateSource, searchLibrary } from "./librarySearch.ts";
 import { replaceFile, type Project } from "../../../packages/storage/src/index.ts";
-import type { EventRecord, StoredComparison } from "../../../packages/contracts/src/index.ts";
+import type {
+  EventRecord,
+  ManuscriptRevision as Doc,
+  StoredComparison,
+} from "../../../packages/contracts/src/index.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
 // @ts-ignore citation-js ships without declaration files
 import { Cite } from "@citation-js/core";
 import { originalRecords } from "./bibRecords.ts";
 import "@citation-js/plugin-bibtex";
-type Doc = ManuscriptDocument & {
-  importedFragments?: { fragmentId: string; revision: number; nodeId: string; key: string; seq: number }[];
-  manuscriptId: string;
-  revision: number;
-  archived: boolean;
-  bindings: Binding[];
-  proposals: Binding[];
-  sources: Record<string, string>;
-  exceptions: Record<
-    string,
-    | string
-    | {
-        role: "constant" | "example" | "structural" | "citation";
-        actor: string;
-        revision: number;
-        source?: { key: string; locator: string; at: number; digest: string };
-      }
-  >;
-};
 function fail(message: string): never {
   throw new ServiceError("INVALID_REQUEST", message);
 }

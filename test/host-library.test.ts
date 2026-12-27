@@ -40,31 +40,33 @@ test("a PDF of this computer is imported only over IPC and with a request ID, an
   const { base, ipc, ws, pdf, project, written } = await libraryHost(t);
   const before = written();
   const input = { citationId: "s", expectedRevision: 1, file: pdf };
-  const local = ["UNAUTHORIZED", "Local PDF import requires a request ID"];
+  const local = ["UNAUTHORIZED", "Local PDF import requires a local connection"];
   assert.deepEqual(await ws.refused("library.attachment.import", input, { requestId: "pdf" }), local);
-  assert.deepEqual(await ipc.refused("library.attachment.import", input), local);
-  // The client is checked before the file.
-  assert.deepEqual(await ws.refused("library.attachment.import", { file: 1 }, { requestId: "pdf" }), local);
-  assert.deepEqual(await ipc.refused("library.attachment.import", { file: 1 }), local);
-  // The project is checked before the client.
-  assert.equal((await ws.refused("library.attachment.import", input, closed))[0], "PROJECT_NOT_OPEN");
+  // The client is checked first, then the project, the params and the request ID.
+  for (const meta of [{ requestId: "pdf" }, closed])
+    assert.deepEqual(await ws.refused("library.attachment.import", { file: 1 }, meta), local);
+  assert.equal((await ipc.refused("library.attachment.import", { file: 1 }, closed))[0], "PROJECT_NOT_OPEN");
+  const noId = ["INVALID_REQUEST", "requestId required"];
+  for (const requestId of [undefined, null, ""])
+    assert.deepEqual(await ipc.refused("library.attachment.import", { ...input, requestId }), noId);
 
   const refused = (params: object) => ipc.refused("library.attachment.import", params, { requestId: "pdf" });
   const notFile = ["SERVICE_ERROR", "Expected regular file"];
-  for (const file of [undefined, null, 1, [pdf], base]) assert.deepEqual(await refused({ ...input, file }), notFile);
+  assert.deepEqual(await refused({ ...input, file: base }), notFile);
+  for (const file of [undefined, null, 1, [pdf], ""])
+    assert.deepEqual(await refused({ ...input, file }), ["INVALID_REQUEST", "file is required"]);
   const [code, message] = await refused({ ...input, file: path.join(base, "none.pdf") });
   assert.equal(code, "SERVICE_ERROR");
   assert.match(message, /ENOENT/);
-  // The file is checked before the other params.
-  assert.deepEqual(await refused({ file: base }), notFile);
-  assert.equal((await refused({ file: pdf }))[0], "SERVICE_ERROR");
+  assert.equal((await refused({ file: base }))[0], "INVALID_REQUEST");
+  // With a field that it does not know the import would not be what the client meant.
+  assert.deepEqual(await refused({ ...input, more: 1 }), ["INVALID_REQUEST", "Unknown field: more"]);
   const text = path.join(base, "text.pdf");
   fs.writeFileSync(text, "text");
   assert.deepEqual(await refused({ ...input, file: text }), ["SERVICE_ERROR", "Invalid PDF envelope"]);
   assert.deepEqual(written(), before);
 
-  // Only the source and its revision go on, so a param that the import does not know is ignored.
-  const record = await ipc.call("library.attachment.import", { ...input, more: 1 }, { requestId: "pdf" });
+  const record = await ipc.call("library.attachment.import", input, { requestId: "pdf" });
   assert.deepEqual(last(project), ["pdf", "LibraryAttachmentRegistered"]);
   assert.equal(record.citationId, "s");
   assert.equal(record.citationRevision, 1);
@@ -122,7 +124,7 @@ test("a PDF is stored only if its import is accepted, and a repeated request get
   assert.deepEqual(last(project), ["meanwhile", "CitationRevisionRecorded"]);
 });
 
-test("the other methods of attachments take both clients, and do not fall through to the citations", async t => {
+test("the other methods of attachments take both clients", async t => {
   const { ipc, ws, pdf, written } = await libraryHost(t);
   const input = { citationId: "s", expectedRevision: 1, file: pdf };
   const record = await ipc.call("library.attachment.import", input, { requestId: "pdf" });
@@ -137,17 +139,19 @@ test("the other methods of attachments take both clients, and do not fall throug
     assert.deepEqual(await call("library.attachment.verify", record), { ...record, verified: true }, name);
     const { bytes, total } = await call("library.attachment.open", record);
     assert.deepEqual([bytes, total], [fs.readFileSync(pdf, "base64"), record.size], name);
-    for (const method of ["library.attachment.open", "library.attachment.nope", "library.attachment."])
-      assert.deepEqual(await refused(method), unknown, `${method} ${name}`);
-    // Also with the params that decide between the rules below.
-    assert.deepEqual(await refused("library.attachment.nope", { manuscriptId: "m", limit: 1 }), unknown, name);
-    const action = ["SERVICE_ERROR", "Unknown attachment action"];
-    assert.deepEqual(await refused("library.attachment.nope", record), action, name);
+    const other = { ...record, pdfDigest: "0".repeat(64) };
+    for (const method of ["library.attachment.open", "library.attachment.verify"])
+      assert.deepEqual(await refused(method, other), unknown, `${method} ${name}`);
+    for (const method of ["library.attachment.nope", "library.attachment.", "library.search.more", "citation.nope"])
+      for (const params of [{}, record, { manuscriptId: "m", limit: 1 }]) {
+        const unsupported = ["INVALID_REQUEST", `Unsupported host method: ${method}`];
+        assert.deepEqual(await refused(method, params), unsupported, `${method} ${name}`);
+      }
   }
   assert.deepEqual(written(), before);
 });
 
-test("library.search: a limit gives a page, and is checked before the project", async t => {
+test("library.search: a limit gives a page", async t => {
   const { ipc, ws, add, written } = await libraryHost(t);
   await add("other");
   const before = written();
@@ -173,32 +177,28 @@ test("library.search: a limit gives a page, and is checked before the project", 
     assert.equal((await call("library.search", { search: " ", limit: 1, offset: 1 })).offset, 1, name);
 
     for (const [params, message] of [
-      [{ limit: 0 }, /^limit: /],
-      [{ limit: null }, /^limit: /],
-      [{ limit: 101 }, /^limit: /],
-      [{ limit: 1, search: 1 }, /^search: /],
+      [{ limit: 0 }, /^limit /],
+      [{ limit: null }, /^limit /],
+      [{ limit: 101 }, /^limit /],
+      [{ limit: 1, search: 1 }, /^search /],
       [{ limit: 1, more: 1 }, /more/],
-    ] as const)
-      for (const meta of [{}, closed]) {
-        const [code, text] = await refused("library.search", params, meta);
-        assert.equal(code, "INVALID_REQUEST", name);
-        assert.match(text, message, name);
-      }
-    for (const params of [{}, { limit: 1 }])
+    ] as const) {
+      const [code, text] = await refused("library.search", params);
+      assert.equal(code, "INVALID_REQUEST", name);
+      assert.match(text, message, name);
+    }
+    for (const params of [{}, { limit: 1 }, { limit: 0 }])
       assert.equal((await refused("library.search", params, closed))[0], "PROJECT_NOT_OPEN", name);
 
-    // Only this name has pages: another one below `library.` has the answer of the documents.
-    assert.equal((await refused("library.search.more", { limit: 0 }))[0], "SERVICE_ERROR", name);
-
-    // A page does not look at the request ID; the search without a limit does.
+    // It only reads, so the request ID of another request does not matter.
     const meta = { requestId: "create-s" };
     assert.deepEqual(await call("library.search", { search: "paper s", limit: 1 }, meta), found, name);
-    assert.deepEqual(await refused("library.search", {}, meta), ["REQUEST_ID_REUSED", "Different request"], name);
+    assert.deepEqual(await call("library.search", {}, meta), all, name);
   }
   assert.deepEqual(written(), before);
 });
 
-test("citation.verify: params, project, revision, registry, revision again; it writes nothing", async t => {
+test("citation.verify: project, params, revision, registry, revision again; it writes nothing", async t => {
   const { ipc, ws, written } = await libraryHost(t);
   const asked: string[] = [];
   let answer = async () => {};
@@ -211,13 +211,11 @@ test("citation.verify: params, project, revision, registry, revision again; it w
   const changed = ["INVALID_REQUEST", "Citation revision changed"];
   const before = written();
   for (const { name, call, refused } of [ipc, ws]) {
-    for (const meta of [{}, closed]) {
-      const [code, message] = await refused("citation.verify", { ...input, provider: "none" }, meta);
-      assert.equal(code, "INVALID_REQUEST", name);
-      assert.match(message, /^provider: /, name);
-      assert.match((await refused("citation.verify", { ...input, more: 1 }, meta))[1], /more/, name);
-    }
-    assert.equal((await refused("citation.verify", input, closed))[0], "PROJECT_NOT_OPEN", name);
+    const provider = ["INVALID_REQUEST", "provider must be Crossref, DataCite or arXiv"];
+    assert.deepEqual(await refused("citation.verify", { ...input, provider: "none" }), provider, name);
+    assert.match((await refused("citation.verify", { ...input, more: 1 }))[1], /more/, name);
+    for (const params of [input, {}])
+      assert.equal((await refused("citation.verify", params, closed))[0], "PROJECT_NOT_OPEN", name);
     const missing = ["INVALID_REQUEST", "Missing source"];
     assert.deepEqual(await refused("citation.verify", { ...input, citationId: "none" }), missing, name);
     assert.deepEqual(await refused("citation.verify", { ...input, expectedRevision: 2 }), changed, name);
@@ -253,10 +251,6 @@ test("citations take both clients; a change needs a request ID, which gets into 
       conflict,
       name,
     );
-    assert.deepEqual(await refused("citation.nope", input, { requestId: name }), [
-      "INVALID_REQUEST",
-      "Invalid source action",
-    ]);
     assert.deepEqual(written(), before, name);
 
     // The ID in `meta` counts, not the one in the params.
@@ -270,13 +264,14 @@ test("citations take both clients; a change needs a request ID, which gets into 
     assert.deepEqual(await call("citation.get", input), created, name);
     assert.equal(project.events.length, events, name);
 
-    const reading = { ...input, expectedRevision: 1, locator: "p. 5", requestId: `${name}, read` };
+    const { citationId } = input;
+    const reading = { citationId, expectedRevision: 1, locator: "p. 5", requestId: `${name}, read` };
     await call("citation.confirmReading", reading);
     assert.deepEqual(last(project), [`${name}, read`, "CitationReadingConfirmed"]);
   }
 });
 
-test("Zotero answers only over IPC, also for an unknown method; only its status and its key need no project", async t => {
+test("Zotero answers only over IPC; only its status and its key need no project", async t => {
   const { ipc, ws, project, projectId, written } = await dataHost(t);
   const calls: unknown[][] = [];
   for (const name of ["status", "connect"] as const)
@@ -290,42 +285,48 @@ test("Zotero answers only over IPC, also for an unknown method; only its status 
   });
   const before = written();
   const local = ["UNAUTHORIZED", "Trusted local connection required"];
-  const methods = ["zotero.status", "zotero.connect", "zotero.search", "zotero.sync.apply", "zotero.nope", "zotero."];
+  const methods = ["zotero.status", "zotero.connect", "zotero.search", "zotero.sync.apply"];
   for (const method of methods)
     for (const meta of [{}, closed]) assert.deepEqual(await ws.refused(method, { key: "k" }, meta), local, method);
   assert.deepEqual(calls, []);
 
   assert.deepEqual(await ipc.call("zotero.status", { key: "k" }, closed), { called: "status" });
-  assert.deepEqual(await ipc.call("zotero.connect", { key: "k", more: 1 }, closed), { called: "connect" });
-  assert.deepEqual(calls.splice(0), [["status"], ["connect", "k"]]);
-  for (const method of ["zotero.search", "zotero.status.more", "zotero.nope", "zotero."]) {
+  const key = "k".repeat(16);
+  assert.deepEqual(await ipc.call("zotero.connect", { key, more: 1 }, closed), { called: "connect" });
+  assert.deepEqual(calls.splice(0), [["status"], ["connect", key]]);
+  // A search has no use for a request ID; a change gets that of `meta` before that of the params.
+  const connection = { channel: "desktop", library: "users/0" };
+  const plan = { planId: "00000000-0000-4000-8000-000000000000" };
+  for (const [method, params, changes] of [
+    ["zotero.search", { connection }, false],
+    ["zotero.sync.apply", plan, true],
+    ["zotero.sync.cancel", plan, true],
+    ["zotero.sync.receipt", plan, false],
+  ] as const) {
     assert.equal((await ipc.refused(method, {}, closed))[0], "PROJECT_NOT_OPEN", method);
-    // The params as they came, and the request ID of `meta` before that of the params.
-    const params = { manuscriptId: "m", requestId: "a" };
-    assert.deepEqual(await ipc.call(method, params, { requestId: "b" }), { called: "rpc" }, method);
-    await ipc.call(method, { projectId, requestId: "a" }, { projectId: undefined });
-    await ipc.call(method);
+    const sent = { ...params, requestId: "a" };
+    assert.deepEqual(await ipc.call(method, sent, { requestId: "b" }), { called: "rpc" }, method);
+    await ipc.call(method, { ...sent, projectId }, { projectId: undefined });
+    await ipc.call(method, { ...params, requestId: "" });
+    await ipc.call(method, params);
+    const ids = changes ? ["b", "a", undefined, undefined] : Array(4).fill(undefined);
     assert.deepEqual(
       calls.splice(0),
-      [
-        [true, method, params, "b"],
-        [true, method, { projectId, requestId: "a" }, "a"],
-        [true, method, {}, undefined],
-      ],
+      ids.map(id => [true, method, params, id]),
       method,
     );
   }
 
   // The real one refuses these before it asks Zotero.
   rpc.mock.restore();
-  const planId = "00000000-0000-4000-8000-000000000000";
+  const { planId } = plan;
   for (const method of ["zotero.sync.apply", "zotero.sync.cancel"]) {
     assert.deepEqual(await ipc.refused(method, { planId }), ["SERVICE_ERROR", "Missing Zotero request ID"], method);
     const expired = ["SERVICE_ERROR", "Expired Zotero plan"];
     assert.deepEqual(await ipc.refused(method, { planId }, { requestId: "z" }), expired, method);
   }
   assert.equal(await ipc.call("zotero.sync.receipt", { planId }), null);
-  for (const method of ["zotero", "Zotero.status", "my.zotero.status"])
+  for (const method of ["zotero", "zotero.", "zotero.nope", "zotero.status.more", "Zotero.status", "my.zotero.status"])
     for (const { refused } of [ipc, ws])
       assert.deepEqual(await refused(method), ["INVALID_REQUEST", `Unsupported host method: ${method}`]);
   assert.deepEqual(written(), before);

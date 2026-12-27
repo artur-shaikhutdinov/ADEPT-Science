@@ -1,22 +1,11 @@
 import { z } from "zod";
 import { canonical, digest } from "../../../packages/contracts/src/index.ts";
-import { logical } from "../../../packages/contracts/src/paper.ts";
+import type { materialInput } from "../../../packages/contracts/src/zoteroInput.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { paperRpc } from "./paper.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
 
-const key = z.string().regex(/^[A-Z0-9]{8}$/);
 const content = z.string().max(128000);
-export const materialInput = z.strictObject({
-  kind: z.enum(["note", "annotation"]),
-  parent: key,
-  key: key.optional(),
-  direction: z.enum(["send", "import"]),
-  citationId: logical,
-  text: content.optional(),
-  expectedVersion: z.number().int().nonnegative().optional(),
-  server: z.string().optional(),
-});
 type Input = z.infer<typeof materialInput>;
 
 // Treat the complete source markup as data. Only a new, explicitly reviewed

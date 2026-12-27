@@ -2,7 +2,7 @@ import { ZoteroChanges, syncScope } from "./zoteroChanges.ts";
 import { DatabaseSync } from "node:sqlite";
 import { findCitation } from "./librarySearch.ts";
 import { citationPatch, mergeCitation, type SyncBase } from "./zoteroMerge.ts";
-import { materialInput, materialChange, registerMaterial } from "./zoteroMaterials.ts";
+import { materialChange, registerMaterial } from "./zoteroMaterials.ts";
 import { importPdf } from "./libraryFiles.ts";
 import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -15,6 +15,14 @@ import type { KeychainBackend } from "../../../packages/harness/src/keychain.ts"
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { digest, canonical } from "../../../packages/contracts/src/index.ts";
 import { sourceInput, logical } from "../../../packages/contracts/src/paper.ts";
+import {
+  citationPreview,
+  collectionPreview,
+  materialPreview,
+  zoteroConnection as config,
+  zoteroKey,
+  type ZoteroConnection as Connection,
+} from "../../../packages/contracts/src/zoteroInput.ts";
 import { paperRpc } from "./paper.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
 
@@ -24,11 +32,6 @@ type ZoteroObject = { key?: unknown; version?: unknown; data: Record<string, unk
 // A creator of a Zotero item (`data.creators`).
 type ZoteroCreator = { creatorType?: unknown; name?: string; lastName?: string; firstName?: string };
 
-const config = z.strictObject({
-  channel: z.enum(["desktop", "web"]),
-  library: z.string().regex(/^(users|groups)\/[0-9]+$/),
-});
-
 function linkId(projectId: string, connection: Connection, server: string, citationId: string, key: string) {
   return digest(canonical([projectId, connection, server, citationId, key]));
 }
@@ -36,25 +39,8 @@ function newObjectKey() {
   const alphabet = "23456789BCDFGHJKLMNPQRSTVWXYZ";
   return Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join("");
 }
-const objectKey = z.string().regex(/^[A-Z0-9]{8}$/);
-const preview = z.union([
-  materialInput.extend({ connection: config }),
-  z.strictObject({
-    connection: config,
-    kind: z.literal("collection"),
-    direction: z.literal("send"),
-    key: objectKey.optional(),
-    name: z.string().trim().min(1).max(256),
-  }),
-  z.strictObject({
-    connection: config,
-    key: objectKey.optional(),
-    collection: objectKey.optional(),
-    citationId: logical,
-    direction: z.enum(["import", "send"]),
-  }),
-]);
-type Connection = z.infer<typeof config>;
+const objectKey = zoteroKey("key");
+const preview = z.union([materialPreview, collectionPreview, citationPreview]);
 type Plan = {
   input: z.infer<typeof preview>;
   projectId: string;
