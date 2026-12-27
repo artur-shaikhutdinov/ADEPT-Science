@@ -27,6 +27,7 @@ import {
 import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import type { Locale, Translate } from "./i18n/index.ts";
+import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
 import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
@@ -108,7 +109,7 @@ const linkIn = (failure: { code: string; details?: unknown }): string | null =>
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 const { change: changeProject } = useProjectData.getState();
-const { updateThreadItemsById: changeThreadItems } = useAppStore.getState();
+const { setBusy, updateThreadItemsById: changeThreadItems } = useAppStore.getState();
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -192,34 +193,12 @@ function AppInner() {
   const [connectionError, setConnectionError] = React.useState("");
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
-  const [alertBanner, setAlertBanner] = React.useState<{ projectId: string | null; text: string } | null>(null);
-  const [noticeBanner, setNoticeBanner] = React.useState<{
-    projectId: string | null;
-    text: string;
-    /** UX-01 (#80): one optional button, e.g. to open a sample that became ready in the background. */
-    action?: { label: string; testId: string; run: () => void };
-  } | null>(null);
-  const [busy, setBusy] = React.useState(false);
+  const { alert, notice } = useBanners();
+  const busy = useAppStore(s => s.busy);
   // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
   const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
   const sampleOpeningRef = React.useRef(false);
   const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
-
-  const setAlert = React.useCallback((text: string, pid?: string | null) => {
-    if (!text) {
-      setAlertBanner(null);
-    } else {
-      setAlertBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
-    }
-  }, []);
-
-  const setNotice = React.useCallback((text: string, pid?: string | null) => {
-    if (!text) {
-      setNoticeBanner(null);
-    } else {
-      setNoticeBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
-    }
-  }, []);
 
   const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
   // FUN-03: host recents, the startup restore report and registry problems, from host.projects.list.
@@ -370,10 +349,7 @@ function AppInner() {
   decisionHoldRef.current ??= new DecisionHold(entry => {
     // Fail closed: a held decision only ever commits for the project that is still open.
     if (entry.projectId !== openProjectId()) {
-      setNoticeBanner({
-        projectId: null,
-        text: t("decision.droppedNotActive", { candidate: entry.candidate }),
-      });
+      setNotice(t("decision.droppedNotActive", { candidate: entry.candidate }), null);
       return;
     }
     void reviewSenderRef.current!.submit(entry, false);
@@ -705,10 +681,7 @@ function AppInner() {
     const dropped = targetProjectId === null ? hold.undo() : hold.dropUnlessProject(targetProjectId);
     if (dropped) {
       // Not tied to a project, so it stays visible while the switch is still loading and after it.
-      setNoticeBanner({
-        projectId: null,
-        text: t("decision.droppedOnSwitch", { candidate: dropped.candidate }),
-      });
+      setNotice(t("decision.droppedOnSwitch", { candidate: dropped.candidate }), null);
     }
   }, []);
 
@@ -821,8 +794,7 @@ function AppInner() {
       // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
       if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
       selectionRef.current.invalidateProject(projectId);
-      setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
-      setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
+      dropOtherBanners(projectId);
 
       const after = useProjectData.getState().of(projectId).sequence;
       const sub = await client.request(
@@ -861,7 +833,7 @@ function AppInner() {
         refreshOutbox(projectId),
       ]);
     },
-    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
+    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, settleTurns, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -878,7 +850,7 @@ function AppInner() {
         setAlert((err as Error).message);
       }
     },
-    [subscribeToProject, setAlert],
+    [subscribeToProject],
   );
 
   const showThread = (projectId: string, threadId: string): boolean => {
@@ -1907,7 +1879,7 @@ function AppInner() {
     if (hold?.current?.entry.projectId === projectId) {
       const candidate = hold.current.entry.candidate;
       hold.undo();
-      setNoticeBanner({ projectId: null, text: t("decision.droppedNotActive", { candidate }) });
+      setNotice(t("decision.droppedNotActive", { candidate }), null);
     }
     useAppStore.getState().setProjectStreamIds(projectId, []);
     useProjectData.getState().forgetProject(projectId);
@@ -2169,16 +2141,12 @@ function AppInner() {
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
         await loadProjectList(client);
-        setNoticeBanner({
-          projectId: null,
-          text: t("welcome.sampleReadyBackground"),
-          action: {
-            label: t("welcome.sampleOpenNow"),
-            testId: "notice-open-sample",
-            run: () => {
-              setNotice("");
-              void selectProject(opened.projectId);
-            },
+        setNotice(t("welcome.sampleReadyBackground"), null, {
+          label: t("welcome.sampleOpenNow"),
+          testId: "notice-open-sample",
+          run: () => {
+            setNotice("");
+            void selectProject(opened.projectId);
           },
         });
         return;
@@ -2492,9 +2460,9 @@ function AppInner() {
             onOpenPalette={() => setPaletteOpen(true)}
           />
 
-          {alertBanner && (!alertBanner.projectId || alertBanner.projectId === activeProjectId) && (
+          {isShown(alert, activeProjectId) && (
             <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }}>
-              <span>{alertBanner.text}</span>
+              <span>{alert.text}</span>
               <button
                 type="button"
                 className="ghost"
@@ -2567,12 +2535,12 @@ function AppInner() {
               {t("restore.registryError", { error: registryError })}
             </div>
           )}
-          {noticeBanner && (!noticeBanner.projectId || noticeBanner.projectId === activeProjectId) && (
+          {isShown(notice, activeProjectId) && (
             <div role="status" className="banner status" style={{ margin: "6px 12px 0" }}>
-              <span>{noticeBanner.text}</span>
-              {noticeBanner.action && (
-                <button type="button" onClick={noticeBanner.action.run} data-testid={noticeBanner.action.testId}>
-                  {noticeBanner.action.label}
+              <span>{notice.text}</span>
+              {notice.action && (
+                <button type="button" onClick={notice.action.run} data-testid={notice.action.testId}>
+                  {notice.action.label}
                 </button>
               )}
               <button
