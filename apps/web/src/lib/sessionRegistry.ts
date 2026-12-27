@@ -68,19 +68,24 @@ export class ThreadSessionRegistry {
 
   /**
    * The host may have lowered a session since it was filed here. File each session of the thread under the mode that the
-   * host reports. A session that is already filed under that mode keeps its place.
+   * host reports. A session that is already filed under that mode keeps its place. One that is not live any more, for
+   * example because its agent has ended, is forgotten: the next message starts another.
    */
   refileThread(
     projectId: string,
     threadId: string,
-    sessions: ReadonlyArray<{ sessionId: string; permissionMode: PermissionMode }>,
+    sessions: ReadonlyArray<{ sessionId: string; permissionMode: PermissionMode; live?: boolean }>,
   ): void {
     const prefix = `${projectId}::${threadId}::`;
-    const modes = new Map(sessions.map(s => [s.sessionId, s.permissionMode]));
+    const known = new Map(sessions.map(s => [s.sessionId, s]));
     for (const [key, sid] of [...this.sessionByKey]) {
-      const mode = modes.get(sid);
-      if (!mode || !key.startsWith(prefix)) continue;
-      const actual = key.slice(0, key.lastIndexOf("::") + 2) + mode;
+      const session = known.get(sid);
+      if (!session || !key.startsWith(prefix)) continue;
+      if (session.live === false) {
+        this.sessionByKey.delete(key);
+        continue;
+      }
+      const actual = key.slice(0, key.lastIndexOf("::") + 2) + session.permissionMode;
       if (actual === key) continue;
       this.sessionByKey.delete(key);
       if (!this.sessionByKey.has(actual)) this.sessionByKey.set(actual, sid);

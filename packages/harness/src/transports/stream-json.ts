@@ -151,7 +151,14 @@ export class StreamJsonTransport implements HarnessTransportHandle {
       messageError ||= error.message;
     });
 
-    const [code] = (await once(child, "close")) as [number | null];
+    let code: number | null = null;
+    try {
+      [code] = (await once(child, "close")) as [number | null];
+    } catch (err) {
+      // It could not be started, for example because it was removed since the session began.
+      messageError = `The agent could not be started: ${(err as Error).message}`;
+      stderrText = messageError;
+    }
     this.activeChild = null;
     const outcome = mismatchError
       ? "failed"

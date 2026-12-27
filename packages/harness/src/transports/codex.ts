@@ -11,6 +11,7 @@ import {
   canonicalModelMatches,
   spawnHarnessProcess,
   stopHarnessProcess,
+  watchAgent,
   type HarnessTransportHandle,
   type TransportStartOptions,
   type TransportStartResult,
@@ -104,6 +105,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
   private activeRemoteTurnId = "";
   private nextId = 0;
   private pending: PendingRequests = new Map();
+  private whyGone: () => Error | null = () => null;
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
   private activeError = "";
@@ -144,9 +146,16 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     else console.error("Codex: " + error.message);
   }
 
+  get gone(): Error | null {
+    return this.whyGone();
+  }
+
   private request(method: string, params: unknown): Promise<unknown> {
     const id = ++this.nextId;
     return new Promise<unknown>((ok, fail) => {
+      // Nobody would answer it.
+      const { gone } = this;
+      if (gone) return fail(gone);
       this.pending.set(id, { ok, fail });
       this.send({ id, method, params });
     });
@@ -166,9 +175,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
       this.pending.clear();
       this.turnFinish?.reject(err);
     };
-    child.on("error", abortAll);
-    child.on("close", () => abortAll(Error("Codex app-server transport closed")));
-    child.stdin?.on("error", abortAll);
+    this.whyGone = watchAgent(child, "Codex app-server transport closed", abortAll);
     child.stderr?.resume();
 
     const handle = (raw: unknown) => {

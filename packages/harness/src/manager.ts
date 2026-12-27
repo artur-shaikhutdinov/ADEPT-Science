@@ -780,7 +780,8 @@ export class HarnessManager {
     return [...this.project.sessions.values()].map(s => ({
       ...s,
       permissionMode: this.currentMode(s),
-      live: this.sessions.has(s.sessionId),
+      // One that is being closed takes no more turns.
+      live: Boolean(this.sessions.get(s.sessionId) && !this.sessions.get(s.sessionId)!.closing),
       activeTurnId: this.sessions.get(s.sessionId)?.activeTurnId ?? null,
     }));
   }
@@ -1625,7 +1626,12 @@ export class HarnessManager {
   }
 
   private drainQueue(live: LiveSession) {
-    if (live.steering || live.activeTurnId || live.turnQueue.length === 0) return;
+    if (live.steering || live.activeTurnId) return;
+    if (live.turnQueue.length === 0) {
+      // Not before: each message that waited has failed with the reason in the chat. A client starts another session.
+      if (live.transport.gone) void this.closeSession(live.sessionId).catch(() => {});
+      return;
+    }
     const policy = this.getPolicy ? this.getPolicy() : null;
     if (policy && PERMISSION_RANK[live.permissionMode] > PERMISSION_RANK[policy.maxPermissionCeiling]) {
       this.lowerSession(live, policy.maxPermissionCeiling);

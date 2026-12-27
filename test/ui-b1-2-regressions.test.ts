@@ -209,3 +209,19 @@ test("a session that the host lowered is filed under the mode it really has", ()
   reg.refileThread("projA", "t3", sessions);
   assert.equal(reg.getSession(key("t3", "", "auto")), "unknown to the host");
 });
+
+test("a session that is not live any more is forgotten, so the next message starts another", () => {
+  const reg = new ThreadSessionRegistry();
+  const key = (thread: string) => makeSessionKey("projA", thread, "codex", "", "supervised");
+  for (const id of ["live", "ended"]) reg.setSession(key(id), id);
+  reg.setSession(key("other"), "ended");
+  const sessions = ["live", "ended"].map(id => ({
+    sessionId: id,
+    permissionMode: "supervised" as const,
+    live: id === "live",
+  }));
+  for (const thread of ["live", "ended"]) reg.refileThread("projA", thread, sessions);
+  assert.equal(reg.getSession(key("live")), "live");
+  assert.equal(reg.getSession(key("ended")), undefined);
+  assert.equal(reg.getSession(key("other")), "ended", "another thread is not touched");
+});

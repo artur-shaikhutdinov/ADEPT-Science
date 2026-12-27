@@ -11,6 +11,7 @@ import {
   canonicalModelMatches,
   spawnHarnessProcess,
   stopHarnessProcess,
+  watchAgent,
   type AgentDecision,
   type HarnessTransportHandle,
   type TransportStartOptions,
@@ -88,6 +89,7 @@ export class AcpTransport implements HarnessTransportHandle {
   private remoteSessionId = "";
   private nextId = 0;
   private pending: PendingRequests = new Map();
+  private whyGone: () => Error | null = () => null;
   private activeTurn: TurnRunOptions | null = null;
   private activeText = "";
   private activeUsage: TokenUsage | undefined;
@@ -142,9 +144,16 @@ export class AcpTransport implements HarnessTransportHandle {
     return facts;
   }
 
+  get gone(): Error | null {
+    return this.whyGone();
+  }
+
   private request(method: string, params: unknown): Promise<unknown> {
     const id = ++this.nextId;
     return new Promise<unknown>((ok, fail) => {
+      // Nobody would answer it.
+      const { gone } = this;
+      if (gone) return fail(gone);
       this.pending.set(id, { ok, fail });
       this.send({ id, method, params });
     });
@@ -163,9 +172,7 @@ export class AcpTransport implements HarnessTransportHandle {
       for (const p of this.pending.values()) p.fail(err);
       this.pending.clear();
     };
-    child.on("error", abortAll);
-    child.on("close", () => abortAll(Error("ACP agent transport closed")));
-    child.stdin?.on("error", abortAll);
+    this.whyGone = watchAgent(child, "ACP agent transport closed", abortAll);
     child.stderr?.resume();
 
     const handle = (raw: unknown) => {
