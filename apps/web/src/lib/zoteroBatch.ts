@@ -1,26 +1,31 @@
 import type { FailureCode, ZoteroUncertain, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
-import type { ZoteroRecordChanged } from "../../../../packages/contracts/src/rpc.ts";
+import type {
+  ZoteroPlan,
+  ZoteroRecord,
+  ZoteroRecordChanged,
+  ZoteroSyncResult,
+} from "../../../../packages/contracts/src/rpc.ts";
 import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
+import type { LibraryParams, LibraryResult, ZoteroAction } from "./desktopLibrary.ts";
+import type { Params } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 
-export type ZoteroRow = {
-  key: string;
-  title: string;
-  version: number;
-  citationId?: string;
-  server: string;
-};
 export type BatchItem = {
-  source: ZoteroRow;
+  source: ZoteroRecord;
   direction: "send" | "import";
-  plan?: any;
+  plan?: ZoteroPlan;
   decision?: boolean;
   error?: string;
   applied?: string;
   uncertain?: boolean;
 };
-export type LibraryCall = (action: string, params: object) => Promise<any>;
+/** The library that the user has chosen. The host checks the ID that they have typed. */
+export type ZoteroConnection = Params<"zotero.search">["connection"];
+export type LibraryCall = <A extends ZoteroAction>(action: A, params: LibraryParams<A>) => Promise<LibraryResult<A>>;
 type Changed = (row: BatchItem) => void;
+/** What a message calls something that an exchange has saved: a source has its own key, all else the one in Zotero. */
+export const savedKey = (saved: ZoteroSyncResult) => ("citeKey" in saved ? saved.citeKey : saved.key);
 const codeOf = (e: unknown) => (e instanceof ClientRpcError ? e.failure.code : undefined);
 
 /** The codes with which `zotero.sync.apply` says that it has written nothing (see the RPC method map). */
@@ -73,12 +78,10 @@ export function inWords(t: Translate, e: unknown): unknown {
   return new ClientRpcError({ ...(e as ClientRpcError).failure, message: t(text) });
 }
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
 // Previews never imply permission to apply, including for non-conflicting rows.
 export async function previewBatch(
   call: LibraryCall,
-  connection: object,
+  connection: ZoteroConnection,
   rows: BatchItem[],
   changed: Changed,
   signal: AbortSignal,
@@ -100,7 +103,7 @@ export async function previewBatch(
       }
       changed({ source, direction, plan });
     } catch (e) {
-      changed({ source, direction, error: message(e) });
+      changed({ source, direction, error: errorText(e) });
     }
   }
 }
@@ -122,12 +125,12 @@ export async function applyBatch(
     try {
       const result = await call("sync.apply", { planId, resolveConflicts: !!conflicts?.length });
       pending(null);
-      changed({ ...row, decision: false, applied: result.citeKey || result.key });
+      changed({ ...row, decision: false, applied: savedKey(result) });
     } catch (e) {
       // An earlier write of this source can be the one that is open. Then this plan has written nothing.
       const open = nothingWritten(e) ? null : (planToCheck(e) ?? planId);
       if (open !== planId) pending(open);
-      changed({ ...row, decision: false, error: message(e), uncertain: open === planId });
+      changed({ ...row, decision: false, error: errorText(e), uncertain: open === planId });
       if (open || STOPS_BATCH.has(codeOf(e))) break;
     }
   }

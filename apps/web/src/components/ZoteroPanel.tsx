@@ -1,9 +1,19 @@
 import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
-import { changedRecord, inWords, nothingWritten, planToCheck, type ZoteroRow } from "../lib/zoteroBatch.ts";
-import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
+import {
+  changedRecord,
+  inWords,
+  nothingWritten,
+  planToCheck,
+  savedKey,
+  type LibraryCall,
+  type ZoteroConnection,
+} from "../lib/zoteroBatch.ts";
+import { ZoteroMaterials, type ShownPlan } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
+import type { RpcResultOf, ZoteroRecord } from "../../../../packages/contracts/src/index.ts";
 import type { Translate } from "../i18n/index.ts";
+import { errorText } from "../lib/errorText.ts";
 import { citationField } from "../lib/paperLabels.ts";
 type Source = {
   revision: number;
@@ -11,7 +21,7 @@ type Source = {
   title: string;
   citeKey: string;
 };
-type Result = { citationId?: string; key: string; title: string; version: number };
+
 type Props = {
   projectId: string;
   t: Translate;
@@ -30,9 +40,9 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     localStorage.setItem(pendingKey, planId);
     setPending(planId);
   }
-  const [channel, choose] = useState("desktop"),
+  const [channel, choose] = useState<ZoteroConnection["channel"]>("desktop"),
     [library, scope] = useState("users/0");
-  const [collections, setCollections] = useState<Result[]>([]),
+  const [collections, setCollections] = useState<Pick<ZoteroRecord, "key" | "title">[]>([]),
     [collection, setCollection] = useState(""),
     [name, setName] = useState("");
   const [batch, group] = useState(false);
@@ -59,17 +69,17 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
       page(start);
       notify(data.length ? start + 1 + "–" + (start + data.length) : t("zotero.noResults"));
     });
-  const [records, list] = useState<ZoteroRow[]>([]),
+  const [records, list] = useState<ZoteroRecord[]>([]),
     [key, select] = useState(""),
     [query, search] = useState("");
-  const [files, setFiles] = useState<(Result & { server: string })[]>([]);
+  const [files, setFiles] = useState<RpcResultOf<"zotero.pdf.list">>([]);
   const [resolved, resolve] = useState("");
   const [current, pick] = useState(""),
-    [plan, show] = useState<any>(),
+    [plan, show] = useState<ShownPlan | null>(null),
     [error, fail] = useState(""),
     [busy, lock] = useState(false),
     [notice, notify] = useState("");
-  const call = (method: string, params = {}) =>
+  const call: LibraryCall = (method, params) =>
     desktopLibrary(projectId, method, params).catch(e => {
       throw inWords(t, e);
     });
@@ -94,11 +104,11 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     notify("");
     try {
       await fn();
-    } catch (e: any) {
+    } catch (e) {
       const open = planToCheck(e);
       if (open) keepPending(open);
       if (changedRecord(e)) clearPending();
-      fail(e.message);
+      fail(errorText(e));
     } finally {
       lock(false);
     }
@@ -129,7 +139,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                     notify(t("zotero.noReceipt"));
                     return;
                   }
-                  if (result.written === false) {
+                  if ("written" in result) {
                     clearPending();
                     notify(t("zotero.notWritten"));
                     return;
@@ -137,9 +147,9 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                   await reload();
                   clearPending();
                   notify(
-                    result.reconciled
+                    "reconciled" in result
                       ? t("zotero.readbackMatched") + " · " + result.key
-                      : t("zotero.confirmed") + " · " + (result.key || result.citeKey),
+                      : t("zotero.confirmed") + " · " + savedKey(result),
                   );
                 })
               }
@@ -160,7 +170,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
           value={channel}
           onChange={e => {
             reset();
-            choose(e.target.value);
+            choose(e.target.value === "desktop" ? "desktop" : "web");
             scope(e.target.value === "desktop" ? "users/0" : "");
           }}
         >
@@ -189,7 +199,9 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                 const result = await call("connect", { key });
                 reset();
                 scope("users/" + result.userID);
-                notify(result.access?.user?.write ? t("zotero.writeAccess") : t("zotero.checkWriteAccess"));
+                // The answer of the web service of Zotero.
+                const access = result.access as { user?: { write?: boolean } } | undefined;
+                notify(access?.user?.write ? t("zotero.writeAccess") : t("zotero.checkWriteAccess"));
               });
             }}
           >
@@ -208,7 +220,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
           <button
             onClick={() =>
               run(async () => {
-                const status = await call("status");
+                const status = await call("status", {});
                 notify(status.available ? "Zotero API v" + status.version : t("zotero.apiUnavailable"));
               })
             }
@@ -485,22 +497,17 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                       planId: plan.planId,
                       resolveConflicts: resolved === plan.planId,
                     });
+                    const saved = savedKey(result);
                     clearPending();
                     if (plan.kind === "annotation" || plan.kind === "note") {
-                      notify(t("common.saved") + " · " + result.key);
+                      notify(t("common.saved") + " · " + saved);
                       return;
                     }
                     if (plan.kind === "collection") {
-                      setCollections(old => [
-                        ...old.filter(x => x.key !== result.key),
-                        {
-                          key: result.key,
-                          title: plan.change.name,
-                          version: result.version,
-                        },
-                      ]);
-                      setCollection(result.key);
-                      setName(plan.change.name);
+                      const title = String(plan.change.name);
+                      setCollections(old => [...old.filter(x => x.key !== saved), { key: saved, title }]);
+                      setCollection(saved);
+                      setName(title);
                     } else if (plan.direction === "send") {
                       setCollection("");
                       select("");
@@ -508,7 +515,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                     }
                     await reload();
                     if (changes && !plan.kind) await searchPage(0, true);
-                    notify(t("common.saved") + " · " + (result.key || result.citeKey));
+                    notify(t("common.saved") + " · " + saved);
                   } catch (e) {
                     // A rejected precondition is definitive. A lost response is not.
                     if (nothingWritten(e)) clearPending();

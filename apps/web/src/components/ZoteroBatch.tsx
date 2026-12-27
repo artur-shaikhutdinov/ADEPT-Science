@@ -1,14 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
-import { previewBatch, applyBatch, type BatchItem, type ZoteroRow, type LibraryCall } from "../lib/zoteroBatch.ts";
+import type { ZoteroPlan, ZoteroRecord } from "../../../../packages/contracts/src/index.ts";
+import {
+  previewBatch,
+  applyBatch,
+  type BatchItem,
+  type LibraryCall,
+  type ZoteroConnection,
+} from "../lib/zoteroBatch.ts";
 import type { Translate } from "../i18n/index.ts";
 import { citationField } from "../lib/paperLabels.ts";
 
 type Props = {
   reviewingChanges?: boolean;
-  records: ZoteroRow[];
+  records: ZoteroRecord[];
   t: Translate;
   call: LibraryCall;
-  connection: { channel: string; library: string };
+  connection: ZoteroConnection;
   pending: (id: string | null) => void;
   blocked: boolean;
   run: (fn: () => Promise<void>) => Promise<void>;
@@ -52,7 +59,7 @@ export function ZoteroBatch({
     });
   const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   const count = rows.filter(x => x.decision).length;
-  const fields = (plan: any) =>
+  const fields = (plan: ZoteroPlan) =>
     Object.entries(plan.change).filter(([field, value]) => {
       const before = plan.before?.[field];
       return before !== value && Boolean(before || value);
@@ -152,12 +159,12 @@ export function ZoteroBatch({
                   {!fields(row.plan).length && <p>{t("zotero.noChanges")}</p>}
                   <dl>
                     {fields(row.plan).map(([field, value]) => {
-                      const before = row.plan.before?.[field];
+                      const before = row.plan?.before?.[field];
                       return (
                         <React.Fragment key={field}>
                           <dt title={field}>{citationField(t, field)}</dt>
                           <dd>
-                            {before && (
+                            {Boolean(before) && (
                               <>
                                 <del>{String(before)}</del> →{" "}
                               </>

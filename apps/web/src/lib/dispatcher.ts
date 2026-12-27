@@ -5,7 +5,8 @@ import { logError } from "./logError.ts";
 type Client = Pick<WsTransportClient, "request">;
 
 type WithoutProject<P> = P extends unknown ? Omit<P, "projectId"> : never;
-type Params<M extends RpcMethod> = WithoutProject<NonNullable<RpcRequestArgs<M>[0]>>;
+/** What a method takes, without the project. */
+export type Params<M extends RpcMethod> = WithoutProject<NonNullable<RpcRequestArgs<M>[0]>>;
 type Meta = Omit<RpcMeta, "projectId">;
 
 /** Sends a request of the method map. The params never name the project: the command knows it. */
@@ -40,6 +41,15 @@ const sender =
     // The compiler cannot compare the two argument lists for a method that is not known yet.
     const args = [params ?? {}, project ? { ...meta, ...project } : meta] as RpcRequestArgs<typeof method>;
     return client.request(method, ...args);
+  };
+
+/** For a view that reads and writes in one project itself. Every request has an ID of its own. */
+export const requestsOf =
+  (client: Client, projectId: string): Send =>
+  (method, ...[params, meta]) => {
+    // As in `sender`.
+    const args = [params ?? {}, { requestId: crypto.randomUUID(), ...meta, projectId }];
+    return client.request(method, ...(args as RpcRequestArgs<typeof method>));
   };
 
 /**

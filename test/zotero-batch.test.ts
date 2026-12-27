@@ -9,6 +9,7 @@ import {
   planToCheck,
   previewBatch,
   type BatchItem,
+  type LibraryCall,
 } from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import type { FailureCode } from "../packages/contracts/src/index.ts";
@@ -17,6 +18,9 @@ import type { FailureCode } from "../packages/contracts/src/index.ts";
 const failure = (code: FailureCode, message = "Text", details?: object) =>
   new ClientRpcError({ version: 1, code, message, ...(details ? { details } : {}) });
 
+/** What the desktop app answers. A test gives only the fields that matter to it. */
+const host = (answer: (action: string, params: any) => Promise<object | undefined>) => answer as LibraryCall;
+const plan = (planId: string) => ({ planId, server: "local", before: null, change: {} });
 const entries = (): BatchItem[] =>
   ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD"].map((key, i) => ({
     source: { server: "local", version: i + 1, title: "Fixture", key, citationId: "record" + i },
@@ -31,7 +35,7 @@ test("Zotero batch rejects changed instances, limits application to approved row
   };
   const signal = new AbortController().signal;
   await previewBatch(
-    async (method, p: any) => {
+    host(async (method, p) => {
       if (method === "sync.cancel") {
         cancel.push(p.planId);
         return;
@@ -45,8 +49,8 @@ test("Zotero batch rejects changed instances, limits application to approved row
         planId: String(i),
         conflicts: i === 3 ? ["title"] : [],
       };
-    },
-    {},
+    }),
+    { channel: "desktop", library: "users/0" },
     rows,
     update,
     signal,
@@ -56,13 +60,13 @@ test("Zotero batch rejects changed instances, limits application to approved row
   const sent: string[] = [];
   const apply = () =>
     applyBatch(
-      async (method, p: any) => {
+      host(async (method, p) => {
         assert.equal(method, "sync.apply");
         sent.push(p.planId);
         if (p.planId === "0") throw failure("REVIEW_CONFLICT");
         assert.equal(p.resolveConflicts, true);
         return { key: "DDDDDDDD" };
-      },
+      }),
       rows,
       id => pending.push(id),
       update,
@@ -79,7 +83,7 @@ test("Zotero batch rejects changed instances, limits application to approved row
 });
 
 test("Lost acknowledgement stops a Zotero batch and retains its receipt ID, cancellation stops between records", async () => {
-  const rows = entries().map((r, i) => ({ ...r, decision: true, plan: { planId: String(i) } }));
+  const rows = entries().map((r, i) => ({ ...r, decision: true, plan: plan(String(i)) }));
   const controller = new AbortController();
   const pending: (string | null)[] = [];
   const completed: BatchItem[] = [];
@@ -96,10 +100,10 @@ test("Lost acknowledgement stops a Zotero batch and retains its receipt ID, canc
   assert.equal(completed.length, 1);
   assert.equal(completed[0].uncertain, true);
   await applyBatch(
-    async () => {
+    host(async () => {
       controller.abort();
       return { key: "B" };
-    },
+    }),
     rows.slice(1),
     id => pending.push(id),
     item => completed.push(item),
@@ -114,16 +118,16 @@ test("the code of a failure says whether a Zotero batch goes on, stops, or has t
   const after = async (error: unknown) => {
     const rows = entries()
       .slice(0, 2)
-      .map((r, i) => ({ ...r, decision: true, plan: { planId: String(i) } }));
+      .map((r, i) => ({ ...r, decision: true, plan: plan(String(i)) }));
     let pending: string | null = null;
     const sent: string[] = [];
     const changed: BatchItem[] = [];
     await applyBatch(
-      async (_, p: any) => {
+      host(async (_, p) => {
         sent.push(p.planId);
         if (p.planId === "0") throw error;
         return { key: "B" };
-      },
+      }),
       rows,
       id => (pending = id),
       row => changed.push(row),
@@ -158,7 +162,7 @@ test("the code of a failure says whether a Zotero batch goes on, stops, or has t
 });
 
 test("a source whose earlier write is open stops a batch, and the receipt of that write is the one to check", async () => {
-  const rows = entries().map((r, i) => ({ ...r, decision: true, plan: { planId: String(i) } }));
+  const rows = entries().map((r, i) => ({ ...r, decision: true, plan: plan(String(i)) }));
   const pending: (string | null)[] = [];
   const changed: BatchItem[] = [];
   const open = failure("ATTEMPT_UNCERTAIN", "Check", { planId: "earlier" });
