@@ -79,9 +79,9 @@ type Props = {
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
   onBack: () => void;
-  onSetLocale: (loc: Locale) => void;
-  onSetAgentLang: (loc: Locale) => void;
-  onSetManuscriptLang: (loc: Locale) => void;
+  onSetLocale: (loc: Locale) => Promise<void>;
+  onSetAgentLang: (loc: Locale) => Promise<void>;
+  onSetManuscriptLang: (loc: Locale) => Promise<void>;
   onToggleTheme: () => void;
   /** Notifications about approval requests; only the desktop app has them. */
   approvalNotices?: { on: boolean; onChange: (on: boolean) => void };
@@ -99,8 +99,8 @@ type Props = {
   onEditCustomAcp?: (profile: HarnessProfile) => void;
   onRevokeGrant: (profileId: string) => void;
   onRemoveCustomAcp?: (profileId: string) => void;
-  onSelectReviewerHarness: (id: string) => void;
-  onChangeReviewerModelPin?: (pin: string) => void;
+  onSelectReviewerHarness: (id: string) => Promise<void>;
+  onChangeReviewerModelPin?: (pin: string) => Promise<void>;
   onResetPanelSizes: () => void;
 };
 
@@ -1073,7 +1073,7 @@ export function SettingsView(props: Props) {
                     <select
                       aria-label={t("center.reviewerHarness")}
                       value={props.reviewerHarness}
-                      onChange={e => props.onSelectReviewerHarness(e.target.value)}
+                      onChange={e => void report(props.onSelectReviewerHarness(e.target.value))}
                       data-testid="settings-reviewer-harness-select"
                     >
                       {props.harnesses.map(h => (
@@ -1105,7 +1105,7 @@ export function SettingsView(props: Props) {
                                 setCustomReviewerModelMode(true);
                               } else {
                                 setCustomReviewerModelMode(false);
-                                props.onChangeReviewerModelPin?.(v);
+                                void report(props.onChangeReviewerModelPin?.(v));
                               }
                             }}
                             data-testid="settings-reviewer-model-select"
@@ -1122,7 +1122,7 @@ export function SettingsView(props: Props) {
                             <input
                               type="text"
                               value={curPin}
-                              onChange={e => props.onChangeReviewerModelPin?.(e.target.value)}
+                              onChange={e => void report(props.onChangeReviewerModelPin?.(e.target.value))}
                               placeholder={t("settings.reviewerModelCustom")}
                               style={{ minWidth: 180 }}
                               data-testid="settings-reviewer-model-pin"
@@ -1294,14 +1294,14 @@ export function SettingsView(props: Props) {
                       <button
                         type="button"
                         className={props.locale === "en" ? "active" : ""}
-                        onClick={() => props.onSetLocale("en")}
+                        onClick={() => void report(props.onSetLocale("en"))}
                       >
                         EN
                       </button>
                       <button
                         type="button"
                         className={props.locale === "ru" ? "active" : ""}
-                        onClick={() => props.onSetLocale("ru")}
+                        onClick={() => void report(props.onSetLocale("ru"))}
                       >
                         RU
                       </button>
@@ -1315,14 +1315,14 @@ export function SettingsView(props: Props) {
                       <button
                         type="button"
                         className={props.agentLang === "en" ? "active" : ""}
-                        onClick={() => props.onSetAgentLang("en")}
+                        onClick={() => void report(props.onSetAgentLang("en"))}
                       >
                         EN
                       </button>
                       <button
                         type="button"
                         className={props.agentLang === "ru" ? "active" : ""}
-                        onClick={() => props.onSetAgentLang("ru")}
+                        onClick={() => void report(props.onSetAgentLang("ru"))}
                       >
                         RU
                       </button>
@@ -1336,14 +1336,14 @@ export function SettingsView(props: Props) {
                       <button
                         type="button"
                         className={props.manuscriptLang === "en" ? "active" : ""}
-                        onClick={() => props.onSetManuscriptLang("en")}
+                        onClick={() => void report(props.onSetManuscriptLang("en"))}
                       >
                         EN
                       </button>
                       <button
                         type="button"
                         className={props.manuscriptLang === "ru" ? "active" : ""}
-                        onClick={() => props.onSetManuscriptLang("ru")}
+                        onClick={() => void report(props.onSetManuscriptLang("ru"))}
                       >
                         RU
                       </button>

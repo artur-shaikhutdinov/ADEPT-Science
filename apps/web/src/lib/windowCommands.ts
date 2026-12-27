@@ -13,6 +13,7 @@ import { createDecisionCommands } from "./decisionCommands.ts";
 import { createDispatcher, quiet } from "./dispatcher.ts";
 import { HostStateOrder } from "./hostState.ts";
 import type { layoutOf } from "./layout.ts";
+import { logError } from "./logError.ts";
 import { createNavigationCommands, type NavigationPage } from "./navigationCommands.ts";
 import { createNeedsYouCommands } from "./needsYouCommands.ts";
 import { createProjectCommands } from "./projectOpening.ts";
@@ -56,7 +57,9 @@ export function createWindowCommands(to: {
     try {
       const now = await connected.request("host.inbox.list");
       if (hostOrder.takesInbox(now, connection)) to.showInbox(now.items);
-    } catch {}
+    } catch (err) {
+      logError("Needs You was not read", err);
+    }
   };
   const refreshApprovals = async (projectId: string) => {
     const connected = client();

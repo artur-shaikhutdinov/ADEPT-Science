@@ -6,7 +6,6 @@ import type { Preferences } from "../hooks/usePreferences.ts";
 import type { Locale } from "../i18n/index.ts";
 import type { AgentCommands } from "../lib/agentCommands.ts";
 import { useAgents } from "../store/agents.ts";
-import { setAlert } from "../store/banners.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import type { ConnectionState } from "../transport/client.ts";
 
@@ -69,15 +68,15 @@ export function Settings({ agents, preferences, connection, ...props }: Props) {
       onBack={() => setViewMode("workspace")}
       onSetLocale={loc => {
         preferences.setLocale(loc);
-        void agents.updateConfig({ languages: { ui: loc } }).catch(() => {});
+        return agents.updateConfig({ languages: { ui: loc } });
       }}
       onSetAgentLang={loc => {
         preferences.setAgentLang(loc);
-        void agents.updateConfig({ languages: { agent: loc } }).catch(() => {});
+        return agents.updateConfig({ languages: { agent: loc } });
       }}
       onSetManuscriptLang={loc => {
         preferences.setManuscriptLang(loc);
-        void agents.updateConfig({ languages: { manuscript: loc } }).catch(() => {});
+        return agents.updateConfig({ languages: { manuscript: loc } });
       }}
       onToggleTheme={preferences.toggleTheme}
       approvalNotices={props.approvalNotices}
@@ -103,11 +102,11 @@ export function Settings({ agents, preferences, connection, ...props }: Props) {
       onRemoveCustomAcp={agents.removeCustom}
       onSelectReviewerHarness={id => {
         setAgents({ reviewerHarness: id });
-        void agents.updateConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
+        return agents.updateConfig({ reviewerHarness: id });
       }}
       onChangeReviewerModelPin={pin => {
         setAgents({ reviewerModelPin: pin });
-        void agents.updateConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
+        return agents.updateConfig({ reviewerModelPin: pin.trim() || null });
       }}
       onResetPanelSizes={props.onResetPanelSizes}
     />

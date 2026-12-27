@@ -384,6 +384,24 @@ test("a sample that is closed before it was shown opens later like any project",
   assert.deepEqual([openProjectId(), itemsOf("S", "chat of S")], ["S", []]);
 });
 
+test("the trust of a project changes for the one that was open at the click, and the list shows it", async () => {
+  const { projects, held, release, answers, log } = theWindow();
+  const trusted = () => useProjectList.getState().projects.find(p => p.projectId === "A")?.trusted;
+  await projects.open("A");
+  held.add("host.projects.trust.set");
+  const refused = projects.setTrust(true);
+  await release("host.projects.trust.set", new Error("disk full"));
+  await refused;
+  assert.deepEqual([banners().alert?.text, trusted()], ["disk full", undefined]);
+  const done = projects.setTrust(true);
+  await projects.open("B");
+  answers["host.projects.list"] = () => ({ projects: [{ projectId: "A", trusted: true }], recent: [] });
+  await release("host.projects.trust.set");
+  await done;
+  assert.equal(trusted(), true);
+  assert.equal(log.filter(line => line === "host.projects.trust.set A").length, 2);
+});
+
 test("why a project was not opened", () => {
   const failed = (code: string) => new ClientRpcError({ version: 1, code, message: "" } as never);
   const refused = ["PROJECT_TOO_NEW", "PROJECT_HAS_LINK", "OTHER"].map(code => isRefusedProject(failed(code)));

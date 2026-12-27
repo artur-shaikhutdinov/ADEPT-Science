@@ -12,6 +12,7 @@ import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
+import { logError } from "./lib/logError.ts";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -236,7 +237,10 @@ function AppInner() {
           const { connection } = hostOrder;
           const [inboxSub, nb, cfgSub] = await Promise.all([
             client.request("host.inbox.subscribe"),
-            client.request("project.notebook").catch(() => []),
+            client.request("project.notebook").catch(err => {
+              logError("The notebook was not read", err);
+              return [];
+            }),
             client
               .request("host.config.subscribe")
               .then(sub => {
@@ -244,10 +248,13 @@ function AppInner() {
                 agents.applyConfig(sub.config, connection);
                 return sub;
               })
-              .catch(() => null),
+              .catch(err => {
+                logError("The settings were not read", err);
+                return null;
+              }),
             agents.loadAgents(client),
-            agents.loadKeychain(client).catch(() => {}),
-            agents.loadDiagnostics(client).catch(() => {}),
+            agents.loadKeychain(client).catch(err => logError("The keys were not read", err)),
+            agents.loadDiagnostics(client).catch(err => logError("The checks of the agents were not read", err)),
           ]);
           if (!mounted) return;
           if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);

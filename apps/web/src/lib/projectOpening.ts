@@ -11,6 +11,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
 import type { DecisionCommands } from "./decisionCommands.ts";
 import { quiet, type Dispatcher, type HostCommand } from "./dispatcher.ts";
+import { logError } from "./logError.ts";
 import { openFailureText } from "./projectFailures.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./sampleProgress.ts";
 import type { ThreadSessionRegistry } from "./sessionRegistry.ts";
@@ -47,7 +48,9 @@ export function createProjectCommands(
       if (prevSubs.length > 0) {
         await Promise.all(
           prevSubs.map(sid =>
-            client.request("journal.unsubscribe", { streamId: sid }, { projectId: prevPid }).catch(() => {}),
+            client.request("journal.unsubscribe", { streamId: sid }, { projectId: prevPid }).catch(() => {
+              // The window leaves out what still comes of this stream.
+            }),
           ),
         );
         if (stale()) return;
@@ -60,7 +63,9 @@ export function createProjectCommands(
       const streamId = sub?.streamId;
       if (!streamId) return;
       if (stale()) {
-        void client.request("journal.unsubscribe", { streamId }, { projectId }).catch(() => {});
+        void client.request("journal.unsubscribe", { streamId }, { projectId }).catch(() => {
+          // The window leaves out what still comes of this stream.
+        });
         return;
       }
       const { getSlice, setProjectStreamIds } = useAppStore.getState();
@@ -97,7 +102,7 @@ export function createProjectCommands(
         // Now, since its events come right after it.
         if (!stale()) registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
       },
-      () => {},
+      err => logError("The turns of the project do not show while they run", err),
     );
     const listed = client.request("thread.list", {}, { projectId }).then(
       res => ({ threads: res.threads, failed: null }),
@@ -112,7 +117,9 @@ export function createProjectCommands(
     };
     await Promise.all([
       showThreads(),
-      client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
+      client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, err => {
+        logError("Raw Wire gets nothing", err);
+      }),
       refreshResults(projectId),
       decisions.refreshOutbox(projectId),
     ]);
@@ -196,7 +203,10 @@ export function createProjectCommands(
     useProjectData.getState().forgetProject(projectId);
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
     pendingSampleLoads.delete(projectId);
-    const list = await loadProjectList(client).catch(() => null);
+    const list = await loadProjectList(client).catch(err => {
+      logError("The list of projects was not read", err);
+      return null;
+    });
     if (openProjectId() !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
     if (next) {

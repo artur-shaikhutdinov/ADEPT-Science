@@ -22,7 +22,9 @@ export function usePreferences(localeChanged: (locale: Locale) => void) {
     void window.adeptDesktop?.setTitleBarTheme?.(theme);
     try {
       window.localStorage.setItem("adept.theme", theme);
-    } catch {}
+    } catch {
+      // The choice holds until the window is closed.
+    }
   }, [theme]);
 
   return {
@@ -32,21 +34,27 @@ export function usePreferences(localeChanged: (locale: Locale) => void) {
       localeChanged(loc);
       try {
         window.localStorage.setItem("adept.locale", loc);
-      } catch {}
+      } catch {
+        // The choice holds until the window is closed.
+      }
     },
     agentLang,
     setAgentLang: (loc: Locale) => {
       setAgentLangState(loc);
       try {
         window.localStorage.setItem("adept.agentLang", loc);
-      } catch {}
+      } catch {
+        // The choice holds until the window is closed.
+      }
     },
     manuscriptLang,
     setManuscriptLang: (loc: Locale) => {
       setManuscriptLangState(loc);
       try {
         window.localStorage.setItem("adept.manuscriptLang", loc);
-      } catch {}
+      } catch {
+        // The choice holds until the window is closed.
+      }
     },
     theme,
     toggleTheme: () => setThemeState(th => (th === "dark" ? "light" : "dark")),

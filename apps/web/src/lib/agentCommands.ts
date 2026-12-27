@@ -12,6 +12,7 @@ import { agentName, useAgents } from "../store/agents.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import { quiet, type Command, type Dispatcher, type HostCommand } from "./dispatcher.ts";
 import { AnswerOrder, type HostStateOrder } from "./hostState.ts";
+import { logError } from "./logError.ts";
 import { startError } from "./startError.ts";
 
 type Client = Pick<WsTransportClient, "request">;
@@ -83,11 +84,11 @@ export function createAgentCommands(
 
   const refreshKeychain = () => {
     const client = to.client();
-    if (client) void loadKeychain(client).catch(() => {});
+    if (client) void loadKeychain(client).catch(err => logError("The keys were not read", err));
   };
   const refreshDiagnostics = () => {
     const client = to.client();
-    if (client) void loadDiagnostics(client).catch(() => {});
+    if (client) void loadDiagnostics(client).catch(err => logError("The checks of the agents were not read", err));
   };
 
   const loadModels = (profileId: string, refresh = false) => {
@@ -136,8 +137,7 @@ export function createAgentCommands(
   };
 
   const revision = () => useAgents.getState().hostConfig?.meta.revision;
-  /** Unlike the commands, it rejects: the caller decides whether the user hears of it. */
-  const updateConfig = async (patch: HostConfigPatch) => {
+  const sendConfig = async (patch: HostConfigPatch) => {
     const client = to.client();
     if (!client) return;
     const rev = revision();
@@ -146,6 +146,18 @@ export function createAgentCommands(
       ...(typeof rev === "number" ? { expectedRevision: rev } : {}),
     });
     applyConfig(updated);
+  };
+  let lastChange: Promise<void> = Promise.resolve();
+  /**
+   * Unlike the commands, it rejects: the caller tells the user. One change after another, since each names the revision that
+   * the one before has made: the host refuses an older one, for example of the next letter that is typed.
+   */
+  const updateConfig = (patch: HostConfigPatch): Promise<void> => {
+    const change = lastChange.then(() => sendConfig(patch));
+    lastChange = change.catch(() => {
+      // Its caller has the error. The next change does not depend on it.
+    });
+    return change;
   };
 
   const secretChanged = (res: { status?: KeychainStatus } | undefined) => {
@@ -193,7 +205,10 @@ export function createAgentCommands(
         }
         window.localStorage.removeItem("adept.reviewerHarness");
         window.localStorage.removeItem("adept.reviewerModelPin");
-      } catch {}
+      } catch (err) {
+        // It is tried again when the window starts the next time.
+        logError("The reviewer that an older window saved was not taken over", err);
+      }
     },
 
     updateSecurityPolicy: async (patch: HostConfigPatch) => {

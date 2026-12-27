@@ -1,5 +1,6 @@
 import type { ClientOutboxEntry, Receipt } from "../../../../packages/contracts/src/index.ts";
 import type { Command } from "../lib/dispatcher.ts";
+import { logError } from "../lib/logError.ts";
 import { isLegacyReasonlessReject } from "../lib/reviewDecision.ts";
 import { ClientRpcError } from "../transport/client.ts";
 import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./outbox.ts";
@@ -16,7 +17,10 @@ export async function setProjectTrust(
   refreshProjects: () => Promise<unknown>,
 ) {
   const result = await send("host.projects.trust.set", { trusted });
-  await Promise.all([refreshProjects(), readWorkspace(client, projectId).catch(() => {})]);
+  await Promise.all([
+    refreshProjects(),
+    readWorkspace(client, projectId).catch(err => logError("The files of the project were not read", err)),
+  ]);
   return result;
 }
 

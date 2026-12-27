@@ -76,6 +76,25 @@ test("a change of the settings names the revision that the user saw, and rejects
   assert.deepEqual(host.errors, []);
 });
 
+test("a change waits for the one before, also if that is refused", async () => {
+  const { host, commands } = theWindow();
+  commands.applyConfig(config(1));
+  const pins = ["k", "k2", "k2.5"].map(reviewerModelPin => commands.updateConfig({ reviewerModelPin } as never));
+  const first = await host.next("host.config.update");
+  await settled();
+  assert.equal(host.sent.length, 0, "the others wait");
+  first.ok(config(2));
+  const second = await host.next("host.config.update");
+  assert.deepEqual(second.params, { patch: { reviewerModelPin: "k2" }, expectedRevision: 2 });
+  second.fail(new Error("disk full"));
+  await assert.rejects(pins[1], /disk full/);
+  const third = await host.next("host.config.update");
+  assert.deepEqual(third.params, { patch: { reviewerModelPin: "k2.5" }, expectedRevision: 2 });
+  third.ok(config(3, { reviewerModelPin: "k2.5" }));
+  await Promise.all([pins[0], pins[2]]);
+  assert.equal(agents().reviewerModelPin, "k2.5");
+});
+
 test("the reviewer that an older window saved goes to the host once", async () => {
   const { host, hostOrder, commands } = theWindow();
   const saved = page({}, { "adept.reviewerHarness": "codex", "adept.reviewerModelPin": "" });
