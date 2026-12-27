@@ -124,7 +124,8 @@ export function createChats({
   const move = async ({ projectId, send }: Command, threadId: string, triage: ThreadTriageBucket, show?: string) =>
     replace(projectId, await send("thread.update", { threadId, triage }), show);
 
-  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  /** For each project, since the user can go to another one meanwhile. */
+  const undoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const archive = async ({ projectId, send }: Command, chat: ResearchThread) => {
     const { threadId, title, triage: prevTriage } = chat;
     await send("thread.archive", { threadId });
@@ -134,8 +135,11 @@ export function createChats({
     const next = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
     setProjectThreads(projectId, next);
     setUndoArchived(projectId, { threadId, title, prevTriage });
-    clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => setUndoArchived(projectId, null), UNDO_ARCHIVE_MS);
+    clearTimeout(undoTimers.get(projectId));
+    undoTimers.set(
+      projectId,
+      setTimeout(() => setUndoArchived(projectId, null), UNDO_ARCHIVE_MS),
+    );
     if (next.length === 0) useProjectData.getState().change(projectId, { unsavedCards: [] });
   };
 
