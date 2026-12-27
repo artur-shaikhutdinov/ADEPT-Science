@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { createAsyncGitRunner, type AsyncGitRunner } from "../../../packages/execution/src/index.ts";
+import {
+  createAsyncGitRunner,
+  type AsyncGitRunner,
+  type GitRunnerOptions,
+} from "../../../packages/execution/src/index.ts";
 import {
   digest,
   ServiceError,
@@ -130,8 +134,11 @@ export function readWorkspaceFile(root: string, relPath: string): WorkspaceFileC
   };
 }
 
-export async function getGitStatus(root: string, git?: AsyncGitRunner): Promise<WorkspaceGitStatus> {
-  const runner = git ?? (await createAsyncGitRunner(root));
+export async function getGitStatus(
+  root: string,
+  gitOrOptions?: AsyncGitRunner | GitRunnerOptions,
+): Promise<WorkspaceGitStatus> {
+  const runner = typeof gitOrOptions === "function" ? gitOrOptions : await createAsyncGitRunner(root, gitOrOptions);
   if (runner.unavailable) return { isGitRepo: false, branch: null, entries: [], gitUnavailable: runner.unavailable };
   const res = await runner(["status", "--porcelain=v1", "-b"], { timeout: 5000 });
   if (res.status !== 0 || res.error) {
@@ -147,11 +154,20 @@ export async function getGitStatus(root: string, git?: AsyncGitRunner): Promise<
       entries.push({ status: line.slice(0, 2).trim() || "M", path: line.slice(3).trim() });
     }
   }
-  return { isGitRepo: true, branch, entries };
+  return {
+    isGitRepo: true,
+    branch,
+    entries,
+    ...(runner.sandboxDriver !== "none" ? { gitSandboxed: true } : {}),
+  };
 }
 
-export async function getTurnDiff(root: string, relPath?: string, git?: AsyncGitRunner): Promise<WorkspaceDiffResult> {
-  const runner = git ?? (await createAsyncGitRunner(root));
+export async function getTurnDiff(
+  root: string,
+  relPath?: string,
+  gitOrOptions?: AsyncGitRunner | GitRunnerOptions,
+): Promise<WorkspaceDiffResult> {
+  const runner = typeof gitOrOptions === "function" ? gitOrOptions : await createAsyncGitRunner(root, gitOrOptions);
   const status = await getGitStatus(root, runner);
   if (!status.isGitRepo) {
     return status.gitUnavailable
@@ -169,5 +185,6 @@ export async function getTurnDiff(root: string, relPath?: string, git?: AsyncGit
     isGitRepo: true,
     diff: (res.stdout || "").slice(0, 512 * 1024),
     untracked,
+    ...(runner.sandboxDriver !== "none" ? { gitSandboxed: true } : {}),
   };
 }

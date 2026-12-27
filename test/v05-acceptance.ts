@@ -95,6 +95,10 @@ try {
         tier: "tier-1",
       },
     });
+    // Pre-existing git repos open untrusted (#53); trust this fixture so Diff & Files works even if OS git sandbox is unavailable.
+    const openedFixture = await client.request("host.projects.open", { root: projectDir });
+    await client.request("host.projects.trust.set", { projectId: openedFixture.projectId, trusted: true });
+    await client.request("host.projects.close", { projectId: openedFixture.projectId });
   } finally {
     client.close();
   }

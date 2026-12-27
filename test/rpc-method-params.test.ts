@@ -754,6 +754,13 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["project", { projectId: [projectId] }, /projectId is required/],
     ["project in meta", { projectId }, /projectId is required/, { projectId: 5 }],
   ],
+  "host.projects.trust.set": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { trusted: true }, /projectId is required/],
+    ["no trusted", { projectId }, /trusted must be a boolean/],
+    ["trusted as string", { projectId, trusted: "true" }, /trusted must be a boolean/],
+    ["unknown field", { projectId, trusted: true, trust: true }, /^Unknown field: trust$/],
+  ],
   "host.inbox.list": () => NO_OBJECT,
   "host.inbox.subscribe": () => NO_OBJECT,
   "project.inspect": onlyProjectRows,

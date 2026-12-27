@@ -1148,6 +1148,8 @@ export type HostProjectListItem = {
   activeRuns: boolean;
   activeTurns: boolean;
   pendingInboxCount: number;
+  /** Whether the host trusts this project for unsandboxed hardened git inspection (#53). */
+  trusted: boolean;
 };
 
 export type HostInfo = {
@@ -1176,6 +1178,14 @@ export type HostProjectsOpenResult = {
   root: string;
   sequence: number;
   summary: ProjectSummary;
+  /** Whether the host trusts this project for unsandboxed hardened git inspection (#53). */
+  trusted: boolean;
+};
+
+export type HostProjectTrustSetResult = {
+  projectId: string;
+  root: string;
+  trusted: boolean;
 };
 
 export type KeychainSetResult = { saved: true; envRef: string; status: KeychainStatus };
@@ -1489,6 +1499,14 @@ export const rpcMethods = {
   "host.projects.close": returns<{ closed: string }>()({
     params: z.object({ projectId }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_ACTIVE", "RECOVERY_REQUIRED"],
+  }),
+  /** Marks an open project as trusted or untrusted in `<hostDir>/trust.json` (#53). */
+  "host.projects.trust.set": returns<HostProjectTrustSetResult>()({
+    params: z.strictObject({
+      projectId,
+      trusted: z.boolean({ error: "trusted must be a boolean" }),
+    }),
+    errors: ["PROJECT_NOT_OPEN", "SERVICE_ERROR"],
   }),
   /** The items of all open projects. */
   "host.inbox.list": returns<InboxState>()({ params: z.object({}), errors: ["RECOVERY_REQUIRED"] }),

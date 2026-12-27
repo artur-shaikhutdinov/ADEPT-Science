@@ -40,6 +40,8 @@ export type HandlerClient = {
 export type ProjectRuntime = {
   projectId: string;
   root: string;
+  /** Whether the host trusts this project for unsandboxed hardened git inspection (#53). */
+  readonly trusted: boolean;
   project: Project;
   supervisor: ScriptSupervisor;
   harness: HarnessManager;

@@ -21,8 +21,10 @@ export type WorkspaceGitStatus = {
   isGitRepo: boolean;
   branch: string | null;
   entries: Array<{ status: string; path: string }>;
-  /** Set when git was not run because its hardening could not be guaranteed (#51), e.g. "git>=2.31 required". */
+  /** Set when git was not run because its hardening or OS sandbox could not be guaranteed (#51, #53). */
   gitUnavailable?: string;
+  /** True when git ran inside the host OS sandbox for an untrusted project (#53). */
+  gitSandboxed?: boolean;
 };
 
 export type WorkspaceDiffResult = {
@@ -31,6 +33,8 @@ export type WorkspaceDiffResult = {
   untracked: string[];
   /** See {@link WorkspaceGitStatus.gitUnavailable}. */
   gitUnavailable?: string;
+  /** See {@link WorkspaceGitStatus.gitSandboxed}. */
+  gitSandboxed?: boolean;
 };
 
 export type TerminalSessionInfo = {

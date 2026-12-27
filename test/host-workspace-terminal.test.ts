@@ -42,6 +42,8 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   const { client } = await HostClient.connect({ hostDir, transport: "ws", clientKind: "web" });
   t.after(() => client.close());
   const opened = await client.request("host.projects.open", { root: projectDir });
+  // Pre-existing git repos open untrusted (#53); trust this fixture so status/diff run even if OS git sandbox is unavailable.
+  await client.request("host.projects.trust.set", { projectId: opened.projectId, trusted: true });
 
   const files = await client.request("workspace.files.list", {}, { projectId: opened.projectId });
   assert.ok(files.files.some((f: any) => f.path === "model.py"));

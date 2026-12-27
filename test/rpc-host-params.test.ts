@@ -80,6 +80,7 @@ test("host.info has a summary of each open project", async t => {
       activeRuns: false,
       activeTurns: false,
       pendingInboxCount: 0,
+      trusted: true,
     });
     assert.equal(inboxCount, 0);
   }

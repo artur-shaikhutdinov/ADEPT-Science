@@ -221,6 +221,10 @@ async function runCommand(cmd: string, args: string[]) {
     };
   }
 
+  if ((cmd === "trust" || cmd === "untrust") && (!args[0] || !args[0].trim())) {
+    throw new ServiceError("INVALID_REQUEST", `Usage: adept ${cmd} <projectDir>`);
+  }
+
   // Before the host is contacted, and started if it is not running.
   const numbers = numberArgs(cmd, args);
   const options = readOptions(cmd, args);
@@ -228,6 +232,16 @@ async function runCommand(cmd: string, args: string[]) {
   const zotero = zoteroRequest(cmd, args);
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
+    if (cmd === "trust" || cmd === "untrust") {
+      const opened = await client.request("host.projects.open", {
+        root: path.resolve(args[0]),
+        mustExist: true,
+      });
+      return await client.request("host.projects.trust.set", {
+        projectId: opened.projectId,
+        trusted: cmd === "trust",
+      });
+    }
     if (cmd === "citation" && (args[0] === "import" || args[0] === "export")) {
       const [action, root, target, option] = args;
       if (!target) throw Error("adept citation import PROJECT FILE.bib [--preview] | export PROJECT DIRECTORY");

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { createGitRunner, type GitRunner } from "./git.ts";
+import { createGitRunner, type GitRunner, type GitRunnerOptions } from "./git.ts";
 import {
   normalizeLogicalPath,
   ServiceError,
@@ -111,10 +111,11 @@ export function captureFrozenSnapshot(
   workspaceRoot: string,
   entrypointPath: string,
   inputPaths: string[] = [],
-  gitRunner?: GitRunner,
+  gitRunnerOrOptions?: GitRunner | GitRunnerOptions,
 ): FrozenSnapshot {
   const realWorkspace = fs.realpathSync(path.resolve(workspaceRoot));
-  const git = gitRunner ?? createGitRunner(realWorkspace);
+  const git =
+    typeof gitRunnerOrOptions === "function" ? gitRunnerOrOptions : createGitRunner(realWorkspace, gitRunnerOrOptions);
   const { meta, statusMap } = readGitMeta(git);
   const entrypoint = freezeOneFile(project, realWorkspace, entrypointPath, meta, statusMap, git);
   const seen = new Set<string>([entrypoint.logicalPath]);

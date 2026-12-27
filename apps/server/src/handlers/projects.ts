@@ -24,12 +24,14 @@ import {
   type RpcHandlers,
 } from "./shared.ts";
 
-type OpenedProject = Pick<ProjectRuntime, "projectId" | "root" | "project">;
+type OpenedProject = Pick<ProjectRuntime, "projectId" | "root" | "project" | "trusted">;
 
 export type ProjectsHost = ProjectHost<"projectId" | "project" | "journalSubs"> & {
   openProject: (root: string, options: { mustExist: boolean; expectedProjectId?: string }) => OpenedProject;
   /** Refuses while the project has active work. */
   closeProject: (projectIdOrRoot: string) => Promise<{ closed: string }>;
+  /** Marks an open project as trusted or untrusted in `<hostDir>/trust.json` (#53). */
+  setProjectTrust: (projectIdOrRoot: string, trusted: boolean) => { projectId: string; root: string; trusted: boolean };
   listProjectsSummary: () => RpcResultOf<"host.projects.list">["projects"];
   listRecentProjects: () => HostRecentProject[];
   setRecentAvailability: (root: string, projectId: string, available: boolean) => void;
@@ -74,9 +76,11 @@ export function projectsHandlers(host: ProjectsHost) {
           root: rt.root,
           sequence: rt.project.events.length,
           summary: rt.project.summary(),
+          trusted: rt.trusted,
         };
       },
       "host.projects.close": ({ projectId }) => host.closeProject(projectId),
+      "host.projects.trust.set": ({ projectId, trusted }) => host.setProjectTrust(projectId, trusted),
       "host.inbox.list": () => host.readInbox(),
       "host.inbox.subscribe": (_params, { conn }) => {
         const inbox = host.readInbox();

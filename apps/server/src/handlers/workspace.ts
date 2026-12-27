@@ -1,10 +1,19 @@
 // The files, git state, terminals and output streams of an open project: `workspace.*`, `terminal.*`, `stream.*`.
 import { randomUUID } from "node:crypto";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
+import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
 import { unsubscribe, type ProjectHost, type RpcHandlers } from "./shared.ts";
 
-export function workspaceHandlers(host: ProjectHost<"root" | "terminals" | "terminalSubs" | "streams">) {
+export type WorkspaceHost = ProjectHost<"root" | "trusted" | "terminals" | "terminalSubs" | "streams"> & {
+  gitSandboxProbe?: () => GitSandboxProbeResult;
+};
+
+export function workspaceHandlers(host: WorkspaceHost) {
+  const gitOptions = (trusted: boolean) => ({
+    sandbox: trusted ? ("off" as const) : ("required" as const),
+    ...(host.gitSandboxProbe ? { sandboxProbe: host.gitSandboxProbe } : {}),
+  });
   return {
     mapped: {
       "workspace.files.list": ({ projectId, dir }) => {
@@ -12,9 +21,14 @@ export function workspaceHandlers(host: ProjectHost<"root" | "terminals" | "term
         return { files: listWorkspaceFiles(rt.root, dir ?? "") };
       },
       "workspace.files.read": ({ projectId, path }) => readWorkspaceFile(host.requireProject(projectId).root, path),
-      "workspace.git.status": ({ projectId }) => getGitStatus(host.requireProject(projectId).root),
-      "workspace.diff.turn": ({ projectId, path }) =>
-        getTurnDiff(host.requireProject(projectId).root, path ?? undefined),
+      "workspace.git.status": ({ projectId }) => {
+        const rt = host.requireProject(projectId);
+        return getGitStatus(rt.root, gitOptions(rt.trusted));
+      },
+      "workspace.diff.turn": ({ projectId, path }) => {
+        const rt = host.requireProject(projectId);
+        return getTurnDiff(rt.root, path ?? undefined, gitOptions(rt.trusted));
+      },
 
       // --- Interactive Terminal (V-05) ---
       "terminal.open": ({ projectId, cwd, cols, rows }) =>
