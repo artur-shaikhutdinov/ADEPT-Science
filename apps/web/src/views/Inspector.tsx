@@ -1,5 +1,6 @@
 import type React from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import { RightInspector } from "../components/RightInspector.tsx";
 import type { Locale } from "../i18n/index.ts";
 import { openCrossReview } from "../lib/crossReviewCommands.ts";
@@ -20,7 +21,7 @@ type Props = {
   client: WsTransportClient | null;
   locale: Locale;
   connected: boolean;
-  notebook: unknown[];
+  notebook: RpcResultOf<"project.notebook">;
   importSignal: number;
   width: number;
   rightIsOverlay: boolean;

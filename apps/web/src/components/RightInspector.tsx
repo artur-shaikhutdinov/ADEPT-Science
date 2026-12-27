@@ -32,7 +32,9 @@ import type {
   WorkspaceFileEntry,
   WorkspaceGitStatus,
 } from "../../../../packages/contracts/src/browser.ts";
+import type { ProjectSummary, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import type { ComparedEvidence } from "../lib/comparedResults.ts";
 import { deriveGitSurfaceState, parseUnifiedDiff } from "../lib/diffParser.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
 import {
@@ -40,6 +42,7 @@ import {
   type AttemptSummaryLike,
   type DerivedScientificStatuses,
 } from "../lib/scientificStatus.ts";
+import type { WsTransportClient } from "../transport/client.ts";
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
 import { DecisionConfirm, focusDecisionControl } from "./DecisionConfirm.tsx";
 import { awaitsDecision, type HeldDecision } from "../lib/reviewDecision.ts";
@@ -57,7 +60,7 @@ export type ReviewConflictBanner = {
 type Props = {
   scienceEpoch: number;
   dataProject: string | null;
-  dataClient: any;
+  dataClient: WsTransportClient | null;
   importSignal: number;
   locale: Locale;
   width: number;
@@ -76,8 +79,8 @@ type Props = {
   compareLeftId: string;
   compareRightId: string;
   compareMode: "overlay" | "side-by-side";
-  leftEvidence: any;
-  rightEvidence: any;
+  leftEvidence: ComparedEvidence | null;
+  rightEvidence: ComparedEvidence | null;
   onChangeCompareLeft: (id: string) => void;
   onChangeCompareRight: (id: string) => void;
   onChangeCompareMode: (mode: "overlay" | "side-by-side") => void;
@@ -96,12 +99,12 @@ type Props = {
   reviewConflict: ReviewConflictBanner | null;
   onDismissConflict: () => void;
   onRefreshState: () => void;
-  summary: any;
+  summary: ProjectSummary | null;
   graph: GraphSnapshot | null;
   /** False while results of the project before are still shown. Nothing acts on them. */
   resultsAreOwn: boolean;
   comparison: ComparisonReport | null;
-  evidence: any;
+  evidence: RpcResultOf<"graph.evidence.get"> | null;
   filter: string;
   onChangeFilter: (v: string) => void;
   reasons: Record<string, string>;
@@ -132,7 +135,7 @@ type Props = {
   diffResult: WorkspaceDiffResult | null;
   projectTrusted?: boolean;
   onSetProjectTrust?: (trusted: boolean) => Promise<void> | void;
-  notebook: any[];
+  notebook: RpcResultOf<"project.notebook">;
   onRefreshWorkspace: () => void;
   onInsertDiffComment: (
     filePath: string,
@@ -278,7 +281,7 @@ export function RightInspector(props: Props) {
   };
   // FUN-02: the open confirm step (one at a time, for the card or the sticky bar).
   const [confirming, setConfirming] = React.useState<ConfirmTarget | null>(null);
-  const summaryProjectId: string | undefined = props.summary?.projectId;
+  const summaryProjectId = props.summary?.projectId;
   React.useEffect(() => {
     setConfirming(null);
   }, [summaryProjectId]);
@@ -287,7 +290,7 @@ export function RightInspector(props: Props) {
     setSourceExpanded(false);
   }, [props.evidence?.manifest?.attempt?.attemptId]);
 
-  const bindingId: string = props.summary?.bindingId ?? "oscillator.period";
+  const bindingId = props.summary?.bindingId ?? "oscillator.period";
   const attempts: AttemptSummaryLike[] = props.summary?.attempts ?? [];
   const trimmedFilter = props.filter.trim().toLowerCase();
   const matches = trimmedFilter ? attempts.filter(a => a.id.toLowerCase().includes(trimmedFilter)) : attempts;
@@ -299,7 +302,7 @@ export function RightInspector(props: Props) {
     .map(n => n.data as unknown as ReviewObjection);
   const bindingState = (props.graph?.bindings ?? []).find(b => b.bindingId === bindingId);
 
-  const evidenceAttemptId: string | null = props.evidence?.manifest?.attempt?.attemptId ?? null;
+  const evidenceAttemptId = props.evidence?.manifest?.attempt?.attemptId ?? null;
   const evidenceMatchesFilter =
     Boolean(evidenceAttemptId) && (!trimmedFilter || matches.some(m => m.id === evidenceAttemptId));
   const selectedAttemptSummary = evidenceAttemptId ? (attempts.find(a => a.id === evidenceAttemptId) ?? null) : null;
@@ -320,7 +323,7 @@ export function RightInspector(props: Props) {
         : { candidate, decision, place },
     );
   const renderConfirm = (place: ConfirmTarget["place"], candidate: string) =>
-    confirmOpen && confirming && confirming.place === place && confirming.candidate === candidate ? (
+    confirmOpen && props.summary && confirming && confirming.place === place && confirming.candidate === candidate ? (
       <DecisionConfirm
         locale={props.locale}
         summary={props.summary}
@@ -697,7 +700,7 @@ export function RightInspector(props: Props) {
 
                     <div data-testid="evidence-checks">
                       <div className="section-header">{t("inspector.checks")}</div>
-                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map((c: any) => (
+                      {(selectedDerived?.verification.checks ?? props.evidence.manifest.checks ?? []).map(c => (
                         <div key={`${c.name}-${c.engine ?? "m"}`} className="row-between" style={{ padding: "3px 0" }}>
                           <span>
                             <strong>{c.name}</strong> · <span className="muted">{c.criterion}</span>
@@ -1211,7 +1214,7 @@ export function RightInspector(props: Props) {
                 </tr>
               </thead>
               <tbody>
-                {props.notebook.map((n: any) => (
+                {props.notebook.map(n => (
                   <tr key={n.id}>
                     <td className="mono">{n.id}</td>
                     <td className="mono">
@@ -1220,7 +1223,7 @@ export function RightInspector(props: Props) {
                     <td className="mono">
                       {n.status === "unknown"
                         ? "—"
-                        : (n.predecessors ?? []).map((p: any) => `${p.executionId} (${p.revision})`).join(", ") || "—"}
+                        : (n.predecessors ?? []).map(p => `${p.executionId} (${p.revision})`).join(", ") || "—"}
                     </td>
                   </tr>
                 ))}

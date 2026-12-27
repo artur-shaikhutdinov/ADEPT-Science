@@ -8,8 +8,8 @@ export type CheckLike = {
   name: string;
   engine?: string;
   criterion?: string;
-  observed?: number | string;
-  expected?: number | string;
+  observed?: number | string | null;
+  expected?: number | string | null;
   tolerance?: number;
   unit?: string;
   passed: boolean;
@@ -23,8 +23,8 @@ export type AttemptSummaryLike = {
   review?: string | null;
   receipt?: Receipt | null;
   published?: boolean;
-  primaryValue?: number;
-  primaryUnit?: string;
+  primaryValue?: number | null;
+  primaryUnit?: string | null;
   artifactDigest?: string;
   checks?: CheckLike[];
   verifications?: CheckLike[];

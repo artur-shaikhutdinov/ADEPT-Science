@@ -432,7 +432,7 @@ export function ProvenanceGraph(props: Props) {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
-  function download(svg = false) {
+  const download = (svg = false) => {
     const scoped = scope
       ? {
           projectId: graph.projectId,
@@ -464,7 +464,7 @@ export function ProvenanceGraph(props: Props) {
     a.download = svg ? "provenance-graph.svg" : mode === "impact" ? "impact.json" : "provenance-graph.json";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
+  };
 
   const renderCanvas = (isFull: boolean) => (
     <div className={isFull ? "xyflow-canvas-fullscreen" : "xyflow-canvas"}>

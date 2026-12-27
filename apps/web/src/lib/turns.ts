@@ -92,8 +92,9 @@ export async function approvePlan(
   if (registry.runningPlans.has(planId)) return;
   registry.runningPlans.add(planId);
   const checkChat = () => {
-    const own = threadId && plan.projectId === projectId && chatOfPlan(projectId, planId)?.threadId === threadId;
-    if (!own || registry.getActiveTurn(projectId, threadId)) throw new PlanSessionConflict();
+    const own = plan.projectId === projectId && chatOfPlan(projectId, planId)?.threadId === threadId;
+    if (!threadId || !own || registry.getActiveTurn(projectId, threadId)) throw new PlanSessionConflict();
+    return threadId;
   };
   /** Null if the host does not answer. */
   const planOnHost = () =>
@@ -131,8 +132,8 @@ export async function approvePlan(
     try {
       if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
       // A message may have been sent in the chat meanwhile.
-      checkChat();
-      registry.setSession(sessionKeyOf(projectId, threadId, agent), sessionId);
+      const chatId = checkChat();
+      registry.setSession(sessionKeyOf(projectId, chatId, agent), sessionId);
       show({ ...approved, status: "executing" });
       await run(approved);
       show((await planOnHost())?.plan ?? approved);
