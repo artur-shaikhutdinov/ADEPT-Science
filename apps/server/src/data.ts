@@ -8,15 +8,23 @@ type Job = {
   child?: ReturnType<typeof spawn>;
   /** The name that the client gave it: an `operationKey`, or the token of an import. */
   token?: string;
+  /** The host has cancelled it because it stops, and not a client. */
+  hostStopped?: boolean;
+  /** Ends with the operation, whatever its outcome is: its last event is in the journal by then. */
+  ended: Promise<void>;
 };
 const running = new AsyncLocalStorage<Job>();
 const checkCancel = () => running.getStore()?.controller.signal.throwIfAborted();
 export function hasActiveData(p: Project) {
   return jobs.get(p)?.state === "running" || waiting.some(w => w.projects.includes(p));
 }
+/** The projects whose host stops. They get no new operation: nobody would wait for its end. */
+const stopping = new WeakSet<Project>();
 async function track<T>(p: Project, fn: () => Promise<T>, token?: string) {
+  if (stopping.has(p)) throw new ServiceError("TRANSPORT_ERROR", "The host is stopping");
   if (jobs.get(p)?.state === "running") invalid("Operation running");
-  const job: Job = { id: uid(), state: "running", rows: 0, controller: new AbortController(), token };
+  const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+  const job: Job = { id: uid(), state: "running", rows: 0, controller: new AbortController(), token, ended };
   jobs.set(p, job);
   try {
     const result = await running.run(job, fn);
@@ -25,7 +33,39 @@ async function track<T>(p: Project, fn: () => Promise<T>, token?: string) {
   } catch (err) {
     job.state = job.controller.signal.aborted ? "cancelled" : "failed";
     throw err;
+  } finally {
+    end();
   }
+}
+/**
+ * Cancels the operation on the tables of `p` because the host stops, and waits for its end until `deadline`
+ * (`performance.now()` time). One that a client has cancelled already keeps that reason. Then the files go that only this
+ * host knows: the uploads and the prepared comparisons. It never throws: a calibration that does not end in time gets no
+ * end here, and the next opening of the project marks it unknown.
+ */
+export async function cancelDataForHostStop(p: Project, deadline: number) {
+  stopping.add(p);
+  for (const request of waiting) if (request.projects.includes(p)) request.cancelled = true;
+  const job = jobs.get(p);
+  if (job?.state === "running") {
+    if (!job.controller.signal.aborted) {
+      job.hostStopped = true;
+      job.controller.abort();
+    }
+    // Python has nothing to save: what it writes is a temporary file until it has ended.
+    job.child?.kill("SIGKILL");
+    await endsWithin(job.ended, deadline - performance.now());
+  }
+  const files: string[] = [];
+  for (const [token, upload] of uploads) {
+    if (upload.project !== p) continue;
+    uploads.delete(token);
+    if (!upload.local) files.push(upload.file);
+  }
+  const prepared = comparisons.get(p);
+  for (const { db } of prepared?.values() ?? []) files.push(db);
+  prepared?.clear();
+  await Promise.all(files.map(discard));
 }
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -48,6 +88,7 @@ import {
 import { field } from "../../../packages/harness/src/json-field.ts";
 import { linkDataFile, linkedDataFile } from "./dataLinks.ts";
 import type { RpcParams, RpcResult } from "./rpc-params.ts";
+import { endsWithin } from "../../../packages/execution/src/index.ts";
 import { REQUEST_PER_FILE, ScienceWorkerClient } from "../../../packages/science/src/index.ts";
 
 const worker = new ScienceWorkerClient();
@@ -134,6 +175,22 @@ export async function publish(p: Project, src: string, packaged = true, accept?:
   }
 }
 const jobs = new WeakMap<Project, Job>();
+const UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const stagingFile = new RegExp(`^(${UUID}\\.(upload|part)|diff-${UUID}\\.sqlite)$`);
+const tableFile = new RegExp(`^${UUID}\\.csv$`);
+/** How the tables begin that a calibration and its sample write next to the journal. */
+const tableHeads = ["id,x,y,sigma,fit,residual\r\n", "V,K,sigma\n"];
+/** Whether the file begins as such a table does. One that was cut off in its first line does so too. */
+function isStagingTable(file: string) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(64);
+    const start = buffer.toString("latin1", 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+    return tableHeads.some(head => start.startsWith(head) || head.startsWith(start));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 // Call once after acquiring the project writer lock. A crashed browser upload
 // or an abandoned staging copy is never part of a committed dataset. A calibration
 // that the host did not finish gets its end in the journal, as reconcile() does for a script.
@@ -151,11 +208,13 @@ export function recoverDataStaging(p: Project) {
           reason: "The host stopped before the calibration ended; start a new attempt ID to rerun",
         },
       });
-  for (const name of fs.readdirSync(p.dir))
-    if (/^diff-[0-9a-f-]{36}\.sqlite$/.test(name)) fs.rmSync(path.join(p.dir, name), { force: true });
   for (const entry of fs.readdirSync(p.dir, { withFileTypes: true })) {
-    if (entry.isFile() && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(upload|part)$/.test(entry.name)) {
-      fs.rmSync(path.join(p.dir, entry.name), { force: true });
+    const file = path.join(p.dir, entry.name);
+    try {
+      if (entry.isFile() && (stagingFile.test(entry.name) || (tableFile.test(entry.name) && isStagingTable(file))))
+        fs.rmSync(file, { force: true });
+    } catch {
+      // On Windows the Python of the host that crashed may still have it open. The next opening tries again.
     }
   }
 }
@@ -943,9 +1002,12 @@ async function calibration(
     return { attemptId, report };
   } catch (error) {
     if (!requested) throw error;
-    const cancelled = running.getStore()?.controller.signal.aborted;
+    const job = running.getStore();
+    const cancelled = job?.controller.signal.aborted;
+    // The words that a script run has for it in the journal.
+    const by = job?.hostStopped ? "because the host stopped" : "by client request";
     const { code, message } = cancelled
-      ? { code: "INVALID_REQUEST" as const, message: "Cancelled by client request" }
+      ? { code: "INVALID_REQUEST" as const, message: "Cancelled " + by }
       : failureOf(error);
     try {
       // Under the ID of the request, where its result would be: a repeat gets the same answer.

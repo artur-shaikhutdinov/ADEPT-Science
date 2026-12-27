@@ -1,5 +1,5 @@
 import { Zotero } from "./zotero.ts";
-import { recoverDataStaging, hasActiveData } from "./data.ts";
+import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
 import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import * as fs from "node:fs";
@@ -1052,6 +1052,7 @@ export class HostServer {
         rt.supervisor.cancelAllForHostStop(deadline),
         rt.jobs.cancelForHostStop(deadline),
         cancelTexForHostStop(rt, deadline),
+        cancelDataForHostStop(rt.project, deadline),
       ]),
     );
     for (const rt of [...this.projects.values()]) {

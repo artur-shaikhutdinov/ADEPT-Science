@@ -7,11 +7,12 @@ import childProcess, { type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { dataRpc } from "../apps/server/src/data.ts";
+import { dataRpc, prepareComparison, recoverDataStaging, sampleCalibration } from "../apps/server/src/data.ts";
+import { HostServer } from "../apps/server/src/index.ts";
 import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
-import { digest } from "../packages/contracts/src/index.ts";
+import { digest, type ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
-import type { Project } from "../packages/storage/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
 import { dataHost, quantity, seedDataset, seedResult } from "./data-fixture.ts";
 
 const XY = [
@@ -678,6 +679,191 @@ test("science.calibration.run: an attempt that another run has taken meanwhile l
   };
   assert.deepEqual(await ipc.refused(RUN, { ...fit, attemptId: "mine" }, { requestId: "calibrate-1" }), taken);
   assert.equal(written().events, before);
+});
+
+const HOST_STOPPED = "Cancelled because the host stopped";
+/** The files of the data operations that are in the folder of the project. */
+const staging = (dir: string) => fs.readdirSync(dir).filter(name => /\.(csv|upload|part)$|^diff-/.test(name));
+/** Opens the project in the next host with the same folder. `answer` is what a request to it is answered. */
+async function nextHost(
+  { base, root }: { base: string; root: string },
+  check: (project: Project, answer: (params: object, id: string) => Promise<unknown[]>) => Promise<void>,
+) {
+  const server = new HostServer(path.join(base, "host"));
+  const { project } = server.openProject(root);
+  const answer = (params: object, id: string) =>
+    dataRpc(project, RUN, params, id).then(
+      ({ report }) => ["ok", report.n],
+      ({ failure }: ServiceError) => [failure.code, failure.message],
+    );
+  try {
+    await check(project, answer);
+  } finally {
+    await server.close();
+  }
+}
+
+test("close() cancels a calibration: the journal has its end, nothing is left, and a repeat gets that answer", async t => {
+  const { ipc, server, base, root, project, fit, python } = await calibrationHost(t);
+  const good = await ipc.call(RUN, { ...fit, attemptId: "good" }, { requestId: "good" });
+  const { source } = fit;
+  // An upload, a file of the user that an import reads, and a comparison that was prepared.
+  const { token } = await ipc.call("dataset.import.begin", {});
+  await ipc.call("dataset.import.append", { token, offset: 0, data: "eCx5" });
+  const mine = path.join(base, "mine.csv");
+  fs.writeFileSync(mine, CSV);
+  await ipc.call("dataset.import.begin", { file: mine });
+  await prepareComparison(project, [project, project], { refs: [source, source], query: { keys: [["x", "x"]] } });
+  assert.equal(staging(project.dir).length, 2);
+
+  const params = { ...fit, sigma: "y" };
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => (stopped = server.close()));
+  const answer = dataRpc(project, RUN, params, "calibrate-1").catch((err: ServiceError) => err.failure);
+  const { code, message } = (await answer) as { code: string; message: string };
+  assert.deepEqual([code, message], ["INVALID_REQUEST", HOST_STOPPED]);
+  await stopped;
+  assert.notEqual(python.child!.exitCode ?? python.child!.signalCode, null, "Python has ended before close() did");
+  assert.deepEqual(staging(project.dir), []);
+  assert.equal(fs.readFileSync(mine, "utf8"), CSV);
+  await assert.rejects(dataRpc(project, "table.query", { source }), /The host is stopping/);
+
+  await nextHost({ base, root }, async (next, answer) => {
+    const attemptId = "CAL-" + digest("calibrate-1").slice(0, 12);
+    const { outcome, reason } = next.terminals.get(attemptId)!;
+    assert.deepEqual([outcome, reason], ["cancelled", HOST_STOPPED]);
+    assert.deepEqual(execution(next), { good: ["complete", "current"], [attemptId]: ["cancelled", "stale"] });
+    const events = next.events.length;
+    assert.equal(next.events.at(-1)!.requestId, "calibrate-1", "the next host has nothing to recover");
+    assert.deepEqual(await answer(params, "calibrate-1"), ["INVALID_REQUEST", HOST_STOPPED]);
+    assert.deepEqual(await answer({ ...params, model: "quadratic" }, "calibrate-1"), reused);
+    assert.deepEqual(await answer({ ...fit, attemptId: "good" }, "good"), ["ok", good.report.n]);
+    assert.equal(next.events.length, events);
+    assert.deepEqual(await answer(params, "calibrate-2"), ["ok", 4]);
+  });
+});
+
+test("close() leaves the reason of the client, and nothing of a calibration that has no run yet", async t => {
+  for (const early of [false, true]) {
+    const { server, base, root, project, fit, python } = await calibrationHost(t);
+    const { length } = project.events;
+    let stopped: Promise<void> | undefined;
+    if (early) python.atStart = () => void setImmediate(() => (stopped = server.close()));
+    else
+      onRunRequested(project, () => {
+        cancel(project);
+        stopped = server.close();
+      });
+    await assert.rejects(dataRpc(project, RUN, fit, "calibrate-1", false, "fit"));
+    await stopped;
+    assert.deepEqual(staging(project.dir), []);
+    await nextHost({ base, root }, async (next, answer) => {
+      if (early) {
+        assert.equal(next.events.length, length);
+        assert.deepEqual(await answer(fit, "calibrate-1"), ["ok", 4]);
+      } else assert.deepEqual(await answer(fit, "calibrate-1"), ["INVALID_REQUEST", "Cancelled by client request"]);
+    });
+  }
+});
+
+test("close() ends the calibration of a sample, and the next host calculates it", async t => {
+  const { server, base, root, project } = await calibrationHost(t);
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => (stopped = server.close()));
+  await assert.rejects(sampleCalibration(project), new RegExp(HOST_STOPPED));
+  await stopped;
+  assert.deepEqual(staging(project.dir), []);
+  await nextHost({ base, root }, async (next, answer) => {
+    assert.equal(next.terminals.get("CAL1")!.outcome, "cancelled");
+    await sampleCalibration(next);
+    assert.ok(next.results.has("CAL1-2"));
+  });
+});
+
+test("close() ends a comparison of two projects and the one that waits for it", async t => {
+  const { server, base, project, fit, python } = await calibrationHost(t);
+  const other = server.openProject(path.join(base, "other")).project;
+  const refs = [fit.source, seedDataset(other, "d", XY, CSV)];
+  const compare = (owner: Project) =>
+    prepareComparison(owner, [project, other], { refs, query: { keys: [["x", "x"]] } }).then(
+      () => "ok",
+      (err: Error) => err.message,
+    );
+  let stopped: Promise<void> | undefined;
+  python.atStart = () => void setImmediate(() => (stopped = server.close()));
+  const answers = await Promise.all([compare(project), compare(other)]);
+  await stopped;
+  assert.deepEqual(answers[1], "Cancelled");
+  assert.notEqual(answers[0], "ok");
+  assert.equal(python.count, 1);
+  for (const { dir } of [project, other]) assert.deepEqual(staging(dir), []);
+});
+
+test("a calibration that does not end holds close() for the limit, and the next host marks it as unknown", async t => {
+  const { server, base, root, project, fit, python } = await calibrationHost(t);
+  let kill = () => {};
+  let started = 0;
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => {
+    // Python never gets the fit, and no signal reaches it.
+    const child = python.child!;
+    const real = child.kill.bind(child);
+    kill = () => void real("SIGKILL");
+    child.kill = () => false;
+    child.stdin!.end = () => child.stdin!;
+    started = performance.now();
+    stopped = server.close();
+  });
+  const answer = dataRpc(project, RUN, fit, "calibrate-1").catch((err: ServiceError) => err.failure.message);
+  try {
+    while (!stopped) await new Promise(resolve => setTimeout(resolve, 20));
+    await stopped;
+  } finally {
+    kill();
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed > 4900 && elapsed < 9500, `close() took ${Math.round(elapsed)} ms`);
+  // It ends after the host, and does not write into the journal that belongs to the next one.
+  assert.equal(await answer, HOST_STOPPED);
+  await nextHost({ base, root }, async (next, answer) => {
+    const attemptId = "CAL-" + digest("calibrate-1").slice(0, 12);
+    assert.equal(next.terminals.get(attemptId)!.outcome, "unknown");
+    assert.equal((await answer(fit, "calibrate-1"))[0], "ATTEMPT_UNCERTAIN");
+  });
+});
+
+test("opening a project removes the tables that a calibration has left there, and nothing else", async t => {
+  const { project } = await dataHost(t);
+  const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(project.dir, name), text);
+  write(id(1) + ".csv", "id,x,y,sigma,fit,residual\r\n1,1,2,,2,0\r\n");
+  write(id(2) + ".csv", "id,x,y,si");
+  write(id(3) + ".csv", "");
+  write(id(4) + ".csv", "V,K,sigma\n0,273,0.1");
+  write(id(5) + ".part", "x");
+  write(`diff-${id(6)}.sqlite`, "x");
+  const kept = {
+    [id(7) + ".csv"]: "id,x,y\n1,2,3\n",
+    [id(8) + ".csv"]: "id,x,y,sigma,fit,residuals\r\n",
+    ["a" + id(1) + ".csv"]: "V,K,sigma\n",
+    "mine.csv": "",
+    [id(1) + ".csv.bak"]: "",
+  };
+  for (const [name, text] of Object.entries(kept)) write(name, text);
+  fs.mkdirSync(path.join(project.dir, id(9) + ".csv"));
+  const before = fs.readdirSync(project.dir);
+  recoverDataStaging(project);
+  const gone = before.filter(name => !fs.existsSync(path.join(project.dir, name)));
+  assert.deepEqual(gone, [1, 2, 3, 4].map(n => id(n) + ".csv").concat(id(5) + ".part", `diff-${id(6)}.sqlite`));
+
+  // A Python that has outlived its host can hold a file on Windows. That must not close the project to the user.
+  write(id(1) + ".csv", "");
+  const busy = t.mock.method(fs, "rmSync", () => {
+    throw Object.assign(Error("EBUSY"), { code: "EBUSY" });
+  });
+  recoverDataStaging(project);
+  assert.equal(busy.mock.callCount(), 1);
+  busy.mock.restore();
 });
 
 test("plot.convertAxes: asks the science worker for both axes, without a project", async t => {
