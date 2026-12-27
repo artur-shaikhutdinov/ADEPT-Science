@@ -752,12 +752,12 @@ export function RightInspector(props: Props) {
                         </span>
                         <span className="attempt-open">
                           <button
-                            className="primary"
                             data-testid={`open-center-${r.id}`}
                             disabled={!r.artifactDigest || !props.resultsAreOwn}
                             onClick={() => desk.openResult(r.id)}
+                            style={{ fontSize: 11.5, padding: "3px 8px" }}
                           >
-                            ↗ {t("stand.direct")}
+                            ↖ {t("stand.direct")}
                           </button>
                           <button
                             disabled={!r.artifactDigest || !props.resultsAreOwn}

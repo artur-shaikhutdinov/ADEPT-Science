@@ -185,7 +185,7 @@ export function Papers({ desk: d }: { desk: any }) {
           </details>
           <div className="p-actions">
             <button data-testid={"paper-open-" + v.manuscriptId} onClick={() => openDoc(d, v.manuscriptId, v.title)}>
-              {t("stand.Openincenter")} ↗
+              ↖ {t("stand.Openincenter")}
             </button>
             {a?.attemptId && a?.artifactId && a.projectId === d.pid && (
               <button
