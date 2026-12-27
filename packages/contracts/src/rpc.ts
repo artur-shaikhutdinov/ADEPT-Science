@@ -38,17 +38,11 @@ import {
   type StaleExplanation,
   type TablePage,
   type TableStatistics,
-  type TerminalReplay,
-  type TerminalSessionInfo,
   type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
   type UnitsCheckResult,
   type VerificationCheck,
-  type WorkspaceDiffResult,
-  type WorkspaceFileContent,
-  type WorkspaceFileEntry,
-  type WorkspaceGitStatus,
 } from "./browser.ts";
 import type { ManuscriptBinding, ManuscriptIssue } from "./paper.ts";
 import {
@@ -82,7 +76,6 @@ import {
   projectId,
   requestId,
   filter,
-  unsubscribe,
   flag,
   resourceRef,
   operation,
@@ -96,6 +89,7 @@ import {
   readsPaper,
 } from "./rpc/shared.ts";
 import { threadsMethods } from "./rpc/threads.ts";
+import { workspaceMethods } from "./rpc/workspace.ts";
 
 export type { RpcMethodSpec } from "./rpc/shared.ts";
 export type { ExecRunStartResult, ExecRunStatus, ExecRunLogs, LogJob, LogLines } from "./rpc/exec.ts";
@@ -123,6 +117,7 @@ export type {
 export type { EvidencePacketPreview, ReviewDispatchResult } from "./rpc/review.ts";
 export type { SampleOpenResult } from "./rpc/samples.ts";
 export type { KeychainSetResult, KeychainDeleteResult } from "./rpc/settings.ts";
+export type { StreamTail } from "./rpc/workspace.ts";
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
@@ -170,10 +165,6 @@ const oneOf = <T extends string>(name: string, values: readonly T[]) =>
     return z.NEVER;
   });
 
-/** Any text: an unknown terminal has an answer of its own, also an empty one. */
-const terminalId = z.string({ error: "terminalId is required" });
-const outputStreamId = z.string({ error: "streamId is required" }).min(1, { error: "streamId is required" });
-const maxChars = optional(z.number({ error: "maxChars must be a number" }));
 /** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
 const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
 
@@ -829,9 +820,6 @@ export type StoredComparison = Omit<ResourceComparison, "table" | "refs"> & {
 };
 export type ComparisonSnapshot = { snapshotId: string; report: StoredComparison };
 
-/** The end of an output stream, which the host keeps outside the journal. `totalBytes` counts all of it. */
-export type StreamTail = { streamId: string; data: string; totalBytes: number };
-
 /** A committed result with what it was computed from and what was said about it since. */
 export type AttemptEvidence = {
   manifest: ResultManifest;
@@ -896,88 +884,7 @@ export const rpcMethods = {
   ...samplesMethods,
   ...settingsMethods,
   ...threadsMethods,
-  /** At most 500 entries. The host refuses a path that leads out of the project, also through a link. */
-  "workspace.files.list": returns<{ files: WorkspaceFileEntry[] }>()({
-    params: z.object({
-      projectId,
-      /** Empty means the project folder. */
-      dir: optional(text("dir")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "workspace.files.read": returns<WorkspaceFileContent>()({
-    params: z.object({ projectId, path: requiredText("File path") }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "workspace.git.status": returns<WorkspaceGitStatus>()({
-    params: z.object({ projectId }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "workspace.diff.turn": returns<WorkspaceDiffResult>()({
-    params: z.object({
-      projectId,
-      /** Empty means all files. */
-      path: optional(text("path")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** Starts the shell of the user. */
-  "terminal.open": returns<TerminalSessionInfo>()({
-    params: z.object({
-      projectId,
-      /** An existing folder inside the project, also through a link. A relative path counts from there; empty means it. */
-      cwd: optional(text("cwd")),
-      cols: optional(z.number({ error: "cols must be a number" })),
-      rows: optional(z.number({ error: "rows must be a number" })),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "terminal.list": returns<{ terminals: TerminalSessionInfo[] }>()({
-    params: z.object({ projectId }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** Called for every key. */
-  "terminal.input": returns<{ accepted: boolean }>()({
-    params: z.object({ projectId, terminalId, data: text("data") }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** The answer has the size that the terminal got: the host keeps it inside its limits. */
-  "terminal.resize": returns<{ resized: boolean; cols: number; rows: number }>()({
-    params: z.object({
-      projectId,
-      terminalId,
-      cols: optional(numeric("cols")),
-      rows: optional(numeric("rows")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "terminal.close": returns<{ closed: boolean }>()({
-    params: z.object({ projectId, terminalId }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** The size and the generation are only there for one terminal. */
-  "terminal.subscribe": returns<
-    { streamId: string } & Pick<TerminalReplay, "buffer" | "seq"> & Partial<TerminalReplay>
-  >()({
-    params: z.object({
-      projectId,
-      /** Empty means all terminals of the project, from now on. */
-      terminalId: optional(text("terminalId")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "terminal.unsubscribe": unsubscribe,
-  /** An unknown stream is empty. */
-  "stream.read": returns<StreamTail>()({
-    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** The events have the `subscriptionId` as their stream ID: `streamId` is the output stream. */
-  "stream.subscribe": returns<StreamTail & { subscriptionId: string }>()({
-    params: z.object({ projectId, streamId: outputStreamId, maxChars }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "stream.unsubscribe": unsubscribe,
+  ...workspaceMethods,
   "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
     params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
     errors: ["PROJECT_NOT_OPEN"],
