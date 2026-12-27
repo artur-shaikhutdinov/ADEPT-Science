@@ -3,6 +3,7 @@ import { ServiceError, type FailureCode } from "./failures.ts";
 import { bindingId, identifier, sha256Schema, bindingIdSchema } from "./primitives.ts";
 
 export * from "./failures.ts";
+export * from "./journal.ts";
 export * from "./primitives.ts";
 export * from "./transport.ts";
 
@@ -169,21 +170,6 @@ export function normalizeResultManifest(
     raw: manifest,
   };
 }
-
-export type Command = {
-  requestId: string;
-  type: string;
-  data: Record<string, unknown>;
-};
-
-export type EventRecord = Command & { seq: number; fingerprint: string } & {
-  schema: 2;
-  projectId: string;
-  eventId: string;
-  actor: string;
-  ts?: string;
-  checksum: string;
-};
 
 export type ScientificCheckIdentity = {
   checkId?: string;
@@ -1048,8 +1034,6 @@ export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
 }
 
 // --- V-04 canonical research graph, verification checks, adversarial reviews, and bindings ---
-
-export type JournalFormat = "segmented" | "per-file";
 
 export const bindingReviewCommandSchema = z
   .object({
@@ -2545,18 +2529,3 @@ export type DataOperation = {
   id?: string;
   rows?: number;
 };
-
-export const publicationEvents = [
-  "ManuscriptCreated",
-  "ManuscriptRevisionCommitted",
-  "ManuscriptArchived",
-  "ManuscriptRestored",
-  "ManuscriptUpdateProposed",
-  "ManuscriptUpdateDecided",
-  "CitationRevisionRecorded",
-  "CitationReadingConfirmed",
-  "PublicationExported",
-  "ComparisonSnapshotCreated",
-  "ResearchBranchCreated",
-  "LibraryAttachmentRegistered",
-];
