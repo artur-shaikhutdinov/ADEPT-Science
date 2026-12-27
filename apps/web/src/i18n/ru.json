@@ -497,6 +497,7 @@
   "settings.secretBrowserHint": "В браузерном режиме запись секретов через WebSocket запрещена. Выполните в локальном терминале:",
   "settings.copyCommand": "Копировать команду",
   "settings.copied": "Скопировано",
+  "settings.copyFailed": "Команда не скопирована. Выделите её и скопируйте сами.",
   "settings.customAcpGrantsTitle": "Доступ пользовательских ACP к секретам",
   "settings.customAcpGrantsDesc": "Пользовательские ACP-профили получают только явно одобренные секреты для текущих исполняемого файла и аргументов.",
   "settings.grantAccess": "Выдать доступ",

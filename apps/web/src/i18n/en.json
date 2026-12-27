@@ -497,6 +497,7 @@
   "settings.secretBrowserHint": "Browser mode cannot write secrets over WebSocket. Run in a local terminal:",
   "settings.copyCommand": "Copy command",
   "settings.copied": "Copied",
+  "settings.copyFailed": "The command was not copied. Select it and copy it yourself.",
   "settings.customAcpGrantsTitle": "Custom ACP credential grants",
   "settings.customAcpGrantsDesc": "Custom ACP harnesses only receive credentials explicitly granted for their current executable and arguments.",
   "settings.grantAccess": "Grant access",
