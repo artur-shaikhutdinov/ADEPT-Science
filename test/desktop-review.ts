@@ -360,6 +360,24 @@ try {
   });
 
   // FUN-02: switching project during the hold drops the decision at once, even if the switch itself is slow.
+  // #110: a candidate whose decision was withdrawn outside the window is decided in the window again.
+  await scenario("withdrawn", async ({ hostDir, projectDir, screen }) => {
+    const { target } = (await cli(hostDir, projectDir, "inspect")).value;
+    const rejection = await cli(hostDir, projectDir, "reject", ["R2", target, "R1", "first", "wrong file"]);
+    await screen().state(s => s.sequence === "Event 20" && !s.canAccept, "R2 rejected outside the window");
+    const { eventId } = rejection.value;
+    const withdrawal = ["R2", target, "R1", "withdraw", eventId, "it was the right file"];
+    assert.equal((await cli(hostDir, projectDir, "withdraw", withdrawal)).status, 0);
+    await screen().state(s => s.sequence === "Event 21" && s.canAccept, "R2 can be decided again");
+    await screen().run("accept");
+    await screen().state(s => s.status.some((t: string) => t.includes("R2 accepted")), "R2 accepted in the window");
+    const { accepted, attempts } = (await cli(hostDir, projectDir, "inspect")).value;
+    assert.equal(accepted, "R2");
+    const decisions = attempts.find((a: any) => a.id === "R2").decisionHistory.map((h: any) => h.decision);
+    assert.deepEqual(decisions, ["Rejected", "Withdrawn", "Accepted"]);
+    record({ scenario: "withdrawn", decisions });
+  });
+
   await scenario("switch", async ({ hostDir, projectDir, wire, screen, reopen }) => {
     const other = path.join(path.dirname(projectDir), "other");
     // A second, empty project (a restored copy of the archive would share the project ID).

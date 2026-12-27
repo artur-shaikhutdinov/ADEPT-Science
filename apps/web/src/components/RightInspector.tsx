@@ -42,7 +42,7 @@ import {
 } from "../lib/scientificStatus.ts";
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
 import { DecisionConfirm, focusDecisionControl } from "./DecisionConfirm.tsx";
-import type { HeldDecision } from "../lib/reviewDecision.ts";
+import { awaitsDecision, type HeldDecision } from "../lib/reviewDecision.ts";
 import { ProvenanceGraph, type GraphDepth } from "./ProvenanceGraph.tsx";
 
 export type InspectorTab = "evidence" | "manuscript" | "diff" | "graph" | "notebook";
@@ -311,7 +311,7 @@ export function RightInspector(props: Props) {
     props.connected && !props.busy && props.outbox.length === 0 && !props.heldDecision && props.resultsAreOwn;
   const confirmingAttempt = confirming ? attempts.find(a => a.id === confirming.candidate) : undefined;
   const confirmOpen = Boolean(
-    confirming && props.summary && confirmingAttempt && (confirmingAttempt as any).review === "pending",
+    confirming && props.summary && confirmingAttempt && awaitsDecision(confirmingAttempt.review),
   );
   const openConfirm = (candidate: string, decision: Decision, place: ConfirmTarget["place"]) =>
     setConfirming(prev =>
