@@ -67,7 +67,7 @@ async function profilesHost(t: TestContext) {
   };
   const clients = { ipc: await connect("ipc"), ws: await connect("ws") };
   const call = (method: string, params: object = {}, projectId?: string, client = clients.ipc): Promise<RpcResult> =>
-    client.request<RpcResult>(method, params as Record<string, unknown>, projectId ? { projectId } : undefined);
+    client.requestByName<RpcResult>(method, params as Record<string, unknown>, projectId ? { projectId } : undefined);
   /** The code and the message of a request that must fail. */
   const refused = (method: string, params: object = {}, projectId?: string) =>
     call(method, params, projectId).then(

@@ -16,7 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostConfigPatch, RpcParamsOf } from "../../../packages/contracts/src/index.ts";
+import { ServiceError, type HostConfigPatch, type RpcParamsOf } from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
@@ -28,6 +28,7 @@ import {
   parseWaiting,
   PRODUCT_NAME,
 } from "./approval-notice.ts";
+import { answerOf } from "./desktop-answer.ts";
 import { portableShortcut } from "./portable-shortcut.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
 
@@ -271,8 +272,11 @@ ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string
     throw e;
   }
 });
-ipcMain.handle("desktop:library", async (event, projectId: string, action: string, params: Record<string, unknown>) => {
+ipcMain.handle("desktop:library", (event, projectId: string, action: string, params: Record<string, unknown>) => {
   assertTrustedSender(event, "library");
+  return answerOf(() => callLibrary(projectId, action, params));
+});
+async function callLibrary(projectId: string, action: string, params: Record<string, unknown>) {
   const requestId =
     action === "sync.apply" && typeof params.planId === "string" ? "zotero-" + params.planId : randomUUID();
   const meta = { projectId, requestId };
@@ -307,7 +311,9 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
   }
   if (action === "connect") {
     const { key } = params;
-    if (typeof key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(key)) throw Error("Invalid Zotero key");
+    if (typeof key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(key)) {
+      throw new ServiceError("INVALID_REQUEST", "Invalid Zotero key");
+    }
     return withLocalHostIpc(client => client.request("zotero.connect", { key }, meta));
   }
   if (
@@ -326,8 +332,8 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
     ].includes(action)
   )
     throw Error("Invalid library command");
-  return withLocalHostIpc(client => client.request("zotero." + action, params, meta));
-});
+  return withLocalHostIpc(client => client.requestByName("zotero." + action, params, meta));
+}
 /** What the window sends, which the host checks: an export, or the dataset whose file has moved. */
 type DatasetQuery = Omit<RpcParamsOf<"data.export">, "projectId" | "dest"> & { relink?: boolean };
 ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: DatasetQuery) => {

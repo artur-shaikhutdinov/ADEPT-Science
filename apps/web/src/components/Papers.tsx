@@ -18,6 +18,7 @@ import {
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
 import { bindingStatus, manuscriptAction, manuscriptIssue } from "../lib/paperLabels.ts";
+import { desktopLibrary } from "../lib/desktopLibrary.ts";
 import { startTexRun, TexCancelled } from "../lib/texRun.ts";
 import { PaperFolderExport } from "./PaperFolderExport.tsx";
 import { PdfReader } from "./PdfReader.tsx";
@@ -622,7 +623,7 @@ export function Editor({ desk: d }: { desk: any }) {
   }
   /** Saves the document with its data as a folder, which the user chooses in the main process. */
   async function publish(group: string, includePdf: boolean) {
-    const save = () => (window as any).adeptDesktop.library(d.pid, "publish", { ...meta(v), mode: group, includePdf });
+    const save = () => desktopLibrary(d.pid, "publish", { ...meta(v), mode: group, includePdf });
     lock(true);
     error("");
     try {
@@ -717,7 +718,7 @@ export function Editor({ desk: d }: { desk: any }) {
           {["draft", "final"].map(group => (
             <div key={group} className="p-actions">
               {group === "draft" ? t("paper.draft") : t("paper.final")}
-              {(window as any).adeptDesktop?.library && (
+              {window.adeptDesktop?.library && (
                 <PaperFolderExport
                   t={t}
                   disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}

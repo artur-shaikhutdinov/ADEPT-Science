@@ -79,7 +79,7 @@ test("clean-room packaged host-daemon runs outside repo on Cyrillic+spaces path 
 
   // 2. Run multi-file Python script in sandbox (verifying PYTHONPATH=/work/in and non--I execution).
   // The flat form without `spec`, which the host accepts too, is not in the types: hence the explicit result type.
-  await client.request<RpcResult>("exec.run.start", {
+  await client.requestByName<RpcResult>("exec.run.start", {
     projectId: opened.projectId,
     requestId: "clean-room-req-1",
     attemptId: "clean-room-py-1",

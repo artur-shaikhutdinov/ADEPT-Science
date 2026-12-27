@@ -208,7 +208,7 @@ for (const { what, put, renameFails, kind } of cases) {
       fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
     });
 
-    const answer = await client.request<HostConfigSubscribeResult>("host.config.subscribe");
+    const answer = await client.request("host.config.subscribe");
     const { configProblem: problem, config } = answer;
     assert.equal("configProblem" in answer, kind !== undefined);
     assert.equal(problem?.kind, kind);

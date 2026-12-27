@@ -1,3 +1,6 @@
+import type { FailureCode } from "../../../../packages/contracts/src/browser.ts";
+import { ClientRpcError } from "../transport/client.ts";
+
 export type ZoteroRow = {
   key: string;
   title: string;
@@ -16,6 +19,25 @@ export type BatchItem = {
 };
 export type LibraryCall = (action: string, params: object) => Promise<any>;
 type Changed = (row: BatchItem) => void;
+const codeOf = (e: unknown) => (e instanceof ClientRpcError ? e.failure.code : undefined);
+
+/** The codes with which `zotero.sync.apply` says that it has written nothing (see the RPC method map). */
+const NOTHING_WRITTEN: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
+  "INVALID_REQUEST",
+  "REVIEW_CONFLICT",
+  "UNAUTHORIZED",
+  "RESOURCE_LIMIT_EXCEEDED",
+  "ATTEMPT_ACTIVE",
+]);
+/** Whether a failed `sync.apply` has certainly written nothing. Otherwise only its receipt can tell. */
+export const nothingWritten = (e: unknown) => NOTHING_WRITTEN.has(codeOf(e));
+
+/** These would meet the next record too: the key does not allow it, or Zotero wants a pause. */
+const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
+  "UNAUTHORIZED",
+  "RESOURCE_LIMIT_EXCEEDED",
+]);
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // Previews never imply permission to apply, including for non-conflicting rows.
@@ -67,14 +89,10 @@ export async function applyBatch(
       pending(null);
       changed({ ...row, decision: false, applied: result.citeKey || result.key });
     } catch (e) {
-      const error = message(e);
-      const definitive =
-        /Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed|Zotero citation revision already sent|Zotero citation send in progress|Expired Zotero plan|Already linked/.test(
-          error,
-        );
+      const definitive = nothingWritten(e);
       if (definitive) pending(null);
-      changed({ ...row, decision: false, error, uncertain: !definitive });
-      if (!definitive || /Zotero HTTP (401|403|429)\b/.test(error)) break;
+      changed({ ...row, decision: false, error: message(e), uncertain: !definitive });
+      if (!definitive || STOPS_BATCH.has(codeOf(e))) break;
     }
   }
 }

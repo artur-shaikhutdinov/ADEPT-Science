@@ -62,7 +62,7 @@ async function settingsHost(t: { after: (fn: () => unknown) => void }) {
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const call = (client: HostClient, method: string, params: object = {}, projectId?: string): Promise<RpcResult> =>
-    client.request<RpcResult>(method, params, projectId ? { projectId } : undefined);
+    client.requestByName<RpcResult>(method, params as Record<string, unknown>, projectId ? { projectId } : undefined);
   const code = (client: HostClient, method: string, params: object) =>
     call(client, method, params).then(
       () => "ok",

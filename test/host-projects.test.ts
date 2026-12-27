@@ -245,7 +245,7 @@ test("project.export: local only, refused before the project and the params are 
     [{ dest }, { projectId: "closed" }],
   ];
   for (const [params, requestMeta] of requests)
-    await assert.rejects(ws.request<unknown>("project.export", params, requestMeta), (err: ServiceError) => {
+    await assert.rejects(ws.requestByName<unknown>("project.export", params, requestMeta), (err: ServiceError) => {
       assert.deepEqual([err.failure.code, err.failure.message], ["UNAUTHORIZED", "Local only"]);
       return true;
     });
@@ -268,7 +268,7 @@ test("project.exportDirectory and project.importDirectory: local only, and a cop
   const src = path.join(base, "transfer");
   const dest = path.join(base, "restored");
   for (const method of ["project.exportDirectory", "project.importDirectory"])
-    await assert.rejects(ws.request<unknown>(method, { src, dest }, meta), (err: ServiceError) => {
+    await assert.rejects(ws.requestByName<unknown>(method, { src, dest }, meta), (err: ServiceError) => {
       assert.deepEqual([err.failure.code, err.failure.message], ["UNAUTHORIZED", "Local only"], method);
       return true;
     });
@@ -536,7 +536,7 @@ test("host.inbox.*: other items always have a higher revision, also after a chan
   const mock = t.mock.method(Project.prototype, "pendingInboxItems", () => []);
   const { client: ws } = await HostClient.connect({ hostDir, transport: "ws" });
   t.after(() => ws.close());
-  const { streamId, ...first } = await ws.request<RpcResult>("host.inbox.subscribe");
+  const { streamId, ...first } = await ws.request("host.inbox.subscribe");
   assert.ok(streamId);
   assert.deepEqual(first, { revision: start.revision + 1, items: [] });
   assert.deepEqual(await list(), first, "all clients get the same revision");
@@ -997,7 +997,7 @@ test("*.subscribe: a client that leaves before the first events are sent gets no
         send(2);
       });
     });
-    await assert.rejects(ws.request<unknown>(method, {}, host.meta), /closed/);
+    await assert.rejects(ws.requestByName<unknown>(method, {}, host.meta), /closed/);
     await host.send("host.ping", {});
     assert.equal(subs.size, 0, method);
     assert.ok(!sent.includes("evt"), `${method}: no event after the client left`);

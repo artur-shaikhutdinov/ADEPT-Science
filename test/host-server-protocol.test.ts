@@ -123,7 +123,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
 
     // 4. Reject unsupported protocol version.
     await assert.rejects(
-      wsClient.request("host.hello", { protocolVersion: 999, token: server.token }),
+      wsClient.requestByName("host.hello", { protocolVersion: 999, token: server.token }),
       (err: any) => err.failure?.code === "PROTOCOL_UNSUPPORTED",
     );
 

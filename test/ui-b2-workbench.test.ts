@@ -47,7 +47,7 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
       },
     });
     // V-06.2 P0-1: Custom ACP profiles require an explicit trusted-IPC credential grant
-    const { credentialGrant } = await client.request<HarnessProbeResult>("harness.profile.probe", {
+    const { credentialGrant } = await client.requestByName<HarnessProbeResult>("harness.profile.probe", {
       profileId: "acp:mock-prov",
       checkVersion: false,
     });
@@ -63,7 +63,7 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
         },
       },
     });
-    const opened = await client.request<{ projectId: string }>("host.projects.open", { root: projDir });
+    const opened = await client.request("host.projects.open", { root: projDir });
 
     // 1. reject-me -> MODEL_SELECTION_REJECTED
     await assert.rejects(
@@ -94,7 +94,7 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
     );
 
     // 3. unconfirmed-me -> succeeds with modelSelectionVerified: false & resolvedModel: null (never requestedModel!)
-    const unconf = await client.request<any>(
+    const unconf = await client.request(
       "harness.session.start",
       { profileId: "acp:mock-prov", model: "unconfirmed-me", permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
@@ -105,7 +105,7 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
     assert.ok(typeof unconf.modelVerificationReason === "string" && unconf.modelVerificationReason.length > 0);
 
     // 4. Valid pinned model -> modelSelectionVerified: true & resolvedModel matches
-    const verified = await client.request<any>(
+    const verified = await client.request(
       "harness.session.start",
       { profileId: "acp:mock-prov", model: "mock-model-v2", permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
@@ -154,12 +154,12 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
         tier: "tier-1",
       },
     });
-    const opened = await client.request<{ projectId: string; root: string }>("host.sample.open", {
+    const opened = await client.requestByName<{ projectId: string; root: string }>("host.sample.open", {
       sampleId: "oscillator",
     });
     await client.request("project.demo", {}, { projectId: opened.projectId });
 
-    const preview = await client.request<any>(
+    const preview = await client.request(
       "review.packet.preview",
       { attempt: "R2", bindingId: "oscillator.period" },
       { projectId: opened.projectId },
@@ -177,7 +177,7 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     assert.ok(Array.isArray(preview.excludedSections) && preview.excludedSections.length >= 2);
 
     // P1-1: Verify real oscillator summary & graph have exactly 3 checks per attempt (no 6/6 double counting)
-    const sum = await client.request<any>("project.inspect", {}, { projectId: opened.projectId });
+    const sum = await client.requestByName<any>("project.inspect", {}, { projectId: opened.projectId });
     const r2Sum = sum.attempts.find((a: any) => a.id === "R2");
     const errSum = sum.attempts.find((a: any) => a.id === "unit-error");
     const dR2 = deriveScientificStatuses(r2Sum, [], "oscillator.period");
@@ -240,7 +240,7 @@ test("PR-B2 P0: review.packet.preview parity, expectedPacketDigest REVIEW_CONFLI
     );
 
     // Matching digest -> succeeds and persists reviewer provenance
-    const dispatched = await client.request<any>(
+    const dispatched = await client.request(
       "review.dispatch",
       {
         attempt: "R2",
@@ -458,7 +458,7 @@ test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and popul
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    const opened = await client.request<{ projectId: string; root: string }>("host.sample.open", {
+    const opened = await client.requestByName<{ projectId: string; root: string }>("host.sample.open", {
       sampleId: "oscillator",
     });
     await client.request("host.projects.close", {}, { projectId: opened.projectId });

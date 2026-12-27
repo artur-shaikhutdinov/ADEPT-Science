@@ -92,7 +92,7 @@ export async function hostCall(
 ) {
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    return await client.request(method, params, projectId ? { projectId } : undefined);
+    return await client.requestByName(method, params, projectId ? { projectId } : undefined);
   } finally {
     client.close();
   }

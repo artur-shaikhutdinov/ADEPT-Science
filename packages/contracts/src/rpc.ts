@@ -114,19 +114,21 @@ import { citationPreview, collectionPreview, materialPreview, zoteroConnection, 
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
- * take their types from it, and the host checks the params of these methods against it before it does anything else.
+ * take their types from it, and the host checks the params of a request against it before it does anything else.
  *
- * Methods move here one by one; a method that is not in the map works as before, with untyped params and result. To
- * add one:
+ * It has every method of the host but `host.hello`, which signs a client in, and the host refuses any other name. To add
+ * a method:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
  *    and newer clients keep working. A method refuses them (`z.strictObject`) if without the field it would do something
  *    else than the client meant: calculate, save or export another thing, or, with a misspelled `permissionMode`, give an
  *    agent more rights. Declare `projectId` and `requestId` only if the method uses them, any client may send them anyway;
  *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
- * 3. Move its handler in `apps/server/src/handlers/` to a `mapped` table. The compiler reports a missing handler, and a
- *    result that does not match.
+ * 3. Add its handler to the table of its family in `apps/server/src/handlers/`. The compiler reports a missing handler,
+ *    and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
+ *
+ * A client that knows the name of a method only at runtime calls it with `requestByName`, without types.
  *
  * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
  */
@@ -818,6 +820,11 @@ const graphFilters = { kind: filter("kind"), bindingId: filter("bindingId") };
 const epistemicNode = z.strictObject({ projectId, nodeId: text("nodeId"), ...graphFilters });
 
 const zoteroOnly = "Trusted local connection required";
+/**
+ * What can fail in every request to a Zotero library, besides UNAUTHORIZED for a key that is missing, not valid or not
+ * enough: Zotero wants a pause, or the Zotero of this computer is too old. SERVICE_ERROR is a Zotero that does not answer.
+ */
+const asksZotero = ["RESOURCE_LIMIT_EXCEEDED", "CAPABILITY_UNSUPPORTED"] as const;
 const zoteroLibrary = { projectId, connection: zoteroConnection };
 /** Of the first item of a page. */
 const zoteroStart = whole("start").max(10_000_000, { error: "start must be at most 10 000 000" });
@@ -1134,6 +1141,19 @@ export type HostProjectListItem = {
   pendingInboxCount: number;
 };
 
+export type HostInfo = {
+  hostId: string;
+  pid: number;
+  hostDir: string;
+  ipcEndpoint: string;
+  wsUrl: string;
+  httpUrl: string;
+  /** The file that the host was started from. A host of an older version does not say it. */
+  daemonEntry?: string;
+  projects: HostProjectListItem[];
+  inboxCount: number;
+};
+
 export type HostProjectsListResult = {
   projects: HostProjectListItem[];
   recent: HostRecentProject[];
@@ -1427,6 +1447,12 @@ const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChai
 });
 
 export const rpcMethods = {
+  // A client of another version asks a host who it is and stops it with these three (`ensureHost` in
+  // `apps/server/src/client.ts`). So they need nothing, refuse no field, and are open to every client.
+  "host.ping": returns<{ pid: number; hostId: string; rss: number }>()({ params: z.object({}), errors: [] }),
+  "host.info": returns<HostInfo>()({ params: z.object({}), errors: [] }),
+  /** Stops the host after the answer, unless a project has active work. */
+  "host.shutdown": returns<{ stopping: true }>()({ params: z.object({}), errors: ["ATTEMPT_ACTIVE"] }),
   "host.projects.list": returns<HostProjectsListResult>()({
     params: z.object({}),
     errors: ["RECOVERY_REQUIRED"],
@@ -2606,7 +2632,7 @@ export const rpcMethods = {
   "zotero.status": returns<{ server: string | null; version: string | null; available: boolean }>()({
     localOnly: zoteroOnly,
     params: z.object({}),
-    errors: [],
+    errors: ["RESOURCE_LIMIT_EXCEEDED"],
   }),
   /** Keeps a key of the Zotero web service in the keychain, after a request with it. No message repeats the params. */
   "zotero.connect": returns<{ userID?: unknown; access?: unknown }>()({
@@ -2616,17 +2642,17 @@ export const rpcMethods = {
         .string({ error: "key is required" })
         .regex(/^[A-Za-z0-9]{16,128}$/, { error: "A Zotero key has 16 to 128 letters and digits" }),
     }),
-    errors: [],
+    errors: ["RESOURCE_LIMIT_EXCEEDED", "KEYCHAIN_UNAVAILABLE"],
   }),
   "zotero.search": returns<ZoteroRecord[]>()({
     localOnly: zoteroOnly,
     params: zoteroPage,
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   "zotero.collections": returns<Pick<ZoteroRecord, "key" | "version" | "title">[]>()({
     localOnly: zoteroOnly,
     params: zoteroPage,
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** Asks for the changes since the last time, with `rescan` for all records, and answers with a page of those to review. */
   "zotero.changes": returns<ZoteroChangesPage>()({
@@ -2636,7 +2662,7 @@ export const rpcMethods = {
       start: whole("start").optional(),
       rescan: z.boolean({ error: "rescan must be a boolean" }).optional(),
     }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", ...asksZotero],
   }),
   /** The notes or the highlights of a record. `next` is the start of the next page. */
   "zotero.material.list": returns<{
@@ -2651,13 +2677,13 @@ export const rpcMethods = {
       parent: zoteroKey("parent"),
       start: optional(whole("start").max(1_000_000, { error: "start must be at most 1 000 000" })),
     }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** The PDF files of a record that Zotero itself keeps. */
   "zotero.pdf.list": returns<Omit<ZoteroRecord, "citationId">[]>()({
     localOnly: zoteroOnly,
     params: z.strictObject({ ...zoteroLibrary, parent: zoteroKey("parent") }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** Copies a PDF of `zotero.pdf.list` into the project. Needs a `requestId`. */
   "zotero.pdf.import": returns<LibraryAttachment>()({
@@ -2672,7 +2698,7 @@ export const rpcMethods = {
       citationId,
       expectedRevision: whole("expectedRevision", 1),
     }),
-    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+    errors: [...changesPaper, ...asksZotero],
   }),
   /** Compares a source, a note, a highlight or a collection with Zotero. Changes nothing. */
   "zotero.sync.preview": returns<ZoteroPlan>()({
@@ -2685,9 +2711,13 @@ export const rpcMethods = {
           : citationPreview
       ).extend({ projectId }),
     ),
-    errors: [...readsPaper],
+    errors: [...readsPaper, "REVIEW_CONFLICT", "ATTEMPT_ACTIVE", "ATTEMPT_UNCERTAIN", ...asksZotero],
   }),
-  /** Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. */
+  /**
+   * Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. INVALID_REQUEST,
+   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written. After any other
+   * failure it may have been, so `zotero.sync.receipt` has to tell.
+   */
   "zotero.sync.apply": returns<ZoteroSyncResult>()({
     localOnly: zoteroOnly,
     params: z.strictObject({
@@ -2696,19 +2726,19 @@ export const rpcMethods = {
       /** Overwrites fields that both sides have changed. */
       resolveConflicts: flag("resolveConflicts"),
     }),
-    errors: [...changesPaper],
+    errors: [...changesPaper, "ATTEMPT_ACTIVE", "ATTEMPT_UNCERTAIN", "KEYCHAIN_UNAVAILABLE", ...asksZotero],
   }),
   /** Gives up a plan. Needs a `requestId`. */
   "zotero.sync.cancel": returns<true>()({
     localOnly: zoteroOnly,
     params: z.strictObject({ ...zoteroPlan, requestId }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT"],
   }),
   /** The outcome of a plan that the desktop app has applied, also if its answer was lost. Null if there is none. */
   "zotero.sync.receipt": returns<ZoteroSyncResult | null>()({
     localOnly: zoteroOnly,
     params: z.strictObject(zoteroPlan),
-    errors: [...readsPaper],
+    errors: [...readsPaper, "REVIEW_CONFLICT", "REQUEST_ID_REUSED", ...asksZotero],
   }),
   "publication.list": returns<Publication[]>()({ params: z.object({ projectId }), errors: [...readsPaper] }),
   "publication.get": returns<Publication>()({
@@ -2940,9 +2970,6 @@ export type RpcMethod = keyof RpcMethodMap;
 export type RpcParamsOf<M extends RpcMethod> = z.output<RpcMethodMap[M]["params"]>;
 
 export type RpcResultOf<M extends RpcMethod> = NonNullable<RpcMethodMap[M]["result"]>["type"];
-
-/** A method name that is not in the map: `never` for one that is, so the untyped `request()` does not take it. */
-export type UnmappedRpcMethod<M extends string> = M extends RpcMethod ? never : M;
 
 export type RpcMeta = NonNullable<RpcReqFrame["meta"]>;
 

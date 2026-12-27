@@ -286,7 +286,7 @@ test("harness.session.start and harness.wire.read refuse such an ID over IPC and
     const { client } = await HostClient.connect({ hostDir: path.join(base, "host"), transport });
     t.after(() => client.close());
     const call = (method: string, params: Record<string, unknown>) =>
-      client.request<RpcResult>(method, params, { projectId });
+      client.requestByName<RpcResult>(method, params, { projectId });
     const profile = { id: "acp:mock", name: "Mock", executable: process.execPath, arguments: [MOCK_ACP_SCRIPT] };
     await call("harness.profile.register", { profile: { ...profile, envRefs: [] } });
     for (const sessionId of [OUTSIDE, "s1:x"]) {

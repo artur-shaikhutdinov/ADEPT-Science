@@ -240,7 +240,7 @@ async function toldAgent(t: TestContext) {
     const events: NormalizedTurnEvent[] = [];
     client.onAnyEvent(ev => events.push(ev.payload as NormalizedTurnEvent));
     const subscribe = (params: object = {}) =>
-      client.request<Subscription>("harness.events.subscribe", { ...params }, { projectId: host.projectId });
+      client.request("harness.events.subscribe", { ...params }, { projectId: host.projectId });
     return { client, events, subscribe };
   };
   /** The turn that the host has started from the queue by now. */
@@ -540,7 +540,7 @@ test("queued and steered messages are in the chat once the agent has them, in it
   const a = await start("a");
   const window = await connect();
   const ask = (method: string, turnId: string, prompt: string, more: object = {}) =>
-    window.client.request<{ status: string; position: number }>(
+    window.client.requestByName<{ status: string; position: number }>(
       method,
       { sessionId, turnId, prompt, awaitCompletion: false, ...more },
       { projectId },

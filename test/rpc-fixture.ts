@@ -158,7 +158,7 @@ export async function rpcHost(
   });
   // The helper skips the types of HostClient.request on purpose.
   const send = (method: string, params: unknown, meta?: Meta): Promise<RpcResult> =>
-    client.request<RpcResult>(method, params as Record<string, unknown>, meta as { projectId?: string });
+    client.requestByName<RpcResult>(method, params as Record<string, unknown>, meta as { projectId?: string });
   const outcome = (method: string, params: unknown, meta?: Meta): Promise<string> =>
     send(method, params, meta).then(
       () => "ok",

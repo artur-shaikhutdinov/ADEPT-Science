@@ -51,7 +51,7 @@ async function webClient(t: TestContext, hostDir: string) {
   const { client } = await HostClient.connect({ hostDir, transport: "ws" });
   t.after(() => client.close());
   const send = (method: string, params: unknown, meta?: { projectId: string }): Promise<RpcResult> =>
-    client.request<RpcResult>(method, params as Record<string, unknown>, meta);
+    client.requestByName<RpcResult>(method, params as Record<string, unknown>, meta);
   return { client, send };
 }
 

@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { previewBatch, applyBatch, type BatchItem } from "../apps/web/src/lib/zoteroBatch.ts";
+import { previewBatch, applyBatch, nothingWritten, type BatchItem } from "../apps/web/src/lib/zoteroBatch.ts";
+import { ClientRpcError } from "../apps/web/src/transport/client.ts";
+import type { FailureCode } from "../packages/contracts/src/index.ts";
+
+/** A failure of the host, as the window gets it. The window must not read the message. */
+const failure = (code: FailureCode, message = "Text") => new ClientRpcError({ version: 1, code, message });
 
 const entries = (): BatchItem[] =>
   ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD"].map((key, i) => ({
@@ -44,7 +49,7 @@ test("Zotero batch rejects changed instances, limits application to approved row
       async (method, p: any) => {
         assert.equal(method, "sync.apply");
         sent.push(p.planId);
-        if (p.planId === "0") throw Error("Zotero HTTP 412");
+        if (p.planId === "0") throw failure("REVIEW_CONFLICT");
         assert.equal(p.resolveConflicts, true);
         return { key: "DDDDDDDD" };
       },
@@ -92,4 +97,47 @@ test("Lost acknowledgement stops a Zotero batch and retains its receipt ID, canc
   );
   assert.deepEqual(pending, ["0", "1", null]);
   assert.equal(completed.length, 2);
+});
+
+test("the code of a failure says whether a Zotero batch goes on, stops, or has to look at the receipt", async () => {
+  /** Applies two records, the first with this failure, and says what happens. */
+  const after = async (error: unknown) => {
+    const rows = entries()
+      .slice(0, 2)
+      .map((r, i) => ({ ...r, decision: true, plan: { planId: String(i) } }));
+    let pending: string | null = null;
+    const sent: string[] = [];
+    const changed: BatchItem[] = [];
+    await applyBatch(
+      async (_, p: any) => {
+        sent.push(p.planId);
+        if (p.planId === "0") throw error;
+        return { key: "B" };
+      },
+      rows,
+      id => (pending = id),
+      row => changed.push(row),
+      new AbortController().signal,
+    );
+    assert.equal(changed[0].error, (error as Error).message);
+    assert.equal(changed[0].uncertain, pending === "0");
+    assert.equal(nothingWritten(error), pending === null);
+    return pending === "0" ? "receipt" : sent.length === 2 ? "next" : "stop";
+  };
+  const outcomes: [FailureCode, string][] = [
+    ["REVIEW_CONFLICT", "next"],
+    ["INVALID_REQUEST", "next"],
+    ["ATTEMPT_ACTIVE", "next"],
+    ["UNAUTHORIZED", "stop"],
+    ["RESOURCE_LIMIT_EXCEEDED", "stop"],
+    ["ATTEMPT_UNCERTAIN", "receipt"],
+    ["SERVICE_ERROR", "receipt"],
+    ["TRANSPORT_ERROR", "receipt"],
+    ["REQUEST_ID_REUSED", "receipt"],
+    ["RECOVERY_REQUIRED", "receipt"],
+  ];
+  for (const [code, outcome] of outcomes) assert.equal(await after(failure(code)), outcome, code);
+  // Neither the text of the host nor an error of another kind counts.
+  assert.equal(await after(failure("SERVICE_ERROR", "Zotero conflict")), "receipt");
+  assert.equal(await after(Error("Zotero HTTP 412")), "receipt");
 });

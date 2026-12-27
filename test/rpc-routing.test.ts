@@ -139,7 +139,7 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     fs.rmSync(hostDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const failure = (client: HostClient, method: string, params: object) =>
-    client.request<unknown>(method, { projectId: "closed", ...params }).then(
+    client.requestByName<unknown>(method, { projectId: "closed", ...params }).then(
       () => null,
       (err: ServiceError) => err.failure,
     );
@@ -162,12 +162,12 @@ test("every method reaches its handler, and an unknown one is refused", async t 
   }
   for (const [method, params, call] of SCIENCE) {
     t.mock.method(ScienceWorkerClient.prototype, call, () => Promise.resolve({ called: call }));
-    assert.deepEqual(await ws.request<unknown>(method, params), { called: call }, method);
+    assert.deepEqual(await ws.requestByName<unknown>(method, params), { called: call }, method);
   }
   for (const [method, params, call] of ZOTERO) {
     t.mock.method(Zotero.prototype, call, () => Promise.resolve({ called: call }));
     assert.equal(await code(ws, method), "UNAUTHORIZED", `${method} over WebSocket`);
-    assert.deepEqual(await ipc.request<unknown>(method, params), { called: call }, method);
+    assert.deepEqual(await ipc.requestByName<unknown>(method, params), { called: call }, method);
   }
   for (const method of [
     "terminal.nope",
@@ -208,10 +208,10 @@ test("host.ping and host.info say which host answers, to every client", async t 
   for (const transport of ["ipc", "ws"] as const) {
     const { client } = await HostClient.connect({ hostDir, transport });
     t.after(() => client.close());
-    const { rss, ...ping } = await client.request<{ rss: number }>("host.ping", {});
+    const { rss, ...ping } = await client.request("host.ping", {});
     assert.ok(rss > 0);
     assert.deepEqual(ping, { pid, hostId });
     const about = { hostId, pid, hostDir, ipcEndpoint, wsUrl, httpUrl, daemonEntry, projects: [], inboxCount: 0 };
-    assert.deepEqual(await client.request<unknown>("host.info", {}), about);
+    assert.deepEqual(await client.request("host.info", {}), about);
   }
 });

@@ -6,7 +6,6 @@ import type {
   RpcMethod,
   RpcRequestArgs,
   RpcResultOf,
-  UnmappedRpcMethod,
 } from "../../../../packages/contracts/src/index.ts";
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
@@ -231,14 +230,7 @@ export class WsTransportClient {
   }
 
   /** A method of the RPC method map (R2, #62), with typed params and result. */
-  request<M extends RpcMethod>(method: M, ...args: RpcRequestArgs<M>): Promise<RpcResultOf<M>>;
-  /** Any other method, untyped until it moves to the map. */
-  request<T = any, M extends string = string>(
-    method: UnmappedRpcMethod<M>,
-    params?: Record<string, unknown>,
-    meta?: RpcMeta,
-  ): Promise<T>;
-  request(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<unknown> {
+  request<M extends RpcMethod>(method: M, ...[params, meta]: RpcRequestArgs<M>): Promise<RpcResultOf<M>> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.authenticated) {
       return Promise.reject(
         new ClientRpcError({
@@ -248,7 +240,7 @@ export class WsTransportClient {
         }),
       );
     }
-    return this.send(method, params, meta);
+    return this.send(method, params, meta) as Promise<RpcResultOf<M>>;
   }
 
   private send(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<unknown> {

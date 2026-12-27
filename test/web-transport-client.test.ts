@@ -62,7 +62,7 @@ test("requests other than host.hello are refused until host.hello succeeds, and 
     assert.match(err.message, /not authenticated/);
     return true;
   });
-  await assert.rejects(client.request("host.hello", { token: "t" }), /not authenticated/);
+  await assert.rejects(client.request("host.hello" as never, { token: "t" } as never), /not authenticated/);
   assert.equal(ws.sent.length, 1, "nothing but the hello reached the wire");
 
   ws.reply(ws.sent[0].id, { protocolVersion: 1 });

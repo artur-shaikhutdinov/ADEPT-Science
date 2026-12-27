@@ -26,7 +26,7 @@ export async function dataHost(t: TestContext, seed: (project: Project) => void 
     const { client } = await HostClient.connect({ hostDir: path.join(host.base, "host"), transport });
     t.after(() => client.close());
     const call = (method: string, params: object = {}, meta: Meta = {}) =>
-      client.request<RpcResult>(
+      client.requestByName<RpcResult>(
         method,
         params as Record<string, unknown>,
         {

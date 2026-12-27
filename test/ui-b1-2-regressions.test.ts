@@ -87,20 +87,20 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
         tier: "tier-1",
       },
     });
-    const p1 = await client.request<{ projectId: string }>("host.projects.open", { root: proj1Dir });
-    const p2 = await client.request<{ projectId: string }>("host.projects.open", { root: proj2Dir });
+    const p1 = await client.request("host.projects.open", { root: proj1Dir });
+    const p2 = await client.request("host.projects.open", { root: proj2Dir });
 
-    const s1 = await client.request<any>(
+    const s1 = await client.request(
       "harness.session.start",
       { profileId: "acp:mock-mem", model: null, permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: p1.projectId },
     );
-    const s2 = await client.request<any>(
+    const s2 = await client.request(
       "harness.session.start",
       { profileId: "acp:mock-mem", model: null, permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: p1.projectId },
     );
-    const s3 = await client.request<any>(
+    const s3 = await client.request(
       "harness.session.start",
       { profileId: "acp:mock-mem", model: null, permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: p2.projectId },
@@ -109,7 +109,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
     assert.notEqual(s1.sessionId, s3.sessionId);
 
     // Session 1 sets secret tag LIMA-7385-Q
-    const r1 = await client.request<any>(
+    const r1 = await client.request(
       "harness.turn.send",
       { sessionId: s1.sessionId, prompt: "[MEM_SET:LIMA-7385-Q]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
@@ -117,7 +117,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
     assert.equal(r1.text.trim(), "OK");
 
     // Session 2 (Thread 2 in same project) must NOT see LIMA-7385-Q
-    const r2 = await client.request<any>(
+    const r2 = await client.request(
       "harness.turn.send",
       { sessionId: s2.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
@@ -125,7 +125,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
     assert.equal(r2.text.trim(), "NONE");
 
     // Session 3 (Project 2) must NOT see LIMA-7385-Q
-    const r3 = await client.request<any>(
+    const r3 = await client.request(
       "harness.turn.send",
       { sessionId: s3.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p2.projectId },
@@ -133,7 +133,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
     assert.equal(r3.text.trim(), "NONE");
 
     // Returning to Session 1 (Thread 1) still remembers LIMA-7385-Q
-    const r1Again = await client.request<any>(
+    const r1Again = await client.request(
       "harness.turn.send",
       { sessionId: s1.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
@@ -156,7 +156,7 @@ test("PR-B1.2 P1: project.demo is unconditionally rejected on non-sample project
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    const userProj = await client.request<{ projectId: string }>("host.projects.open", { root: userDir });
+    const userProj = await client.request("host.projects.open", { root: userDir });
 
     // Unconditional rejection: calling project.demo with empty params {} MUST fail
     await assert.rejects(
@@ -164,11 +164,11 @@ test("PR-B1.2 P1: project.demo is unconditionally rejected on non-sample project
       /non-sample research project/i,
     );
 
-    const first = await client.request<any>("host.sample.open", { sampleId: "oscillator" });
+    const first = await client.requestByName<any>("host.sample.open", { sampleId: "oscillator" });
     assert.equal(first.alreadyInitialized, false);
     assert.equal(first.summary.attempts.length, 4);
 
-    const second = await client.request<any>("host.sample.open", { sampleId: "oscillator" });
+    const second = await client.requestByName<any>("host.sample.open", { sampleId: "oscillator" });
     assert.equal(second.projectId, first.projectId);
     assert.equal(second.alreadyInitialized, true);
     assert.equal(second.summary.attempts.length, 4);

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { canonical, digest } from "../../../packages/contracts/src/index.ts";
+import { canonical, digest, ServiceError } from "../../../packages/contracts/src/index.ts";
 
 const version = z.number().int().nonnegative();
 const key = z.string().regex(/^[A-Z0-9]{8}$/);
@@ -60,7 +60,7 @@ export class ZoteroChanges {
       throw Error("Incomplete or inconsistent Zotero version index");
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      if (previous !== this.cursor(scope)) throw Error("Zotero cursor changed. Refresh.");
+      if (previous !== this.cursor(scope)) throw new ServiceError("REVIEW_CONFLICT", "Zotero cursor changed. Refresh.");
       if (full) this.db.prepare("UPDATE zotero_queue SET missing=1 WHERE scope=?").run(scope);
       const enqueue = this.db.prepare(
         "INSERT INTO zotero_queue(scope,item,observed) VALUES (?,?,?) " +
@@ -95,7 +95,7 @@ export class ZoteroChanges {
         return !i || i.version < Number(r.observed);
       })
     )
-      throw Error("Zotero items changed. Run a full rescan.");
+      throw new ServiceError("REVIEW_CONFLICT", "Zotero items changed. Run a full rescan.");
     const unavailable = this.db
       .prepare(
         "SELECT item FROM zotero_queue WHERE scope=? AND missing=1 AND confirmed IS NOT NULL ORDER BY item LIMIT 50",
