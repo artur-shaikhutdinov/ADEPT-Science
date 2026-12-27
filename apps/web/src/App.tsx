@@ -35,7 +35,7 @@ import {
   saveOutboxEntry,
   subscribeOutboxStorage,
 } from "./store/outbox.ts";
-import { openData, shownResults, useProjectData } from "./store/projectData.ts";
+import { openData, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   closeTerminal,
   endTerminalStream,
@@ -266,6 +266,7 @@ function AppInner() {
   const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal } = useProjectData(openData);
   const { terminalId } = terminal;
   const results = useProjectData(useShallow(shownResults));
+  const resultsAreOwn = useProjectData(ownResults) !== null;
   const { graph, syncedAt } = results;
   const summary: any = results.summary;
   const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
@@ -923,6 +924,9 @@ function AppInner() {
         // A packet of the project before must not be sent from this one.
         previewReqSeqRef.current++;
         setReviewModalOpen(false);
+        // The cards of a chat have buttons too, and they act on the open project.
+        const { threads, activeThreadId } = useAppStore.getState().getSlice(projectId);
+        setStreamItems(threads.find(th => th.threadId === activeThreadId)?.items ?? []);
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
@@ -1421,7 +1425,8 @@ function AppInner() {
 
   /** FUN-02: the user confirmed a decision. Hold it for 10 s; returns false if nothing was held. */
   const handleDecideReview = (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
-    if (!summary || summary.projectId !== activeProjectRef.current) return false;
+    // Its graph too: whether a result can be accepted follows from the objections there.
+    if (!summary || ownResults(useProjectData.getState()) !== summary.projectId) return false;
     const entry = buildDecisionEntry(summary, candidate, decision, reasons[candidate], crypto.randomUUID(), new Date());
     if (!entry) return false;
     setHoldReturnFocus(returnFocusTo);
@@ -1553,7 +1558,7 @@ function AppInner() {
   const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
     const originProjectId = activeProjectRef.current;
     const client = clientRef.current;
-    if (!originProjectId || !client) return;
+    if (!originProjectId || !client || (summary && summary.projectId !== originProjectId)) return;
     const attempts: any[] = summary?.attempts ?? [];
     const candidateId = overrideAttemptId ?? selectedAttemptId;
     const targetAttempt =
@@ -2003,14 +2008,16 @@ function AppInner() {
     } catch {}
   };
 
+  /** Shows an attempt of `projectId`, unless another project is open by now. */
   const handleLoadEvidence = async (
+    projectId: string | undefined,
     attemptId: string,
     opts: { pushHistory?: boolean; targetTab?: InspectorTab; preserveScroll?: boolean } = {},
   ) => {
     const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client) return;
+    if (!pid || !client || projectId !== pid) return;
     setSelectedAttemptId(attemptId);
     setRightRailOpen(true);
     setInspectorTab(targetTab);
@@ -2085,21 +2092,19 @@ function AppInner() {
   };
 
   const handleSelectAttemptFromGraph = (attemptId: string) => {
-    const pid = activeProjectRef.current;
-    if (pid) {
-      // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
-      selectionRef.current.updateCurrent({
-        inspectorTab: "graph",
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        filter,
-        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-      });
-    }
+    if (!graph || graph.projectId !== activeProjectRef.current) return;
+    // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
+    selectionRef.current.updateCurrent({
+      inspectorTab: "graph",
+      graphDepth,
+      graphView,
+      graphFullscreen,
+      focusedNodeId: graphFocusedNodeId,
+      filter,
+      scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
+    });
     setGraphFullscreen(false);
-    void handleLoadEvidence(attemptId, { pushHistory: true, targetTab: "evidence" });
+    void handleLoadEvidence(graph.projectId, attemptId, { pushHistory: true, targetTab: "evidence" });
   };
 
   const applyRestoredSelection = async (sel: ScientificSelection | null) => {
@@ -2107,6 +2112,8 @@ function AppInner() {
     setNavVersion(v => v + 1);
     if (sel.projectId !== activeProjectRef.current) {
       await subscribeToProject(sel.projectId);
+      // The user chose another project while this one was loading.
+      if (sel.projectId !== activeProjectRef.current) return;
     }
     setDeskRestore({ target: sel });
     restoreScienceViews(sel.scienceViews);
@@ -2125,7 +2132,7 @@ function AppInner() {
     setInspectorTab(sel.inspectorTab);
     if (sel.workspaceTab) return;
     if (["attempt", "compare", "graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
-      await handleLoadEvidence(sel.objectId, {
+      await handleLoadEvidence(sel.projectId, sel.objectId, {
         pushHistory: false,
         targetTab: sel.inspectorTab,
         preserveScroll: true,
@@ -2336,6 +2343,7 @@ function AppInner() {
   };
 
   const handleDecideObjection = async (
+    projectId: string,
     reviewId: string,
     objectionId: string,
     status: "addressed" | "waived" | "rejected",
@@ -2344,7 +2352,7 @@ function AppInner() {
   ) => {
     const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client) return;
+    if (!pid || !client || projectId !== pid) return;
     try {
       await client.request(
         "review.objection.decide",
@@ -2714,7 +2722,7 @@ function AppInner() {
       group: "attempts" as const,
       label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
-      run: () => void handleLoadEvidence(a.id),
+      run: () => void handleLoadEvidence(summary.projectId, a.id),
     })),
     ...files
       .filter(f => f.kind === "file")
@@ -2984,7 +2992,7 @@ function AppInner() {
             historyForward={handleNavForward}
             onHistoryChange={() => setNavVersion(v => v + 1)}
             epoch={scienceEpoch}
-            openAttempt={id => void handleLoadEvidence(id)}
+            openAttempt={id => void handleLoadEvidence(activeProjectId, id)}
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
@@ -3095,6 +3103,8 @@ function AppInner() {
                       const go = async () => {
                         if (item.projectId !== activeProjectRef.current) {
                           await subscribeToProject(item.projectId);
+                          // The user chose another project while this one was loading.
+                          if (item.projectId !== activeProjectRef.current) return;
                         }
                         if (item.kind === "plan") {
                           if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
@@ -3106,7 +3116,7 @@ function AppInner() {
                         if (item.targetAttemptId) {
                           setSelectedAttemptId(item.targetAttemptId);
                           if (targetTab === "evidence") {
-                            await handleLoadEvidence(item.targetAttemptId);
+                            await handleLoadEvidence(item.projectId, item.targetAttemptId);
                           }
                         }
                       };
@@ -3392,7 +3402,7 @@ function AppInner() {
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
                     setRightRailOpen(true);
-                    void handleLoadEvidence(id);
+                    void handleLoadEvidence(activeProjectId, id);
                   }}
                 />
               </Desk>
@@ -3447,13 +3457,16 @@ function AppInner() {
                     compareMode={compareMode}
                     leftEvidence={leftEvidence}
                     rightEvidence={rightEvidence}
+                    resultsAreOwn={resultsAreOwn}
                     onChangeCompareLeft={id => {
+                      if (!ownResults(useProjectData.getState())) return;
                       setCompareLeftId(id);
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
                       });
                     }}
                     onChangeCompareRight={id => {
+                      if (!ownResults(useProjectData.getState())) return;
                       setCompareRightId(id);
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
@@ -3511,6 +3524,7 @@ function AppInner() {
                     }}
                     onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
+                      if (summary?.projectId !== activeProjectRef.current) return;
                       setSelectedAttemptId(attemptId);
                       void handleOpenCrossReviewModal(attemptId);
                     }}
@@ -3538,9 +3552,10 @@ function AppInner() {
                     onDecideReview={handleDecideReview}
                     heldDecision={heldDecision}
                     onRetryOutbox={entry => void submitReview(entry, true)}
-                    onLoadEvidence={id => void handleLoadEvidence(id)}
+                    onLoadEvidence={id => void handleLoadEvidence(summary?.projectId, id)}
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
-                      void handleDecideObjection(revId, objId, status, reason, resolvedByAttempt)
+                      graph &&
+                      void handleDecideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
                     }
                     workspaceFiles={files}
                     selectedFile={selectedFile}

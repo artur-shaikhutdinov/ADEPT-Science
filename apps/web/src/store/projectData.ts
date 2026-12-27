@@ -165,6 +165,16 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
 export const openData = (s: ProjectDataState): ProjectData =>
   (s.activeProjectId && s.byProject[s.activeProjectId]) || EMPTY;
 
+/**
+ * The open project, if all results on the screen are its own. Until its first answers they are those of the project
+ * before, at first both and then only the graph, and then nothing on the screen may go into a command.
+ */
+export function ownResults(s: ProjectDataState): string | null {
+  const { summary, graph } = shownResults(s);
+  const own = (results: { projectId: string } | null) => !results || results.projectId === s.activeProjectId;
+  return own(summary) && own(graph) ? s.activeProjectId : null;
+}
+
 /** The results on the screen: those of the open project, and until they come, those that were there before. */
 export function shownResults(s: ProjectDataState): Results {
   const { summary, graph, syncedAt } = openData(s);

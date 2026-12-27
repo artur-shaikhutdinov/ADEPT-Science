@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
 import { ScientificSelectionManager } from "../apps/web/src/lib/scientificSelection.ts";
 import { ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
-import { openData, shownResults, useProjectData } from "../apps/web/src/store/projectData.ts";
+import { openData, ownResults, shownResults, useProjectData } from "../apps/web/src/store/projectData.ts";
 import {
   closeTerminal,
   openTerminal,
@@ -49,7 +49,11 @@ const summary = (id: string, sequence = 1) => ({
   sequence,
   attempts: [{ id: "R2", primaryValue: id === "A" ? 2.09 : 3.14 }],
 });
-const graph = (id: string) => ({ nodes: [{ id: `attempt:R2`, kind: "attempt", data: { of: id } }], edges: [] });
+const graph = (id: string) => ({
+  projectId: id,
+  nodes: [{ id: `attempt:R2`, kind: "attempt", data: { of: id } }],
+  edges: [],
+});
 const file = (id: string, path = "R2.csv") => ({ path, content: `of ${id}` });
 const text = (projectId: string, terminalId: string, seq: number, words: string) => ({
   terminalId,
@@ -191,6 +195,30 @@ test("after a switch the earlier results stay until the first answer, and are ne
   assert.equal(results().summary?.projectId, "B");
   data().leaveProject();
   assert.deepEqual(results(), { summary: null, graph: null, syncedAt: "then" });
+});
+
+test("nothing on the screen may go into a command until both the summary and the graph are of the open project", () => {
+  const own = () => ownResults(data());
+  assert.equal(own(), null);
+  data().openProject("A");
+  assert.equal(own(), "A", "there is nothing of another project");
+  data().change("A", { summary: summary("A") as never, graph: graph("A") as never });
+  assert.equal(own(), "A");
+  data().openProject("A");
+  assert.equal(own(), "A", "after a lost connection the results on the screen are still its own");
+  data().openProject("B");
+  assert.equal(own(), null);
+  data().change("B", { summary: summary("B") as never });
+  assert.equal(own(), null, "the objections are in the graph");
+  data().openProject("B");
+  assert.equal(own(), null, "opened again, and the graph is still that of A");
+  data().change("B", { summary: summary("B") as never, graph: graph("B") as never });
+  assert.equal(own(), "B");
+  data().openProject("A");
+  data().change("A", { graph: graph("A") as never });
+  assert.equal(own(), null);
+  data().leaveProject();
+  assert.equal(own(), null);
 });
 
 test("a project keeps its files and its place in the journal while another is open, but no terminal and no wire", () => {

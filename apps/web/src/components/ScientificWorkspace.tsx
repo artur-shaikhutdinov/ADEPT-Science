@@ -1,6 +1,7 @@
 import { Editor } from "./Papers.tsx";
 import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
 import { captureScienceViews, restoreScienceViews } from "../lib/scientificSelection.ts";
+import { ownResults, useProjectData } from "../store/projectData.ts";
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
 import React, { useState, useEffect, useContext, useMemo } from "react";
 import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
@@ -217,7 +218,9 @@ export function DeskProvider({
       tabs: [...s.tabs.filter(x => x.key !== tab.key), tab].sort((a, b) => Number(!!b.pin) - Number(!!a.pin)),
     }));
   }, [restore]);
+  /** Opens an attempt of the results on the screen. */
   async function openResult(attemptId: string) {
+    if (ownResults(useProjectData.getState()) !== pid) return;
     const token = ++request.current;
     try {
       const { items } = await wrap(client, pid)("graph.artifacts.list", {
