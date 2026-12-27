@@ -4,6 +4,7 @@ import type { DrawerTab } from "../components/BottomDrawer.tsx";
 import type { InspectorTab } from "../components/RightInspector.tsx";
 import type { SettingsTab } from "../components/SettingsView.tsx";
 import { AnswerOrder } from "../lib/hostState.ts";
+import type { ActiveTurnRecord } from "../lib/sessionRegistry.ts";
 
 export type ProjectUiSlice = {
   threads: ResearchThread[];
@@ -77,6 +78,8 @@ type AppUiState = {
   customAcpModalOpen: boolean;
   /** Quick checks, a cross review or a decision is on its way. */
   busy: boolean;
+  /** The turns that are running, by chat (`makeThreadKey`). */
+  activeTurns: Record<string, ActiveTurnRecord>;
   threadSearchOpen: boolean;
   threadSearchQuery: string;
   /** False when the browser did not take the text of the composer: it is lost with the window. */
@@ -177,6 +180,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   paletteOpen: false,
   customAcpModalOpen: false,
   busy: false,
+  activeTurns: {},
   threadSearchOpen: false,
   threadSearchQuery: "",
   draftsSaved: true,

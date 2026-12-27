@@ -1,5 +1,6 @@
 import type { RpcMeta, RpcMethod, RpcRequestArgs, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import type { WsTransportClient } from "../transport/client.ts";
+import { logError } from "./logError.ts";
 
 type Client = Pick<WsTransportClient, "request">;
 
@@ -26,7 +27,12 @@ type Options = {
 };
 
 /** For a command whose failure needs no message. */
-export const quiet: Options = { error: () => null };
+export const quiet: Options = {
+  error: err => {
+    logError("A command failed", err);
+    return null;
+  },
+};
 
 const sender =
   (client: Client, project?: { projectId: string }): Send =>
