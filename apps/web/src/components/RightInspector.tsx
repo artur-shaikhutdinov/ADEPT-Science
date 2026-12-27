@@ -56,7 +56,7 @@ export type ReviewConflictBanner = {
 
 type Props = {
   scienceEpoch: number;
-  dataProject: string;
+  dataProject: string | null;
   dataClient: any;
   importSignal: number;
   locale: Locale;

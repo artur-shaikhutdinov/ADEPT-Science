@@ -3,6 +3,7 @@ import type { Translate } from "../i18n/index.ts";
 import { dropOtherBanners, setAlert, setNotice } from "../store/banners.ts";
 import type { Chats } from "../store/chats.ts";
 import { forgetGraphView, selection } from "../store/navigation.ts";
+import { setProjectTrust } from "../store/projectCommands.ts";
 import { openProjectId, useProjectData } from "../store/projectData.ts";
 import { loadProjectList, useProjectList } from "../store/projectList.ts";
 import { endTerminalStream, readWorkspace } from "../store/projectQueries.ts";
@@ -294,5 +295,14 @@ export function createProjectCommands(
       }
     });
 
-  return { open, select, openFolder, openRecent, close, openGallery, openOscillator };
+  /** The user trusts the open project, or does not any more (#53). */
+  const setTrust = (trusted: boolean) =>
+    dispatch(command =>
+      setProjectTrust(command, trusted, async () => {
+        const client = to.client();
+        if (client) await loadProjectList(client);
+      }),
+    );
+
+  return { open, select, openFolder, openRecent, close, openGallery, openOscillator, setTrust };
 }

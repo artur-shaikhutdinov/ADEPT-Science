@@ -1,45 +1,38 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
-import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type ScientificPlotPayload } from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
-import { agentName, useAgents } from "./store/agents.ts";
-import { setAlert, setNotice } from "./store/banners.ts";
+import { useAgents } from "./store/agents.ts";
+import { setAlert } from "./store/banners.ts";
 import { showChat } from "./store/chats.ts";
-import { useDecidingApprovals } from "./store/decidingApprovals.ts";
-import { setReason, useDecisions } from "./store/decisions.ts";
+import { useDecisions } from "./store/decisions.ts";
 import { historyChanged, selection, useNavigation } from "./store/navigation.ts";
-import { createChat, setProjectTrust } from "./store/projectCommands.ts";
-import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
-import { readComparison, readFile } from "./store/projectQueries.ts";
+import { openProjectId, shownResults, useProjectData } from "./store/projectData.ts";
 import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
-import { CenterStage } from "./components/CenterStage.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import { makeThreadKey } from "./lib/sessionRegistry.ts";
-import { RightInspector } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import { ResizeHandle } from "./components/ResizeHandle.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
+import { useComparison } from "./hooks/useComparison.ts";
 import { useComposer } from "./hooks/useComposer.ts";
 import { useLogJob } from "./hooks/useLogJob.ts";
+import { useOpenProject } from "./hooks/useOpenProject.ts";
 import { usePreferences } from "./hooks/usePreferences.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
-import { threadApprovals } from "./lib/approvals.ts";
-import { openCrossReview } from "./lib/crossReviewCommands.ts";
 import { layoutOf } from "./lib/layout.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
-import { turnCommands } from "./lib/turnCommands.ts";
 import { Drawer } from "./views/Drawer.tsx";
+import { Inspector } from "./views/Inspector.tsx";
+import { Investigate } from "./views/Investigate.tsx";
 import { Palette } from "./views/Palette.tsx";
 import { Rail } from "./views/Rail.tsx";
 import { ReviewDialog } from "./views/ReviewDialog.tsx";
@@ -48,7 +41,7 @@ import { isRefusedProject, openFailureText } from "./lib/projectFailures.ts";
 import { createWindowCommands } from "./lib/windowCommands.ts";
 
 const { change: changeProject } = useProjectData.getState();
-const { setState: setAgents } = useAgents;
+const { setDrawerOpen, setInspectorTab, setLeftRailOpen, setPaletteOpen, setRightRailOpen } = useAppStore.getState();
 
 export function App() {
   return (
@@ -61,22 +54,15 @@ export function App() {
 function AppInner() {
   const clientRef = React.useRef<WsTransportClient | null>(null);
   const preferences = usePreferences(loc => clientRef.current?.setLocale(loc));
-  const { locale, agentLang, manuscriptLang, theme } = preferences;
+  const { locale, theme } = preferences;
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
-  const busy = useAppStore(s => s.busy);
 
-  const { projects, recent: recentProjects, sampleOpening } = useProjectList();
-  const activeProjectId = useProjectData(s => s.activeProjectId);
-  const projectData = useProjectData(openData);
-  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, unsavedCards } = projectData;
-  const { selectedAttemptId, evidence, compared, approvals: approvalHistory } = projectData;
-  const { leftId: compareLeftId, rightId: compareRightId } = compared;
-  const wasInProject = useProjectData(s => s.before.summary !== null);
-  const { summary, graph } = useProjectData(useShallow(shownResults));
-  const resultsAreOwn = useProjectData(ownResults) !== null;
-  const [notebook, setNotebook] = React.useState<any[]>([]);
+  const { projects, sampleOpening } = useProjectList();
+  const { activeProjectId, activeThreadId, activeThread } = useOpenProject();
+  const { summary } = useProjectData(useShallow(shownResults));
+  const [notebook, setNotebook] = React.useState<unknown[]>([]);
   const {
     inbox,
     setInbox,
@@ -90,36 +76,16 @@ function AppInner() {
     open: target => void commands.needsYou.openApproval(target),
     decide: click => void commands.needsYou.decideFromNotice(click),
   });
-  const approvalBusy = useDecidingApprovals(s => s.keys);
 
-  const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness } = useAgents();
   const view = useNavigation();
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const activeTurnsByThread = useAppStore(s => s.activeTurns);
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
   const rightRailOpen = useAppStore(s => s.rightRailOpen);
   const viewMode = useAppStore(s => s.viewMode);
-  const setLeftRailOpen = useAppStore(s => s.setLeftRailOpen);
-  const setRightRailOpen = useAppStore(s => s.setRightRailOpen);
   const drawerOpen = useAppStore(s => s.drawerOpen);
-  const setDrawerOpen = useAppStore(s => s.setDrawerOpen);
   const drawerTab = useAppStore(s => s.drawerTab);
-  const inspectorTab = useAppStore(s => s.inspectorTab);
-  const setInspectorTab = useAppStore(s => s.setInspectorTab);
-  const setPaletteOpen = useAppStore(s => s.setPaletteOpen);
-  const threadSearchOpen = useAppStore(s => s.threadSearchOpen);
-  const setThreadSearchOpen = useAppStore(s => s.setThreadSearchOpen);
-  const threadSearchQuery = useAppStore(s => s.threadSearchQuery);
-  const setThreadSearchQuery = useAppStore(s => s.setThreadSearchQuery);
-  const byProject = useAppStore(s => s.byProject);
-
-  const { reasons, held: heldDecision, returnFocusTo } = useDecisions();
-  const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
-  const projectThreads = activeSlice?.threads ?? [];
-  const activeThreadId = activeSlice?.activeThreadId ?? null;
-  const activeThread = projectThreads.find(th => th.threadId === activeThreadId);
-  const shownItems = activeThread?.items ?? unsavedCards;
+  const { held: heldDecision, returnFocusTo } = useDecisions();
 
   const [viewport, setViewport] = React.useState(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 1360,
@@ -142,7 +108,7 @@ function AppInner() {
       setRightRailOpen(false);
     }
     prevNarrowRef.current = isNarrow;
-  }, [isNarrow, setLeftRailOpen, setRightRailOpen]);
+  }, [isNarrow]);
 
   const panels = useResizablePanels(
     viewport.w,
@@ -168,8 +134,6 @@ function AppInner() {
     onEscape: () => setRightRailOpen(false),
     restoreFocus: false,
   });
-  const draftStash = activeSlice?.draftStash ?? [];
-  const promptHistory = activeSlice?.promptHistory ?? [];
 
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
@@ -201,22 +165,11 @@ function AppInner() {
       },
     }),
   );
-  const { dispatch, hostOrder, registry, showTurns, chats, agents, decisions, navigation, needsYou } = commands;
-  const { refreshResults, refreshWorkspace, refreshInbox, refreshApprovals } = commands;
+  const { agents, chats, decisions, hostOrder, navigation, registry, refreshApprovals, showTurns } = commands;
 
   React.useEffect(() => {
     if (activeProjectId && activeThreadId && connection === "connected") void refreshApprovals(activeProjectId);
   }, [activeProjectId, activeThreadId, connection, refreshApprovals]);
-
-  const activeThreadApprovals = React.useMemo(() => {
-    if (!activeProjectId || !activeThreadId) return [];
-    const history = approvalHistory?.threadId === activeThreadId ? approvalHistory.items : [];
-    return threadApprovals(history, inbox, activeProjectId, activeThreadId);
-  }, [approvalHistory, inbox, activeProjectId, activeThreadId]);
-  const activeApprovalBusy = React.useMemo(() => {
-    const prefix = `${activeProjectId}::`;
-    return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
-  }, [approvalBusy, activeProjectId]);
 
   React.useEffect(() => decisions.start(), [decisions]);
 
@@ -264,7 +217,7 @@ function AppInner() {
           settings: agents.applyConfig,
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
-            void refreshResults(pid);
+            void commands.refreshResults(pid);
             void decisions.refreshOutbox(pid);
             void refreshApprovals(pid);
           },
@@ -344,48 +297,7 @@ function AppInner() {
     };
   }, []);
 
-  React.useEffect(() => {
-    const pid = activeProjectId;
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    const readPlot = (figure: object) =>
-      artifact((m, p) => client.request(m, p, { projectId: pid }), figure, t) as Promise<ScientificPlotPayload>;
-    void readComparison(client, pid, readPlot);
-  }, [activeProjectId, compareLeftId, compareRightId]);
-
-  const turns = turnCommands(
-    {
-      dispatch,
-      registry,
-      chats,
-      showTurns,
-      t,
-      loadModels: agents.loadModels,
-      refreshResults,
-      refreshInbox,
-    },
-    {
-      agent: {
-        profileId: composer.selectedHarness,
-        model: composer.modelPin,
-        permissionMode: composer.permissionMode,
-      },
-      agentName: harnesses.find(h => h.id === composer.selectedHarness)?.name ?? composer.selectedHarness,
-      models: modelsByProfile[composer.selectedHarness],
-      prompt: composer.prompt,
-      clearPrompt: () => composer.setPrompt(""),
-      mode: composer.mode,
-      agreePlanFirst: composer.agreePlanFirst,
-      agentLang,
-      manuscriptLang,
-    },
-  );
-
-  const handleVerifyStore = () =>
-    dispatch(async ({ projectId, send }) => {
-      const res = await send("journal.verify");
-      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
-    });
+  useComparison(clientRef, t);
 
   const [importSignal, beginImport] = React.useState(0);
   const openImport = () => {
@@ -395,17 +307,7 @@ function AppInner() {
   };
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
-  const activeProjectTrusted = activeProject ? activeProject.trusted : undefined;
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
-  const activeThreadTitle = activeThread?.title ?? "";
-
-  const handleCreateThread = () => void dispatch(command => createChat(command, t("threads.new")));
-  const handleSetProjectTrust = (trusted: boolean) =>
-    dispatch(command =>
-      setProjectTrust(command, trusted, () =>
-        clientRef.current ? loadProjectList(clientRef.current) : Promise.resolve(),
-      ),
-    );
 
   return (
     <div className={`shell ${panels.dragging ? "is-resizing" : ""}`}>
@@ -433,13 +335,13 @@ function AppInner() {
             locale={locale}
             connection={connection}
             projectName={projectLabel}
-            threadTitle={activeThreadTitle}
+            threadTitle={activeThread?.title ?? ""}
             sequence={summary?.sequence ?? null}
             leftRailOpen={leftRailOpen}
             rightRailOpen={rightRailOpen}
             compactMode={isNarrow}
             pendingApprovalCount={pendingApprovalCount}
-            projectTrusted={activeProjectTrusted}
+            projectTrusted={activeProject?.trusted}
             onInspectTrust={() => {
               setRightRailOpen(true);
               setInspectorTab("diff");
@@ -524,195 +426,30 @@ function AppInner() {
               )}
 
               <Desk>
-                <CenterStage
-                  openImport={openImport}
-                  locale={locale}
-                  projects={projects}
-                  recentProjects={recentProjects}
-                  activeProjectId={activeProjectId}
-                  harnesses={harnesses}
-                  probeMap={probeMap}
-                  modelsByProfile={modelsByProfile}
-                  loadingProfileId={loadingProfileId}
-                  selectedHarness={composer.selectedHarness}
-                  reviewerHarness={reviewerHarness}
-                  modelPin={composer.modelPin}
-                  reasoning={composer.reasoning}
-                  speed={composer.speed}
-                  mode={composer.mode}
-                  permissionMode={composer.permissionMode}
-                  maxPermissionCeiling={composer.permissionCeiling}
-                  planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
-                  agreePlanFirst={composer.agreePlanFirst}
-                  onToggleAgreePlanFirst={composer.setAgreePlanFirst}
-                  prompt={composer.prompt}
-                  draftStash={draftStash}
-                  promptHistory={promptHistory}
-                  attempts={(summary?.attempts ?? []).map((a: any) => ({
-                    id: a.id,
-                    status: a.status,
-                    published: a.published,
-                    freshness: a.freshness,
-                    review: a.review,
-                  }))}
-                  bindingId={summary?.bindingId ?? "oscillator.period"}
-                  workspaceFiles={files}
-                  searchOpen={threadSearchOpen}
-                  searchQuery={threadSearchQuery}
-                  sendingTurn={Boolean(
-                    activeProjectId &&
-                    activeThreadId &&
-                    activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
-                  )}
-                  busy={busy}
-                  sampleOpening={sampleOpening}
+                <Investigate
+                  commands={commands}
+                  preferences={preferences}
+                  composer={composer}
                   connected={connection === "connected"}
-                  openModelPickerSeq={composer.modelPickerSeq}
-                  items={shownItems}
-                  loading={wasInProject && Boolean(activeProjectId) && !activeSlice?.loaded}
-                  approvals={activeThreadApprovals}
-                  approvalBusy={activeApprovalBusy}
-                  onDecideApproval={(approvalId, decision) => {
-                    if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
-                  }}
-                  onSelectProject={pid => void commands.projects.select(pid)}
-                  onOpenProject={() => void commands.projects.openFolder()}
-                  onOpenRecent={entry => void commands.projects.openRecent(entry)}
-                  onCreateThread={handleCreateThread}
-                  onOpenSampleProject={() => void commands.projects.openOscillator()}
-                  onLoadModels={agents.loadModels}
-                  onSelectModel={composer.selectModel}
-                  onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
-                  onChangeReasoning={composer.changeReasoning}
-                  onChangeSpeed={composer.changeSpeed}
-                  onChangeMode={composer.setMode}
-                  onChangePermissionMode={composer.choosePermission}
-                  onChangePrompt={composer.setPrompt}
-                  onStashDraft={composer.stashDraft}
-                  onRestoreDraft={composer.restoreDraft}
-                  onChangeSearchQuery={setThreadSearchQuery}
-                  onCloseSearch={() => {
-                    setThreadSearchOpen(false);
-                    setThreadSearchQuery("");
-                  }}
-                  onSendTurn={() => void turns.send()}
-                  onQueueTurn={() => void turns.followUp("queue")}
-                  onSteerTurn={() => void turns.followUp("steer")}
-                  onCancelTurn={() => void turns.cancel()}
-                  onRetryTurn={ctx => void turns.retry(ctx)}
-                  onSwitchModel={composer.openModelPicker}
-                  onApprovePlan={planId => void turns.approvePlan(planId)}
-                  onRejectPlan={planId => void turns.rejectPlan(planId)}
-                  onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
-                  onQuickOscillator={() => void commands.projects.openOscillator()}
-                  onQuickChecks={() => void commands.runQuickChecks()}
-                  onQuickCrossReview={() => void openCrossReview(dispatch, t)}
-                  onVerifyStore={() => void handleVerifyStore()}
-                  onOpenEvidence={id => {
-                    setRightRailOpen(true);
-                    void navigation.loadEvidence(activeProjectId, id);
-                  }}
+                  inbox={inbox}
+                  openImport={openImport}
                 />
               </Desk>
               {rightRailOpen && (
                 <>
                   {!rightIsOverlay && <ResizeHandle side="right" panels={panels} t={t} />}
-                  <RightInspector
-                    scienceEpoch={view.scienceEpoch}
-                    dataClient={clientRef.current}
-                    importSignal={importSignal}
-                    dataProject={activeProjectId}
+                  <Inspector
+                    commands={commands}
+                    client={clientRef.current}
                     locale={locale}
-                    width={panels.sizes.right}
-                    isOverlay={rightIsOverlay}
-                    isFullscreen={isNarrow}
-                    onCloseOverlay={() => setRightRailOpen(false)}
-                    tab={inspectorTab}
-                    onSelectTab={navigation.selectTab}
-                    canNavBack={selection.canBack()}
-                    canNavForward={selection.canForward()}
-                    onNavBack={navigation.back}
-                    onNavForward={navigation.forward}
-                    scrollRef={inspectorScrollRef}
-                    onScrollInspector={scrollTop => {
-                      selection.updateCurrent({ scrollPosition: scrollTop });
-                    }}
-                    selectedAttemptId={selectedAttemptId}
-                    compareLeftId={compareLeftId}
-                    compareRightId={compareRightId}
-                    compareMode={view.compareMode}
-                    leftEvidence={compared.left}
-                    rightEvidence={compared.right}
-                    resultsAreOwn={resultsAreOwn}
-                    onChangeCompareLeft={leftId => navigation.compare({ leftId })}
-                    onChangeCompareRight={rightId => navigation.compare({ rightId })}
-                    onChangeCompareMode={navigation.setCompareMode}
-                    graphViewport={
-                      activeProjectId
-                        ? selection.getGraphViewport(activeProjectId, selectedAttemptId || "root")
-                        : undefined
-                    }
-                    onGraphViewportChange={vp => {
-                      if (activeProjectId) {
-                        selection.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
-                      }
-                    }}
-                    graphView={view.graphView}
-                    onGraphView={navigation.showGraphView}
-                    graphDepth={view.graphDepth}
-                    onChangeGraphDepth={graphDepth => navigation.adjust({ graphDepth })}
-                    graphFullscreen={view.graphFullscreen}
-                    onChangeGraphFullscreen={graphFullscreen => navigation.adjust({ graphFullscreen })}
-                    graphFocusedNodeId={view.focusedNodeId}
-                    onChangeGraphFocusedNodeId={focusedNodeId => navigation.adjust({ focusedNodeId })}
-                    onSelectAttemptFromGraph={navigation.selectAttemptFromGraph}
-                    onOpenReviewModal={attemptId => {
-                      if (!summary || summary.projectId !== openProjectId()) return;
-                      changeProject(summary.projectId, { selectedAttemptId: attemptId });
-                      void openCrossReview(dispatch, t, attemptId);
-                    }}
-                    reviewConflict={reviewConflict}
-                    onDismissConflict={() =>
-                      activeProjectId && changeProject(activeProjectId, { reviewConflict: null })
-                    }
-                    onRefreshState={() => {
-                      if (openProjectId()) void refreshResults(openProjectId());
-                    }}
-                    summary={summary}
-                    graph={graph}
-                    comparison={compared.comparison}
-                    evidence={evidence}
-                    filter={view.filter}
-                    onChangeFilter={filter => navigation.adjust({ filter })}
-                    reasons={reasons}
-                    onChangeReason={setReason}
-                    busy={busy}
                     connected={connection === "connected"}
-                    outbox={outbox}
-                    onDecideReview={decisions.decide}
-                    heldDecision={heldDecision}
-                    onRetryOutbox={decisions.retry}
-                    onLoadEvidence={id => void navigation.loadEvidence(summary?.projectId, id)}
-                    onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
-                      graph &&
-                      void decisions.decideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
-                    }
-                    workspaceFiles={files}
-                    selectedFile={selectedFile}
-                    onReadFile={rel => void dispatch(({ client, projectId }) => readFile(client, projectId, rel))}
-                    gitStatus={gitStatus}
-                    diffResult={diff}
-                    projectTrusted={activeProjectTrusted}
-                    onSetProjectTrust={async trusted => {
-                      await handleSetProjectTrust(trusted);
-                    }}
                     notebook={notebook}
-                    onRefreshWorkspace={() => void refreshWorkspace()}
-                    onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
-                      const tag = meta ? ` (${meta.revision}, ${meta.side} L${lineNum})` : ` L${lineNum}`;
-                      const snippet = `<file path="${filePath}"/>${tag}: \`${lineText.trim().slice(0, 80)}\`\n`;
-                      composer.setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
-                    }}
+                    importSignal={importSignal}
+                    width={panels.sizes.right}
+                    rightIsOverlay={rightIsOverlay}
+                    isNarrow={isNarrow}
+                    scrollRef={inspectorScrollRef}
+                    quote={snippet => composer.setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet))}
                   />
                 </>
               )}
