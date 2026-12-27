@@ -1,10 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { Locale } from "../i18n/index.ts";
+import type {
+  ManuscriptSummary,
+  ManuscriptView,
+  RpcEvtFrame,
+  RpcResultOf,
+  TexStatus,
+} from "../../../../packages/contracts/src/index.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
+import { requestsOf, type Params, type Send } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
+import { optionOf } from "../lib/optionOf.ts";
+import type { WsTransportClient } from "../transport/client.ts";
+import type { DeskValue } from "./ScientificWorkspace.tsx";
 import { EditorView, basicSetup } from "codemirror";
 import { markdown } from "@codemirror/lang-markdown";
 import { autocompletion } from "@codemirror/autocomplete";
 
+// Adds the formulas to the nodes of a Markdown tree.
+import type {} from "mdast-util-math";
 import katex from "katex";
 import {
   templates,
@@ -19,21 +33,21 @@ import {
 import "./papers.css";
 import { bindingStatus, manuscriptAction, manuscriptIssue } from "../lib/paperLabels.ts";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
+import { libraryPage } from "../lib/libraryPage.ts";
 import { startTexRun, TexCancelled } from "../lib/texRun.ts";
 import { PaperFolderExport } from "./PaperFolderExport.tsx";
 import { PdfReader } from "./PdfReader.tsx";
 import { PaperConflict } from "./PaperConflict.tsx";
 import { PaperLibrary } from "./PaperLibrary.tsx";
 
-type RPC = (method: string, p?: any) => Promise<any>;
-function api(d: any): RPC {
-  return (method, p = {}) =>
-    d.client.request(method, p, {
-      projectId: d.pid,
-      requestId: crypto.randomUUID(),
-    });
-}
-function openDoc(d: any, id: string, title: string) {
+/** The desk of an open project. */
+type OpenDesk = DeskValue & { pid: string; client: WsTransportClient };
+const MODES = ["draft", "final"] as const;
+type Mode = (typeof MODES)[number];
+/** Another window or the host has changed something in this project. */
+const changes = (ev: RpcEvtFrame, projectId: string) =>
+  ev.topic === "journal.event" && (ev.payload as { projectId?: string } | null)?.projectId === projectId;
+function openDoc(d: OpenDesk, id: string, title: string) {
   d.open({
     projectId: d.pid,
     kind: "manuscript",
@@ -42,33 +56,33 @@ function openDoc(d: any, id: string, title: string) {
     label: title,
   });
 }
-const meta = (v: any) => ({
+const meta = (v: Pick<ManuscriptView, "manuscriptId" | "revision" | "baseDigest">) => ({
   expectedRevision: v.revision,
   baseDigest: v.baseDigest,
   manuscriptId: v.manuscriptId,
 });
-const fields = ({ title, authors, template, language, text }: any) => ({
+const fields = ({ title, authors, template, language, text }: ManuscriptView) => ({
   title,
   authors,
   template,
   language,
   text,
 });
-export function Papers({ desk: d }: { desk: any }) {
-  const rpc = api(d),
+export function Papers({ desk: d }: { desk: OpenDesk }) {
+  const rpc = requestsOf(d.client, d.pid),
     t = useTranslate(d.locale);
-  const [list, set] = useState<any[]>([]),
+  const [list, set] = useState<ManuscriptSummary[]>([]),
     [title, name] = useState(""),
     [err, error] = useState(""),
     [imrad, outline] = useState(false);
   const refresh = () =>
     rpc("manuscript.document.list")
       .then(set)
-      .catch(e => error(e.message));
+      .catch(e => error(errorText(e)));
   useEffect(() => {
     void refresh();
-    const stop = d.client.onEvent((ev: any) => {
-      if (ev.topic === "journal.event" && ev.payload?.projectId === d.pid) void refresh();
+    const stop = d.client.onEvent(ev => {
+      if (changes(ev, d.pid)) void refresh();
     });
     return () => stop();
   }, [d.pid, d.current?.key, d.client]);
@@ -99,8 +113,8 @@ export function Papers({ desk: d }: { desk: any }) {
       name("");
       await refresh();
       openDoc(d, manuscriptId, label);
-    } catch (e: any) {
-      error(e.message);
+    } catch (e) {
+      error(errorText(e));
     }
   }
   const a = d.current?.left;
@@ -158,19 +172,19 @@ export function Papers({ desk: d }: { desk: any }) {
                     title: String(form.get("title")),
                     authors: String(form.get("authors")),
                   };
-                  const args =
-                    action === "duplicate"
-                      ? { newId: crypto.randomUUID(), title: values.title }
-                      : action === "update"
-                        ? { document: values }
-                        : {};
-                  await rpc("manuscript.document." + action, {
-                    ...meta(doc),
-                    ...args,
-                  });
+                  const head = meta(doc);
+                  if (action === "duplicate")
+                    await rpc("manuscript.document.duplicate", {
+                      ...head,
+                      newId: crypto.randomUUID(),
+                      title: values.title,
+                    });
+                  else if (action === "update") await rpc("manuscript.document.update", { ...head, document: values });
+                  else if (action === "restore") await rpc("manuscript.document.restore", head);
+                  else await rpc("manuscript.document.archive", head);
                   await refresh();
-                } catch (err: any) {
-                  error(err.message);
+                } catch (err) {
+                  error(errorText(err));
                 }
               }}
             >
@@ -208,8 +222,8 @@ export function Papers({ desk: d }: { desk: any }) {
                       },
                     });
                     openDoc(d, v.manuscriptId, v.title);
-                  } catch (e: any) {
-                    error(e.message);
+                  } catch (e) {
+                    error(errorText(e));
                   }
                 }}
               >
@@ -223,9 +237,11 @@ export function Papers({ desk: d }: { desk: any }) {
     </section>
   );
 }
+type MdRoot = ReturnType<typeof manuscriptTree>;
+type MdNode = MdRoot | MdRoot["children"][number];
+type MdRow = Extract<MdNode, { type: "table" }>["children"][number];
 const Preview = React.memo(function Preview({ source }: { source: string }) {
-  function render(n: any, i: number): React.ReactNode {
-    const children = n.type === "table" ? null : n.children?.map(render);
+  function render(n: MdNode, i: number): React.ReactNode {
     if (n.type === "math" || n.type === "inlineMath")
       return (
         <span
@@ -242,8 +258,8 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
         />
       );
     if (n.type === "table") {
-      const cells = (r: any, header: boolean) =>
-        n.align.map((align: any, j: number) =>
+      const cells = (r: MdRow, header: boolean) =>
+        n.align?.map((align, j) =>
           React.createElement(
             header ? "th" : "td",
             { key: j, scope: header ? "col" : undefined, style: { textAlign: align ?? "left" } },
@@ -256,7 +272,7 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
             <tr>{cells(n.children[0], true)}</tr>
           </thead>
           <tbody>
-            {n.children.slice(1).map((r: any, k: number) => (
+            {n.children.slice(1).map((r, k) => (
               <tr key={k}>{cells(r, false)}</tr>
             ))}
           </tbody>
@@ -268,10 +284,10 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
         {
           root: "div",
           paragraph: "p",
-          heading: "h" + n.depth,
+          heading: "h" + (n.type === "heading" ? n.depth : ""),
           emphasis: "em",
           strong: "strong",
-          list: n.ordered ? "ol" : "ul",
+          list: n.type === "list" && n.ordered ? "ol" : "ul",
           listItem: "li",
           blockquote: "blockquote",
           code: "pre",
@@ -279,7 +295,8 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
           break: "br",
         } as Record<string, string>
       )[n.type] || "span";
-    return React.createElement(tag, { key: i }, children ?? n.value ?? n.alt);
+    const content = "children" in n ? n.children.map(render) : "value" in n ? n.value : "alt" in n ? n.alt : undefined;
+    return React.createElement(tag, { key: i }, content);
   }
   return <div className="p-preview">{render(manuscriptTree(source), 0)}</div>;
 });
@@ -294,15 +311,15 @@ function PaperPdf({
   dirty,
   onCompiling,
 }: {
-  v: any;
-  rpc: RPC;
+  v: ManuscriptView;
+  rpc: Send;
   locale: Locale;
   dirty: boolean;
   projectId: string;
   onCompiling: (compiling: boolean) => void;
 }) {
   const t = useTranslate(locale);
-  const [status, setStatus] = useState<any>(),
+  const [status, setStatus] = useState<TexStatus>(),
     [working, start] = useState(""),
     [failure, report] = useState(""),
     [run, setRun] = useState<{ cancel: () => Promise<void> }>(),
@@ -313,7 +330,7 @@ function PaperPdf({
     },
     [pdf],
   );
-  async function perform(mode: string) {
+  async function perform(mode: Mode | "status") {
     report("");
     start(mode);
     try {
@@ -339,8 +356,8 @@ function PaperPdf({
         revision: result.revision,
         mode,
       });
-    } catch (e: any) {
-      report(e instanceof TexCancelled ? t("paper.pdfCancelled") : e.message);
+    } catch (e) {
+      report(e instanceof TexCancelled ? t("paper.pdfCancelled") : errorText(e));
     } finally {
       start("");
       setRun(undefined);
@@ -360,7 +377,7 @@ function PaperPdf({
           </span>
         )}
         {status?.available &&
-          ["draft", "final"].map((mode, i) => (
+          MODES.map((mode, i) => (
             <button
               key={mode}
               data-testid={"paper-pdf-" + mode}
@@ -372,7 +389,7 @@ function PaperPdf({
           ))}
         {working === "status" && <span role="status">{t("paper.checking")}</span>}
         {run && (
-          <button onClick={() => run.cancel().catch(e => report(e.message))}>{t("common.cancelOperation")}</button>
+          <button onClick={() => run.cancel().catch(e => report(errorText(e)))}>{t("common.cancelOperation")}</button>
         )}
         {failure && <span role="alert">{failure}</span>}
         {pdf && (
@@ -392,20 +409,21 @@ function PaperPdf({
     </details>
   );
 }
-export function Editor({ desk: d }: { desk: any }) {
-  const id = d.current.left.digest,
-    rpc = api(d),
+export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
+  const rpc = requestsOf(d.client, d.pid),
     t = useTranslate(d.locale),
     who = { manuscriptId: id };
-  const [v, set] = useState<any>(),
+  const [v, set] = useState<ManuscriptView>(),
     [text, edit] = useState(""),
     [mode, show] = useState("both"),
     [err, error] = useState(""),
     [busy, lock] = useState(false),
-    [history, versions] = useState<any[]>([]);
+    [history, versions] = useState<RpcResultOf<"manuscript.revision.list">>([]);
   const [previewing, setPreviewing] = useState(false);
   const [exporting, setExporting] = useState<{ group: string; cancel: () => Promise<void> }>();
-  const [merge, compare] = useState<React.ComponentProps<typeof PaperConflict>["snapshot"]>();
+  const [merge, compare] = useState<
+    React.ComponentProps<typeof PaperConflict>["snapshot"] & { remote: ManuscriptView }
+  >();
   const [generation, resetEditor] = useState(0);
   const layout = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null),
@@ -426,18 +444,14 @@ export function Editor({ desk: d }: { desk: any }) {
     edit(s);
   };
   useEffect(() => {
-    load().catch(e => error(e.message));
+    load().catch(e => error(errorText(e)));
   }, [id]);
   useEffect(() => {
     if (!v) return;
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const stop = d.client.onEvent((ev: any) => {
-      if (
-        ev.topic !== "journal.event" ||
-        (ev.payload?.projectId !== d.pid && !v.text.includes("{{comparison-current:"))
-      )
-        return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = d.client.onEvent(ev => {
+      if (ev.topic !== "journal.event" || (!changes(ev, d.pid) && !v.text.includes("{{comparison-current:"))) return;
       clearTimeout(timer);
       timer = setTimeout(async () => {
         try {
@@ -450,8 +464,8 @@ export function Editor({ desk: d }: { desk: any }) {
             set(snapshot);
             edit(snapshot.text);
           } else if (!busy) error(t("paper.newRevisionAvailable"));
-        } catch (e: any) {
-          if (!disposed) error(e.message);
+        } catch (e) {
+          if (!disposed) error(errorText(e));
         }
       }, 100);
     });
@@ -476,7 +490,7 @@ export function Editor({ desk: d }: { desk: any }) {
       })
       .catch(e => {
         dirty.current = true;
-        error(e.message);
+        error(errorText(e));
       });
   }
   useEffect(() => {
@@ -494,7 +508,7 @@ export function Editor({ desk: d }: { desk: any }) {
               const ref = ctx.matchBefore(/\[@[\p{L}\p{N}_.-]*/u);
               if (ref)
                 return (
-                  rpc("library.search", { search: ref.text.slice(2), limit: 25 })
+                  libraryPage(rpc, { search: ref.text.slice(2), limit: 25 })
                     .then(({ items }) =>
                       ctx.aborted
                         ? null
@@ -502,7 +516,7 @@ export function Editor({ desk: d }: { desk: any }) {
                             from: ref.from,
                             to: ctx.pos + (ctx.state.sliceDoc(ctx.pos, ctx.pos + 1) === "]" ? 1 : 0),
                             filter: false,
-                            options: items.map((s: any) => ({
+                            options: items.map(s => ({
                               label: "[@" + s.citeKey + "]",
                               detail: s.title,
                               type: "reference",
@@ -517,7 +531,7 @@ export function Editor({ desk: d }: { desk: any }) {
                 ? {
                     from: w.from,
                     options: [
-                      ...v.bindings.flatMap((b: any) =>
+                      ...v.bindings.flatMap(b =>
                         ["figure", "table"].includes(b.kind)
                           ? [{ label: "{{" + b.kind + ":" + b.key + "}}" }, { label: "{{ref:" + b.key + "}}" }]
                           : [{ label: "{{result:" + b.key + "}}" }],
@@ -588,7 +602,14 @@ export function Editor({ desk: d }: { desk: any }) {
     const timer = setTimeout(flush, 750);
     return () => clearTimeout(timer);
   }, [text, v]);
-  async function act(method: string, params: any = {}) {
+  /**
+   * Changes the document as the user sees it and loads it again. Without `saves` it must have no unsaved text; without
+   * `reloads` the work only reads.
+   */
+  async function act(
+    work: (head: ReturnType<typeof meta>) => Promise<unknown>,
+    { saves = false, reloads = true }: { saves?: boolean; reloads?: boolean } = {},
+  ) {
     if (!v || busy || merge) return;
     lock(true);
     error("");
@@ -597,35 +618,40 @@ export function Editor({ desk: d }: { desk: any }) {
       await queue.current;
       if (dirty.current) throw Error(t("paper.saveConflict"));
       const s = latest.current;
-      if (method !== "revision.save" && s !== v.text) throw Error(t("paper.saveEditsFirst"));
-      const res = await rpc("manuscript." + method, {
-        ...meta(v),
-        ...params,
-        ...(method === "revision.save" ? { expectedDraft: fp.current ?? null } : {}),
-      });
-      if (method === "export.source") {
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(new Blob([res.content], { type: "text/plain;charset=utf-8" }));
-        link.download = "manuscript-r" + res.revision + "-" + params.mode + "." + res.format;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-        return;
-      }
-      if (method === "revision.list") {
-        versions(res);
-        show("history");
-        return;
-      }
+      if (!saves && s !== v.text) throw Error(t("paper.saveEditsFirst"));
+      await work(meta(v));
+      if (!reloads) return;
       if (latest.current !== s) throw Error(t("paper.editsChangedDuringSave"));
       await load();
-    } catch (e: any) {
-      error(e.message);
+    } catch (e) {
+      error(errorText(e));
     } finally {
       lock(false);
     }
   }
+  const download = (format: Params<"manuscript.export.source">["format"], mode: Mode) =>
+    act(
+      async head => {
+        const res = await rpc("manuscript.export.source", { ...head, format, mode });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([res.content], { type: "text/plain;charset=utf-8" }));
+        link.download = "manuscript-r" + res.revision + "-" + mode + "." + res.format;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      },
+      { reloads: false },
+    );
+  const showHistory = () =>
+    act(
+      async head => {
+        versions(await rpc("manuscript.revision.list", head));
+        show("history");
+      },
+      { reloads: false },
+    );
   /** Saves the document with its data as a folder, which the user chooses in the main process. */
-  async function publish(group: string, includePdf: boolean) {
+  async function publish(group: Mode, includePdf: boolean) {
+    if (!v) return;
     const save = () => desktopLibrary(d.pid, "publish", { ...meta(v), mode: group, includePdf });
     lock(true);
     error("");
@@ -634,21 +660,22 @@ export function Editor({ desk: d }: { desk: any }) {
       if (run) setExporting({ group, cancel: run.cancel });
       const receipt = await (run?.result ?? save());
       if (receipt) error(t("paper.published", { id: receipt.publicationId.slice(0, 12) }));
-    } catch (e: any) {
-      error(e instanceof TexCancelled ? t("paper.exportCancelled") : e.message);
+    } catch (e) {
+      error(e instanceof TexCancelled ? t("paper.exportCancelled") : errorText(e));
     } finally {
       setExporting(undefined);
       lock(false);
     }
   }
   async function reconcile(merged?: string) {
+    if (!v) return;
     lock(true);
     try {
       await queue.current;
       if (merged === undefined) {
         const remote = await rpc("manuscript.document.get", who);
         const draft = await rpc("manuscript.draft.get", who);
-        compare({ base: v.text, local: latest.current, remote, draft });
+        compare({ base: v.text, local: latest.current, remote, draft: draft ?? undefined });
         return;
       }
       if (!merge || merge.local !== latest.current) throw Error(t("paper.localTextChanged"));
@@ -666,16 +693,19 @@ export function Editor({ desk: d }: { desk: any }) {
       resetEditor(n => n + 1);
       compare(undefined);
       error("");
-    } catch (e: any) {
-      error(e.message);
+    } catch (e) {
+      error(errorText(e));
     } finally {
       lock(false);
     }
   }
-  save.current = () =>
-    void act("revision.save", {
-      document: { ...fields(v), text: latest.current },
+  save.current = () => {
+    if (!v) return;
+    const document = { ...fields(v), text: latest.current };
+    void act(head => rpc("manuscript.revision.save", { ...head, document, expectedDraft: fp.current ?? null }), {
+      saves: true,
     });
+  };
   const deferredText = React.useDeferredValue(text);
   const outline = React.useMemo(() => manuscriptOutline(deferredText), [deferredText]);
   if (!v) return <p>{err || "…"}</p>;
@@ -695,11 +725,10 @@ export function Editor({ desk: d }: { desk: any }) {
         <select
           aria-label={t("paper.templateLabel")}
           value={v.template}
-          onChange={e =>
-            act("document.update", {
-              document: { ...fields(v), template: e.target.value },
-            })
-          }
+          onChange={e => {
+            const document = { ...fields(v), template: optionOf(templates, e.target.value) };
+            void act(head => rpc("manuscript.document.update", { ...head, document }));
+          }}
         >
           {templates.map(x => (
             <option key={x} value={x}>
@@ -718,7 +747,7 @@ export function Editor({ desk: d }: { desk: any }) {
         />
         <details>
           <summary>{t("paper.downloadSource")}</summary>
-          {["draft", "final"].map(group => (
+          {MODES.map(group => (
             <div key={group} className="p-actions">
               {group === "draft" ? t("paper.draft") : t("paper.final")}
               {window.adeptDesktop?.library && (
@@ -727,16 +756,18 @@ export function Editor({ desk: d }: { desk: any }) {
                   disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}
                   texBusy={previewing}
                   cancel={
-                    exporting?.group === group ? () => void exporting.cancel().catch(e => error(e.message)) : undefined
+                    exporting?.group === group
+                      ? () => void exporting.cancel().catch(e => error(errorText(e)))
+                      : undefined
                   }
                   publish={includePdf => void publish(group, includePdf)}
                 />
               )}
-              {["md", "tex", "bib"].map(format => (
+              {(["md", "tex", "bib"] as const).map(format => (
                 <button
                   key={format}
                   disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}
-                  onClick={() => act("export.source", { format, mode: group })}
+                  onClick={() => download(format, group)}
                 >
                   ↓ .{format}
                 </button>
@@ -771,7 +802,7 @@ export function Editor({ desk: d }: { desk: any }) {
           </select>
         )}
         {["source", "both", "preview", "history"].map((k, i) => (
-          <button key={k} aria-pressed={mode === k} onClick={() => (k === "history" ? act("revision.list") : show(k))}>
+          <button key={k} aria-pressed={mode === k} onClick={() => (k === "history" ? void showHistory() : show(k))}>
             {[t("paper.viewSource"), t("paper.viewSplit"), t("paper.viewPreview"), t("paper.viewHistory")][i]}
           </button>
         ))}
@@ -807,7 +838,7 @@ export function Editor({ desk: d }: { desk: any }) {
         />
       )}
       {id === "oscillation" &&
-        d.projects.some((p: any) => p.projectId === d.pid && p.linkedManuscriptLab) &&
+        d.projects.some(p => p.projectId === d.pid && p.linkedManuscriptLab) &&
         v.bindings[0] && (
           <div className="p-actions">
             <strong>{t("paper.teachingExample")}</strong>
@@ -822,8 +853,8 @@ export function Editor({ desk: d }: { desk: any }) {
                       expectedTarget: v.bindings[0].inputRevision,
                       stiffnessNm: 9,
                     });
-                  } catch (e: any) {
-                    error(e.message);
+                  } catch (e) {
+                    error(errorText(e));
                   } finally {
                     lock(false);
                   }
@@ -844,8 +875,8 @@ export function Editor({ desk: d }: { desk: any }) {
                       stiffnessNm: 9,
                       updateTarget: false,
                     });
-                  } catch (e: any) {
-                    error(e.message);
+                  } catch (e) {
+                    error(errorText(e));
                   } finally {
                     lock(false);
                   }
@@ -898,7 +929,11 @@ export function Editor({ desk: d }: { desk: any }) {
         {["preview", "both"].includes(mode) && <Preview source={preview} />}
         {mode === "history" &&
           history.map(h => (
-            <button key={h.revision} title={h.action} onClick={() => act("revision.restore", { revision: h.revision })}>
+            <button
+              key={h.revision}
+              title={h.action}
+              onClick={() => act(head => rpc("manuscript.revision.restore", { ...head, revision: h.revision }))}
+            >
               {t("paper.restore")} {t("common.rev", { rev: h.revision })} · {manuscriptAction(t, h.action)}
             </button>
           ))}
@@ -909,14 +944,17 @@ export function Editor({ desk: d }: { desk: any }) {
         {text === v.text && " · " + t("paper.issueCount", { count: v.issues.length })}
       </small>
       <div className="p-actions">
-        {v.bindings.some((b: any) => b.status === "update_available") && (
+        {v.bindings.some(b => b.status === "update_available") && (
           <button
             disabled={busy}
             data-testid="paper-propose-all"
             onClick={() =>
-              act("proposeUpdate", {
-                keys: v.bindings.filter((b: any) => b.status === "update_available").map((b: any) => b.key),
-              })
+              act(head =>
+                rpc("manuscript.proposeUpdate", {
+                  ...head,
+                  keys: v.bindings.filter(b => b.status === "update_available").map(b => b.key),
+                }),
+              )
             }
           >
             {t("paper.proposeAllUpdates")}
@@ -927,17 +965,16 @@ export function Editor({ desk: d }: { desk: any }) {
             disabled={busy}
             data-testid="paper-confirm-all"
             onClick={() =>
-              act("applyChangeSet", {
-                keys: v.proposals.map((b: any) => b.key),
-              })
+              act(head => rpc("manuscript.applyChangeSet", { ...head, keys: v.proposals.map(b => b.key) }))
             }
           >
             {t("paper.confirmAllUpdates")} ({v.proposals.length})
           </button>
         )}
       </div>
-      {v.bindings.map((b: any) => {
-        const next = v.proposals.find((x: any) => x.key === b.key);
+      {v.bindings.map(b => {
+        const next = v.proposals.find(x => x.key === b.key);
+        const { key } = b;
         return (
           <div className="p-actions" key={b.key}>
             <span title={b.status} data-binding-status={b.status}>
@@ -947,8 +984,12 @@ export function Editor({ desk: d }: { desk: any }) {
               <>
                 {" "}
                 → {next.attemptId} · {next.value}
-                <button onClick={() => act("acceptUpdate", { key: b.key })}>{t("common.confirm")}</button>
-                <button onClick={() => act("keepPrevious", { key: b.key })}>{t("paper.keepPrevious")}</button>
+                <button onClick={() => act(head => rpc("manuscript.acceptUpdate", { ...head, key }))}>
+                  {t("common.confirm")}
+                </button>
+                <button onClick={() => act(head => rpc("manuscript.keepPrevious", { ...head, key }))}>
+                  {t("paper.keepPrevious")}
+                </button>
               </>
             )}
             {b.reviewEventId && !b.historical && (
@@ -958,10 +999,8 @@ export function Editor({ desk: d }: { desk: any }) {
                   className="p-actions"
                   onSubmit={e => {
                     e.preventDefault();
-                    act("markHistorical", {
-                      key: b.key,
-                      reason: new FormData(e.currentTarget).get("reason"),
-                    });
+                    const reason = new FormData(e.currentTarget).get("reason");
+                    void act(head => rpc("manuscript.markHistorical", { ...head, key, reason }));
                   }}
                 >
                   <input name="reason" required placeholder={t("paper.reason")} />
@@ -970,13 +1009,15 @@ export function Editor({ desk: d }: { desk: any }) {
               </details>
             )}
             {b.status === "update_available" && (
-              <button onClick={() => act("proposeUpdate", { key: b.key })}>{t("paper.proposeUpdate")}</button>
+              <button onClick={() => act(head => rpc("manuscript.proposeUpdate", { ...head, key }))}>
+                {t("paper.proposeUpdate")}
+              </button>
             )}
           </div>
         );
       })}
       {text === v.text &&
-        v.issues.map((e: any) => (
+        v.issues.map(e => (
           <div className="p-actions" key={e.at + ":" + e.code}>
             <button
               title={e.code}
@@ -992,7 +1033,9 @@ export function Editor({ desk: d }: { desk: any }) {
               ⚠ {manuscriptIssue(t, e.code)} · {e.label}
             </button>
             {e.code === "CITATION_CONFLICT" && (
-              <button onClick={() => act("citation.refresh", { at: e.at })}>{t("paper.bindCurrentVersion")}</button>
+              <button onClick={() => act(head => rpc("manuscript.citation.refresh", { ...head, at: e.at }))}>
+                {t("paper.bindCurrentVersion")}
+              </button>
             )}
             {e.code === "UNBOUND_NUMBER" && v.verifiedLocators?.length > 0 && (
               <select
@@ -1000,16 +1043,13 @@ export function Editor({ desk: d }: { desk: any }) {
                 disabled={busy}
                 value=""
                 onChange={event => {
+                  const citationAt = Number(event.target.value);
                   if (event.target.value)
-                    act("classify", {
-                      role: "citation",
-                      at: e.at,
-                      citationAt: Number(event.target.value),
-                    });
+                    void act(head => rpc("manuscript.classify", { ...head, role: "citation", at: e.at, citationAt }));
                 }}
               >
                 <option value="">{t("paper.linkToCitation")}</option>
-                {v.verifiedLocators.map((s: any) => (
+                {v.verifiedLocators.map(s => (
                   <option key={s.at} value={s.at}>
                     @{s.key} · {formatLocator(s.locator, d.locale)} · {s.at}
                   </option>
@@ -1017,8 +1057,8 @@ export function Editor({ desk: d }: { desk: any }) {
               </select>
             )}
             {e.code === "UNBOUND_NUMBER" &&
-              ["constant", "example", "structural"].map((role, i) => (
-                <button key={role} onClick={() => act("classify", { role, at: e.at })}>
+              (["constant", "example", "structural"] as const).map((role, i) => (
+                <button key={role} onClick={() => act(head => rpc("manuscript.classify", { ...head, role, at: e.at }))}>
                   {[t("paper.roleConstant"), t("paper.roleExample"), t("paper.roleStructural")][i]}
                 </button>
               ))}

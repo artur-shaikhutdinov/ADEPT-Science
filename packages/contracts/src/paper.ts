@@ -8,7 +8,8 @@ import { logical, type bindingInput } from "./paperInput.ts";
 
 export * from "./paperInput.ts";
 
-export function manuscriptTree(source: string) {
+/** Named by the parser's own type: the declarations of this package cannot name the package that has the nodes. */
+export function manuscriptTree(source: string): ReturnType<typeof fromMarkdown> {
   return fromMarkdown(source, {
     extensions: [gfmTable(), math()],
     mdastExtensions: [gfmTableFromMarkdown(), mathFromMarkdown()],

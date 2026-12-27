@@ -462,7 +462,7 @@ export function RightInspector(props: Props) {
         {props.tab === "manuscript" &&
           desk &&
           (desk.pid && desk.client ? (
-            <Papers desk={desk} key={desk.pid} />
+            <Papers desk={{ ...desk, pid: desk.pid, client: desk.client }} key={desk.pid} />
           ) : (
             <p className="muted">{t("paper.noProject")}</p>
           ))}

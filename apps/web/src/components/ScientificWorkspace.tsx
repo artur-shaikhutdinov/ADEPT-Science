@@ -629,11 +629,27 @@ function TabStrip({ children, t, active }: { children: React.ReactNode; t: Trans
 }
 
 export function Desk({ children }: { children: React.ReactNode }) {
-  const paperDesk = useDesk();
-  const { current, state, closed, set, chat, close, t, open, msg, error, navigate, manager, epoch, history } =
-    paperDesk;
+  const desk = useDesk();
+  const {
+    pid,
+    client,
+    current,
+    state,
+    closed,
+    set,
+    chat,
+    close,
+    t,
+    open,
+    msg,
+    error,
+    navigate,
+    manager,
+    epoch,
+    history,
+  } = desk;
   const { tabs } = state;
-  const { inspect } = paperDesk;
+  const { inspect } = desk;
   const inspectCell = (cell: HTMLTableCellElement, row: HTMLTableRowElement | null) =>
     inspect({
       row: row?.cells[0]?.innerText,
@@ -783,7 +799,8 @@ export function Desk({ children }: { children: React.ReactNode }) {
             }}
           >
             {current.left.kind === "manuscript" ? (
-              <Editor key={current.left.digest} desk={paperDesk} />
+              pid &&
+              client && <Editor key={current.left.digest} id={current.left.digest} desk={{ ...desk, pid, client }} />
             ) : current.compare ? (
               <Comparison tab={current} />
             ) : (
