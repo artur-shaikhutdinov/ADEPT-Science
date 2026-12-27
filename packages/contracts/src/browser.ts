@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { PermissionMode, ApprovalDecision, ToolKind, RequestedPermission } from "./approvals.ts";
 import { ServiceError, type FailureCode } from "./failures.ts";
+import type { ProposedPlan } from "./plan-gate.ts";
 import { sha256Schema } from "./primitives.ts";
 
 export * from "./approvals.ts";
@@ -10,6 +11,7 @@ export * from "./execution.ts";
 export * from "./failures.ts";
 export * from "./graph.ts";
 export * from "./journal.ts";
+export * from "./plan-gate.ts";
 export * from "./primitives.ts";
 export * from "./reproducibility.ts";
 export * from "./results.ts";
@@ -142,58 +144,6 @@ export type McpServerConfig = {
   command: string;
   args: string[];
   env?: Record<string, string>;
-};
-
-export type ProposedPlanStep = {
-  id: string;
-  description: string;
-  targetFiles?: string[];
-};
-
-export type PlanApprovalScope = {
-  projectId: string;
-  threadId?: string;
-  sessionId: string;
-  taskId: string;
-  planId: string;
-  revision: number;
-  planDigest: string;
-  taskPromptDigest: string;
-  approvedAt: string;
-  approvedBy: string;
-};
-
-export type ProposedPlanRevision = {
-  revision: number;
-  title: string;
-  summary: string;
-  steps: ProposedPlanStep[];
-  planDigest: string;
-  createdAt: string;
-};
-
-export type ProposedPlan = {
-  planId: string;
-  projectId?: string;
-  threadId?: string;
-  sessionId: string;
-  turnId: string;
-  taskId?: string;
-  taskPrompt?: string;
-  revision?: number;
-  planDigest?: string;
-  taskPromptDigest?: string;
-  title: string;
-  summary: string;
-  steps: ProposedPlanStep[];
-  revisions?: ProposedPlanRevision[];
-  status: "pending" | "approved" | "rejected" | "executing" | "completed" | "aborted";
-  createdAt: string;
-  decidedAt?: string;
-  decidedBy?: string;
-  reason?: string;
-  approvalScope?: PlanApprovalScope;
-  executionPromptDigest?: string;
 };
 
 export type QueuedTurnItem = {
