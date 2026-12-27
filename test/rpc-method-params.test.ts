@@ -1097,6 +1097,34 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["unknown field", { ...valid, later: 1 }, /^Unknown field: later$/],
     ];
   },
+  "review.withdraw": ({ projectId, target }) => {
+    const valid = {
+      projectId,
+      requestId: "q0",
+      bindingId: "oscillator.period",
+      candidate: "R0",
+      withdrawnEventId: "event",
+      expectedAccepted: null,
+      expectedTarget: target,
+      reason: "Wrong solver",
+    };
+    const message = /Invalid review withdrawal fields/;
+    return [
+      ["params are a string", "x", /params must be an object/, { projectId }],
+      ["no project", { ...valid, projectId: undefined }, /projectId is required/],
+      ["no request ID", { ...valid, requestId: undefined }, message],
+      ["binding", { ...valid, bindingId: "A B" }, message],
+      ["candidate", { ...valid, candidate: ["R0"] }, message],
+      ["no withdrawnEventId", { ...valid, withdrawnEventId: undefined }, message],
+      ["withdrawnEventId", { ...valid, withdrawnEventId: " " }, message],
+      ["no expectedAccepted", { ...valid, expectedAccepted: undefined }, message],
+      ["expectedTarget", { ...valid, expectedTarget: 5 }, message],
+      ["no reason", { ...valid, reason: undefined }, message],
+      ["a blank reason", { ...valid, reason: " " }, message],
+      ["a reason over the limit", { ...valid, reason: "x".repeat(2049) }, message],
+      ["a decision", { ...valid, decision: "Rejected" }, /^Unknown field: decision$/],
+    ];
+  },
   "review.record": ({ projectId }) => {
     const valid = {
       projectId,

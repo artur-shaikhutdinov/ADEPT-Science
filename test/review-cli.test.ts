@@ -47,6 +47,16 @@ test("CLI preserves review and transport outcomes as JSON", async t => {
     assert.equal(loser.status, 1);
     assert.equal(loser.value.code, "REVIEW_CONFLICT");
     assert.deepEqual(loser.value.details.review, receipt);
+    // #110: the decision is withdrawn by its event, and the candidate can be decided again.
+    const event = ["R1", state.target, "null", "withdraw-1", receipt.eventId];
+    assert.equal(cli("withdraw", ...event).value.code, "INVALID_REQUEST");
+    const withdrawn = cli("withdraw", ...event, "wrong solver").value;
+    assert.deepEqual(
+      [withdrawn.decision, withdrawn.withdrawnSeq, withdrawn.seq, withdrawn.reason],
+      ["Withdrawn", 4, 5, "wrong solver"],
+    );
+    assert.deepEqual(cli("receipt", "withdraw-1").value, withdrawn);
+    assert.equal(cli("accept", "R1", state.target, "null", "again").value.seq, 6);
     assert.equal(cli("subscribe", "3").value.events[0].eventId, receipt.eventId);
     assert.equal(cli("subscribe", "4", "wrong").value.code, "PROJECT_MISMATCH");
     assert.equal(cli("receipt", "never").value, null);

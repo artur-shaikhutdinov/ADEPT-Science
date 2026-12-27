@@ -677,6 +677,30 @@ async function runCommand(cmd: string, args: string[]) {
           { projectId: opened.projectId, requestId },
         );
       }
+      case "withdraw": {
+        const [root, candidate, expectedTarget, expectedAccepted, requestId, withdrawnEventId, reason] = args;
+        // #110: the event ID is that of the decision, from its receipt.
+        if (!root || !withdrawnEventId || !reason)
+          throw new ServiceError(
+            "INVALID_REQUEST",
+            "adept withdraw PROJECT CANDIDATE TARGET ACCEPTED REQ_ID DECISION_EVENT_ID REASON",
+          );
+        const opened = await openProject(client, root);
+        return await client.request(
+          "review.withdraw",
+          {
+            projectId: opened.projectId,
+            bindingId,
+            requestId,
+            candidate,
+            withdrawnEventId,
+            expectedTarget,
+            expectedAccepted: expectedAccepted === "null" ? null : expectedAccepted,
+            reason,
+          },
+          { projectId: opened.projectId, requestId },
+        );
+      }
       case "review":
       case "review-submit": {
         const [root, jsonArg] = args;

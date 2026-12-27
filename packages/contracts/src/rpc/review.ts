@@ -2,12 +2,14 @@ import { z } from "zod";
 import {
   adversarialReviewSchema,
   bindingReviewCommandSchema,
+  bindingWithdrawCommandSchema,
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
   type EventRecord,
   type Receipt,
   type reviewObjectionInputSchema,
   type ReviewVerdict,
+  type WithdrawalReceipt,
 } from "../browser.ts";
 import { returns, optional, text, requiredText, asSent, projectId, requestId } from "./shared.ts";
 
@@ -61,6 +63,12 @@ export const reviewMethods = {
       "REQUEST_ID_REUSED",
       "RECOVERY_REQUIRED",
     ],
+  }),
+  /** Withdraws the decision in force on a candidate, with an event of its own (#110). Refuses unknown fields. */
+  "review.withdraw": returns<WithdrawalReceipt>()({
+    params: bindingWithdrawCommandSchema,
+    invalid: "Invalid review withdrawal fields",
+    errors: ["PROJECT_NOT_OPEN", "PROJECT_MISMATCH", "REVIEW_CONFLICT", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
   }),
   "review.record": returns<EventRecord>()({
     params: z.object({
