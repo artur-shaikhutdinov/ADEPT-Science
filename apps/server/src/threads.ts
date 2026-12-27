@@ -10,6 +10,7 @@ import {
   mergeThreadItems,
   sameThreadItem,
   ServiceError,
+  type ChatsSaving,
   type ResearchThread,
   type ThreadMessageItem,
   type ThreadTriageBucket,
@@ -71,10 +72,13 @@ export class ThreadStore {
   private threads: ResearchThread[] = [];
   /** The file could not be read, so a save would overwrite chats that nobody has seen. */
   private keepFile = false;
-  private saveFailed = false;
+  private failure: string | null = null;
+  private readonly onSaving: (saving: ChatsSaving) => void;
 
-  constructor(projectId: string, adeptDir: string) {
+  /** `onSaving` hears it when the chats cannot be saved any more, and when they can again. */
+  constructor(projectId: string, adeptDir: string, onSaving: (saving: ChatsSaving) => void = () => {}) {
     this.projectId = projectId;
+    this.onSaving = onSaving;
     this.filePath = path.join(adeptDir, "threads.json");
     this.load();
   }
@@ -137,12 +141,23 @@ export class ThreadStore {
     try {
       const { projectId, threads } = this;
       replaceFile(this.filePath, JSON.stringify({ schema: 1, projectId, threads }, null, 2));
-      this.saveFailed = false;
     } catch (error) {
-      // The threads stay in memory and the next change tries the save again. The log says it once, not for each change.
-      if (!this.saveFailed) logFailure("CHATS_NOT_SAVED", this.filePath, error);
-      this.saveFailed = true;
+      // The threads stay in memory and the next change tries the save again. The log and the window say it once, not for
+      // each change.
+      if (this.failure !== null) return;
+      logFailure("CHATS_NOT_SAVED", this.filePath, error);
+      this.failure = (error as Error).message;
+      this.onSaving({ notSaved: this.failure });
+      return;
     }
+    if (this.failure === null) return;
+    this.failure = null;
+    this.onSaving({ notSaved: null });
+  }
+
+  /** Why the chats cannot be saved, or null. */
+  get notSaved(): string | null {
+    return this.failure;
   }
 
   list(includeArchived = false): ResearchThread[] {

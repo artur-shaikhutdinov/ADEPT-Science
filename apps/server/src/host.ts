@@ -23,6 +23,7 @@ import {
   resolveHostDir,
   rpcMethods,
   ServiceError,
+  type ChatsSaving,
   type EventRecord,
   type HostConfig,
   type HostRecentProject,
@@ -892,7 +893,17 @@ export class HostServer {
     };
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey, gitOptionsFor);
     supervisor.reconcile();
-    const threads = new ThreadStore(project.projectId, project.dir);
+    const harnessEventSubs: ProjectRuntime["harnessEventSubs"] = new Map();
+    const tellEventSubs = (ev: NormalizedTurnEvent | ChatsSaving) => {
+      for (const fn of harnessEventSubs.values()) {
+        try {
+          fn(ev);
+        } catch {
+          // A subscriber that throws must not stop the others, the harness session or the chats.
+        }
+      }
+    };
+    const threads = new ThreadStore(project.projectId, project.dir, tellEventSubs);
     const scienceMcpPath = builtFile("science-mcp.mjs");
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
       scienceMcpPath,
@@ -930,7 +941,6 @@ export class HostServer {
     const jobs = new LogJobs(project.dir);
 
     const journalSubs = new Map<string, (e: EventRecord) => void>();
-    const harnessEventSubs = new Map<string, (ev: NormalizedTurnEvent) => void>();
     const harnessWireSubs = new Map<string, (rec: WireRecord) => void>();
     const terminalSubs = new Map<string, (ev: TerminalDataEvent) => void>();
 
@@ -961,15 +971,7 @@ export class HostServer {
         });
       }
     });
-    const unsubHarnessEvent = harness.onEvent(ev => {
-      for (const fn of harnessEventSubs.values()) {
-        try {
-          fn(ev);
-        } catch {
-          // A subscriber that throws must not stop the others or the harness session.
-        }
-      }
-    });
+    const unsubHarnessEvent = harness.onEvent(tellEventSubs);
     const streams = new StreamHub(project.dir);
     const unsubHarnessWire = harness.onWire(rec => {
       streams.append(`wire-${rec.sessionId}`, JSON.stringify(rec) + "\n");

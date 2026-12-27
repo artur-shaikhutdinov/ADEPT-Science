@@ -31,6 +31,7 @@ import {
   type ThreadLease,
   type ToolKind,
   type TurnOutcome,
+  type TurnUnqueueResult,
   type WireRecord,
 } from "../../contracts/src/index.ts";
 import { enforcePermissionCeiling, type SessionRecord } from "../../domain/src/index.ts";
@@ -106,7 +107,7 @@ type LiveSession = {
   activeTurnId: string | null;
   activeTurnPromise: Promise<unknown> | null;
   activeTurn: ActiveTurn | null;
-  turnQueue: Array<QueuedTurnItem & { input: SendTurnInput }>;
+  turnQueue: Array<QueuedTurnItem & { input: SendTurnInput & { turnId: string } }>;
   steering: boolean;
   /**
    * Where the user has allowed commands, file changes and tools for the session, as `ApprovalPromptRequest.environment`:
@@ -508,6 +509,8 @@ export class HarnessManager {
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly plans = new Map<string, ProposedPlan>();
   private readonly leases = new Map<string, Map<string, ThreadLease>>();
+  /** The turn and request IDs of messages that the user has taken out of a queue. */
+  private readonly removedTurns = new Set<string>();
   private readonly eventListeners = new Set<(ev: NormalizedTurnEvent) => void>();
   private readonly wireListeners = new Set<(rec: WireRecord) => void>();
 
@@ -1064,11 +1067,16 @@ export class HarnessManager {
     return live;
   }
 
-  /** An agent gets a message once, also if a client repeats its request because it had no answer. */
-  private assertNewTurn(turnId: string | undefined) {
+  /**
+   * An agent gets a message once, also if a client repeats its request because it had no answer, and never one that the
+   * user has removed.
+   */
+  private assertNewTurn({ turnId, requestId }: SendTurnInput) {
     if (turnId && this.project.turns.has(turnId)) {
       throw new ServiceError("INVALID_REQUEST", "This turn was already sent: " + turnId);
     }
+    const removed = [turnId, requestId].find(id => id && this.removedTurns.has(id));
+    if (removed) throw new ServiceError("INVALID_REQUEST", "This message was removed from the queue: " + removed);
   }
 
   private assertPrompt(prompt: unknown) {
@@ -1084,7 +1092,7 @@ export class HarnessManager {
     if (live.activeTurnId) {
       throw new ServiceError("ATTEMPT_ACTIVE", "Session already has an active turn: " + live.activeTurnId);
     }
-    this.assertNewTurn(input.turnId);
+    this.assertNewTurn(input);
     const policy = this.getPolicy ? this.getPolicy() : null;
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
@@ -1695,6 +1703,7 @@ export class HarnessManager {
       this.lowerSession(live, policy.maxPermissionCeiling);
     }
     const next = live.turnQueue.shift()!;
+    this.queueChanged(live);
     void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(err => {
       this.notSent(live, next.input, err);
       // The others do not wait for it.
@@ -1702,49 +1711,84 @@ export class HarnessManager {
     });
   }
 
-  async queueTurn(input: SendTurnInput) {
-    const live = this.openSession(input.sessionId);
-    this.assertNewTurn(input.turnId);
-    this.assertPrompt(input.prompt);
-    if (!live.activeTurnId) {
-      return await this.sendTurn(input, { queued: true });
-    }
-    const { turnId, requestId } = input;
+  /** Puts a message into the queue, unless a repeated request finds it there. `first`: before the others. */
+  private enqueue(live: LiveSession, input: SendTurnInput, { first = false } = {}) {
+    const { sessionId } = live;
+    const { requestId } = input;
+    const answer = ({ queueId }: QueuedTurnItem, at: number) => ({
+      sessionId,
+      queueId,
+      status: "queued" as const,
+      position: at + 1,
+    });
     const before = live.turnQueue.findIndex(
-      ({ input: given }) => (turnId && given.turnId === turnId) || (requestId && given.requestId === requestId),
+      ({ turnId, input: given }) =>
+        (input.turnId && turnId === input.turnId) || (requestId && given.requestId === requestId),
     );
-    if (before >= 0) {
-      const { queueId } = live.turnQueue[before];
-      return { sessionId: live.sessionId, queueId, status: "queued" as const, position: before + 1 };
-    }
-    const item: QueuedTurnItem & { input: SendTurnInput } = {
+    if (before >= 0) return answer(live.turnQueue[before], before);
+    const turnId = input.turnId || randomUUID();
+    const item = {
       queueId: randomUUID(),
-      sessionId: live.sessionId,
+      sessionId,
+      turnId,
+      threadId: input.threadId ?? live.threadId ?? null,
+      profileId: live.profile.id,
       prompt: input.prompt,
       mode: input.mode,
       pinnedModel: input.pinnedModel ?? live.model,
       enqueuedAt: new Date().toISOString(),
-      input,
+      input: { ...input, turnId },
     };
-    live.turnQueue.push(item);
-    const position = live.turnQueue.length;
-    this.emitEvent({
-      type: "turn.queued",
-      sessionId: live.sessionId,
-      queueId: item.queueId,
-      position,
-    });
-    return {
-      sessionId: live.sessionId,
-      queueId: item.queueId,
-      status: "queued" as const,
-      position,
-    };
+    if (first) live.turnQueue.unshift(item);
+    else live.turnQueue.push(item);
+    this.queueChanged(live);
+    const queued = answer(item, live.turnQueue.indexOf(item));
+    this.emitEvent({ type: "turn.queued", sessionId, queueId: queued.queueId, position: queued.position });
+    return queued;
+  }
+
+  private queueOf({ turnQueue }: LiveSession): QueuedTurnItem[] {
+    return turnQueue.map(({ input: _, ...item }) => item);
+  }
+
+  private queueChanged(live: LiveSession) {
+    this.emitEvent({ type: "queue.changed", sessionId: live.sessionId, queue: this.queueOf(live) });
+  }
+
+  /** The messages that wait, for a client that did not see them come. */
+  queuedTurns(sessionId?: string): QueuedTurnItem[] {
+    const all = [...this.sessions.values()];
+    return all.filter(live => !sessionId || live.sessionId === sessionId).flatMap(live => this.queueOf(live));
+  }
+
+  /** The user takes a message back. The agent may have got it in the meantime, and then its turn goes on. */
+  unqueueTurn(sessionId: string, turnId: string): TurnUnqueueResult {
+    const live = this.sessions.get(sessionId);
+    const at = live?.turnQueue.findIndex(item => item.turnId === turnId) ?? -1;
+    if (live && at >= 0) {
+      const [{ input }] = live.turnQueue.splice(at, 1);
+      this.removedTurns.add(turnId);
+      if (input.requestId) this.removedTurns.add(input.requestId);
+      this.queueChanged(live);
+    }
+    const started = this.project.turns.has(turnId);
+    const status = started ? "started" : this.removedTurns.has(turnId) ? "removed" : "notQueued";
+    return { sessionId, turnId, status };
+  }
+
+  async queueTurn(input: SendTurnInput) {
+    const live = this.openSession(input.sessionId);
+    this.assertNewTurn(input);
+    this.assertPrompt(input.prompt);
+    if (!live.activeTurnId) {
+      return await this.sendTurn(input, { queued: true });
+    }
+    return this.enqueue(live, input);
   }
 
   async steerTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
-    this.assertNewTurn(input.turnId);
+    this.assertNewTurn(input);
     // Before the running turn is stopped for it.
     this.assertPrompt(input.prompt);
     live.steering = true;
@@ -1754,17 +1798,7 @@ export class HarnessManager {
       }
       if (live.activeTurnId) {
         // Steering turn goes to the front of the queue if stop was unconfirmed.
-        const item: QueuedTurnItem & { input: SendTurnInput } = {
-          queueId: randomUUID(),
-          sessionId: live.sessionId,
-          prompt: input.prompt,
-          mode: input.mode,
-          pinnedModel: input.pinnedModel ?? live.model,
-          enqueuedAt: new Date().toISOString(),
-          input,
-        };
-        live.turnQueue.unshift(item);
-        return { sessionId: live.sessionId, queueId: item.queueId, status: "queued" as const, position: 1 };
+        return this.enqueue(live, input, { first: true });
       }
       return await this.sendTurn(input, { queued: true });
     } finally {
@@ -2099,7 +2133,9 @@ export class HarnessManager {
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
     const { sessionId } = live;
-    for (const { input } of live.turnQueue.splice(0)) this.notSent(live, input, reason);
+    const waiting = live.turnQueue.splice(0);
+    if (waiting.length) this.queueChanged(live);
+    for (const { input } of waiting) this.notSent(live, input, reason);
     this.revokePendingApprovals({ sessionId }, reason);
     if (cancelTurn && live.activeTurnId && live.activeTurnPromise) {
       // Only the end of the turn counts: an agent that hangs never confirms the cancel, and it is ended below in any case.

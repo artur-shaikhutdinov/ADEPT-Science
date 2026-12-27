@@ -48,6 +48,8 @@ function windowOf(open: string | null) {
       calls.push(["settleTurns", projectId, chat.threadId, registry.getActiveTurn(projectId, chat.threadId)?.ended]),
     showText: turn => calls.push(["showText", turn.projectId, turn.threadId, turn.live.text]),
     showTurns: note("showTurns"),
+    queue: note("queue"),
+    chatsSaving: note("chatsSaving"),
     wire: note("wire"),
     terminal: note("terminal"),
   });
@@ -91,11 +93,14 @@ test("the inbox, the settings, wire records and terminal text each go to their o
   w.send("host.inbox", inbox);
   w.send("host.config.changed", config);
   w.send("harness.wire", record);
+  w.send("chats.saving", { notSaved: "full" });
+  w.send("chats.saving", { notSaved: "full" }, { streamId: "ended" });
   w.send("terminal.data", text);
   assert.deepEqual(w.news(), [
     ["inbox", inbox],
     ["settings", config],
     ["wire", "A", record],
+    ["chatsSaving", "A", { notSaved: "full" }],
     ["terminal", text],
   ]);
   w.send("host.sample.progress", { stage: "run" });
@@ -175,6 +180,14 @@ test("a turn that the host has started is shown at once and again with its saved
   w.saved[1].fail(offline);
   await settled();
   assert.deepEqual(w.news(), [["showTurns"]], "without the saved chat it still runs");
+});
+
+test("what waits in a session goes to the project of its stream", () => {
+  const w = windowOf("A");
+  const queue = [{ turnId: "q", prompt: "Next" }];
+  w.send("harness.event", { type: "queue.changed", sessionId: "s", queue });
+  w.send("harness.event", { type: "queue.changed", sessionId: "s", queue: [] }, { streamId: "ended" });
+  assert.deepEqual(w.news(), [["queue", "A", "s", queue]]);
 });
 
 test("a turn that is over without a word in the journal ends with its saved chat, also one that nobody knew", async () => {

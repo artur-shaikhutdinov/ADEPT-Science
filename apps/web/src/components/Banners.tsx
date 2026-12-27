@@ -5,6 +5,7 @@ import { formatRootName, restoreSkipReason } from "../lib/projectFailures.ts";
 import { isShown, setAlert, setNotice, useBanners } from "../store/banners.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "../store/outbox.ts";
 import { dismissRestoreNotice, useProjectList } from "../store/projectList.ts";
+import { openData, useProjectData } from "../store/projectData.ts";
 import type { ConnectionState } from "../transport/client.ts";
 
 type Props = {
@@ -19,6 +20,7 @@ export function Banners({ locale, activeProjectId, connection, connectionError }
   const t = useTranslate(locale);
   const { alert, notice } = useBanners();
   const { restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
+  const chatsNotSaved = useProjectData(s => openData(s).chatsNotSaved);
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
 
@@ -92,6 +94,11 @@ export function Banners({ locale, activeProjectId, connection, connectionError }
       {registryError && (
         <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="registry-error">
           {t("restore.registryError", { error: registryError })}
+        </div>
+      )}
+      {chatsNotSaved !== null && (
+        <div role="alert" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="chats-not-saved">
+          {t("center.chatsNotSaved", { reason: chatsNotSaved })}
         </div>
       )}
       {isShown(notice, activeProjectId) && (

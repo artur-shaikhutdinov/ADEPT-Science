@@ -189,6 +189,26 @@ test("an archived chat can be brought back for a while, and its sessions are for
   assert.equal(undo(), null);
 });
 
+test("each project has its own time to bring an archived chat back", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const host = fakeHost();
+  const { chats } = chatsOf(host);
+  const undo = () => ["A", "B"].map(projectId => app().getSlice(projectId).undoArchived?.threadId ?? null);
+  const archive = async (projectId: string) => {
+    const done = host.dispatch(command => chats.archive(command, chat("other")), { project: projectId });
+    (await host.next("thread.archive")).ok({});
+    await done;
+  };
+  await archive("A");
+  t.mock.timers.tick(3000);
+  await archive("B");
+  assert.deepEqual(undo(), ["other", "other"]);
+  t.mock.timers.tick(2000);
+  assert.deepEqual(undo(), [null, "other"]);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(undo(), [null, null]);
+});
+
 test("a chat that is brought back is the first one, open, and has what its turn did meanwhile", async () => {
   const host = fakeHost();
   const { chats, registry } = chatsOf(host);

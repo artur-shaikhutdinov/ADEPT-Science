@@ -1,6 +1,7 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
+import { unwrittenChunks } from "../apps/web/src/lib/terminalText.ts";
 import { ScientificSelectionManager } from "../apps/web/src/lib/scientificSelection.ts";
 import { ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
 import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "../apps/web/src/store/outbox.ts";
@@ -9,6 +10,7 @@ import {
   chooseCompared,
   closeTerminal,
   decideObjection,
+  followTerminal,
   openPacket,
   openTerminal,
   readApprovals,
@@ -21,7 +23,7 @@ import {
   terminalTakesInput,
 } from "../apps/web/src/store/projectQueries.ts";
 import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
-import type { WsTransportClient } from "../apps/web/src/transport/client.ts";
+import { ClientRpcError, type WsTransportClient } from "../apps/web/src/transport/client.ts";
 
 // What the window has of a project, by project (R4, #64). The host is a fake that answers when the test says so.
 
@@ -114,8 +116,10 @@ test("B1: with an attempt R2 in two projects, no late answer or event of one sho
     },
     savedChat: () => new Promise(() => {}),
     settleTurns: () => {},
+    chatsSaving: () => {},
     showText: () => {},
     showTurns: () => {},
+    queue: data().showQueue,
     wire: data().addWireRecord,
     terminal: data().addTerminalText,
   });
@@ -472,7 +476,7 @@ test("a project keeps its files and its place in the journal while another is op
   data().change("A", A);
   assert.equal(open().terminal.terminalId, "t");
   data().openProject("A");
-  assert.deepEqual(kept(), [[file("A")], 7, null, [], null]);
+  assert.deepEqual(kept(), [[file("A")], 7, null, [], "t"]);
 
   // Closed by the host while it is on the screen, and while it is not.
   data().forgetProject("A");
@@ -584,6 +588,72 @@ test("terminal: a stream that is answered after its terminal has gone is ended",
   await host.answer("terminal.unsubscribe", "A", {});
   await opening;
   assert.deepEqual([open().terminal.output, data().of("A").terminal.output], ["", ""]);
+});
+
+test("terminal: after a lost connection it goes on, with all that the shell wrote meanwhile", async () => {
+  const host = fakeHost();
+  data().openProject("A");
+  await withTerminal(host, "A", "t");
+  data().addTerminalText(text("A", "t", 1, "one "));
+  const [before] = open().terminal.chunks;
+  data().openProject("A");
+  assert.deepEqual([open().terminal.terminalId, open().terminal.streamId, open().terminal.output], ["t", null, "one "]);
+  const twice = [followTerminal(host.client, "A"), followTerminal(host.client, "A")];
+  await host.answer("terminal.subscribe", "A", { streamId: "new", buffer: "one two ", seq: 2, ptyGeneration: 1 });
+  await host.answer("terminal.subscribe", "A", { streamId: "second", buffer: "one two ", seq: 2, ptyGeneration: 1 });
+  assert.equal(host.take("terminal.unsubscribe", "A").params.streamId, "second", "one stream is enough");
+  data().addTerminalText(text("A", "t", 2, "two "));
+  data().addTerminalText(text("A", "t", 3, "three"));
+  const { terminal } = open();
+  assert.deepEqual([terminal.streamId, terminal.output], ["new", "one two three"]);
+  const { anew, chunks } = unwrittenChunks(terminal.chunks, before);
+  assert.deepEqual([anew, chunks.map(c => c.data).join("")], [true, "one two three"], "the pane shows nothing twice");
+  void twice;
+});
+
+test("terminal: one that the host does not have any more goes, and its last text stays", async () => {
+  const host = fakeHost();
+  const failure = (code: "TRANSPORT_ERROR" | "INVALID_REQUEST") => new ClientRpcError({ code, message: code } as never);
+  data().openProject("A");
+  await followTerminal(host.client, "A");
+  assert.deepEqual(host.sent, [], "there is none to follow");
+  await withTerminal(host, "A", "t");
+  data().addTerminalText(text("A", "t", 1, "done"));
+  data().openProject("A");
+  const lost = followTerminal(host.client, "A");
+  host.take("terminal.subscribe", "A").fail(failure("TRANSPORT_ERROR"));
+  await lost;
+  assert.equal(open().terminal.terminalId, "t", "the next connection does it again");
+  const unknown = followTerminal(host.client, "A");
+  host.take("terminal.subscribe", "A").fail(failure("INVALID_REQUEST"));
+  await assert.rejects(unknown, /INVALID_REQUEST/);
+  assert.deepEqual([open().terminal.terminalId, open().terminal.output], [null, "done"]);
+});
+
+test("terminal: its pane gets each text once, also after more than the window keeps, and a new shell starts empty", () => {
+  data().openProject("A");
+  data().change("A", ({ terminal }) => ({
+    terminal: { ...terminal, terminalId: "t", last: { generation: 1, seq: 0 } },
+  }));
+  type Chunks = ReturnType<typeof open>["terminal"]["chunks"];
+  let written = "";
+  let last: Chunks[number] | null = null;
+  const show = () => {
+    const { anew, chunks } = unwrittenChunks<Chunks[number]>(open().terminal.chunks, last);
+    written = (anew ? "" : written) + chunks.map(c => c.data).join("");
+    last = open().terminal.chunks.at(-1) ?? null;
+  };
+  let all = "";
+  for (let seq = 1; seq <= 900; seq++) {
+    data().addTerminalText(text("A", "t", seq, `${seq} `));
+    all += `${seq} `;
+    show();
+    show();
+  }
+  assert.equal(written, all);
+  data().addTerminalText({ ...text("A", "t", 1, "new shell"), ptyGeneration: 2 });
+  show();
+  assert.equal(written, "new shell");
 });
 
 test("outbox: a decision with a receipt is done, the others stay, each in its project", async () => {

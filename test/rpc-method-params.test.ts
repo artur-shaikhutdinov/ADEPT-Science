@@ -1010,6 +1010,13 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   "harness.turn.send": turnRows,
   "harness.turn.queue": turnRows,
   "harness.turn.steer": turnRows,
+  "harness.turn.unqueue": ({ projectId }) => [
+    ["params are a string", "x", /params must be an object/, { projectId }],
+    ["no project", { sessionId: "s1", turnId: "t1" }, /projectId is required/],
+    ["no session", { projectId, turnId: "t1" }, /sessionId is required/],
+    ["no turn", { projectId, sessionId: "s1" }, /turnId is required/],
+    ["turn", { projectId, sessionId: "s1", turnId: ["t1"] }, /turnId is required/],
+  ],
   "harness.turn.interrupt": cancelRows,
   "harness.turn.cancel": cancelRows,
   "harness.lease.acquire": sessionRows,

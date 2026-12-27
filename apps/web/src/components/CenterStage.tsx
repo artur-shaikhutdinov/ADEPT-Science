@@ -22,6 +22,7 @@ import type {
   HarnessProfile,
   HostRecentProject,
   PermissionMode,
+  QueuedTurnItem,
   SampleKind,
   ThreadMessageItem,
   WorkspaceFileEntry,
@@ -36,6 +37,7 @@ import { TURN_ERROR_HINTS } from "../lib/startError.ts";
 import { InlineApprovals } from "./InlineApproval.tsx";
 import type { ProjectSummaryItem } from "./LeftRail.tsx";
 import { MathBlock } from "./MathBlock.tsx";
+import { QueuedMessage } from "./QueuedMessage.tsx";
 import type { ReasoningEffort, SpeedMode } from "./ModelPicker.tsx";
 import { RichMessageBody } from "./RichMessageBody.tsx";
 
@@ -77,6 +79,8 @@ type Props = {
   connected: boolean;
   openModelPickerSeq?: number;
   items: WorkbenchItem[];
+  /** The messages of this chat that wait for the end of the running turn. */
+  waiting: QueuedTurnItem[];
   /** The chats of the project that was just opened are not known yet. */
   loading: boolean;
   /** Approvals of the active thread (UX-02): pending ones with actions, decided ones as records. */
@@ -105,6 +109,7 @@ type Props = {
   onQueueTurn: () => void;
   onSteerTurn: () => void;
   onCancelTurn: () => void;
+  onUnqueueTurn: (item: QueuedTurnItem) => void;
   onRetryTurn: (retryContext: NonNullable<WorkbenchItem["retryContext"]>) => void;
   onSwitchModel: () => void;
   onApprovePlan: (planId: string) => void;
@@ -203,7 +208,7 @@ export function CenterStage(props: Props) {
     } else if (added > 0) {
       setUnreadCount(c => c + added);
     }
-  }, [props.items]);
+  }, [props.items, props.waiting]);
 
   const handleStreamScroll = () => {
     const el = streamRef.current;
@@ -255,6 +260,9 @@ export function CenterStage(props: Props) {
         );
       })
     : props.items;
+  const visibleWaiting = searchQ
+    ? props.waiting.filter(it => it.prompt.toLowerCase().includes(searchQ))
+    : props.waiting;
 
   return (
     <main className="pane center-pane">
@@ -854,6 +862,16 @@ export function CenterStage(props: Props) {
               {renderApprovals(placedApprovals.unplaced)}
             </div>
           )}
+          {visibleWaiting.map(item => (
+            <QueuedMessage
+              key={item.turnId}
+              locale={props.locale}
+              item={item}
+              agentName={props.harnesses.find(h => h.id === item.profileId)?.name ?? item.profileId}
+              connected={props.connected}
+              onRemove={() => props.onUnqueueTurn(item)}
+            />
+          ))}
           {unreadCount > 0 && (
             <button
               type="button"

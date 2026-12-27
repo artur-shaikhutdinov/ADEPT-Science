@@ -5,6 +5,7 @@ import type {
   EvidencePacketPreview,
   GraphSnapshot,
   ProjectSummary,
+  QueuedTurnItem,
   RpcResultOf,
   TerminalDataEvent,
   WireRecord,
@@ -54,6 +55,10 @@ export type ProjectData = {
   selectedFile: WorkspaceFileContent | null;
   wire: WireRecord[];
   terminal: ProjectTerminal;
+  /** The messages that wait for the end of a running turn, as the host has them. They are not in their chats yet. */
+  queue: QueuedTurnItem[];
+  /** Why the host cannot save the chats, or null. Each opening tells it again. */
+  chatsNotSaved: string | null;
   /** What the centre shows if the project has no chat, for example after quick checks. */
   unsavedCards: WorkbenchItem[];
 };
@@ -70,7 +75,8 @@ export const NO_TERMINAL: ProjectTerminal = {
 };
 const NO_RESULTS: Results = { summary: null, graph: null, syncedAt: null };
 const NOTHING_COMPARED = { leftId: "", rightId: "", comparison: null, left: null, right: null };
-/** What a project starts with each time it is opened or left. The rest stays for when it is opened again. */
+/** What a project starts with each time it is opened or left. The rest stays for when it is opened again. Its terminal
+ *  goes only when another project is opened: after a lost connection its shell still runs. */
 const FRESH = {
   ...NO_RESULTS,
   reviewConflict: null,
@@ -79,6 +85,7 @@ const FRESH = {
   compared: NOTHING_COMPARED,
   wire: [],
   terminal: NO_TERMINAL,
+  queue: [],
   unsavedCards: [],
 };
 /** The dialog for a review stays if the same project is opened again, after a lost connection. */
@@ -86,6 +93,7 @@ const LEFT = { ...FRESH, packet: null };
 const EMPTY: ProjectData = {
   ...LEFT,
   sequence: 0,
+  chatsNotSaved: null,
   outbox: [],
   approvals: null,
   files: [],
@@ -121,6 +129,8 @@ export type ProjectDataState = {
   /** The same for an answer that may come after that of a later request for the same `part`. The older one is left out. */
   answer: (projectId: string, part: Part, asked: number, change: Change) => void;
   addWireRecord: (projectId: string, record: WireRecord) => void;
+  /** All that waits in one session now. What waits in the others stays. */
+  showQueue: (projectId: string, sessionId: string, waiting: QueuedTurnItem[]) => void;
   /** Adds the text of a terminal that is shown. Text that has come before is left out. */
   addTerminalText: (event: TerminalDataEvent) => void;
 };
@@ -141,7 +151,11 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
         byProject: {
           ...s.byProject,
           ...(left && s.byProject[left] ? { [left]: { ...s.byProject[left], ...LEFT } } : {}),
-          [projectId]: { ...(s.byProject[projectId] ?? EMPTY), ...FRESH },
+          [projectId]: {
+            ...(s.byProject[projectId] ?? EMPTY),
+            ...FRESH,
+            ...(left === projectId ? { terminal: { ...s.byProject[projectId].terminal, streamId: null } } : {}),
+          },
         },
       };
     }),
@@ -176,6 +190,11 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
   addWireRecord: (projectId, record) =>
     get().change(projectId, ({ wire }) => ({ wire: [...wire.slice(-150), record] })),
 
+  showQueue: (projectId, sessionId, waiting) =>
+    get().change(projectId, ({ queue }) => ({
+      queue: [...queue.filter(item => item.sessionId !== sessionId), ...waiting],
+    })),
+
   addTerminalText: ({ projectId, terminalId, data, seq, ptyGeneration: generation }) => {
     const { terminal } = get().of(projectId);
     if (!terminal.terminalId || terminal.terminalId !== terminalId) return;
@@ -183,7 +202,11 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
     if (generation === last.generation && seq <= last.seq && seq > 0) return;
     const text = data
       ? {
-          chunks: [...chunks.slice(-800), { seq, data, ptyGeneration: generation }],
+          // What a new shell writes does not go under the text of the one before.
+          chunks: [
+            ...(generation === last.generation ? chunks.slice(-800) : []),
+            { seq, data, ptyGeneration: generation },
+          ],
           output: (output + stripAnsi(data)).slice(-128000),
         }
       : {};

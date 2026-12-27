@@ -133,6 +133,24 @@ test("a project that is opened has its streams, its chats and its results", asyn
   assert.deepEqual([streams("A"), graphView, focusedNodeId, banners().alert], [[], undefined, null, null]);
 });
 
+test("after a lost connection the open terminal gets its text again", async () => {
+  const { projects, answers, log } = theWindow();
+  await projects.open("A");
+  assert.ok(!log.includes("terminal.subscribe A"), "there is no terminal yet");
+  data().change("A", ({ terminal }) => ({ terminal: { ...terminal, terminalId: "t", streamId: "old" } }));
+  answers["terminal.subscribe"] = ({ terminalId }) => ({
+    streamId: `text of ${terminalId}`,
+    buffer: "PS> meanwhile",
+    seq: 9,
+    ptyGeneration: 1,
+  });
+  await projects.open("A");
+  const { terminalId, streamId, output } = data().of("A").terminal;
+  assert.deepEqual([terminalId, streamId, output], ["t", "text of t", "PS> meanwhile"]);
+  await projects.open("B");
+  assert.equal(data().of("A").terminal.terminalId, null, "another project has no terminal of this one");
+});
+
 test("the same project again keeps the view of its graph, and asks only for what is new", async () => {
   const { projects, answers } = theWindow();
   await projects.open("A");
@@ -179,6 +197,46 @@ test("the terminal of the project before ends", async () => {
   data().change("A", ({ terminal }) => ({ terminal: { ...terminal, streamId: "T" } }));
   await projects.open("B");
   assert.ok(log.includes("terminal.unsubscribe A"));
+});
+
+test("what waits in the host is shown after each opening, unless the user has gone elsewhere", async () => {
+  const { projects, answers, held, release } = theWindow();
+  const queue = (projectId: string) => data().of(projectId).queue;
+  let queuedTurns: object[] | undefined = [{ turnId: "q", sessionId: "s" }];
+  answers["harness.events.subscribe"] = () => ({ streamId: "events", runningTurns: [], queuedTurns });
+  await projects.open("A");
+  assert.deepEqual(queue("A"), queuedTurns);
+  held.add("harness.events.subscribe");
+  const again = projects.open("A");
+  await settled();
+  assert.deepEqual(queue("A"), [], "nobody knows yet");
+  held.clear();
+  await projects.open("C");
+  await release("harness.events.subscribe");
+  await again;
+  assert.deepEqual(queue("A"), []);
+  queuedTurns = undefined;
+  await projects.open("A");
+  assert.deepEqual(queue("A"), [], "an older host does not say");
+});
+
+test("that the chats cannot be saved is known after each opening", async () => {
+  const { projects, answers } = theWindow();
+  let chatsNotSaved: string | null | undefined = "ENOSPC";
+  answers["harness.events.subscribe"] = () => ({ streamId: "events", runningTurns: [], chatsNotSaved });
+  const known = async () => {
+    await projects.open("A");
+    return data().of("A").chatsNotSaved;
+  };
+  assert.equal(await known(), "ENOSPC");
+  const again = projects.open("A");
+  assert.equal(data().of("A").chatsNotSaved, "ENOSPC", "it does not go for a moment");
+  await again;
+  await projects.open("B");
+  chatsNotSaved = null;
+  assert.equal(await known(), null);
+  chatsNotSaved = undefined;
+  assert.equal(await known(), null, "an older host does not say");
 });
 
 test("a turn that runs in the host is running here, unless the user has gone elsewhere", async () => {

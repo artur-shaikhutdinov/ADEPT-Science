@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  type ChatsSaving,
   type EventRecord,
   type NormalizedTurnEvent,
   type RpcEvtFrame,
@@ -59,7 +60,7 @@ export type ProjectRuntime = {
   unsubHarnessWire: () => void;
   unsubTerminalData: () => void;
   journalSubs: Map<string, (e: EventRecord) => void>;
-  harnessEventSubs: Map<string, (ev: NormalizedTurnEvent) => void>;
+  harnessEventSubs: Map<string, (ev: NormalizedTurnEvent | ChatsSaving) => void>;
   harnessWireSubs: Map<string, (rec: WireRecord) => void>;
   terminalSubs: Map<string, (ev: TerminalDataEvent) => void>;
 };

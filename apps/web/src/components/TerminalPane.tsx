@@ -2,6 +2,7 @@ import React from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { unwrittenChunks } from "../lib/terminalText.ts";
 
 export type TerminalChunk = {
   seq: number;
@@ -56,9 +57,7 @@ export function TerminalPane(props: Props) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const termRef = React.useRef<Terminal | null>(null);
   const fitRef = React.useRef<FitAddon | null>(null);
-  const lastWrittenIdxRef = React.useRef(0);
-  const lastGenRef = React.useRef(0);
-  const lastSeqRef = React.useRef(0);
+  const lastWrittenRef = React.useRef<TerminalChunk | null>(null);
   const replayingRef = React.useRef(false);
   const onSendRef = React.useRef(props.onSendData);
   const onResizeRef = React.useRef(props.onResize);
@@ -87,9 +86,7 @@ export function TerminalPane(props: Props) {
     term.focus();
     termRef.current = term;
     fitRef.current = fitAddon;
-    lastWrittenIdxRef.current = 0;
-    lastGenRef.current = 0;
-    lastSeqRef.current = 0;
+    lastWrittenRef.current = null;
 
     const doFit = () => {
       try {
@@ -125,7 +122,7 @@ export function TerminalPane(props: Props) {
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
-      lastWrittenIdxRef.current = 0;
+      lastWrittenRef.current = null;
     };
   }, [props.terminalId]);
 
@@ -138,22 +135,9 @@ export function TerminalPane(props: Props) {
   React.useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    if (props.chunks.length < lastWrittenIdxRef.current) {
-      term.reset();
-      lastWrittenIdxRef.current = 0;
-    }
-    for (let i = lastWrittenIdxRef.current; i < props.chunks.length; i++) {
-      const chunk = props.chunks[i];
-      if (!chunk) continue;
-      if (lastGenRef.current > 0 && chunk.ptyGeneration !== lastGenRef.current) {
-        term.reset();
-        lastSeqRef.current = 0;
-      }
-      if (chunk.seq > 0 && chunk.ptyGeneration === lastGenRef.current && chunk.seq <= lastSeqRef.current) {
-        continue;
-      }
-      lastGenRef.current = chunk.ptyGeneration;
-      if (chunk.seq > 0) lastSeqRef.current = chunk.seq;
+    const { anew, chunks } = unwrittenChunks(props.chunks, lastWrittenRef.current);
+    if (anew) term.reset();
+    for (const chunk of chunks) {
       if (chunk.isReplay) {
         replayingRef.current = true;
         term.write(chunk.data, () => {
@@ -163,7 +147,7 @@ export function TerminalPane(props: Props) {
         term.write(chunk.data);
       }
     }
-    lastWrittenIdxRef.current = props.chunks.length;
+    lastWrittenRef.current = props.chunks.at(-1) ?? null;
   }, [props.chunks]);
 
   return (

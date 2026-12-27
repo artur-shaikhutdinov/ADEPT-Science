@@ -70,6 +70,9 @@ export function mergeThreadItems(
   return out;
 }
 
+/** Whether the chats of a project can be saved: the reason why not, or null. */
+export type ChatsSaving = { notSaved: string | null };
+
 export type ResearchThread = {
   threadId: string;
   projectId: string;

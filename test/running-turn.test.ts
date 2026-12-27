@@ -14,6 +14,7 @@ import { answerCardId, ThreadSessionRegistry } from "../apps/web/src/lib/session
 import { HostClient } from "../apps/server/src/index.ts";
 import type {
   NormalizedTurnEvent,
+  QueuedTurnItem,
   ResearchThread,
   RunningTurn,
   ThreadMessageItem,
@@ -661,6 +662,106 @@ test("a queued message that the agent never gets is in the chat with the reason,
   const lines = log.mock.calls.map(({ arguments: args }) => String((args as unknown[])[0]));
   assert.equal(lines.filter(line => line.includes(" TURN_NOT_SENT ")).length, 2);
   assert.ok(!lines.some(line => line.includes("Derive")), "no text of a message is in the log");
+});
+
+test("a message that was removed from the queue is never sent, and every window knows what waits", async t => {
+  const { call, connect, harness, journal, messages, openWindow, runs, running, sessionId, start, threadId } =
+    await toldAgent(t);
+  const { client, events, subscribe } = await connect();
+  await subscribe();
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const queue = (turnId: string, more: object = {}) =>
+    call("harness.turn.queue", { sessionId, turnId, prompt: `Text ${turnId}`, mode: "plan", ...more });
+  const unqueue = async (turnId: string) => (await call("harness.turn.unqueue", { sessionId, turnId })).status;
+  const names = (waiting: QueuedTurnItem[]) => waiting.map(item => item.turnId);
+  const changes = async () => {
+    await settle(client);
+    return events.splice(0).flatMap(ev => (ev.type === "queue.changed" ? [names(ev.queue)] : []));
+  };
+  for (const turnId of ["one", "two", "three"]) await queue(turnId, { requestId: `request ${turnId}` });
+  const later = await connect();
+  const { queuedTurns } = (await later.subscribe()) as { queuedTurns: QueuedTurnItem[] };
+  const { queueId: _, enqueuedAt: __, pinnedModel: ___, ...first } = queuedTurns[0];
+  assert.deepEqual(first, { sessionId, threadId, turnId: "one", profileId: AGENT, prompt: "Text one", mode: "plan" });
+  assert.deepEqual(names(queuedTurns), ["one", "two", "three"]);
+  assert.deepEqual(names((await later.subscribe({ sessionId: "other" })).queuedTurns), []);
+  await changes();
+
+  const before = journal().length;
+  assert.deepEqual([await unqueue("two"), await unqueue("two")], ["removed", "removed"], "the second click too");
+  assert.equal(await unqueue("unknown"), "notQueued");
+  assert.equal(await unqueue("a"), "started");
+  assert.deepEqual(await changes(), [["one", "three"]]);
+  // Its client had no answer and asks again.
+  for (const again of [{}, { turnId: undefined, requestId: "request two" }])
+    await assert.rejects(queue("two", again), /was removed from the queue/);
+  assert.equal(journal().length, before, "it was never a turn");
+
+  a.end();
+  (await running("one")).end();
+  (await running("three")).end();
+  assert.deepEqual([...runs.keys()], ["a", "one", "three"]);
+  assert.equal(await unqueue("three"), "started");
+  assert.deepEqual(await changes(), [["three"], []]);
+  assert.deepEqual(
+    (await messages()).filter(it => it.kind === "user").map(it => it.id),
+    ["user-a", "user-one", "user-three"],
+    "it is not in the chat, also not as failed",
+  );
+  await harness.closeSession(sessionId);
+  assert.deepEqual([await unqueue("one"), await unqueue("two")], ["started", "removed"], "without its session too");
+});
+
+test("a message is removed or sent, never both, when its turn comes in the same moment", async t => {
+  const { call, runs, running, sessionId, start } = await toldAgent(t);
+  const seen = new Set<string>();
+  let last = await start("a");
+  for (let i = 0; i < 12; i++) {
+    const turnId = `next ${i}`;
+    await call("harness.turn.queue", { sessionId, turnId, prompt: "Next" });
+    const end = async () => {
+      for (let step = 0; step < i % 4; step++) await new Promise(resolve => setImmediate(resolve));
+      last.end();
+    };
+    const [{ status }] = await Promise.all([call("harness.turn.unqueue", { sessionId, turnId }), end()]);
+    seen.add(status);
+    if (status === "removed") {
+      last = await start(`after ${i}`);
+      assert.ok(!runs.has(turnId), "removed and sent");
+    } else {
+      assert.equal(status, "started");
+      last = await running(turnId);
+    }
+  }
+  assert.ok(seen.has("removed"));
+  last.end();
+});
+
+test("a message that steers waits before the others if the turn does not stop, and ends with its session as failed", async t => {
+  const { call, connect, harness, messages, sessionId, start } = await toldAgent(t);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(harness, "cancelTurn", async () => {});
+  const { client, events, subscribe } = await connect();
+  await subscribe();
+  await start("a");
+  await call("harness.turn.queue", { sessionId, turnId: "queued", prompt: "Later" });
+  const steer = () => call("harness.turn.steer", { sessionId, turnId: "steered", prompt: "Instead" });
+  assert.deepEqual([(await steer()).status, (await steer()).position], ["queued", 1]);
+  assert.deepEqual(
+    harness.queuedTurns().map(item => item.turnId),
+    ["steered", "queued"],
+    "a repeated request does not put it there twice",
+  );
+  void harness.closeSession(sessionId);
+  await settle(client);
+  assert.deepEqual(events.filter(ev => ev.type === "queue.changed").at(-1)?.queue, []);
+  const { status } = await call("harness.turn.unqueue", { sessionId, turnId: "queued" });
+  assert.equal(status, "notQueued", "its card has the reason and Retry");
+  assert.deepEqual(
+    (await messages()).filter(it => it.errorCode === "TURN_NOT_SENT").map(it => it.id),
+    ["turn-steered", "turn-queued"],
+  );
 });
 
 test("a turn whose end cannot be saved does not stay running, and the log says why", async t => {

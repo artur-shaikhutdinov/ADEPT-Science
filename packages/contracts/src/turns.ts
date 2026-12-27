@@ -9,9 +9,15 @@ export type TokenUsage = {
   totalTokens?: number;
 };
 
+/** A message that waits for the end of the running turn. Its agent has not got it, so the user can still take it back. */
 export type QueuedTurnItem = {
   queueId: string;
   sessionId: string;
+  /** The turn that it becomes. */
+  turnId: string;
+  /** Null if its client named no chat. */
+  threadId: string | null;
+  profileId: string;
   prompt: string;
   mode?: "research" | "plan" | "review";
   pinnedModel?: string | null;
@@ -47,6 +53,8 @@ export type NormalizedTurnEvent =
   | { type: "diff.updated"; sessionId: string; turnId: string; diff: string; files?: string[] }
   | { type: "plan.proposed"; sessionId: string; turnId: string; plan: ProposedPlan }
   | { type: "turn.queued"; sessionId: string; queueId: string; position: number }
+  /** All messages that wait in the session now, in their order. One that is gone was removed, or its turn has come. */
+  | { type: "queue.changed"; sessionId: string; queue: QueuedTurnItem[] }
   | {
       type: "approval.requested";
       sessionId: string;

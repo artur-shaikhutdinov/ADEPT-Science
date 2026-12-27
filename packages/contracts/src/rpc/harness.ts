@@ -7,6 +7,7 @@ import type {
   HarnessTransportKind,
   PermissionMode,
   ProposedPlan,
+  QueuedTurnItem,
   RunningTurn,
   SessionRecord,
   ThreadLease,
@@ -153,6 +154,12 @@ export type TurnQueueResult = { sessionId: string } & Partial<
   TurnEnd & { turnId: string; status: "running" | "queued"; queueId: string; position: number }
 >;
 
+/**
+ * "removed": the agent never gets the message, also not if its client repeats the request that queued it. "started": the
+ * agent has got it already. "notQueued": it waits no more and was not sent, for example since its session was closed.
+ */
+export type TurnUnqueueResult = { sessionId: string; turnId: string; status: "removed" | "started" | "notQueued" };
+
 /** "idle": there was no turn to stop. */
 export type TurnCancelResult = { sessionId: string; status?: "idle"; turnId?: string; outcome?: TurnOutcome };
 
@@ -226,8 +233,14 @@ export const harnessMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
   }),
-  /** The events of the answer's stream come after it. A host from before `runningTurns` does not send this field. */
-  "harness.events.subscribe": returns<{ streamId: string; runningTurns?: RunningTurn[] }>()({
+  /** The events of the answer's stream come after it. An older host leaves out what it does not know. */
+  "harness.events.subscribe": returns<{
+    streamId: string;
+    runningTurns?: RunningTurn[];
+    queuedTurns?: QueuedTurnItem[];
+    /** Why the chats of the project cannot be saved, or null. A change comes in the stream, as `chats.saving`. */
+    chatsNotSaved?: string | null;
+  }>()({
     params: z.object({
       projectId,
       /** Only the events and turns of this session. Empty means all. */
@@ -284,6 +297,11 @@ export const harnessMethods = {
   "harness.turn.queue": returns<TurnQueueResult>()(turn),
   /** Stops the running turn first. If it does not end in time, the new one waits at the front of the queue. */
   "harness.turn.steer": returns<TurnQueueResult>()(turn),
+  /** Takes a message out of the queue. An unknown one is no error, since its session may be closed by now. */
+  "harness.turn.unqueue": returns<TurnUnqueueResult>()({
+    params: z.object({ projectId, sessionId, turnId: requiredText("turnId") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   "harness.turn.interrupt": cancelTurn,
   "harness.turn.cancel": cancelTurn,
   /** A lease says that a client is at work with a session. */

@@ -1,6 +1,7 @@
-import type { ProposedPlan, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
+import type { ProposedPlan, QueuedTurnItem, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
 import type { ComposerMode } from "../components/ComposerIsland.tsx";
-import { openProjectId } from "../store/projectData.ts";
+import { setNotice } from "../store/banners.ts";
+import { openProjectId, useProjectData } from "../store/projectData.ts";
 import { createChat } from "../store/projectCommands.ts";
 import { chatOfPlan, useAppStore } from "../store/useAppStore.ts";
 import { quiet, type Command, type Dispatcher } from "./dispatcher.ts";
@@ -74,6 +75,17 @@ export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispat
         return sendFollowUp(client, how, projectId, message);
       });
     },
+
+    /** Takes a message out of the queue, unless the agent has got it by now: only the host knows. */
+    unqueue: ({ sessionId, turnId }: QueuedTurnItem) =>
+      dispatch(async ({ projectId, send }) => {
+        const { status } = await send("harness.turn.unqueue", { sessionId, turnId });
+        // The event of the host has said so already, unless the project was left or opened again meanwhile.
+        useProjectData.getState().change(projectId, ({ queue }) => ({
+          queue: queue.filter(item => item.turnId !== turnId),
+        }));
+        if (status === "started") setNotice(t("queue.alreadySent"), projectId);
+      }),
 
     /** The user has clicked Approve: from now on it does not matter what is open. */
     approvePlan: (planId: string) => {

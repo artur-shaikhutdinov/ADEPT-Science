@@ -6,6 +6,7 @@
 // subscription in host-projects.test.ts.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { HostClient } from "../apps/server/src/index.ts";
 import type { RpcResult } from "../apps/server/src/rpc-params.ts";
@@ -495,7 +496,7 @@ test("harness.events.subscribe and harness.wire.subscribe: the frames, and only 
     {
       method: "harness.events.subscribe",
       topic: "harness.event",
-      answer: { runningTurns: [] } as object,
+      answer: { runningTurns: [], queuedTurns: [], chatsNotSaved: null } as object,
       sessionIds: ["s1", "s3", undefined, "", null],
       subs: harnessEventSubs as Map<string, (payload: never) => void>,
       payloads: [event("s1", "t1"), event("s2", "t2")] as { sessionId: string }[],
@@ -528,4 +529,37 @@ test("harness.events.subscribe and harness.wire.subscribe: the frames, and only 
       }
     }
   }
+});
+
+test("the windows of a project hear that its chats cannot be saved, with the reason, and that they can again", async t => {
+  const { root, ipc, ws } = await harnessHost(t);
+  const create = () => ipc.call("thread.create");
+  const subscribe = (client: typeof ipc, params = {}) => client.call("harness.events.subscribe", params);
+  const frames: [topic: string, streamId: string, payload: unknown][] = [];
+  for (const { client } of [ipc, ws])
+    client.onAnyEvent(({ topic, streamId, payload }) => void frames.push([topic, streamId, payload]));
+  const streams = [await subscribe(ipc), await subscribe(ws, { sessionId: "s" })];
+  assert.deepEqual(
+    streams.map(s => s.chatsNotSaved),
+    [null, null],
+  );
+  const file = path.join(root, ".adept", "threads.json");
+  fs.rmSync(file);
+  // A folder at this place cannot be replaced by a file.
+  fs.mkdirSync(path.join(file, "x"), { recursive: true });
+  t.mock.method(console, "error", () => {});
+  await create();
+  await create();
+  // Asked over the WebSocket, whose frames may come later than an answer over the other connection.
+  const { chatsNotSaved } = await subscribe(ws);
+  assert.match(chatsNotSaved, /threads\.json/);
+  const heard = (notSaved: string | null) => streams.map(s => ["chats.saving", s.streamId, { notSaved }]);
+  assert.deepEqual(frames.splice(0), heard(chatsNotSaved));
+  fs.rmSync(file, { recursive: true });
+  await create();
+  assert.equal((await subscribe(ws)).chatsNotSaved, null);
+  assert.deepEqual(
+    frames.filter(([, id]) => streams.some(s => s.streamId === id)),
+    heard(null),
+  );
 });
