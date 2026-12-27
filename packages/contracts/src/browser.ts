@@ -9,6 +9,7 @@ export * from "./data.ts";
 export * from "./execution.ts";
 export * from "./failures.ts";
 export * from "./graph.ts";
+export * from "./inbox.ts";
 export * from "./journal.ts";
 export * from "./plan-gate.ts";
 export * from "./primitives.ts";
@@ -138,33 +139,6 @@ export type McpServerConfig = {
   args: string[];
   env?: Record<string, string>;
 };
-
-export type InboxItem = {
-  id: string;
-  kind: "approval" | "review" | "objection" | "plan" | "manuscript";
-  projectId: string;
-  projectRoot: string;
-  summary: string;
-  summaryKey?: string;
-  summaryParams?: Record<string, string | number>;
-  priority?: "critical" | "high" | "normal";
-  createdAt?: string;
-  consequenceKey?: string;
-  consequenceParams?: Record<string, string | number>;
-  targetTab?: "evidence" | "graph" | "manuscript";
-  targetAttemptId?: string;
-  targetThreadId?: string;
-  targetObjectId?: string;
-  sourceEventSeq?: number;
-  payload: Record<string, unknown>;
-};
-
-/**
- * The inbox of all open projects: the answer of `host.inbox.list`, the payload of a `host.inbox` event, and with a
- * stream ID the answer of `host.inbox.subscribe`. The host raises `revision` when it finds other items than the last
- * time, so of two states the one with the lower revision is older. It starts again with each host.
- */
-export type InboxState = { revision: number; items: InboxItem[] };
 
 /** What a client sends to register an agent of its own. The host decides `builtin` and `transport` itself. */
 export type CustomAcpProfileInput = Pick<HarnessProfile, "id" | "name" | "executable"> & Partial<HarnessProfile>;
