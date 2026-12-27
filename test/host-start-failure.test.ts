@@ -73,8 +73,9 @@ async function spoilAddress(t: TestContext, hostDir: string): Promise<RegExp> {
     t.after(() => other.close());
     return /listen EADDRINUSE/;
   }
-  // The host deletes a socket that is there, so the folder is missing.
-  setTempFolder(t, path.join(os.tmpdir(), "adept-none"));
+  // The host deletes a socket that is there, so the folder is missing. Not in the temporary folder: on macOS that one is so
+  // long that the host would refuse the path before it opens anything.
+  setTempFolder(t, "/tmp/adept-none");
   return /listen E[A-Z]+/;
 }
 
@@ -172,7 +173,7 @@ test("a daemon that finds a running host leaves it and its files alone", async t
   assert.deepEqual(files(), before);
   for (const transport of ["ipc", "ws"] as const) {
     const { client } = await HostClient.connect({ hostDir, transport, clientKind: "test" });
-    assert.equal((await client.request<{ pid: number }>("host.ping")).pid, process.pid);
+    assert.equal((await client.request("host.ping")).pid, process.pid);
     client.close();
   }
 });
