@@ -2,52 +2,35 @@ import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import {
-  type HarnessModelsResult,
-  type HarnessProfile,
-  type HostConfigProblem,
-  type HostRecentProject,
-  type HostRestoreReport,
-  type PermissionMode,
-  type ProposedPlan,
-  type SampleKind,
-  type ScientificPlotPayload,
-  type ThreadTriageBucket,
-} from "../../../packages/contracts/src/browser.ts";
+import { type ScientificPlotPayload, type ThreadTriageBucket } from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { agentName, useAgents } from "./store/agents.ts";
-import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
-import { createChats, showChat } from "./store/chats.ts";
+import { setAlert, setNotice } from "./store/banners.ts";
+import { showChat } from "./store/chats.ts";
 import { useDecidingApprovals } from "./store/decidingApprovals.ts";
 import { setReason, useDecisions } from "./store/decisions.ts";
-import { forgetGraphView, historyChanged, selection, useNavigation } from "./store/navigation.ts";
+import { historyChanged, selection, useNavigation } from "./store/navigation.ts";
 import { createChat, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
-  chooseCompared,
   closeTerminal,
-  endTerminalStream,
   openTerminal,
-  readApprovals,
   readComparison,
-  readEvidence,
   readFile,
-  readResults,
-  readWorkspace,
   resizeTerminal,
   sendToTerminal,
 } from "./store/projectQueries.ts";
-import { isOpenInHost, loadProjectList, useProjectList } from "./store/projectList.ts";
+import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
-import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
+import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
-import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
-import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
+import { BottomDrawer } from "./components/BottomDrawer.tsx";
+import { CenterStage } from "./components/CenterStage.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
-import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
+import { makeThreadKey } from "./lib/sessionRegistry.ts";
+import { RightInspector } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
@@ -64,19 +47,13 @@ import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
-import { createDecisionCommands } from "./lib/decisionCommands.ts";
-import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
+import { quiet } from "./lib/dispatcher.ts";
 import { layoutOf } from "./lib/layout.ts";
-import { createNeedsYouCommands } from "./lib/needsYouCommands.ts";
-import { createNavigationCommands } from "./lib/navigationCommands.ts";
-import { createAgentCommands } from "./lib/agentCommands.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
-import { HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
-import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
 import { CustomAgent, Settings } from "./views/Settings.tsx";
 import { isRefusedProject, openFailureText } from "./lib/projectFailures.ts";
-import { createProjectCommands } from "./lib/projectOpening.ts";
+import { createWindowCommands } from "./lib/windowCommands.ts";
 
 const { change: changeProject } = useProjectData.getState();
 const { setState: setAgents } = useAgents;
@@ -121,17 +98,16 @@ function AppInner() {
   } = useApprovalInbox({
     locale,
     projects,
-    open: target => void needsYou.openApproval(target),
-    decide: click => void needsYou.decideFromNotice(click),
+    open: target => void commands.needsYou.openApproval(target),
+    decide: click => void commands.needsYou.decideFromNotice(click),
   });
   const approvalBusy = useDecidingApprovals(s => s.keys);
 
   const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness, reviewerModelPin } =
     useAgents();
-  const [hostOrder] = React.useState(() => new HostStateOrder());
   const view = useNavigation();
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
+  const activeTurnsByThread = useAppStore(s => s.activeTurns);
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
   const rightRailOpen = useAppStore(s => s.rightRailOpen);
@@ -213,9 +189,6 @@ function AppInner() {
   const promptHistory = activeSlice?.promptHistory ?? [];
   const undoArchived = activeSlice?.undoArchived ?? null;
 
-  const [{ dispatch, dispatchHost }] = React.useState(() =>
-    createDispatcher({ client: () => clientRef.current, openProject: openProjectId, showError: setAlert }),
-  );
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
   const { logState, startLogJob, cancelLogJob } = useLogJob(
@@ -226,43 +199,33 @@ function AppInner() {
   );
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const t = useTranslate(locale);
-  const [registry] = React.useState(() => new ThreadSessionRegistry());
-  const showTurns = React.useCallback(() => setActiveTurnsByThread(registry.snapshotActiveTurns()), [registry]);
-  const [chats] = React.useState(() => createChats({ dispatch, t, registry, agentName, showTurns }));
-  const [agents] = React.useState(() =>
-    createAgentCommands({
-      dispatch,
-      dispatchHost,
+  const [commands] = React.useState(() =>
+    createWindowCommands({
       client: () => clientRef.current,
       t,
-      hostOrder,
+      showInbox: setInbox,
       configChanged: composer.applySettings,
+      page: {
+        scrollTop: () => inspectorScrollRef.current?.scrollTop ?? 0,
+        scrollTo: top =>
+          requestAnimationFrame(() => {
+            if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = top;
+          }),
+        focus: testId =>
+          requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.focus()),
+        width: () => window.innerWidth,
+        layout: () => layoutOf(window.innerWidth, window.innerHeight, useAppStore.getState().rightRailOpen),
+        pickFolder: async () =>
+          window.adeptDesktop?.pickProject
+            ? await window.adeptDesktop.pickProject()
+            : window.prompt(t("notice.openProjectPrompt")),
+        revealApproval,
+        decisionFailed: () => void window.adeptDesktop?.approvalFailed?.(),
+      },
     }),
   );
-
-  const refreshProjectState = React.useCallback(async (projectId: string) => {
-    const client = clientRef.current;
-    if (client) await readResults(client, projectId, () => loadProjectList(client));
-  }, []);
-
-  const refreshWorkspace = React.useCallback(
-    (project?: string) => dispatch(({ client, projectId }) => readWorkspace(client, projectId), { project, ...quiet }),
-    [dispatch],
-  );
-
-  const refreshInbox = React.useCallback(async () => {
-    const client = clientRef.current;
-    if (!client) return;
-    const { connection } = hostOrder;
-    try {
-      const now = await client.request("host.inbox.list");
-      if (hostOrder.takesInbox(now, connection)) setInbox(now.items);
-    } catch {}
-  }, []);
-
-  const refreshApprovals = React.useCallback(async (projectId: string) => {
-    if (clientRef.current) await readApprovals(clientRef.current, projectId);
-  }, []);
+  const { dispatch, hostOrder, registry, showTurns, chats, agents, decisions, navigation, needsYou } = commands;
+  const { refreshResults, refreshWorkspace, refreshInbox, refreshApprovals } = commands;
 
   React.useEffect(() => {
     if (activeProjectId && activeThreadId && connection === "connected") void refreshApprovals(activeProjectId);
@@ -278,68 +241,7 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
-  const [decisions] = React.useState(() =>
-    createDecisionCommands({
-      dispatch,
-      client: () => clientRef.current,
-      t,
-      refreshResults: refreshProjectState,
-      refreshInbox,
-    }),
-  );
   React.useEffect(() => decisions.start(), [decisions]);
-
-  const [projectCommands] = React.useState(() =>
-    createProjectCommands({
-      dispatch,
-      dispatchHost,
-      client: () => clientRef.current,
-      t,
-      registry,
-      chats,
-      decisions,
-      refreshResults: refreshProjectState,
-      refreshInbox,
-      pickFolder: async () =>
-        window.adeptDesktop?.pickProject
-          ? await window.adeptDesktop.pickProject()
-          : window.prompt(t("notice.openProjectPrompt")),
-    }),
-  );
-
-  const [navigation] = React.useState(() => {
-    const inspector = inspectorScrollRef;
-    return createNavigationCommands({
-      dispatch,
-      openProject: projectCommands.open,
-      page: {
-        scrollTop: () => inspector.current?.scrollTop ?? 0,
-        scrollTo: top =>
-          requestAnimationFrame(() => {
-            if (inspector.current) inspector.current.scrollTop = top;
-          }),
-        focus: testId =>
-          requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.focus()),
-        width: () => window.innerWidth,
-      },
-    });
-  });
-
-  const [needsYou] = React.useState(() =>
-    createNeedsYouCommands({
-      dispatch,
-      client: () => clientRef.current,
-      t,
-      navigation,
-      openProject: projectCommands.open,
-      selectProject: projectCommands.select,
-      refreshInbox,
-      refreshApprovals,
-      layout: () => layoutOf(window.innerWidth, window.innerHeight, useAppStore.getState().rightRailOpen),
-      revealApproval,
-      decisionFailed: () => void window.adeptDesktop?.approvalFailed?.(),
-    }),
-  );
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
@@ -487,7 +389,7 @@ function AppInner() {
           settings: agents.applyConfig,
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
-            void refreshProjectState(pid);
+            void refreshResults(pid);
             void decisions.refreshOutbox(pid);
             void refreshApprovals(pid);
           },
@@ -542,7 +444,7 @@ function AppInner() {
             targetProjectId = list.projects?.[0]?.projectId ?? null;
           }
           if (targetProjectId) {
-            await projectCommands.open(targetProjectId);
+            await commands.projects.open(targetProjectId);
           }
         };
 
@@ -580,7 +482,7 @@ function AppInner() {
 
   const confirmReview = () =>
     confirmCrossReview(
-      { dispatch, chats, t, refreshResults: refreshProjectState, refreshInbox },
+      { dispatch, chats, t, refreshResults, refreshInbox },
       { profileId: reviewerHarness, model: reviewerModelPin },
     );
 
@@ -592,7 +494,7 @@ function AppInner() {
       showTurns,
       t,
       loadModels: agents.loadModels,
-      refreshResults: refreshProjectState,
+      refreshResults,
       refreshInbox,
     },
     {
@@ -683,7 +585,7 @@ function AppInner() {
       id: "run-osc",
       group: "commands",
       label: t("composer.sampleOscillatorIsolated"),
-      run: () => void projectCommands.openOscillator(),
+      run: () => void commands.projects.openOscillator(),
     },
     {
       id: "run-checks",
@@ -715,7 +617,7 @@ function AppInner() {
       group: "projects" as const,
       label: formatProjectDisplayName(p.root, projects),
       hint: `seq ${p.sequence}`,
-      run: () => void projectCommands.open(p.projectId),
+      run: () => void commands.projects.open(p.projectId),
     })),
     ...projectThreads.map(th => ({
       id: `thread-${th.threadId}`,
@@ -851,7 +753,7 @@ function AppInner() {
             back={tid => {
               if (tid !== activeThreadId) showChat(activeProjectId, tid);
             }}
-            openGallery={(kind: "gallery" | "manuscript" = "gallery") => projectCommands.openGallery(kind)}
+            openGallery={(kind: "gallery" | "manuscript" = "gallery") => commands.projects.openGallery(kind)}
           >
             <div className="workspace-body">
               {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
@@ -884,11 +786,11 @@ function AppInner() {
                     lastSyncedAt={syncedAt}
                     onRetryOutbox={decisions.retry}
                     onSelectProject={pid => {
-                      void projectCommands.select(pid);
+                      void commands.projects.select(pid);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
-                    onOpenProject={() => void projectCommands.openFolder()}
-                    onCloseProject={pid => void projectCommands.close(pid)}
+                    onOpenProject={() => void commands.projects.openFolder()}
+                    onCloseProject={pid => void commands.projects.close(pid)}
                     onSelectThread={tid => {
                       const pid = openProjectId();
                       if (!pid) return;
@@ -994,11 +896,11 @@ function AppInner() {
                   onDecideApproval={(approvalId, decision) => {
                     if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
                   }}
-                  onSelectProject={pid => void projectCommands.select(pid)}
-                  onOpenProject={() => void projectCommands.openFolder()}
-                  onOpenRecent={entry => void projectCommands.openRecent(entry)}
+                  onSelectProject={pid => void commands.projects.select(pid)}
+                  onOpenProject={() => void commands.projects.openFolder()}
+                  onOpenRecent={entry => void commands.projects.openRecent(entry)}
                   onCreateThread={handleCreateThread}
-                  onOpenSampleProject={() => void projectCommands.openOscillator()}
+                  onOpenSampleProject={() => void commands.projects.openOscillator()}
                   onLoadModels={agents.loadModels}
                   onSelectModel={composer.selectModel}
                   onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
@@ -1023,7 +925,7 @@ function AppInner() {
                   onApprovePlan={planId => void turns.approvePlan(planId)}
                   onRejectPlan={planId => void turns.rejectPlan(planId)}
                   onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
-                  onQuickOscillator={() => void projectCommands.openOscillator()}
+                  onQuickOscillator={() => void commands.projects.openOscillator()}
                   onQuickChecks={() => void handleRunChecks()}
                   onQuickCrossReview={() => void openCrossReview(dispatch, t)}
                   onVerifyStore={() => void handleVerifyStore()}
@@ -1117,7 +1019,7 @@ function AppInner() {
                       activeProjectId && changeProject(activeProjectId, { reviewConflict: null })
                     }
                     onRefreshState={() => {
-                      if (openProjectId()) void refreshProjectState(openProjectId());
+                      if (openProjectId()) void refreshResults(openProjectId());
                     }}
                     summary={summary}
                     graph={graph}
