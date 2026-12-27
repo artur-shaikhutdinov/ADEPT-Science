@@ -545,6 +545,31 @@ test("terminal: the end of one does not take away another that was opened meanwh
   assert.equal(terminalTakesInput("A", "u"), true);
 });
 
+test("terminal: one that gives no text or cannot be closed is an error, and can be closed again", async () => {
+  const host = fakeHost();
+  data().openProject("A");
+  const opening = openTerminal(host.client, "A");
+  await host.answer("terminal.open", "A", { terminalId: "t", ptyGeneration: 1 });
+  host.take("terminal.subscribe", "A").fail(new Error("refused"));
+  await assert.rejects(opening, /refused/);
+
+  const closing = closeTerminal(host.client, "A", "t");
+  assert.equal(terminalTakesInput("A", "t"), false);
+  host.take("terminal.close", "A").fail(new Error("the project is busy"));
+  await assert.rejects(closing, /busy/);
+  assert.equal(terminalTakesInput("A", "t"), true);
+  const again = closeTerminal(host.client, "A", "t");
+  await host.answer("terminal.close", "A", { closed: true });
+  await again;
+  assert.equal(open().terminal.terminalId, null);
+
+  const late = openTerminal(host.client, "A");
+  await host.answer("terminal.open", "A", { terminalId: "u", ptyGeneration: 1 });
+  data().openProject("B");
+  host.take("terminal.subscribe", "A").fail(new Error("refused"));
+  await late;
+});
+
 test("terminal: a stream that is answered after its terminal has gone is ended", async () => {
   const host = fakeHost();
   data().openProject("A");

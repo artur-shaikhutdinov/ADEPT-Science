@@ -176,10 +176,15 @@ export async function openTerminal(client: Client, projectId: string): Promise<v
   data().change(projectId, {
     terminal: { ...NO_TERMINAL, terminalId, last: { generation: ptyGeneration, seq: 0 } },
   });
-  const sub = await client.request("terminal.subscribe", { terminalId }, { projectId }).catch(() => null);
+  // The project was left, or another terminal was opened.
+  const gone = () => data().of(projectId).terminal.terminalId !== terminalId;
+  const sub = await client.request("terminal.subscribe", { terminalId }, { projectId }).catch(error => {
+    // Without its stream a terminal shows nothing, whatever the user types.
+    if (gone()) return null;
+    throw error;
+  });
   if (!sub) return;
-  if (data().of(projectId).terminal.terminalId !== terminalId) {
-    // The project was left, or another terminal was opened.
+  if (gone()) {
     if (sub.streamId) await endTerminalStream(client, projectId, sub.streamId);
     return;
   }
@@ -228,7 +233,15 @@ export async function closeTerminal(client: Client, projectId: string, terminalI
   // input by itself, for example when it loses the focus.
   data().change(projectId, ({ terminal }) => ({ terminal: { ...terminal, closing: true, streamId: null } }));
   if (streamId) await endTerminalStream(client, projectId, streamId);
-  await client.request("terminal.close", { terminalId }, { projectId }).catch(() => {});
+  try {
+    await client.request("terminal.close", { terminalId }, { projectId });
+  } catch (error) {
+    // Its shell may still run, so the user can try again.
+    data().change(projectId, ({ terminal }) =>
+      terminal.terminalId === terminalId ? { terminal: { ...terminal, closing: false } } : {},
+    );
+    throw error;
+  }
   data().change(projectId, ({ terminal }) =>
     // The last text stays on the screen, without a terminal.
     terminal.terminalId === terminalId ? { terminal: { ...NO_TERMINAL, output: terminal.output } } : {},
