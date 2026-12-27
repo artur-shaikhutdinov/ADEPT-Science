@@ -107,6 +107,8 @@ test("a daemon that cannot open its socket says why and ends, and its folder is 
 test("a client gets the reason, and the daemon has ended soon after", async t => {
   const { hostDir, daemons } = await setUp(t);
   const why = await spoilAddress(t, hostDir);
+  const logFile = path.join(hostDir, "host.log");
+  fs.writeFileSync(logFile, "x".repeat(1024 * 1024 + 1));
   const onSpawn = (message: unknown) => {
     daemons.push((message as { process: ChildProcess }).process);
   };
@@ -116,6 +118,19 @@ test("a client gets the reason, and the daemon has ended soon after", async t =>
   assert.equal(daemons.length, 1);
   if (running(daemons[0])) await once(daemons[0], "exit", { signal: AbortSignal.timeout(20_000) });
   assert.equal(daemons[0].exitCode, DAEMON_EXIT.failed);
+  const log = fs.readFileSync(logFile, "utf8");
+  assert.match(log, /^\S+ HOST_START\n/, "a log that is too long was put aside");
+  assert.match(log, why, "the reason is in the log of the host too");
+  assert.equal(fs.statSync(logFile + ".old").size, 1024 * 1024 + 1);
+});
+
+test("a host whose log cannot be opened starts without it", async t => {
+  const { hostDir } = await setUp(t);
+  fs.mkdirSync(path.join(hostDir, "host.log"));
+  await ensureHost(hostDir);
+  const { client } = await HostClient.connect({ hostDir });
+  await client.request("host.shutdown");
+  client.close();
 });
 
 test("a host that could not open its socket closes its other port, its project and its lock", async t => {

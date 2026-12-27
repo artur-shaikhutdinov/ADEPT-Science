@@ -316,6 +316,23 @@ const NEXT_ANSWER_MS = 5000;
 /** Startup includes loading the scientific adapters on cold machines. */
 const STARTUP_LIMIT_MS = 30_000;
 
+/** Above this size the log of the host goes on in a new file. The one before it stays as `host.log.old`. */
+const LOG_LIMIT = 1024 * 1024;
+
+/** What the host writes to stderr goes to `host.log` in its folder: it runs without a window or a terminal. */
+function openHostLog(dir: string): number | "ignore" {
+  const file = path.join(dir, "host.log");
+  try {
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT) fs.renameSync(file, file + ".old");
+    const log = fs.openSync(file, "a", 0o600);
+    fs.writeSync(log, `${new Date().toISOString()} HOST_START\n`);
+    return log;
+  } catch {
+    // The host is needed more than its log.
+    return "ignore";
+  }
+}
+
 /** Returns the folder of a host that answers, and starts one if none does. The limits are for tests. */
 export async function ensureHost(
   hostDir?: string,
@@ -373,12 +390,15 @@ export async function ensureHost(
   let ended: { at: number; how: string } | undefined;
   const startDaemon = () => {
     retryAt = Infinity;
+    const log = openHostLog(dir);
     const child = spawn(process.execPath, [expectedEntry, dir], {
       detached: true,
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      stdio: ["ignore", "ignore", log, "ipc"],
       windowsHide: true,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     });
+    // The host has its own handle now.
+    if (log !== "ignore") fs.closeSync(log);
     child.on("error", e => {
       startupError = e.message;
     });
