@@ -83,3 +83,26 @@ export type HostRestoreSkip = {
 
 /** `restore` in `host.projects.list`: `at` is null when this host did not run a restore. */
 export type HostRestoreReport = { at: string | null; skipped: HostRestoreSkip[] };
+
+/**
+ * Host-owned project trust list (`<hostDir>/trust.json`, #53). Stored strictly in hostDir — never inside the
+ * untrusted project's `.adept/`. Each entry binds both `root` and `projectId` so replacing a folder or copying
+ * `.adept/` elsewhere never inherits trust.
+ */
+export const MAX_TRUSTED_PROJECTS = 256;
+export const hostProjectTrustSourceSchema = z.enum(["created", "sample", "user"]);
+export type HostProjectTrustSource = z.infer<typeof hostProjectTrustSourceSchema>;
+
+export const hostProjectTrustEntrySchema = z.object({
+  root: registryRootSchema,
+  projectId: registryProjectIdSchema,
+  trustedAt: registryTimeSchema,
+  source: hostProjectTrustSourceSchema,
+});
+export type HostProjectTrustEntry = z.infer<typeof hostProjectTrustEntrySchema>;
+
+export const hostProjectTrustStoreSchema = z.object({
+  schema: z.literal(1),
+  trusted: z.array(hostProjectTrustEntrySchema).max(MAX_TRUSTED_PROJECTS),
+});
+export type HostProjectTrustStore = z.infer<typeof hostProjectTrustStoreSchema>;

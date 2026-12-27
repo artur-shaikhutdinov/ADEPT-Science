@@ -1,5 +1,6 @@
 export { HostServer, hostIpcAddress, resolveHostDir, type HostServerOptions } from "./host.ts";
 export { HostConfigStore, HarnessDiagnosticsStore } from "./config.ts";
+export { ProjectTrustStore } from "./project-trust.ts";
 export {
   ensureHost,
   HostClient,

@@ -17,6 +17,7 @@ import {
 } from "../../contracts/src/index.ts";
 import { replaceFile, type Project } from "../../storage/src/index.ts";
 import { endsWithin } from "./ends-within.ts";
+import type { GitRunnerOptions } from "./git.ts";
 import { identifyChild, isSameProcess, type ProcessIdentity } from "./process-identity.ts";
 import { ownRunKey, realProjectDir, runProof } from "./run-proof.ts";
 import { assertFullPath, captureFrozenSnapshot, cleanupDirectory, materializeSnapshot } from "./snapshot.ts";
@@ -144,12 +145,19 @@ export class ScriptSupervisor {
   private readonly workspaceRoot: string;
   private readonly attemptsRoot: string;
   private readonly runKey: Buffer;
+  private readonly gitOptions?: (workspaceRoot: string) => GitRunnerOptions;
   private readonly active = new Map<string, ActiveAttempt>();
 
   /** `runKey` is the key of the host (see `loadRunKey`). */
-  constructor(project: Project, workspaceRoot?: string, runKey: Buffer = ownRunKey) {
+  constructor(
+    project: Project,
+    workspaceRoot?: string,
+    runKey: Buffer = ownRunKey,
+    gitOptions?: (workspaceRoot: string) => GitRunnerOptions,
+  ) {
     this.project = project;
     this.runKey = runKey;
+    this.gitOptions = gitOptions;
     this.workspaceRoot = path.resolve(workspaceRoot ?? project.root);
     this.attemptsRoot = path.join(project.dir, "runtime", "attempts");
     fs.mkdirSync(this.attemptsRoot, { recursive: true });
@@ -414,7 +422,13 @@ export class ScriptSupervisor {
     }
 
     // 1. Freeze edited source and selected untracked inputs into CAS BEFORE committing RunRequested.
-    const snapshot = captureFrozenSnapshot(this.project, wsRoot, spec.entrypointPath, spec.inputPaths ?? []);
+    const snapshot = captureFrozenSnapshot(
+      this.project,
+      wsRoot,
+      spec.entrypointPath,
+      spec.inputPaths ?? [],
+      this.gitOptions?.(wsRoot),
+    );
 
     const attemptDir = path.join(this.attemptsRoot, spec.attemptId);
     const attemptIn = path.join(attemptDir, "in");

@@ -18,7 +18,7 @@ const list = (names: string) => names.trim().split(/\s+/);
 
 /** Methods that look for their project first, over WebSocket and over IPC. */
 const NEEDS_PROJECT = list(`
-  host.projects.close
+  host.projects.close host.projects.trust.set
   harness.approval.list harness.approval.decide harness.plan.list harness.plan.approve harness.plan.reject
   harness.plan.revise harness.session.start harness.session.list harness.turn.send harness.turn.queue
   harness.turn.steer harness.turn.interrupt harness.turn.cancel harness.lease.acquire harness.lease.release

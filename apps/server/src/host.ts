@@ -57,7 +57,12 @@ import { workspaceHandlers } from "./handlers/workspace.ts";
 import { zoteroHandlers } from "./handlers/zotero.ts";
 import type { RpcParams } from "./rpc-params.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
-import { loadRunKey, ScriptSupervisor } from "../../../packages/execution/src/index.ts";
+import {
+  loadRunKey,
+  ScriptSupervisor,
+  type GitRunnerOptions,
+  type GitSandboxProbeResult,
+} from "../../../packages/execution/src/index.ts";
 import {
   HarnessManager,
   ModelHealthStore,
@@ -72,6 +77,7 @@ import { isLink, refuseLinks } from "../../../packages/storage/src/links.ts";
 import { LogJobs } from "../../../src/jobs.ts";
 import { HarnessDiagnosticsStore, HostConfigStore } from "./config.ts";
 import { normalizeRootKey, ProjectRegistryStore } from "./project-registry.ts";
+import { ProjectTrustStore } from "./project-trust.ts";
 import { TerminalManager } from "./terminal.ts";
 import { StreamHub } from "./stream-hub.ts";
 import { ThreadStore } from "./threads.ts";
@@ -92,7 +98,25 @@ export type HostServerOptions = {
    * no setting, environment variable or request does.
    */
   allowTestDirective?: boolean;
+  /** Optional OS git sandbox probe override (tests, #53). */
+  gitSandboxProbe?: () => GitSandboxProbeResult;
 };
+
+/**
+ * True only when `dir` does not exist yet or is an empty real directory (no files, no `.git`, no `.adept`).
+ * Pre-existing non-empty directories (foreign repos, unzipped archives, imported projects) return false so they
+ * start untrusted (#53).
+ */
+function isFreshEmptyDir(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir)) return true;
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory()) return false;
+    return fs.readdirSync(dir).length === 0;
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
 /** WebSocket close code for every pre-auth rejection (RFC 6455 §7.4.1: policy violation). */
@@ -225,6 +249,7 @@ export class HostServer {
   private readonly config: HostConfigStore;
   private readonly diagnostics: HarnessDiagnosticsStore;
   private readonly registry: ProjectRegistryStore;
+  private readonly trust: ProjectTrustStore;
   private restoreReport: HostRestoreReport = { at: null, skipped: [] };
   /** `available` of closed recents, keyed by root key and projectId; filled off the event loop (FUN-03). */
   private readonly recentAvailability = new Map<string, { available: boolean; checkedAt: number }>();
@@ -277,6 +302,7 @@ export class HostServer {
     this.config = new HostConfigStore(this.hostDir);
     this.diagnostics = new HarnessDiagnosticsStore(this.hostDir);
     this.registry = new ProjectRegistryStore(this.hostDir);
+    this.trust = new ProjectTrustStore(this.hostDir);
     this.zotero = new Zotero(
       new OsKeychainStore(path.join(this.hostDir, "bibliography")),
       fetch,
@@ -333,7 +359,7 @@ export class HostServer {
       ...this.projectMethods.mapped,
       ...samples.mapped,
       ...this.exec.mapped,
-      ...this.workspace.mapped,
+      ...workspaceHandlers({ ...this.handlerHost, gitSandboxProbe: options.gitSandboxProbe }).mapped,
       ...settings.mapped,
       ...profiles.mapped,
       ...graphHandlers(this.handlerHost).mapped,
@@ -699,6 +725,7 @@ export class HostServer {
       activeRuns: rt.supervisor.hasActive(),
       activeTurns: rt.harness.hasActiveTurns(),
       pendingInboxCount: this.inboxFor(rt).length,
+      trusted: rt.trusted,
     }));
   }
 
@@ -782,6 +809,9 @@ export class HostServer {
         throw new ServiceError("CORRUPT_STORE", "Project identity cannot be read: " + (error as Error).message);
       }
     }
+    // Capture trust provenance BEFORE mkdirSync / Project creation so foreign non-empty directories start untrusted (#53).
+    const sampleKind = this.sampleKindOf(resolved);
+    const wasFreshEmpty = !options.mustExist && options.expectedProjectId === undefined && isFreshEmptyDir(resolved);
     if (expectedId === undefined) fs.mkdirSync(resolved, { recursive: true });
     let project: Project;
     try {
@@ -812,6 +842,13 @@ export class HostServer {
       project.close();
       throw new ServiceError("PROJECT_ID_CONFLICT", "Another open directory has the same project ID");
     }
+    if (!this.trust.isTrusted(resolved, project.projectId)) {
+      if (sampleKind !== undefined) {
+        this.trust.trust(resolved, project.projectId, "sample");
+      } else if (wasFreshEmpty) {
+        this.trust.trust(resolved, project.projectId, "created");
+      }
+    }
     let rt: ProjectRuntime;
     try {
       rt = this.startRuntime(project, resolved);
@@ -822,7 +859,7 @@ export class HostServer {
     }
     this.projects.set(project.projectId, rt);
     this.rootToId.set(key, project.projectId);
-    if (remember) this.registry.recordOpen(resolved, project.projectId, this.sampleKindOf(resolved));
+    if (remember) this.registry.recordOpen(resolved, project.projectId, sampleKind);
     this.broadcastInbox();
     return rt;
   }
@@ -834,7 +871,24 @@ export class HostServer {
   private startRuntime(project: Project, resolved: string): ProjectRuntime {
     setHostKey(project, this.runKey);
     recoverDataStaging(project);
-    const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
+    const gitOptionsFor = (wsRoot: string): GitRunnerOptions => {
+      let trustedWorkspace = false;
+      if (this.trust.isTrusted(resolved, project.projectId)) {
+        try {
+          const base = fs.realpathSync(resolved);
+          const target = fs.realpathSync(path.resolve(wsRoot));
+          const rel = path.relative(base, target);
+          trustedWorkspace = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+        } catch {
+          // If realpath fails, fail closed to sandboxed git.
+        }
+      }
+      return {
+        sandbox: trustedWorkspace ? "off" : "required",
+        ...(this.options.gitSandboxProbe ? { sandboxProbe: this.options.gitSandboxProbe } : {}),
+      };
+    };
+    const supervisor = new ScriptSupervisor(project, resolved, this.runKey, gitOptionsFor);
     supervisor.reconcile();
     const threads = new ThreadStore(project.projectId, project.dir);
     const scienceMcpPath = builtFile("science-mcp.mjs");
@@ -935,9 +989,13 @@ export class HostServer {
       }
     });
 
+    const trustStore = this.trust;
     return {
       projectId: project.projectId,
       root: resolved,
+      get trusted() {
+        return trustStore.isTrusted(resolved, project.projectId);
+      },
       project,
       supervisor,
       harness,
@@ -957,6 +1015,16 @@ export class HostServer {
       harnessWireSubs,
       terminalSubs,
     };
+  }
+
+  setProjectTrust(projectIdOrRoot: string, trusted: boolean): { projectId: string; root: string; trusted: boolean } {
+    const rt = this.requireProject(projectIdOrRoot);
+    if (trusted) {
+      this.trust.trust(rt.root, rt.projectId, "user", { strict: true });
+    } else {
+      this.trust.untrust(rt.root, rt.projectId, { strict: true });
+    }
+    return { projectId: rt.projectId, root: rt.root, trusted: rt.trusted };
   }
 
   async closeProject(projectIdOrRoot: string) {
@@ -993,6 +1061,7 @@ export class HostServer {
     ...this.handlerHost,
     openProject: (root, options) => this.openProject(root, options),
     closeProject: id => this.closeProject(id),
+    setProjectTrust: (id, trusted) => this.setProjectTrust(id, trusted),
     listProjectsSummary: () => this.listProjectsSummary(),
     listRecentProjects: () => this.listRecentProjects(),
     setRecentAvailability: (root, id, available) => this.setRecentAvailability(root, id, available),
@@ -1003,7 +1072,6 @@ export class HostServer {
     resolveAppAsset: appFile,
   });
   private readonly exec = execHandlers(this.handlerHost);
-  private readonly workspace = workspaceHandlers(this.handlerHost);
 
   /** The methods of the host itself. `host.hello` is in `dispatch`, before the authentication check. */
   private readonly hostMethods = {
