@@ -1,10 +1,6 @@
 import { z } from "zod";
 import {
-  adversarialReviewSchema,
-  bindingReviewCommandSchema,
   CALIBRATION_MODELS,
-  objectionDecisionSchema,
-  reviewDispatchCommandSchema,
   scientificTableSchema,
   ServiceError,
   sha256Schema,
@@ -34,13 +30,10 @@ import {
   type LogStreamName,
   type PlotQueryResult,
   type OscillatorCasResult,
-  type Receipt,
   type ReproducibilityVerification,
   type ResearchThread,
   type ResultManifest,
   type ReviewObjection,
-  type reviewObjectionInputSchema,
-  type ReviewVerdict,
   type RpcReqFrame,
   type SandboxGrant,
   type SandboxReport,
@@ -79,6 +72,7 @@ import { harnessMethods } from "./rpc/harness.ts";
 import { hostMethods } from "./rpc/host.ts";
 import { profilesMethods } from "./rpc/profiles.ts";
 import { projectsMethods } from "./rpc/projects.ts";
+import { reviewMethods } from "./rpc/review.ts";
 import { samplesMethods } from "./rpc/samples.ts";
 import { settingsMethods } from "./rpc/settings.ts";
 import {
@@ -132,6 +126,7 @@ export type {
   HostProjectsOpenResult,
   HostProjectTrustSetResult,
 } from "./rpc/projects.ts";
+export type { EvidencePacketPreview, ReviewDispatchResult } from "./rpc/review.ts";
 export type { SampleOpenResult } from "./rpc/samples.ts";
 export type { KeychainSetResult, KeychainDeleteResult } from "./rpc/settings.ts";
 
@@ -180,9 +175,6 @@ const oneOf = <T extends string>(name: string, values: readonly T[]) =>
     ctx.addIssue({ code: "custom", message: `${name} must be one of: ${values.join(", ")}` });
     return z.NEVER;
   });
-
-const review = adversarialReviewSchema.shape;
-const objection = objectionDecisionSchema.shape;
 
 const attemptId = requiredText("attemptId");
 const jobId = requiredText("jobId");
@@ -852,40 +844,6 @@ export type StoredComparison = Omit<ResourceComparison, "table" | "refs"> & {
 };
 export type ComparisonSnapshot = { snapshotId: string; report: StoredComparison };
 
-/** What a reviewer would get from `review.dispatch`, shown to the user before it is sent. */
-export type EvidencePacketPreview = {
-  attemptId: string;
-  bindingId: string;
-  digest: string;
-  artifactDigest: string;
-  sourceDigest: string;
-  inputRevision: string;
-  sourceLength: number;
-  sourceTruncated: boolean;
-  maxSourceChars: number;
-  checksCount: number;
-  includedSections: string[];
-  excludedSections: string[];
-};
-
-export type ReviewDispatchResult = {
-  reviewId: string;
-  attempt: string;
-  bindingId: string;
-  origin: "harness_dispatch";
-  reviewerProfileId: string;
-  requestedModel: string | null;
-  resolvedModel: string | null;
-  modelSelectionVerified: boolean;
-  reviewerSessionId: string;
-  reviewerTurnId: string;
-  evidencePacketDigest: string;
-  sourceTruncated: boolean;
-  verdict: ReviewVerdict;
-  summary: string;
-  objections: z.output<typeof reviewObjectionInputSchema>[];
-};
-
 export type ExecRunStartResult = {
   attemptId: string;
   /** The journal event that recorded the request, before the process started. */
@@ -1003,21 +961,9 @@ export const rpcMethods = {
   ...hostMethods,
   ...profilesMethods,
   ...projectsMethods,
+  ...reviewMethods,
   ...samplesMethods,
   ...settingsMethods,
-  /** Refuses unknown fields, as before the map. */
-  "review.submit": returns<Receipt>()({
-    params: bindingReviewCommandSchema,
-    invalid: "Invalid binding review fields",
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "PROJECT_MISMATCH",
-      "REVIEW_CONFLICT",
-      "CANDIDATE_INELIGIBLE",
-      "REQUEST_ID_REUSED",
-      "RECOVERY_REQUIRED",
-    ],
-  }),
   "thread.list": returns<{ threads: ResearchThread[] }>()({
     params: z.object({
       projectId,
@@ -1058,72 +1004,6 @@ export const rpcMethods = {
   "thread.restore": returns<ResearchThread>()({
     params: z.object({ projectId, threadId, triage }),
     errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "review.record": returns<EventRecord>()({
-    params: z.object({
-      projectId,
-      requestId,
-      reviewId: asSent(review.reviewId),
-      attempt: asSent(review.attempt),
-      bindingId: optional(asSent(review.bindingId)),
-      /** Only looked at to refuse "harness_dispatch": the host records every review of this method as "manual_import". */
-      origin: z.unknown().optional(),
-      reviewerProfileId: asSent(review.reviewerProfileId),
-      reviewerModel: optional(asSent(review.reviewerModel)),
-      requestedModel: optional(asSent(review.requestedModel)),
-      resolvedModel: optional(asSent(review.resolvedModel)),
-      modelSelectionVerified: review.modelSelectionVerified,
-      reviewerSessionId: optional(asSent(review.reviewerSessionId)),
-      reviewerTurnId: optional(asSent(review.reviewerTurnId)),
-      /** Empty counts as left out. */
-      evidencePacketDigest: optional(z.literal("").or(review.evidencePacketDigest.unwrap())),
-      verdict: review.verdict,
-      summary: asSent(review.summary),
-      evidenceDigests: optional(review.evidenceDigests.unwrap()),
-      objections: optional(asSent(review.objections.unwrap())),
-    }),
-    invalid: "Invalid AdversarialReview payload",
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
-  }),
-  "review.packet.preview": returns<EvidencePacketPreview>()({
-    params: z.object({
-      projectId,
-      attempt: requiredText("attempt"),
-      /** Blank means the default binding. */
-      bindingId: optional(text("bindingId")),
-    }),
-    errors: ["PROJECT_NOT_OPEN", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
-  }),
-  "review.dispatch": returns<ReviewDispatchResult>()({
-    params: reviewDispatchCommandSchema.extend({
-      projectId,
-      requestId,
-      /** Blank or left out: the reviewer in the host settings. */
-      reviewerProfileId: optional(z.string().trim().max(128)),
-    }),
-    invalid: "Invalid review.dispatch fields",
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "HARNESS_UNAVAILABLE",
-      "REVIEW_CONFLICT",
-      "REQUEST_ID_REUSED",
-      "CORRUPT_STORE",
-      "RECOVERY_REQUIRED",
-    ],
-  }),
-  "review.objection.decide": returns<EventRecord>()({
-    params: z.object({
-      projectId,
-      requestId,
-      objectionId: asSent(objection.objectionId),
-      reviewId: asSent(objection.reviewId),
-      status: objection.status,
-      reason: asSent(objection.reason),
-      /** Empty counts as left out. */
-      resolvedByAttempt: optional(z.literal("").or(asSent(objection.resolvedByAttempt.unwrap()))),
-    }),
-    invalid: "Invalid ObjectionDecided payload",
-    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", "ATTEMPT_NOT_FOUND", "REQUEST_ID_REUSED", "RECOVERY_REQUIRED"],
   }),
   /**
    * The specification names its attempt and request itself: a `requestId` in `meta` or beside `spec` is not looked at. It
