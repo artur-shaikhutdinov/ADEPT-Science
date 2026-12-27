@@ -18,6 +18,8 @@ function windowOf(open: string | null) {
   const window = {
     calls,
     open,
+    /** The project of each stream. */
+    streams: { stream: "A" } as Record<string, string>,
     registry,
     saved,
     /** The calls since the last time. */
@@ -25,6 +27,7 @@ function windowOf(open: string | null) {
   };
   const route = createEventRouter({
     activeProject: () => window.open,
+    projectOfStream: streamId => window.streams[streamId],
     registry,
     inbox: note("inbox"),
     settings: note("settings"),
@@ -85,7 +88,7 @@ test("the inbox, the settings, wire records and terminal text each go to their o
   assert.deepEqual(w.news(), [
     ["inbox", inbox],
     ["settings", config],
-    ["wire", record],
+    ["wire", "A", record],
     ["terminal", text],
   ]);
   w.send("host.sample.progress", { stage: "run" });
@@ -165,4 +168,17 @@ test("a turn that the host has started is shown at once and again with its saved
   w.saved[1].fail();
   await settled();
   assert.deepEqual(w.news(), [["showTurns"]], "without the saved chat it still runs");
+});
+
+test("the events of agents belong to the project of their stream, and those of an ended stream to none", () => {
+  const w = windowOf("B");
+  w.send("harness.event", started("t", "chat"));
+  assert.equal(w.registry.getActiveTurn("A", "chat")!.turnId, "t", "not of the project that is open");
+  w.news();
+  w.streams = {};
+  w.send("harness.event", started("u", "other"));
+  w.send("harness.event", { type: "text.delta", sessionId: "s", turnId: "t", text: "One", offset: 0 });
+  w.send("harness.wire", { seq: 1, sessionId: "s" });
+  assert.deepEqual(w.news(), []);
+  assert.deepEqual(Object.keys(w.registry.snapshotActiveTurns()), ["A::chat"]);
 });

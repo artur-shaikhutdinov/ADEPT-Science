@@ -107,6 +107,8 @@ type AppUiState = {
     updater: (prev: ThreadMessageItem[]) => ThreadMessageItem[],
   ) => ThreadMessageItem[];
   setProjectStreamIds: (projectId: string, streamIds: string[]) => void;
+  /** The project of a journal, agent or wire stream of this window. Undefined for one that it has ended or refused. */
+  projectOfStream: (streamId: string) => string | undefined;
   stashDraft: (projectId: string, draft: string) => void;
   popDraft: (projectId: string, index: number) => string;
   pushPromptHistory: (projectId: string, prompt: string) => void;
@@ -264,6 +266,11 @@ export const useAppStore = create<AppUiState>((set, get) => ({
         },
       };
     }),
+
+  projectOfStream: streamId => {
+    const { byProject } = get();
+    return Object.keys(byProject).find(projectId => byProject[projectId].activeStreamIds.includes(streamId));
+  },
 
   stashDraft: (projectId, draft) =>
     set(s => {

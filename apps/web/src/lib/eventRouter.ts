@@ -28,6 +28,11 @@ type StartedTurn = Parameters<ThreadSessionRegistry["startTurn"]>[1];
 export type EventTargets = {
   /** The project that is open now. */
   activeProject: () => string | null;
+  /**
+   * The project of a stream. The events of agents do not name their project. Those of a stream that this window has ended
+   * can still be on their way when another project is open: they are left out.
+   */
+  projectOfStream: (streamId: string) => string | undefined;
   registry: Pick<ThreadSessionRegistry, "addText" | "findTurn" | "startTurn">;
   inbox: (state: InboxState) => void;
   settings: (config: HostConfig) => void;
@@ -40,7 +45,7 @@ export type EventTargets = {
   showText: (turn: ActiveTurnRecord) => void;
   /** Another turn is running. */
   showTurns: () => void;
-  wire: (record: WireRecord) => void;
+  wire: (projectId: string, record: WireRecord) => void;
   terminal: (event: TerminalDataEvent) => void;
 };
 
@@ -67,14 +72,13 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
     }
   };
 
-  const harnessEvent = (event: NormalizedTurnEvent) => {
+  const harnessEvent = (pid: string, event: NormalizedTurnEvent) => {
     if (event.type === "text.delta" && typeof event.text === "string") {
       const turn = to.registry.addText(event);
       if (turn) to.showText(turn);
     } else if (event.type === "turn.started") {
-      const pid = to.activeProject();
       const { threadId } = event;
-      if (!pid || !threadId) return;
+      if (!threadId) return;
       // With a chat the host also says which agent it is and when the turn began.
       const take = () => to.registry.startTurn(pid, event as StartedTurn);
       if (take()) {
@@ -99,8 +103,12 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
     if (frame.topic === "host.inbox") to.inbox(frame.payload);
     else if (frame.topic === "host.config.changed") to.settings(frame.payload);
     else if (frame.topic === "journal.event") journalEvent(frame.payload, frame.seq);
-    else if (frame.topic === "harness.event") harnessEvent(frame.payload);
-    else if (frame.topic === "harness.wire") to.wire(frame.payload);
     else if (frame.topic === "terminal.data") to.terminal(frame.payload);
+    else if (frame.topic === "harness.event" || frame.topic === "harness.wire") {
+      const pid = to.projectOfStream(frame.streamId);
+      if (!pid) return;
+      if (frame.topic === "harness.event") harnessEvent(pid, frame.payload);
+      else to.wire(pid, frame.payload);
+    }
   };
 }
