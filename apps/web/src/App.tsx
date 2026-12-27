@@ -12,28 +12,18 @@ import { setReason, useDecisions } from "./store/decisions.ts";
 import { historyChanged, selection, useNavigation } from "./store/navigation.ts";
 import { createChat, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
-import {
-  closeTerminal,
-  openTerminal,
-  readComparison,
-  readFile,
-  resizeTerminal,
-  sendToTerminal,
-} from "./store/projectQueries.ts";
+import { readComparison, readFile } from "./store/projectQueries.ts";
 import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
-import { BottomDrawer } from "./components/BottomDrawer.tsx";
 import { CenterStage } from "./components/CenterStage.tsx";
-import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { makeThreadKey } from "./lib/sessionRegistry.ts";
 import { RightInspector } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import { ResizeHandle } from "./components/ResizeHandle.tsx";
-import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
@@ -44,14 +34,15 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
-import { runQuickChecks } from "./lib/quickChecks.ts";
 import { threadApprovals } from "./lib/approvals.ts";
-import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
-import { quiet } from "./lib/dispatcher.ts";
+import { openCrossReview } from "./lib/crossReviewCommands.ts";
 import { layoutOf } from "./lib/layout.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
+import { Drawer } from "./views/Drawer.tsx";
 import { Palette } from "./views/Palette.tsx";
+import { Rail } from "./views/Rail.tsx";
+import { ReviewDialog } from "./views/ReviewDialog.tsx";
 import { CustomAgent, Settings } from "./views/Settings.tsx";
 import { isRefusedProject, openFailureText } from "./lib/projectFailures.ts";
 import { createWindowCommands } from "./lib/windowCommands.ts";
@@ -70,7 +61,7 @@ export function App() {
 function AppInner() {
   const clientRef = React.useRef<WsTransportClient | null>(null);
   const preferences = usePreferences(loc => clientRef.current?.setLocale(loc));
-  const { locale, setLocale, agentLang, manuscriptLang, theme, toggleTheme } = preferences;
+  const { locale, agentLang, manuscriptLang, theme } = preferences;
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
@@ -79,15 +70,12 @@ function AppInner() {
   const { projects, recent: recentProjects, sampleOpening } = useProjectList();
   const activeProjectId = useProjectData(s => s.activeProjectId);
   const projectData = useProjectData(openData);
-  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
-  const { selectedAttemptId, evidence, compared, packet, approvals: approvalHistory } = projectData;
+  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, unsavedCards } = projectData;
+  const { selectedAttemptId, evidence, compared, approvals: approvalHistory } = projectData;
   const { leftId: compareLeftId, rightId: compareRightId } = compared;
   const wasInProject = useProjectData(s => s.before.summary !== null);
-  const { terminalId } = terminal;
-  const results = useProjectData(useShallow(shownResults));
+  const { summary, graph } = useProjectData(useShallow(shownResults));
   const resultsAreOwn = useProjectData(ownResults) !== null;
-  const { graph, syncedAt } = results;
-  const summary: any = results.summary;
   const [notebook, setNotebook] = React.useState<any[]>([]);
   const {
     inbox,
@@ -104,8 +92,7 @@ function AppInner() {
   });
   const approvalBusy = useDecidingApprovals(s => s.keys);
 
-  const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness, reviewerModelPin } =
-    useAgents();
+  const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness } = useAgents();
   const view = useNavigation();
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const activeTurnsByThread = useAppStore(s => s.activeTurns);
@@ -115,14 +102,11 @@ function AppInner() {
   const viewMode = useAppStore(s => s.viewMode);
   const setLeftRailOpen = useAppStore(s => s.setLeftRailOpen);
   const setRightRailOpen = useAppStore(s => s.setRightRailOpen);
-  const setViewMode = useAppStore(s => s.setViewMode);
   const drawerOpen = useAppStore(s => s.drawerOpen);
   const setDrawerOpen = useAppStore(s => s.setDrawerOpen);
   const drawerTab = useAppStore(s => s.drawerTab);
-  const setDrawerTab = useAppStore(s => s.setDrawerTab);
   const inspectorTab = useAppStore(s => s.inspectorTab);
   const setInspectorTab = useAppStore(s => s.setInspectorTab);
-  const paletteOpen = useAppStore(s => s.paletteOpen);
   const setPaletteOpen = useAppStore(s => s.setPaletteOpen);
   const threadSearchOpen = useAppStore(s => s.threadSearchOpen);
   const setThreadSearchOpen = useAppStore(s => s.setThreadSearchOpen);
@@ -186,16 +170,10 @@ function AppInner() {
   });
   const draftStash = activeSlice?.draftStash ?? [];
   const promptHistory = activeSlice?.promptHistory ?? [];
-  const undoArchived = activeSlice?.undoArchived ?? null;
 
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
-  const { logState, startLogJob, cancelLogJob } = useLogJob(
-    clientRef,
-    activeProjectId,
-    connection === "connected",
-    probeMode,
-  );
+  const logJob = useLogJob(clientRef, activeProjectId, connection === "connected", probeMode);
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const t = useTranslate(locale);
   const [commands] = React.useState(() =>
@@ -375,12 +353,6 @@ function AppInner() {
     void readComparison(client, pid, readPlot);
   }, [activeProjectId, compareLeftId, compareRightId]);
 
-  const confirmReview = () =>
-    confirmCrossReview(
-      { dispatch, chats, t, refreshResults, refreshInbox },
-      { profileId: reviewerHarness, model: reviewerModelPin },
-    );
-
   const turns = turnCommands(
     {
       dispatch,
@@ -407,19 +379,6 @@ function AppInner() {
       agentLang,
       manuscriptLang,
     },
-  );
-
-  const handleOpenTerminal = () => dispatch(({ client, projectId }) => openTerminal(client, projectId));
-
-  const handleCloseTerminal = () => dispatch(({ client, projectId }) => closeTerminal(client, projectId, terminalId));
-
-  const handleSendTerminal = (data: string) =>
-    dispatch(({ client, projectId }) => sendToTerminal(client, projectId, terminalId, data));
-
-  const handleResizeTerminal = React.useCallback(
-    (cols: number, rows: number) =>
-      void dispatch(({ client, projectId }) => resizeTerminal(client, projectId, terminalId, { cols, rows }), quiet),
-    [dispatch, terminalId],
   );
 
   const handleVerifyStore = () =>
@@ -551,55 +510,14 @@ function AppInner() {
 
               {leftRailOpen && (
                 <>
-                  <LeftRail
-                    locale={locale}
-                    theme={theme}
-                    width={panels.sizes.left}
-                    isOverlay={leftIsOverlay}
-                    isFullscreen={isNarrow}
-                    projects={projects}
-                    activeProjectId={activeProjectId}
-                    threads={projectThreads}
-                    activeThreadId={activeThreadId}
-                    undoArchived={undoArchived}
-                    inbox={inbox}
-                    outbox={outbox}
-                    pendingPlans={(activeSlice?.plans ?? []).filter(pl => pl.status === "pending")}
+                  <Rail
+                    commands={commands}
+                    preferences={preferences}
                     connected={connection === "connected"}
-                    lastSyncedAt={syncedAt}
-                    onRetryOutbox={decisions.retry}
-                    onSelectProject={pid => {
-                      void commands.projects.select(pid);
-                      if (leftIsOverlay) setLeftRailOpen(false);
-                    }}
-                    onOpenProject={() => void commands.projects.openFolder()}
-                    onCloseProject={pid => void commands.projects.close(pid)}
-                    onSelectThread={tid => {
-                      const pid = openProjectId();
-                      if (!pid) return;
-                      useAppStore.getState().setActiveThreadId(pid, tid);
-                      if (leftIsOverlay) setLeftRailOpen(false);
-                    }}
-                    onCreateThread={handleCreateThread}
-                    onSetThreadTriage={(tid, triage) => void dispatch(command => chats.move(command, tid, triage))}
-                    onArchiveThread={tid => {
-                      const chat = projectThreads.find(x => x.threadId === tid);
-                      if (chat) void dispatch(command => chats.archive(command, chat));
-                    }}
-                    onUndoArchive={() => {
-                      const pid = openProjectId();
-                      if (pid && undoArchived) void chats.restore(pid, undoArchived);
-                    }}
-                    approvalBusy={approvalBusy}
-                    onDecideApproval={needsYou.decide}
-                    onInspectInboxItem={item => {
-                      void needsYou.inspect(item);
-                      if (leftIsOverlay) setLeftRailOpen(false);
-                    }}
-                    onOpenSettings={() => setViewMode("settings")}
-                    onSetLocale={setLocale}
-                    onToggleTheme={toggleTheme}
-                    onCloseOverlay={() => setLeftRailOpen(false)}
+                    inbox={inbox}
+                    width={panels.sizes.left}
+                    leftIsOverlay={leftIsOverlay}
+                    isNarrow={isNarrow}
                   />
                   {!leftIsOverlay && <ResizeHandle side="left" panels={panels} t={t} />}
                 </>
@@ -800,69 +718,20 @@ function AppInner() {
               )}
             </div>
           </DeskProvider>
-          <BottomDrawer
-            locale={locale}
-            theme={theme}
-            open={drawerOpen}
-            height={panels.sizes.bottom}
-            isOverlay={isShort}
-            resizing={panels.dragging === "bottom"}
-            tab={drawerTab}
-            onToggleOpen={() => {
-              setDrawerOpen(v => {
-                const next = !v;
-                if (next && isNarrow) {
-                  setLeftRailOpen(false);
-                  setRightRailOpen(false);
-                }
-                return next;
-              });
-            }}
-            onSelectTab={setDrawerTab}
-            onStartResize={e => panels.startDrag("bottom", e)}
-            onNudgeHeight={delta => panels.nudge("bottom", delta)}
-            onResetHeight={() => panels.resetPanel("bottom")}
-            terminalId={terminalId}
-            terminalChunks={terminal.chunks}
-            terminalOutput={terminal.output}
-            onOpenTerminal={() => void handleOpenTerminal()}
-            onCloseTerminal={() => void handleCloseTerminal()}
-            onSendTerminal={cmd => void handleSendTerminal(cmd)}
-            onResizeTerminal={handleResizeTerminal}
-            wireRecords={wire}
+          <Drawer
+            dispatch={commands.dispatch}
+            preferences={preferences}
+            panels={panels}
+            isShort={isShort}
+            isNarrow={isNarrow}
             runOutputs={runOutputs}
-            logState={logState}
-            showBenchControls={probeMode}
-            onRunLoad={() => void startLogJob().catch(err => setAlert((err as Error).message))}
-            onCancelLoad={() => void cancelLogJob().catch(err => setAlert((err as Error).message))}
+            logJob={logJob}
+            probeMode={probeMode}
           />
         </>
       )}
 
-      <ReviewDispatchModal
-        locale={locale}
-        open={packet !== null}
-        projectName={projectLabel}
-        preview={packet?.preview ?? null}
-        loadingPreview={packet?.preview === null}
-        harnesses={harnesses}
-        probeMap={probeMap}
-        modelsByProfile={modelsByProfile}
-        reviewerHarness={reviewerHarness}
-        reviewerModelPin={reviewerModelPin}
-        busy={busy}
-        onChangeReviewerHarness={id => {
-          setAgents({ reviewerHarness: id });
-          void agents.updateConfig({ reviewerHarness: id }).catch(() => {});
-        }}
-        onChangeReviewerModelPin={pin => {
-          setAgents({ reviewerModelPin: pin });
-          void agents.updateConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
-        }}
-        onLoadModels={id => agents.loadModels(id, false)}
-        onConfirm={() => void confirmReview()}
-        onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
-      />
+      <ReviewDialog commands={commands} locale={locale} projectLabel={projectLabel} />
 
       <Palette commands={commands} preferences={preferences} openImport={openImport} />
 
