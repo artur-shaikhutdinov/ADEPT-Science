@@ -7,6 +7,7 @@ import React, { useState, useEffect, useContext, useMemo } from "react";
 import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView, type PlotData } from "./ScientificPlot/Plot.tsx";
+import { operationProgress } from "../lib/operationProgress.ts";
 import { save } from "../lib/plot/sample.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
@@ -1199,7 +1200,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
     const timer = setInterval(
       () =>
         rpc("data.operation.get", { token: operationKey })
-          .then(job => updateProgress(job.state + " · " + job.rows))
+          .then(job => updateProgress(operationProgress(job)))
           // It is asked again in half a second.
           .catch(() => {}),
       500,

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { buildSync } from "esbuild";
+import { operationProgress } from "../apps/web/src/lib/operationProgress.ts";
 
 type Props = Record<string, unknown>;
 type Parts = {
@@ -54,4 +55,10 @@ test("The manuscripts wait for a project and a connection", () => {
     assert.doesNotMatch(shown(desk), /data-testid="papers"/);
     assert.match(shown(desk), /Open a project to see its manuscripts/);
   }
+});
+
+test("The progress of a comparison has a number only when the host has one", () => {
+  assert.equal(operationProgress({ state: "idle" }), "idle");
+  assert.equal(operationProgress({ state: "running", rows: 0 }), "running · 0");
+  assert.equal(operationProgress({ state: "running", rows: 4096 }), "running · 4096");
 });
