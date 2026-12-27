@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { builtFile } from "../../../packages/contracts/src/index.ts";
 import { sweepReviewFolders } from "../../../packages/harness/src/index.ts";
 import { ignoreCurrentFolder } from "./current-folder.ts";
 import { DAEMON_EXIT } from "./daemon-exit.ts";
@@ -10,13 +11,8 @@ import { HostServer, resolveHostDir } from "./host.ts";
 ignoreCurrentFolder();
 
 function resolveStaticWebDir(): string | undefined {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.join(here, "web"),
-    path.resolve(here, "../../../dist/web"),
-    path.resolve(process.cwd(), "dist/web"),
-  ];
-  return candidates.find(dir => fs.existsSync(path.join(dir, "index.html")));
+  const dir = builtFile("web");
+  return fs.existsSync(path.join(dir, "index.html")) ? dir : undefined;
 }
 
 const hostDir = resolveHostDir(process.argv[2]);

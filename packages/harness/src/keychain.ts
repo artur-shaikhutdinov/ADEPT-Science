@@ -2,8 +2,9 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import {
+  appFile,
+  builtFile,
   digest,
   ENV_REF_RE,
   ServiceError,
@@ -86,22 +87,10 @@ function findWinKeychainHelper(): string | null {
   const fromEnv = process.env.ADEPT_WIN_KEYCHAIN;
   if (fromEnv && fs.existsSync(fromEnv)) return path.resolve(fromEnv);
 
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, "adept-win-keychain.exe"),
-    path.resolve(here, "../dist/adept-win-keychain.exe"),
-    path.resolve(process.cwd(), "dist/adept-win-keychain.exe"),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
+  const built = builtFile("adept-win-keychain.exe");
+  if (fs.existsSync(built)) return built;
 
-  const csCandidates = [
-    path.resolve(here, "../packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs"),
-    path.resolve(here, "../native/win-keychain-cs/AdeptWinKeychain.cs"),
-    path.resolve(process.cwd(), "packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs"),
-  ];
-  const csSource = csCandidates.find(c => fs.existsSync(c));
+  const csSource = appFile("packages/harness/native/win-keychain-cs/AdeptWinKeychain.cs");
   const csc = path.join(
     process.env.SystemRoot || "C:\\Windows",
     "Microsoft.NET",
@@ -109,7 +98,7 @@ function findWinKeychainHelper(): string | null {
     "v4.0.30319",
     "csc.exe",
   );
-  if (!csSource || !fs.existsSync(csc)) return null;
+  if (!fs.existsSync(csSource) || !fs.existsSync(csc)) return null;
 
   const hash = digest(fs.readFileSync(csSource)).slice(0, 16);
   const cacheDir = path.join(os.tmpdir(), "adept-win-keychain-cache");
@@ -119,6 +108,8 @@ function findWinKeychainHelper(): string | null {
 
   const tmpOut = `${compiled}.${process.pid}.tmp.exe`;
   const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${tmpOut}`, csSource], {
+    // csc.exe looks for System.dll and its other references in the current folder first.
+    cwd: path.dirname(csc),
     encoding: "utf8",
     windowsHide: true,
     timeout: 30_000,

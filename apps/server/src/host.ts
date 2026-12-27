@@ -11,6 +11,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
+  appFile,
+  builtFile,
   digest,
   failureOf,
   isRpcMethod,
@@ -101,19 +103,6 @@ export type HostServerOptions = {
 const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
 /** WebSocket close code for every pre-auth rejection (RFC 6455 §7.4.1: policy violation). */
 const WS_POLICY_VIOLATION = 1008;
-
-function resolveAppAsset(relPath: string): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, "..", relPath),
-    path.resolve(here, "../../..", relPath),
-    path.resolve(process.cwd(), relPath),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return candidates[0];
-}
 
 export function resolveHostDir(explicit?: string): string {
   if (explicit) return path.resolve(explicit);
@@ -786,7 +775,7 @@ export class HostServer {
     const supervisor = new ScriptSupervisor(project, resolved, this.runKey);
     supervisor.reconcile();
     const threads = new ThreadStore(project.projectId, project.dir);
-    const scienceMcpPath = resolveAppAsset("dist/science-mcp.mjs");
+    const scienceMcpPath = builtFile("science-mcp.mjs");
     const harness = new HarnessManager(project, this.profiles, this.probeEnv, {
       scienceMcpPath,
       modelHealth: this.modelHealth,
@@ -950,7 +939,7 @@ export class HostServer {
     registryError: () => this.registry.error,
     readInbox: () => this.readInbox(),
     inboxSubs: this.inboxSubs,
-    resolveAppAsset,
+    resolveAppAsset: appFile,
   });
   private readonly exec = execHandlers(this.handlerHost);
   private readonly workspace = workspaceHandlers(this.handlerHost);
