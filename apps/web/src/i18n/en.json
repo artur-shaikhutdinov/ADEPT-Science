@@ -185,6 +185,7 @@
   "composer.steer": "Steer",
   "composer.stashDraft": "Stash (Ctrl+S)",
   "composer.stashedCount": "Stashed drafts: {count}",
+  "composer.draftNotSaved": "This draft is not saved: the storage of the browser is full or switched off. It is lost with the window.",
   "composer.restoreDraft": "Restore",
   "composer.searchPlaceholder": "Search in thread (Ctrl+F)...",
   "composer.selectionQuote": "Quote",

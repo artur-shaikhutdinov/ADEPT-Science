@@ -75,6 +75,8 @@ type AppUiState = {
   customAcpModalOpen: boolean;
   threadSearchOpen: boolean;
   threadSearchQuery: string;
+  /** False when the browser did not take the text of the composer: it is lost with the window. */
+  draftsSaved: boolean;
   byProject: Record<string, ProjectUiSlice>;
 
   setLeftRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -88,6 +90,7 @@ type AppUiState = {
   setCustomAcpModalOpen: (v: boolean) => void;
   setThreadSearchOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setThreadSearchQuery: (q: string) => void;
+  setDraftsSaved: (saved: boolean) => void;
 
   getSlice: (projectId: string | null) => ProjectUiSlice;
   /** After a change of the user. What it changes is newer than a list that is being loaded. */
@@ -170,6 +173,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   customAcpModalOpen: false,
   threadSearchOpen: false,
   threadSearchQuery: "",
+  draftsSaved: true,
   byProject: {},
 
   setLeftRailOpen: v => set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
@@ -183,6 +187,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   setCustomAcpModalOpen: customAcpModalOpen => set({ customAcpModalOpen }),
   setThreadSearchOpen: v => set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
   setThreadSearchQuery: threadSearchQuery => set({ threadSearchQuery }),
+  setDraftsSaved: draftsSaved => set({ draftsSaved }),
 
   getSlice: projectId => {
     if (!projectId) return emptySlice();

@@ -185,6 +185,7 @@
   "composer.steer": "Перенаправить",
   "composer.stashDraft": "Отложить (Ctrl+S)",
   "composer.stashedCount": "Черновики: {count}",
+  "composer.draftNotSaved": "Черновик не сохранён: хранилище браузера заполнено или отключено. Он пропадёт вместе с окном.",
   "composer.restoreDraft": "Вернуть",
   "composer.searchPlaceholder": "Поиск по треду (Ctrl+F)...",
   "composer.selectionQuote": "Цитировать",
