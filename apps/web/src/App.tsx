@@ -92,7 +92,7 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
-import { createDispatcher, quiet, type Command } from "./lib/dispatcher.ts";
+import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
@@ -516,7 +516,7 @@ function AppInner() {
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   harnessesRef.current = harnesses;
   const loadAgents = React.useCallback(
-    async (client: WsTransportClient) => {
+    async (client: HostCommand["client"]) => {
       const asked = answers.ask();
       const { profiles } = await client.request("harness.catalog.list");
       if (!answers.takes("agents", asked)) return;
@@ -1251,16 +1251,13 @@ function AppInner() {
   };
 
   const handleRunChecks = async () => {
-    const client = clientRef.current;
-    const originProjectId = openProjectId();
-    if (!client || !originProjectId) return;
-    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    setBusy(true);
-    setAlert("");
-    try {
+    const check = async ({ projectId: originProjectId, send }: Command) => {
+      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
+      setBusy(true);
+      setAlert("");
       const [cas, units] = await Promise.all([
-        client.request("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
-        client.request("science.units.check", { massKg: 1, stiffnessNm: 9 }),
+        send("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
+        send("science.units.check", { massKg: 1, stiffnessNm: 9 }),
       ]);
       const now = Date.now();
       const casParams = {
@@ -1292,11 +1289,8 @@ function AppInner() {
           bodyParams: unitsText.params,
         },
       ]);
-    } catch (err) {
-      setAlert((err as Error).message, originProjectId);
-    } finally {
-      setBusy(false);
-    }
+    };
+    await dispatch(command => check(command).finally(() => setBusy(false)));
   };
 
   React.useEffect(() => {
@@ -1378,21 +1372,13 @@ function AppInner() {
   };
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
-    const client = clientRef.current;
-    if (!client) return;
-    setLoadingProfileId(profileId);
-    void client
-      .request(
-        "harness.models.list",
-        { profileId, refresh },
-        openProjectId() ? { projectId: openProjectId() } : undefined,
-      )
-      .then(res => {
-        if ("profileId" in res) {
-          setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
-        }
-      })
-      .catch(err => {
+    const load = async ({ send }: HostCommand) => {
+      setLoadingProfileId(profileId);
+      const res = await send("harness.models.list", { profileId, refresh });
+      if ("profileId" in res) setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
+    };
+    void dispatchHost(load, {
+      error: err => {
         const msg = (err as Error)?.message || "Model discovery failed";
         setModelsByProfile(prev => {
           const existing = prev[profileId];
@@ -1409,10 +1395,9 @@ function AppInner() {
             },
           };
         });
-      })
-      .finally(() => {
-        setLoadingProfileId(curr => (curr === profileId ? null : curr));
-      });
+        return null;
+      },
+    }).finally(() => setLoadingProfileId(curr => (curr === profileId ? null : curr)));
   }, []);
 
   const executeTurn = async (opts: {
@@ -1744,8 +1729,7 @@ function AppInner() {
   ) => {
     const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
     const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client || projectId !== pid) return;
+    if (!pid || projectId !== pid) return;
     changeProject(pid, { selectedAttemptId: attemptId });
     setRightRailOpen(true);
     setInspectorTab(targetTab);
@@ -1772,15 +1756,11 @@ function AppInner() {
       selectionRef.current.saveToStorage();
       setNavVersion(v => v + 1);
     }
-    try {
-      const shown = await readEvidence(client, selectionRef.current, pid, attemptId);
-      if (shown && !preserveScroll) {
-        requestAnimationFrame(() => {
-          if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
-        });
-      }
-    } catch (err) {
-      setAlert((err as Error).message, pid);
+    const shown = await dispatch(({ client }) => readEvidence(client, selectionRef.current, pid, attemptId));
+    if (shown && !preserveScroll) {
+      requestAnimationFrame(() => {
+        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+      });
     }
   };
 
@@ -1885,8 +1865,7 @@ function AppInner() {
   };
 
   const handleOpenProject = async () => {
-    const client = clientRef.current;
-    if (!client) return;
+    if (!clientRef.current) return;
     let picked: string | null = null;
     if (window.adeptDesktop?.pickProject) {
       picked = await window.adeptDesktop.pickProject();
@@ -1895,12 +1874,10 @@ function AppInner() {
     }
     if (!picked) return;
     dropHeldDecisionForSwitch(null);
-    try {
-      const opened = await client.request("host.projects.open", { root: picked });
-      await subscribeToProject(opened.projectId);
-    } catch (err) {
-      setAlert(openFailureText(err, picked));
-    }
+    await dispatchHost(
+      async ({ send }) => subscribeToProject((await send("host.projects.open", { root: picked })).projectId),
+      { error: err => openFailureText(err, picked) },
+    );
   };
 
   const refreshProjectList = async () => {
@@ -1915,8 +1892,7 @@ function AppInner() {
 
   /** Welcome recents (FUN-03): select an open project, or reopen a closed one without creating anything. */
   const handleOpenRecent = async (entry: HostRecentProject) => {
-    const client = clientRef.current;
-    if (!client || !entry.available) return;
+    if (!entry.available) return;
     if (entry.isOpen) {
       // A sample that became ready in the background still finishes its open here (UX-01).
       await selectProject(entry.projectId);
@@ -1932,30 +1908,27 @@ function AppInner() {
       await refreshProjectList();
       return;
     }
-    try {
-      const opened = await client.request("host.projects.open", {
-        root: entry.root,
-        mustExist: true,
-        expectedProjectId: entry.projectId,
-      });
+    const { root, projectId: expectedProjectId } = entry;
+    const reopen = async ({ send }: HostCommand) => {
+      const opened = await send("host.projects.open", { root, mustExist: true, expectedProjectId });
       await subscribeToProject(opened.projectId);
-    } catch (err) {
-      setAlert(openFailureText(err, entry.root));
-      await refreshProjectList();
-    }
+    };
+    const error = (err: unknown) => {
+      void refreshProjectList();
+      return openFailureText(err, root);
+    };
+    await dispatchHost(reopen, { error });
   };
 
   /** Projects panel "Close project" (FUN-03): the host refuses while the project has active work (ATTEMPT_ACTIVE). */
   const handleCloseProject = async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
-    try {
-      await client.request("host.projects.close", { projectId });
-    } catch (err) {
-      const busy = err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
-      setAlert(busy ? t("notice.projectBusy") : (err as Error).message);
-      return;
-    }
+    const isBusy = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
+    const closed = await dispatchHost(({ send }) => send("host.projects.close", { projectId }).then(() => true), {
+      error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
+    });
+    if (!closed) return;
     // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).
     const hold = decisionHoldRef.current;
     if (hold?.current?.entry.projectId === projectId) {
@@ -2050,22 +2023,20 @@ function AppInner() {
   };
 
   const handleProbeHarnesses = React.useCallback(() => {
-    void clientRef.current
-      ?.request("harness.profile.probe", { checkVersion: false })
-      .then(res => {
-        const map: Record<string, HarnessProbeSummary> = {};
-        for (const r of "results" in res ? res.results : []) {
-          map[r.profileId] = {
-            cliStatus: r.cliStatus,
-            authStatus: r.authStatus,
-            activeSource: r.activeSource,
-            cliVersion: r.cliVersion ?? null,
-            credentialGrant: r.credentialGrant,
-          };
-        }
-        setProbeMap(map);
-      })
-      .catch(() => {});
+    void dispatchHost(async ({ send }) => {
+      const res = await send("harness.profile.probe", { checkVersion: false });
+      const map: Record<string, HarnessProbeSummary> = {};
+      for (const r of "results" in res ? res.results : []) {
+        map[r.profileId] = {
+          cliStatus: r.cliStatus,
+          authStatus: r.authStatus,
+          activeSource: r.activeSource,
+          cliVersion: r.cliVersion ?? null,
+          credentialGrant: r.credentialGrant,
+        };
+      }
+      setProbeMap(map);
+    }, quiet);
   }, []);
 
   // The approvals are shown as the host judges them, so it is asked again when an agent or an approval changes.
@@ -2145,25 +2116,25 @@ function AppInner() {
 
   const handleRunConformance = React.useCallback(
     (profileId: string) => {
-      const client = clientRef.current;
-      if (!client) return;
-      setRunningDiagnosticId(profileId);
-      setConformanceErrorByProfile(prev => {
-        const next = { ...prev };
-        delete next[profileId];
-        return next;
-      });
-      void client
-        .request("harness.conformance.run", { profileId })
-        .then(res => showDiagnostic(profileId, res.diagnostic))
-        .catch(err => {
-          const msg = (err as Error).message;
-          setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
-          setAlert(msg);
-        })
-        .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
+      const check = async ({ send }: HostCommand) => {
+        setRunningDiagnosticId(profileId);
+        setConformanceErrorByProfile(prev => {
+          const next = { ...prev };
+          delete next[profileId];
+          return next;
+        });
+        showDiagnostic(profileId, (await send("harness.conformance.run", { profileId })).diagnostic);
+      };
+      const error = (err: unknown) => {
+        const msg = (err as Error).message;
+        setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
+        return msg;
+      };
+      void dispatchHost(check, { error }).finally(() =>
+        setRunningDiagnosticId(cur => (cur === profileId ? null : cur)),
+      );
     },
-    [setAlert],
+    [dispatchHost, showDiagnostic],
   );
 
   React.useEffect(() => {
@@ -2174,35 +2145,28 @@ function AppInner() {
 
   const handleRunLiveProbe = React.useCallback(
     (profileId: string) => {
-      const client = clientRef.current;
-      const pid = openProjectId();
-      if (!client || !pid) return;
-      setRunningDiagnosticId(profileId);
-      void client
-        .request("harness.live.probe", { profileId }, { projectId: pid })
-        .then(res => {
-          if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
-        })
-        .catch(err => {
-          setAlert(startError(t, err), pid);
-          // A probe without an answer is recorded too.
-          handleRefreshDiagnostics();
-        })
-        .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
+      const probe = async ({ send }: Command) => {
+        setRunningDiagnosticId(profileId);
+        const res = await send("harness.live.probe", { profileId });
+        if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
+      };
+      const error = (err: unknown) => {
+        // A probe without an answer is recorded too.
+        handleRefreshDiagnostics();
+        return startError(t, err);
+      };
+      void dispatch(probe, { error }).finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
     },
-    [setAlert, handleRefreshDiagnostics, t],
+    [dispatch, handleRefreshDiagnostics, showDiagnostic, t],
   );
 
   const handleResetModelHealth = React.useCallback(
-    (profileId: string) => {
-      const client = clientRef.current;
-      if (!client) return;
-      void client
-        .request("harness.models.resetHealth", { profileId })
-        .then(() => handleLoadModels(profileId, true))
-        .catch(err => setAlert((err as Error).message));
-    },
-    [handleLoadModels, setAlert],
+    (profileId: string) =>
+      void dispatchHost(async ({ send }) => {
+        await send("harness.models.resetHealth", { profileId });
+        handleLoadModels(profileId, true);
+      }),
+    [dispatchHost, handleLoadModels],
   );
 
   /**
@@ -2488,20 +2452,16 @@ function AppInner() {
             setEditingAcpProfile(prof);
             setCustomAcpModalOpen(true);
           }}
-          onRevokeGrant={profileId => {
-            // The host tells every window the new settings, this one too.
-            void clientRef.current
-              ?.request("harness.profile.revokeGrant", { profileId })
-              .catch(err => setAlert((err as Error).message));
-          }}
-          onRemoveCustomAcp={profileId => {
-            const client = clientRef.current;
-            if (!client) return;
-            void client
-              .request("harness.profile.remove", { profileId })
-              .then(() => loadAgents(client))
-              .catch(err => setAlert((err as Error).message));
-          }}
+          // The host tells every window the new settings, this one too.
+          onRevokeGrant={profileId =>
+            void dispatchHost(({ send }) => send("harness.profile.revokeGrant", { profileId }))
+          }
+          onRemoveCustomAcp={profileId =>
+            void dispatchHost(async ({ client, send }) => {
+              await send("harness.profile.remove", { profileId });
+              await loadAgents(client);
+            })
+          }
           onSelectReviewerHarness={id => {
             setReviewerHarness(id);
             void handleUpdateHostConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
