@@ -6,11 +6,9 @@ import {
   sha256Schema,
   SYMBOL_ASSUMPTIONS,
   UNCERTAINTY_DISTRIBUTIONS,
-  validateScriptRunSpec,
   verificationCheckSchema,
   type AdversarialReview,
   type ArtifactContent,
-  type AttemptLifecycle,
   type AttemptTerminalRecord,
   type CalibrationFitResult,
   type CalibrationReport,
@@ -27,17 +25,14 @@ import {
   type GraphSnapshot,
   type IdentityCasResult,
   type LineageChain,
-  type LogStreamName,
   type PlotQueryResult,
   type OscillatorCasResult,
   type ReproducibilityVerification,
   type ResultManifest,
   type ReviewObjection,
   type RpcReqFrame,
-  type SandboxGrant,
   type SandboxReport,
   type ScienceEnvironment,
-  type ScriptRunSpec,
   epistemicNodeRecordSchema,
   type EpistemicNodeRecord,
   type StaleExplanation,
@@ -65,6 +60,7 @@ import {
   type ManuscriptDocument,
 } from "./paperInput.ts";
 import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
+import { execMethods } from "./rpc/exec.ts";
 import { harnessMethods } from "./rpc/harness.ts";
 import { hostMethods } from "./rpc/host.ts";
 import { profilesMethods } from "./rpc/profiles.ts";
@@ -80,7 +76,6 @@ import {
   notAnObject,
   requiredText,
   asSent,
-  checkedBy,
   numeric,
   textOrNumber,
   requiredTextOrNumber,
@@ -103,6 +98,7 @@ import {
 import { threadsMethods } from "./rpc/threads.ts";
 
 export type { RpcMethodSpec } from "./rpc/shared.ts";
+export type { ExecRunStartResult, ExecRunStatus, ExecRunLogs, LogJob, LogLines } from "./rpc/exec.ts";
 export type {
   SessionStartResult,
   SessionListItem,
@@ -174,8 +170,6 @@ const oneOf = <T extends string>(name: string, values: readonly T[]) =>
     return z.NEVER;
   });
 
-const attemptId = requiredText("attemptId");
-const jobId = requiredText("jobId");
 /** Any text: an unknown terminal has an answer of its own, also an empty one. */
 const terminalId = z.string({ error: "terminalId is required" });
 const outputStreamId = z.string({ error: "streamId is required" }).min(1, { error: "streamId is required" });
@@ -835,61 +829,6 @@ export type StoredComparison = Omit<ResourceComparison, "table" | "refs"> & {
 };
 export type ComparisonSnapshot = { snapshotId: string; report: StoredComparison };
 
-export type ExecRunStartResult = {
-  attemptId: string;
-  /** The journal event that recorded the request, before the process started. */
-  seq: number;
-  lifecycle: AttemptLifecycle;
-  pid: number;
-  snapshot: FrozenSnapshot;
-  grant: SandboxGrant;
-  sandbox: SandboxReport;
-};
-
-export type ExecRunStatus = {
-  attemptId: string;
-  lifecycle: AttemptLifecycle;
-  /** Null when the attempt is not running. */
-  pid: number | null;
-  target: string;
-  source: string;
-  environment: string;
-  snapshot: FrozenSnapshot | null;
-  grant: SandboxGrant | null;
-  sandbox: SandboxReport | null;
-  terminal: AttemptTerminalRecord | null;
-  stdoutBytes: number;
-  stderrBytes: number;
-  stdoutCommittedBytes: number;
-  stderrCommittedBytes: number;
-  chunkCount: number;
-};
-
-export type ExecRunLogs = {
-  attemptId: string;
-  stream: LogStreamName;
-  byteOffset: number;
-  nextOffset: number;
-  totalBytes: number;
-  committedBytes: number;
-  /** The page ends after the bytes that are in the journal. */
-  provisional: boolean;
-  text: string;
-};
-
-/** The last log job of a project. */
-export type LogJob = {
-  id: string;
-  state: string;
-  pid: number;
-  /** The process that the worker has started, 0 until it is known. */
-  grandchild: number;
-  /** Counted at the end of the job. */
-  lines: number;
-};
-
-export type LogLines = { from: number; total: number; next: number; lines: string[] };
-
 /** The end of an output stream, which the host keeps outside the journal. `totalBytes` counts all of it. */
 export type StreamTail = { streamId: string; data: string; totalBytes: number };
 
@@ -948,6 +887,7 @@ const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChai
 });
 
 export const rpcMethods = {
+  ...execMethods,
   ...harnessMethods,
   ...hostMethods,
   ...profilesMethods,
@@ -956,73 +896,6 @@ export const rpcMethods = {
   ...samplesMethods,
   ...settingsMethods,
   ...threadsMethods,
-  /**
-   * The specification names its attempt and request itself: a `requestId` in `meta` or beside `spec` is not looked at. It
-   * may also come flat, its fields beside `projectId`; the types only offer `spec`.
-   */
-  "exec.run.start": returns<ExecRunStartResult>()({
-    params: z.object({
-      projectId,
-      spec: checkedBy<ScriptRunSpec>(validateScriptRunSpec),
-      /**
-       * Left out: the project folder. Otherwise an absolute path on the computer of the host, which refuses any other by
-       * the rules of its own platform: on Windows the drive or the network share must be there too.
-       */
-      workspaceRoot: optional(text("workspaceRoot").min(1, { error: "workspaceRoot must not be empty" })),
-    }),
-    normalize: fields => ({ ...fields, spec: fields.spec ?? fields }),
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "ATTEMPT_UNCERTAIN",
-      "ATTEMPT_ACTIVE",
-      "SANDBOX_DENIED",
-      "REQUEST_ID_REUSED",
-      "CORRUPT_STORE",
-      "RECOVERY_REQUIRED",
-    ],
-  }),
-  "exec.run.status": returns<ExecRunStatus>()({
-    params: z.object({ projectId, attemptId }),
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
-  }),
-  /** The host refuses a range outside its limits with INVALID_REQUEST too. */
-  "exec.run.logs": returns<ExecRunLogs>()({
-    params: z.object({
-      projectId,
-      attemptId,
-      stream: optional(z.enum(["stdout", "stderr"], { error: "Stream must be stdout or stderr" })),
-      byteOffset: optional(z.number({ error: "byteOffset must be a number" })),
-      maxBytes: optional(z.number({ error: "maxBytes must be a number" })),
-    }),
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
-  }),
-  "exec.run.cancel": returns<ExecRunStatus>()({
-    params: z.object({ projectId, attemptId }),
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CANCEL_BLOCKED", "RECOVERY_REQUIRED"],
-  }),
-  /** What the sandbox of this computer can enforce. */
-  "exec.sandbox.probe": returns<SandboxReport>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
-  /** Starts a job that only writes lines, for benchmarks. The host refuses a number outside its limits. */
-  "jobs.load": returns<LogJob>()({
-    params: z.object({
-      projectId,
-      /** Null counts as left out here and in `jobs.lines`: older CLIs send it for a text that is no number. */
-      count: optional(numeric("count")),
-      delay: optional(numeric("delay")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "jobs.status": returns<LogJob | null>()({ params: z.object({ projectId }), errors: ["PROJECT_NOT_OPEN"] }),
-  "jobs.lines": returns<LogLines>()({
-    params: z.object({
-      projectId,
-      jobId,
-      from: optional(numeric("from")),
-      limit: optional(numeric("limit")),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "jobs.cancel": returns<LogJob>()({ params: z.object({ projectId, jobId }), errors: ["PROJECT_NOT_OPEN"] }),
   /** At most 500 entries. The host refuses a path that leads out of the project, also through a link. */
   "workspace.files.list": returns<{ files: WorkspaceFileEntry[] }>()({
     params: z.object({
