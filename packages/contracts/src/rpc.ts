@@ -5,8 +5,6 @@ import {
   CALIBRATION_MODELS,
   objectionDecisionSchema,
   reviewDispatchCommandSchema,
-  sampleKindSchema,
-  sampleProgressIdSchema,
   scientificTableSchema,
   ServiceError,
   sha256Schema,
@@ -63,7 +61,6 @@ import {
   type ReviewVerdict,
   type RpcReqFrame,
   type RunningTurn,
-  type SampleKind,
   type SandboxGrant,
   type SandboxReport,
   type ScienceEnvironment,
@@ -103,7 +100,8 @@ import {
 } from "./paperInput.ts";
 import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
 import { hostMethods } from "./rpc/host.ts";
-import { type ProjectSummary, projectsMethods } from "./rpc/projects.ts";
+import { projectsMethods } from "./rpc/projects.ts";
+import { samplesMethods } from "./rpc/samples.ts";
 import {
   type RpcMethodSpec,
   returns,
@@ -146,6 +144,7 @@ export type {
   HostProjectsOpenResult,
   HostProjectTrustSetResult,
 } from "./rpc/projects.ts";
+export type { SampleOpenResult } from "./rpc/samples.ts";
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
@@ -319,18 +318,6 @@ const triageBuckets = ["pinned", "active", "working", "settled", "archived"] as 
 /** Where the window shows a chat. An unknown bucket counts as none. */
 const triage = z.enum(triageBuckets).nullish().catch(undefined);
 const notItemIds = "changed must be an array of item IDs";
-
-/** Which sample project. Blank means the oscillator. */
-const sampleKind = z.custom<SampleKind>().transform((value: unknown, ctx): SampleKind => {
-  const kind = typeof value === "string" ? value.trim() || "oscillator" : undefined;
-  const parsed = sampleKindSchema.safeParse(kind);
-  if (parsed.success) return parsed.data;
-  ctx.addIssue({
-    code: "custom",
-    message: kind === undefined ? "kind must be a string" : "Unsupported sample project kind: " + kind,
-  });
-  return z.NEVER;
-});
 
 /** The units of the axes of a plot. A client may send the whole axes. */
 const axisPair = (name: string) => {
@@ -691,15 +678,6 @@ const zoteroPage = z.strictObject({
 });
 /** What a client got from `zotero.sync.preview`. */
 const zoteroPlan = { projectId, planId: z.uuid({ error: "planId must be the ID of a preview" }) };
-
-/** The oscillator also answers with its state. */
-export type SampleOpenResult = { projectId: string; root: string } & Partial<{
-  sequence: number;
-  summary: ProjectSummary;
-  sampleMarker: true;
-  /** The project had its runs already. */
-  alreadyInitialized: boolean;
-}>;
 
 /** A source of the library at one revision. */
 export type CitationRevision = CitationRecord & {
@@ -1209,39 +1187,7 @@ const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChai
 export const rpcMethods = {
   ...hostMethods,
   ...projectsMethods,
-  /** Makes the sample if it is not there yet, which can take minutes. */
-  "host.sample.open": returns<SampleOpenResult>()({
-    params: z.object({
-      kind: optional(sampleKind),
-      /** The stream ID of the `host.sample.progress` events for this client. Not `optional()`: a null was always refused. */
-      progressId: sampleProgressIdSchema.optional(),
-      /** Runs the oscillator again. */
-      rerun: optional(z.boolean({ error: "rerun must be a boolean" })),
-    }),
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "PROJECT_LOCKED",
-      "PROJECT_ID_CONFLICT",
-      "PROJECT_TOO_NEW",
-      "PROJECT_HAS_LINK",
-      "ATTEMPT_ACTIVE",
-      "ATTEMPT_UNCERTAIN",
-      "CORRUPT_STORE",
-      "RECOVERY_REQUIRED",
-    ],
-  }),
-  /** Runs the oscillator in a project that is marked as its sample. */
-  "project.demo": returns<ProjectSummary>()({
-    params: z.object({ projectId }),
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "ATTEMPT_ACTIVE",
-      "ATTEMPT_UNCERTAIN",
-      "REVIEW_CONFLICT",
-      "CORRUPT_STORE",
-      "RECOVERY_REQUIRED",
-    ],
-  }),
+  ...samplesMethods,
   "host.config.get": returns<HostConfig>()({ params: z.object({}), errors: [] }),
   /** Without a `patch` its fields may also come flat, beside each other; the types only offer `patch`. */
   "host.config.update": returns<HostConfig>()({
