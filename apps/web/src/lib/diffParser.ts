@@ -10,11 +10,13 @@ export type ParsedDiffLine = {
 };
 
 export type GitSurfaceState = {
-  repoState: "git" | "not-git" | "unknown";
+  repoState: "git" | "not-git" | "unavailable" | "unknown";
   headState: "branch" | "detached" | "unknown";
   branchName: string | null;
   worktreeState: "clean" | "dirty" | "not-applicable";
   changedFilesCount: number;
+  sandboxed: boolean;
+  unavailableReason: string | null;
 };
 
 /**
@@ -33,6 +35,21 @@ export function deriveGitSurfaceState(
       branchName: null,
       worktreeState: "not-applicable",
       changedFilesCount: 0,
+      sandboxed: false,
+      unavailableReason: null,
+    };
+  }
+  const unavailableReason = gitStatus.gitUnavailable?.trim() || diffResult?.gitUnavailable?.trim() || null;
+  const sandboxed = Boolean(gitStatus.gitSandboxed || diffResult?.gitSandboxed);
+  if (unavailableReason) {
+    return {
+      repoState: "unavailable",
+      headState: "unknown",
+      branchName: null,
+      worktreeState: "not-applicable",
+      changedFilesCount: 0,
+      sandboxed,
+      unavailableReason,
     };
   }
   if (!gitStatus.isGitRepo) {
@@ -42,6 +59,8 @@ export function deriveGitSurfaceState(
       branchName: null,
       worktreeState: "not-applicable",
       changedFilesCount: 0,
+      sandboxed,
+      unavailableReason: null,
     };
   }
   const branch = gitStatus.branch?.trim() || null;
@@ -56,6 +75,8 @@ export function deriveGitSurfaceState(
     branchName: isDetached ? null : branch,
     worktreeState: dirty ? "dirty" : "clean",
     changedFilesCount: Math.max(entriesCount, untrackedCount),
+    sandboxed,
+    unavailableReason: null,
   };
 }
 

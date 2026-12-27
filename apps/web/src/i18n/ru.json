@@ -1143,5 +1143,17 @@
   "graph.visibleNodes": "Видимые узлы",
   "graph.visibleEdges": "связи",
   "graph.newBranch": "Создать новую ветвь",
-  "graph.recordDeadEnd": "Отметить как тупик"
+  "graph.recordDeadEnd": "Отметить как тупик",
+  "trust.untrustedBadge": "Недоверенный",
+  "trust.untrustedTopbarTitle": "Недоверенный проект — команды git запускаются в песочнице ОС. Нажмите, чтобы проверить.",
+  "trust.untrustedStatus": "Недоверенный проект",
+  "trust.trustedStatus": "Доверенный проект",
+  "trust.untrustedDesc": "Команды git status и diff запускаются в песочнице ОС, так как этот каталог был создан не в ADEPT Science.",
+  "trust.gitSandboxedBadge": "Git в песочнице",
+  "trust.gitUnavailableBadge": "Песочница git недоступна",
+  "trust.gitUnavailableHint": "Проверка git пропущена, потому что проект не помечен как доверенный, а песочница ОС не смогла запустить git: {reason}",
+  "trust.trustAction": "Доверять проекту",
+  "trust.untrustAction": "Снять доверие",
+  "trust.confirmWarning": "Доверие проекту разрешит ADEPT Science запускать защищённые команды git без песочницы ОС. Доверяйте только репозиториям, чьему содержимому и каталогу .git вы доверяете.",
+  "trust.confirmAction": "Подтвердить доверие"
 }

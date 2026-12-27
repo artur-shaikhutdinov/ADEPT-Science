@@ -36,6 +36,7 @@ export type ProjectSummaryItem = {
   root: string;
   sequence: number;
   pendingInboxCount: number;
+  trusted?: boolean;
 };
 
 type Props = {

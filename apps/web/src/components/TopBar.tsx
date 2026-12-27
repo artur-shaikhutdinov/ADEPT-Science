@@ -1,5 +1,5 @@
 import React from "react";
-import { Atom, Command, PanelLeft, PanelRight, Wifi, WifiOff } from "lucide-react";
+import { Atom, Command, PanelLeft, PanelRight, ShieldAlert, Wifi, WifiOff } from "lucide-react";
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 
@@ -14,6 +14,8 @@ type Props = {
   compactMode: boolean;
   /** Pending harness approvals in all projects; badged on the sidebar toggle while the sidebar is closed. */
   pendingApprovalCount: number;
+  projectTrusted?: boolean;
+  onInspectTrust?: () => void;
   onToggleLeftRail: () => void;
   onToggleRightRail: () => void;
   onOpenPalette: () => void;
@@ -77,6 +79,21 @@ export function TopBar(props: Props) {
               {props.threadTitle}
             </span>
           </>
+        )}
+
+        {props.projectTrusted === false && (
+          <button
+            type="button"
+            className="pill warn"
+            style={{ cursor: "pointer" }}
+            onClick={props.onInspectTrust}
+            title={t("trust.untrustedTopbarTitle")}
+            aria-label={t("trust.untrustedTopbarTitle")}
+            data-testid="topbar-untrusted-badge"
+          >
+            <ShieldAlert size={11} />
+            <span>{t("trust.untrustedBadge")}</span>
+          </button>
         )}
 
         <span className={`pill ${statusPillClass}`} data-testid="connection-status">
