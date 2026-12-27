@@ -9,13 +9,19 @@ import type { ProjectHost, RpcCall, RpcHandlers } from "./shared.ts";
 export type DataHost = ProjectHost<"project"> & { science: Pick<ScienceWorkerClient, "call"> };
 
 export function dataHandlers(host: DataHost) {
-  type Params = { projectId: string; requestId?: string | null | undefined };
-  /** Without a request ID, or with an empty one, the method makes its own. */
+  type Params = { projectId: string; requestId?: string | null | undefined; operationKey?: string | null | undefined };
+  /**
+   * Without a request ID, or with an empty one, the method makes its own. The name of the operation is not a part of the
+   * query: the inputs of a calibration and the provenance of an export stay without it.
+   */
   const data =
     (method: string) =>
-    ({ projectId, requestId, ...query }: Params, { conn }: RpcCall) =>
+    ({ projectId, requestId, operationKey, ...query }: Params, { conn }: RpcCall) => {
+      const { project } = host.requireProject(projectId);
       // Only the local client may name a path of this computer.
-      dataRpc(host.requireProject(projectId).project, method, query, requestId || undefined, conn.transport === "ipc");
+      const local = conn.transport === "ipc";
+      return dataRpc(project, method, query, requestId || undefined, local, operationKey || undefined);
+    };
 
   return {
     mapped: {

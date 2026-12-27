@@ -511,6 +511,8 @@ const invalidCancel = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["id", { projectId, id: 0 }, /id must be a string/],
   ["token", { projectId, token: ["x"] }, /token must be a string/],
   ["a misspelled token", { projectId, tokn: "x" }, /^Unknown field: tokn$/],
+  ["no name", { projectId }, /^Name the operation to cancel by its id or its token$/],
+  ["empty names", { projectId, id: "", token: null }, /^Name the operation to cancel by its id or its token$/],
 ];
 
 /**

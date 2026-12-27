@@ -6,6 +6,7 @@ type Job = {
   rows: number;
   controller: AbortController;
   child?: ReturnType<typeof spawn>;
+  /** The name that the client gave it: an `operationKey`, or the token of an import. */
   token?: string;
 };
 const running = new AsyncLocalStorage<Job>();
@@ -464,18 +465,21 @@ async function calibrateOnce(p: Project, q: RpcParams, id: string, start: () => 
   }
 }
 // `q` is the checked params of the method, without the project and the request ID: the worker and the provenance get all of
-// it. Only the host itself calls it with others.
+// it. Only the host itself calls it with others. `operationKey` is the name of the operation for `data.operation.cancel`.
 export async function dataRpc(
   p: Project,
   method: string,
   q: RpcParams,
   id: string = uid(),
   local = false,
+  operationKey?: string,
 ): Promise<RpcResult> {
   if (method.startsWith("data.operation.")) {
+    if (method.endsWith("cancel") && !q.id && !q.token) invalid("Name the operation to cancel by its id or its token");
     const queued = q.token && waiting.find(w => w.owner === p && w.token === q.token);
     if (queued) {
-      if (method.endsWith("cancel")) queued.cancelled = true;
+      // It has no ID yet, so a request with one means another operation.
+      if (method.endsWith("cancel") && !q.id) queued.cancelled = true;
       return { state: queued.cancelled ? "cancelled" : "queued", rows: 0 };
     }
     const job = jobs.get(p);
@@ -538,7 +542,7 @@ export async function dataRpc(
     return result;
   }
   if (!running.getStore() && !["table.describe", "dataset.get"].includes(method)) {
-    const start = () => track(p, () => dataRpc(p, method, q, id, local));
+    const start = () => track(p, () => dataRpc(p, method, q, id, local), operationKey);
     return method === "science.calibration.run" ? calibrateOnce(p, q, id, start) : start();
   }
   const d = source(p, q.source);

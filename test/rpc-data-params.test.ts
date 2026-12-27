@@ -577,12 +577,16 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   await check(ws, "dataset.relink", [["not from this computer", { source, file }, "UNAUTHORIZED"]]);
   await check(ws, "data.export", [["not from this computer", { source, dest: file + ".x" }, "UNAUTHORIZED"]]);
 
-  const operations: Outcome[] = [
-    ["the window", {}, "failed"],
-    ["no params", undefined, "failed"],
+  const named: Outcome[] = [
     ["the window, by token", { token: "mine" }, "failed"],
     ["the window, by ID", { id: "1" }, "failed"],
-    ["nulls", { id: null, token: null }, "failed"],
+    ["null for the other name", { id: null, token: "mine" }, "failed"],
+  ];
+  const unnamed = (later: unknown): Outcome[] => [
+    ["no name", {}, later],
+    ["no params", undefined, later],
+    ["nulls", { id: null, token: null }, later],
+    ["empty names", { id: "", token: "" }, later],
   ];
   const wrong = (later: unknown): Outcome[] => [
     ["a token in a list", { token: ["mine"] }, refused],
@@ -591,19 +595,26 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   ];
   await ipc.refused("dataset.verify", { source: { datasetId: "none" } });
   const state = (answer: RpcResult) => answer.state;
-  await check(ws, "data.operation.get", [...operations, ...wrong("failed")], state);
-  await check(ws, "data.operation.cancel", [...operations, ...wrong(refused)], state);
-  await check(ws, "comparison.cancel", [...operations, ...wrong(refused)], state);
+  await check(ws, "data.operation.get", [...named, ...unnamed("failed"), ...wrong("failed")], state);
+  for (const method of ["data.operation.cancel", "comparison.cancel"])
+    await check(ws, method, [...named, ...unnamed(refused), ...wrong(refused)], state);
 });
 
 test("data.operation.cancel and comparison.cancel: what they stop", async t => {
   const { ws, source, project } = await fixture(t);
+  /** Without a name, or with one of another operation, nothing is stopped. ID stands for the one of the operation. */
   const rows: [object | undefined, string][] = [
+    [{ token: "mine" }, "cancelled"],
+    [{ id: "ID" }, "cancelled"],
+    [{ id: "ID", token: "mine" }, "cancelled"],
+    [{ id: "ID", token: "" }, "cancelled"],
     [{ id: "another" }, "done"],
     [{ token: "another" }, "done"],
-    [{}, "cancelled"],
-    [undefined, "cancelled"],
-    [{ id: "", token: null }, "cancelled"],
+    [{ id: "another", token: "mine" }, "done"],
+    [{ id: "ID", token: "another" }, "done"],
+    [{}, "done"],
+    [undefined, "done"],
+    [{ id: "", token: null }, "done"],
     // Each of these would stop an operation that it does not name.
     [{ operationId: "another" }, "done"],
     [{ Token: "another" }, "done"],
@@ -611,12 +622,14 @@ test("data.operation.cancel and comparison.cancel: what they stop", async t => {
   ];
   for (const method of ["data.operation.cancel", "comparison.cancel"])
     for (const [params, expected] of rows) {
-      const running = ws.call("table.statistics", { source }).then(
+      const running = ws.call("table.statistics", { source, operationKey: "mine" }).then(
         () => "done",
         () => "cancelled",
       );
-      while ((await ws.call("data.operation.get")).state !== "running");
-      await ws.call(method, params).catch(() => {});
+      const { id, state } = await ws.call("data.operation.get");
+      assert.equal(state, "running");
+      const named = params && "id" in params && params.id === "ID" ? { ...params, id } : params;
+      await ws.call(method, named).catch(() => {});
       assert.equal(await running, expected, `${method} ${JSON.stringify(params)}`);
     }
   assert.equal(project.events.length, 4);

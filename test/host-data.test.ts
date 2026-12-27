@@ -132,7 +132,7 @@ test("dataset.*, table.describe, data.operation.*: the answers, and where the pr
     ]);
   }
   assert.deepEqual(await ws.call("data.operation.get"), { state: "idle" });
-  assert.deepEqual(await ipc.call("data.operation.cancel"), { state: "idle" });
+  assert.deepEqual(await ipc.call("data.operation.cancel", { token: "none" }), { state: "idle" });
   assert.deepEqual(await ws.call("dataset.verify", { source }), { ok: true });
   const done = await ws.call("data.operation.get");
   assert.deepEqual(done, { id: done.id, state: "done", rows: 0 });
@@ -302,7 +302,7 @@ async function calibrationHost(t: TestContext) {
     mock.mock.restore();
     syncBuiltinESMExports();
   });
-  const fit = { source, x: "x", y: "y", model: "linear" };
+  const fit = { source, x: "x", y: "y", model: "linear", operationKey: "fit" };
   return { ...host, fit, python, calculated: () => python.count };
 }
 /** Calls `act` once, when the next run is in the journal and before its fit starts. */
@@ -313,7 +313,7 @@ function onRunRequested(project: Project, act: () => void) {
     act();
   });
 }
-const cancel = (project: Project) => void dataRpc(project, "data.operation.cancel", {});
+const cancel = (project: Project) => void dataRpc(project, "data.operation.cancel", { token: "fit" });
 const execution = (project: Project) =>
   Object.fromEntries(project.summary().attempts.map(a => [a.id, [a.execution, a.freshness]]));
 const RUN = "science.calibration.run";

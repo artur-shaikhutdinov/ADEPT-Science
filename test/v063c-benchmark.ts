@@ -94,7 +94,7 @@ for (const size of process.argv.slice(2).map(Number)) {
     mark("corruption");
     const op = call("table.statistics", q);
     await new Promise(r => setTimeout(r, 100));
-    await call("data.operation.cancel", {});
+    await call("data.operation.cancel", { id: (await call("data.operation.get", {})).id });
     await assert.rejects(op);
     mark("cancel");
     console.log("PASS", size);

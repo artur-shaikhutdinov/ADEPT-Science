@@ -473,6 +473,8 @@ const tableView = {
   /** False: a text may start a formula in a spreadsheet. Null is refused: it counted as false. */
   safe: z.boolean({ error: "safe must be a boolean" }).optional(),
   bom: flag("bom"),
+  /** Names the operation for `data.operation.cancel`. The client picks a new one for each request. */
+  operationKey: optional(text("operationKey")),
   // Only for the window: no method reads them.
   hidden: z.unknown().optional(),
   more: z.unknown().optional(),
@@ -524,18 +526,23 @@ const tableColumns = z.custom<DatasetColumn[]>().superRefine((value, ctx) => {
 /** The token of an import. An unknown one has an answer of its own. */
 const uploadToken = text("token");
 
-/** An operation on the tables of a project. Without `id` and `token`, or if they are empty, the last one is meant. */
+/** An operation on the tables of a project. The answer is always about the last one, also if another one is named. */
 const operation = {
   projectId,
   id: optional(text("id")),
-  /** The `operationKey` of a comparison, or the token of an import. */
+  /** The `operationKey` of the request, or the token of an import. */
   token: optional(text("token")),
 };
 /**
- * Refuses a field that it does not know: without the misspelled name the request would stop an operation that the client
- * does not mean.
+ * Stops the operation only if it is the one that is named: another window, or a calibration, may have started one since the
+ * client looked. The answer is the state of the last operation, whether it was stopped or not.
  */
-const cancelOperation = returns<DataOperation>()({ params: z.strictObject(operation), errors: ["PROJECT_NOT_OPEN"] });
+const cancelOperation = returns<DataOperation>()({
+  params: z
+    .strictObject(operation)
+    .refine(({ id, token }) => id || token, { error: "Name the operation to cancel by its id or its token" }),
+  errors: ["PROJECT_NOT_OPEN"],
+});
 
 /** The file that an export writes. The host knows only the local client well enough to let it name one. */
 const outputFile = z
