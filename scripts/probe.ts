@@ -5,13 +5,14 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalize, deny, type HarnessName, type Wire } from "../src/harness.ts";
+import { appFile } from "../packages/contracts/src/index.ts";
 import { field } from "../packages/harness/src/json-field.ts";
 
 const name = process.argv[2] as HarnessName,
   output = process.argv[3];
 if (!["codex", "kimi"].includes(name) || !output) throw Error("probe.ts codex|kimi OUTPUT.json");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-turn-"));
-const localKimi = path.resolve(".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+const localKimi = appFile(".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
 const useNode = name === "kimi" && fs.existsSync(localKimi);
 const exe = useNode ? process.execPath : process.env[name === "codex" ? "ADEPT_CODEX" : "ADEPT_KIMI"] || name;
 const base = useNode ? [localKimi] : [];

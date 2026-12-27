@@ -11,6 +11,7 @@ import type {
   HarnessProfile,
   HarnessTransportKind,
 } from "../../contracts/src/index.ts";
+import { appFile } from "../../contracts/src/index.ts";
 import { harnessCommand } from "./transports/types.ts";
 
 export type ProbeEnv = {
@@ -109,9 +110,9 @@ export function resolveExecutable(
   const env = opts.env ?? process.env;
   const home = opts.homeDir ?? os.homedir();
 
-  // Special project-local Kimi CLI support under .tools/node_modules
+  // A Kimi CLI that a developer installed in the .tools folder of this repository.
   if (nameOrPath === "kimi") {
-    const localKimi = path.resolve(".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+    const localKimi = appFile(".tools/node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
     if (fs.existsSync(localKimi)) return localKimi;
   }
 

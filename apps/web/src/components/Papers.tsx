@@ -18,6 +18,8 @@ import {
 } from "../../../../packages/contracts/src/paper.ts";
 import "./papers.css";
 import { bindingStatus, manuscriptAction, manuscriptIssue } from "../lib/paperLabels.ts";
+import { startTexRun, TexCancelled } from "../lib/texRun.ts";
+import { PaperFolderExport } from "./PaperFolderExport.tsx";
 import { PdfReader } from "./PdfReader.tsx";
 import { PaperConflict } from "./PaperConflict.tsx";
 import { PaperLibrary } from "./PaperLibrary.tsx";
@@ -289,17 +291,20 @@ function PaperPdf({
   rpc,
   locale,
   dirty,
+  onCompiling,
 }: {
   v: any;
   rpc: RPC;
   locale: Locale;
   dirty: boolean;
   projectId: string;
+  onCompiling: (compiling: boolean) => void;
 }) {
   const t = useTranslate(locale);
   const [status, setStatus] = useState<any>(),
     [working, start] = useState(""),
     [failure, report] = useState(""),
+    [run, setRun] = useState<{ cancel: () => Promise<void> }>(),
     [pdf, setPdf] = useState<{ url: string; bytes: Uint8Array; revision: number; mode: string }>();
   useEffect(
     () => () => {
@@ -315,7 +320,13 @@ function PaperPdf({
         setStatus(await rpc("tex.status"));
         return;
       }
-      const result = await rpc("tex.compile", { ...meta(v), mode });
+      const compiling = startTexRun(
+        () => rpc("tex.cancel"),
+        () => rpc("tex.compile", { ...meta(v), mode }),
+      );
+      setRun(compiling);
+      onCompiling(true);
+      const result = await compiling.result;
       const bytes = Uint8Array.from(atob(result.pdf), x => x.charCodeAt(0));
       const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), n =>
         n.toString(16).padStart(2, "0"),
@@ -328,9 +339,11 @@ function PaperPdf({
         mode,
       });
     } catch (e: any) {
-      report(e.message);
+      report(e instanceof TexCancelled ? t("paper.pdfCancelled") : e.message);
     } finally {
       start("");
+      setRun(undefined);
+      if (mode !== "status") onCompiling(false);
     }
   }
   return (
@@ -357,8 +370,8 @@ function PaperPdf({
             </button>
           ))}
         {working === "status" && <span role="status">{t("paper.checking")}</span>}
-        {working && working !== "status" && (
-          <button onClick={() => rpc("tex.cancel").catch(e => report(e.message))}>{t("common.cancelOperation")}</button>
+        {run && (
+          <button onClick={() => run.cancel().catch(e => report(e.message))}>{t("common.cancelOperation")}</button>
         )}
         {failure && <span role="alert">{failure}</span>}
         {pdf && (
@@ -389,6 +402,8 @@ export function Editor({ desk: d }: { desk: any }) {
     [err, error] = useState(""),
     [busy, lock] = useState(false),
     [history, versions] = useState<any[]>([]);
+  const [previewing, setPreviewing] = useState(false);
+  const [exporting, setExporting] = useState<{ group: string; cancel: () => Promise<void> }>();
   const [merge, compare] = useState<React.ComponentProps<typeof PaperConflict>["snapshot"]>();
   const [generation, resetEditor] = useState(0);
   const layout = useRef<HTMLDivElement>(null);
@@ -605,6 +620,23 @@ export function Editor({ desk: d }: { desk: any }) {
       lock(false);
     }
   }
+  /** Saves the document with its data as a folder, which the user chooses in the main process. */
+  async function publish(group: string, includePdf: boolean) {
+    const save = () => (window as any).adeptDesktop.library(d.pid, "publish", { ...meta(v), mode: group, includePdf });
+    lock(true);
+    error("");
+    try {
+      const run = includePdf ? startTexRun(() => rpc("tex.cancel"), save) : undefined;
+      if (run) setExporting({ group, cancel: run.cancel });
+      const receipt = await (run?.result ?? save());
+      if (receipt) error(t("paper.published", { id: receipt.publicationId.slice(0, 12) }));
+    } catch (e: any) {
+      error(e instanceof TexCancelled ? t("paper.exportCancelled") : e.message);
+    } finally {
+      setExporting(undefined);
+      lock(false);
+    }
+  }
   async function reconcile(merged?: string) {
     lock(true);
     try {
@@ -678,37 +710,24 @@ export function Editor({ desk: d }: { desk: any }) {
           locale={d.locale}
           rpc={rpc}
           dirty={v.revision === 0 || text !== v.text || busy}
+          onCompiling={setPreviewing}
         />
         <details>
           <summary>{t("paper.downloadSource")}</summary>
           {["draft", "final"].map(group => (
             <div key={group} className="p-actions">
               {group === "draft" ? t("paper.draft") : t("paper.final")}
-              {(window as any).adeptDesktop?.library &&
-                [false, true].map(includePdf => (
-                  <button
-                    key={String(includePdf)}
-                    disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}
-                    onClick={async () => {
-                      lock(true);
-                      try {
-                        const receipt = await (window as any).adeptDesktop.library(d.pid, "publish", {
-                          ...meta(v),
-                          mode: group,
-                          includePdf,
-                        });
-                        if (receipt) error(t("paper.published", { id: receipt.publicationId.slice(0, 12) }));
-                      } catch (e: any) {
-                        error(e.message);
-                      } finally {
-                        lock(false);
-                      }
-                    }}
-                  >
-                    {t("paper.folder")}
-                    {includePdf ? " + PDF" : ""}
-                  </button>
-                ))}
+              {(window as any).adeptDesktop?.library && (
+                <PaperFolderExport
+                  t={t}
+                  disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}
+                  texBusy={previewing}
+                  cancel={
+                    exporting?.group === group ? () => void exporting.cancel().catch(e => error(e.message)) : undefined
+                  }
+                  publish={includePdf => void publish(group, includePdf)}
+                />
+              )}
               {["md", "tex", "bib"].map(format => (
                 <button
                   key={format}

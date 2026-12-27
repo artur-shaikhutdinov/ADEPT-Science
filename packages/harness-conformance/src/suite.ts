@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  builtFile,
   ServiceError,
   type ConformanceCheckResult,
   type ConformanceSuiteReport,
@@ -16,13 +17,7 @@ export function resolveMockAgentScript(kind: "acp" | "codex"): string {
   const mjsName = kind === "codex" ? "mock-codex-agent.mjs" : "mock-acp-agent.mjs";
   const tsName = kind === "codex" ? "mock-codex-agent.ts" : "mock-acp-agent.ts";
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.resolve(here, mjsName),
-    path.resolve(here, "../dist", mjsName),
-    path.resolve(here, "../../..", "dist", mjsName),
-    path.resolve(process.cwd(), "dist", mjsName),
-    path.resolve(here, tsName),
-  ];
+  const candidates = [builtFile(mjsName), path.resolve(here, tsName)];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }

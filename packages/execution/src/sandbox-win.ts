@@ -2,9 +2,11 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import {
+  appFile,
+  builtFile,
   digest,
+  runsFromSources,
   type SandboxControl,
   type SandboxDegradedControl,
   type SandboxGrant,
@@ -76,25 +78,18 @@ function findWinSandboxHelper(): string | null {
   const fromEnv = process.env.ADEPT_WIN_SANDBOX;
   if (fromEnv && fs.existsSync(fromEnv)) return path.resolve(fromEnv);
 
-  const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(here, "adept-win-sandbox.exe"),
-    path.resolve(here, "../dist/adept-win-sandbox.exe"),
-    path.resolve(here, "../native/win-sandbox/target/release/adept-win-sandbox.exe"),
-    path.resolve(process.cwd(), "dist/adept-win-sandbox.exe"),
-    path.resolve(process.cwd(), "packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe"),
+    builtFile("adept-win-sandbox.exe"),
+    appFile("packages/execution/native/win-sandbox/target/release/adept-win-sandbox.exe"),
   ];
+  // The result of `pnpm build:win-sandbox` can be newer than its copy in dist.
+  if (runsFromSources()) candidates.reverse();
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
 
   // Fallback: compile the tiny Win32 P/Invoke helper once using built-in Windows .NET csc.exe.
-  const csSourceCandidates = [
-    path.resolve(here, "../packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs"),
-    path.resolve(here, "../native/win-sandbox-cs/AdeptWinSandbox.cs"),
-    path.resolve(process.cwd(), "packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs"),
-  ];
-  const csSource = csSourceCandidates.find(c => fs.existsSync(c));
+  const csSource = appFile("packages/execution/native/win-sandbox-cs/AdeptWinSandbox.cs");
   const csc = path.join(
     process.env.SystemRoot || "C:\\Windows",
     "Microsoft.NET",
@@ -102,7 +97,7 @@ function findWinSandboxHelper(): string | null {
     "v4.0.30319",
     "csc.exe",
   );
-  if (!csSource || !fs.existsSync(csc)) return null;
+  if (!fs.existsSync(csSource) || !fs.existsSync(csc)) return null;
 
   const sourceBytes = fs.readFileSync(csSource);
   const hash = digest(sourceBytes).slice(0, 16);
@@ -113,6 +108,8 @@ function findWinSandboxHelper(): string | null {
 
   const tmpOut = compiled + "." + process.pid + ".tmp.exe";
   const res = spawnSync(csc, ["/nologo", "/optimize+", "/platform:x64", `/out:${tmpOut}`, csSource], {
+    // csc.exe looks for System.dll and its other references in the current folder first.
+    cwd: path.dirname(csc),
     encoding: "utf8",
     windowsHide: true,
     timeout: 30_000,

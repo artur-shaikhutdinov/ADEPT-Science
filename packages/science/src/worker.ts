@@ -6,8 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 import {
+  appFile,
   bindingId as defaultBindingId,
   ServiceError,
   type CalibrationFitResult,
@@ -26,14 +26,8 @@ import type { Project } from "../../storage/src/index.ts";
 const runExecFile = promisify(execFile);
 
 export function resolveScienceWorkerPath(): string {
-  const candidates = [
-    fileURLToPath(new URL("../python/science_worker.py", import.meta.url)),
-    fileURLToPath(new URL("../packages/science/python/science_worker.py", import.meta.url)),
-    path.resolve("packages/science/python/science_worker.py"),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
+  const file = appFile("packages/science/python/science_worker.py");
+  if (fs.existsSync(file)) return file;
   throw new ServiceError("SERVICE_ERROR", "Could not locate packages/science/python/science_worker.py");
 }
 
