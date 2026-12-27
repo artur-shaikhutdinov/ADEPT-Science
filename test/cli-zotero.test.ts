@@ -78,7 +78,7 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
     [["zotero.connect", { key }]],
   );
 
-  const usage = /^adept zotero status \| .*sync-receipt PROJECT PLAN_ID$/;
+  const usage = /^adept zotero status; .*\|sync-receipt PROJECT PLAN_ID$/;
   const wrong: [label: string, args: string[], message: RegExp][] = [
     ["no plan", ["sync-receipt", root], usage],
     ["no JSON", ["search", root], usage],

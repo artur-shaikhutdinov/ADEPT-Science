@@ -99,9 +99,9 @@ function numberArgs(cmd: string, args: string[]): Record<string, number | undefi
 const ZOTERO_USAGE = [
   "adept zotero status",
   "connect < KEY_FILE",
-  "search | collections | changes | material.list | pdf.list | pdf.import | sync-preview PROJECT JSON",
-  "sync-apply | sync-cancel | sync-receipt PROJECT PLAN_ID",
-].join(" | ");
+  "search|collections|changes|material.list|pdf.list|pdf.import|sync-preview PROJECT JSON",
+  "sync-apply|sync-cancel|sync-receipt PROJECT PLAN_ID",
+].join("; ");
 
 /** What `adept zotero` sends for a project. Undefined for the actions without one. */
 function zoteroRequest(cmd: string, [action, root, value]: string[]) {

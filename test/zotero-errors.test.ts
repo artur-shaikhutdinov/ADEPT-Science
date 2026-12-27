@@ -125,6 +125,14 @@ function library(t: TestContext) {
     const { planId } = await planned;
     return rpc("sync.apply", { planId, ...more }, `zotero-${planId}`);
   };
+  /** Another source. */
+  const add = (citationId: string) =>
+    paperRpc(
+      project,
+      "citation.create",
+      { citationId, expectedRevision: 0, source: { citeKey: citationId, title: citationId } },
+      `create-${citationId}`,
+    );
   /** Another revision of the source. */
   const edit = (title: string) =>
     paperRpc(
@@ -143,7 +151,7 @@ function library(t: TestContext) {
     return receipts.prepare("SELECT planId FROM sync_patch_checks").all().length;
   };
   const restart = () => (zotero.close(), (zotero = startZotero()));
-  return { remote, keys, zotero, rpc, preview, apply, edit, open, restart };
+  return { remote, keys, zotero, rpc, preview, apply, add, edit, open, restart };
 }
 type Library = ReturnType<typeof library>;
 type Row = [
@@ -220,6 +228,7 @@ const READS: Row[] = [
   ["Zotero does not take the request", "zotero.search", searchWith(400), "INVALID_REQUEST", "Zotero HTTP 400"],
   ["no such library", "zotero.search", searchWith(404), "SERVICE_ERROR", "Zotero HTTP 404"],
   ["a failure of Zotero", "zotero.search", searchWith(500), "SERVICE_ERROR", "Zotero HTTP 500"],
+  ["Zotero is overloaded", "zotero.search", searchWith(503), "SERVICE_ERROR", "Zotero HTTP 503"],
   ["too many requests", "zotero.search", searchWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero asked for a pause",
@@ -771,12 +780,25 @@ const NOT_YET: Row[] = [
       "TRANSPORT_ERROR",
       "The Zotero web service cannot be reached (ENOTFOUND)",
     ],
+    [
+      `no connection in time for the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, () => fetchFailed("UND_ERR_CONNECT_TIMEOUT")),
+      "TRANSPORT_ERROR",
+      "The Zotero web service cannot be reached (UND_ERR_CONNECT_TIMEOUT)",
+    ],
   ]),
 ];
 
 /** The failures after which the write may be in Zotero. */
 const UNCERTAIN: Row[] = [
-  ["a failure of Zotero", "zotero.sync.apply", writeWith(500), "ATTEMPT_UNCERTAIN", "Zotero HTTP 500"],
+  ...[500, 502, 503, 504].map((status): Row => [
+    `HTTP ${status}`,
+    "zotero.sync.apply",
+    writeWith(status),
+    "ATTEMPT_UNCERTAIN",
+    `Zotero HTTP ${status}`,
+  ]),
   ...["PATCH", "POST"].flatMap((method): Row[] => [
     [
       `the connection ends during the ${method}`,
@@ -1058,6 +1080,27 @@ test("Zotero: the key of a new record that has not arrived stays with its source
   l.edit("Newer");
   await l.apply(l.preview({ key: undefined }));
   assert.notEqual(l.remote.posted.at(-1)!.key, key);
+});
+
+test("Zotero: the key of a new record that has not arrived is not for another record", async t => {
+  const source = { key: undefined };
+  const collection = { kind: "collection", key: undefined, citationId: undefined, name: "C" };
+  const others: [lost: object, other: object][] = [
+    [source, { ...source, citationId: "other" }],
+    [source, { ...source, connection: { channel: "web", library: "groups/5" } }],
+    [collection, { ...collection, name: "D" }],
+    [collection, { ...collection, connection: { channel: "web", library: "groups/5" } }],
+  ];
+  for (const [lost, other] of others) {
+    const l = library(t);
+    l.add("other");
+    await receiptWhileMissing(l, await loseWrite(l, lost));
+    await l.apply(l.preview(other));
+    await l.apply(l.preview(lost));
+    const [key, another, again] = l.remote.posted.map(record => record.key);
+    assert.notEqual(another, key, JSON.stringify(other));
+    assert.equal(again, key, JSON.stringify(other));
+  }
 });
 
 test("Zotero: a change that is not there can be sent again, and one that may be there cannot", async t => {
