@@ -351,7 +351,8 @@ function AppInner() {
             projectTrusted={activeProject?.trusted}
             onInspectTrust={() => {
               setRightRailOpen(true);
-              setInspectorTab("diff");
+              navigation.selectTab("diff");
+              void commands.refreshWorkspace();
             }}
             onToggleLeftRail={() => {
               setLeftRailOpen(v => {
