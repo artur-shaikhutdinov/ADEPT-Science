@@ -154,7 +154,10 @@ export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly result?: ResultType<R>;
 };
 
-/** Codes that any method can fail with. `TRANSPORT_ERROR` comes from the client, not from the host. */
+/**
+ * Codes that any method can fail with. `TRANSPORT_ERROR` says that the host is lost or stopping. Only `zotero.*` has it for
+ * something else, and then with `ZoteroUnreachable` as `details`: the host is there, and Zotero does not answer.
+ */
 export const RPC_COMMON_ERRORS: readonly FailureCode[] = [
   "INVALID_REQUEST",
   "UNAUTHORIZED",
@@ -2715,8 +2718,9 @@ export const rpcMethods = {
   }),
   /**
    * Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. INVALID_REQUEST,
-   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written. After any other
-   * failure it may have been, so `zotero.sync.receipt` has to tell.
+   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written, and so does
+   * TRANSPORT_ERROR with `ZoteroUnreachable`. After any other failure it may have been, so `zotero.sync.receipt` has to tell:
+   * for the plan in the details of ATTEMPT_UNCERTAIN, which can be an earlier one that this plan has to wait for.
    */
   "zotero.sync.apply": returns<ZoteroSyncResult>()({
     localOnly: zoteroOnly,
@@ -2734,8 +2738,12 @@ export const rpcMethods = {
     params: z.strictObject({ ...zoteroPlan, requestId }),
     errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT"],
   }),
-  /** The outcome of a plan that the desktop app has applied, also if its answer was lost. Null if there is none. */
-  "zotero.sync.receipt": returns<ZoteroSyncResult | null>()({
+  /**
+   * The outcome of a plan that was applied with the request ID `zotero-` and its ID, also if the answer was lost. Null if
+   * there is none. `written: false` says that the write is not in Zotero. The host does not wait for it any more then, and
+   * the change can be sent again with a new plan.
+   */
+  "zotero.sync.receipt": returns<ZoteroSyncResult | { key: string; written: false } | null>()({
     localOnly: zoteroOnly,
     params: z.strictObject(zoteroPlan),
     errors: [...readsPaper, "REVIEW_CONFLICT", "REQUEST_ID_REUSED", ...asksZotero],

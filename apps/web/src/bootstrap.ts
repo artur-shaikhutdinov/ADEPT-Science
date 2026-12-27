@@ -15,8 +15,10 @@ declare global {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
-      /** Use `desktopLibrary` of `lib/desktopLibrary.ts`, which throws the failure. */
+      /** Use the functions of `lib/desktopLibrary.ts` for these three, which throw the failure. */
       library?: (projectId: string, action: string, params: object) => Promise<DesktopAnswer<any>>;
+      pickDataset?: (projectId: string) => Promise<DesktopAnswer<{ token: string; name: string } | null>>;
+      saveDataset?: (projectId: string, query: object) => Promise<DesktopAnswer>;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
       /** All approvals that wait now: the notifications of the others go. */

@@ -331,8 +331,11 @@ async function callLibrary(projectId: string, action: string, params: Record<str
 }
 /** What the window sends, which the host checks: an export, or the dataset whose file has moved. */
 type DatasetQuery = Omit<RpcParamsOf<"data.export">, "projectId" | "dest"> & { relink?: boolean };
-ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: DatasetQuery) => {
+ipcMain.handle("desktop:dataset", (event, projectId: string, q?: DatasetQuery) => {
   assertTrustedSender(event, "picker");
+  return answerOf(() => callDataset(projectId, q));
+});
+async function callDataset(projectId: string, q?: DatasetQuery) {
   if (q && !q.relink) {
     const { filePath, canceled } = await dialog.showSaveDialog(win!, { defaultPath: "observations.csv" });
     if (canceled || !filePath) return null;
@@ -348,7 +351,7 @@ ipcMain.handle("desktop:dataset", async (event, projectId: string, q?: DatasetQu
     return withLocalHostIpc(client => client.request("dataset.relink", { source: q.source, file }, { projectId }));
   const result = await withLocalHostIpc(client => client.request("dataset.import.begin", { file }, { projectId }));
   return { ...result, name: path.basename(file) };
-});
+}
 ipcMain.handle("desktop:pick-project", async event => {
   assertTrustedSender(event, "picker");
   const res = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });

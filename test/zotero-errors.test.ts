@@ -4,6 +4,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -12,7 +14,7 @@ import { paperRpc } from "../apps/server/src/paper.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
 import { answerOf } from "../apps/desktop/src/desktop-answer.ts";
 import { desktopLibrary } from "../apps/web/src/lib/desktopLibrary.ts";
-import { nothingWritten } from "../apps/web/src/lib/zoteroBatch.ts";
+import { nothingWritten, planToCheck } from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import {
   failureOf,
@@ -32,6 +34,33 @@ const PLAN = "00000000-0000-4000-8000-000000000000";
 const SECRET = "s3cretWeb".repeat(3);
 const DESKTOP_SECRET = "s3cretDesktop".repeat(2);
 
+/** What `fetch` throws, as Node makes it. The test with a real connection below has the same errors. */
+const fetchFailed = (code: string, more: object = {}) =>
+  new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code, ...more }) });
+/** Nobody listens at the address. `localhost` has two of them, and then `fetch` has an error for each. */
+const refused = () => {
+  const one = (address: string) =>
+    Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED", syscall: "connect", address });
+  const cause = Object.assign(new AggregateError([one("::1"), one("127.0.0.1")]), { code: "ECONNREFUSED" });
+  return new TypeError("fetch failed", { cause });
+};
+const unknownName = () => fetchFailed("ENOTFOUND", { syscall: "getaddrinfo" });
+/** The connection was there and has ended. */
+const reset = () => fetchFailed("ECONNRESET", { syscall: "read" });
+const timeLimit = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+/** The answer has begun and ends early. */
+const cutShort = () => {
+  const cut = new ReadableStream({
+    pull: controller =>
+      controller.error(
+        new TypeError("terminated", {
+          cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+        }),
+      ),
+  });
+  return new Response(cut, { headers: { "Last-Modified-Version": "7" } });
+};
+
 /** A project with the source `s`, and a Zotero with the record KEY. A row changes what this Zotero answers. */
 function library(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-zotero-errors-"));
@@ -39,26 +68,33 @@ function library(t: TestContext) {
   const remote = {
     /** The status of the answers, by the method of the request. */
     status: { GET: 200, PATCH: 204, POST: 200 } as Record<string, number>,
-    /** Instead of an answer: the connection is lost. */
-    lost: "",
+    /** Instead of an answer, by the method of the request: `fetch` fails. `status` and `authorize` are for the desktop. */
+    lost: {} as Record<string, (() => Error) | undefined>,
     server: "S" as string | null,
     version: 7,
     data: { itemType: "journalArticle", title: "Z", DOI: "10.0000/z" } as Record<string, unknown>,
     /** The answer to a new record. */
     created: (sent: { key: string }): object => ({ successful: { 0: { key: sent.key, version: 8 } } }),
+    /** The new records that Zotero was asked for. */
+    posted: [] as { key: string }[],
     /** The answers to other routes. */
     routes: [] as [route: RegExp, answer: () => Response][],
   };
-  const http: typeof fetch = async (input, init) => {
+  const stand: typeof fetch = async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     if (url.endsWith("/api/")) {
-      if (remote.lost === "status") throw new TypeError("fetch failed");
+      if (remote.lost.status) throw remote.lost.status();
       const headers = { "Zotero-API-Version": "3", ...(remote.server ? { "Zotero-Server-ID": remote.server } : {}) };
       return new Response("", { headers });
     }
-    if (url.endsWith("/local/authorize")) return Response.json({ key: DESKTOP_SECRET, remember: true });
-    if (remote.lost === method) throw new TypeError("fetch failed");
+    if (url.endsWith("/local/authorize")) {
+      if (remote.lost.authorize) throw remote.lost.authorize();
+      return Response.json({ key: DESKTOP_SECRET, remember: true });
+    }
+    if (url.endsWith("/keys/current") && !remote.lost.GET) return Response.json({ userID: 1, access: {} });
+    if (method === "POST") remote.posted.push(JSON.parse(String(init!.body))[0]);
+    if (remote.lost[method]) throw remote.lost[method]();
     const status = remote.status[method];
     if (status >= 300) return new Response(null, { status });
     const special = remote.routes.find(([route]) => route.test(url));
@@ -68,7 +104,8 @@ function library(t: TestContext) {
     return Response.json({ key: KEY, version: remote.version, data: remote.data });
   };
   const keys = new InMemoryKeychainBackend();
-  const zotero = new Zotero(keys, http);
+  const startZotero = () => new Zotero(keys, stand, path.join(dir, "host.sqlite"));
+  let zotero = startZotero();
   t.after(() => {
     zotero.close();
     project.close();
@@ -79,12 +116,23 @@ function library(t: TestContext) {
   paperRpc(project, "citation.create", { citationId: "s", expectedRevision: 0, source }, "create");
   const rpc = (method: string, params: object, requestId?: string) =>
     zotero.rpc(project, `zotero.${method}`, params, requestId);
-  const preview = (more: object = {}) =>
-    rpc("sync.preview", { connection: WEB, citationId: "s", direction: "send", key: KEY, ...more });
+  /** A field that is undefined in `more` is left out, as in a request. */
+  const preview = (more: object = {}) => {
+    const params = { connection: WEB, citationId: "s", direction: "send", key: KEY, ...more };
+    return rpc("sync.preview", JSON.parse(JSON.stringify(params)));
+  };
   const apply = async (planned: Promise<{ planId: string }>, more: object = { resolveConflicts: true }) => {
     const { planId } = await planned;
     return rpc("sync.apply", { planId, ...more }, `zotero-${planId}`);
   };
+  /** Another source. */
+  const add = (citationId: string) =>
+    paperRpc(
+      project,
+      "citation.create",
+      { citationId, expectedRevision: 0, source: { citeKey: citationId, title: citationId } },
+      `create-${citationId}`,
+    );
   /** Another revision of the source. */
   const edit = (title: string) =>
     paperRpc(
@@ -102,7 +150,8 @@ function library(t: TestContext) {
     const { receipts } = zotero as unknown as { receipts: DatabaseSync };
     return receipts.prepare("SELECT planId FROM sync_patch_checks").all().length;
   };
-  return { remote, keys, zotero, rpc, preview, apply, edit, open };
+  const restart = () => (zotero.close(), (zotero = startZotero()));
+  return { remote, keys, zotero, rpc, preview, apply, add, edit, open, restart };
 }
 type Library = ReturnType<typeof library>;
 type Row = [
@@ -120,6 +169,11 @@ const searchWith = (status: number) => (l: Library) => {
   l.remote.status.GET = status;
   return search(l);
 };
+/** A search that does not get an answer. */
+const searchLost = (error: () => Error) => (l: Library) => {
+  l.remote.lost.GET = error;
+  return search(l);
+};
 /** Sends the source to Zotero, which answers the write with `status`. */
 const writeWith =
   (status: number, more: object = {}) =>
@@ -128,6 +182,12 @@ const writeWith =
     l.remote.status.PATCH = l.remote.status.POST = status;
     return l.apply(planned);
   };
+/** Sends the source to Zotero, whose answer to the write does not come. */
+const writeLost = (method: string, error: () => Error) => async (l: Library) => {
+  const planned = await l.preview(method === "POST" ? { key: undefined } : {});
+  l.remote.lost[method] = error;
+  return l.apply(planned);
+};
 const note = { kind: "note", parent: "PARENT23", expectedVersion: 7, server: "web" };
 const noteData = { itemType: "note", parentItem: "PARENT23", note: "N" };
 const pdf = {
@@ -168,6 +228,7 @@ const READS: Row[] = [
   ["Zotero does not take the request", "zotero.search", searchWith(400), "INVALID_REQUEST", "Zotero HTTP 400"],
   ["no such library", "zotero.search", searchWith(404), "SERVICE_ERROR", "Zotero HTTP 404"],
   ["a failure of Zotero", "zotero.search", searchWith(500), "SERVICE_ERROR", "Zotero HTTP 500"],
+  ["Zotero is overloaded", "zotero.search", searchWith(503), "SERVICE_ERROR", "Zotero HTTP 503"],
   ["too many requests", "zotero.search", searchWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero asked for a pause",
@@ -183,7 +244,64 @@ const READS: Row[] = [
   [
     "no Zotero on this computer",
     "zotero.search",
-    l => ((l.remote.lost = "status"), search(l, DESKTOP)),
+    l => ((l.remote.lost.status = refused), search(l, DESKTOP)),
+    "TRANSPORT_ERROR",
+    "Zotero Desktop is not running or cannot be reached (ECONNREFUSED)",
+  ],
+  [
+    "no Zotero on this computer",
+    "zotero.status",
+    l => ((l.remote.lost.status = refused), l.zotero.status()),
+    "TRANSPORT_ERROR",
+    "Zotero Desktop is not running or cannot be reached (ECONNREFUSED)",
+  ],
+  [
+    "no internet",
+    "zotero.search",
+    searchLost(unknownName),
+    "TRANSPORT_ERROR",
+    "The Zotero web service cannot be reached (ENOTFOUND)",
+  ],
+  [
+    "no internet",
+    "zotero.connect",
+    l => ((l.remote.lost.GET = unknownName), l.zotero.connect(SECRET)),
+    "TRANSPORT_ERROR",
+    "The Zotero web service cannot be reached (ENOTFOUND)",
+  ],
+  [
+    "the connection ends",
+    "zotero.search",
+    searchLost(reset),
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (ECONNRESET)",
+  ],
+  [
+    "no answer in time",
+    "zotero.search",
+    searchLost(timeLimit),
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (TimeoutError)",
+  ],
+  [
+    "an answer that ends early",
+    "zotero.search",
+    l => (l.remote.routes.push([/items/, cutShort]), search(l)),
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (UND_ERR_SOCKET)",
+  ],
+  [
+    "an answer that ends early",
+    "zotero.changes",
+    l => (l.remote.routes.push(versions(cutShort)), l.rpc("changes", { connection: WEB })),
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (UND_ERR_SOCKET)",
+  ],
+  // An answer, though not one of Zotero: `fetch` has no code for it.
+  [
+    "a redirect",
+    "zotero.search",
+    searchLost(() => new TypeError("fetch failed", { cause: new Error("unexpected redirect") })),
     "SERVICE_ERROR",
     "fetch failed",
   ],
@@ -288,6 +406,22 @@ const READS: Row[] = [
     importPdf({}, () => new Response(null, { status: 404 })),
     "SERVICE_ERROR",
     "PDF download failed",
+  ],
+  [
+    "a PDF whose server is not there",
+    "zotero.pdf.import",
+    importPdf({}, () => {
+      throw unknownName();
+    }),
+    "TRANSPORT_ERROR",
+    "The Zotero web service cannot be reached (ENOTFOUND)",
+  ],
+  [
+    "a PDF that ends early",
+    "zotero.pdf.import",
+    importPdf({}, cutShort),
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (UND_ERR_SOCKET)",
   ],
   [
     "a PDF that is not a file of this computer",
@@ -544,6 +678,20 @@ const REFUSED: Row[] = [
   ["the key is not valid any more", "zotero.sync.apply", writeWith(401), "UNAUTHORIZED", "Zotero HTTP 401"],
   ["the key may only read", "zotero.sync.apply", writeWith(403), "UNAUTHORIZED", "Zotero HTTP 403"],
   ["the record has another version", "zotero.sync.apply", writeWith(412), "REVIEW_CONFLICT", "Zotero HTTP 412"],
+  [
+    "the record has gone",
+    "zotero.sync.apply",
+    writeWith(404),
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
+  ],
+  [
+    "the library has gone",
+    "zotero.sync.apply",
+    writeWith(404, { key: undefined }),
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
+  ],
   ["too many requests", "zotero.sync.apply", writeWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero does not take the new record",
@@ -557,21 +705,144 @@ const REFUSED: Row[] = [
   ],
 ];
 
-/** The failures after which the write may be in Zotero. */
-const UNCERTAIN: Row[] = [
-  ["a failure of Zotero", "zotero.sync.apply", writeWith(500), "ATTEMPT_UNCERTAIN", "Zotero HTTP 500"],
-  ["an unknown answer", "zotero.sync.apply", writeWith(404), "ATTEMPT_UNCERTAIN", "Zotero HTTP 404"],
-  ...["PATCH", "POST"].map((lost): Row => [
-    `the connection ends during the ${lost}`,
+/**
+ * The failures while the host reads from Zotero before it writes, or has no connection for the write. Nothing is written,
+ * in the project or in Zotero.
+ */
+const NOT_YET: Row[] = [
+  ...(["send", "import"] as const).map((direction): Row => [
+    `Zotero has been closed since the preview: ${direction}`,
     "zotero.sync.apply",
     async l => {
-      const planned = await l.preview(lost === "POST" ? { key: undefined } : {});
-      l.remote.lost = lost;
+      const planned = await l.preview({ connection: DESKTOP, direction });
+      l.remote.lost.status = refused;
+      return l.apply(planned);
+    },
+    "TRANSPORT_ERROR",
+    "Zotero Desktop is not running or cannot be reached (ECONNREFUSED)",
+  ]),
+  [
+    "nobody has answered the question of Zotero in time",
+    "zotero.sync.apply",
+    async l => {
+      const planned = await l.preview({ connection: DESKTOP });
+      l.remote.lost.authorize = timeLimit;
+      return l.apply(planned);
+    },
+    "TRANSPORT_ERROR",
+    "Zotero Desktop did not answer (TimeoutError)",
+  ],
+  [
+    "the connection ends while the record is read again",
+    "zotero.sync.apply",
+    async l => {
+      const planned = await l.preview({ direction: "import" });
+      l.remote.lost.GET = reset;
+      return l.apply(planned);
+    },
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (ECONNRESET)",
+  ],
+  [
+    "the record ends early when it is read again",
+    "zotero.sync.apply",
+    async l => {
+      const planned = await l.preview({ direction: "import" });
+      l.remote.routes.push([/items/, cutShort]);
+      return l.apply(planned);
+    },
+    "TRANSPORT_ERROR",
+    "The Zotero web service did not answer (UND_ERR_SOCKET)",
+  ],
+  [
+    "the record has gone since the preview",
+    "zotero.sync.apply",
+    async l => {
+      const planned = await l.preview({ direction: "import" });
+      l.remote.status.GET = 404;
+      return l.apply(planned);
+    },
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
+  ],
+  ...["PATCH", "POST"].flatMap((method): Row[] => [
+    [
+      `no connection for the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, refused),
+      "TRANSPORT_ERROR",
+      "The Zotero web service cannot be reached (ECONNREFUSED)",
+    ],
+    [
+      `the name is unknown for the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, unknownName),
+      "TRANSPORT_ERROR",
+      "The Zotero web service cannot be reached (ENOTFOUND)",
+    ],
+    [
+      `no connection in time for the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, () => fetchFailed("UND_ERR_CONNECT_TIMEOUT")),
+      "TRANSPORT_ERROR",
+      "The Zotero web service cannot be reached (UND_ERR_CONNECT_TIMEOUT)",
+    ],
+  ]),
+];
+
+/** The failures after which the write may be in Zotero. */
+const UNCERTAIN: Row[] = [
+  ...[500, 502, 503, 504].map((status): Row => [
+    `HTTP ${status}`,
+    "zotero.sync.apply",
+    writeWith(status),
+    "ATTEMPT_UNCERTAIN",
+    `Zotero HTTP ${status}`,
+  ]),
+  ...["PATCH", "POST"].flatMap((method): Row[] => [
+    [
+      `the connection ends during the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, reset),
+      "ATTEMPT_UNCERTAIN",
+      "The Zotero web service did not answer (ECONNRESET)",
+    ],
+    [
+      `no answer to the ${method} in time`,
+      "zotero.sync.apply",
+      writeLost(method, timeLimit),
+      "ATTEMPT_UNCERTAIN",
+      "The Zotero web service did not answer (TimeoutError)",
+    ],
+    [
+      `an unknown error during the ${method}`,
+      "zotero.sync.apply",
+      writeLost(method, () => new TypeError("fetch failed")),
+      "ATTEMPT_UNCERTAIN",
+      "fetch failed",
+    ],
+  ]),
+  [
+    "one of the two addresses has taken the connection",
+    "zotero.sync.apply",
+    writeLost("PATCH", () => {
+      const [first, second] = [refused().cause as AggregateError, reset().cause];
+      return new TypeError("fetch failed", { cause: new AggregateError([first.errors[0], second]) });
+    }),
+    "ATTEMPT_UNCERTAIN",
+    "The Zotero web service did not answer (ECONNREFUSED)",
+  ],
+  [
+    "the answer to a new record ends early",
+    "zotero.sync.apply",
+    async l => {
+      const planned = await l.preview({ key: undefined });
+      l.remote.routes.push([/items$/, cutShort]);
       return l.apply(planned);
     },
     "ATTEMPT_UNCERTAIN",
-    "fetch failed",
-  ]),
+    "The Zotero web service did not answer (UND_ERR_SOCKET)",
+  ],
   [
     "a new record without a word about it",
     "zotero.sync.apply",
@@ -642,8 +913,9 @@ const OTHERS: Row[] = [
     "zotero.sync.receipt",
     async l => {
       const planned = await l.preview();
-      l.remote.lost = "PATCH";
+      l.remote.lost.PATCH = reset;
       await l.apply(planned).catch(() => {});
+      l.remote.version = 8;
       return l.rpc("sync.receipt", { planId: planned.planId });
     },
     "REVIEW_CONFLICT",
@@ -654,7 +926,7 @@ const OTHERS: Row[] = [
     "zotero.sync.receipt",
     async l => {
       const planned = await l.preview({ connection: DESKTOP });
-      l.remote.lost = "PATCH";
+      l.remote.lost.PATCH = reset;
       await l.apply(planned).catch(() => {});
       l.remote.server = "T";
       return l.rpc("sync.receipt", { planId: planned.planId });
@@ -672,6 +944,11 @@ async function check(t: TestContext, [label, method, run, code, message]: Row) {
     (error: unknown) => failureOf(error),
   );
   assert.deepEqual([failure.code, failure.message], [code, message], `${method}: ${label}`);
+  if (code === "TRANSPORT_ERROR") {
+    // Without these details the client would think that the host is lost.
+    const [zotero, sent] = [message.includes("Desktop") ? "desktop" : "web", message.includes("did not answer")];
+    assert.deepEqual(failure.details, { zotero, sent }, label);
+  }
   const declared: string[] = [...RPC_COMMON_ERRORS, ...rpcMethods[method].errors];
   assert.ok(declared.includes(code), `${method} does not declare ${code}`);
   assert.doesNotMatch(JSON.stringify(failure), /s3cret/, label);
@@ -691,12 +968,219 @@ test("Zotero: what fails before anything is written", async t => {
   for (const row of REFUSED) assert.deepEqual(await check(t, row), { open: 0, certain: true }, row[0]);
 });
 
+test("Zotero: what fails before the write is sent", async t => {
+  for (const row of NOT_YET) assert.deepEqual(await check(t, row), { open: 0, certain: true }, row[0]);
+});
+
 test("Zotero: what fails when the write may have been made", async t => {
   for (const row of UNCERTAIN) assert.deepEqual(await check(t, row), { open: 1, certain: false }, row[0]);
 });
 
 test("Zotero: request IDs, cancelled plans and receipts", async t => {
   for (const row of OTHERS) await check(t, row);
+});
+
+/** A Zotero on this computer that ends each request as `answer` says, asked with the `fetch` of Node. */
+async function realZotero(t: TestContext, answer: http.RequestListener) {
+  const l = library(t);
+  const server = http.createServer(answer);
+  await new Promise<void>(resolve => server.listen(0, "localhost", resolve));
+  const { port } = server.address() as AddressInfo;
+  const stop = () => new Promise<void>(resolve => (server.close(() => resolve()), server.closeAllConnections()));
+  t.after(() => stop().catch(() => {}));
+  const stand = (l.zotero as unknown as { http: typeof fetch }).http;
+  /** From now on the requests with this method go over a connection. */
+  const connect = (method: string) =>
+    Object.assign(l.zotero, {
+      http: ((input, init) =>
+        (init?.method ?? "GET") === method
+          ? fetch(`http://localhost:${port}/`, init)
+          : stand(input, init)) satisfies typeof fetch,
+    });
+  return { ...l, connect, stop };
+}
+
+/** Loses the answer to a write, and gives its plan. */
+async function loseWrite(l: Library, more: object = {}) {
+  const { planId } = await l.preview(more);
+  l.remote.lost = { PATCH: reset, POST: reset };
+  const failure = failureOf(await l.apply(Promise.resolve({ planId })).catch((error: unknown) => error));
+  l.remote.lost = {};
+  assert.deepEqual([failure.code, (failure.details as { planId: string }).planId], ["ATTEMPT_UNCERTAIN", planId]);
+  return planId;
+}
+const codeOf = async (work: Promise<unknown>) =>
+  work.then(
+    () => "ok",
+    (error: unknown) => failureOf(error).code,
+  );
+/** Asks for the receipt of a write whose record is not in Zotero, or is there again afterwards. */
+async function receiptWhileMissing(l: Library, planId: string) {
+  l.remote.status.GET = 404;
+  const receipt = await l.rpc("sync.receipt", { planId });
+  l.remote.status.GET = 200;
+  return receipt;
+}
+
+test("Zotero: a new record that has not arrived can be sent again, with the same key", async t => {
+  const collection = { kind: "collection", key: undefined, citationId: undefined, name: "C" };
+  const newNote = { kind: "note", parent: "PARENT23", key: undefined, text: "N" };
+  for (const more of [{ key: undefined }, newNote, collection]) {
+    const l = library(t);
+    const planId = await loseWrite(l, more);
+    const [{ key }] = l.remote.posted;
+    assert.equal(l.open(), 1);
+    assert.deepEqual(await receiptWhileMissing(l, planId), { key, written: false });
+    assert.equal(l.open(), 0, "the host does not wait any more");
+    assert.equal(await l.rpc("sync.receipt", { planId }), null);
+
+    // Zotero refuses the next write, or does not get it. The first one may still arrive, also after a restart.
+    l.remote.status.POST = 403;
+    assert.equal(await codeOf(l.apply(l.preview(more))), "UNAUTHORIZED");
+    l.restart();
+    l.remote.lost.POST = refused;
+    assert.equal(await codeOf(l.apply(l.preview(more))), "TRANSPORT_ERROR");
+    l.remote.lost = {};
+    l.remote.status.POST = 200;
+    // It has arrived. Zotero does not make a second record with this key.
+    const { created } = l.remote;
+    l.remote.created = () => ({ successful: {}, failed: { 0: { code: 412, message: "Modified" } } });
+    const there = failureOf(await l.apply(l.preview(more)).catch((error: unknown) => error));
+    assert.deepEqual(
+      [there.code, there.message],
+      ["REVIEW_CONFLICT", `Zotero already has this record. Select it: ${key}`],
+    );
+    assert.equal(l.open(), 0);
+    // Or it never has.
+    l.remote.created = created;
+    assert.equal((await l.apply(l.preview(more))).key, key);
+    assert.deepEqual(
+      l.remote.posted.map(record => record.key),
+      Array(5).fill(key),
+    );
+  }
+});
+
+test("Zotero: the key of a new record that has not arrived stays with its source, and is used once", async t => {
+  const l = library(t);
+  await receiptWhileMissing(l, await loseWrite(l, { key: undefined }));
+  // Another record is no matter of this key.
+  await l.apply(l.preview({ kind: "collection", key: undefined, citationId: undefined, name: "C" }));
+  l.edit("New");
+  const again = await loseWrite(l, { key: undefined });
+  const [key, other, second] = l.remote.posted.map(record => record.key);
+  assert.notEqual(other, key);
+  assert.equal(second, key);
+  // The answer was lost once more, but the record is there now.
+  l.remote.routes.push([
+    new RegExp(`/items/${key}$`),
+    () => Response.json({ key, version: 9, data: l.remote.posted[2] }),
+  ]);
+  assert.deepEqual(await l.rpc("sync.receipt", { planId: again }), { key, version: 9, reconciled: true });
+  l.edit("Newer");
+  await l.apply(l.preview({ key: undefined }));
+  assert.notEqual(l.remote.posted.at(-1)!.key, key);
+});
+
+test("Zotero: the key of a new record that has not arrived is not for another record", async t => {
+  const source = { key: undefined };
+  const collection = { kind: "collection", key: undefined, citationId: undefined, name: "C" };
+  const others: [lost: object, other: object][] = [
+    [source, { ...source, citationId: "other" }],
+    [source, { ...source, connection: { channel: "web", library: "groups/5" } }],
+    [collection, { ...collection, name: "D" }],
+    [collection, { ...collection, connection: { channel: "web", library: "groups/5" } }],
+  ];
+  for (const [lost, other] of others) {
+    const l = library(t);
+    l.add("other");
+    await receiptWhileMissing(l, await loseWrite(l, lost));
+    await l.apply(l.preview(other));
+    await l.apply(l.preview(lost));
+    const [key, another, again] = l.remote.posted.map(record => record.key);
+    assert.notEqual(another, key, JSON.stringify(other));
+    assert.equal(again, key, JSON.stringify(other));
+  }
+});
+
+test("Zotero: a change that is not there can be sent again, and one that may be there cannot", async t => {
+  const lost = async () => {
+    const l = library(t);
+    return { ...l, planId: await loseWrite(l) };
+  };
+  // The record is as it was before the write.
+  let l = await lost();
+  assert.deepEqual(await l.rpc("sync.receipt", { planId: l.planId }), { key: KEY, written: false });
+  assert.equal(l.open(), 0);
+  assert.equal((await l.apply(l.preview())).key, KEY);
+  assert.equal(await codeOf(l.preview()), "REVIEW_CONFLICT", "the revision is sent now");
+
+  // The record has been deleted. A new one gets a new key.
+  l = await lost();
+  assert.deepEqual(await receiptWhileMissing(l, l.planId), { key: KEY, written: false });
+  assert.equal(l.open(), 0);
+  await l.apply(l.preview({ key: undefined }));
+  assert.notEqual(l.remote.posted[0].key, KEY);
+
+  // The write may be there: the record has another version, or the fields that were sent, or it cannot be read.
+  const changes: ((l: Library) => void)[] = [
+    ({ remote }) => (remote.version = 8),
+    ({ remote }) => (remote.data = { itemType: "journalArticle", title: "Source", DOI: "10.0000/s" }),
+    ({ remote }) => (remote.status.GET = 500),
+    ({ remote }) => (remote.status.GET = 403),
+    ({ remote }) => (remote.lost.GET = refused),
+    ({ remote }) => remote.routes.push([/items/, () => Response.json({})]),
+  ];
+  for (const change of changes) {
+    l = await lost();
+    change(l);
+    assert.notEqual(await codeOf(l.rpc("sync.receipt", { planId: l.planId })), "ok", String(change));
+    assert.equal(l.open(), 1, String(change));
+  }
+});
+
+test("Zotero: a source with an open write names the plan whose receipt has to be checked", async t => {
+  const l = library(t);
+  const other = await l.preview();
+  const planId = await loseWrite(l);
+  for (const work of [() => l.preview(), () => l.apply(Promise.resolve(other))]) {
+    const failure = failureOf(await work().catch((error: unknown) => error));
+    assert.equal(planToCheck(new ClientRpcError(failure)), planId);
+    assert.equal(nothingWritten(new ClientRpcError(failure)), false);
+  }
+  assert.equal(l.open(), 1);
+  // The other plan is still there, and goes on after the receipt.
+  await l.rpc("sync.receipt", { planId });
+  assert.equal((await l.apply(Promise.resolve(other))).key, KEY);
+});
+
+test("Zotero: how a real connection fails, and what that says about a write", async t => {
+  // A write waits 15 seconds for its answer.
+  const { timeout } = AbortSignal;
+  t.mock.method(AbortSignal, "timeout", () => timeout.call(AbortSignal, 300));
+  /** Loses a read and a write in this way. */
+  const lose = async (answer: http.RequestListener | null) => {
+    const l = await realZotero(t, answer ?? (() => {}));
+    if (!answer) await l.stop();
+    const planned = await l.preview({ key: undefined });
+    l.connect("GET");
+    const read = failureOf(await search(l).catch((error: unknown) => error));
+    l.connect("POST");
+    const write = failureOf(await l.apply(planned).catch((error: unknown) => error));
+    return [read.code, read.message, write.code, write.message, l.open()];
+  };
+  const web = "The Zotero web service";
+  /** The outcomes if the read and the write fail in the same way, and the write may be in Zotero. */
+  const uncertain = (message: string) => ["TRANSPORT_ERROR", message, "ATTEMPT_UNCERTAIN", message, 1];
+  const away = `${web} cannot be reached (ECONNREFUSED)`;
+  assert.deepEqual(await lose(null), ["TRANSPORT_ERROR", away, "TRANSPORT_ERROR", away, 0]);
+  assert.deepEqual(await lose(req => req.socket.destroy()), uncertain(`${web} did not answer (UND_ERR_SOCKET)`));
+  assert.deepEqual(await lose(() => {}), uncertain(`${web} did not answer (TimeoutError)`));
+  const half: http.RequestListener = (req, res) => {
+    res.writeHead(200, { "Content-Length": 100 });
+    res.write("[", () => req.socket.destroy());
+  };
+  assert.deepEqual(await lose(half), uncertain(`${web} did not answer (UND_ERR_SOCKET)`));
 });
 
 test("the desktop app gives the window the code and the details of a failure, and a good answer as it is", async t => {

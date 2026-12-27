@@ -368,6 +368,28 @@ export type UnsafeStart = {
 };
 
 /**
+ * `details` of INVALID_REQUEST for a file that the user has chosen: a new one has the name of a file that is there, or the
+ * file for a dataset has other contents than the dataset. `file` is its name without the folder.
+ */
+export type FileProblem = { fileProblem: "exists" | "contents"; file: string };
+
+/**
+ * `details` of a failure because Zotero gives no answer: not the Zotero of this computer, or not its web service. With
+ * TRANSPORT_ERROR it tells Zotero from the host. Without these details that code means that the host itself is lost.
+ */
+export type ZoteroUnreachable = {
+  zotero: "desktop" | "web";
+  /** False if there was no connection, so that Zotero cannot have got the request. */
+  sent: boolean;
+};
+
+/**
+ * `details` of ATTEMPT_UNCERTAIN from `zotero.*`: the plan whose receipt has to be checked. It can be another one than the
+ * plan of the request. That one has written nothing then.
+ */
+export type ZoteroUncertain = Partial<ZoteroUnreachable> & { planId: string };
+
+/**
  * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
  * keeps only its message, so a failure goes as a value, with its code and details.
  */

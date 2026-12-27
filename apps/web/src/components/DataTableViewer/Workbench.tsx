@@ -1,15 +1,13 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
 import { translate, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
-import { exportErrorText } from "../../lib/exportError.ts";
+import { dataError } from "../../lib/dataError.ts";
+import { pickDataset, saveDataset } from "../../lib/desktopLibrary.ts";
 import { NamedOperation } from "../../lib/namedOperation.ts";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
-const desktop = () => (window as any).adeptDesktop;
-/** The user can act on a data file that is not linked, so that failure is translated. */
-const errorText = (e, t: Translate): string =>
-  e.failure?.code === "EXTERNAL_DATA_MISSING" ? t("data.externalMissing") : e.message;
+const desktop = () => window.adeptDesktop;
 export async function artifact(rpc, s, t: Translate, part = "series") {
   const chunks: Uint8Array[] = [];
   let offset = 0,
@@ -66,7 +64,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
     try {
       if (!s.step) {
         let chosen;
-        if (desktop()?.pickDataset) chosen = await desktop().pickDataset(pid);
+        if (desktop()?.pickDataset) chosen = await pickDataset(pid);
         else {
           if (!s.file) throw Error(t("data.selectFile"));
           chosen = await rpc("dataset.import.begin", {});
@@ -379,7 +377,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                   })
                   .catch(e => {
                     setVerified("");
-                    fail(errorText(e, t));
+                    fail(dataError(t, e));
                   })
               }
             >
@@ -388,15 +386,14 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
             {!active.packaged && desktop()?.saveDataset && (
               <button
                 onClick={() =>
-                  desktop()
-                    .saveDataset(pid, {
-                      relink: true,
-                      source: {
-                        datasetId: active.datasetId,
-                        digest: active.digest,
-                        revision: active.revision,
-                      },
-                    })
+                  saveDataset(pid, {
+                    relink: true,
+                    source: {
+                      datasetId: active.datasetId,
+                      digest: active.digest,
+                      revision: active.revision,
+                    },
+                  })
                     .then(ok => {
                       if (ok) {
                         fail("");
@@ -404,8 +401,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
                         select(null);
                       }
                     })
-                    // Through Electron only the message arrives, with a text of its own before it.
-                    .catch(e => fail(/Cannot relink/.test(e.message) ? t("data.relinkOtherFile") : e.message))
+                    .catch(e => fail(dataError(t, e)))
                 }
               >
                 {t("data.relink")}
@@ -545,7 +541,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         if (method === "science.calibration.run") onOpen(value.attemptId);
       }
     } catch (e) {
-      if (token === seq.current) patch({ error: errorText(e, t) });
+      if (token === seq.current) patch({ error: dataError(t, e) });
     } finally {
       if (token === seq.current) patch({ busy: false });
     }
@@ -647,7 +643,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         error: t("data.exportNeedsDesktop"),
       });
     try {
-      await desktop().saveDataset(pid, {
+      await saveDataset(pid, {
         ...(scope === "all" || rawBytes ? { source } : body),
         ...(scope === "cells" && bounds ? { rowRange: bounds.slice(0, 2) } : {}),
         ...(scope === "x" ? { xRange: [Number(xmin), Number(xmax)] } : {}),
@@ -659,7 +655,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
       });
       patch({ error: "" });
     } catch (e) {
-      patch({ error: exportErrorText(t, e) });
+      patch({ error: dataError(t, e) });
     }
   };
   return (
@@ -1131,13 +1127,13 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
   const exportFull = async () => {
     try {
       if (!desktop()?.saveDataset) throw Error(t("data.exportTableNeedsDesktop"));
-      await desktop().saveDataset(pid, {
+      await saveDataset(pid, {
         source: { attemptId, artifactId: observations.artifactId, digest: observations.digest },
         safe: true,
       });
       setExportError("");
     } catch (e) {
-      setExportError(exportErrorText(t, e));
+      setExportError(dataError(t, e));
     }
   };
   return (

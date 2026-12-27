@@ -42,7 +42,7 @@ export async function importPdf(
       await input.read(header, 0, 8, 0);
       const { bytesRead } = await input.read(tail, 0, 1024, Math.max(0, size - 1024));
       if (!/^%PDF-[12]\.\d/.test(header.toString("latin1")) || !tail.subarray(0, bytesRead).includes("%%EOF"))
-        throw Error("Invalid PDF envelope");
+        throw new ServiceError("INVALID_REQUEST", "Invalid PDF envelope");
     } finally {
       await input.close();
     }

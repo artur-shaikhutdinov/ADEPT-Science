@@ -9,7 +9,9 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { dataRpc, prepareComparison, recoverDataStaging, sampleCalibration } from "../apps/server/src/data.ts";
 import { HostServer } from "../apps/server/src/index.ts";
-import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
+import { answerOf } from "../apps/desktop/src/desktop-answer.ts";
+import { dataError } from "../apps/web/src/lib/dataError.ts";
+import { saveDataset } from "../apps/web/src/lib/desktopLibrary.ts";
 import { digest, type ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
@@ -69,6 +71,21 @@ test("an unknown name is refused before anything is done, also one that starts o
   assert.equal(await ws.call("dataset.import.cancel", { token }), true, "the import is still there");
 });
 
+/** What the window shows for a request that fails, which it sends through the bridge of the desktop app. */
+async function shown(request: () => Promise<unknown>) {
+  const { window } = globalThis as { window?: unknown };
+  const bridge = async () => structuredClone(await answerOf(request));
+  Object.assign(globalThis, { window: { adeptDesktop: { saveDataset: bridge } } });
+  try {
+    return await saveDataset("p", {}).then(
+      () => assert.fail("must fail"),
+      (error: unknown) => dataError((key, vars) => (vars ? `${key} ${JSON.stringify(vars)}` : key), error),
+    );
+  } finally {
+    Object.assign(globalThis, { window });
+  }
+}
+
 test("only the local client may name a path of this computer, and the project is looked for before that", async t => {
   let packaged = {};
   let external = {};
@@ -102,6 +119,20 @@ test("only the local client may name a path of this computer, and the project is
   assert.deepEqual(await ipc.refused("dataset.verify", { source: external }), [
     "EXTERNAL_DATA_MISSING",
     "Relink dataset",
+  ]);
+  const other = path.join(base, "other.csv");
+  fs.writeFileSync(other, CSV);
+  assert.deepEqual(await ipc.refused("dataset.relink", { source: external, file: other }), [
+    "INVALID_REQUEST",
+    "Cannot relink: the file has other contents than the dataset",
+  ]);
+  const relink = (params: object) => shown(() => ipc.call("dataset.relink", params));
+  assert.equal(await relink({ source: external, file: other }), "data.relinkOtherFile");
+  assert.equal(await relink({ source: packaged, file: other }), "Cannot relink");
+  assert.equal(await shown(() => ipc.call("dataset.verify", { source: external })), "data.externalMissing");
+  assert.deepEqual(await ipc.refused("dataset.relink", { source: packaged, file: other }), [
+    "INVALID_REQUEST",
+    "Cannot relink",
   ]);
   assert.equal(await ipc.call("dataset.relink", { source: external, file }), true);
   for (const { call } of [ipc, ws]) assert.deepEqual(await call("dataset.verify", { source: external }), { ok: true });
@@ -255,12 +286,7 @@ test("data.export: it writes the table and its provenance or neither, and never 
     for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name));
   };
   const inTheWay = (file: string) => ["INVALID_REQUEST", `File exists: ${path.basename(file)}`];
-  // What the window shows for such an answer, which comes to it through Electron.
-  const shown = ([, message]: string[]) =>
-    exportErrorText(
-      (key, params) => `${key} ${JSON.stringify(params)}`,
-      new Error("Error invoking remote method 'desktop:dataset': Error: " + message),
-    );
+  const shownFor = (params: object) => shown(() => ipc.call("data.export", { source, ...params }));
 
   for (const taken of [[beside], [dest], [dest, beside]]) {
     for (const file of taken) fs.writeFileSync(file, "of the user");
@@ -268,10 +294,10 @@ test("data.export: it writes the table and its provenance or neither, and never 
     const answer = await ipc.refused("data.export", { source, dest });
     assert.deepEqual(files(), before, String(taken));
     assert.deepEqual(answer, inTheWay(taken[0]), String(taken));
-    assert.equal(shown(answer), `data.exportFileExists {"file":"${path.basename(taken[0])}"}`);
+    assert.equal(await shownFor({ dest }), `data.exportFileExists {"file":"${path.basename(taken[0])}"}`);
     empty();
   }
-  assert.match(shown(await ipc.refused("data.export", { source })), /Local output required$/);
+  assert.equal(await shownFor({}), "Local output required");
   // The raw bytes have no provenance file, so one that is there does not matter.
   fs.writeFileSync(beside, "of the user");
   await ipc.call("data.export", { source, dest, rawBytes: true });

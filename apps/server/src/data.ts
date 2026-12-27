@@ -78,6 +78,7 @@ import {
   failureOf,
   scientificTableSchema,
   ServiceError,
+  type FileProblem,
   type FailureCode,
   type CalibrationReport,
   type DatasetDescriptor,
@@ -135,8 +136,12 @@ async function copy(src: string, dest: string) {
   await fp.mkdir(path.dirname(dest), { recursive: true });
   return hash(src, dest);
 }
-// exportErrorText() in the window reads the name from this message.
-const inTheWay = (file: string) => invalid("File exists: " + path.basename(file));
+/** Refuses a file that the user has chosen. The window has a text of its own for the problem. */
+function wrongFile(fileProblem: FileProblem["fileProblem"], message: string, file: string): never {
+  const details: FileProblem = { fileProblem, file: path.basename(file) };
+  throw new ServiceError("INVALID_REQUEST", message, details);
+}
+const inTheWay = (file: string) => wrongFile("exists", "File exists: " + path.basename(file), file);
 /** Removes a file that the host has made itself. If that fails, the result of the command is still the one to report. */
 const discard = (file: string) => fp.rm(file, { force: true }).catch(() => {});
 /**
@@ -661,7 +666,9 @@ export async function dataRpc(
   )
     invalid("Select current dataset revision");
   if (method === "dataset.relink") {
-    if (!local || d.packaged || (await hash(q.file)) !== d.digest) invalid("Cannot relink");
+    if (!local || d.packaged) invalid("Cannot relink");
+    if ((await hash(q.file)) !== d.digest)
+      wrongFile("contents", "Cannot relink: the file has other contents than the dataset", q.file);
     linkDataFile(p, d.digest, q.file);
     return true;
   }
