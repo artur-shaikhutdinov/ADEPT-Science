@@ -47,6 +47,7 @@ function localizeDec(locale: Locale, d: string): string {
 
 type Props = {
   locale: Locale;
+  disabled: boolean;
   bindingId: string;
   attempts: AttemptSummaryLike[];
   objections: ReviewObjection[];
@@ -160,6 +161,7 @@ export function ComparisonPanel(props: Props) {
           <select
             aria-label={t("inspector.compareSelectA")}
             value={props.leftAttemptId}
+            disabled={props.disabled}
             onChange={e => props.onChangeLeft(e.target.value)}
             data-testid="compare-select-left"
             style={{ flex: 1, padding: "3px 6px", fontSize: 12 }}
@@ -176,6 +178,7 @@ export function ComparisonPanel(props: Props) {
           <select
             aria-label={t("inspector.compareSelectB")}
             value={props.rightAttemptId}
+            disabled={props.disabled}
             onChange={e => props.onChangeRight(e.target.value)}
             data-testid="compare-select-right"
             style={{ flex: 1, padding: "3px 6px", fontSize: 12 }}

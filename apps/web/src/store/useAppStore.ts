@@ -7,6 +7,8 @@ import { AnswerOrder } from "../lib/hostState.ts";
 
 export type ProjectUiSlice = {
   threads: ResearchThread[];
+  /** The host has answered with the chats once, or has failed to. */
+  loaded: boolean;
   activeThreadId: string | null;
   draftStash: string[];
   promptHistory: string[];
@@ -51,6 +53,7 @@ function pickDefaultThreadId(threads: ResearchThread[]): string | null {
 function emptySlice(): ProjectUiSlice {
   return {
     threads: [],
+    loaded: false,
     activeThreadId: null,
     draftStash: [],
     promptHistory: [],
@@ -145,6 +148,13 @@ function withThreads(
   };
 }
 
+/** The chat with the card of this plan. It need not be the active one. */
+export const chatOfPlan = (projectId: string, planId: string): ResearchThread | undefined =>
+  useAppStore
+    .getState()
+    .getSlice(projectId)
+    .threads.find(th => th.items.some(it => it.plan?.planId === planId));
+
 const threadOrder = new AnswerOrder();
 const byThreadId = (threads: ResearchThread[]) => new Map(threads.map(th => [th.threadId, th]));
 
@@ -191,9 +201,13 @@ export const useAppStore = create<AppUiState>((set, get) => ({
 
   setLoadedThreads: (projectId, asked, answer) => {
     const before = get().getSlice(projectId).threads;
-    if (!answer) return before;
-    const threads = threadOrder.merge(projectId, asked, byThreadId(before), byThreadId(answer)).map(([, th]) => th);
-    set(s => withThreads(s, projectId, threads));
+    const merge = (list: ResearchThread[]) =>
+      threadOrder.merge(projectId, asked, byThreadId(before), byThreadId(list)).map(([, th]) => th);
+    const threads = answer ? merge(answer) : before;
+    set(s => {
+      const { byProject } = answer ? withThreads(s, projectId, threads) : s;
+      return { byProject: { ...byProject, [projectId]: { ...(byProject[projectId] ?? emptySlice()), loaded: true } } };
+    });
     return threads;
   },
 

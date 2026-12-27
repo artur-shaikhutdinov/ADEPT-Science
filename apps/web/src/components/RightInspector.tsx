@@ -96,6 +96,8 @@ type Props = {
   onRefreshState: () => void;
   summary: any;
   graph: GraphSnapshot | null;
+  /** False while results of the project before are still shown. Nothing acts on them. */
+  resultsAreOwn: boolean;
   comparison: ComparisonReport | null;
   evidence: any;
   filter: string;
@@ -286,7 +288,8 @@ export function RightInspector(props: Props) {
     ? deriveScientificStatuses(selectedAttemptSummary, objections, bindingId)
     : null;
 
-  const canDecide = props.connected && !props.busy && props.outbox.length === 0 && !props.heldDecision;
+  const canDecide =
+    props.connected && !props.busy && props.outbox.length === 0 && !props.heldDecision && props.resultsAreOwn;
   const confirmingAttempt = confirming ? attempts.find(a => a.id === confirming.candidate) : undefined;
   const confirmOpen = Boolean(
     confirming && props.summary && confirmingAttempt && (confirmingAttempt as any).review === "pending",
@@ -732,13 +735,13 @@ export function RightInspector(props: Props) {
                           <button
                             className="primary"
                             data-testid={`open-center-${r.id}`}
-                            disabled={!r.artifactDigest}
+                            disabled={!r.artifactDigest || !props.resultsAreOwn}
                             onClick={() => desk.openResult(r.id)}
                           >
                             ↗ {t("stand.direct")}
                           </button>
                           <button
-                            disabled={!r.artifactDigest}
+                            disabled={!r.artifactDigest || !props.resultsAreOwn}
                             onClick={() => props.onLoadEvidence(r.id)}
                             data-testid={`evidence-btn-${r.id}`}
                             style={{ fontSize: 11.5, padding: "3px 8px" }}
@@ -811,6 +814,7 @@ export function RightInspector(props: Props) {
                 {!trimmedFilter && attempts.length >= 2 && (
                   <ComparisonPanel
                     locale={props.locale}
+                    disabled={!props.resultsAreOwn}
                     bindingId={bindingId}
                     attempts={attempts}
                     objections={objections}
@@ -1003,7 +1007,7 @@ export function RightInspector(props: Props) {
                               <div className="row">
                                 <button
                                   className="ok"
-                                  disabled={!reasonVal}
+                                  disabled={!reasonVal || !props.resultsAreOwn}
                                   onClick={() =>
                                     props.onDecideObjection(
                                       rev.reviewId,
@@ -1018,7 +1022,7 @@ export function RightInspector(props: Props) {
                                   {t("inspector.objAddressed")}
                                 </button>
                                 <button
-                                  disabled={!reasonVal}
+                                  disabled={!reasonVal || !props.resultsAreOwn}
                                   onClick={() =>
                                     props.onDecideObjection(rev.reviewId, obj.objectionId, "waived", reasonVal)
                                   }
@@ -1028,7 +1032,7 @@ export function RightInspector(props: Props) {
                                 </button>
                                 <button
                                   className="danger"
-                                  disabled={!reasonVal}
+                                  disabled={!reasonVal || !props.resultsAreOwn}
                                   onClick={() =>
                                     props.onDecideObjection(rev.reviewId, obj.objectionId, "rejected", reasonVal)
                                   }
@@ -1048,7 +1052,7 @@ export function RightInspector(props: Props) {
 
             <ProvenanceGraph
               onBranch={
-                desk
+                desk && props.resultsAreOwn
                   ? (method, params) =>
                       desk.client.request(method, params, { projectId: desk.pid, requestId: crypto.randomUUID() })
                   : undefined

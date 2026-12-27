@@ -1,8 +1,11 @@
 import { create } from "zustand";
 import type {
+  ApprovalHistoryItem,
   ClientOutboxEntry,
+  EvidencePacketPreview,
   GraphSnapshot,
   ProjectSummary,
+  RpcResultOf,
   TerminalDataEvent,
   WireRecord,
   WorkspaceDiffResult,
@@ -10,8 +13,10 @@ import type {
   WorkspaceFileEntry,
   WorkspaceGitStatus,
 } from "../../../../packages/contracts/src/index.ts";
+import type { WorkbenchItem } from "../components/CenterStage.tsx";
 import type { ReviewConflictBanner } from "../components/RightInspector.tsx";
 import type { TerminalChunk } from "../components/TerminalPane.tsx";
+import type { ComparedPair, ComparedResults } from "../lib/comparedResults.ts";
 import { AnswerOrder } from "../lib/hostState.ts";
 import { stripAnsi } from "../lib/terminalText.ts";
 
@@ -35,12 +40,22 @@ export type ProjectData = {
   sequence: number;
   outbox: ClientOutboxEntry[];
   reviewConflict: ReviewConflictBanner | null;
+  selectedAttemptId: string | null;
+  /** The attempt that the inspector shows. */
+  evidence: RpcResultOf<"graph.evidence.get"> | null;
+  compared: ComparedPair & ComparedResults;
+  /** The dialog for a review is open, and shows this packet as soon as it has come. `asked` is from `ask`. */
+  packet: { asked: number; preview: EvidencePacketPreview | null } | null;
+  /** The approvals of the chat that was open when they were asked for, from the journal. */
+  approvals: { threadId: string; items: ApprovalHistoryItem[] } | null;
   files: WorkspaceFileEntry[];
   gitStatus: WorkspaceGitStatus | null;
   diff: WorkspaceDiffResult | null;
   selectedFile: WorkspaceFileContent | null;
   wire: WireRecord[];
   terminal: ProjectTerminal;
+  /** What the centre shows if the project has no chat, for example after quick checks. */
+  unsavedCards: WorkbenchItem[];
 };
 
 type Results = Pick<ProjectData, "summary" | "graph" | "syncedAt">;
@@ -54,18 +69,33 @@ export const NO_TERMINAL: ProjectTerminal = {
   output: "",
 };
 const NO_RESULTS: Results = { summary: null, graph: null, syncedAt: null };
+const NOTHING_COMPARED = { leftId: "", rightId: "", comparison: null, left: null, right: null };
 /** What a project starts with each time it is opened or left. The rest stays for when it is opened again. */
-const FRESH = { ...NO_RESULTS, reviewConflict: null, wire: [], terminal: NO_TERMINAL };
+const FRESH = {
+  ...NO_RESULTS,
+  reviewConflict: null,
+  selectedAttemptId: null,
+  evidence: null,
+  compared: NOTHING_COMPARED,
+  wire: [],
+  terminal: NO_TERMINAL,
+  unsavedCards: [],
+};
+/** The dialog for a review stays if the same project is opened again, after a lost connection. */
+const LEFT = { ...FRESH, packet: null };
 const EMPTY: ProjectData = {
-  ...FRESH,
+  ...LEFT,
   sequence: 0,
   outbox: [],
+  approvals: null,
   files: [],
   gitStatus: null,
   diff: null,
   selectedFile: null,
 };
 
+/** What is asked for again while an earlier answer may still be on its way. */
+type Part = "workspace" | "file" | "compared" | "approvals";
 type Change = Partial<ProjectData> | ((data: ProjectData) => Partial<ProjectData>);
 
 export type ProjectDataState = {
@@ -89,7 +119,7 @@ export type ProjectDataState = {
   /** Call this when a request is sent; the number is for `answer`. */
   ask: () => number;
   /** The same for an answer that may come after that of a later request for the same `part`. The older one is left out. */
-  answer: (projectId: string, part: "workspace" | "file", asked: number, change: Partial<ProjectData>) => void;
+  answer: (projectId: string, part: Part, asked: number, change: Change) => void;
   addWireRecord: (projectId: string, record: WireRecord) => void;
   /** Adds the text of a terminal that is shown. Text that has come before is left out. */
   addTerminalText: (event: TerminalDataEvent) => void;
@@ -110,7 +140,7 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
         before: shownResults(s),
         byProject: {
           ...s.byProject,
-          ...(left && s.byProject[left] ? { [left]: { ...s.byProject[left], ...FRESH } } : {}),
+          ...(left && s.byProject[left] ? { [left]: { ...s.byProject[left], ...LEFT } } : {}),
           [projectId]: { ...(s.byProject[projectId] ?? EMPTY), ...FRESH },
         },
       };
@@ -161,9 +191,22 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
   },
 }));
 
+/** The project that is open now. A component that shows it reads `activeProjectId` from the store instead. */
+export const openProjectId = () => useProjectData.getState().activeProjectId;
+
 /** The open project, or an empty one. */
 export const openData = (s: ProjectDataState): ProjectData =>
   (s.activeProjectId && s.byProject[s.activeProjectId]) || EMPTY;
+
+/**
+ * The open project, if all results on the screen are its own. Until its first answers they are those of the project
+ * before, at first both and then only the graph, and then nothing on the screen may go into a command.
+ */
+export function ownResults(s: ProjectDataState): string | null {
+  const { summary, graph } = shownResults(s);
+  const own = (results: { projectId: string } | null) => !results || results.projectId === s.activeProjectId;
+  return own(summary) && own(graph) ? s.activeProjectId : null;
+}
 
 /** The results on the screen: those of the open project, and until they come, those that were there before. */
 export function shownResults(s: ProjectDataState): Results {

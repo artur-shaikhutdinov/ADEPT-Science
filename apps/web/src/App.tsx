@@ -4,9 +4,7 @@ import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   type ClientApprovalDecision,
-  type ApprovalHistoryItem,
   type ClientOutboxEntry,
-  type ComparisonReport,
   type Decision,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
@@ -23,9 +21,10 @@ import {
   type Receipt,
   type ResearchThread,
   type SampleKind,
+  type ScientificPlotPayload,
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
-import type { EvidencePacketPreview, HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
+import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import {
@@ -35,17 +34,24 @@ import {
   saveOutboxEntry,
   subscribeOutboxStorage,
 } from "./store/outbox.ts";
-import { openData, shownResults, useProjectData } from "./store/projectData.ts";
+import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
+  chooseCompared,
   closeTerminal,
+  decideObjection,
   endTerminalStream,
+  openPacket,
   openTerminal,
+  readApprovals,
+  readComparison,
+  readEvidence,
   readFile,
   readResults,
   readWorkspace,
+  reconcileOutbox,
   terminalTakesInput,
 } from "./store/projectQueries.ts";
-import { useAppStore } from "./store/useAppStore.ts";
+import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
@@ -99,7 +105,6 @@ import {
   restoreScienceViews,
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
-import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import {
   buildDecisionEntry,
@@ -124,6 +129,7 @@ const linkIn = (failure: { code: string; details?: unknown }): string | null =>
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 const { change: changeProject } = useProjectData.getState();
+const { updateThreadItemsById: changeThreadItems } = useAppStore.getState();
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -224,7 +230,7 @@ function AppInner() {
     if (!text) {
       setAlertBanner(null);
     } else {
-      setAlertBanner({ projectId: pid === undefined ? activeProjectRef.current : pid, text });
+      setAlertBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
     }
   }, []);
 
@@ -232,7 +238,7 @@ function AppInner() {
     if (!text) {
       setNoticeBanner(null);
     } else {
-      setNoticeBanner({ projectId: pid === undefined ? activeProjectRef.current : pid, text });
+      setNoticeBanner({ projectId: pid === undefined ? openProjectId() : pid, text });
     }
   }, []);
 
@@ -263,13 +269,16 @@ function AppInner() {
     [answers],
   );
   const activeProjectId = useProjectData(s => s.activeProjectId);
-  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal } = useProjectData(openData);
+  const projectData = useProjectData(openData);
+  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
+  const { selectedAttemptId, evidence, compared, packet, approvals: approvalHistory } = projectData;
+  const { leftId: compareLeftId, rightId: compareRightId } = compared;
+  const wasInProject = useProjectData(s => s.before.summary !== null);
   const { terminalId } = terminal;
   const results = useProjectData(useShallow(shownResults));
+  const resultsAreOwn = useProjectData(ownResults) !== null;
   const { graph, syncedAt } = results;
   const summary: any = results.summary;
-  const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
-  const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
   const {
     inbox,
@@ -284,12 +293,7 @@ function AppInner() {
     open: target => void openApproval(target),
     decide: click => void decideFromNotice(click),
   });
-  // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
-  const [approvalHistory, setApprovalHistory] = React.useState<{
-    projectId: string;
-    threadId: string;
-    items: ApprovalHistoryItem[];
-  } | null>(null);
+  // UX-02: the approvals being decided (`projectId::approvalId`).
   const approvalBusyRef = React.useRef(new Set<string>());
   const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
 
@@ -319,15 +323,7 @@ function AppInner() {
     const last = loadThreadModelPrefs().__last__;
     return last?.modelPin || "";
   });
-  const [reviewModalOpen, setReviewModalOpen] = React.useState(false);
-  const [reviewPreview, setReviewPreview] = React.useState<EvidencePacketPreview | null>(null);
-  const [loadingReviewPreview, setLoadingReviewPreview] = React.useState(false);
-  const [selectedAttemptId, setSelectedAttemptId] = React.useState<string | null>(null);
-  const [compareLeftId, setCompareLeftId] = React.useState<string>("");
-  const [compareRightId, setCompareRightId] = React.useState<string>("");
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
-  const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
-  const [rightEvidence, setRightEvidence] = React.useState<any>(null);
   const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
   const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
@@ -340,8 +336,6 @@ function AppInner() {
   const [scienceEpoch, setScienceEpoch] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const compareReqSeqRef = React.useRef(0);
-  const previewReqSeqRef = React.useRef(0);
   const restoringThreadPrefRef = React.useRef(false);
   const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
     const last = loadThreadModelPrefs().__last__;
@@ -356,7 +350,6 @@ function AppInner() {
   const permissionMode = composerMode(composerPermission);
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
-  const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
   const rightRailOpen = useAppStore(s => s.rightRailOpen);
@@ -395,7 +388,7 @@ function AppInner() {
   const [holdReturnFocus, setHoldReturnFocus] = React.useState<string | null>(null);
   decisionHoldRef.current ??= new DecisionHold(entry => {
     // Fail closed: a held decision only ever commits for the project that is still open.
-    if (entry.projectId !== activeProjectRef.current) {
+    if (entry.projectId !== openProjectId()) {
       setNoticeBanner({
         projectId: null,
         text: translate(localeRef.current, "decision.droppedNotActive", { candidate: entry.candidate }),
@@ -417,6 +410,8 @@ function AppInner() {
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
   const activeThreadId = activeSlice?.activeThreadId ?? null;
+  const activeThread = projectThreads.find(th => th.threadId === activeThreadId);
+  const shownItems = activeThread?.items ?? unsavedCards;
 
   const [viewport, setViewport] = React.useState(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 1360,
@@ -519,7 +514,6 @@ function AppInner() {
 
   const clientRef = React.useRef<WsTransportClient | null>(null);
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
-  const activeProjectRef = React.useRef<string | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
   const { logState, startLogJob, cancelLogJob } = useLogJob(
     clientRef,
@@ -619,57 +613,22 @@ function AppInner() {
     } catch {}
   };
 
-  const reconcileOutbox = React.useCallback(async (projectId: string) => {
+  const refreshOutbox = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
     if (!client || sendingReviewRef.current) return;
-    const saved = await listOutboxEntries(projectId);
-    const remaining: ClientOutboxEntry[] = [];
-    for (const item of saved) {
-      try {
-        const receipt = await client.request("journal.receipt", { requestId: item.requestId }, { projectId });
-        if (receipt) {
-          await clearOutboxEntry(projectId, item.requestId);
-          setAlert("");
-          setNotice(formatReceiptNotice(locale, receipt), projectId);
-        } else {
-          remaining.push(item);
-        }
-      } catch {
-        remaining.push(item);
-      }
-    }
-    changeProject(projectId, { outbox: remaining });
+    await reconcileOutbox(client, projectId, receipt => {
+      setAlert("");
+      setNotice(formatReceiptNotice(localeRef.current, receipt), projectId);
+    });
   }, []);
 
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
-    if (!client) return;
-    const { summary: sum, graph: gSnap } = await readResults(client, projectId, () => loadProjectList(client));
-    // The user may have switched project meanwhile: a late reply must not choose what is compared in that one.
-    if (activeProjectRef.current !== projectId) return;
-
-    const objs = (gSnap?.nodes ?? []).filter(n => n.kind === "objection" && n.data).map(n => n.data as any);
-    const validIds = sum.attempts
-      .filter(a => deriveScientificStatuses(a, objs, sum.bindingId).eligibleForQuantitativeComparison)
-      .map(a => a.id);
-    if (validIds.length >= 2) {
-      setCompareLeftId(prev => (prev && validIds.includes(prev) ? prev : validIds[0]));
-      setCompareRightId(prev =>
-        prev && validIds.includes(prev) && prev !== validIds[0]
-          ? prev
-          : validIds.includes("R2")
-            ? "R2"
-            : validIds[validIds.length - 1],
-      );
-    } else {
-      setComparison(null);
-      setLeftEvidence(null);
-      setRightEvidence(null);
-    }
+    if (client) await readResults(client, projectId, () => loadProjectList(client));
   }, []);
 
   const refreshWorkspace = React.useCallback(async (projectId?: string) => {
-    const pid = projectId ?? activeProjectRef.current;
+    const pid = projectId ?? openProjectId();
     const client = clientRef.current;
     if (!pid || !client) return;
     await readWorkspace(client, pid).catch(() => {});
@@ -686,18 +645,7 @@ function AppInner() {
   }, []);
 
   const refreshApprovals = React.useCallback(async (projectId: string) => {
-    const client = clientRef.current;
-    if (!client) return;
-    const threadId = useAppStore.getState().getSlice(projectId).activeThreadId;
-    if (!threadId) return;
-    try {
-      const res = await client.request("harness.approval.list", { threadId }, { projectId });
-      if (activeProjectRef.current !== projectId) return;
-      if (useAppStore.getState().getSlice(projectId).activeThreadId !== threadId) return;
-      setApprovalHistory({ projectId, threadId, items: res?.approvals ?? [] });
-    } catch {
-      // Keep the last history: the chat still shows pending approvals from Needs You, the next refresh retries.
-    }
+    if (clientRef.current) await readApprovals(clientRef.current, projectId);
   }, []);
 
   // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
@@ -732,10 +680,7 @@ function AppInner() {
 
   const activeThreadApprovals = React.useMemo(() => {
     if (!activeProjectId || !activeThreadId) return [];
-    const history =
-      approvalHistory?.projectId === activeProjectId && approvalHistory.threadId === activeThreadId
-        ? approvalHistory.items
-        : [];
+    const history = approvalHistory?.threadId === activeThreadId ? approvalHistory.items : [];
     return threadApprovals(history, inbox, activeProjectId, activeThreadId);
   }, [approvalHistory, inbox, activeProjectId, activeThreadId]);
   const activeApprovalBusy = React.useMemo(() => {
@@ -743,34 +688,14 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
-  /** Changes the messages of a chat, also on the screen if it is the active one. */
-  const changeThreadItems = React.useCallback(
-    (projectId: string, threadId: string, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]): WorkbenchItem[] => {
-      const next = useAppStore.getState().updateThreadItemsById(projectId, threadId, updater);
-      const { activeThreadId: shown } = useAppStore.getState().getSlice(projectId);
-      if (activeProjectRef.current === projectId && shown === threadId) setStreamItems(next);
-      return next;
-    },
-    [],
-  );
   const persistThreadItems = React.useCallback(
-    (
-      originProjectId: string,
-      originThreadId: string | null,
-      updater: (prev: WorkbenchItem[]) => WorkbenchItem[],
-    ): WorkbenchItem[] => {
+    (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
       const client = clientRef.current;
       const slice = useAppStore.getState().getSlice(originProjectId);
       const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
       if (!tid) {
-        let next: WorkbenchItem[] = [];
-        if (activeProjectRef.current === originProjectId) {
-          setStreamItems(prev => {
-            next = updater(prev);
-            return next;
-          });
-        }
-        return next;
+        changeProject(originProjectId, ({ unsavedCards }) => ({ unsavedCards: updater(unsavedCards) }));
+        return;
       }
       let before: WorkbenchItem[] = [];
       const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
@@ -782,20 +707,22 @@ function AppInner() {
             setAlert(t("center.threadSaveFailed", { message: (err as Error).message }), originProjectId);
           });
       }
-      return next;
     },
-    [changeThreadItems, setAlert, t],
+    [setAlert, t],
   );
 
-  /** Changes the card of a plan in the active chat. */
+  /** Changes the card of a plan in the chat that has it, also if another one is open now. */
   const updatePlanCard = (
     projectId: string,
     planId: string,
     change: (card: WorkbenchItem, plan: ProposedPlan) => WorkbenchItem,
-  ) =>
-    persistThreadItems(projectId, null, prev =>
+  ) => {
+    const chat = chatOfPlan(projectId, planId);
+    if (!chat) return;
+    persistThreadItems(projectId, chat.threadId, prev =>
       prev.map(it => (it.plan?.planId === planId ? change(it, it.plan) : it)),
     );
+  };
 
   /**
    * FUN-02: a project switch is starting. Drop a held decision that belongs to another project now, synchronously,
@@ -837,8 +764,6 @@ function AppInner() {
       const { getSlice, setProjectThreads } = useAppStore.getState();
       const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
       setProjectThreads(projectId, list, activeThreadId);
-      if (activeProjectRef.current === projectId && getSlice(projectId).activeThreadId === updated.threadId)
-        setStreamItems(updated.items);
     },
     [threadsFromHost],
   );
@@ -892,7 +817,7 @@ function AppInner() {
       if (!client) return;
       const load = ++projectLoadRef.current;
       const stale = () => projectLoadRef.current !== load;
-      const prevPid = activeProjectRef.current;
+      const prevPid = openProjectId();
       if (prevPid) {
         const prevSubs = useAppStore.getState().getSlice(prevPid).activeStreamIds;
         if (prevSubs.length > 0) {
@@ -920,23 +845,13 @@ function AppInner() {
       if (prevPid !== projectId) {
         setGraphView(undefined);
         setGraphFocusedNodeId(null);
-        // A packet of the project before must not be sent from this one.
-        previewReqSeqRef.current++;
-        setReviewModalOpen(false);
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
-      activeProjectRef.current = projectId;
       useProjectData.getState().openProject(projectId);
       // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
       if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
       selectionRef.current.invalidateProject(projectId);
-      setEvidence(null);
-      setSelectedAttemptId(null);
-      setLeftEvidence(null);
-      setRightEvidence(null);
-      setCompareLeftId("");
-      setCompareRightId("");
       setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
 
@@ -966,24 +881,19 @@ function AppInner() {
       const showThreads = async () => {
         const [{ threads, failed }] = await Promise.all([listed, subscribed]);
         if (stale()) return;
-        const loadedThreads = useAppStore
-          .getState()
-          .setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
+        useAppStore.getState().setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
         if (failed !== null)
           setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: failed }), projectId);
-        const curSlice = useAppStore.getState().getSlice(projectId);
-        const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
-        setStreamItems(curThread?.items ?? []);
         settleTurns(projectId, threads ?? []);
       };
       await Promise.all([
         showThreads(),
         client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
         refreshProjectState(projectId),
-        reconcileOutbox(projectId),
+        refreshOutbox(projectId),
       ]);
     },
-    [dropHeldDecisionForSwitch, reconcileOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
+    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, setAlert, settleTurns, threadsFromHost],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -1004,13 +914,9 @@ function AppInner() {
   );
 
   const showThread = (projectId: string, threadId: string): boolean => {
-    const thread = useAppStore
-      .getState()
-      .getSlice(projectId)
-      .threads.find(th => th.threadId === threadId);
-    if (!thread) return false;
-    useAppStore.getState().setActiveThreadId(projectId, threadId);
-    setStreamItems(thread.items ?? []);
+    const { getSlice, setActiveThreadId } = useAppStore.getState();
+    if (!getSlice(projectId).threads.some(th => th.threadId === threadId)) return false;
+    setActiveThreadId(projectId, threadId);
     return true;
   };
 
@@ -1023,12 +929,12 @@ function AppInner() {
     if (!approval) return setLeftRailOpen(true);
     const { projectId, threadId } = approval;
     try {
-      if (activeProjectRef.current !== projectId || (threadId && !showThread(projectId, threadId))) {
+      if (openProjectId() !== projectId || (threadId && !showThread(projectId, threadId))) {
         const list = await loadProjectList(client);
         if (!list.projects.some(p => p.projectId === projectId)) return;
         await selectProject(projectId);
         // The user chose another project while this one was loading.
-        if (activeProjectRef.current !== projectId) return;
+        if (openProjectId() !== projectId) return;
       }
       const target = selectionRef.current.select({
         projectId,
@@ -1102,7 +1008,7 @@ function AppInner() {
       }
       if (action === "new-thread") {
         e.preventDefault();
-        const pid = activeProjectRef.current;
+        const pid = openProjectId();
         const client = clientRef.current;
         if (pid && client) {
           void client
@@ -1110,14 +1016,13 @@ function AppInner() {
             .then(created => {
               const cur = useAppStore.getState().getSlice(pid).threads;
               useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-              if (activeProjectRef.current === pid) setStreamItems([]);
             })
             .catch(() => {});
         }
         return;
       }
       if (action === "undo-archive") {
-        const pid = activeProjectRef.current;
+        const pid = openProjectId();
         const client = clientRef.current;
         const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
         if (
@@ -1146,7 +1051,7 @@ function AppInner() {
       if (!mod && !e.altKey) {
         const tag = (document.activeElement as HTMLElement)?.tagName || "";
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-        const pid = activeProjectRef.current;
+        const pid = openProjectId();
         if (!pid) return;
         const slice = useAppStore.getState().getSlice(pid);
         if (slice.threads.length === 0) return;
@@ -1160,10 +1065,7 @@ function AppInner() {
               ? (idx + 1) % slice.threads.length
               : (idx - 1 + slice.threads.length) % slice.threads.length;
           const nextTh = slice.threads[nextIdx];
-          if (nextTh) {
-            useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
-            setStreamItems(nextTh.items ?? []);
-          }
+          if (nextTh) useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
         } else if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") {
           const curTh = slice.threads[idx];
           const targetBucket: ThreadTriageBucket =
@@ -1222,7 +1124,7 @@ function AppInner() {
         });
 
         const routeEvent = createEventRouter({
-          activeProject: () => activeProjectRef.current,
+          activeProject: openProjectId,
           projectOfStream: useAppStore.getState().projectOfStream,
           registry: sessionRegistryRef.current,
           inbox: state => {
@@ -1232,7 +1134,7 @@ function AppInner() {
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
             void refreshProjectState(pid);
-            void reconcileOutbox(pid);
+            void refreshOutbox(pid);
             void refreshApprovals(pid);
           },
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
@@ -1295,7 +1197,7 @@ function AppInner() {
           }
           setNotebook(nb ?? []);
 
-          let targetProjectId = activeProjectRef.current;
+          let targetProjectId = openProjectId();
           if (!targetProjectId && cfg.initialProject) {
             try {
               const opened = await client.request("host.projects.open", { root: cfg.initialProject });
@@ -1421,7 +1323,8 @@ function AppInner() {
 
   /** FUN-02: the user confirmed a decision. Hold it for 10 s; returns false if nothing was held. */
   const handleDecideReview = (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
-    if (!summary || summary.projectId !== activeProjectRef.current) return false;
+    // Its graph too: whether a result can be accepted follows from the objections there.
+    if (!summary || ownResults(useProjectData.getState()) !== summary.projectId) return false;
     const entry = buildDecisionEntry(summary, candidate, decision, reasons[candidate], crypto.randomUUID(), new Date());
     if (!entry) return false;
     setHoldReturnFocus(returnFocusTo);
@@ -1435,7 +1338,7 @@ function AppInner() {
 
   const handleRunChecks = async () => {
     const client = clientRef.current;
-    const originProjectId = activeProjectRef.current;
+    const originProjectId = openProjectId();
     if (!client || !originProjectId) return;
     const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
     setBusy(true);
@@ -1485,75 +1388,16 @@ function AppInner() {
   React.useEffect(() => {
     const pid = activeProjectId;
     const client = clientRef.current;
-    if (!pid || !client || !compareLeftId || !compareRightId || compareLeftId === compareRightId) {
-      return;
-    }
-    const reqSeq = ++compareReqSeqRef.current;
-    const loadEvidence = async (attemptId: string) => {
-      const ev: any = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
-      const figure = ev.manifest.artifacts.find(a => a.kind === "figure" && a.origin === "numeric");
-      if (!figure) return ev;
-      return {
-        ...ev,
-        plot: await artifact(
-          (m, p) => client.request(m, p, { projectId: pid }),
-          {
-            attemptId,
-            artifactId: figure.artifactId,
-            digest: figure.seriesDigest,
-          },
-          t,
-        ),
-      };
-    };
-    void Promise.all([
-      client
-        .request("graph.compare", { leftId: compareLeftId, rightId: compareRightId }, { projectId: pid })
-        .catch(() => null),
-      loadEvidence(compareLeftId).catch(() => null),
-      loadEvidence(compareRightId).catch(() => null),
-    ]).then(async ([cmp, leftEv, rightEv]) => {
-      const l = leftEv?.plot,
-        r = rightEv?.plot;
-      if (l && r) {
-        const axes = ["xAxis", "yAxis"];
-        if (axes.some(k => l[k].semanticId !== r[k].semanticId)) rightEv.plot = null;
-        else if (axes.some(k => l[k].unit !== r[k].unit)) {
-          const fields = g => ({ xAxis: g.xAxis, yAxis: g.yAxis });
-          const conversion = await client
-            .request("plot.convertAxes", { left: fields(l), right: fields(r) }, { projectId: pid })
-            .catch(() => null);
-          if (!conversion) rightEv.plot = null;
-          else {
-            const [x, y] = conversion;
-            rightEv.plot = {
-              ...r,
-              xAxis: l.xAxis,
-              yAxis: l.yAxis,
-              conversion,
-              series: r.series.map(s => ({
-                ...s,
-                x: s.x.map(n => n * x.scale + x.offset),
-                y: s.y.map(n => (n == null ? null : n * y.scale + y.offset)),
-                yErr: s.yErr?.map(n => (n == null ? null : n * Math.abs(y.scale))),
-                yLow: s.yLow?.map(n => (n == null ? null : n * y.scale + y.offset)),
-                yHigh: s.yHigh?.map(n => (n == null ? null : n * y.scale + y.offset)),
-              })),
-            };
-          }
-        }
-      }
-      if (compareReqSeqRef.current !== reqSeq || activeProjectRef.current !== pid) return;
-      setComparison(cmp);
-      setLeftEvidence(leftEv);
-      setRightEvidence(rightEv);
-    });
+    if (!pid || !client) return;
+    const readPlot = (figure: object) =>
+      artifact((m, p) => client.request(m, p, { projectId: pid }), figure, t) as Promise<ScientificPlotPayload>;
+    void readComparison(client, pid, readPlot);
   }, [activeProjectId, compareLeftId, compareRightId]);
 
   const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
-    const originProjectId = activeProjectRef.current;
+    const originProjectId = openProjectId();
     const client = clientRef.current;
-    if (!originProjectId || !client) return;
+    if (!originProjectId || !client || (summary && summary.projectId !== originProjectId)) return;
     const attempts: any[] = summary?.attempts ?? [];
     const candidateId = overrideAttemptId ?? selectedAttemptId;
     const targetAttempt =
@@ -1564,38 +1408,22 @@ function AppInner() {
       setAlert(t("center.runSampleFirstError"), originProjectId);
       return;
     }
-    const reqSeq = ++previewReqSeqRef.current;
-    const late = () => previewReqSeqRef.current !== reqSeq;
-    setReviewModalOpen(true);
-    setLoadingReviewPreview(true);
-    setReviewPreview(null);
-    try {
-      const prev = await client.request(
-        "review.packet.preview",
-        {
-          attempt: targetAttempt,
-          bindingId:
-            (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
-            summary?.bindingId ??
-            "oscillator.period",
-        },
-        { projectId: originProjectId },
-      );
-      if (!late()) setReviewPreview(prev);
-    } catch (err) {
-      setAlert((err as Error).message, originProjectId);
-      if (!late()) setReviewModalOpen(false);
-    } finally {
-      if (!late()) setLoadingReviewPreview(false);
-    }
+    const bindingId =
+      (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
+      summary?.bindingId ??
+      "oscillator.period";
+    await openPacket(client, originProjectId, targetAttempt, bindingId).catch(err =>
+      setAlert((err as Error).message, originProjectId),
+    );
   };
 
   const handleConfirmCrossReview = async () => {
-    const originProjectId = activeProjectRef.current;
+    const originProjectId = openProjectId();
     const client = clientRef.current;
+    const reviewPreview = openData(useProjectData.getState()).packet?.preview;
     if (!originProjectId || !client || !reviewPreview) return;
     const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    setReviewModalOpen(false);
+    changeProject(originProjectId, { packet: null });
     setBusy(true);
     setAlert("");
     setNotice(t("center.reviewDispatching"), originProjectId);
@@ -1633,7 +1461,7 @@ function AppInner() {
         },
       ]);
       setNotice("");
-      if (activeProjectRef.current === originProjectId) {
+      if (openProjectId() === originProjectId) {
         setInspectorTab("graph");
       }
     } catch (err) {
@@ -1652,7 +1480,7 @@ function AppInner() {
       .request(
         "harness.models.list",
         { profileId, refresh },
-        activeProjectRef.current ? { projectId: activeProjectRef.current } : undefined,
+        openProjectId() ? { projectId: openProjectId() } : undefined,
       )
       .then(res => {
         if ("profileId" in res) {
@@ -1693,7 +1521,7 @@ function AppInner() {
     approvedPlanRevision?: number;
     approvedPlanDigest?: string;
   }) => {
-    const originProjectId = activeProjectRef.current;
+    const originProjectId = openProjectId();
     const client = clientRef.current;
     const userText = opts.userText.trim();
     if (!originProjectId || !client || !userText) return;
@@ -1930,7 +1758,7 @@ function AppInner() {
       if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
         handleLoadModels(selectedHarness, false);
       }
-      if (activeProjectRef.current === originProjectId) {
+      if (openProjectId() === originProjectId) {
         await refreshProjectState(originProjectId);
       }
       void refreshInbox();
@@ -1971,7 +1799,7 @@ function AppInner() {
   };
 
   const resolveActiveThreadSessionId = (): string | null => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     if (!pid) return null;
     const tid = useAppStore.getState().getSlice(pid).activeThreadId;
     if (!tid) return null;
@@ -1994,7 +1822,7 @@ function AppInner() {
   };
 
   const handleCancelTurn = async () => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     const sid = resolveActiveThreadSessionId();
     if (!pid || !client || !sid) return;
@@ -2003,15 +1831,17 @@ function AppInner() {
     } catch {}
   };
 
+  /** Shows an attempt of `projectId`, unless another project is open by now. */
   const handleLoadEvidence = async (
+    projectId: string | undefined,
     attemptId: string,
     opts: { pushHistory?: boolean; targetTab?: InspectorTab; preserveScroll?: boolean } = {},
   ) => {
     const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
-    if (!pid || !client) return;
-    setSelectedAttemptId(attemptId);
+    if (!pid || !client || projectId !== pid) return;
+    changeProject(pid, { selectedAttemptId: attemptId });
     setRightRailOpen(true);
     setInspectorTab(targetTab);
     if (pushHistory) {
@@ -2037,27 +1867,20 @@ function AppInner() {
       selectionRef.current.saveToStorage();
       setNavVersion(v => v + 1);
     }
-    const token = selectionRef.current.beginRequest(pid, attemptId);
     try {
-      const ev = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
-      if (!selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
-        return; // Discard stale RPC response from previous project or earlier R1->R2->R1 click
-      }
-      setEvidence(ev);
-      if (!preserveScroll) {
+      const shown = await readEvidence(client, selectionRef.current, pid, attemptId);
+      if (shown && !preserveScroll) {
         requestAnimationFrame(() => {
           if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
         });
       }
     } catch (err) {
-      if (selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
-        setAlert((err as Error).message, pid);
-      }
+      setAlert((err as Error).message, pid);
     }
   };
 
   const handleSelectInspectorTab = (nextTab: InspectorTab) => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     setInspectorTab(nextTab);
     if (pid) {
       selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
@@ -2085,28 +1908,28 @@ function AppInner() {
   };
 
   const handleSelectAttemptFromGraph = (attemptId: string) => {
-    const pid = activeProjectRef.current;
-    if (pid) {
-      // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
-      selectionRef.current.updateCurrent({
-        inspectorTab: "graph",
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        filter,
-        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-      });
-    }
+    if (!graph || graph.projectId !== openProjectId()) return;
+    // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
+    selectionRef.current.updateCurrent({
+      inspectorTab: "graph",
+      graphDepth,
+      graphView,
+      graphFullscreen,
+      focusedNodeId: graphFocusedNodeId,
+      filter,
+      scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
+    });
     setGraphFullscreen(false);
-    void handleLoadEvidence(attemptId, { pushHistory: true, targetTab: "evidence" });
+    void handleLoadEvidence(graph.projectId, attemptId, { pushHistory: true, targetTab: "evidence" });
   };
 
   const applyRestoredSelection = async (sel: ScientificSelection | null) => {
     if (!sel) return;
     setNavVersion(v => v + 1);
-    if (sel.projectId !== activeProjectRef.current) {
+    if (sel.projectId !== openProjectId()) {
       await subscribeToProject(sel.projectId);
+      // The user chose another project while this one was loading.
+      if (sel.projectId !== openProjectId()) return;
     }
     setDeskRestore({ target: sel });
     restoreScienceViews(sel.scienceViews);
@@ -2117,15 +1940,15 @@ function AppInner() {
     setGraphFullscreen(Boolean(sel.graphFullscreen));
     setGraphFocusedNodeId(sel.focusedNodeId ?? null);
     if (sel.compare) {
-      setCompareLeftId(sel.compare.leftAttemptId);
-      setCompareRightId(sel.compare.rightAttemptId);
+      const { leftAttemptId: leftId, rightAttemptId: rightId } = sel.compare;
+      changeProject(sel.projectId, ({ compared }) => ({ compared: { ...compared, leftId, rightId } }));
       setCompareMode(sel.compare.mode);
     }
     setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
     setInspectorTab(sel.inspectorTab);
     if (sel.workspaceTab) return;
     if (["attempt", "compare", "graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
-      await handleLoadEvidence(sel.objectId, {
+      await handleLoadEvidence(sel.projectId, sel.objectId, {
         pushHistory: false,
         targetTab: sel.inspectorTab,
         preserveScroll: true,
@@ -2240,18 +2063,14 @@ function AppInner() {
     // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
     pendingSampleLoadsRef.current.delete(projectId);
     const list = await loadProjectList(client).catch(() => null);
-    if (activeProjectRef.current !== projectId) return;
+    if (openProjectId() !== projectId) return;
     const next = list?.projects?.[0]?.projectId;
     if (next) {
       await selectProject(next);
     } else {
       // It may still be loading.
       projectLoadRef.current++;
-      activeProjectRef.current = null;
       useProjectData.getState().leaveProject();
-      setEvidence(null);
-      setSelectedAttemptId(null);
-      setStreamItems([]);
     }
   };
 
@@ -2285,7 +2104,7 @@ function AppInner() {
   };
 
   const handleOpenTerminal = async () => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     if (!pid || !client) return;
     try {
@@ -2296,13 +2115,13 @@ function AppInner() {
   };
 
   const handleCloseTerminal = async () => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     if (pid && client) await closeTerminal(client, pid, terminalId);
   };
 
   const handleSendTerminal = async (data: string) => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     // A pane that is being removed still has the function for its own terminal, which may be of the project before.
     if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
@@ -2315,7 +2134,7 @@ function AppInner() {
 
   const handleResizeTerminal = React.useCallback(
     (cols: number, rows: number) => {
-      const pid = activeProjectRef.current;
+      const pid = openProjectId();
       const client = clientRef.current;
       if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
       void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
@@ -2324,7 +2143,7 @@ function AppInner() {
   );
 
   const handleVerifyStore = async () => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     if (!pid || !client) return;
     try {
@@ -2336,30 +2155,27 @@ function AppInner() {
   };
 
   const handleDecideObjection = async (
+    projectId: string,
     reviewId: string,
     objectionId: string,
     status: "addressed" | "waived" | "rejected",
     reason: string,
     resolvedByAttempt?: string,
   ) => {
-    const pid = activeProjectRef.current;
     const client = clientRef.current;
-    if (!pid || !client) return;
+    if (!client) return;
     try {
-      await client.request(
-        "review.objection.decide",
-        {
-          reviewId,
-          objectionId,
-          status,
-          reason: reason.trim(),
-          ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
-        },
-        { projectId: pid },
-      );
-      await Promise.all([refreshProjectState(pid), refreshInbox()]);
+      const decision = {
+        reviewId,
+        objectionId,
+        status,
+        reason: reason.trim(),
+        ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
+      };
+      if (!(await decideObjection(client, projectId, decision))) return;
+      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
     } catch (err) {
-      setAlert((err as Error).message, pid);
+      setAlert((err as Error).message, projectId);
     }
   };
 
@@ -2489,7 +2305,7 @@ function AppInner() {
   const handleRunLiveProbe = React.useCallback(
     (profileId: string) => {
       const client = clientRef.current;
-      const pid = activeProjectRef.current;
+      const pid = openProjectId();
       if (!client || !pid) return;
       setRunningDiagnosticId(profileId);
       void client
@@ -2533,7 +2349,7 @@ function AppInner() {
     const progressId = newProgressId();
     setSampleOpening({ kind, progress: null, loading: false, startedAt: Date.now() });
     setAlert("");
-    const startedIn = activeProjectRef.current;
+    const startedIn = openProjectId();
     const off = client.onEvent(frame => {
       const progress = parseSampleProgress(frame, progressId);
       if (progress)
@@ -2542,7 +2358,7 @@ function AppInner() {
     try {
       const opened = await client.request("host.sample.open", { kind, progressId });
       off();
-      const switchedAway = activeProjectRef.current !== startedIn && activeProjectRef.current !== opened.projectId;
+      const switchedAway = openProjectId() !== startedIn && openProjectId() !== opened.projectId;
       if (switchedAway || decisionHoldRef.current?.current) {
         pendingSampleLoadsRef.current.set(opened.projectId, load);
         await loadProjectList(client);
@@ -2703,10 +2519,8 @@ function AppInner() {
       label: th.title,
       hint: th.triage,
       run: () => {
-        const pid = activeProjectRef.current;
-        if (!pid) return;
-        useAppStore.getState().setActiveThreadId(pid, th.threadId);
-        setStreamItems(th.items ?? []);
+        const pid = openProjectId();
+        if (pid) useAppStore.getState().setActiveThreadId(pid, th.threadId);
       },
     })),
     ...((summary?.attempts ?? []) as any[]).map(a => ({
@@ -2714,7 +2528,7 @@ function AppInner() {
       group: "attempts" as const,
       label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
-      run: () => void handleLoadEvidence(a.id),
+      run: () => void handleLoadEvidence(summary.projectId, a.id),
     })),
     ...files
       .filter(f => f.kind === "file")
@@ -2725,7 +2539,7 @@ function AppInner() {
         label: f.path,
         hint: `${f.sizeBytes ?? 0} B`,
         run: () => {
-          const pid = activeProjectRef.current;
+          const pid = openProjectId();
           setRightRailOpen(true);
           setInspectorTab("diff");
           if (pid) {
@@ -2737,11 +2551,10 @@ function AppInner() {
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
-  const activeThreadObj = projectThreads.find(th => th.threadId === activeThreadId);
-  const activeThreadTitle = activeThreadObj?.title ?? "";
+  const activeThreadTitle = activeThread?.title ?? "";
 
   const handleCreateThread = () => {
-    const pid = activeProjectRef.current;
+    const pid = openProjectId();
     const client = clientRef.current;
     if (!pid || !client) return;
     void client
@@ -2749,7 +2562,6 @@ function AppInner() {
       .then(created => {
         const cur = useAppStore.getState().getSlice(pid).threads;
         useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-        if (activeProjectRef.current === pid) setStreamItems([]);
       })
       .catch(err => setAlert((err as Error).message, pid));
   };
@@ -2984,15 +2796,11 @@ function AppInner() {
             historyForward={handleNavForward}
             onHistoryChange={() => setNavVersion(v => v + 1)}
             epoch={scienceEpoch}
-            openAttempt={id => void handleLoadEvidence(id)}
+            openAttempt={id => void handleLoadEvidence(activeProjectId, id)}
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
-              const th = projectThreads.find(x => x.threadId === tid);
-              if (th && tid !== activeThreadId) {
-                useAppStore.getState().setActiveThreadId(activeProjectId, tid);
-                setStreamItems(th.items);
-              }
+              if (tid !== activeThreadId) showThread(activeProjectId, tid);
             }}
             openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
@@ -3033,16 +2841,14 @@ function AppInner() {
                     onOpenProject={() => void handleOpenProject()}
                     onCloseProject={pid => void handleCloseProject(pid)}
                     onSelectThread={tid => {
-                      const pid = activeProjectRef.current;
+                      const pid = openProjectId();
                       if (!pid) return;
                       useAppStore.getState().setActiveThreadId(pid, tid);
-                      const found = projectThreads.find(x => x.threadId === tid);
-                      setStreamItems(found?.items ?? []);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
                     onSetThreadTriage={(tid, triage) => {
-                      const pid = activeProjectRef.current;
+                      const pid = openProjectId();
                       const client = clientRef.current;
                       if (!pid || !client) return;
                       void client
@@ -3051,7 +2857,7 @@ function AppInner() {
                         .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onArchiveThread={tid => {
-                      const pid = activeProjectRef.current;
+                      const pid = openProjectId();
                       const client = clientRef.current;
                       if (!pid || !client) return;
                       const prevTh = projectThreads.find(x => x.threadId === tid);
@@ -3076,14 +2882,12 @@ function AppInner() {
                               useAppStore.getState().setUndoArchived(pid, null);
                             }, 5000);
                           }
-                          if (activeProjectRef.current === pid && activeThreadId === tid) {
-                            setStreamItems(next[0]?.items ?? []);
-                          }
+                          if (next.length === 0) changeProject(pid, { unsavedCards: [] });
                         })
                         .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onUndoArchive={() => {
-                      const pid = activeProjectRef.current;
+                      const pid = openProjectId();
                       const client = clientRef.current;
                       if (!pid || !client || !undoArchived) return;
                       restoreThread(pid, undoArchived);
@@ -3093,8 +2897,10 @@ function AppInner() {
                     onInspectInboxItem={item => {
                       const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
                       const go = async () => {
-                        if (item.projectId !== activeProjectRef.current) {
+                        if (item.projectId !== openProjectId()) {
                           await subscribeToProject(item.projectId);
+                          // The user chose another project while this one was loading.
+                          if (item.projectId !== openProjectId()) return;
                         }
                         if (item.kind === "plan") {
                           if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
@@ -3104,9 +2910,9 @@ function AppInner() {
                         setInspectorTab(targetTab);
                         if (item.kind === "manuscript") setPaperTask(item);
                         if (item.targetAttemptId) {
-                          setSelectedAttemptId(item.targetAttemptId);
+                          changeProject(item.projectId, { selectedAttemptId: item.targetAttemptId });
                           if (targetTab === "evidence") {
-                            await handleLoadEvidence(item.targetAttemptId);
+                            await handleLoadEvidence(item.projectId, item.targetAttemptId);
                           }
                         }
                       };
@@ -3189,7 +2995,8 @@ function AppInner() {
                   sampleOpening={sampleOpening}
                   connected={connection === "connected"}
                   openModelPickerSeq={openModelPickerSeq}
-                  items={streamItems}
+                  items={shownItems}
+                  loading={wasInProject && Boolean(activeProjectId) && !activeSlice?.loaded}
                   approvals={activeThreadApprovals}
                   approvalBusy={activeApprovalBusy}
                   onDecideApproval={(approvalId, decision) => {
@@ -3222,13 +3029,13 @@ function AppInner() {
                   onChangePermissionMode={p => setComposerPermission(prev => withChoice(prev, p))}
                   onChangePrompt={setPrompt}
                   onStashDraft={() => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     if (!pid || !prompt.trim()) return;
                     useAppStore.getState().stashDraft(pid, prompt);
                     setPrompt("");
                   }}
                   onRestoreDraft={idx => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     if (!pid) return;
                     const d = useAppStore.getState().popDraft(pid, idx);
                     if (d) setPrompt(d);
@@ -3239,12 +3046,12 @@ function AppInner() {
                     setThreadSearchQuery("");
                   }}
                   onSendTurn={() => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
                     void handleSendTurn();
                   }}
                   onQueueTurn={() => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     const client = clientRef.current;
                     const sid = resolveActiveThreadSessionId();
                     if (!pid || !client || !sid || !prompt.trim()) return;
@@ -3257,7 +3064,7 @@ function AppInner() {
                     );
                   }}
                   onSteerTurn={() => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     const client = clientRef.current;
                     const sid = resolveActiveThreadSessionId();
                     if (!pid || !client || !sid || !prompt.trim()) return;
@@ -3273,10 +3080,10 @@ function AppInner() {
                   onRetryTurn={ctx => void handleRetryTurn(ctx)}
                   onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
                   onApprovePlan={planId => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     const client = clientRef.current;
                     if (!pid || !client) return;
-                    const planCard = streamItems.find(it => it.plan?.planId === planId);
+                    const planCard = chatOfPlan(pid, planId)?.items.find(it => it.plan?.planId === planId);
                     const planObj = planCard?.plan;
                     const originalPrompt =
                       planCard?.retryContext?.prompt || (planObj ? `Execute approved plan: ${planObj.title}` : "");
@@ -3312,9 +3119,10 @@ function AppInner() {
                               )
                             ).sessionId;
                         const stillHere = () =>
-                          activeProjectRef.current === pid &&
+                          openProjectId() === pid &&
                           (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
-                        if (!stillHere()) throw conflict();
+                        // Nothing is approved yet, so the plan still waits for a decision.
+                        if (!stillHere()) return setAlert(conflict().message, pid);
                         const approved = await client.request(
                           "harness.plan.approve",
                           {
@@ -3347,7 +3155,6 @@ function AppInner() {
                           .request("harness.plan.list", {}, { projectId: pid })
                           .catch(() => null);
                         const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
-                        if (!stillHere()) return;
                         updatePlanCard(pid, planId, card => ({ ...card, plan: finalPlan }));
                       } catch (err) {
                         setAlert((err as Error).message, pid);
@@ -3359,9 +3166,9 @@ function AppInner() {
                     })();
                   }}
                   onRejectPlan={planId => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     const client = clientRef.current;
-                    if (!pid || !client) return;
+                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
                     void client
                       .request("harness.plan.reject", { planId }, { projectId: pid })
                       .then(updated => {
@@ -3371,9 +3178,9 @@ function AppInner() {
                       .catch(err => setAlert((err as Error).message, pid));
                   }}
                   onRevisePlan={(planId, steps, summary) => {
-                    const pid = activeProjectRef.current;
+                    const pid = openProjectId();
                     const client = clientRef.current;
-                    if (!pid || !client) return;
+                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
                     void client
                       .request(
                         "harness.plan.revise",
@@ -3392,7 +3199,7 @@ function AppInner() {
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
                     setRightRailOpen(true);
-                    void handleLoadEvidence(id);
+                    void handleLoadEvidence(activeProjectId, id);
                   }}
                 />
               </Desk>
@@ -3445,16 +3252,17 @@ function AppInner() {
                     compareLeftId={compareLeftId}
                     compareRightId={compareRightId}
                     compareMode={compareMode}
-                    leftEvidence={leftEvidence}
-                    rightEvidence={rightEvidence}
+                    leftEvidence={compared.left}
+                    rightEvidence={compared.right}
+                    resultsAreOwn={resultsAreOwn}
                     onChangeCompareLeft={id => {
-                      setCompareLeftId(id);
+                      if (!chooseCompared({ leftId: id })) return;
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
                       });
                     }}
                     onChangeCompareRight={id => {
-                      setCompareRightId(id);
+                      if (!chooseCompared({ rightId: id })) return;
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
                       });
@@ -3511,7 +3319,8 @@ function AppInner() {
                     }}
                     onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
-                      setSelectedAttemptId(attemptId);
+                      if (!summary || summary.projectId !== openProjectId()) return;
+                      changeProject(summary.projectId, { selectedAttemptId: attemptId });
                       void handleOpenCrossReviewModal(attemptId);
                     }}
                     reviewConflict={reviewConflict}
@@ -3519,11 +3328,11 @@ function AppInner() {
                       activeProjectId && changeProject(activeProjectId, { reviewConflict: null })
                     }
                     onRefreshState={() => {
-                      if (activeProjectRef.current) void refreshProjectState(activeProjectRef.current);
+                      if (openProjectId()) void refreshProjectState(openProjectId());
                     }}
                     summary={summary}
                     graph={graph}
-                    comparison={comparison}
+                    comparison={compared.comparison}
                     evidence={evidence}
                     filter={filter}
                     onChangeFilter={v => {
@@ -3538,14 +3347,15 @@ function AppInner() {
                     onDecideReview={handleDecideReview}
                     heldDecision={heldDecision}
                     onRetryOutbox={entry => void submitReview(entry, true)}
-                    onLoadEvidence={id => void handleLoadEvidence(id)}
+                    onLoadEvidence={id => void handleLoadEvidence(summary?.projectId, id)}
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
-                      void handleDecideObjection(revId, objId, status, reason, resolvedByAttempt)
+                      graph &&
+                      void handleDecideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
                     }
                     workspaceFiles={files}
                     selectedFile={selectedFile}
                     onReadFile={rel => {
-                      const pid = activeProjectRef.current;
+                      const pid = openProjectId();
                       const client = clientRef.current;
                       if (!pid || !client) return;
                       void readFile(client, pid, rel).catch(err => setAlert((err as Error).message, pid));
@@ -3605,10 +3415,10 @@ function AppInner() {
 
       <ReviewDispatchModal
         locale={locale}
-        open={reviewModalOpen}
+        open={packet !== null}
         projectName={projectLabel}
-        preview={reviewPreview}
-        loadingPreview={loadingReviewPreview}
+        preview={packet?.preview ?? null}
+        loadingPreview={packet?.preview === null}
         harnesses={harnesses}
         probeMap={probeMap}
         modelsByProfile={modelsByProfile}
@@ -3625,7 +3435,7 @@ function AppInner() {
         }}
         onLoadModels={id => handleLoadModels(id, false)}
         onConfirm={() => void handleConfirmCrossReview()}
-        onClose={() => setReviewModalOpen(false)}
+        onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
 
       <CommandPalette
