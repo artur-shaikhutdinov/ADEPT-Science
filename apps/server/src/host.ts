@@ -124,7 +124,7 @@ function privateRuntimeDir(): string | undefined {
   try {
     const stat = fs.lstatSync(dir);
     const own = stat.isDirectory() && stat.uid === process.getuid!() && (stat.mode & 0o777) === 0o700;
-    return own ? dir : undefined;
+    return own ? path.resolve(dir) : undefined;
   } catch {
     return undefined;
   }
@@ -247,6 +247,8 @@ export class HostServer {
   private readonly clients = new Set<ClientConn>();
   private ipcServer: net.Server | null = null;
   private socketCheck?: NodeJS.Timeout;
+  /** The private folder of the user, if the socket lies there. */
+  private runtimeDir?: string;
   private wsServer: http.Server | null = null;
   private closed = false;
   private closing?: Promise<void>;
@@ -386,6 +388,8 @@ export class HostServer {
   private async openSocket() {
     this.ipcEndpoint = hostIpcAddress(this.hostDir);
     checkSocketPath(this.ipcEndpoint);
+    const runtimeDir = privateRuntimeDir();
+    this.runtimeDir = runtimeDir === path.dirname(this.ipcEndpoint) ? runtimeDir : undefined;
     if (process.platform !== "win32" && fs.existsSync(this.ipcEndpoint)) fs.unlinkSync(this.ipcEndpoint);
     await new Promise<void>((resolve, reject) => {
       const srv = net.createServer(sock => this.attachIpcClient(sock));
@@ -399,10 +403,17 @@ export class HostServer {
 
   /**
    * The folder of the socket can go while the host runs: `$XDG_RUNTIME_DIR` ends with the last login of the user, and the
-   * temporary folder is cleaned. No client could reach the host then, and its lock would let no other host start.
+   * temporary folder is cleaned. No client could reach the host then, and its lock would let no other host start. In a
+   * temporary folder the socket is made again. Without its private folder the host ends when it has nothing left to do:
+   * other users can reach the temporary folder, so it does not take the place of the private one.
    */
   private async restoreSocket() {
     if (this.closed || fs.existsSync(this.ipcEndpoint)) return;
+    if (this.runtimeDir && privateRuntimeDir() !== this.runtimeDir) {
+      // With a new login the folder is there again, and then the socket is, too.
+      if (!fs.existsSync(this.runtimeDir) && !this.hasActiveWork()) void this.close();
+      return;
+    }
     // Clients that are connected stay so.
     this.ipcServer?.close();
     try {
@@ -410,6 +421,13 @@ export class HostServer {
     } catch (error) {
       console.error("The socket of the host is gone and could not be opened again: " + (error as Error).message);
     }
+  }
+
+  /** Whether closing the host would break something off. */
+  private hasActiveWork() {
+    return [...this.projects.values()].some(
+      rt => isBusy(rt) || rt.terminals.list().some(({ state }) => state === "running"),
+    );
   }
 
   private attachIpcClient(sock: net.Socket) {

@@ -46,7 +46,7 @@ function setUp(t: TestContext) {
   const startHost = async () => {
     const host = new HostServer(hostDir);
     hosts.push(host);
-    return await host.listen();
+    return { host, ...(await host.listen()) };
   };
   /** Starts a host that can be killed. */
   const startDaemon = async () => {
@@ -147,24 +147,108 @@ test("a host that was killed leaves its socket, and the next one starts at eithe
   fs.rmSync(hostIpcAddress(hostDir));
 });
 
-test("a host whose socket was deleted opens it again, and keeps its clients", onUnix, async t => {
-  const { hostDir, use, startHost } = setUp(t);
+for (const inPrivateFolder of [false, true])
+  test(
+    `a host whose socket was deleted in ${inPrivateFolder ? "the private" : "a temporary"} folder opens it again, and keeps its clients`,
+    inPrivateFolder ? onLinux : onUnix,
+    async t => {
+      const { hostDir, runtimeDir, use, startHost } = setUp(t);
+      use(inPrivateFolder ? runtimeDir : undefined);
+      const { ipcEndpoint } = await startHost();
+      const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+      fs.rmSync(ipcEndpoint);
+      await ensureHost(hostDir);
+      assert.equal(await pidAt(hostDir), process.pid);
+      assert.ok(fs.existsSync(ipcEndpoint), "at its old address");
+      assert.equal((await client.request("host.ping")).pid, process.pid);
+      client.close();
+    },
+  );
+
+/** What the timer of the host does every 5 s. */
+const look = (host: HostServer) => (host as unknown as { restoreSocket: () => Promise<void> }).restoreSocket();
+const hasEnded = (host: HostServer) => (host as unknown as { closed: boolean }).closed;
+/** The address that the host would have in the temporary folder. */
+function sharedAddress(hostDir: string, use: (dir: string | undefined) => void, runtimeDir: string) {
   use(undefined);
-  const { ipcEndpoint } = await startHost();
+  const address = hostIpcAddress(hostDir);
+  use(runtimeDir);
+  assert.equal(path.dirname(address), os.tmpdir());
+  return address;
+}
+
+test("a host whose private folder has gone ends, and the next one can start", onLinux, async t => {
+  const { hostDir, runtimeDir, use, startDaemon } = setUp(t);
+  const shared = sharedAddress(hostDir, use, runtimeDir);
+  const daemon = await startDaemon();
+  // A client that is only connected does not hold it.
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  fs.rmSync(ipcEndpoint);
-  await ensureHost(hostDir);
-  assert.equal(await pidAt(hostDir), process.pid);
-  assert.equal((await client.request("host.ping")).pid, process.pid);
+  fs.rmSync(runtimeDir, { recursive: true });
+  const [code, signal] = await Promise.race([
+    once(daemon, "exit"),
+    pause(15_000, undefined, { ref: false }).then(() => assert.fail("The host goes on")),
+  ]);
   client.close();
+  assert.deepEqual([code, signal], [0, null]);
+  assert.equal(fs.existsSync(shared), false, "it has not moved to the temporary folder");
+  // The user logs in again.
+  fs.mkdirSync(runtimeDir, { mode: 0o700 });
+  assert.notEqual((await startDaemon()).pid, daemon.pid);
 });
 
-test("a host whose private folder has gone moves its socket", onLinux, async t => {
-  const { hostDir, runtimeDir, use, startHost } = setUp(t);
-  use(runtimeDir);
-  await startHost();
+test("a host without its private folder ends only when its work is done", onLinux, async t => {
+  const { base, hostDir, runtimeDir, use, startHost } = setUp(t);
+  const shared = sharedAddress(hostDir, use, runtimeDir);
+  const { host, ipcEndpoint } = await startHost();
+  const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
+  t.after(() => client.close());
+  const { projectId } = await client.request("host.projects.open", { root: path.join(base, "project") });
+  const { terminalId } = await client.request("terminal.open", { projectId });
+  const projects = [...(host as unknown as { projects: Map<string, { lateWrites: number }> }).projects.values()];
+
   fs.rmSync(runtimeDir, { recursive: true });
-  await ensureHost(hostDir);
+  const goesOn = async (why: string) => {
+    await look(host);
+    assert.equal(hasEnded(host), false, why);
+    assert.equal(fs.existsSync(shared), false, "it has not moved to the temporary folder");
+    assert.equal(fs.readFileSync(path.join(hostDir, "endpoint"), "utf8"), ipcEndpoint);
+    assert.equal((await client.request("host.ping")).pid, process.pid);
+  };
+  await goesOn("a terminal runs");
+
+  // The user logs in again before the work has ended.
+  fs.mkdirSync(runtimeDir, { mode: 0o700 });
+  await look(host);
   assert.equal(await pidAt(hostDir), process.pid);
-  assert.equal(path.dirname(fs.readFileSync(path.join(hostDir, "endpoint"), "utf8")), os.tmpdir());
+  assert.ok(fs.existsSync(ipcEndpoint));
+
+  fs.rmSync(runtimeDir, { recursive: true });
+  // Such a request counts as a run and as a turn do.
+  projects[0].lateWrites++;
+  await client.request("terminal.input", { projectId, terminalId, data: "exit\n" });
+  const running = async () => (await client.request("terminal.list", { projectId })).terminals[0].state === "running";
+  for (let i = 0; i < 200 && (await running()); i++) await pause(50);
+  assert.equal(await running(), false);
+  await goesOn("a request has not ended");
+  projects[0].lateWrites--;
+  await look(host);
+  assert.ok(hasEnded(host), "an ended terminal does not count");
+  await host.close();
+  await new HostServer(hostDir).close();
+});
+
+test("a host does not leave its private folder for the shared one if others can enter it", onLinux, async t => {
+  const { hostDir, runtimeDir, use, startHost } = setUp(t);
+  const shared = sharedAddress(hostDir, use, runtimeDir);
+  // The variable can have a slash at its end.
+  use(runtimeDir + "/");
+  const { host, ipcEndpoint } = await startHost();
+  fs.chmodSync(runtimeDir, 0o755);
+  fs.rmSync(ipcEndpoint);
+  await look(host);
+  assert.equal(hasEnded(host), false);
+  for (const address of [shared, ipcEndpoint]) assert.equal(fs.existsSync(address), false, address);
+  fs.chmodSync(runtimeDir, 0o700);
+  await look(host);
+  assert.ok(fs.existsSync(ipcEndpoint));
 });
