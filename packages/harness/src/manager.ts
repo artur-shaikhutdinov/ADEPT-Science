@@ -1157,15 +1157,7 @@ export class HarnessManager {
       text: new TurnText(),
     };
     live.activeTurn = turn;
-    if (queued && turn.threadId) {
-      const { threadId, mode } = turn;
-      const { profile, permissionMode } = live;
-      try {
-        this.onQueuedTurnStarted?.({ threadId, turnId, prompt: input.prompt, mode, profile, permissionMode });
-      } catch {
-        // The agent gets the message, also if the chat could not be saved.
-      }
-    }
+    if (queued) this.showQueuedMessage(live, turn, input.prompt);
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
       const heldByPlanGate = () =>
@@ -1513,6 +1505,7 @@ export class HarnessManager {
           requestedModel: live.requestedModel,
           resolvedModel: null,
         });
+        this.emitUnrecorded(live, turn);
         this.drainQueue(live);
         if (err instanceof ServiceError) {
           throw new ServiceError(err.failure.code, scrubString(err.message, live.secretValues), err.failure.details);
@@ -1541,6 +1534,46 @@ export class HarnessManager {
     } catch {
       // The turn has its result, also if the chat could not be saved.
     }
+  }
+
+  /** For the clients that show the turn as running, or do not know it: no event of the journal will tell them. */
+  private emitUnrecorded(live: LiveSession, { turnId, threadId, startedAt }: ActiveTurn) {
+    const { sessionId, profile } = live;
+    this.emitEvent({ type: "turn.unrecorded", sessionId, turnId, threadId, profileId: profile.id, startedAt });
+  }
+
+  private showQueuedMessage(live: LiveSession, { turnId, threadId, mode }: ActiveTurn, prompt: string) {
+    if (!threadId) return;
+    const { profile, permissionMode } = live;
+    try {
+      this.onQueuedTurnStarted?.({ threadId, turnId, prompt, mode, profile, permissionMode });
+    } catch {
+      // The agent gets the message, also if the chat could not be saved.
+    }
+  }
+
+  /** A message of the queue that is never sent. Its client has had its answer, so the chat shows it with the reason. */
+  private notSent(live: LiveSession, input: SendTurnInput, reason: unknown) {
+    const { sessionId } = live;
+    const turnId = input.turnId || randomUUID();
+    const error = scrubString(reason instanceof Error ? reason.message : String(reason), live.secretValues);
+    logFailure("TURN_NOT_SENT", `Turn ${turnId} was in the queue of session ${sessionId}`, error);
+    // Another request has sent the same turn meanwhile. The chat has the answer of that one.
+    if (this.project.turns.has(turnId)) return;
+    const threadId = input.threadId ?? live.threadId ?? null;
+    const mode = input.mode ?? "research";
+    const turn = { turnId, threadId, mode, startedAt: Date.now(), text: new TurnText() };
+    this.showQueuedMessage(live, turn, input.prompt);
+    this.turnEnded(live, turn, {
+      turnId,
+      outcome: "failed",
+      text: "",
+      error,
+      errorCode: "TURN_NOT_SENT",
+      requestedModel: live.requestedModel,
+      resolvedModel: null,
+    });
+    this.emitUnrecorded(live, turn);
   }
 
   decideApproval(input: { approvalId: string; requestId?: string; decision: ClientApprovalDecision; reason?: string }) {
@@ -1655,8 +1688,9 @@ export class HarnessManager {
       this.lowerSession(live, policy.maxPermissionCeiling);
     }
     const next = live.turnQueue.shift()!;
-    void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(() => {
-      // It has not started. The others do not wait for it.
+    void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(err => {
+      this.notSent(live, next.input, err);
+      // The others do not wait for it.
       this.drainQueue(live);
     });
   }
@@ -2058,7 +2092,7 @@ export class HarnessManager {
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
     const { sessionId } = live;
-    live.turnQueue.length = 0;
+    for (const { input } of live.turnQueue.splice(0)) this.notSent(live, input, reason);
     this.revokePendingApprovals({ sessionId }, reason);
     if (cancelTurn && live.activeTurnId && live.activeTurnPromise) {
       // Only the end of the turn counts: an agent that hangs never confirms the cancel, and it is ended below in any case.

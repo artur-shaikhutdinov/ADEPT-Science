@@ -19,6 +19,7 @@ export const TURN_ERROR_HINTS: ReadonlyMap<string | undefined, MessageKey> = new
   ["APPROVAL_REQUIRED", "center.approvalRequiredHint"],
   // A turn ends with this code only when its agent is switched off. Without a session there is no turn.
   ["HARNESS_UNAVAILABLE", "center.agentDisabledHint"],
+  ["TURN_NOT_SENT", "center.turnNotSentHint"],
 ]);
 
 /** The message for an agent that was asked. The host writes its errors in English; these the user can mend. */

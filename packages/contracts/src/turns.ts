@@ -67,7 +67,12 @@ export type NormalizedTurnEvent =
       reason?: string;
     }
   | { type: "usage.reported"; sessionId: string; turnId: string; usage: TokenUsage }
-  | { type: "turn.completed"; sessionId: string; turnId: string; outcome: TurnOutcome; text: string; error?: string };
+  | { type: "turn.completed"; sessionId: string; turnId: string; outcome: TurnOutcome; text: string; error?: string }
+  /**
+   * The turn is over, and the journal does not say so: its message waited in the queue and was never sent, or its end could
+   * not be saved. The host has put the message and the reason into the chat before this event.
+   */
+  | ({ type: "turn.unrecorded" } & Pick<RunningTurn, "sessionId" | "turnId" | "threadId" | "profileId" | "startedAt">);
 
 /**
  * A turn that runs while a client subscribes to the events, with its text so far. The first event after the answer goes on

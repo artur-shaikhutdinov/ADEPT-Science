@@ -333,7 +333,7 @@ test("the window says in its language why an agent was not started", () => {
       locale === "en" ? /switched off.*Settings → Harnesses & Models/ : /Отключённый.*Харнесы и модели/,
     );
     assert.equal(t(TURN_ERROR_HINTS.get("HARNESS_UNAVAILABLE")!), off);
-    assert.equal(new Set([...TURN_ERROR_HINTS.values()].map(key => t(key))).size, 3);
+    assert.equal(new Set([...TURN_ERROR_HINTS.values()].map(key => t(key))).size, TURN_ERROR_HINTS.size);
     for (const other of [
       error(),
       error(null),
