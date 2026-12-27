@@ -607,6 +607,34 @@ test("a queued message that the agent never gets is not in the chat, and does no
   assert.deepEqual([...runs.keys()], ["a", "next"]);
 });
 
+test("a blank message is refused before the running turn is stopped or anything is queued", async t => {
+  const { call, harness, journal, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const before = journal().length;
+  for (const method of ["harness.turn.queue", "harness.turn.steer"]) {
+    for (const prompt of ["", " ", "\n\t"]) {
+      const refused = call(method, { sessionId, turnId: "blank", prompt, awaitCompletion: false });
+      await assert.rejects(refused, { message: "Prompt must be a non-empty string" }, method);
+      const live = harness["sessions"].get(sessionId)!;
+      assert.deepEqual([live.turnQueue.length, live.steering], [0, false], method);
+    }
+  }
+  assert.equal(journal().length, before);
+  assert.deepEqual(
+    harness.runningTurns().map(turn => turn.turnId),
+    ["a"],
+  );
+
+  // The turn goes on to its own end, and the next message is not held up.
+  await call("harness.turn.queue", { sessionId, turnId: "next", prompt: "Next" });
+  a.say("One");
+  a.end();
+  (await running("next")).end();
+  assert.deepEqual(said(await messages()).slice(0, 3), ["user: Derive", "done: One", "user: Next"]);
+  assert.deepEqual([...runs.keys()], ["a", "next"]);
+});
+
 test("a repeated request sends nothing twice, and a message that the window saves too is there once", async t => {
   const { call, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
   const window = await openWindow();

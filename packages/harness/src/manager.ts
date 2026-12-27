@@ -1040,6 +1040,12 @@ export class HarnessManager {
     }
   }
 
+  private assertPrompt(prompt: unknown) {
+    if (typeof prompt !== "string" || !prompt.trim()) {
+      throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
+    }
+  }
+
   /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
   async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
@@ -1052,9 +1058,7 @@ export class HarnessManager {
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
     }
-    if (typeof input.prompt !== "string" || !input.prompt.trim()) {
-      throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
-    }
+    this.assertPrompt(input.prompt);
 
     if (input.threadId) live.threadId ??= input.threadId;
     const turnId = input.turnId || randomUUID();
@@ -1617,6 +1621,7 @@ export class HarnessManager {
   async queueTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
     this.assertNewTurn(input.turnId);
+    this.assertPrompt(input.prompt);
     if (!live.activeTurnId) {
       return await this.sendTurn(input, { queued: true });
     }
@@ -1656,6 +1661,8 @@ export class HarnessManager {
   async steerTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
     this.assertNewTurn(input.turnId);
+    // Before the running turn is stopped for it.
+    this.assertPrompt(input.prompt);
     live.steering = true;
     try {
       if (live.activeTurnId) {
