@@ -93,9 +93,12 @@ function setUp(t: TestContext, planted = {}) {
   for (const dir of [start, temp, path.join(app, "dist")]) fs.mkdirSync(dir, { recursive: true });
   plant(base, planted);
   plant(start, planted);
-  // Compiled helpers go to the temp folder. The sandbox needs no Python here: without one its probe ends at once.
-  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, ADEPT_PYTHON: "adept-no-python" };
-  for (const name of ["ADEPT_WIN_KEYCHAIN", "ADEPT_WIN_SANDBOX"]) delete (env as NodeJS.ProcessEnv)[name];
+  // The sandbox needs no Python here: without one its probe ends at once.
+  const env: NodeJS.ProcessEnv = { ...process.env, ADEPT_PYTHON: "adept-no-python" };
+  // Compiled helpers go to the temp folder. Elsewhere there are none, and the host has its socket in the temp folder: on
+  // macOS the path of a socket may have 103 characters, too few for a folder in here.
+  if (windows) Object.assign(env, { TEMP: temp, TMP: temp });
+  for (const name of ["ADEPT_WIN_KEYCHAIN", "ADEPT_WIN_SANDBOX"]) delete env[name];
   const run = (...args: string[]) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [...args, path.join(base, "host")], {
       cwd: start,
