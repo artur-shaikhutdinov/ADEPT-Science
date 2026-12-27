@@ -111,6 +111,7 @@ let win: BrowserWindow | null = null;
 let bootstrapPromise: Promise<{
   wsUrl: string;
   token: string;
+  hostId?: string;
   initialProject: string;
   clientKind: "desktop";
   platform: string;
@@ -134,6 +135,7 @@ async function resolveHostBootstrap() {
   return {
     wsUrl: info.wsUrl,
     token: info.token,
+    hostId: info.hostId,
     initialProject,
     clientKind: "desktop" as const,
     platform: process.platform,

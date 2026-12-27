@@ -8,7 +8,8 @@ import type {
   RpcResultOf,
 } from "../../../../packages/contracts/src/index.ts";
 
-export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
+/** `foreignHost`: another program answers at the address of the host. The client has stopped and does not try again. */
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected" | "foreignHost";
 
 export class ClientRpcError extends Error {
   readonly failure: Failure;
@@ -38,13 +39,16 @@ export class WsTransportClient {
   private state: ConnectionState = "connecting";
   private readonly wsUrl: string;
   private readonly token: string;
+  private readonly hostId?: string;
   private readonly clientKind: "desktop" | "web";
   private locale: string;
   private connectAttempt = 0;
 
-  constructor(opts: { wsUrl: string; token: string; clientKind: "desktop" | "web"; locale?: string }) {
+  /** Without `hostId` the client believes each program that takes the token. */
+  constructor(opts: { wsUrl: string; token: string; hostId?: string; clientKind: "desktop" | "web"; locale?: string }) {
     this.wsUrl = opts.wsUrl;
     this.token = opts.token;
+    this.hostId = opts.hostId;
     this.clientKind = opts.clientKind;
     this.locale = opts.locale ?? "en";
   }
@@ -95,13 +99,24 @@ export class WsTransportClient {
 
       ws.addEventListener("open", async () => {
         try {
-          const hello = await this.send("host.hello", {
+          const hello: any = await this.send("host.hello", {
             protocolVersion: 1,
             token: this.token,
             clientKind: this.clientKind,
             clientVersion: "0.0.1",
             locale: this.locale,
           });
+          // Any program can say yes. A host has a new port, token and ID after each start, so the one of this window has
+          // ended, and connecting again would only give its token away again.
+          if (this.hostId && hello?.hostId !== this.hostId) {
+            this.stopped = true;
+            this.setStatus("foreignHost");
+            throw new ClientRpcError({
+              version: 1,
+              code: "UNAUTHORIZED",
+              message: "Another program answers at the address of the ADEPT host",
+            });
+          }
           settled = true;
           if (this.ws === ws) this.authenticated = true;
           this.setStatus("connected");
@@ -150,7 +165,7 @@ export class WsTransportClient {
         if (!this.stopped) {
           this.setStatus("reconnecting", "Connection closed");
           this.scheduleReconnect();
-        } else {
+        } else if (this.state !== "foreignHost") {
           this.setStatus("disconnected");
         }
       });
@@ -215,7 +230,7 @@ export class WsTransportClient {
         const failFrame = frame as { failure: Failure };
         p.fail(new ClientRpcError(failFrame.failure));
       }
-    } else if (frame.kind === "evt") {
+    } else if (frame.kind === "evt" && this.authenticated) {
       for (const fn of this.eventListeners) {
         try {
           fn(frame);
