@@ -16,8 +16,10 @@ import {
   digest,
   failureOf,
   isRpcMethod,
+  keepHelpersIn,
   parseRpcParams,
   PROTOCOL_VERSION,
+  resolveHostDir,
   rpcMethods,
   ServiceError,
   type EventRecord,
@@ -102,12 +104,7 @@ const DEFAULT_PRE_AUTH_TIMEOUT_MS = 5000;
 /** WebSocket close code for every pre-auth rejection (RFC 6455 §7.4.1: policy violation). */
 const WS_POLICY_VIOLATION = 1008;
 
-export function resolveHostDir(explicit?: string): string {
-  if (explicit) return path.resolve(explicit);
-  if (process.env.ADEPT_HOST_DIR) return path.resolve(process.env.ADEPT_HOST_DIR);
-  if (process.env.ADEPT_HOME) return path.resolve(process.env.ADEPT_HOME, "host");
-  return path.join(os.homedir(), ".adept", "host");
-}
+export { resolveHostDir };
 
 export function hostIpcAddress(hostDir: string): string {
   const real = fs.existsSync(hostDir) ? fs.realpathSync(hostDir) : path.resolve(hostDir);
@@ -251,6 +248,7 @@ export class HostServer {
       throw e;
     }
 
+    keepHelpersIn(this.hostDir);
     this.hostId = randomUUID();
     this.token = randomBytes(32).toString("hex");
     this.ipcEndpoint = hostIpcAddress(this.hostDir);

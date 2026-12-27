@@ -12,6 +12,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { HostClient, readHostConnectionInfo } from "../apps/server/src/index.ts";
+import { digest } from "../packages/contracts/src/index.ts";
 
 const repo = path.resolve(import.meta.dirname, "..");
 const windows = process.platform === "win32";
@@ -64,6 +65,15 @@ function plant(root: string, { programs = true } = {}) {
   put(root, "fixtures/notebook.json", "[]");
 }
 
+/** Puts programs where an older ADEPT kept the helpers that it had compiled, under the names that it would start. */
+function plantInTemp(temp: string) {
+  if (!windows) return;
+  for (const [i, name] of ["adept-win-keychain", "adept-win-sandbox"].entries()) {
+    const source = digest(fs.readFileSync(path.join(repo, SOURCES[i]))).slice(0, 16);
+    put(temp, `${name}-cache/${name}-${source}.exe`, "");
+  }
+}
+
 /** What the process finds, as JSON. `at` gives the way to import a source file. */
 const report = (at: (file: string) => string) => `
 import { OsKeychainStore, resolveExecutable } from ${at("packages/harness/src/index.ts")};
@@ -90,17 +100,20 @@ function setUp(t: TestContext, planted = {}) {
   const start = path.join(base, "start");
   const app = path.join(base, "apps", "adept");
   const temp = path.join(base, "temp");
+  const hostDir = path.join(base, "host");
   for (const dir of [start, temp, path.join(app, "dist")]) fs.mkdirSync(dir, { recursive: true });
   plant(base, planted);
   plant(start, planted);
+  plantInTemp(temp);
   // The sandbox needs no Python here: without one its probe ends at once.
-  const env: NodeJS.ProcessEnv = { ...process.env, ADEPT_PYTHON: "adept-no-python" };
-  // Compiled helpers go to the temp folder. Elsewhere there are none, and the host has its socket in the temp folder: on
-  // macOS the path of a socket may have 103 characters, too few for a folder in here.
+  // Compiled helpers go to the host folder.
+  const env: NodeJS.ProcessEnv = { ...process.env, ADEPT_PYTHON: "adept-no-python", ADEPT_HOST_DIR: hostDir };
+  // Only Windows has helpers, and elsewhere the host has its socket in the temp folder: on macOS the path of a socket may
+  // have 103 characters, too few for a folder in here.
   if (windows) Object.assign(env, { TEMP: temp, TMP: temp });
   for (const name of ["ADEPT_WIN_KEYCHAIN", "ADEPT_WIN_SANDBOX"]) delete env[name];
   const run = (...args: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [...args, path.join(base, "host")], {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [...args, hostDir], {
       cwd: start,
       env,
       encoding: "utf8",
@@ -114,7 +127,7 @@ function setUp(t: TestContext, planted = {}) {
     (fs.readdirSync(base, { recursive: true }) as string[])
       .filter(name => name.endsWith(".ran"))
       .map(name => name.replaceAll("\\", "/"));
-  return { base, start, app, temp, env, run, ran };
+  return { base, start, app, hostDir, env, run, ran };
 }
 
 /** The bundle of the report, as `scripts/build.mjs` makes its own. */
@@ -136,7 +149,7 @@ for (const programs of [true, false]) {
   const planted = programs ? "programs" : "C# sources of the helpers";
 
   test(`from the sources, ADEPT takes only its own files (planted ${planted})`, t => {
-    const { base, temp, run, ran } = setUp(t, { programs });
+    const { base, hostDir, run, ran } = setUp(t, { programs });
     const entry = path.join(base, "report.mjs");
     fs.writeFileSync(
       entry,
@@ -147,7 +160,7 @@ for (const programs of [true, false]) {
     if (windows) {
       assert.equal(found.keychain, true);
       assert.ok(
-        [repo, temp].some(dir => found.sandbox?.startsWith(dir + path.sep)),
+        [repo, hostDir].some(dir => found.sandbox?.startsWith(dir + path.sep)),
         found.sandbox,
       );
     }
@@ -181,19 +194,22 @@ test("a bundle finds the files of its own app", async t => {
 });
 
 test("a bundle compiles the helpers from the sources of its own app", { skip: !windows }, async t => {
-  const { app, start, temp, run, ran } = setUp(t, { programs: false });
+  const { app, start, hostDir, run, ran } = setUp(t, { programs: false });
   // The compiler of .NET takes its references from the current folder first, and this one is damaged.
   put(start, "System.dll", "planted");
   for (const name of SOURCES) put(app, name, fs.readFileSync(path.join(repo, name), "utf8"));
   const found = run(await bundleReport(app));
   assert.deepEqual(ran(), []);
   assert.equal(found.keychain, true);
-  assert.equal(path.dirname(found.sandbox ?? ""), path.join(temp, "adept-win-sandbox-cache"));
+  const helpers = path.join(hostDir, "helpers");
+  assert.equal(path.dirname(found.sandbox ?? ""), helpers);
+  const compiled = fs.readdirSync(helpers).map(name => name.replace(/-[0-9a-f]{16}\.exe$/, ""));
+  assert.deepEqual(compiled.sort(), ["adept-win-keychain", "adept-win-sandbox"]);
 });
 
 for (const own of [false, true])
   test(`the host serves only its own files, and those ${own ? "of its app are there" : "are missing"}`, async t => {
-    const { base, app, start, env } = setUp(t);
+    const { base, app, start, hostDir, env } = setUp(t);
     const outfile = path.join(app, "dist", "host-daemon.mjs");
     await build({
       entryPoints: [path.join(repo, "apps/server/src/daemon.ts")],
@@ -212,7 +228,6 @@ for (const own of [false, true])
       put(app, "dist/science-mcp.mjs", "own");
       put(app, "fixtures/notebook.json", fs.readFileSync(path.join(repo, "fixtures/notebook.json"), "utf8"));
     }
-    const hostDir = path.join(base, "host");
     const root = path.join(base, "proj");
     fs.mkdirSync(root);
     const daemon = spawn(process.execPath, [outfile, hostDir], {
