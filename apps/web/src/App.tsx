@@ -52,8 +52,6 @@ import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
-import type { ComposerMode } from "./components/ComposerIsland.tsx";
-import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
@@ -68,25 +66,17 @@ import { SettingsView, type HarnessProbeSummary } from "./components/SettingsVie
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
-import { useDraftPersistence } from "./hooks/useDraftPersistence.ts";
+import { useComposer } from "./hooks/useComposer.ts";
 import { useLogJob } from "./hooks/useLogJob.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
+import { readSaved } from "./lib/readSaved.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
 import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
-import {
-  composerCeiling,
-  composerMode,
-  UNKNOWN_PERMISSION,
-  withChoice,
-  withoutHost,
-  withSettings,
-  type ComposerPermission,
-} from "./lib/composerPermission.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
@@ -109,49 +99,12 @@ const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.fai
 const { change: changeProject } = useProjectData.getState();
 const { setBusy } = useAppStore.getState();
 
-function readSaved<T extends string>(key: string, fallback: T): T {
-  try {
-    const v = window.localStorage.getItem(key);
-    return (v as T) || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-type ThreadModelPref = {
-  harnessId: string;
-  modelPin: string;
-  reasoning: ReasoningEffort;
-  speed: SpeedMode;
-};
-
-const THREAD_MODEL_PREFS_KEY = "adept.threadModelPrefs.v1";
 /** The restore report (`restore.at`) whose notice the user dismissed (FUN-03). */
 const RESTORE_NOTICE_DISMISSED_KEY = "adept.restoreNoticeDismissedAt";
 
 function formatRootName(root: string): string {
   const parts = root.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? root;
-}
-
-function loadThreadModelPrefs(): Record<string, ThreadModelPref> {
-  try {
-    const raw = localStorage.getItem(THREAD_MODEL_PREFS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveThreadModelPref(key: string, pref: ThreadModelPref) {
-  try {
-    const all = loadThreadModelPrefs();
-    all[key] = pref;
-    all.__last__ = pref;
-    localStorage.setItem(THREAD_MODEL_PREFS_KEY, JSON.stringify(all));
-  } catch {}
 }
 
 function formatReceiptNotice(t: Translate, r: Receipt): string {
@@ -196,7 +149,6 @@ function AppInner() {
   // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
   const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
   const sampleOpeningRef = React.useRef(false);
-  const [openModelPickerSeq, setOpenModelPickerSeq] = React.useState(0);
 
   const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
   // FUN-03: host recents, the startup restore report and registry problems, from host.projects.list.
@@ -263,22 +215,13 @@ function AppInner() {
   const [hostConfig, setHostConfig] = React.useState<HostConfig | null>(null);
   const hostConfigRef = React.useRef<HostConfig | null>(null);
   const [hostConfigProblem, setHostConfigProblem] = React.useState<HostConfigProblem | null>(null);
-  const [agreePlanFirst, setAgreePlanFirst] = React.useState(false);
   const [keychainStatus, setKeychainStatus] = React.useState<KeychainStatus | null>(null);
   const [loadingProfileId, setLoadingProfileId] = React.useState<string | null>(null);
   const [runningDiagnosticId, setRunningDiagnosticId] = React.useState<string | null>(null);
   const [conformanceErrorByProfile, setConformanceErrorByProfile] = React.useState<Record<string, string>>({});
-  const [selectedHarness, setSelectedHarness] = React.useState(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.harnessId || "codex";
-  });
   const [reviewerHarness, setReviewerHarness] = React.useState<string>("kimi");
   const [reviewerModelPin, setReviewerModelPin] = React.useState<string>("");
   const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
-  const [modelPin, setModelPin] = React.useState(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.modelPin || "";
-  });
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
   const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
   const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
@@ -292,19 +235,6 @@ function AppInner() {
   const [scienceEpoch, setScienceEpoch] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const restoringThreadPrefRef = React.useRef(false);
-  const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.reasoning || readSaved("adept.reasoning", "medium");
-  });
-  const [speed, setSpeed] = React.useState<SpeedMode>(() => {
-    const last = loadThreadModelPrefs().__last__;
-    return last?.speed || readSaved("adept.speed", "standard");
-  });
-  const [mode, setMode] = React.useState<ComposerMode>("research");
-  const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
-  const permissionMode = composerMode(composerPermission);
-  const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
@@ -401,6 +331,8 @@ function AppInner() {
     resetAllPanels,
   } = useResizablePanels(viewport.w, viewport.h, leftRailOpen && !leftIsOverlay, rightRailOpen && !rightIsOverlay);
 
+  const composer = useComposer(activeProjectId, activeThreadId);
+
   /** Unless newer settings are applied already. `connection`: the one they were asked for on, if a wait came after. */
   const applyHostConfig = React.useCallback(
     (cfg: HostConfig, connection?: number) => {
@@ -409,41 +341,10 @@ function AppInner() {
       setHostConfig(cfg);
       if (cfg.reviewerHarness) setReviewerHarness(cfg.reviewerHarness);
       setReviewerModelPin(cfg.reviewerModelPin ?? "");
-      setComposerPermission(prev => withSettings(prev, cfg));
+      composer.applySettings(cfg);
     },
     [hostOrder],
   );
-
-  useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
-
-  // Per-thread harness & model persistence across thread switches and restarts
-  React.useEffect(() => {
-    if (!activeProjectId || !activeThreadId) return;
-    const key = makeThreadKey(activeProjectId, activeThreadId);
-    const prefs = loadThreadModelPrefs();
-    const saved = prefs[key];
-    if (saved) {
-      restoringThreadPrefRef.current = true;
-      setSelectedHarness(saved.harnessId || "codex");
-      setModelPin(saved.modelPin || "");
-      if (saved.reasoning) setReasoning(saved.reasoning);
-      if (saved.speed) setSpeed(saved.speed);
-      queueMicrotask(() => {
-        restoringThreadPrefRef.current = false;
-      });
-    }
-  }, [activeProjectId, activeThreadId]);
-
-  React.useEffect(() => {
-    if (restoringThreadPrefRef.current) return;
-    const key = activeProjectId && activeThreadId ? makeThreadKey(activeProjectId, activeThreadId) : "__last__";
-    saveThreadModelPref(key, {
-      harnessId: selectedHarness,
-      modelPin,
-      reasoning,
-      speed,
-    });
-  }, [activeProjectId, activeThreadId, selectedHarness, modelPin, reasoning, speed]);
 
   useLayer({
     id: "overlay-left-rail",
@@ -928,7 +829,7 @@ function AppInner() {
           if (st !== "connected") {
             inboxLost();
             hostOrder.connectionLost();
-            setComposerPermission(withoutHost);
+            composer.hostLost();
           }
           setConnectionError(st === "connected" ? "" : reason || "");
         });
@@ -1002,9 +903,7 @@ function AppInner() {
             setReviewerHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[1].id));
           }
 
-          if (profs.length > 0) {
-            setSelectedHarness(prev => (profs.some(p => p.id === prev) ? prev : profs[0].id));
-          }
+          composer.keepKnownAgent(profs);
           setNotebook(nb ?? []);
 
           let targetProjectId = openProjectId();
@@ -1258,13 +1157,17 @@ function AppInner() {
       refreshInbox,
     },
     {
-      agent: { profileId: selectedHarness, model: modelPin, permissionMode },
-      agentName: harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness,
-      models: modelsByProfile[selectedHarness],
-      prompt,
-      clearPrompt: () => setPrompt(""),
-      mode,
-      agreePlanFirst,
+      agent: {
+        profileId: composer.selectedHarness,
+        model: composer.modelPin,
+        permissionMode: composer.permissionMode,
+      },
+      agentName: harnesses.find(h => h.id === composer.selectedHarness)?.name ?? composer.selectedHarness,
+      models: modelsByProfile[composer.selectedHarness],
+      prompt: composer.prompt,
+      clearPrompt: () => composer.setPrompt(""),
+      mode: composer.mode,
+      agreePlanFirst: composer.agreePlanFirst,
       agentLang,
       manuscriptLang,
     },
@@ -1969,7 +1872,7 @@ function AppInner() {
           conformanceErrorByProfile={conformanceErrorByProfile}
           reviewerHarness={reviewerHarness}
           reviewerModelPin={reviewerModelPin}
-          permissionMode={permissionMode}
+          permissionMode={composer.permissionMode}
           activeTab={settingsTab}
           onSelectTab={setSettingsTab}
           onBack={() => setViewMode("workspace")}
@@ -2304,18 +2207,18 @@ function AppInner() {
                   probeMap={probeMap}
                   modelsByProfile={modelsByProfile}
                   loadingProfileId={loadingProfileId}
-                  selectedHarness={selectedHarness}
+                  selectedHarness={composer.selectedHarness}
                   reviewerHarness={reviewerHarness}
-                  modelPin={modelPin}
-                  reasoning={reasoning}
-                  speed={speed}
-                  mode={mode}
-                  permissionMode={permissionMode}
-                  maxPermissionCeiling={composerCeiling(composerPermission)}
+                  modelPin={composer.modelPin}
+                  reasoning={composer.reasoning}
+                  speed={composer.speed}
+                  mode={composer.mode}
+                  permissionMode={composer.permissionMode}
+                  maxPermissionCeiling={composer.permissionCeiling}
                   planGatePolicyEnabled={hostConfig?.requirePlanGateForMutating !== false}
-                  agreePlanFirst={agreePlanFirst}
-                  onToggleAgreePlanFirst={setAgreePlanFirst}
-                  prompt={prompt}
+                  agreePlanFirst={composer.agreePlanFirst}
+                  onToggleAgreePlanFirst={composer.setAgreePlanFirst}
+                  prompt={composer.prompt}
                   draftStash={draftStash}
                   promptHistory={promptHistory}
                   attempts={(summary?.attempts ?? []).map((a: any) => ({
@@ -2337,7 +2240,7 @@ function AppInner() {
                   busy={busy}
                   sampleOpening={sampleOpening}
                   connected={connection === "connected"}
-                  openModelPickerSeq={openModelPickerSeq}
+                  openModelPickerSeq={composer.modelPickerSeq}
                   items={shownItems}
                   loading={wasInProject && Boolean(activeProjectId) && !activeSlice?.loaded}
                   approvals={activeThreadApprovals}
@@ -2351,38 +2254,15 @@ function AppInner() {
                   onCreateThread={handleCreateThread}
                   onOpenSampleProject={() => void handleOpenOscillatorSample()}
                   onLoadModels={handleLoadModels}
-                  onSelectModel={(harnessId, pin) => {
-                    setSelectedHarness(harnessId);
-                    setModelPin(pin);
-                  }}
+                  onSelectModel={composer.selectModel}
                   onSelectReviewerHarness={setReviewerHarness}
-                  onChangeReasoning={r => {
-                    setReasoning(r);
-                    try {
-                      window.localStorage.setItem("adept.reasoning", r);
-                    } catch {}
-                  }}
-                  onChangeSpeed={s => {
-                    setSpeed(s);
-                    try {
-                      window.localStorage.setItem("adept.speed", s);
-                    } catch {}
-                  }}
-                  onChangeMode={setMode}
-                  onChangePermissionMode={p => setComposerPermission(prev => withChoice(prev, p))}
-                  onChangePrompt={setPrompt}
-                  onStashDraft={() => {
-                    const pid = openProjectId();
-                    if (!pid || !prompt.trim()) return;
-                    useAppStore.getState().stashDraft(pid, prompt);
-                    setPrompt("");
-                  }}
-                  onRestoreDraft={idx => {
-                    const pid = openProjectId();
-                    if (!pid) return;
-                    const d = useAppStore.getState().popDraft(pid, idx);
-                    if (d) setPrompt(d);
-                  }}
+                  onChangeReasoning={composer.changeReasoning}
+                  onChangeSpeed={composer.changeSpeed}
+                  onChangeMode={composer.setMode}
+                  onChangePermissionMode={composer.choosePermission}
+                  onChangePrompt={composer.setPrompt}
+                  onStashDraft={composer.stashDraft}
+                  onRestoreDraft={composer.restoreDraft}
                   onChangeSearchQuery={setThreadSearchQuery}
                   onCloseSearch={() => {
                     setThreadSearchOpen(false);
@@ -2393,7 +2273,7 @@ function AppInner() {
                   onSteerTurn={() => void turns.followUp("steer")}
                   onCancelTurn={() => void turns.cancel()}
                   onRetryTurn={ctx => void turns.retry(ctx)}
-                  onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
+                  onSwitchModel={composer.openModelPicker}
                   onApprovePlan={planId => void turns.approvePlan(planId)}
                   onRejectPlan={planId => void turns.rejectPlan(planId)}
                   onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
@@ -2570,7 +2450,7 @@ function AppInner() {
                     onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
                       const tag = meta ? ` (${meta.revision}, ${meta.side} L${lineNum})` : ` L${lineNum}`;
                       const snippet = `<file path="${filePath}"/>${tag}: \`${lineText.trim().slice(0, 80)}\`\n`;
-                      setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
+                      composer.setPrompt(prev => (prev ? `${prev}\n${snippet}` : snippet));
                     }}
                   />
                 </>
