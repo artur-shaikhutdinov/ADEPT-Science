@@ -95,6 +95,10 @@ try {
         tier: "tier-1",
       },
     });
+    // UX-07: an agent whose program is not on this computer.
+    await client.request("harness.profile.register", {
+      profile: { id: "acp:absent", name: "Absent ACP", executable: "adept-no-such-agent", arguments: [], envRefs: [] },
+    });
     // Pre-existing git repos open untrusted (#53); trust this fixture so Diff & Files works even if OS git sandbox is unavailable.
     const openedFixture = await client.request("host.projects.open", { root: projectDir });
     await client.request("host.projects.trust.set", { projectId: openedFixture.projectId, trusted: true });
@@ -173,8 +177,17 @@ try {
 
     // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify REAL agent KaTeX rendering (no synthetic wantsFormula).
     await win.run("click", "model-picker-trigger");
+    // UX-07: an agent that is not installed is named before anything is sent, and the way to another one is a click.
+    await win.run("click", "provider-tab-acp:absent");
+    await win.run("click", "model-option-acp:absent-default");
+    await win.state(
+      s => s.agentWarning.startsWith("Absent ACP is not installed"),
+      "warning before the message is sent",
+    );
+    await win.run("click", "agent-not-installed-switch");
     await win.run("click", "provider-tab-acp:mock-author");
     await win.run("click", "model-option-acp:mock-author-default");
+    await win.state(s => !s.agentWarning, "no warning for an installed agent");
     await win.run("type", { id: "composer-input", value: "[DERIVE_MATH] Derive the damped oscillator quasi-period" });
     await win.run("click", "composer-send");
     const turnState = await win.state(
@@ -344,6 +357,7 @@ try {
       "oscillator R1/R2/unit-error committed in isolated sample",
       OSCILLATOR_SAMPLE,
     );
+    assert.equal((await win.run("read")).modelPickerOpen, false, "the picker of another project stays closed (UX-07)");
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);

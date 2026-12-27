@@ -31,6 +31,7 @@ import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
+import type { HarnessProbeSummary } from "./SettingsView.tsx";
 import { SampleOpenStatus } from "./SampleOpenStatus.tsx";
 import type { SampleOpening } from "../lib/sampleProgress.ts";
 import { TURN_ERROR_HINTS } from "../lib/startError.ts";
@@ -50,7 +51,7 @@ type Props = {
   recentProjects: HostRecentProject[];
   activeProjectId: string | null;
   harnesses: HarnessProfile[];
-  probeMap: Record<string, { cliStatus: string; authStatus: string }>;
+  probeMap: Record<string, HarnessProbeSummary>;
   modelsByProfile: Record<string, HarnessModelsResult>;
   loadingProfileId: string | null;
   selectedHarness: string;
@@ -955,6 +956,7 @@ export function CenterStage(props: Props) {
         sampleOpening={Boolean(props.sampleOpening)}
         connected={props.connected}
         openModelPickerSeq={props.openModelPickerSeq}
+        onSwitchModel={props.onSwitchModel}
         onLoadModels={props.onLoadModels}
         onSelectModel={props.onSelectModel}
         onSelectReviewerHarness={props.onSelectReviewerHarness}

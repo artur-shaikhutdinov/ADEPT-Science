@@ -418,6 +418,7 @@ function controls(action, payload) {
     hasReviewModal: Boolean(byId("review-dispatch-modal")),
     reviewCanConfirm: byId("btn-confirm-cross-review")?.disabled === false,
     reviewHarness: byId("review-modal-harness-select")?.value,
+    agentWarning: byId("agent-not-installed")?.textContent ?? "",
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
@@ -458,6 +459,7 @@ function controls(action, payload) {
     planDiffCount: document.querySelectorAll('[data-testid^="plan-revision-diff-"]').length,
     needsYouCount: Number(byId("needs-you-count")?.textContent?.trim() ?? -1),
     hasSendButton: Boolean(byId("composer-send")),
+    modelPickerOpen: Boolean(byId("model-picker-popover")),
     modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
     harnessLayout: [...document.querySelectorAll(".harness-summary")].map(row => {
       const box = row.getBoundingClientRect();

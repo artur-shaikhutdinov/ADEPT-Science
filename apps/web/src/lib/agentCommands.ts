@@ -1,5 +1,6 @@
 import type {
   HarnessDiagnosticRecord,
+  HarnessProbeResult,
   HarnessProfile,
   HostConfig,
   HostConfigPatch,
@@ -18,6 +19,16 @@ import { startError } from "./startError.ts";
 type Client = Pick<WsTransportClient, "request">;
 
 const { setState: setAgents } = useAgents;
+
+const summaryOf = (r: HarnessProbeResult): HarnessProbeSummary => ({
+  cliStatus: r.cliStatus,
+  authStatus: r.authStatus,
+  activeSource: r.activeSource,
+  cliVersion: r.cliVersion ?? null,
+  credentialGrant: r.credentialGrant,
+  // The host refuses to start an agent without one.
+  canStart: r.effectiveTransport !== null,
+});
 
 export type AgentCommands = ReturnType<typeof createAgentCommands>;
 
@@ -124,20 +135,12 @@ export function createAgentCommands(
     }).finally(() => setAgents(({ loadingProfileId: id }) => ({ loadingProfileId: id === profileId ? null : id })));
   };
 
+  /** Which agents are installed. Nothing is started. */
   const probe = () => {
     void dispatchHost(async ({ send }) => {
       const res = await send("harness.profile.probe", { checkVersion: false });
-      const map: Record<string, HarnessProbeSummary> = {};
-      for (const r of "results" in res ? res.results : []) {
-        map[r.profileId] = {
-          cliStatus: r.cliStatus,
-          authStatus: r.authStatus,
-          activeSource: r.activeSource,
-          cliVersion: r.cliVersion ?? null,
-          credentialGrant: r.credentialGrant,
-        };
-      }
-      setAgents({ probeMap: map });
+      const results = "results" in res ? res.results : [];
+      setAgents({ probeMap: Object.fromEntries(results.map(r => [r.profileId, summaryOf(r)])) });
     }, quiet);
   };
 

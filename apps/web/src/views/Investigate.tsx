@@ -46,6 +46,19 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
   const threadSearchQuery = useAppStore(s => s.threadSearchQuery);
   const approvalBusy = useDecidingApprovals(s => s.keys);
 
+  // UX-07: is the chosen agent installed? Asked again when the user comes back, perhaps after installing it.
+  const { selectedHarness } = composer;
+  const isUnknown = !probeMap[selectedHarness] && harnesses.some(h => h.id === selectedHarness);
+  const cannotStart = probeMap[selectedHarness]?.canStart === false;
+  React.useEffect(() => {
+    if (connected && isUnknown) agents.probe();
+  }, [agents, connected, isUnknown]);
+  React.useEffect(() => {
+    if (!cannotStart || !connected) return;
+    window.addEventListener("focus", agents.probe);
+    return () => window.removeEventListener("focus", agents.probe);
+  }, [agents, cannotStart, connected]);
+
   const activeThreadApprovals = React.useMemo(() => {
     if (!activeProjectId || !activeThreadId) return [];
     const history = approvalHistory?.threadId === activeThreadId ? approvalHistory.items : [];

@@ -107,11 +107,13 @@ export function ModelPicker(props: Props) {
     setPopoverStyle({ position: "fixed", left, top, width, maxHeight, zIndex: 900 });
   }, []);
 
+  // Another project has a new picker. It must not open for a request that the one before it has answered.
+  const answeredRequest = React.useRef(props.openRequestSeq);
   React.useEffect(() => {
-    if (props.openRequestSeq && props.openRequestSeq > 0) {
-      setProviderTab(props.selectedHarness || "favorites");
-      setOpen(true);
-    }
+    if (props.openRequestSeq === answeredRequest.current) return;
+    answeredRequest.current = props.openRequestSeq;
+    setProviderTab(props.selectedHarness || "favorites");
+    setOpen(true);
   }, [props.openRequestSeq]);
 
   React.useEffect(() => {
