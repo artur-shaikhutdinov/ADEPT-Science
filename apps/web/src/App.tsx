@@ -928,6 +928,8 @@ function AppInner() {
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
       activeProjectRef.current = projectId;
       useProjectData.getState().openProject(projectId);
+      // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
+      if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
       selectionRef.current.invalidateProject(projectId);
       setEvidence(null);
       setSelectedAttemptId(null);
