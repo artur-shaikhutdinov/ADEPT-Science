@@ -25,6 +25,21 @@ export {
   type GitRunOptions,
 } from "./git.ts";
 export {
+  buildLinuxGitSandboxSpec,
+  buildMacosGitSandboxProfile,
+  buildMacosGitSandboxSpec,
+  buildWindowsGitSandboxSpec,
+  isWinGitRoPathGranted,
+  prepareGitSandboxSpawn,
+  probeGitSandbox,
+  resetGitSandboxCache,
+  resolveGitMountDirs,
+  type GitSandboxDriver,
+  type GitSandboxMode,
+  type GitSandboxProbeResult,
+  type GitSandboxSpawnSpec,
+} from "./git-sandbox.ts";
+export {
   assertRequiredControls,
   buildScrubbedEnv,
   prepareSandboxSpawn,
