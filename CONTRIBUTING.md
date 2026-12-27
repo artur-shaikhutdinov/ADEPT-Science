@@ -78,11 +78,11 @@ retry it until it passes and stay silent.
   regresses. Such a project also moves the lint rules above to `error`: `no-empty` and `typescript/no-explicit-any` are
   errors in all of them. Output from vendor CLIs and the files they write is untrusted and changes between versions:
   parse it as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without casting it to a
-  type. A host RPC method belongs in the method map, `packages/contracts/src/rpc.ts` (R2, #62): it gives the method a
-  params schema, a result type and its failure codes, the host refuses invalid params with `INVALID_REQUEST` before
-  the method runs, and the clients' `request()` is typed. Methods move there one by one, and the comment in that file
-  says how. Until a method has moved, its params and result are the one exception to the rule above: `RpcParams` and
-  `RpcResult` in `apps/server/src/rpc-params.ts` are `any`. Code that validates its params takes
+  type. A host RPC method belongs in the method map, `packages/contracts/src/rpc.ts` (R2, #62), in the file of its family
+  in `packages/contracts/src/rpc/`: it gives the method a params schema, a result type and its failure codes, the host
+  refuses invalid params with `INVALID_REQUEST` before the method runs, and the clients' `request()` is typed. The comment
+  in `rpc.ts` says how to add one. `RpcParams` and `RpcResult` in `apps/server/src/rpc-params.ts` are `any`, only for the
+  places that do not know the method when they are compiled. Code that validates its params takes
   `Record<string, unknown>`, and new code should not add to that boundary. A new folder of TypeScript files needs a
   project of its own, or it is not checked. `tsc -b` writes only declarations, to `node_modules/.cache/tsc`; nothing
   reads them at runtime.
