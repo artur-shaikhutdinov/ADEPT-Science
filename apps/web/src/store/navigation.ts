@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { InboxItem } from "../../../../packages/contracts/src/index.ts";
 import { ScientificSelectionManager, type ScientificSelection } from "../lib/scientificSelection.ts";
 import { openData, useProjectData } from "./projectData.ts";
 
@@ -14,6 +15,8 @@ type Navigation = {
   compareMode: Compare["mode"];
   /** What the workspace has to show again. `keepThread`: without a change of the chat. */
   deskRestore: { target: ScientificSelection; keepThread?: boolean } | null;
+  /** A manuscript from Needs You that the workspace has to open. */
+  paperTask: InboxItem | null;
   /** Goes up when the scientific controls have to take their restored view. */
   scienceEpoch: number;
   /** Goes up when the history has changed, so that Back and Forward are drawn again. */
@@ -29,6 +32,7 @@ export const useNavigation = create<Navigation>(() => ({
   focusedNodeId: null,
   compareMode: "overlay",
   deskRestore: null,
+  paperTask: null,
   scienceEpoch: 0,
   version: 0,
 }));

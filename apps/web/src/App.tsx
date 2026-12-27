@@ -3,7 +3,6 @@ import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
-  type ClientApprovalDecision,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProfile,
@@ -12,7 +11,6 @@ import {
   type HostConfigProblem,
   type HostRecentProject,
   type HostRestoreReport,
-  type InboxItem,
   type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
@@ -24,8 +22,9 @@ import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import type { Locale } from "./i18n/index.ts";
 import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
 import { createChats, showChat } from "./store/chats.ts";
+import { useDecidingApprovals } from "./store/decidingApprovals.ts";
 import { setReason, useDecisions } from "./store/decisions.ts";
-import { forgetGraphView, historyChanged, selection, shownView, useNavigation } from "./store/navigation.ts";
+import { forgetGraphView, historyChanged, selection, useNavigation } from "./store/navigation.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
 import { createChat, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
@@ -71,10 +70,11 @@ import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
-import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
 import { createDecisionCommands } from "./lib/decisionCommands.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
+import { layoutOf } from "./lib/layout.ts";
+import { createNeedsYouCommands } from "./lib/needsYouCommands.ts";
 import { createNavigationCommands } from "./lib/navigationCommands.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
@@ -156,12 +156,10 @@ function AppInner() {
   } = useApprovalInbox({
     locale,
     projects,
-    open: target => void openApproval(target),
-    decide: click => void decideFromNotice(click),
+    open: target => void needsYou.openApproval(target),
+    decide: click => void needsYou.decideFromNotice(click),
   });
-  // UX-02: the approvals being decided (`projectId::approvalId`).
-  const approvalBusyRef = React.useRef(new Set<string>());
-  const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
+  const approvalBusy = useDecidingApprovals(s => s.keys);
 
   const [harnesses, setHarnesses] = React.useState<HarnessProfile[]>([]);
   const [probeMap, setProbeMap] = React.useState<Record<string, HarnessProbeSummary>>({});
@@ -181,7 +179,6 @@ function AppInner() {
   const [reviewerModelPin, setReviewerModelPin] = React.useState<string>("");
   const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
   const view = useNavigation();
-  const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
@@ -227,11 +224,7 @@ function AppInner() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const isNarrow = viewport.w < 1000;
-  const isMedium = viewport.w >= 1000 && viewport.w < 1280;
-  const isShortViewport = viewport.h < 650;
-  const leftIsOverlay = isNarrow || (isMedium && rightRailOpen);
-  const rightIsOverlay = isNarrow;
+  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layoutOf(viewport.w, viewport.h, rightRailOpen);
 
   // On initial narrow load, avoid covering the canvas with both overlays at once.
   const prevNarrowRef = React.useRef(isNarrow);
@@ -411,29 +404,6 @@ function AppInner() {
     if (clientRef.current) await readApprovals(clientRef.current, projectId);
   }, []);
 
-  // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
-  // together. Resolves with the error, if the decision was refused or not sent.
-  const decideApproval = React.useCallback(
-    async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
-      const key = `${projectId}::${approvalId}`;
-      if (approvalBusyRef.current.has(key)) return null;
-      if (!clientRef.current) return t("approval.notSent");
-      approvalBusyRef.current.add(key);
-      setApprovalBusy(new Set(approvalBusyRef.current));
-      let failed: string | null = null;
-      await dispatch(
-        ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
-        { project: projectId, error: err => (failed = (err as Error).message) },
-      );
-      void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
-        approvalBusyRef.current.delete(key);
-        setApprovalBusy(new Set(approvalBusyRef.current));
-      });
-      return failed;
-    },
-    [dispatch, refreshApprovals, refreshInbox, t],
-  );
-
   React.useEffect(() => {
     if (activeProjectId && activeThreadId && connection === "connected") void refreshApprovals(activeProjectId);
   }, [activeProjectId, activeThreadId, connection, refreshApprovals]);
@@ -579,55 +549,21 @@ function AppInner() {
     [subscribeToProject],
   );
 
-  /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
-  const openApproval = async (approval: ApprovalTarget) => {
-    const client = clientRef.current;
-    if (!client) return;
-    setViewMode("workspace");
-    useNavigation.setState({ graphFullscreen: false });
-    if (!approval) return setLeftRailOpen(true);
-    const { projectId, threadId } = approval;
-    try {
-      if (openProjectId() !== projectId || (threadId && !showChat(projectId, threadId))) {
-        const list = await loadProjectList(client);
-        if (!list.projects.some(p => p.projectId === projectId)) return;
-        await selectProject(projectId);
-        // The user chose another project while this one was loading.
-        if (openProjectId() !== projectId) return;
-      }
-      const target = selection.select({
-        projectId,
-        threadId,
-        objectKind: "thread",
-        objectId: threadId ?? "root",
-        inspectorTab: "evidence",
-        mode: "compact",
-      });
-      useNavigation.setState({ deskRestore: { target, keepThread: true } });
-      historyChanged();
-      if (rightIsOverlay) setRightRailOpen(false);
-      if (!threadId || !showChat(projectId, threadId)) {
-        // A request without a chat is only in Needs You.
-        setLeftRailOpen(true);
-        return;
-      }
-      if (leftIsOverlay) setLeftRailOpen(false);
-      // The earlier decisions of the chat stand above the approval and would push it out of view again.
-      await refreshApprovals(projectId);
-      revealApproval();
-    } catch (err) {
-      setAlert((err as Error).message);
-    }
-  };
-
-  /** A button of an approval notification (#111). If the decision did not go through, the user has to see that. */
-  const decideFromNotice = async ({ projectId, threadId, approvalId, decision, reason }: ApprovalClick) => {
-    const failed = await decideApproval(projectId, approvalId, decision, reason);
-    if (!failed) return;
-    void window.adeptDesktop?.approvalFailed?.();
-    await openApproval({ projectId, threadId });
-    setAlert(failed, null);
-  };
+  const [needsYou] = React.useState(() =>
+    createNeedsYouCommands({
+      dispatch,
+      client: () => clientRef.current,
+      t,
+      navigation,
+      openProject: subscribeToProject,
+      selectProject,
+      refreshInbox,
+      refreshApprovals,
+      layout: () => layoutOf(window.innerWidth, window.innerHeight, useAppStore.getState().rightRailOpen),
+      revealApproval,
+      decisionFailed: () => void window.adeptDesktop?.approvalFailed?.(),
+    }),
+  );
 
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
@@ -1671,8 +1607,8 @@ function AppInner() {
           )}
 
           <DeskProvider
-            paperTask={paperTask}
-            clearPaperTask={() => setPaperTask(null)}
+            paperTask={view.paperTask}
+            clearPaperTask={() => useNavigation.setState({ paperTask: null })}
             key={activeProjectId}
             pid={activeProjectId}
             tid={activeThreadId}
@@ -1746,30 +1682,9 @@ function AppInner() {
                       if (pid && undoArchived) void chats.restore(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
-                    onDecideApproval={decideApproval}
+                    onDecideApproval={needsYou.decide}
                     onInspectInboxItem={item => {
-                      const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
-                      const go = async () => {
-                        if (item.projectId !== openProjectId()) {
-                          await subscribeToProject(item.projectId);
-                          // The user chose another project while this one was loading.
-                          if (item.projectId !== openProjectId()) return;
-                        }
-                        if (item.kind === "plan") {
-                          if (item.targetThreadId) showChat(item.projectId, item.targetThreadId);
-                          return;
-                        }
-                        setRightRailOpen(true);
-                        setInspectorTab(targetTab);
-                        if (item.kind === "manuscript") setPaperTask(item);
-                        if (item.targetAttemptId) {
-                          changeProject(item.projectId, { selectedAttemptId: item.targetAttemptId });
-                          if (targetTab === "evidence") {
-                            await navigation.loadEvidence(item.projectId, item.targetAttemptId);
-                          }
-                        }
-                      };
-                      void go();
+                      void needsYou.inspect(item);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onOpenSettings={() => setViewMode("settings")}
@@ -1853,7 +1768,7 @@ function AppInner() {
                   approvals={activeThreadApprovals}
                   approvalBusy={activeApprovalBusy}
                   onDecideApproval={(approvalId, decision) => {
-                    if (activeProjectId) decideApproval(activeProjectId, approvalId, decision);
+                    if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
                   }}
                   onSelectProject={pid => void selectProject(pid)}
                   onOpenProject={() => void handleOpenProject()}
@@ -2025,7 +1940,7 @@ function AppInner() {
             theme={theme}
             open={drawerOpen}
             height={panelSizes.bottom}
-            isOverlay={isShortViewport}
+            isOverlay={isShort}
             resizing={resizingPanel === "bottom"}
             tab={drawerTab}
             onToggleOpen={() => {
