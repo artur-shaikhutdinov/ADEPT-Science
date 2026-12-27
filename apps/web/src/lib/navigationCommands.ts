@@ -40,7 +40,10 @@ export function createNavigationCommands(to: {
     historyChanged();
   };
 
-  /** Shows an attempt of `projectId`, unless another project is open by now. */
+  /**
+   * Shows an attempt of `projectId`, unless another project is open by now. Resolves with false if the user has chosen
+   * something else before it was there.
+   */
   const loadEvidence = async (
     projectId: string | null | undefined,
     attemptId: string,
@@ -48,7 +51,7 @@ export function createNavigationCommands(to: {
   ) => {
     const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
     const pid = openProjectId();
-    if (!pid || projectId !== pid) return;
+    if (!pid || projectId !== pid) return false;
     change(pid, { selectedAttemptId: attemptId });
     setRightRailOpen(true);
     setInspectorTab(targetTab);
@@ -57,6 +60,7 @@ export function createNavigationCommands(to: {
     }
     const shown = await to.dispatch(({ client }) => readEvidence(client, selection, pid, attemptId));
     if (shown && !preserveScroll) page.scrollTo(0);
+    return shown;
   };
 
   const restore = async (sel: ScientificSelection | null) => {
@@ -86,11 +90,12 @@ export function createNavigationCommands(to: {
     setInspectorTab(sel.inspectorTab);
     if (sel.workspaceTab) return;
     if (["attempt", "compare", "graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
-      await loadEvidence(sel.projectId, sel.objectId, {
+      const shown = await loadEvidence(sel.projectId, sel.objectId, {
         pushHistory: false,
         targetTab: sel.inspectorTab,
         preserveScroll: true,
       });
+      if (shown === false) return;
     }
     if (sel.scrollPosition !== undefined) page.scrollTo(sel.scrollPosition);
     if (sel.focusTestId) page.focus(sel.focusTestId);

@@ -129,6 +129,36 @@ test("Back opens the project of the step first, unless the user goes elsewhere m
   assert.deepEqual([app().inspectorTab, host.sent.length], ["evidence", 0]);
 });
 
+for (const [where, go, calls] of [
+  [
+    "another project",
+    () => {
+      data().openProject("B");
+      selection.invalidateProject("B");
+    },
+    [],
+  ],
+  ["another attempt", w => void w.navigation.loadEvidence("A", "R3"), []],
+  ["nothing else", () => {}, ["scroll to 40", "focus row-R1"]],
+] as [string, (w: ReturnType<typeof theWindow>) => void, string[]][]) {
+  const does = calls.length ? "scrolls and focuses" : "leaves the scroll position and the focus";
+  test(`Back ${does} if the user has opened ${where} while the attempt was read`, async () => {
+    const w = theWindow();
+    void w.navigation.loadEvidence("A", "R1");
+    await w.evidence("R1");
+    selection.updateCurrent({ scrollPosition: 40, focusTestId: "row-R1" });
+    void w.navigation.loadEvidence("A", "R2");
+    await w.evidence("R2");
+    w.page.calls = [];
+    w.navigation.back();
+    const asked = await w.host.next("graph.evidence.get");
+    go(w);
+    asked.ok({ of: "R1" });
+    await settled();
+    assert.deepEqual(w.page.calls, calls);
+  });
+}
+
 test("Back and Forward pass over projects that are closed", async () => {
   const { navigation, opened, evidence } = theWindow();
   void navigation.loadEvidence("A", "R1");
