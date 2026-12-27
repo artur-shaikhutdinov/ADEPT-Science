@@ -246,14 +246,14 @@ test("a failed journal write leaves no session above the new ceiling", async t =
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const setCeiling = (mode: PermissionMode) =>
-    client.request<HostConfig>("host.config.update", { patch: { maxPermissionCeiling: mode } });
+    client.request("host.config.update", { patch: { maxPermissionCeiling: mode } });
   await client.request("harness.profile.register", { profile: { ...profile, builtin: false } });
   await setCeiling("auto");
 
   const sessions: Array<{ projectId: string; sessionId: string }> = [];
   for (const root of [failing, failing, path.join(base, "healthy")]) {
     const { projectId } = await client.request("host.projects.open", { root });
-    const { sessionId } = await client.request<{ sessionId: string }>(
+    const { sessionId } = await client.request(
       "harness.session.start",
       { profileId: profile.id, permissionMode: "auto", allowUnverifiedAuth: true },
       { projectId },
@@ -265,11 +265,7 @@ test("a failed journal write leaves no session above the new ceiling", async t =
   assert.equal(config.maxPermissionCeiling, "supervised", "the ceiling is saved, so the update succeeds");
   await setCeiling("auto");
   for (const { projectId, sessionId } of sessions) {
-    const { sessions: list } = await client.request<{ sessions: Array<{ sessionId: string; permissionMode: string }> }>(
-      "harness.session.list",
-      {},
-      { projectId },
-    );
+    const { sessions: list } = await client.request("harness.session.list", {}, { projectId });
     assert.equal(list.find(s => s.sessionId === sessionId)?.permissionMode, "supervised");
   }
   const send = ({ projectId, sessionId }: (typeof sessions)[number]) =>

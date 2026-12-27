@@ -81,7 +81,7 @@ for (const method of ["harness.conformance.run", "harness.live.probe"]) {
         envRefs: [],
       },
     });
-    const answer = await client.request<{
+    const answer = await client.requestByName<{
       diagnostic: { conformancePassed?: boolean; liveVerified?: boolean };
     }>(method, { profileId: "acp:mock", timeoutMs: 60_000 }, { projectId });
     const { conformancePassed, liveVerified } = answer.diagnostic;
@@ -176,7 +176,7 @@ async function openHost(hostDir: string, root: string) {
   const server = new HostServer(hostDir);
   await server.listen();
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  const { projectId } = await client.request<{ projectId: string }>("host.projects.open", { root });
+  const { projectId } = await client.request("host.projects.open", { root });
   return { server, client, projectId };
 }
 
@@ -186,7 +186,7 @@ test("a host with a running rerun refuses to stop or to close the project", asyn
   const root = path.join(base, "proj");
   seedWaitingScript(root);
   const { server, client, projectId } = await openHost(path.join(base, "host"), root);
-  const rerun = client.request<{ passed: boolean }>("project.rerunVerify", { attemptId: "R0" }, { projectId });
+  const rerun = client.request("project.rerunVerify", { attemptId: "R0" }, { projectId });
   // Kept for later, so that a failure before the end of the test is not an unhandled rejection.
   rerun.catch(() => {});
   try {

@@ -326,7 +326,7 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
     ].includes(action)
   )
     throw Error("Invalid library command");
-  return withLocalHostIpc(client => client.request("zotero." + action, params, meta));
+  return withLocalHostIpc(client => client.requestByName("zotero." + action, params, meta));
 });
 /** What the window sends, which the host checks: an export, or the dataset whose file has moved. */
 type DatasetQuery = Omit<RpcParamsOf<"data.export">, "projectId" | "dest"> & { relink?: boolean };

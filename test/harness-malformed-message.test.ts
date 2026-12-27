@@ -499,18 +499,14 @@ test("a malformed message of an agent does not end the daemon", async t => {
     tier: "experimental",
   };
   await client.request("harness.profile.register", { profile });
-  const { projectId } = await client.request<{ projectId: string }>("host.projects.open", {
+  const { projectId } = await client.request("host.projects.open", {
     root: path.join(base, "proj"),
   });
   const start = { profileId: profile.id, allowUnverifiedAuth: true };
-  const { sessionId } = await client.request<{ sessionId: string }>("harness.session.start", start, { projectId });
+  const { sessionId } = await client.request("harness.session.start", start, { projectId });
   const turn = async (lines: string[]) => {
     const input = { sessionId, prompt: JSON.stringify({ lines }), awaitCompletion: true };
-    const { outcome, text, error } = await client!.request<{ outcome: string; text: string; error?: string }>(
-      "harness.turn.send",
-      input,
-      { projectId },
-    );
+    const { outcome, text, error } = await client!.request("harness.turn.send", input, { projectId });
     return { outcome, text, error };
   };
   assert.deepEqual(await turn([update({ sessionUpdate: "tool_call", toolCallId: "c1", title: BAD })]), {

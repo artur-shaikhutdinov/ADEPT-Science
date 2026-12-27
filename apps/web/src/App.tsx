@@ -1490,7 +1490,7 @@ function AppInner() {
     }
     const reqSeq = ++compareReqSeqRef.current;
     const loadEvidence = async (attemptId: string) => {
-      const ev = await client.request<any>("graph.evidence.get", { attemptId }, { projectId: pid });
+      const ev: any = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
       const figure = ev.manifest.artifacts.find(a => a.kind === "figure" && a.origin === "numeric");
       if (!figure) return ev;
       return {

@@ -238,7 +238,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
 
   try {
     // 1. Default policy is strictly supervised ceiling & supervised default
-    const cfg0 = await ws.request<HostConfig>("host.config.get");
+    const cfg0 = await ws.request("host.config.get");
     assert.equal(cfg0.defaultPermissionMode, "supervised");
     assert.equal(cfg0.maxPermissionCeiling, "supervised");
     assert.equal(cfg0.requirePlanGateForMutating, true);
@@ -259,7 +259,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     );
     await assert.rejects(
       // The types do not offer a grant from before the arguments counted, nor "full" as the default.
-      ws.request<unknown>("host.config.update", {
+      ws.requestByName<unknown>("host.config.update", {
         patch: {
           profileCredentialGrants: {
             "acp:test": { envRefs: ["OPENAI_API_KEY"], executableDigest: null, grantedAt: new Date().toISOString() },
@@ -271,7 +271,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
 
     // 3. Setting defaultPermissionMode = "full" is forbidden even over trusted IPC
     await assert.rejects(
-      ipc.request<unknown>("host.config.update", { patch: { defaultPermissionMode: "full" } }),
+      ipc.requestByName<unknown>("host.config.update", { patch: { defaultPermissionMode: "full" } }),
       (e: any) => e?.failure?.code === "INVALID_REQUEST",
     );
 
@@ -282,7 +282,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     });
     await ws.request("host.config.subscribe");
 
-    const migrated1 = await ws.request<{ migrated: boolean; config: HostConfig }>("host.config.migrateLocalStorage", {
+    const migrated1 = await ws.request("host.config.migrateLocalStorage", {
       reviewerHarness: "antigravity",
       reviewerModelPin: "gemini-2.5-pro",
     });
@@ -291,7 +291,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     assert.equal(migrated1.config.reviewerModelPin, "gemini-2.5-pro");
 
     // Second migration is idempotent no-op
-    const migrated2 = await ws.request<{ migrated: boolean; config: HostConfig }>("host.config.migrateLocalStorage", {
+    const migrated2 = await ws.request("host.config.migrateLocalStorage", {
       reviewerHarness: "claude-code",
     });
     assert.equal(migrated2.migrated, false);
@@ -307,7 +307,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     );
 
     // 5. IPC secret write -> activeSource becomes keychain, zero secret values in keychain.status
-    const setRes = await ipc.request<{ saved: boolean; status: KeychainStatus }>("keychain.setLocal", {
+    const setRes = await ipc.request("keychain.setLocal", {
       envRef: "KIMI_API_KEY",
       value: "sk-kimi-secret-999999",
     });
@@ -320,18 +320,18 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
 
     // 6. Run conformance -> persists conformancePassed independently of liveVerified;
     // then delete KIMI_API_KEY -> marks kimi diagnostic stale + returns fallbackWarning because env var exists!
-    const conf = await ipc.request<any>("harness.conformance.run", { profileId: "kimi" });
+    const conf = await ipc.request("harness.conformance.run", { profileId: "kimi" });
     assert.equal(conf.report.passed, true);
     assert.equal(conf.diagnostic.conformancePassed, true);
     assert.equal(conf.diagnostic.liveVerified, undefined);
 
-    const delRes = await ipc.request<{ deleted: boolean; fallbackWarning: string | null }>("keychain.deleteLocal", {
+    const delRes = await ipc.request("keychain.deleteLocal", {
       envRef: "KIMI_API_KEY",
     });
     assert.equal(delRes.deleted, true);
     assert.ok(delRes.fallbackWarning && delRes.fallbackWarning.includes("KIMI_API_KEY"));
 
-    const diagAfter = await ipc.request<{ diagnostics: Record<string, any> }>("harness.diagnostics.list");
+    const diagAfter = await ipc.request("harness.diagnostics.list");
     assert.equal(diagAfter.diagnostics.kimi.stale, true);
 
     // 7. Permission ceiling enforcement & active session downgrade
@@ -347,7 +347,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
         envRefs: [],
       },
     });
-    const opened = await ipc.request<{ projectId: string }>("host.projects.open", { root: projDir });
+    const opened = await ipc.request("host.projects.open", { root: projDir });
 
     // Under default supervised ceiling, starting an "auto" session is rejected with SANDBOX_DENIED
     await assert.rejects(
@@ -360,19 +360,19 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     );
 
     // Raise ceiling via trusted IPC to "auto", start session in "auto", then lower ceiling back to "supervised"
-    const raised = await ipc.request<HostConfig>("host.config.update", {
+    const raised = await ipc.request("host.config.update", {
       patch: { maxPermissionCeiling: "auto" },
     });
     assert.equal(raised.maxPermissionCeiling, "auto");
 
-    const sess = await ipc.request<{ sessionId: string; permissionMode: string }>(
+    const sess = await ipc.request(
       "harness.session.start",
       { profileId: "acp:mock-v062", permissionMode: "auto", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
     );
     assert.equal(sess.permissionMode, "auto");
 
-    const lowered = await ipc.request<HostConfig>("host.config.update", {
+    const lowered = await ipc.request("host.config.update", {
       patch: { maxPermissionCeiling: "supervised" },
     });
     assert.equal(lowered.maxPermissionCeiling, "supervised");
@@ -420,7 +420,7 @@ test("a secret entered in place of an envRef name is never repeated", async t =>
     ["host.config.update", { patch: { profileCredentialGrants: { "acp:test": grant } } }],
   ];
   for (const [method, params] of requests) {
-    await assert.rejects(client.request(method, params), (err: ServiceError) => {
+    await assert.rejects(client.requestByName(method, params), (err: ServiceError) => {
       assert.equal(err.failure.code, "INVALID_REQUEST", method);
       assert.ok(!(JSON.stringify(err.failure) + err.stack).includes(secret), `${method} repeats the input`);
       return true;
@@ -454,7 +454,7 @@ test("V-06.2: Unavailable OS Keychain fails closed with KEYCHAIN_UNAVAILABLE and
     tokenOverride: server.token,
   });
   try {
-    const st = await ipc.request<KeychainStatus>("keychain.status");
+    const st = await ipc.request("keychain.status");
     assert.equal(st.available, false);
     await assert.rejects(
       ipc.request("keychain.setLocal", { envRef: "OPENAI_API_KEY", value: "sk-must-not-write-plaintext" }),
@@ -616,7 +616,7 @@ rl.on("line", line => {
     });
 
     // 1. Short timeout (< 500ms delay) -> status: "timeout" with explicit message
-    const timedOut = await ipc.request<any>("harness.models.list", {
+    const timedOut = await ipc.requestByName<any>("harness.models.list", {
       profileId: "acp:slow-models",
       refresh: true,
       timeoutMs: 250,
@@ -625,7 +625,7 @@ rl.on("line", line => {
     assert.ok(String(timedOut.message || "").includes("Timed out"));
 
     // 2. Sufficient timeout -> status: "live" with all models, friendly Default label, contextWindow & efforts
-    const live = await ipc.request<any>("harness.models.list", {
+    const live = await ipc.requestByName<any>("harness.models.list", {
       profileId: "acp:slow-models",
       refresh: true,
       timeoutMs: 5000,
@@ -637,7 +637,7 @@ rl.on("line", line => {
     assert.deepEqual(live.models.find((m: any) => m.id === "vendor/M4")?.reasoningEfforts, ["low", "medium", "high"]);
 
     // 3. Subsequent refresh timeout preserves last known good catalog while surfacing timeout warning
-    const preserved = await ipc.request<any>("harness.models.list", {
+    const preserved = await ipc.requestByName<any>("harness.models.list", {
       profileId: "acp:slow-models",
       refresh: true,
       timeoutMs: 250,
@@ -661,13 +661,13 @@ rl.on("line", line => {
         envRefs: [],
       },
     });
-    const opened = await ipc.request<{ projectId: string }>("host.projects.open", { root: projDir });
+    const opened = await ipc.request("host.projects.open", { root: projDir });
     await ipc.request(
       "harness.session.start",
       { profileId: "acp:harvest-models", permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
     );
-    const allCached = await ipc.request<{ byProfile: Record<string, any> }>("harness.models.list", {});
+    const allCached = await ipc.requestByName<any>("harness.models.list", {});
     assert.equal(allCached.byProfile["acp:harvest-models"]?.status, "live");
     assert.ok(
       allCached.byProfile["acp:harvest-models"]?.models?.some((m: any) => m.id === "vendor/M3.1-Flash"),
@@ -727,9 +727,9 @@ test("V-06.2.1: Packaged clean-room host-daemon runs harness.conformance.run out
     }
     const { client } = await HostClient.connect({ hostDir, transport: "ipc" });
     try {
-      const acpRes = await client.request<any>("harness.conformance.run", { profileId: "minimax" });
+      const acpRes = await client.request("harness.conformance.run", { profileId: "minimax" });
       assert.equal(acpRes.report.passed, true, "Packaged ACP conformance must pass outside repo");
-      const codexRes = await client.request<any>("harness.conformance.run", { profileId: "codex" });
+      const codexRes = await client.request("harness.conformance.run", { profileId: "codex" });
       assert.equal(codexRes.report.passed, true, "Packaged Codex conformance must pass outside repo");
     } finally {
       await client.request("host.shutdown").catch(() => {});
@@ -772,21 +772,21 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
         envRefs: [],
       },
     });
-    const opened = await ipc.request<{ projectId: string }>("host.projects.open", { root: projDir });
+    const opened = await ipc.request("host.projects.open", { root: projDir });
 
     // Raise ceiling to "full" via trusted IPC so we can test Plan Gate blocking auto-approval in "full" mode!
     await ipc.request("host.config.update", {
       patch: { maxPermissionCeiling: "full", requirePlanGateForMutating: true },
     });
 
-    const sess1 = await ipc.request<{ sessionId: string }>(
+    const sess1 = await ipc.request(
       "harness.session.start",
       { profileId: "acp:mock-pg", permissionMode: "full", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
     );
 
     // 1. With requirePlanGateForMutating=true: mutating turn forces Plan Gate -> emits proposedPlan!
-    const tPlan = await ipc.request<any>(
+    const tPlan = await ipc.request(
       "harness.turn.send",
       { sessionId: sess1.sessionId, prompt: "Edit solver.py", mutating: true, awaitCompletion: true },
       { projectId: opened.projectId },
@@ -794,7 +794,7 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
     assert.ok(tPlan.proposedPlan, "mutating turn without approved plan must trigger Plan Gate");
 
     // 2. Also verify lastLiveTurnAt & lastLiveTurnModel recorded independently of liveVerified
-    const diags = await ipc.request<{ diagnostics: Record<string, any> }>("harness.diagnostics.list", {});
+    const diags = await ipc.request("harness.diagnostics.list", {});
     assert.ok(diags.diagnostics["acp:mock-pg"]?.lastLiveTurnAt, "lastLiveTurnAt must be recorded on completed turn");
     assert.equal(
       diags.diagnostics["acp:mock-pg"]?.liveVerified,
@@ -818,7 +818,7 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
         }
       }
     });
-    const tApprovalBlocked = await ipc.request<any>(
+    const tApprovalBlocked = await ipc.request(
       "harness.turn.send",
       { sessionId: sess1.sessionId, prompt: "[APPROVAL] edit file", awaitCompletion: true },
       { projectId: opened.projectId },
@@ -834,12 +834,12 @@ test("V-06.2.1: requirePlanGateForMutating enforcement (true vs false) & indepen
     await ipc.request("host.config.update", {
       patch: { requirePlanGateForMutating: false },
     });
-    const sess2 = await ipc.request<{ sessionId: string }>(
+    const sess2 = await ipc.request(
       "harness.session.start",
       { profileId: "acp:mock-pg", permissionMode: "full", allowUnverifiedAuth: true },
       { projectId: opened.projectId },
     );
-    const tDirect = await ipc.request<any>(
+    const tDirect = await ipc.request(
       "harness.turn.send",
       { sessionId: sess2.sessionId, prompt: "Edit solver.py directly", mutating: true, awaitCompletion: true },
       { projectId: opened.projectId },

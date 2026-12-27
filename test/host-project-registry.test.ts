@@ -67,7 +67,7 @@ function makeBase(t: { after: (fn: () => unknown) => void }, prefix: string) {
   return { base, hostDir: path.join(base, "host"), defer: (fn: () => unknown) => void deferred.push(fn) };
 }
 
-const list = (client: HostClient) => client.request<ProjectsList>("host.projects.list");
+const list = (client: HostClient) => client.request("host.projects.list");
 const sameRoot = (a: string, b: string) =>
   process.platform === "win32" ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : a === b;
 const recentOf = (l: ProjectsList, root: string) => l.recent.find(r => sameRoot(r.root, root));

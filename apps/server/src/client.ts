@@ -13,7 +13,6 @@ import {
   type RpcMethod,
   type RpcRequestArgs,
   type RpcResultOf,
-  type UnmappedRpcMethod,
 } from "../../../packages/contracts/src/index.ts";
 import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { hostIpcAddress, resolveHostDir } from "./host.ts";
@@ -57,7 +56,6 @@ export function readHostConnectionInfo(hostDir?: string): HostConnectionInfo {
 
 export class HostClient {
   private nextId = 0;
-  // The result of a method that is not in the RPC method map (R2, #62) is untyped: see rpc-params.ts.
   private pending = new Map<string, { ok: (v: RpcResult) => void; fail: (e: Error) => void }>();
   private eventHandlers = new Map<string, (ev: RpcEvtFrame) => void>();
   private anyEventHandlers = new Set<(ev: RpcEvtFrame) => void>();
@@ -98,7 +96,7 @@ export class HostClient {
       await client.openIpc(endpoint);
     }
 
-    const hello = await client.request("host.hello", {
+    const hello = await client.requestByName("host.hello", {
       protocolVersion: PROTOCOL_VERSION,
       token,
       clientKind: opts.clientKind ?? "cli",
@@ -204,15 +202,16 @@ export class HostClient {
     return () => this.anyEventHandlers.delete(fn);
   }
 
-  /** A method of the RPC method map, with typed params and result. */
-  request<M extends RpcMethod>(method: M, ...args: RpcRequestArgs<M>): Promise<RpcResultOf<M>>;
-  /** Any other method, untyped until it moves to the map. */
-  request<T = RpcResult, M extends string = string>(
-    method: UnmappedRpcMethod<M>,
-    params?: Record<string, unknown>,
-    meta?: RpcMeta,
-  ): Promise<T>;
-  request(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<RpcResult> {
+  /** A method of the RPC method map (R2, #62), with typed params and result. */
+  request<M extends RpcMethod>(method: M, ...[params, meta]: RpcRequestArgs<M>): Promise<RpcResultOf<M>> {
+    return this.requestByName(method, params, meta);
+  }
+
+  /**
+   * A method whose name is only known at runtime: the CLI makes some names from its arguments. Nothing about the params
+   * and the result is checked here; the host refuses wrong params and names that it does not know.
+   */
+  requestByName<T = RpcResult>(method: string, params: Record<string, unknown> = {}, meta?: RpcMeta): Promise<T> {
     if (this.closed) {
       return Promise.reject(new ServiceError("TRANSPORT_ERROR", "Host client is closed"));
     }

@@ -23,7 +23,7 @@ async function fixture(t: TestContext) {
   const { client: ws } = await HostClient.connect({ hostDir: path.join(host.base, "host"), transport: "ws" });
   t.after(() => ws.close());
   const overWs = (method: string, params: unknown) =>
-    ws.request<unknown>(method, params as Record<string, unknown>).then(
+    ws.requestByName<unknown>(method, params as Record<string, unknown>).then(
       () => "ok",
       (err: ServiceError) => err.failure.code,
     );
@@ -414,7 +414,7 @@ test("a secret in the wrong field or of the wrong type is not repeated in the an
   for (const [method, params] of requests) {
     for (const [transport, answer] of [
       ["ipc", send(method, params)],
-      ["ws", ws.request<unknown>(method, params as Record<string, unknown>)],
+      ["ws", ws.requestByName<unknown>(method, params as Record<string, unknown>)],
     ] as const) {
       const label = `${method} ${JSON.stringify(params)} over ${transport}`;
       await assert.rejects(answer, (err: ServiceError) => {

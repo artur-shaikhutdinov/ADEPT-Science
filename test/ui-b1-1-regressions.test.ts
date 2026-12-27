@@ -112,7 +112,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    const userProj = await client.request<{ projectId: string }>("host.projects.open", {
+    const userProj = await client.request("host.projects.open", {
       root: userProjectDir,
     });
 
@@ -123,7 +123,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
     );
 
     // Opening the oscillator sample must create host-managed <hostDir>/samples/oscillator
-    const sample = await client.request<{ projectId: string; root: string }>("host.sample.open", {
+    const sample = await client.requestByName<{ projectId: string; root: string }>("host.sample.open", {
       sampleId: "oscillator",
     });
     assert.notEqual(sample.projectId, userProj.projectId);
@@ -151,7 +151,7 @@ test("PR-B1.1 P0-1: host.sample.open isolates even if user project is named adep
       { projectId: sample.projectId },
     );
 
-    const sampleAgain = await client.request<{ projectId: string }>("host.sample.open", {
+    const sampleAgain = await client.requestByName<{ projectId: string }>("host.sample.open", {
       sampleId: "oscillator",
     });
     assert.equal(sampleAgain.projectId, sample.projectId);
@@ -189,8 +189,8 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    const pA = await client.request<{ projectId: string }>("host.projects.open", { root: projADir });
-    const pB = await client.request<{ projectId: string }>("host.projects.open", { root: projBDir });
+    const pA = await client.request("host.projects.open", { root: projADir });
+    const pB = await client.request("host.projects.open", { root: projBDir });
     await client.request("project.demo", {}, { projectId: pA.projectId });
     await client.request("project.demo", {}, { projectId: pB.projectId });
 

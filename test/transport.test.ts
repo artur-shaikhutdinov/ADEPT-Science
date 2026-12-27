@@ -12,7 +12,7 @@ import { ensureHost, HostClient } from "../apps/server/src/index.ts";
 async function hostCall(hostDir: string, method: string, params: Record<string, unknown> = {}, projectId?: string) {
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
   try {
-    return await client.request(method, params, projectId ? { projectId } : undefined);
+    return await client.requestByName(method, params, projectId ? { projectId } : undefined);
   } finally {
     client.close();
   }

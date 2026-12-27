@@ -114,19 +114,21 @@ import { citationPreview, collectionPreview, materialPreview, zoteroConnection, 
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
- * take their types from it, and the host checks the params of these methods against it before it does anything else.
+ * take their types from it, and the host checks the params of a request against it before it does anything else.
  *
- * Methods move here one by one; a method that is not in the map works as before, with untyped params and result. To
- * add one:
+ * It has every method of the host but `host.hello`, which signs a client in, and the host refuses any other name. To add
+ * a method:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
  *    and newer clients keep working. A method refuses them (`z.strictObject`) if without the field it would do something
  *    else than the client meant: calculate, save or export another thing, or, with a misspelled `permissionMode`, give an
  *    agent more rights. Declare `projectId` and `requestId` only if the method uses them, any client may send them anyway;
  *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
- * 3. Move its handler in `apps/server/src/handlers/` to a `mapped` table. The compiler reports a missing handler, and a
- *    result that does not match.
+ * 3. Add its handler to the table of its family in `apps/server/src/handlers/`. The compiler reports a missing handler,
+ *    and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
+ *
+ * A client that knows the name of a method only at runtime calls it with `requestByName`, without types.
  *
  * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
  */
@@ -1134,6 +1136,19 @@ export type HostProjectListItem = {
   pendingInboxCount: number;
 };
 
+export type HostInfo = {
+  hostId: string;
+  pid: number;
+  hostDir: string;
+  ipcEndpoint: string;
+  wsUrl: string;
+  httpUrl: string;
+  /** The file that the host was started from. A host of an older version does not say it. */
+  daemonEntry?: string;
+  projects: HostProjectListItem[];
+  inboxCount: number;
+};
+
 export type HostProjectsListResult = {
   projects: HostProjectListItem[];
   recent: HostRecentProject[];
@@ -1427,6 +1442,12 @@ const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChai
 });
 
 export const rpcMethods = {
+  // A client of another version asks a host who it is and stops it with these three (`ensureHost` in
+  // `apps/server/src/client.ts`). So they need nothing, refuse no field, and are open to every client.
+  "host.ping": returns<{ pid: number; hostId: string; rss: number }>()({ params: z.object({}), errors: [] }),
+  "host.info": returns<HostInfo>()({ params: z.object({}), errors: [] }),
+  /** Stops the host after the answer, unless a project has active work. */
+  "host.shutdown": returns<{ stopping: true }>()({ params: z.object({}), errors: ["ATTEMPT_ACTIVE"] }),
   "host.projects.list": returns<HostProjectsListResult>()({
     params: z.object({}),
     errors: ["RECOVERY_REQUIRED"],
@@ -2940,9 +2961,6 @@ export type RpcMethod = keyof RpcMethodMap;
 export type RpcParamsOf<M extends RpcMethod> = z.output<RpcMethodMap[M]["params"]>;
 
 export type RpcResultOf<M extends RpcMethod> = NonNullable<RpcMethodMap[M]["result"]>["type"];
-
-/** A method name that is not in the map: `never` for one that is, so the untyped `request()` does not take it. */
-export type UnmappedRpcMethod<M extends string> = M extends RpcMethod ? never : M;
 
 export type RpcMeta = NonNullable<RpcReqFrame["meta"]>;
 

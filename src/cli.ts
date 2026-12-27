@@ -299,7 +299,7 @@ async function runCommand(cmd: string, args: string[]) {
       }
       const { projectId } = await openProject(client, root);
       const method = action.replace("sync-", "sync.");
-      return await client.request(
+      return await client.requestByName(
         "zotero." + method,
         method === "sync.apply" || method === "sync.cancel" ? { planId: value } : JSON.parse(value),
         { projectId, requestId: randomUUID() },
@@ -310,7 +310,7 @@ async function runCommand(cmd: string, args: string[]) {
       if (!root) throw Error("adept manuscript ACTION PROJECT [DOCUMENT]");
       const { projectId } = await openProject(client, root);
       const call = (method: string, params: Record<string, unknown> = {}) =>
-        client.request("manuscript." + method, params, { projectId, requestId: randomUUID() });
+        client.requestByName("manuscript." + method, params, { projectId, requestId: randomUUID() });
       if (action === "list") return await call("document.list");
       if (action === "create")
         return await call("document.create", {
@@ -347,7 +347,7 @@ async function runCommand(cmd: string, args: string[]) {
     }
     if (cmd === "data") {
       const { projectId } = await openProject(client, args[0]);
-      return await client.request(args[1], JSON.parse(args[2] || "{}"), { projectId, requestId: randomUUID() });
+      return await client.requestByName(args[1], JSON.parse(args[2] || "{}"), { projectId, requestId: randomUUID() });
     }
     if (cmd === "artifact-get" || cmd.startsWith("epistemic-") || cmd.startsWith("manuscript-")) {
       const [root, first, second] = args;
@@ -382,7 +382,7 @@ async function runCommand(cmd: string, args: string[]) {
               : /-(get|history)$/.test(cmd)
                 ? { [cmd.startsWith("epistemic") ? "nodeId" : "fragmentId"]: first }
                 : JSON.parse(first ?? "{}");
-      return await client.request(method, params, { projectId, requestId: params.requestId ?? randomUUID() });
+      return await client.requestByName(method, params, { projectId, requestId: params.requestId ?? randomUUID() });
     }
     switch (cmd) {
       // --- Host & Control Plane ---

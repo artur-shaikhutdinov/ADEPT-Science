@@ -63,7 +63,7 @@ async function connect(hostDir: string) {
 /** Starts a run that prints one line and then sleeps; returns its PID once the host has the line. */
 async function startSleepingRun(hostDir: string, root: string): Promise<number> {
   const client = await connect(hostDir);
-  const { projectId } = await client.request<{ projectId: string }>("host.projects.open", { root });
+  const { projectId } = await client.request("host.projects.open", { root });
   fs.writeFileSync(path.join(root, "sleep.py"), "import time\nprint('STARTED', flush=True)\ntime.sleep(30)\n");
   const spec = {
     attemptId: "run-1",
@@ -159,12 +159,12 @@ test("a stuck run does not keep the daemon alive, and a client gets the next hos
   try {
     assert.deepEqual(end, { code: DAEMON_EXIT.stopped, signal: null }, stderr());
     // The next daemon has reopened the project and ended what was left of the run.
-    const { projectId } = await client.request<{ projectId: string }>("host.projects.open", { root });
+    const { projectId } = await client.request("host.projects.open", { root });
     const { lifecycle } = await client.request("exec.run.status", { attemptId: "run-1" }, { projectId });
     assert.equal(lifecycle, "unknown");
     await until("the stuck run ends", () => !isProcessAlive(pid));
   } finally {
-    const { pid: nextPid } = await client.request<{ pid: number }>("host.ping");
+    const { pid: nextPid } = await client.request("host.ping");
     client.close();
     process.kill(nextPid, "SIGTERM");
     await until("the next daemon ends", () => !isProcessAlive(nextPid));

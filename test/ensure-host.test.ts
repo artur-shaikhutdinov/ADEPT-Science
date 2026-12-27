@@ -51,7 +51,7 @@ test("clients that start a host while the old one still holds the lock get one w
   await clients;
 
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  const { pid } = await client.request<{ pid: number }>("host.ping");
+  const { pid } = await client.request("host.ping");
   client.close();
   assert.equal(pid, readHostConnectionInfo(hostDir).pid);
   // A daemon that came second may still be on its way to the refusal.
@@ -93,7 +93,7 @@ test("a daemon that starts slowly is waited for", async t => {
   slowStart(t, path.dirname(hostDir), 4_000);
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });
-  assert.equal((await client.request<{ pid: number }>("host.ping")).pid, daemons[0].pid);
+  assert.equal((await client.request("host.ping")).pid, daemons[0].pid);
   client.close();
   assert.equal(daemons.length, 1);
 });

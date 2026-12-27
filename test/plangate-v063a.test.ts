@@ -98,7 +98,7 @@ test("V-06.3-A Scenario #14: approving Plan P1 for task-1 does NOT authorize unr
     assert.equal(planInboxItem!.targetThreadId, "thread-1");
 
     // A stale renderer must not silently bind a live plan to a replacement transport.
-    const replacement = await env.client.request<{ sessionId: string }>(
+    const replacement = await env.client.request(
       "harness.session.start",
       { profileId: "acp:plangate-mock", permissionMode: "supervised", allowUnverifiedAuth: true },
       { projectId: env.projectId },
@@ -812,7 +812,7 @@ test("V-06.3-A.2 P1: revised pending plan can be approved and executed with exac
       )) as { sessionId: string };
 
       // A live transport with a different thread must not consume the saved approval.
-      const other = await c2.request<{ sessionId: string }>(
+      const other = await c2.request(
         "harness.session.start",
         { profileId: "acp:restart-mock", permissionMode: "supervised", allowUnverifiedAuth: true },
         { projectId: opened.projectId },

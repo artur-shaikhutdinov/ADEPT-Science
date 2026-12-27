@@ -734,6 +734,9 @@ const wrongFragmentsExport = (valid: object): InvalidRow[] => [
  * `fresh` is a directory that does not exist. A method in the map without rows does not compile.
  */
 const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
+  "host.ping": () => NO_OBJECT,
+  "host.info": () => NO_OBJECT,
+  "host.shutdown": () => NO_OBJECT,
   "host.projects.list": () => NO_OBJECT,
   "host.projects.open": ({ root, fresh }) => [
     ["params are an array", [root], /params must be an object/],

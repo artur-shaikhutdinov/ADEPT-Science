@@ -48,13 +48,7 @@ import { projectsHandlers } from "./handlers/projects.ts";
 import { reviewHandlers } from "./handlers/review.ts";
 import { samplesHandlers } from "./handlers/samples.ts";
 import { scienceHandlers } from "./handlers/science.ts";
-import {
-  mergeUnmapped,
-  type ProjectRuntime,
-  type RpcCall,
-  type RpcHandlers,
-  type UnmappedHandlers,
-} from "./handlers/shared.ts";
+import type { ProjectRuntime, RpcCall, RpcHandlers } from "./handlers/shared.ts";
 import { settingsHandlers } from "./handlers/settings.ts";
 import { threadsHandlers } from "./handlers/threads.ts";
 import { workspaceHandlers } from "./handlers/workspace.ts";
@@ -297,6 +291,7 @@ export class HostServer {
       isStopping: () => this.closed,
     });
     this.rpcHandlers = {
+      ...this.hostMethods,
       ...harness.mapped,
       ...threadsHandlers(this.handlerHost).mapped,
       ...review.mapped,
@@ -314,7 +309,6 @@ export class HostServer {
       ...zoteroHandlers({ ...this.handlerHost, zotero: this.zotero }).mapped,
       ...manuscriptHandlers({ ...this.handlerHost, paperProject: this.paperProject }).mapped,
     };
-    this.unmappedHandlers = mergeUnmapped(this.hostMethods);
   }
 
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
@@ -959,12 +953,10 @@ export class HostServer {
       setImmediate(() => void this.close());
       return { stopping: true };
     },
-  } satisfies UnmappedHandlers;
+  } satisfies Partial<RpcHandlers>;
 
-  /** The methods of the RPC method map (R2, #62). Their params are checked before the handler runs. */
+  /** All methods, by name. Their params are checked before the handler runs. */
   private readonly rpcHandlers: RpcHandlers;
-  /** The other methods, by name: only `hostMethods` is not in the map yet. */
-  private readonly unmappedHandlers: UnmappedHandlers;
 
   private callMapped<M extends RpcMethod>(method: M, call: RpcCall) {
     const { params, meta } = call.req;
@@ -979,11 +971,8 @@ export class HostServer {
 
   private async dispatch(conn: ClientConn, req: RpcReqFrame): Promise<unknown> {
     if (this.closed) throw new ServiceError("TRANSPORT_ERROR", "The host is stopping");
-    const p: RpcParams = req.params ?? {};
-    const projectId = req.meta?.projectId ?? p.projectId;
-    const requestId = req.meta?.requestId ?? p.requestId;
-
     if (req.method === "host.hello") {
+      const p: RpcParams = req.params ?? {};
       if (p.protocolVersion !== PROTOCOL_VERSION) {
         throw new ServiceError("PROTOCOL_UNSUPPORTED", `Unsupported protocol version: ${String(p.protocolVersion)}`, {
           supported: [PROTOCOL_VERSION],
@@ -1008,11 +997,8 @@ export class HostServer {
       throw new ServiceError("UNAUTHORIZED", "Send host.hello with a valid token first");
     }
 
-    if (isRpcMethod(req.method)) return await this.callMapped(req.method, { conn, req });
-    // Not a name that every object inherits.
-    if (!Object.hasOwn(this.unmappedHandlers, req.method))
-      throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
-    return this.unmappedHandlers[req.method]({ conn, method: req.method, p, projectId, requestId });
+    if (!isRpcMethod(req.method)) throw new ServiceError("INVALID_REQUEST", "Unsupported host method: " + req.method);
+    return await this.callMapped(req.method, { conn, req });
   }
 
   /** Stops the host. Every call returns the same promise, which ends when the lock is released. */

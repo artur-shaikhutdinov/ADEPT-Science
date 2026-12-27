@@ -1,21 +1,17 @@
 /**
- * The params and results of the host RPC methods that are not in the RPC method map yet
- * (`packages/contracts/src/rpc.ts`, R2, #62). They are untyped.
+ * Untyped params and results, for the places that do not know the method when they are compiled: `requestByName` of the
+ * client, `host.hello`, the digest of a command (`asRecorded`), and the modules that take the name of a method as text
+ * (`paper.ts`, `research.ts`, `zotero.ts`). The host has checked the params of a request against the RPC method map
+ * (`packages/contracts/src/rpc.ts`, R2, #62) before one of these modules gets them.
  *
- * Most methods read their params without a schema: a field is passed on as it came, and the code that uses it checks
- * it (a zod parse, a lookup that fails, a `typeof` test) or does not. Typing the params as `unknown` would need a
- * check at each of these places, and a check that is not there today changes which requests fail and with which error
- * code. The results go back to the client as they are, and the clients and tests read them without checks. Both are
- * the host-client RPC contract of R2, which gives each method a schema for its params and a type for its result.
- *
- * Until then these two types are the only `any` in the server. Code that validates its params takes
- * `Record<string, unknown>` instead, and code inside a method uses real types.
+ * These two types are the only `any` in the server. A handler has the types of its method instead, code that validates its
+ * params takes `Record<string, unknown>`, and code inside a method uses real types.
  */
 
-/** The params of a host RPC request, as the client sent them. */
-// oxlint-disable-next-line typescript/no-explicit-any -- request params get a schema per method in R2 (#62)
+/** The params of a host RPC request whose method is not known here. */
+// oxlint-disable-next-line typescript/no-explicit-any -- the modules above read the fields of many methods
 export type RpcParams = Record<string, any>;
 
-/** The result of a host RPC method, sent to the client as it is. */
-// oxlint-disable-next-line typescript/no-explicit-any -- method results get a schema per method in R2 (#62)
+/** The result of a host RPC method that is not known here. */
+// oxlint-disable-next-line typescript/no-explicit-any -- the caller knows the method, and says the type if it needs one
 export type RpcResult = any;

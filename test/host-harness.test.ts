@@ -36,7 +36,10 @@ async function harnessHost(t: TestContext, seed: (project: Project) => void = se
     t.after(() => client.close());
     const { clientId } = [...clients].at(-1)!;
     const call = (method: string, params: object = {}, meta: object = {}) =>
-      client.request<RpcResult>(method, params as Record<string, unknown>, { projectId: host.projectId, ...meta });
+      client.requestByName<RpcResult>(method, params as Record<string, unknown>, {
+        projectId: host.projectId,
+        ...meta,
+      });
     const refused = (method: string, params: object = {}) =>
       call(method, params).then(
         () => assert.fail(`${method} must fail`),

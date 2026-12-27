@@ -106,12 +106,12 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       });
       const a = newProgressId();
       const ca = collect(client, a);
-      const first = client.request<OpenResult>("host.sample.open", { kind: "oscillator", progressId: a });
+      const first = client.request("host.sample.open", { kind: "oscillator", progressId: a });
       // A second caller (here: the other connection, as after a reload) joins while R2 or CAL1 is running.
       await waitFor(() => ca.frames.length >= 4, "the R2 stage");
       const b = newProgressId();
       const cb = collect(other, b);
-      const joined = other.request<OpenResult>("host.sample.open", { kind: "oscillator", progressId: b });
+      const joined = other.request("host.sample.open", { kind: "oscillator", progressId: b });
       const [opened, second] = await Promise.all([first, joined]);
       ca.off();
       cb.off();
@@ -153,7 +153,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       // Reopening an initialized sample does no work: only the preparing frame, with the real journal length.
       const againId = newProgressId();
       const again = collect(client, againId);
-      const reopened = await client.request<OpenResult>("host.sample.open", {
+      const reopened = await client.request("host.sample.open", {
         kind: "oscillator",
         progressId: againId,
       });
@@ -167,7 +167,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       const offAny = client.onAnyEvent(ev => {
         if (ev.topic === SAMPLE_PROGRESS_TOPIC) any.push(ev);
       });
-      await client.request<OpenResult>("host.sample.open", { kind: "oscillator" });
+      await client.request("host.sample.open", { kind: "oscillator" });
       offAny();
       assert.equal(any.length, 0);
 
@@ -183,13 +183,13 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
         await assert.rejects(call, failsWith("INVALID_REQUEST", /Unmanaged sample/));
       }
       fs.writeFileSync(marker, good);
-      const retried = await client.request<OpenResult>("host.sample.open", { kind: "oscillator" });
+      const retried = await client.request("host.sample.open", { kind: "oscillator" });
       assert.equal(retried.projectId, opened.projectId);
 
       // A rerun goes through all the stages again.
       const c = newProgressId();
       const cc = collect(client, c);
-      await client.request<OpenResult>("host.sample.open", { kind: "oscillator", rerun: true, progressId: c });
+      await client.request("host.sample.open", { kind: "oscillator", rerun: true, progressId: c });
       cc.off();
       assert.deepEqual(stages(cc.frames), OSCILLATOR_STAGES);
 
@@ -204,10 +204,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
           client.request("host.sample.open", { kind: "oscillator", rerun: true }),
           failsWith("ATTEMPT_ACTIVE", /already running/),
         );
-        assert.equal(
-          (await client.request<OpenResult>("host.sample.open", { kind: "oscillator" })).projectId,
-          opened.projectId,
-        );
+        assert.equal((await client.request("host.sample.open", { kind: "oscillator" })).projectId, opened.projectId);
       } finally {
         runtime.demoBusy = false;
       }
@@ -229,8 +226,8 @@ test("UX-01: gallery and manuscript send one preparing frame; concurrent opens s
       const ca = collect(client, a);
       const cb = collect(client, b);
       const [first, second] = await Promise.all([
-        client.request<OpenResult>("host.sample.open", { kind, progressId: a }),
-        client.request<OpenResult>("host.sample.open", { kind, progressId: b }),
+        client.request("host.sample.open", { kind, progressId: a }),
+        client.request("host.sample.open", { kind, progressId: b }),
       ]);
       ca.off();
       cb.off();
@@ -255,13 +252,13 @@ test("UX-01: host.sample.open fails closed on a bad progressId or kind", async (
   await withHost("adept-ux01-invalid-", async client => {
     for (const progressId of ["", "has space", "x".repeat(65), "../evil", 42]) {
       await assert.rejects(
-        () => client.request<unknown>("host.sample.open", { kind: "gallery", progressId }),
+        () => client.requestByName<unknown>("host.sample.open", { kind: "gallery", progressId }),
         failsWith("INVALID_REQUEST", /progressId must be/),
         String(progressId),
       );
     }
     await assert.rejects(
-      () => client.request<unknown>("host.sample.open", { kind: "nope" }),
+      () => client.requestByName<unknown>("host.sample.open", { kind: "nope" }),
       failsWith("INVALID_REQUEST", /Unsupported sample/),
     );
   });

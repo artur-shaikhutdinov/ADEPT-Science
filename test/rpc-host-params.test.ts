@@ -19,8 +19,8 @@ const ROWS: Row[] = [
   ["a field of a newer client", { reason: "update", force: true }, undefined, "ok"],
   ["a project that is not open", { projectId: "closed" }, { projectId: "closed" }, "ok"],
   ["IDs that are no text", { projectId: 5, requestId: [] }, { projectId: {}, requestId: 5 }, "ok"],
-  ["params that are a text", "x", undefined, "ok"],
-  ["params that are a list", [], undefined, "ok"],
+  ["params that are a text", "x", undefined, "INVALID_REQUEST"],
+  ["params that are a list", [], undefined, "INVALID_REQUEST"],
 ];
 const TRANSPORTS = ["ipc", "ws"] as const;
 

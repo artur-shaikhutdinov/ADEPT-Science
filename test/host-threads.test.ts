@@ -71,7 +71,7 @@ test("thread.*: what reaches the store, the same over IPC and WebSocket", async 
     const { client } = await HostClient.connect({ hostDir: path.join(base, "host"), transport });
     t.after(() => client.close());
     for (const [method, params, ...expected] of rows) {
-      const answer = await client.request<RpcResult>(method, params as Record<string, unknown>, { projectId });
+      const answer = await client.requestByName<RpcResult>(method, params as Record<string, unknown>, { projectId });
       const label = `${method} ${JSON.stringify(params)} over ${transport}`;
       assert.deepEqual(reached, expected, label);
       assert.deepEqual(answer, method === "thread.list" ? { threads: ["list"] } : [expected[0]], label);

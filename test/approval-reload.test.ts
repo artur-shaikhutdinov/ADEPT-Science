@@ -21,7 +21,7 @@ async function approvalHost(t: TestContext) {
     const { client } = await HostClient.connect({ hostDir: host.server.hostDir, transport });
     t.after(() => client.close());
     const call = (method: string, params: object = {}) =>
-      client.request<RpcResult>(method, { ...params }, { projectId: host.projectId });
+      client.requestByName<RpcResult>(method, { ...params }, { projectId: host.projectId });
     return { client, call };
   };
   const { call } = await connect("ipc");
