@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -10,6 +11,7 @@ import {
   validateDomainEvent,
 } from "../packages/domain/src/index.ts";
 import { canonical, digest, type EventRecord } from "../packages/contracts/src/index.ts";
+import { findImportCycle, nodeImports } from "./import-graph.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -29,7 +31,7 @@ test("packages/domain has zero Node I/O imports and respects ADR-001 dependency 
   const domainFiles = readAllTs(path.join(repoRoot, "packages/domain/src"));
   assert.ok(domainFiles.length > 0);
   for (const { file, source } of domainFiles) {
-    assert.doesNotMatch(source, /from\s+["']node:/, `${file} must not import node:* modules`);
+    assert.deepEqual(nodeImports(path.join(repoRoot, file)), [], `${file} must not import Node modules`);
     assert.doesNotMatch(
       source,
       /packages\/(storage|execution)|src\/(storage|service)/,
@@ -47,6 +49,35 @@ test("packages/domain has zero Node I/O imports and respects ADR-001 dependency 
   for (const { file, source } of storageFiles) {
     assert.doesNotMatch(source, /\.\.\/execution/, `${file} must not depend on execution`);
   }
+});
+
+test("packages/contracts and packages/domain have no import cycle, type imports included", () => {
+  const files = ["packages/contracts/src", "packages/domain/src"].flatMap(dir => readAllTs(path.join(repoRoot, dir)));
+  const cycle = findImportCycle(files.map(({ file }) => path.join(repoRoot, file)));
+  assert.equal(cycle.map(file => path.relative(repoRoot, file)).join(" -> "), "");
+});
+
+test("an import cycle is found with its files in order, also over a type import and a barrel", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-cycle-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cycleOf = (sources: Record<string, string>) => {
+    const files = Object.keys(sources).map(name => path.join(dir, name));
+    for (const file of files) fs.writeFileSync(file, sources[path.basename(file)]);
+    return findImportCycle(files).map(file => path.basename(file));
+  };
+  const uses = (name: string) => `import {\n  x,\n} from "./${name}";\n`;
+
+  assert.deepEqual(cycleOf({ "a.ts": uses("b.ts") + uses("c.ts"), "b.ts": uses("c.ts"), "c.ts": "" }), []);
+  assert.deepEqual(cycleOf({ "a.ts": uses("b.ts"), "b.ts": 'import type { A } from "./a.ts";' }), [
+    "a.ts",
+    "b.ts",
+    "a.ts",
+  ]);
+  // The first file only leads to the cycle.
+  assert.deepEqual(
+    cycleOf({ "a.ts": uses("b.ts"), "b.ts": uses("c.ts"), "c.ts": 'export * from "./d.ts";', "d.ts": uses("b.ts") }),
+    ["b.ts", "c.ts", "d.ts", "b.ts"],
+  );
 });
 
 test("domain reducers are pure and deterministic across identical event replays", () => {

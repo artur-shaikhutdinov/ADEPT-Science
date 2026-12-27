@@ -2,12 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import path from "node:path";
+import { nodeImports, withImports } from "./import-graph.ts";
 
 const WEB_SRC = path.resolve("apps/web/src");
 const FORBIDDEN_PATTERNS = [
-  /from\s+["']node:/,
-  /from\s+["']electron["']/,
-  /require\(\s*["'](node:|electron)/,
+  /\b(from|import|import\(|require\()\s*["']electron["'/]/,
   /packages\/(storage|execution|harness|science)\//,
   /apps\/(server|desktop)\//,
 ];
@@ -26,6 +25,7 @@ test("apps/web has zero Node, Electron, storage, execution, harness, or server i
   const files = walkTs(WEB_SRC);
   assert.ok(files.length >= 8, "Expected apps/web/src files");
   for (const file of files) {
+    assert.deepEqual(nodeImports(file), [], path.relative(process.cwd(), file));
     const src = fs.readFileSync(file, "utf8");
     for (const re of FORBIDDEN_PATTERNS) {
       assert.equal(re.test(src), false, `Forbidden import ${re} in ${path.relative(process.cwd(), file)}`);
@@ -33,21 +33,10 @@ test("apps/web has zero Node, Electron, storage, execution, harness, or server i
   }
 });
 
-/** The file and every file that it takes in, directly or through another one. */
-function withImports(file: string, seen = new Set<string>()): Set<string> {
-  if (seen.has(file)) return seen;
-  seen.add(file);
-  for (const [, target] of fs.readFileSync(file, "utf8").matchAll(/(?:from|import|import\()\s*["'](\.[^"']+)["']/g)) {
-    withImports(path.resolve(path.dirname(file), target), seen);
-  }
-  return seen;
-}
-
-test("packages/contracts/src/browser.ts and all it imports are 100% browser-safe with zero node: imports", () => {
-  for (const file of withImports(path.resolve("packages/contracts/src/browser.ts"))) {
-    const src = fs.readFileSync(file, "utf8");
-    const name = path.relative(process.cwd(), file);
-    assert.equal(/from\s+["']node:/.test(src), false, name);
-    assert.equal(/require\(\s*["']node:/.test(src), false, name);
+test("browser.ts and rpc.ts in packages/contracts and all they import are 100% browser-safe with zero node: imports", () => {
+  for (const entry of ["browser.ts", "rpc.ts"]) {
+    for (const file of withImports(path.resolve("packages/contracts/src", entry))) {
+      assert.deepEqual(nodeImports(file), [], path.relative(process.cwd(), file));
+    }
   }
 });
