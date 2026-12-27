@@ -75,24 +75,14 @@ import { HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
 import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
 import { CustomAgent, Settings } from "./views/Settings.tsx";
-import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
-
-const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
-/** The link for which the host refused a project, or null if that was not the reason. */
-const linkIn = (failure: { code: string; details?: unknown }): string | null =>
-  failure.code === "PROJECT_HAS_LINK" ? String((failure.details as { link?: unknown } | undefined)?.link ?? "") : null;
-const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
+import { formatRootName, isRefusedProject, openFailureText, restoreSkipReason } from "./lib/projectFailures.ts";
+import { createProjectCommands } from "./lib/projectOpening.ts";
 
 const { change: changeProject } = useProjectData.getState();
 const { setState: setAgents } = useAgents;
 
 /** The restore report (`restore.at`) whose notice the user dismissed (FUN-03). */
 const RESTORE_NOTICE_DISMISSED_KEY = "adept.restoreNoticeDismissedAt";
-
-function formatRootName(root: string): string {
-  const parts = root.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] ?? root;
-}
 
 export function App() {
   return (
@@ -113,11 +103,8 @@ function AppInner() {
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
   const { alert, notice } = useBanners();
   const busy = useAppStore(s => s.busy);
-  // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
-  const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
-  const sampleOpeningRef = React.useRef(false);
 
-  const { projects, recent: recentProjects, restore: restoreReport, registryError } = useProjectList();
+  const { projects, recent: recentProjects, restore: restoreReport, registryError, sampleOpening } = useProjectList();
   const [dismissedRestoreAt, setDismissedRestoreAt] = React.useState<string | null>(() => {
     try {
       return window.localStorage.getItem(RESTORE_NOTICE_DISMISSED_KEY);
@@ -315,96 +302,29 @@ function AppInner() {
   );
   React.useEffect(() => decisions.start(), [decisions]);
 
-  // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
-  const projectLoadRef = React.useRef(0);
-  const subscribeToProject = React.useCallback(
-    async (projectId: string) => {
-      decisions.dropForSwitch(projectId);
-      const client = clientRef.current;
-      if (!client) return;
-      const load = ++projectLoadRef.current;
-      const stale = () => projectLoadRef.current !== load;
-      const prevPid = openProjectId();
-      if (prevPid) {
-        const prevSubs = useAppStore.getState().getSlice(prevPid).activeStreamIds;
-        if (prevSubs.length > 0) {
-          await Promise.all(
-            prevSubs.map(sid =>
-              client.request("journal.unsubscribe", { streamId: sid }, { projectId: prevPid }).catch(() => {}),
-            ),
-          );
-          if (stale()) return;
-          useAppStore.getState().setProjectStreamIds(prevPid, []);
-        }
-      }
-      // Each stream is recorded when its own reply arrives: the project is already on screen while the rest loads, and
-      // a switch at that moment must find it. A reply that comes after the switch ends its stream here.
-      const keepStream = (sub: { streamId?: string } | null) => {
-        const streamId = sub?.streamId;
-        if (!streamId) return;
-        if (stale()) {
-          void client.request("journal.unsubscribe", { streamId }, { projectId }).catch(() => {});
-          return;
-        }
-        const { getSlice, setProjectStreamIds } = useAppStore.getState();
-        setProjectStreamIds(projectId, [...getSlice(projectId).activeStreamIds, streamId]);
-      };
-      if (prevPid !== projectId) {
-        forgetGraphView();
-      }
-      const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
-      if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
-      useProjectData.getState().openProject(projectId);
-      // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
-      if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
-      selection.invalidateProject(projectId);
-      dropOtherBanners(projectId);
-
-      const after = useProjectData.getState().of(projectId).sequence;
-      const sub = await client.request(
-        "journal.subscribe",
-        { afterSequence: after, includeSnapshot: true },
-        { projectId },
-      );
-      keepStream(sub);
-      if (stale()) return;
-      if (sub.snapshot) changeProject(projectId, { summary: sub.snapshot, sequence: sub.snapshot.sequence });
-      const asked = useAppStore.getState().askThreads();
-      // In this order: a turn that ends in between is running for the first and has its answer in the second.
-      const subscribed = client.request("harness.events.subscribe", {}, { projectId }).then(
-        sub => {
-          keepStream(sub);
-          // Now, since its events come right after it.
-          if (!stale()) registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
-        },
-        () => {},
-      );
-      const listed = client.request("thread.list", {}, { projectId }).then(
-        res => ({ threads: res.threads, failed: null }),
-        err => ({ threads: null, failed: (err as Error).message }),
-      );
-      const showThreads = async () => {
-        const [{ threads, failed }] = await Promise.all([listed, subscribed]);
-        if (stale()) return;
-        useAppStore.getState().setLoadedThreads(projectId, asked, threads && chats.fromHost(projectId, threads));
-        if (failed !== null) setAlert(t("center.threadsLoadFailed", { message: failed }), projectId);
-        chats.settleTurns(projectId, threads ?? []);
-      };
-      await Promise.all([
-        showThreads(),
-        client.request("harness.wire.subscribe", {}, { projectId }).then(keepStream, () => {}),
-        refreshProjectState(projectId),
-        decisions.refreshOutbox(projectId),
-      ]);
-    },
-    [chats, decisions, refreshProjectState, registry],
+  const [projectCommands] = React.useState(() =>
+    createProjectCommands({
+      dispatch,
+      dispatchHost,
+      client: () => clientRef.current,
+      t,
+      registry,
+      chats,
+      decisions,
+      refreshResults: refreshProjectState,
+      refreshInbox,
+      pickFolder: async () =>
+        window.adeptDesktop?.pickProject
+          ? await window.adeptDesktop.pickProject()
+          : window.prompt(t("notice.openProjectPrompt")),
+    }),
   );
 
   const [navigation] = React.useState(() => {
     const inspector = inspectorScrollRef;
     return createNavigationCommands({
       dispatch,
-      openProject: subscribeToProject,
+      openProject: projectCommands.open,
       page: {
         scrollTop: () => inspector.current?.scrollTop ?? 0,
         scrollTo: top =>
@@ -418,31 +338,14 @@ function AppInner() {
     });
   });
 
-  // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
-  // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
-  const pendingSampleLoadsRef = React.useRef(new Map<string, (projectId: string) => Promise<void>>());
-  const selectProject = React.useCallback(
-    async (projectId: string) => {
-      const pending = pendingSampleLoadsRef.current.get(projectId);
-      if (!pending) return subscribeToProject(projectId);
-      pendingSampleLoadsRef.current.delete(projectId);
-      try {
-        await pending(projectId);
-      } catch (err) {
-        setAlert((err as Error).message);
-      }
-    },
-    [subscribeToProject],
-  );
-
   const [needsYou] = React.useState(() =>
     createNeedsYouCommands({
       dispatch,
       client: () => clientRef.current,
       t,
       navigation,
-      openProject: subscribeToProject,
-      selectProject,
+      openProject: projectCommands.open,
+      selectProject: projectCommands.select,
       refreshInbox,
       refreshApprovals,
       layout: () => layoutOf(window.innerWidth, window.innerHeight, useAppStore.getState().rightRailOpen),
@@ -643,8 +546,8 @@ function AppInner() {
               targetProjectId = opened.projectId;
             } catch (err) {
               // The host answered, so this is no lost connection: the other projects stay usable.
-              if (!isTooNew(err) && linkOf(err) === null) throw err;
-              setAlert(openFailureText(err, cfg.initialProject), null);
+              if (!isRefusedProject(err)) throw err;
+              setAlert(openFailureText(t, err, cfg.initialProject), null);
             }
           }
           if (!targetProjectId) {
@@ -652,7 +555,7 @@ function AppInner() {
             targetProjectId = list.projects?.[0]?.projectId ?? null;
           }
           if (targetProjectId) {
-            await subscribeToProject(targetProjectId);
+            await projectCommands.open(targetProjectId);
           }
         };
 
@@ -722,88 +625,6 @@ function AppInner() {
     },
   );
 
-  const handleOpenProject = async () => {
-    if (!clientRef.current) return;
-    let picked: string | null = null;
-    if (window.adeptDesktop?.pickProject) {
-      picked = await window.adeptDesktop.pickProject();
-    } else {
-      picked = window.prompt(t("notice.openProjectPrompt"));
-    }
-    if (!picked) return;
-    decisions.dropForSwitch(null);
-    await dispatchHost(
-      async ({ send }) => subscribeToProject((await send("host.projects.open", { root: picked })).projectId),
-      { error: err => openFailureText(err, picked) },
-    );
-  };
-
-  const refreshProjectList = async () => {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      await loadProjectList(client);
-    } catch {
-      // The next refresh picks the list up again.
-    }
-  };
-
-  /** Welcome recents (FUN-03): select an open project, or reopen a closed one without creating anything. */
-  const handleOpenRecent = async (entry: HostRecentProject) => {
-    if (!entry.available) return;
-    if (entry.isOpen) {
-      // A sample that became ready in the background still finishes its open here (UX-01).
-      await selectProject(entry.projectId);
-      return;
-    }
-    // Closed samples reopen like their tutorial card: one open at a time, with progress (UX-01).
-    if (entry.sampleKind === "oscillator") {
-      await handleOpenOscillatorSample();
-      return;
-    }
-    if (entry.sampleKind) {
-      await openGallerySample(entry.sampleKind);
-      await refreshProjectList();
-      return;
-    }
-    const { root, projectId: expectedProjectId } = entry;
-    const reopen = async ({ send }: HostCommand) => {
-      const opened = await send("host.projects.open", { root, mustExist: true, expectedProjectId });
-      await subscribeToProject(opened.projectId);
-    };
-    const error = (err: unknown) => {
-      void refreshProjectList();
-      return openFailureText(err, root);
-    };
-    await dispatchHost(reopen, { error });
-  };
-
-  /** Projects panel "Close project" (FUN-03): the host refuses while the project has active work (ATTEMPT_ACTIVE). */
-  const handleCloseProject = async (projectId: string) => {
-    const client = clientRef.current;
-    if (!client) return;
-    const isBusy = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
-    const closed = await dispatchHost(({ send }) => send("host.projects.close", { projectId }).then(() => true), {
-      error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
-    });
-    if (!closed) return;
-    decisions.dropForClosed(projectId);
-    useAppStore.getState().setProjectStreamIds(projectId, []);
-    useProjectData.getState().forgetProject(projectId);
-    // A sample closed before it was selected reopens through host.sample.open, not a stale pending load (UX-01).
-    pendingSampleLoadsRef.current.delete(projectId);
-    const list = await loadProjectList(client).catch(() => null);
-    if (openProjectId() !== projectId) return;
-    const next = list?.projects?.[0]?.projectId;
-    if (next) {
-      await selectProject(next);
-    } else {
-      // It may still be loading.
-      projectLoadRef.current++;
-      useProjectData.getState().leaveProject();
-    }
-  };
-
   const dismissRestoreNotice = (at: string) => {
     setDismissedRestoreAt(at);
     try {
@@ -811,26 +632,6 @@ function AppInner() {
     } catch {
       // Without storage the notice stays dismissed until the window reloads.
     }
-  };
-
-  /** The user can act on a project from a newer build, or with a link, so these failures are translated. */
-  const openFailureText = (err: unknown, root: string): string => {
-    const name = formatRootName(root);
-    if (isTooNew(err)) return t("notice.projectTooNew", { name });
-    const link = linkOf(err);
-    return link === null ? (err as Error).message : t("notice.projectHasLink", { name, link });
-  };
-
-  const restoreSkipReason = (skip: HostRestoreReport["skipped"][number]): string => {
-    const { code } = skip;
-    const link = linkIn(skip);
-    if (link !== null) return t("restore.reasonHasLink", { link });
-    if (code === "PROJECT_NOT_FOUND") return t("restore.reasonNotFound");
-    if (code === "PROJECT_MISMATCH") return t("restore.reasonMismatch");
-    if (code === "PROJECT_LOCKED") return t("restore.reasonLocked");
-    if (code === "RESOURCE_LIMIT_EXCEEDED") return t("restore.reasonTimeout");
-    if (code === "PROJECT_TOO_NEW") return t("restore.reasonTooNew");
-    return t("restore.reasonOther", { code });
   };
 
   const handleOpenTerminal = () => dispatch(({ client, projectId }) => openTerminal(client, projectId));
@@ -850,94 +651,6 @@ function AppInner() {
     dispatch(async ({ projectId, send }) => {
       const res = await send("journal.verify");
       setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
-    });
-
-  /**
-   * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
-   * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
-   * unless the user opened another project or has a review decision on hold by then (both stay usable while it opens):
-   * then the sample is only listed and `load` waits until the user selects it. A held decision is dropped only by the
-   * switch itself (subscribeToProject inside `load`), never by the click, since the open may end without a switch.
-   */
-  const openSample = async (kind: SampleKind, load: (projectId: string) => Promise<void>) => {
-    const client = clientRef.current;
-    if (!client || sampleOpeningRef.current) return;
-    sampleOpeningRef.current = true;
-    const progressId = newProgressId();
-    setSampleOpening({ kind, progress: null, loading: false, startedAt: Date.now() });
-    setAlert("");
-    const startedIn = openProjectId();
-    const off = client.onEvent(frame => {
-      const progress = parseSampleProgress(frame, progressId);
-      if (progress)
-        setSampleOpening(prev => (prev && prev.kind === kind && !prev.loading ? { ...prev, progress } : prev));
-    });
-    try {
-      const opened = await client.request("host.sample.open", { kind, progressId });
-      off();
-      const switchedAway = openProjectId() !== startedIn && openProjectId() !== opened.projectId;
-      if (switchedAway || decisions.isHolding()) {
-        pendingSampleLoadsRef.current.set(opened.projectId, load);
-        await loadProjectList(client);
-        setNotice(t("welcome.sampleReadyBackground"), null, {
-          label: t("welcome.sampleOpenNow"),
-          testId: "notice-open-sample",
-          run: () => {
-            setNotice("");
-            void selectProject(opened.projectId);
-          },
-        });
-        return;
-      }
-      pendingSampleLoadsRef.current.delete(opened.projectId);
-      setSampleOpening(prev => (prev ? { ...prev, loading: true } : prev));
-      await load(opened.projectId);
-    } catch (err) {
-      setAlert((err as Error).message);
-    } finally {
-      off();
-      sampleOpeningRef.current = false;
-      setSampleOpening(null);
-    }
-  };
-
-  const openGallerySample = (kind: "gallery" | "manuscript") =>
-    openSample(kind, async projectId => {
-      await subscribeToProject(projectId);
-      await refreshProjectState(projectId);
-      setRightRailOpen(true);
-    });
-
-  const handleOpenOscillatorSample = () =>
-    openSample("oscillator", async projectId => {
-      await subscribeToProject(projectId);
-      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
-      const sampleSlice = useAppStore.getState().getSlice(projectId);
-      const sampleThreadId = sampleSlice.activeThreadId;
-      const sampleThread = sampleSlice.threads.find(th => th.threadId === sampleThreadId);
-      const alreadyHasCard = Boolean(
-        sampleThread?.items.some(
-          it =>
-            it.id === "oscillator-sample-card" ||
-            it.titleKey === "center.oscillatorSampleTitle" ||
-            it.id.startsWith("osc-"),
-        ),
-      );
-      if (!alreadyHasCard) {
-        chats.changeItems(projectId, sampleThreadId, prev => [
-          ...prev,
-          {
-            id: "oscillator-sample-card",
-            kind: "assistant",
-            title: t("center.oscillatorSampleTitle"),
-            titleKey: "center.oscillatorSampleTitle",
-            body: t("center.oscillatorSampleBody"),
-            bodyKey: "center.oscillatorSampleBody",
-            tex: String.raw`T_1 = 2\pi\sqrt{\frac{1}{4}} = \pi\text{ s}, \qquad T_2 = 2\pi\sqrt{\frac{1}{9}} = \frac{2\pi}{3}\text{ s}`,
-            attemptRefs: ["R1", "R2", "unit-error", "CAL1"],
-          },
-        ]);
-      }
     });
 
   const [importSignal, beginImport] = React.useState(0);
@@ -992,7 +705,7 @@ function AppInner() {
       id: "run-osc",
       group: "commands",
       label: t("composer.sampleOscillatorIsolated"),
-      run: () => void handleOpenOscillatorSample(),
+      run: () => void projectCommands.openOscillator(),
     },
     {
       id: "run-checks",
@@ -1024,7 +737,7 @@ function AppInner() {
       group: "projects" as const,
       label: formatProjectDisplayName(p.root, projects),
       hint: `seq ${p.sequence}`,
-      run: () => void subscribeToProject(p.projectId),
+      run: () => void projectCommands.open(p.projectId),
     })),
     ...projectThreads.map(th => ({
       id: `thread-${th.threadId}`,
@@ -1183,7 +896,7 @@ function AppInner() {
                     <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
                       {restoreReport.skipped.map(s => (
                         <li key={s.projectId} title={s.root} data-testid="restore-notice-item">
-                          <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(s)}
+                          <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(t, s)}
                         </li>
                       ))}
                     </ul>
@@ -1248,7 +961,7 @@ function AppInner() {
             back={tid => {
               if (tid !== activeThreadId) showChat(activeProjectId, tid);
             }}
-            openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
+            openGallery={(kind: "gallery" | "manuscript" = "gallery") => projectCommands.openGallery(kind)}
           >
             <div className="workspace-body">
               {((leftRailOpen && leftIsOverlay) || (rightRailOpen && rightIsOverlay)) && (
@@ -1281,11 +994,11 @@ function AppInner() {
                     lastSyncedAt={syncedAt}
                     onRetryOutbox={decisions.retry}
                     onSelectProject={pid => {
-                      void selectProject(pid);
+                      void projectCommands.select(pid);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
-                    onOpenProject={() => void handleOpenProject()}
-                    onCloseProject={pid => void handleCloseProject(pid)}
+                    onOpenProject={() => void projectCommands.openFolder()}
+                    onCloseProject={pid => void projectCommands.close(pid)}
                     onSelectThread={tid => {
                       const pid = openProjectId();
                       if (!pid) return;
@@ -1391,11 +1104,11 @@ function AppInner() {
                   onDecideApproval={(approvalId, decision) => {
                     if (activeProjectId) void needsYou.decide(activeProjectId, approvalId, decision);
                   }}
-                  onSelectProject={pid => void selectProject(pid)}
-                  onOpenProject={() => void handleOpenProject()}
-                  onOpenRecent={entry => void handleOpenRecent(entry)}
+                  onSelectProject={pid => void projectCommands.select(pid)}
+                  onOpenProject={() => void projectCommands.openFolder()}
+                  onOpenRecent={entry => void projectCommands.openRecent(entry)}
                   onCreateThread={handleCreateThread}
-                  onOpenSampleProject={() => void handleOpenOscillatorSample()}
+                  onOpenSampleProject={() => void projectCommands.openOscillator()}
                   onLoadModels={agents.loadModels}
                   onSelectModel={composer.selectModel}
                   onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
@@ -1420,7 +1133,7 @@ function AppInner() {
                   onApprovePlan={planId => void turns.approvePlan(planId)}
                   onRejectPlan={planId => void turns.rejectPlan(planId)}
                   onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
-                  onQuickOscillator={() => void handleOpenOscillatorSample()}
+                  onQuickOscillator={() => void projectCommands.openOscillator()}
                   onQuickChecks={() => void handleRunChecks()}
                   onQuickCrossReview={() => void openCrossReview(dispatch, t)}
                   onVerifyStore={() => void handleVerifyStore()}

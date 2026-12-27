@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { HostProjectsListResult } from "../../../../packages/contracts/src/index.ts";
 import { AnswerOrder } from "../lib/hostState.ts";
+import type { SampleOpening } from "../lib/sampleProgress.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 
 type ProjectList = {
@@ -9,6 +10,8 @@ type ProjectList = {
   recent: HostProjectsListResult["recent"];
   restore: HostProjectsListResult["restore"] | null;
   registryError: string | null;
+  // UX-01 (#80): the tutorial sample being opened. Separate from `busy`, so it blocks only the tutorial Open buttons.
+  sampleOpening: SampleOpening | null;
 };
 
 /** The projects of the host, as it told them last. */
@@ -17,6 +20,7 @@ export const useProjectList = create<ProjectList>(() => ({
   recent: [],
   restore: null,
   registryError: null,
+  sampleOpening: null,
 }));
 
 const answers = new AnswerOrder();
