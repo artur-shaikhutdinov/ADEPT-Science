@@ -42,7 +42,7 @@ import {
 import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
-import { stripAnsi, type TerminalChunk } from "./components/TerminalPane.tsx";
+import type { TerminalChunk } from "./components/TerminalPane.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import type { ComposerMode } from "./components/ComposerIsland.tsx";
 import type { ReasoningEffort, SpeedMode } from "./components/ModelPicker.tsx";
@@ -95,6 +95,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { deriveScientificStatuses } from "./lib/scientificStatus.ts";
+import { stripAnsi } from "./lib/terminalText.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import {
   buildDecisionEntry,

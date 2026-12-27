@@ -1,7 +1,7 @@
 import React from "react";
 import { translate, type Locale } from "../i18n/index.ts";
 import type { RunOutput } from "../lib/runOutput.ts";
-import { stripAnsi } from "./TerminalPane.tsx";
+import { stripAnsi } from "../lib/terminalText.ts";
 
 type Props = {
   locale: Locale;
