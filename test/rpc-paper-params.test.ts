@@ -1281,9 +1281,9 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
   };
   asked.length = 0;
   await check(ipc, "zotero.pdf.import", [
-    ["what the window sends", file, "SERVICE_ERROR"],
-    ["another server", { ...file, server: "T" }, "SERVICE_ERROR"],
-    ["an old revision", { ...file, expectedRevision: 1 }, "SERVICE_ERROR"],
+    ["what the window sends", file, conflict],
+    ["another server", { ...file, server: "T" }, conflict],
+    ["an old revision", { ...file, expectedRevision: 1 }, conflict],
     ["no revision", { ...file, expectedRevision: undefined }, refused],
     ["no version", { ...file, version: undefined }, refused],
     ["no key", { ...file, key: undefined }, refused],
@@ -1319,7 +1319,7 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
         { connection, kind: "note", parent: KEY, citationId: "s", direction: "send", text: "x" },
         "note <p>x</p>",
       ],
-      ["a note that has changed", { ...material, expectedVersion: 6 }, "SERVICE_ERROR"],
+      ["a note that has changed", { ...material, expectedVersion: 6 }, conflict],
       ["a new collection", collection, "name C2"],
       ["a name with spaces around it", { ...collection, name: " C2 " }, "name C2"],
       ["another name for a collection", { ...collection, key: KEY }, "name C2"],
@@ -1348,7 +1348,7 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
       return { planId, ...more };
     };
   const wrong: Outcome[] = [
-    ["an unknown plan", { planId: PLAN }, "SERVICE_ERROR"],
+    ["an unknown plan", { planId: PLAN }, conflict],
     ["a plan that is no UUID", { planId: "x" }, refused],
     ["no plan", {}, refused],
     ...noObject,
@@ -1382,9 +1382,9 @@ test("zotero.sync.apply: conflicts are only overwritten if the client says true"
     ipc,
     "zotero.sync.apply",
     [
-      ["nothing said", conflicting(), "SERVICE_ERROR"],
-      ["false", conflicting({ resolveConflicts: false }), "SERVICE_ERROR"],
-      ["null", conflicting({ resolveConflicts: null }), "SERVICE_ERROR"],
+      ["nothing said", conflicting(), conflict],
+      ["false", conflicting({ resolveConflicts: false }), conflict],
+      ["null", conflicting({ resolveConflicts: null }), conflict],
       ["true as text", conflicting({ resolveConflicts: "true" }), refused],
       ["a misspelled field", conflicting({ resolveConflict: true }), refused],
       ["true", conflicting({ resolveConflicts: true }), "7"],

@@ -820,6 +820,11 @@ const graphFilters = { kind: filter("kind"), bindingId: filter("bindingId") };
 const epistemicNode = z.strictObject({ projectId, nodeId: text("nodeId"), ...graphFilters });
 
 const zoteroOnly = "Trusted local connection required";
+/**
+ * What can fail in every request to a Zotero library, besides UNAUTHORIZED for a key that is missing, not valid or not
+ * enough: Zotero wants a pause, or the Zotero of this computer is too old. SERVICE_ERROR is a Zotero that does not answer.
+ */
+const asksZotero = ["RESOURCE_LIMIT_EXCEEDED", "CAPABILITY_UNSUPPORTED"] as const;
 const zoteroLibrary = { projectId, connection: zoteroConnection };
 /** Of the first item of a page. */
 const zoteroStart = whole("start").max(10_000_000, { error: "start must be at most 10 000 000" });
@@ -2627,7 +2632,7 @@ export const rpcMethods = {
   "zotero.status": returns<{ server: string | null; version: string | null; available: boolean }>()({
     localOnly: zoteroOnly,
     params: z.object({}),
-    errors: [],
+    errors: ["RESOURCE_LIMIT_EXCEEDED"],
   }),
   /** Keeps a key of the Zotero web service in the keychain, after a request with it. No message repeats the params. */
   "zotero.connect": returns<{ userID?: unknown; access?: unknown }>()({
@@ -2637,17 +2642,17 @@ export const rpcMethods = {
         .string({ error: "key is required" })
         .regex(/^[A-Za-z0-9]{16,128}$/, { error: "A Zotero key has 16 to 128 letters and digits" }),
     }),
-    errors: [],
+    errors: ["RESOURCE_LIMIT_EXCEEDED", "KEYCHAIN_UNAVAILABLE"],
   }),
   "zotero.search": returns<ZoteroRecord[]>()({
     localOnly: zoteroOnly,
     params: zoteroPage,
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   "zotero.collections": returns<Pick<ZoteroRecord, "key" | "version" | "title">[]>()({
     localOnly: zoteroOnly,
     params: zoteroPage,
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** Asks for the changes since the last time, with `rescan` for all records, and answers with a page of those to review. */
   "zotero.changes": returns<ZoteroChangesPage>()({
@@ -2657,7 +2662,7 @@ export const rpcMethods = {
       start: whole("start").optional(),
       rescan: z.boolean({ error: "rescan must be a boolean" }).optional(),
     }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT", ...asksZotero],
   }),
   /** The notes or the highlights of a record. `next` is the start of the next page. */
   "zotero.material.list": returns<{
@@ -2672,13 +2677,13 @@ export const rpcMethods = {
       parent: zoteroKey("parent"),
       start: optional(whole("start").max(1_000_000, { error: "start must be at most 1 000 000" })),
     }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** The PDF files of a record that Zotero itself keeps. */
   "zotero.pdf.list": returns<Omit<ZoteroRecord, "citationId">[]>()({
     localOnly: zoteroOnly,
     params: z.strictObject({ ...zoteroLibrary, parent: zoteroKey("parent") }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", ...asksZotero],
   }),
   /** Copies a PDF of `zotero.pdf.list` into the project. Needs a `requestId`. */
   "zotero.pdf.import": returns<LibraryAttachment>()({
@@ -2693,7 +2698,7 @@ export const rpcMethods = {
       citationId,
       expectedRevision: whole("expectedRevision", 1),
     }),
-    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+    errors: [...changesPaper, ...asksZotero],
   }),
   /** Compares a source, a note, a highlight or a collection with Zotero. Changes nothing. */
   "zotero.sync.preview": returns<ZoteroPlan>()({
@@ -2706,9 +2711,13 @@ export const rpcMethods = {
           : citationPreview
       ).extend({ projectId }),
     ),
-    errors: [...readsPaper],
+    errors: [...readsPaper, "REVIEW_CONFLICT", "ATTEMPT_ACTIVE", "ATTEMPT_UNCERTAIN", ...asksZotero],
   }),
-  /** Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. */
+  /**
+   * Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. INVALID_REQUEST,
+   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written. After any other
+   * failure it may have been, so `zotero.sync.receipt` has to tell.
+   */
   "zotero.sync.apply": returns<ZoteroSyncResult>()({
     localOnly: zoteroOnly,
     params: z.strictObject({
@@ -2717,19 +2726,19 @@ export const rpcMethods = {
       /** Overwrites fields that both sides have changed. */
       resolveConflicts: flag("resolveConflicts"),
     }),
-    errors: [...changesPaper],
+    errors: [...changesPaper, "ATTEMPT_ACTIVE", "ATTEMPT_UNCERTAIN", "KEYCHAIN_UNAVAILABLE", ...asksZotero],
   }),
   /** Gives up a plan. Needs a `requestId`. */
   "zotero.sync.cancel": returns<true>()({
     localOnly: zoteroOnly,
     params: z.strictObject({ ...zoteroPlan, requestId }),
-    errors: ["PROJECT_NOT_OPEN"],
+    errors: ["PROJECT_NOT_OPEN", "REVIEW_CONFLICT"],
   }),
   /** The outcome of a plan that the desktop app has applied, also if its answer was lost. Null if there is none. */
   "zotero.sync.receipt": returns<ZoteroSyncResult | null>()({
     localOnly: zoteroOnly,
     params: z.strictObject(zoteroPlan),
-    errors: [...readsPaper],
+    errors: [...readsPaper, "REVIEW_CONFLICT", "REQUEST_ID_REUSED", ...asksZotero],
   }),
   "publication.list": returns<Publication[]>()({ params: z.object({ projectId }), errors: [...readsPaper] }),
   "publication.get": returns<Publication>()({

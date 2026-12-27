@@ -321,8 +321,8 @@ test("Zotero answers only over IPC; only its status and its key need no project"
   rpc.mock.restore();
   const { planId } = plan;
   for (const method of ["zotero.sync.apply", "zotero.sync.cancel"]) {
-    assert.deepEqual(await ipc.refused(method, { planId }), ["SERVICE_ERROR", "Missing Zotero request ID"], method);
-    const expired = ["SERVICE_ERROR", "Expired Zotero plan"];
+    assert.deepEqual(await ipc.refused(method, { planId }), ["INVALID_REQUEST", "Missing Zotero request ID"], method);
+    const expired = ["REVIEW_CONFLICT", "Expired Zotero plan"];
     assert.deepEqual(await ipc.refused(method, { planId }, { requestId: "z" }), expired, method);
   }
   assert.equal(await ipc.call("zotero.sync.receipt", { planId }), null);

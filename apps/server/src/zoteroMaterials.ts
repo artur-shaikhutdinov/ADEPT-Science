@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canonical, digest } from "../../../packages/contracts/src/index.ts";
+import { canonical, digest, ServiceError } from "../../../packages/contracts/src/index.ts";
 import type { materialInput } from "../../../packages/contracts/src/zoteroInput.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { paperRpc } from "./paper.ts";
@@ -14,9 +14,10 @@ type Input = z.infer<typeof materialInput>;
 export function materialChange(input: Input, remote: unknown) {
   const get = (key: string) => field(remote, key);
   if (input.key && (!remote || get("itemType") !== input.kind || get("parentItem") !== input.parent || get("deleted")))
-    throw Error("Zotero parent or material changed");
+    throw new ServiceError("REVIEW_CONFLICT", "Zotero parent or material changed");
   if (input.direction === "send") {
-    if (input.kind !== "note" || !input.text?.trim()) throw Error("Only selected nonempty notes can be sent");
+    if (input.kind !== "note" || !input.text?.trim())
+      throw new ServiceError("INVALID_REQUEST", "Only selected nonempty notes can be sent");
     const html = input.text
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
@@ -24,9 +25,9 @@ export function materialChange(input: Input, remote: unknown) {
       .replace(/\r?\n/g, "<br>");
     return { note: "<p>" + html + "</p>", ...(!input.key ? { itemType: "note", parentItem: input.parent } : {}) };
   }
-  if (!input.key || input.text !== undefined) throw Error("Select a Zotero material");
+  if (!input.key || input.text !== undefined) throw new ServiceError("INVALID_REQUEST", "Select a Zotero material");
   if (input.kind === "note") return { note: content.parse(get("note")) };
-  if (get("annotationType") !== "highlight") throw Error("Expected a highlight");
+  if (get("annotationType") !== "highlight") throw new ServiceError("INVALID_REQUEST", "Expected a highlight");
   return {
     text: content.parse(get("annotationText")),
     comment: content.parse(get("annotationComment") ?? ""),
@@ -49,7 +50,7 @@ export function registerMaterial(
 ) {
   const { citationId, kind, parent, key } = input;
   const citation = paperRpc(project, "citation.get", { citationId });
-  if (citation.revision !== revision) throw Error("Citation changed");
+  if (citation.revision !== revision) throw new ServiceError("REVIEW_CONFLICT", "Citation changed");
   const record = { citationId, citationRevision: revision, kind, parent, key, version, context, change };
   const attachmentId = digest(canonical(record));
   const existing = project.events.find(

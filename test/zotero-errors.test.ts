@@ -144,15 +144,15 @@ const READS: Row[] = [
     "no key for the web",
     "zotero.search",
     l => (l.keys.delete("WEB"), search(l)),
-    "SERVICE_ERROR",
+    "UNAUTHORIZED",
     "Zotero Web key required",
   ],
-  ["the key is not valid any more", "zotero.search", searchWith(401), "SERVICE_ERROR", "Zotero HTTP 401"],
-  ["the key may not do this", "zotero.search", searchWith(403), "SERVICE_ERROR", "Zotero HTTP 403"],
-  ["Zotero does not take the request", "zotero.search", searchWith(400), "SERVICE_ERROR", "Zotero HTTP 400"],
+  ["the key is not valid any more", "zotero.search", searchWith(401), "UNAUTHORIZED", "Zotero HTTP 401"],
+  ["the key may not do this", "zotero.search", searchWith(403), "UNAUTHORIZED", "Zotero HTTP 403"],
+  ["Zotero does not take the request", "zotero.search", searchWith(400), "INVALID_REQUEST", "Zotero HTTP 400"],
   ["no such library", "zotero.search", searchWith(404), "SERVICE_ERROR", "Zotero HTTP 404"],
   ["a failure of Zotero", "zotero.search", searchWith(500), "SERVICE_ERROR", "Zotero HTTP 500"],
-  ["too many requests", "zotero.search", searchWith(429), "SERVICE_ERROR", "Zotero HTTP 429"],
+  ["too many requests", "zotero.search", searchWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero asked for a pause",
     "zotero.search",
@@ -161,7 +161,7 @@ const READS: Row[] = [
       l.remote.status.GET = 200;
       return search(l);
     },
-    "SERVICE_ERROR",
+    "RESOURCE_LIMIT_EXCEEDED",
     "Zotero Backoff",
   ],
   [
@@ -175,7 +175,7 @@ const READS: Row[] = [
     "a Zotero that is too old",
     "zotero.search",
     l => ((l.remote.server = null), search(l, DESKTOP)),
-    "SERVICE_ERROR",
+    "CAPABILITY_UNSUPPORTED",
     "Zotero Desktop server ID required",
   ],
   [
@@ -205,7 +205,7 @@ const READS: Row[] = [
       );
       return l.rpc("changes", { connection: WEB });
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero items changed. Run a full rescan.",
   ],
   [
@@ -228,35 +228,35 @@ const READS: Row[] = [
       );
       return scan();
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero cursor changed. Refresh.",
   ],
   [
     "another server than in the list",
     "zotero.pdf.import",
     importPdf({ server: "S" }),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Expired attachment selection",
   ],
   [
     "a PDF without a request ID",
     "zotero.pdf.import",
     l => l.rpc("pdf.import", pdf),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Expired attachment selection",
   ],
   [
     "a PDF for an old revision",
     "zotero.pdf.import",
     importPdf({ expectedRevision: 2 }),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Citation changed",
   ],
   [
     "a PDF that has changed",
     "zotero.pdf.import",
     importPdf({ version: 6 }),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero attachment changed",
   ],
   [
@@ -277,14 +277,14 @@ const READS: Row[] = [
     "a PDF that is not a file of this computer",
     "zotero.pdf.import",
     importPdf({ connection: DESKTOP, server: "S" }, () => new Response("https://example.com/x.pdf")),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Local Zotero PDF required",
   ],
   [
     "a PDF that Zotero does not keep itself",
     "zotero.pdf.import",
     importPdf({ connection: DESKTOP, server: "S" }, () => new Response(pathToFileURL(path.resolve("x.pdf")).href)),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Use the file picker for external Zotero PDFs",
   ],
 ];
@@ -301,28 +301,28 @@ const PREVIEWS: Row[] = [
     "a note as a source",
     "zotero.sync.preview",
     l => ((l.remote.data = noteData), l.preview({ direction: "import" })),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Expected bibliographic record",
   ],
   [
     "no record to import",
     "zotero.sync.preview",
     l => l.preview({ direction: "import", key: undefined }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Select a Zotero record",
   ],
   [
     "no source to send",
     "zotero.sync.preview",
     l => l.preview({ citationId: "none" }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Select a project citation",
   ],
   [
     "a collection for a record that is there",
     "zotero.sync.preview",
     l => l.preview({ collection: KEY }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Select a collection only for new items",
   ],
   [
@@ -332,21 +332,21 @@ const PREVIEWS: Row[] = [
       await l.apply(l.preview({ direction: "import" }));
       return l.preview({ direction: "import", citationId: "t" });
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Already linked. Select the existing ADEPT source: s",
   ],
   [
     "a note that has changed since the list",
     "zotero.sync.preview",
     l => ((l.remote.data = noteData), l.preview({ ...note, direction: "import", expectedVersion: 6 })),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero material changed. Reload the list.",
   ],
   [
     "a note of another record",
     "zotero.sync.preview",
     l => ((l.remote.data = { ...noteData, parentItem: KEY }), l.preview({ ...note, direction: "import" })),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero parent or material changed",
   ],
   [
@@ -356,14 +356,14 @@ const PREVIEWS: Row[] = [
       (l.remote.data = { ...noteData, itemType: "annotation" }),
       l.preview({ ...note, kind: "annotation", text: "x" })
     ),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Only selected nonempty notes can be sent",
   ],
   [
     "no note to import",
     "zotero.sync.preview",
     l => l.preview({ ...note, key: undefined, direction: "import" }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Select a Zotero material",
   ],
   [
@@ -373,21 +373,21 @@ const PREVIEWS: Row[] = [
       (l.remote.data = { ...noteData, itemType: "annotation", annotationType: "ink" }),
       l.preview({ ...note, kind: "annotation", direction: "import" })
     ),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Expected a highlight",
   ],
   [
     "a revision that was sent",
     "zotero.sync.preview",
     async l => (await l.apply(l.preview()), l.preview()),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero citation revision already sent. Refresh the linked record.",
   ],
   [
     "a revision whose write has no answer",
     "zotero.sync.preview",
     async l => (await writeWith(500)(l).catch(() => {}), l.preview()),
-    "SERVICE_ERROR",
+    "ATTEMPT_UNCERTAIN",
     "Zotero write awaiting reconciliation. Check receipt first.",
   ],
 ];
@@ -398,28 +398,28 @@ const REFUSED: Row[] = [
     "no request ID",
     "zotero.sync.apply",
     l => l.rpc("sync.apply", { planId: PLAN }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Missing Zotero request ID",
   ],
   [
     "a plan that has ended",
     "zotero.sync.apply",
     l => l.rpc("sync.apply", { planId: PLAN }, "r"),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Expired Zotero plan",
   ],
   [
     "conflicts that nobody has reviewed",
     "zotero.sync.apply",
     l => l.apply(l.preview(), {}),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Review Zotero field conflicts",
   ],
   [
     "nothing to send",
     "zotero.sync.apply",
     l => ((l.remote.data = { itemType: "journalArticle", title: "Source", DOI: "10.0000/s" }), l.apply(l.preview())),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "No Zotero changes to send",
   ],
   [
@@ -430,7 +430,7 @@ const REFUSED: Row[] = [
       l.remote.server = "T";
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero instance changed",
   ],
   [
@@ -441,7 +441,7 @@ const REFUSED: Row[] = [
       l.keys.delete("WEB");
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "UNAUTHORIZED",
     "Zotero Web key required",
   ],
   [
@@ -452,7 +452,7 @@ const REFUSED: Row[] = [
       l.remote.version = 8;
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero conflict",
   ],
   [
@@ -464,7 +464,7 @@ const REFUSED: Row[] = [
       l.remote.data = { ...noteData, note: "M" };
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero material changed",
   ],
   [
@@ -476,7 +476,7 @@ const REFUSED: Row[] = [
       l.edit("New");
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Citation changed",
   ],
   ...(["import", "send"] as const).map((direction): Row => [
@@ -487,7 +487,7 @@ const REFUSED: Row[] = [
       l.edit("New");
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Citation changed",
   ]),
   [
@@ -498,7 +498,7 @@ const REFUSED: Row[] = [
       await l.apply(l.preview({ direction: "import" }));
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Already linked. Refresh Zotero search",
   ],
   [
@@ -510,7 +510,7 @@ const REFUSED: Row[] = [
       await Promise.resolve();
       return Promise.all([l.apply(plans[1]), first]);
     },
-    "SERVICE_ERROR",
+    "ATTEMPT_ACTIVE",
     "Zotero citation send in progress",
   ],
   [
@@ -521,14 +521,14 @@ const REFUSED: Row[] = [
       await l.apply(l.preview());
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero citation revision already sent. Refresh the linked record.",
   ],
-  ["Zotero does not take the write", "zotero.sync.apply", writeWith(400), "SERVICE_ERROR", "Zotero HTTP 400"],
-  ["the key is not valid any more", "zotero.sync.apply", writeWith(401), "SERVICE_ERROR", "Zotero HTTP 401"],
-  ["the key may only read", "zotero.sync.apply", writeWith(403), "SERVICE_ERROR", "Zotero HTTP 403"],
-  ["the record has another version", "zotero.sync.apply", writeWith(412), "SERVICE_ERROR", "Zotero HTTP 412"],
-  ["too many requests", "zotero.sync.apply", writeWith(429), "SERVICE_ERROR", "Zotero HTTP 429"],
+  ["Zotero does not take the write", "zotero.sync.apply", writeWith(400), "INVALID_REQUEST", "Zotero HTTP 400"],
+  ["the key is not valid any more", "zotero.sync.apply", writeWith(401), "UNAUTHORIZED", "Zotero HTTP 401"],
+  ["the key may only read", "zotero.sync.apply", writeWith(403), "UNAUTHORIZED", "Zotero HTTP 403"],
+  ["the record has another version", "zotero.sync.apply", writeWith(412), "REVIEW_CONFLICT", "Zotero HTTP 412"],
+  ["too many requests", "zotero.sync.apply", writeWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero does not take the new record",
     "zotero.sync.apply",
@@ -536,15 +536,15 @@ const REFUSED: Row[] = [
       l.remote.created = () => ({ successful: {}, failed: { 0: { code: 400, message: "No" } } });
       return l.apply(l.preview({ key: undefined }));
     },
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Zotero rejected creation",
   ],
 ];
 
 /** The failures after which the write may be in Zotero. */
 const UNCERTAIN: Row[] = [
-  ["a failure of Zotero", "zotero.sync.apply", writeWith(500), "SERVICE_ERROR", "Zotero HTTP 500"],
-  ["an unknown answer", "zotero.sync.apply", writeWith(404), "SERVICE_ERROR", "Zotero HTTP 404"],
+  ["a failure of Zotero", "zotero.sync.apply", writeWith(500), "ATTEMPT_UNCERTAIN", "Zotero HTTP 500"],
+  ["an unknown answer", "zotero.sync.apply", writeWith(404), "ATTEMPT_UNCERTAIN", "Zotero HTTP 404"],
   ...["PATCH", "POST"].map((lost): Row => [
     `the connection ends during the ${lost}`,
     "zotero.sync.apply",
@@ -553,14 +553,14 @@ const UNCERTAIN: Row[] = [
       l.remote.lost = lost;
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "ATTEMPT_UNCERTAIN",
     "fetch failed",
   ]),
   [
     "a new record without a word about it",
     "zotero.sync.apply",
     l => ((l.remote.created = () => ({})), l.apply(l.preview({ key: undefined }))),
-    "SERVICE_ERROR",
+    "ATTEMPT_UNCERTAIN",
     "Zotero did not confirm creation",
   ],
   [
@@ -572,7 +572,7 @@ const UNCERTAIN: Row[] = [
       await l.apply(planned).catch(() => {});
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
+    "ATTEMPT_UNCERTAIN",
     "Zotero patch awaiting reconciliation",
   ],
   [
@@ -583,7 +583,7 @@ const UNCERTAIN: Row[] = [
       await writeWith(500)(l).catch(() => {});
       return l.apply(other);
     },
-    "SERVICE_ERROR",
+    "ATTEMPT_UNCERTAIN",
     "Zotero write awaiting reconciliation. Check receipt first.",
   ],
 ];
@@ -597,28 +597,28 @@ const OTHERS: Row[] = [
       await l.rpc("sync.apply", { planId: first.planId, resolveConflicts: true }, "same");
       return l.rpc("sync.apply", { planId: second.planId, resolveConflicts: true }, "same");
     },
-    "SERVICE_ERROR",
+    "REQUEST_ID_REUSED",
     "Zotero request ID reused for a different preview",
   ],
   [
     "a request ID that is in the journal",
     "zotero.sync.apply",
     async l => l.rpc("sync.apply", { planId: (await l.preview()).planId }, "create"),
-    "SERVICE_ERROR",
+    "REQUEST_ID_REUSED",
     "Zotero request ID already committed",
   ],
   [
     "no request ID",
     "zotero.sync.cancel",
     l => l.rpc("sync.cancel", { planId: PLAN }),
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "Missing Zotero request ID",
   ],
   [
     "a plan that has ended",
     "zotero.sync.cancel",
     l => l.rpc("sync.cancel", { planId: PLAN }, "r"),
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Expired Zotero plan",
   ],
   [
@@ -630,7 +630,7 @@ const OTHERS: Row[] = [
       await l.apply(planned).catch(() => {});
       return l.rpc("sync.receipt", { planId: planned.planId });
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero conflict. Review the remote record before retrying.",
   ],
   [
@@ -643,7 +643,7 @@ const OTHERS: Row[] = [
       l.remote.server = "T";
       return l.rpc("sync.receipt", { planId: planned.planId });
     },
-    "SERVICE_ERROR",
+    "REVIEW_CONFLICT",
     "Zotero instance changed",
   ],
 ];
