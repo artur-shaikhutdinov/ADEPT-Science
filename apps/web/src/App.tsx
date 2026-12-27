@@ -27,6 +27,7 @@ import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import type { Locale, Translate } from "./i18n/index.ts";
 import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
 import { createChats, showChat } from "./store/chats.ts";
+import { forgetGraphView, historyChanged, selection, shownView, useNavigation } from "./store/navigation.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
 import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
@@ -60,7 +61,6 @@ import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./l
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
-import type { GraphDepth } from "./components/ProvenanceGraph.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
 import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
@@ -81,12 +81,7 @@ import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/d
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
-import {
-  ScientificSelectionManager,
-  captureScienceViews,
-  restoreScienceViews,
-  type ScientificSelection,
-} from "./lib/scientificSelection.ts";
+import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 import { buildDecisionEntry, DecisionHold, SerialReviewSender, type HeldDecision } from "./lib/reviewDecision.ts";
 
@@ -205,18 +200,9 @@ function AppInner() {
   const [reviewerHarness, setReviewerHarness] = React.useState<string>("kimi");
   const [reviewerModelPin, setReviewerModelPin] = React.useState<string>("");
   const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
-  const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
-  const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
-  const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
-  const [graphFullscreen, setGraphFullscreen] = React.useState(false);
-  const [graphFocusedNodeId, setGraphFocusedNodeId] = React.useState<string | null>(null);
-  const [navVersion, setNavVersion] = React.useState(0);
+  const navigation = useNavigation();
+  const { filter, graphView, graphDepth, graphFullscreen, graphFocusedNodeId, compareMode, scienceEpoch } = navigation;
   const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
-  const [deskRestore, setDeskRestore] = React.useState<{ target: ScientificSelection; keepThread?: boolean } | null>(
-    null,
-  );
-  const [scienceEpoch, setScienceEpoch] = React.useState(0);
-  const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
@@ -244,7 +230,6 @@ function AppInner() {
   const setThreadSearchQuery = useAppStore(s => s.setThreadSearchQuery);
   const byProject = useAppStore(s => s.byProject);
 
-  const [filter, setFilter] = React.useState("");
   const [reasons, setReasons] = React.useState<Record<string, string>>({});
   // FUN-02 (#79): a confirmed decision waits here for 10 s (Undo / Send now) before it reaches the outbox.
   const [heldDecision, setHeldDecision] = React.useState<HeldDecision | null>(null);
@@ -570,15 +555,14 @@ function AppInner() {
         setProjectStreamIds(projectId, [...getSlice(projectId).activeStreamIds, streamId]);
       };
       if (prevPid !== projectId) {
-        setGraphView(undefined);
-        setGraphFocusedNodeId(null);
+        forgetGraphView();
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
       useProjectData.getState().openProject(projectId);
       // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
       if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
-      selectionRef.current.invalidateProject(projectId);
+      selection.invalidateProject(projectId);
       dropOtherBanners(projectId);
 
       const after = useProjectData.getState().of(projectId).sequence;
@@ -643,7 +627,7 @@ function AppInner() {
     const client = clientRef.current;
     if (!client) return;
     setViewMode("workspace");
-    setGraphFullscreen(false);
+    useNavigation.setState({ graphFullscreen: false });
     if (!approval) return setLeftRailOpen(true);
     const { projectId, threadId } = approval;
     try {
@@ -654,7 +638,7 @@ function AppInner() {
         // The user chose another project while this one was loading.
         if (openProjectId() !== projectId) return;
       }
-      const target = selectionRef.current.select({
+      const target = selection.select({
         projectId,
         threadId,
         objectKind: "thread",
@@ -662,8 +646,8 @@ function AppInner() {
         inspectorTab: "evidence",
         mode: "compact",
       });
-      setDeskRestore({ target, keepThread: true });
-      setNavVersion(v => v + 1);
+      useNavigation.setState({ deskRestore: { target, keepThread: true } });
+      historyChanged();
       if (rightIsOverlay) setRightRailOpen(false);
       if (!threadId || !showChat(projectId, threadId)) {
         // A request without a chat is only in Needs You.
@@ -1128,29 +1112,21 @@ function AppInner() {
     setRightRailOpen(true);
     setInspectorTab(targetTab);
     if (pushHistory) {
-      selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
+      selection.updateCurrent({ scienceViews: captureScienceViews() });
       restoreScienceViews();
-      selectionRef.current.select({
+      selection.select({
         projectId: pid,
         threadId: useAppStore.getState().getSlice(pid).activeThreadId,
         objectKind: "attempt",
         objectId: attemptId,
         inspectorTab: targetTab,
-        filter,
         scrollPosition: 0,
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        compare:
-          compareLeftId && compareRightId
-            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
-            : undefined,
+        ...shownView(),
       });
-      selectionRef.current.saveToStorage();
-      setNavVersion(v => v + 1);
+      selection.saveToStorage();
+      historyChanged();
     }
-    const shown = await dispatch(({ client }) => readEvidence(client, selectionRef.current, pid, attemptId));
+    const shown = await dispatch(({ client }) => readEvidence(client, selection, pid, attemptId));
     if (shown && !preserveScroll) {
       requestAnimationFrame(() => {
         if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
@@ -1162,66 +1138,58 @@ function AppInner() {
     const pid = openProjectId();
     setInspectorTab(nextTab);
     if (pid) {
-      selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
+      selection.updateCurrent({ scienceViews: captureScienceViews() });
       restoreScienceViews();
-      selectionRef.current.select({
+      selection.select({
         projectId: pid,
         threadId: useAppStore.getState().getSlice(pid).activeThreadId,
         objectKind: nextTab === "graph" ? "graph" : nextTab === "notebook" ? "notebook" : "attempt",
-        objectId: selectedAttemptId || "root",
+        objectId: openData(useProjectData.getState()).selectedAttemptId || "root",
         inspectorTab: nextTab,
-        filter,
         scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-        graphDepth,
-        graphView,
-        graphFullscreen,
-        focusedNodeId: graphFocusedNodeId,
-        compare:
-          compareLeftId && compareRightId
-            ? { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: compareMode }
-            : undefined,
+        ...shownView(),
       });
-      selectionRef.current.saveToStorage();
-      setNavVersion(v => v + 1);
+      selection.saveToStorage();
+      historyChanged();
     }
   };
 
   const handleSelectAttemptFromGraph = (attemptId: string) => {
+    const { graph } = shownResults(useProjectData.getState());
     if (!graph || graph.projectId !== openProjectId()) return;
     // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
-    selectionRef.current.updateCurrent({
+    const { compare: _, ...view } = shownView();
+    selection.updateCurrent({
       inspectorTab: "graph",
-      graphDepth,
-      graphView,
-      graphFullscreen,
-      focusedNodeId: graphFocusedNodeId,
-      filter,
+      ...view,
       scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
     });
-    setGraphFullscreen(false);
+    useNavigation.setState({ graphFullscreen: false });
     void handleLoadEvidence(graph.projectId, attemptId, { pushHistory: true, targetTab: "evidence" });
   };
 
   const applyRestoredSelection = async (sel: ScientificSelection | null) => {
     if (!sel) return;
-    setNavVersion(v => v + 1);
+    historyChanged();
     if (sel.projectId !== openProjectId()) {
       await subscribeToProject(sel.projectId);
       // The user chose another project while this one was loading.
       if (sel.projectId !== openProjectId()) return;
     }
-    setDeskRestore({ target: sel });
     restoreScienceViews(sel.scienceViews);
-    setScienceEpoch(v => v + 1);
-    if (sel.filter !== undefined) setFilter(sel.filter);
-    setGraphView(sel.graphView);
-    if (sel.graphDepth !== undefined) setGraphDepth(sel.graphDepth);
-    setGraphFullscreen(Boolean(sel.graphFullscreen));
-    setGraphFocusedNodeId(sel.focusedNodeId ?? null);
+    useNavigation.setState(({ scienceEpoch }) => ({
+      deskRestore: { target: sel },
+      scienceEpoch: scienceEpoch + 1,
+      graphView: sel.graphView,
+      graphFullscreen: Boolean(sel.graphFullscreen),
+      graphFocusedNodeId: sel.focusedNodeId ?? null,
+      ...(sel.filter !== undefined ? { filter: sel.filter } : {}),
+      ...(sel.graphDepth !== undefined ? { graphDepth: sel.graphDepth } : {}),
+      ...(sel.compare ? { compareMode: sel.compare.mode } : {}),
+    }));
     if (sel.compare) {
       const { leftAttemptId: leftId, rightAttemptId: rightId } = sel.compare;
       changeProject(sel.projectId, ({ compared }) => ({ compared: { ...compared, leftId, rightId } }));
-      setCompareMode(sel.compare.mode);
     }
     setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
     setInspectorTab(sel.inspectorTab);
@@ -1247,14 +1215,14 @@ function AppInner() {
   };
 
   const handleNavBack = () => {
-    selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.back(sel => isOpenInHost(sel.projectId));
+    selection.updateCurrent({ scienceViews: captureScienceViews() });
+    const target = selection.back(sel => isOpenInHost(sel.projectId));
     void applyRestoredSelection(target);
   };
 
   const handleNavForward = () => {
-    selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.forward(sel => isOpenInHost(sel.projectId));
+    selection.updateCurrent({ scienceViews: captureScienceViews() });
+    const target = selection.forward(sel => isOpenInHost(sel.projectId));
     void applyRestoredSelection(target);
   };
   historyRef.current = { back: handleNavBack, forward: handleNavForward };
@@ -2014,11 +1982,11 @@ function AppInner() {
             locale={locale}
             projects={projects}
             client={clientRef.current}
-            manager={selectionRef.current}
-            restore={deskRestore}
+            manager={selection}
+            restore={navigation.deskRestore}
             historyBack={handleNavBack}
             historyForward={handleNavForward}
-            onHistoryChange={() => setNavVersion(v => v + 1)}
+            onHistoryChange={historyChanged}
             epoch={scienceEpoch}
             openAttempt={id => void handleLoadEvidence(activeProjectId, id)}
             railOpen={rightRailOpen}
@@ -2266,13 +2234,13 @@ function AppInner() {
                     onCloseOverlay={() => setRightRailOpen(false)}
                     tab={inspectorTab}
                     onSelectTab={handleSelectInspectorTab}
-                    canNavBack={navVersion >= 0 && selectionRef.current.canBack()}
-                    canNavForward={navVersion >= 0 && selectionRef.current.canForward()}
+                    canNavBack={selection.canBack()}
+                    canNavForward={selection.canForward()}
                     onNavBack={handleNavBack}
                     onNavForward={handleNavForward}
                     scrollRef={inspectorScrollRef}
                     onScrollInspector={scrollTop => {
-                      selectionRef.current.updateCurrent({ scrollPosition: scrollTop });
+                      selection.updateCurrent({ scrollPosition: scrollTop });
                     }}
                     selectedAttemptId={selectedAttemptId}
                     compareLeftId={compareLeftId}
@@ -2283,39 +2251,38 @@ function AppInner() {
                     resultsAreOwn={resultsAreOwn}
                     onChangeCompareLeft={id => {
                       if (!chooseCompared({ leftId: id })) return;
-                      selectionRef.current.updateCurrent({
+                      selection.updateCurrent({
                         compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
                       });
                     }}
                     onChangeCompareRight={id => {
                       if (!chooseCompared({ rightId: id })) return;
-                      selectionRef.current.updateCurrent({
+                      selection.updateCurrent({
                         compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
                       });
                     }}
                     onChangeCompareMode={m => {
-                      setCompareMode(m);
-                      selectionRef.current.updateCurrent({
+                      useNavigation.setState({ compareMode: m });
+                      selection.updateCurrent({
                         compare: { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: m },
                       });
                     }}
                     graphViewport={
                       activeProjectId
-                        ? selectionRef.current.getGraphViewport(activeProjectId, selectedAttemptId || "root")
+                        ? selection.getGraphViewport(activeProjectId, selectedAttemptId || "root")
                         : undefined
                     }
                     onGraphViewportChange={vp => {
                       if (activeProjectId) {
-                        selectionRef.current.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
+                        selection.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
                       }
                     }}
                     graphView={graphView}
                     onGraphView={view => {
-                      setGraphView(view);
-                      const navigation = selectionRef.current;
-                      const current = navigation.getCurrent();
+                      useNavigation.setState({ graphView: view });
+                      const current = selection.getCurrent();
                       if (current && current.projectId === activeProjectId) {
-                        navigation.select({
+                        selection.select({
                           ...current,
                           inspectorTab: "graph",
                           graphView: view,
@@ -2324,24 +2291,24 @@ function AppInner() {
                           focusedNodeId: graphFocusedNodeId,
                           scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
                         });
-                        navigation.saveToStorage();
-                        setNavVersion(v => v + 1);
+                        selection.saveToStorage();
+                        historyChanged();
                       }
                     }}
                     graphDepth={graphDepth}
                     onChangeGraphDepth={d => {
-                      setGraphDepth(d);
-                      selectionRef.current.updateCurrent({ graphDepth: d });
+                      useNavigation.setState({ graphDepth: d });
+                      selection.updateCurrent({ graphDepth: d });
                     }}
                     graphFullscreen={graphFullscreen}
                     onChangeGraphFullscreen={fs => {
-                      setGraphFullscreen(fs);
-                      selectionRef.current.updateCurrent({ graphFullscreen: fs });
+                      useNavigation.setState({ graphFullscreen: fs });
+                      selection.updateCurrent({ graphFullscreen: fs });
                     }}
                     graphFocusedNodeId={graphFocusedNodeId}
                     onChangeGraphFocusedNodeId={id => {
-                      setGraphFocusedNodeId(id);
-                      selectionRef.current.updateCurrent({ focusedNodeId: id });
+                      useNavigation.setState({ graphFocusedNodeId: id });
+                      selection.updateCurrent({ focusedNodeId: id });
                     }}
                     onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
@@ -2362,8 +2329,8 @@ function AppInner() {
                     evidence={evidence}
                     filter={filter}
                     onChangeFilter={v => {
-                      setFilter(v);
-                      selectionRef.current.updateCurrent({ filter: v });
+                      useNavigation.setState({ filter: v });
+                      selection.updateCurrent({ filter: v });
                     }}
                     reasons={reasons}
                     onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
