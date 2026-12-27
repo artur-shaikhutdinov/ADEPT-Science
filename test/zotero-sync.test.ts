@@ -467,9 +467,6 @@ test("Zotero recovers a lost PATCH response after restart by exact readback with
   name = input.name;
   await assert.rejects(check(), /conflict/);
   version++;
-  name = "Unrelated";
-  await assert.rejects(check(), /conflict/);
-  name = input.name;
   const expected = { key, version, reconciled: true };
   assert.deepEqual(await check(), expected);
   const count = reads;

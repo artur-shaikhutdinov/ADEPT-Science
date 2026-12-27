@@ -14,7 +14,7 @@ import { paperRpc } from "../apps/server/src/paper.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
 import { answerOf } from "../apps/desktop/src/desktop-answer.ts";
 import { desktopLibrary } from "../apps/web/src/lib/desktopLibrary.ts";
-import { nothingWritten, planToCheck } from "../apps/web/src/lib/zoteroBatch.ts";
+import { changedRecord, nothingWritten, planToCheck } from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import {
   failureOf,
@@ -77,6 +77,8 @@ function library(t: TestContext) {
     created: (sent: { key: string }): object => ({ successful: { 0: { key: sent.key, version: 8 } } }),
     /** The new records that Zotero was asked for. */
     posted: [] as { key: string }[],
+    /** The versions that the changes of the record were for. */
+    patched: [] as string[],
     /** The answers to other routes. */
     routes: [] as [route: RegExp, answer: () => Response][],
   };
@@ -93,6 +95,7 @@ function library(t: TestContext) {
       return Response.json({ key: DESKTOP_SECRET, remember: true });
     }
     if (url.endsWith("/keys/current") && !remote.lost.GET) return Response.json({ userID: 1, access: {} });
+    if (method === "PATCH") remote.patched.push(new Headers(init!.headers).get("If-Unmodified-Since-Version")!);
     if (method === "POST") remote.posted.push(JSON.parse(String(init!.body))[0]);
     if (remote.lost[method]) throw remote.lost[method]();
     const status = remote.status[method];
@@ -919,6 +922,20 @@ const OTHERS: Row[] = [
       return l.rpc("sync.receipt", { planId: planned.planId });
     },
     "REVIEW_CONFLICT",
+    `Zotero conflict: the record ${KEY} has other contents than were sent. ADEPT does not wait for this write any more. ` +
+      "Compare the record before a new preview.",
+  ],
+  [
+    "the record is as it was sent, but has its old version",
+    "zotero.sync.receipt",
+    async l => {
+      const planned = await l.preview();
+      l.remote.lost.PATCH = reset;
+      await l.apply(planned).catch(() => {});
+      l.remote.data = { ...l.remote.data, title: "Source", DOI: "10.0000/s" };
+      return l.rpc("sync.receipt", { planId: planned.planId });
+    },
+    "REVIEW_CONFLICT",
     "Zotero conflict. Review the remote record before retrying.",
   ],
   [
@@ -1122,14 +1139,16 @@ test("Zotero: a change that is not there can be sent again, and one that may be 
   await l.apply(l.preview({ key: undefined }));
   assert.notEqual(l.remote.posted[0].key, KEY);
 
-  // The write may be there: the record has another version, or the fields that were sent, or it cannot be read.
+  // The write may be there: the record has the fields that were sent, or an older version, or it cannot be read.
   const changes: ((l: Library) => void)[] = [
-    ({ remote }) => (remote.version = 8),
+    ({ remote }) => (remote.version = 6),
     ({ remote }) => (remote.data = { itemType: "journalArticle", title: "Source", DOI: "10.0000/s" }),
     ({ remote }) => (remote.status.GET = 500),
     ({ remote }) => (remote.status.GET = 403),
     ({ remote }) => (remote.lost.GET = refused),
     ({ remote }) => remote.routes.push([/items/, () => Response.json({})]),
+    ({ remote }) => remote.routes.push([/items/, () => Response.json({ key: KEY, version: 8 })]),
+    ({ remote }) => remote.routes.push([/items/, () => Response.json({ key: "OTHER234", version: 8, data: {} })]),
   ];
   for (const change of changes) {
     l = await lost();
@@ -1137,6 +1156,82 @@ test("Zotero: a change that is not there can be sent again, and one that may be 
     assert.notEqual(await codeOf(l.rpc("sync.receipt", { planId: l.planId })), "ok", String(change));
     assert.equal(l.open(), 1, String(change));
   }
+});
+
+/** Asks for the receipt of a write whose record has other contents now. Returns the key that the failure names. */
+async function receiptOfChanged(l: Library, planId: string) {
+  const failure = failureOf(await l.rpc("sync.receipt", { planId }).catch((error: unknown) => error));
+  assert.equal(failure.code, "REVIEW_CONFLICT");
+  const error = new ClientRpcError(failure);
+  assert.equal(planToCheck(error), undefined);
+  return changedRecord(error);
+}
+
+test("Zotero: a change to a record that has other contents now no longer blocks its source", async t => {
+  const l = library(t);
+  const planId = await loseWrite(l);
+  // Nobody can tell whether the change was made and then changed again, or was never made.
+  l.remote.version = 9;
+  l.remote.data = { itemType: "journalArticle", title: "Theirs", DOI: "10.0000/s" };
+  l.restart();
+  assert.equal(await codeOf(l.preview()), "ATTEMPT_UNCERTAIN");
+  assert.equal(await receiptOfChanged(l, planId), KEY);
+  assert.equal(l.open(), 0, "the host does not wait any more");
+  assert.equal(await l.rpc("sync.receipt", { planId }), null);
+
+  // The old plan is not sent again, also not with its request ID.
+  assert.equal(await codeOf(l.apply(Promise.resolve({ planId }))), "REVIEW_CONFLICT");
+  assert.deepEqual(l.remote.patched, ["7"]);
+
+  // A new plan shows the difference to the record of now, and is for its version.
+  const planned = await l.preview();
+  assert.deepEqual([planned.version, planned.before, planned.change], [9, { title: "Theirs" }, { title: "Source" }]);
+  assert.equal((await l.apply(Promise.resolve(planned))).key, KEY);
+  assert.deepEqual(l.remote.patched, ["7", "9"]);
+});
+
+test("Zotero: a write that has arrived is known, though someone changed other fields of the record after it", async t => {
+  const l = library(t);
+  const planId = await loseWrite(l);
+  l.remote.version = 12;
+  l.remote.data = { itemType: "journalArticle", title: "Source", DOI: "10.0000/s", date: "2020", volume: "3" };
+  assert.deepEqual(await l.rpc("sync.receipt", { planId }), { key: KEY, version: 12, reconciled: true });
+  assert.equal(l.open(), 0);
+  assert.equal(await codeOf(l.preview()), "REVIEW_CONFLICT", "the revision is sent now");
+});
+
+test("Zotero: a new record that has arrived and was changed after it is not made a second time", async t => {
+  const collection = { kind: "collection", key: undefined, citationId: undefined, name: "C" };
+  const newNote = { kind: "note", parent: "PARENT23", key: undefined, text: "N" };
+  for (const more of [{ key: undefined }, newNote, collection]) {
+    const l = library(t);
+    const planId = await loseWrite(l, more);
+    const [{ key }] = l.remote.posted;
+    const data = { ...l.remote.posted[0], title: "Theirs", name: "Theirs", note: "Theirs" };
+    l.remote.routes.push([new RegExp(`/${key}$`), () => Response.json({ key, version: 9, data })]);
+    assert.equal(await receiptOfChanged(l, planId), key);
+    assert.equal(l.open(), 0);
+    // Zotero has this key, and the next write has it too, also after a restart.
+    l.restart();
+    l.remote.created = () => ({ successful: {}, failed: { 0: { code: 412, message: "Modified" } } });
+    for (let i = 0; i < 2; i++) {
+      const there = failureOf(await l.apply(l.preview(more)).catch((error: unknown) => error));
+      assert.equal(there.message, `Zotero already has this record. Select it: ${key}`);
+    }
+    assert.deepEqual(
+      l.remote.posted.map(record => record.key),
+      Array(3).fill(key),
+    );
+  }
+  // The source goes on with that record, and the difference is shown.
+  const l = library(t);
+  const planId = await loseWrite(l, { key: undefined });
+  const [sent] = l.remote.posted;
+  const data = { ...sent, title: "Theirs" };
+  l.remote.routes.push([new RegExp(`/${sent.key}$`), () => Response.json({ key: sent.key, version: 9, data })]);
+  await receiptOfChanged(l, planId);
+  const planned = await l.preview({ key: sent.key });
+  assert.deepEqual([planned.version, planned.before, planned.change], [9, { title: "Theirs" }, { title: "Source" }]);
 });
 
 test("Zotero: a source with an open write names the plan whose receipt has to be checked", async t => {

@@ -19,6 +19,7 @@ import {
   ServiceError,
   failureOf,
   type FailureCode,
+  type ZoteroRecordChanged,
   type ZoteroUncertain,
   type ZoteroUnreachable,
 } from "../../../packages/contracts/src/index.ts";
@@ -236,7 +237,20 @@ export class Zotero {
       this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
       return { key, written: false };
     }
-    if (!known || remote.version <= probe.version || !asSent)
+    if (known && remote.data && remote.version > probe.version && !asSent) {
+      // A change was only for the version before it, so it cannot be made any more. If it was made, someone has changed the
+      // same fields since then; Zotero does not tell. A new record is there, and its key keeps the next plan from a second one.
+      if (!probe.version) this.reserveKey(creationId(project.projectId, probe), key);
+      this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
+      const details: ZoteroRecordChanged = { changedRecord: key };
+      throw new ServiceError(
+        "REVIEW_CONFLICT",
+        `Zotero conflict: the record ${key} has other contents than were sent. ADEPT does not wait for this write any more. ` +
+          "Compare the record before a new preview.",
+        details,
+      );
+    }
+    if (!known || !asSent || remote.version <= probe.version)
       throw new ServiceError("REVIEW_CONFLICT", "Zotero conflict. Review the remote record before retrying.");
     const receipt = { key, version: remote.version, reconciled: true };
     this.receipts.exec("BEGIN IMMEDIATE");

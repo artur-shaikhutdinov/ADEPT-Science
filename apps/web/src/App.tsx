@@ -1070,6 +1070,7 @@ function AppInner() {
         const client = new WsTransportClient({
           wsUrl: cfg.wsUrl,
           token: cfg.token,
+          hostId: cfg.hostId,
           clientKind: cfg.clientKind,
           locale,
         });
@@ -1188,7 +1189,7 @@ function AppInner() {
         if (!mounted) return;
         await syncAfterConnect();
       } catch (err) {
-        if (!mounted) return;
+        if (!mounted || clientRef.current?.getState() === "foreignHost") return;
         setConnection("reconnecting");
         setConnectionError((err as Error).message);
       }
@@ -2558,6 +2559,11 @@ function AppInner() {
               >
                 ×
               </button>
+            </div>
+          )}
+          {connection === "foreignHost" && (
+            <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }} data-testid="foreign-host">
+              {t("status.foreignHost")}
             </div>
           )}
           {connectionError && (

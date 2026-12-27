@@ -4,6 +4,8 @@ import type { ApprovalClick, ApprovalNotices, ApprovalTarget } from "./lib/appro
 export type BootstrapConfig = {
   wsUrl: string;
   token: string;
+  /** The window takes answers only from this host. Undefined if it is not known. */
+  hostId?: string;
   initialProject?: string;
   clientKind: "desktop" | "web";
   platform?: string;
@@ -49,9 +51,10 @@ export async function resolveBootstrap(): Promise<BootstrapConfig> {
     const params = new URLSearchParams(hash);
     const wsUrl = params.get("ws") || "";
     const token = params.get("token") || "";
+    const hostId = params.get("host") || undefined;
     const initialProject = params.get("project") || undefined;
     if (wsUrl && token) {
-      const cfg: BootstrapConfig = { wsUrl, token, initialProject, clientKind: "web" };
+      const cfg: BootstrapConfig = { wsUrl, token, hostId, initialProject, clientKind: "web" };
       try {
         window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(cfg));
       } catch {}

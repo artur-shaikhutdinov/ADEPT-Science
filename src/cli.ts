@@ -210,6 +210,7 @@ async function runCommand(cmd: string, args: string[]) {
     const hash = new URLSearchParams({
       ws: info.wsUrl,
       token: info.token,
+      host: info.hostId,
       ...(projectRoot ? { project: projectRoot } : {}),
     });
     return {

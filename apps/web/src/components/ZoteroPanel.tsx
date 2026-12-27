@@ -1,6 +1,6 @@
 import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
-import { inWords, nothingWritten, planToCheck, type ZoteroRow } from "../lib/zoteroBatch.ts";
+import { changedRecord, inWords, nothingWritten, planToCheck, type ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 import type { Translate } from "../i18n/index.ts";
@@ -97,6 +97,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     } catch (e: any) {
       const open = planToCheck(e);
       if (open) keepPending(open);
+      if (changedRecord(e)) clearPending();
       fail(e.message);
     } finally {
       lock(false);
