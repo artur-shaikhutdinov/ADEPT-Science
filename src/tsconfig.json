@@ -1,6 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
-  "compilerOptions": { "strict": true },
   "include": ["**/*.ts"],
   // jobs.ts is checked by apps/server/tsconfig.json (see there).
   "exclude": ["jobs.ts"],

@@ -17,9 +17,8 @@
     // with values or parameter properties).
     "erasableSyntaxOnly": true,
 
-    // Strictness is raised one project at a time: a project that reached it sets "strict": true in its own
-    // tsconfig.json, and CI then fails if it regresses.
-    "strict": false,
+    // Every project is strict. Only the tests are not there yet and say so in their own tsconfig.json.
+    "strict": true,
 
     // Build mode (`tsc -b`) needs composite projects, and a referenced project may not disable emit (TS6310).
     // So every project emits only declarations, all into one cache outside the source tree; nothing reads
