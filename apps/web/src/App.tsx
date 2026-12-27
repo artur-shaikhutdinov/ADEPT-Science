@@ -72,9 +72,9 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
 import { readSaved } from "./lib/readSaved.ts";
+import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
-import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
@@ -995,48 +995,7 @@ function AppInner() {
     if (undone) setNotice(t("decision.undone", { candidate: undone.candidate }), undone.projectId);
   };
 
-  const handleRunChecks = async () => {
-    const check = async ({ projectId: originProjectId, send }: Command) => {
-      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-      setBusy(true);
-      setAlert("");
-      const [cas, units] = await Promise.all([
-        send("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
-        send("science.units.check", { massKg: 1, stiffnessNm: 9 }),
-      ]);
-      const now = Date.now();
-      const casParams = {
-        criterion: String(cas.criterion ?? "SymPy"),
-        period: Number(cas.period ?? 0).toFixed(6),
-      };
-      const unitsText = unitsCardText(units);
-      chats.changeItems(originProjectId, originThreadId, prev => [
-        ...prev,
-        {
-          id: `cas-${now}`,
-          kind: "cas",
-          title: t("center.casTitle"),
-          titleKey: "center.casTitle",
-          passed: Boolean(cas.passed),
-          body: t("center.casObserved", casParams),
-          bodyKey: "center.casObserved",
-          bodyParams: casParams,
-          tex: cas.formulaLatex || String.raw`m\ddot{x} + kx = 0 \implies T = 2\pi\sqrt{\frac{m}{k}}`,
-        },
-        {
-          id: `units-${now}`,
-          kind: "units",
-          title: t("center.unitsTitle"),
-          titleKey: "center.unitsTitle",
-          passed: units.passed,
-          body: t(unitsText.key, unitsText.params),
-          bodyKey: unitsText.key,
-          bodyParams: unitsText.params,
-        },
-      ]);
-    };
-    await dispatch(command => check(command).finally(() => setBusy(false)));
-  };
+  const handleRunChecks = () => dispatch(command => runQuickChecks(command, chats, t));
 
   React.useEffect(() => {
     const pid = activeProjectId;
