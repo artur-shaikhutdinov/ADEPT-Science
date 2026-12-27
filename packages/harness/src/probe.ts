@@ -12,7 +12,8 @@ import type {
   HarnessTransportKind,
 } from "../../contracts/src/index.ts";
 import { appFile } from "../../contracts/src/index.ts";
-import { harnessCommand } from "./transports/types.ts";
+import { createProbeFolder, type AgentFolder } from "./review-folder.ts";
+import { endOrphans, harnessCommand } from "./transports/types.ts";
 
 export type ProbeEnv = {
   env?: NodeJS.ProcessEnv;
@@ -159,15 +160,35 @@ export function resolveExecutable(
   return null;
 }
 
+/** How long an agent may take to say its version. */
+const VERSION_TIMEOUT_MS = 5000;
+
 function readVersion(binPath: string): { ok: boolean; version: string | null } {
+  // The agent starts in an empty folder, and these variables name another one.
+  const env = { ...process.env };
+  for (const name of ["PWD", "OLDPWD", "INIT_CWD"]) delete env[name];
   let start: ReturnType<typeof harnessCommand>;
+  let folder: AgentFolder;
   try {
-    start = harnessCommand(binPath, ["--version"], process.env);
+    start = harnessCommand(binPath, ["--version"], env);
+    folder = createProbeFolder();
   } catch {
-    // Its path cannot be passed safely. The start of a session says why.
+    // Its path cannot be passed safely, or there is no temporary folder. The start of a session says why.
     return { ok: false, version: null };
   }
-  const r = spawnSync(start.command, start.args, { ...start.options, encoding: "utf8", timeout: 5000 });
+  const from = Date.now();
+  const r = spawnSync(start.command, start.args, {
+    ...start.options,
+    cwd: folder.dir,
+    encoding: "utf8",
+    timeout: VERSION_TIMEOUT_MS,
+  });
+  if (process.platform === "win32" && (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    // Only the first process has ended. Of a batch file that is the cmd.exe, and the agent still holds the folder.
+    void endOrphans(r.pid, { from, to: Date.now() }).then(folder.remove);
+  } else {
+    folder.removeSoon();
+  }
   const isScript = binPath.endsWith(".mjs") || binPath.endsWith(".js");
   if (r.error && !isScript) return { ok: false, version: null };
   const firstLine = (r.stdout || r.stderr || "").trim().split(/\r?\n/)[0]?.trim() || null;

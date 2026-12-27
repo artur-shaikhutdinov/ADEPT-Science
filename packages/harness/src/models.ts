@@ -7,6 +7,7 @@ import type { DiscoveredModel, HarnessModelsResult, HarnessProfile, HostConfig }
 import type { KeychainBackend } from "./keychain.ts";
 import { buildHarnessEnv } from "./manager.ts";
 import { probeHarnessProfile, type ProbeEnv } from "./probe.ts";
+import { createProbeFolder } from "./review-folder.ts";
 import { spawnHarnessProcess, stopHarnessProcess } from "./transports/types.ts";
 import type { ModelHealthSnapshot } from "./model-health.ts";
 import { arrayOrNull, field, isRecord, textOf } from "./json-field.ts";
@@ -436,10 +437,20 @@ async function queryAcpModels(
   });
 }
 
+/** Asks an agent something in an empty folder: in any other it could read the settings of a project there. */
+async function inEmptyFolder<T>(ask: (cwd: string) => Promise<T>): Promise<T> {
+  const folder = createProbeFolder();
+  try {
+    return await ask(folder.dir);
+  } finally {
+    // By now the agent has ended, if it can be ended at all.
+    await folder.remove();
+  }
+}
+
 export async function discoverHarnessModels(
   profile: HarnessProfile,
   probeEnv: ProbeEnv = {},
-  cwd: string = process.cwd(),
   healthSnapshot?: ModelHealthSnapshot | null,
   opts: DiscoverModelsOptions = {},
 ): Promise<HarnessModelsResult> {
@@ -515,7 +526,7 @@ export async function discoverHarnessModels(
     if (cached && cached.length > 1) {
       return enrichWithHealth({ profileId: profile.id, status: "cache", models: cached });
     }
-    const live = await queryCodexAppServerModels(execPath, cwd, env);
+    const live = await inEmptyFolder(cwd => queryCodexAppServerModels(execPath, cwd, env));
     if (live && live.length > 1) {
       return enrichWithHealth({ profileId: profile.id, status: "live", models: live });
     }
@@ -523,7 +534,7 @@ export async function discoverHarnessModels(
   }
 
   if (profile.id === "opencode") {
-    const oc = await queryOpenCodeModels(execPath, cwd, env);
+    const oc = await inEmptyFolder(cwd => queryOpenCodeModels(execPath, cwd, env));
     if (oc && oc.length > 1) {
       return enrichWithHealth({ profileId: profile.id, status: "live", models: oc });
     }
@@ -531,7 +542,9 @@ export async function discoverHarnessModels(
 
   if (probe.effectiveTransport === "acp") {
     return enrichWithHealth(
-      await queryAcpModels(profile, execPath, profile.arguments, cwd, env, opts.timeoutMs ?? 25_000),
+      await inEmptyFolder(cwd =>
+        queryAcpModels(profile, execPath, profile.arguments, cwd, env, opts.timeoutMs ?? 25_000),
+      ),
     );
   }
 

@@ -637,7 +637,7 @@ test("R1 (#61): Codex models_cache.json with odd entries is read as before", asy
       ],
     }),
   );
-  const res = await discoverHarnessModels(codexProfile(script), { env: process.env, homeDir: home }, tmp);
+  const res = await discoverHarnessModels(codexProfile(script), { env: process.env, homeDir: home });
   assert.equal(res.status, "cache");
   assert.deepEqual(res.models, [
     { id: "", label: "Codex Default", isDefault: true },
@@ -658,7 +658,7 @@ test("R1 (#61): Codex app-server model/list replies with odd entries are read as
   const home = path.join(tmp, "home");
   fs.mkdirSync(home);
   const discover = async (plan: Plan) =>
-    discoverHarnessModels(codexProfile(fakeAgent(t, plan).script), { env: process.env, homeDir: home }, tmp);
+    discoverHarnessModels(codexProfile(fakeAgent(t, plan).script), { env: process.env, homeDir: home });
 
   const live = await discover({
     rpc: {
@@ -712,7 +712,7 @@ test("R1 (#61): ACP model discovery reads odd initialize and session/new replies
       envRefs: [],
       tier: "experimental",
     };
-    return discoverHarnessModels(profile, { env: process.env, homeDir: tmp }, tmp, null, { timeoutMs: 10_000 });
+    return discoverHarnessModels(profile, { env: process.env, homeDir: tmp }, null, { timeoutMs: 10_000 });
   };
 
   const login = await discover({

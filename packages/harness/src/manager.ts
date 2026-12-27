@@ -40,7 +40,7 @@ import type { KeychainBackend } from "./keychain.ts";
 import { isModelNotFoundError, ModelHealthStore, resolveCodexAccountKey } from "./model-health.ts";
 import { parseAcpSessionModels, readCodexConfiguredDefault } from "./models.ts";
 import { computeExecutableDigest, probeHarnessProfile, resolveExecutable, type ProbeEnv } from "./probe.ts";
-import { createReviewFolder, withoutProjectPath, type ReviewFolder } from "./review-folder.ts";
+import { createReviewFolder, withoutProjectPath, type AgentFolder } from "./review-folder.ts";
 import { scrubString, scrubWireValue, StreamingSecretScrubber } from "./scrub.ts";
 import { AcpTransport } from "./transports/acp.ts";
 import { CodexAppServerTransport } from "./transports/codex.ts";
@@ -117,7 +117,7 @@ type LiveSession = {
   /** Set once the session is being closed: it takes no more turns. */
   closing?: Promise<void>;
   /** Where a blind reviewer works; deleted with its session. */
-  reviewFolder: ReviewFolder | null;
+  reviewFolder: AgentFolder | null;
   mcpConfigPath: string | null;
   playbookPath: string | null;
 };
@@ -807,7 +807,7 @@ export class HarnessManager {
   }
 
   /** With a `reviewFolder` the agent is a blind reviewer: it works there, and nothing that it gets names the project. */
-  private async launchSession(input: StartSessionInput, reviewFolder: ReviewFolder | null) {
+  private async launchSession(input: StartSessionInput, reviewFolder: AgentFolder | null) {
     const profile = this.profiles.get(input.profileId);
     if (!profile) {
       throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
