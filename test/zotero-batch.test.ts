@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { applyBatch, inWords, nothingWritten, previewBatch, type BatchItem } from "../apps/web/src/lib/zoteroBatch.ts";
+import {
+  applyBatch,
+  inWords,
+  nothingWritten,
+  planToCheck,
+  previewBatch,
+  type BatchItem,
+} from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import type { FailureCode } from "../packages/contracts/src/index.ts";
 
@@ -147,6 +154,30 @@ test("the code of a failure says whether a Zotero batch goes on, stops, or has t
   // Neither the text of the host nor an error of another kind counts.
   assert.equal(await after(failure("SERVICE_ERROR", "Zotero conflict")), "receipt");
   assert.equal(await after(Error("Zotero HTTP 412")), "receipt");
+});
+
+test("a source whose earlier write is open stops a batch, and the receipt of that write is the one to check", async () => {
+  const rows = entries().map((r, i) => ({ ...r, decision: true, plan: { planId: String(i) } }));
+  const pending: (string | null)[] = [];
+  const changed: BatchItem[] = [];
+  const open = failure("ATTEMPT_UNCERTAIN", "Check", { planId: "earlier" });
+  await applyBatch(
+    async () => {
+      throw open;
+    },
+    rows,
+    id => pending.push(id),
+    row => changed.push(row),
+    new AbortController().signal,
+  );
+  assert.deepEqual(pending, ["0", "earlier"]);
+  assert.deepEqual(
+    changed.map(row => [row.source.key, row.error, row.uncertain]),
+    [["AAAAAAAA", "Check", false]],
+  );
+  assert.equal(planToCheck(open), "earlier");
+  for (const other of [failure("ATTEMPT_UNCERTAIN"), failure("REVIEW_CONFLICT", "x", { planId: "p" }), Error("x")])
+    assert.equal(planToCheck(other), undefined);
 });
 
 test("the window says in its language that Zotero does not answer, and keeps the code and the details", () => {

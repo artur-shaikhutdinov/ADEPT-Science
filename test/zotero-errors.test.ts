@@ -14,7 +14,7 @@ import { paperRpc } from "../apps/server/src/paper.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
 import { answerOf } from "../apps/desktop/src/desktop-answer.ts";
 import { desktopLibrary } from "../apps/web/src/lib/desktopLibrary.ts";
-import { nothingWritten } from "../apps/web/src/lib/zoteroBatch.ts";
+import { nothingWritten, planToCheck } from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import {
   failureOf,
@@ -75,6 +75,8 @@ function library(t: TestContext) {
     data: { itemType: "journalArticle", title: "Z", DOI: "10.0000/z" } as Record<string, unknown>,
     /** The answer to a new record. */
     created: (sent: { key: string }): object => ({ successful: { 0: { key: sent.key, version: 8 } } }),
+    /** The new records that Zotero was asked for. */
+    posted: [] as { key: string }[],
     /** The answers to other routes. */
     routes: [] as [route: RegExp, answer: () => Response][],
   };
@@ -91,6 +93,7 @@ function library(t: TestContext) {
       return Response.json({ key: DESKTOP_SECRET, remember: true });
     }
     if (url.endsWith("/keys/current") && !remote.lost.GET) return Response.json({ userID: 1, access: {} });
+    if (method === "POST") remote.posted.push(JSON.parse(String(init!.body))[0]);
     if (remote.lost[method]) throw remote.lost[method]();
     const status = remote.status[method];
     if (status >= 300) return new Response(null, { status });
@@ -101,7 +104,8 @@ function library(t: TestContext) {
     return Response.json({ key: KEY, version: remote.version, data: remote.data });
   };
   const keys = new InMemoryKeychainBackend();
-  const zotero = new Zotero(keys, stand);
+  const startZotero = () => new Zotero(keys, stand, path.join(dir, "host.sqlite"));
+  let zotero = startZotero();
   t.after(() => {
     zotero.close();
     project.close();
@@ -112,8 +116,11 @@ function library(t: TestContext) {
   paperRpc(project, "citation.create", { citationId: "s", expectedRevision: 0, source }, "create");
   const rpc = (method: string, params: object, requestId?: string) =>
     zotero.rpc(project, `zotero.${method}`, params, requestId);
-  const preview = (more: object = {}) =>
-    rpc("sync.preview", { connection: WEB, citationId: "s", direction: "send", key: KEY, ...more });
+  /** A field that is undefined in `more` is left out, as in a request. */
+  const preview = (more: object = {}) => {
+    const params = { connection: WEB, citationId: "s", direction: "send", key: KEY, ...more };
+    return rpc("sync.preview", JSON.parse(JSON.stringify(params)));
+  };
   const apply = async (planned: Promise<{ planId: string }>, more: object = { resolveConflicts: true }) => {
     const { planId } = await planned;
     return rpc("sync.apply", { planId, ...more }, `zotero-${planId}`);
@@ -135,7 +142,8 @@ function library(t: TestContext) {
     const { receipts } = zotero as unknown as { receipts: DatabaseSync };
     return receipts.prepare("SELECT planId FROM sync_patch_checks").all().length;
   };
-  return { remote, keys, zotero, rpc, preview, apply, edit, open };
+  const restart = () => (zotero.close(), (zotero = startZotero()));
+  return { remote, keys, zotero, rpc, preview, apply, edit, open, restart };
 }
 type Library = ReturnType<typeof library>;
 type Row = [
@@ -661,6 +669,20 @@ const REFUSED: Row[] = [
   ["the key is not valid any more", "zotero.sync.apply", writeWith(401), "UNAUTHORIZED", "Zotero HTTP 401"],
   ["the key may only read", "zotero.sync.apply", writeWith(403), "UNAUTHORIZED", "Zotero HTTP 403"],
   ["the record has another version", "zotero.sync.apply", writeWith(412), "REVIEW_CONFLICT", "Zotero HTTP 412"],
+  [
+    "the record has gone",
+    "zotero.sync.apply",
+    writeWith(404),
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
+  ],
+  [
+    "the library has gone",
+    "zotero.sync.apply",
+    writeWith(404, { key: undefined }),
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
+  ],
   ["too many requests", "zotero.sync.apply", writeWith(429), "RESOURCE_LIMIT_EXCEEDED", "Zotero HTTP 429"],
   [
     "Zotero does not take the new record",
@@ -731,8 +753,8 @@ const NOT_YET: Row[] = [
       l.remote.status.GET = 404;
       return l.apply(planned);
     },
-    "SERVICE_ERROR",
-    "Zotero HTTP 404",
+    "REVIEW_CONFLICT",
+    "Zotero HTTP 404: the record or the library is not there any more",
   ],
   ...["PATCH", "POST"].flatMap((method): Row[] => [
     [
@@ -755,14 +777,6 @@ const NOT_YET: Row[] = [
 /** The failures after which the write may be in Zotero. */
 const UNCERTAIN: Row[] = [
   ["a failure of Zotero", "zotero.sync.apply", writeWith(500), "ATTEMPT_UNCERTAIN", "Zotero HTTP 500"],
-  ["the record has gone", "zotero.sync.apply", writeWith(404), "ATTEMPT_UNCERTAIN", "Zotero HTTP 404"],
-  [
-    "the library has gone",
-    "zotero.sync.apply",
-    writeWith(404, { key: undefined }),
-    "ATTEMPT_UNCERTAIN",
-    "Zotero HTTP 404",
-  ],
   ...["PATCH", "POST"].flatMap((method): Row[] => [
     [
       `the connection ends during the ${method}`,
@@ -879,6 +893,7 @@ const OTHERS: Row[] = [
       const planned = await l.preview();
       l.remote.lost.PATCH = reset;
       await l.apply(planned).catch(() => {});
+      l.remote.version = 8;
       return l.rpc("sync.receipt", { planId: planned.planId });
     },
     "REVIEW_CONFLICT",
@@ -897,19 +912,6 @@ const OTHERS: Row[] = [
     "REVIEW_CONFLICT",
     "Zotero instance changed",
   ],
-  ...["PATCH", "POST"].map((method): Row => [
-    `the record of a lost ${method} is not there`,
-    "zotero.sync.receipt",
-    async l => {
-      const planned = await l.preview(method === "POST" ? { key: undefined } : {});
-      l.remote.lost[method] = reset;
-      await l.apply(planned).catch(() => {});
-      l.remote.status.GET = 404;
-      return l.rpc("sync.receipt", { planId: planned.planId });
-    },
-    "SERVICE_ERROR",
-    "Zotero HTTP 404",
-  ]),
 ];
 
 /** Sends the request of a row and compares its failure. Returns the library as the request left it. */
@@ -945,8 +947,7 @@ test("Zotero: what fails before anything is written", async t => {
 });
 
 test("Zotero: what fails before the write is sent", async t => {
-  for (const row of NOT_YET)
-    assert.deepEqual(await check(t, row), { open: 0, certain: row[3] === "TRANSPORT_ERROR" }, row[0]);
+  for (const row of NOT_YET) assert.deepEqual(await check(t, row), { open: 0, certain: true }, row[0]);
 });
 
 test("Zotero: what fails when the write may have been made", async t => {
@@ -976,6 +977,139 @@ async function realZotero(t: TestContext, answer: http.RequestListener) {
     });
   return { ...l, connect, stop };
 }
+
+/** Loses the answer to a write, and gives its plan. */
+async function loseWrite(l: Library, more: object = {}) {
+  const { planId } = await l.preview(more);
+  l.remote.lost = { PATCH: reset, POST: reset };
+  const failure = failureOf(await l.apply(Promise.resolve({ planId })).catch((error: unknown) => error));
+  l.remote.lost = {};
+  assert.deepEqual([failure.code, (failure.details as { planId: string }).planId], ["ATTEMPT_UNCERTAIN", planId]);
+  return planId;
+}
+const codeOf = async (work: Promise<unknown>) =>
+  work.then(
+    () => "ok",
+    (error: unknown) => failureOf(error).code,
+  );
+/** Asks for the receipt of a write whose record is not in Zotero, or is there again afterwards. */
+async function receiptWhileMissing(l: Library, planId: string) {
+  l.remote.status.GET = 404;
+  const receipt = await l.rpc("sync.receipt", { planId });
+  l.remote.status.GET = 200;
+  return receipt;
+}
+
+test("Zotero: a new record that has not arrived can be sent again, with the same key", async t => {
+  const collection = { kind: "collection", key: undefined, citationId: undefined, name: "C" };
+  const newNote = { kind: "note", parent: "PARENT23", key: undefined, text: "N" };
+  for (const more of [{ key: undefined }, newNote, collection]) {
+    const l = library(t);
+    const planId = await loseWrite(l, more);
+    const [{ key }] = l.remote.posted;
+    assert.equal(l.open(), 1);
+    assert.deepEqual(await receiptWhileMissing(l, planId), { key, written: false });
+    assert.equal(l.open(), 0, "the host does not wait any more");
+    assert.equal(await l.rpc("sync.receipt", { planId }), null);
+
+    // Zotero refuses the next write, or does not get it. The first one may still arrive, also after a restart.
+    l.remote.status.POST = 403;
+    assert.equal(await codeOf(l.apply(l.preview(more))), "UNAUTHORIZED");
+    l.restart();
+    l.remote.lost.POST = refused;
+    assert.equal(await codeOf(l.apply(l.preview(more))), "TRANSPORT_ERROR");
+    l.remote.lost = {};
+    l.remote.status.POST = 200;
+    // It has arrived. Zotero does not make a second record with this key.
+    const { created } = l.remote;
+    l.remote.created = () => ({ successful: {}, failed: { 0: { code: 412, message: "Modified" } } });
+    const there = failureOf(await l.apply(l.preview(more)).catch((error: unknown) => error));
+    assert.deepEqual(
+      [there.code, there.message],
+      ["REVIEW_CONFLICT", `Zotero already has this record. Select it: ${key}`],
+    );
+    assert.equal(l.open(), 0);
+    // Or it never has.
+    l.remote.created = created;
+    assert.equal((await l.apply(l.preview(more))).key, key);
+    assert.deepEqual(
+      l.remote.posted.map(record => record.key),
+      Array(5).fill(key),
+    );
+  }
+});
+
+test("Zotero: the key of a new record that has not arrived stays with its source, and is used once", async t => {
+  const l = library(t);
+  await receiptWhileMissing(l, await loseWrite(l, { key: undefined }));
+  // Another record is no matter of this key.
+  await l.apply(l.preview({ kind: "collection", key: undefined, citationId: undefined, name: "C" }));
+  l.edit("New");
+  const again = await loseWrite(l, { key: undefined });
+  const [key, other, second] = l.remote.posted.map(record => record.key);
+  assert.notEqual(other, key);
+  assert.equal(second, key);
+  // The answer was lost once more, but the record is there now.
+  l.remote.routes.push([
+    new RegExp(`/items/${key}$`),
+    () => Response.json({ key, version: 9, data: l.remote.posted[2] }),
+  ]);
+  assert.deepEqual(await l.rpc("sync.receipt", { planId: again }), { key, version: 9, reconciled: true });
+  l.edit("Newer");
+  await l.apply(l.preview({ key: undefined }));
+  assert.notEqual(l.remote.posted.at(-1)!.key, key);
+});
+
+test("Zotero: a change that is not there can be sent again, and one that may be there cannot", async t => {
+  const lost = async () => {
+    const l = library(t);
+    return { ...l, planId: await loseWrite(l) };
+  };
+  // The record is as it was before the write.
+  let l = await lost();
+  assert.deepEqual(await l.rpc("sync.receipt", { planId: l.planId }), { key: KEY, written: false });
+  assert.equal(l.open(), 0);
+  assert.equal((await l.apply(l.preview())).key, KEY);
+  assert.equal(await codeOf(l.preview()), "REVIEW_CONFLICT", "the revision is sent now");
+
+  // The record has been deleted. A new one gets a new key.
+  l = await lost();
+  assert.deepEqual(await receiptWhileMissing(l, l.planId), { key: KEY, written: false });
+  assert.equal(l.open(), 0);
+  await l.apply(l.preview({ key: undefined }));
+  assert.notEqual(l.remote.posted[0].key, KEY);
+
+  // The write may be there: the record has another version, or the fields that were sent, or it cannot be read.
+  const changes: ((l: Library) => void)[] = [
+    ({ remote }) => (remote.version = 8),
+    ({ remote }) => (remote.data = { itemType: "journalArticle", title: "Source", DOI: "10.0000/s" }),
+    ({ remote }) => (remote.status.GET = 500),
+    ({ remote }) => (remote.status.GET = 403),
+    ({ remote }) => (remote.lost.GET = refused),
+    ({ remote }) => remote.routes.push([/items/, () => Response.json({})]),
+  ];
+  for (const change of changes) {
+    l = await lost();
+    change(l);
+    assert.notEqual(await codeOf(l.rpc("sync.receipt", { planId: l.planId })), "ok", String(change));
+    assert.equal(l.open(), 1, String(change));
+  }
+});
+
+test("Zotero: a source with an open write names the plan whose receipt has to be checked", async t => {
+  const l = library(t);
+  const other = await l.preview();
+  const planId = await loseWrite(l);
+  for (const work of [() => l.preview(), () => l.apply(Promise.resolve(other))]) {
+    const failure = failureOf(await work().catch((error: unknown) => error));
+    assert.equal(planToCheck(new ClientRpcError(failure)), planId);
+    assert.equal(nothingWritten(new ClientRpcError(failure)), false);
+  }
+  assert.equal(l.open(), 1);
+  // The other plan is still there, and goes on after the receipt.
+  await l.rpc("sync.receipt", { planId });
+  assert.equal((await l.apply(Promise.resolve(other))).key, KEY);
+});
 
 test("Zotero: how a real connection fails, and what that says about a write", async t => {
   // A write waits 15 seconds for its answer.

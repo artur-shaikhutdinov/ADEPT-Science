@@ -378,6 +378,12 @@ export type ZoteroUnreachable = {
 };
 
 /**
+ * `details` of ATTEMPT_UNCERTAIN from `zotero.*`: the plan whose receipt has to be checked. It can be another one than the
+ * plan of the request. That one has written nothing then.
+ */
+export type ZoteroUncertain = Partial<ZoteroUnreachable> & { planId: string };
+
+/**
  * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
  * keeps only its message, so a failure goes as a value, with its code and details.
  */

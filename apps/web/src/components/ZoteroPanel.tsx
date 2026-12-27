@@ -1,6 +1,6 @@
 import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
-import { inWords, nothingWritten, type ZoteroRow } from "../lib/zoteroBatch.ts";
+import { inWords, nothingWritten, planToCheck, type ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 import type { Translate } from "../i18n/index.ts";
@@ -25,6 +25,10 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
   function clearPending() {
     localStorage.removeItem(pendingKey);
     setPending(null);
+  }
+  function keepPending(planId: string) {
+    localStorage.setItem(pendingKey, planId);
+    setPending(planId);
   }
   const [channel, choose] = useState("desktop"),
     [library, scope] = useState("users/0");
@@ -91,6 +95,8 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     try {
       await fn();
     } catch (e: any) {
+      const open = planToCheck(e);
+      if (open) keepPending(open);
       fail(e.message);
     } finally {
       lock(false);
@@ -120,6 +126,11 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                   const result = await call("sync.receipt", { planId: pending });
                   if (!result) {
                     notify(t("zotero.noReceipt"));
+                    return;
+                  }
+                  if (result.written === false) {
+                    clearPending();
+                    notify(t("zotero.notWritten"));
                     return;
                   }
                   await reload();
@@ -405,10 +416,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
           blocked={!!pending}
           pending={id => {
             if (id === null) clearPending();
-            else {
-              localStorage.setItem(pendingKey, id);
-              setPending(id);
-            }
+            else keepPending(id);
           }}
           close={() => {
             group(false);
@@ -471,8 +479,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
               onClick={() =>
                 run(async () => {
                   try {
-                    localStorage.setItem(pendingKey, plan.planId);
-                    setPending(plan.planId);
+                    keepPending(plan.planId);
                     const result = await call("sync.apply", {
                       planId: plan.planId,
                       resolveConflicts: resolved === plan.planId,

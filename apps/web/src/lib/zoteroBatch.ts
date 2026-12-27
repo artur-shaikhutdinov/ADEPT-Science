@@ -1,4 +1,4 @@
-import type { FailureCode, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
+import type { FailureCode, ZoteroUncertain, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
 import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
 
@@ -41,6 +41,12 @@ function unreachable(e: unknown): ZoteroUnreachable | undefined {
  */
 export const nothingWritten = (e: unknown) =>
   NOTHING_WRITTEN.has(codeOf(e)) || (codeOf(e) === "TRANSPORT_ERROR" && !!unreachable(e));
+
+/** The plan whose receipt has to be checked before this source can be sent again, if the failure names one. */
+export function planToCheck(e: unknown): string | undefined {
+  if (codeOf(e) !== "ATTEMPT_UNCERTAIN") return undefined;
+  return ((e as ClientRpcError).failure.details as ZoteroUncertain | undefined)?.planId;
+}
 
 /** These would meet the next record too: the key does not allow it, Zotero wants a pause, or it is not there. */
 const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
@@ -109,10 +115,11 @@ export async function applyBatch(
       pending(null);
       changed({ ...row, decision: false, applied: result.citeKey || result.key });
     } catch (e) {
-      const definitive = nothingWritten(e);
-      if (definitive) pending(null);
-      changed({ ...row, decision: false, error: message(e), uncertain: !definitive });
-      if (!definitive || STOPS_BATCH.has(codeOf(e))) break;
+      // An earlier write of this source can be the one that is open. Then this plan has written nothing.
+      const open = nothingWritten(e) ? null : (planToCheck(e) ?? planId);
+      if (open !== planId) pending(open);
+      changed({ ...row, decision: false, error: message(e), uncertain: open === planId });
+      if (open || STOPS_BATCH.has(codeOf(e))) break;
     }
   }
 }
