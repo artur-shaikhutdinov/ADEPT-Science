@@ -2,14 +2,11 @@ import React, { useState, useEffect } from "react";
 import { artifact, Table, EvidenceData, type TextPart } from "./DataTableViewer/Workbench.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { RichMessageBody } from "./RichMessageBody.tsx";
-import {
-  scientificPlotSchema,
-  type TypedArtifactRef,
-  type UncertaintyReport,
-} from "../../../../packages/contracts/src/browser.ts";
+import { type TypedArtifactRef, type UncertaintyReport } from "../../../../packages/contracts/src/browser.ts";
 import type { AttemptEvidence, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import type { Send } from "../lib/dispatcher.ts";
 import { errorText } from "../lib/errorText.ts";
+import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
 import { translate, type Locale, type Translate } from "../i18n/index.ts";
 
@@ -345,9 +342,9 @@ export function Viewer({ a, ev, rpc, pid, t, locale, onOpen, compact = false }: 
           />
           {a.curvesDigest &&
             read("curves", a.curvesDigest, raw => {
-              const plot = scientificPlotSchema.safeParse(JSON.parse(raw));
-              return plot.success ? (
-                <Plot data={plot.data} t={t} source={source} identity={JSON.stringify(source)} />
+              const plot = plotOf(raw);
+              return plot ? (
+                <Plot data={plot} t={t} source={source} identity={JSON.stringify(source)} />
               ) : (
                 <pre>{raw.slice(0, 2000)}</pre>
               );

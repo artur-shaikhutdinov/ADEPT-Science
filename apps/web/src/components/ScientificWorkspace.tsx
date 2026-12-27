@@ -8,6 +8,7 @@ import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactView
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView, type PlotData } from "./ScientificPlot/Plot.tsx";
 import { operationProgress } from "../lib/operationProgress.ts";
+import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
@@ -1501,7 +1502,7 @@ function Overlay({ sides, refs, t, client, rpc }: SidesProps & { t: Translate; r
         const read = requestsOf(client, refs[i].projectId);
         if (s.kind === "figure" && s.seriesDigest) return artifact(read, partOf(refs[i], s.seriesDigest), t, "series");
         if (s.kind === "metrics" && s.curvesDigest)
-          return JSON.parse(await artifact(read, partOf(refs[i], s.curvesDigest), t, "curves"));
+          return plotOf(await artifact(read, partOf(refs[i], s.curvesDigest), t, "curves"));
         return null;
       }),
     );
