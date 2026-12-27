@@ -4,9 +4,7 @@ import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   type ClientApprovalDecision,
-  type ApprovalHistoryItem,
   type ClientOutboxEntry,
-  type ComparisonReport,
   type Decision,
   type HarnessDiagnosticRecord,
   type HarnessModelsResult,
@@ -26,7 +24,7 @@ import {
   type ScientificPlotPayload,
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
-import type { EvidencePacketPreview, HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
+import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import {
@@ -38,9 +36,15 @@ import {
 } from "./store/outbox.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
+  chooseCompared,
   closeTerminal,
+  decideObjection,
   endTerminalStream,
+  openPacket,
   openTerminal,
+  readApprovals,
+  readComparison,
+  readEvidence,
   readFile,
   readResults,
   readWorkspace,
@@ -82,7 +86,6 @@ import { sendFollowUp } from "./lib/followUp.ts";
 import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
-import { comparablePair, readCompared, type ComparedPair } from "./lib/comparedResults.ts";
 import {
   composerCeiling,
   composerMode,
@@ -265,16 +268,16 @@ function AppInner() {
     [answers],
   );
   const activeProjectId = useProjectData(s => s.activeProjectId);
-  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } =
-    useProjectData(openData);
+  const projectData = useProjectData(openData);
+  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
+  const { selectedAttemptId, evidence, compared, packet, approvals: approvalHistory } = projectData;
+  const { leftId: compareLeftId, rightId: compareRightId } = compared;
   const wasInProject = useProjectData(s => s.before.summary !== null);
   const { terminalId } = terminal;
   const results = useProjectData(useShallow(shownResults));
   const resultsAreOwn = useProjectData(ownResults) !== null;
   const { graph, syncedAt } = results;
   const summary: any = results.summary;
-  const [comparison, setComparison] = React.useState<ComparisonReport | null>(null);
-  const [evidence, setEvidence] = React.useState<any>(null);
   const [notebook, setNotebook] = React.useState<any[]>([]);
   const {
     inbox,
@@ -289,12 +292,7 @@ function AppInner() {
     open: target => void openApproval(target),
     decide: click => void decideFromNotice(click),
   });
-  // UX-02: approvals of the active thread from the journal, and the approvals being decided (`projectId::approvalId`).
-  const [approvalHistory, setApprovalHistory] = React.useState<{
-    projectId: string;
-    threadId: string;
-    items: ApprovalHistoryItem[];
-  } | null>(null);
+  // UX-02: the approvals being decided (`projectId::approvalId`).
   const approvalBusyRef = React.useRef(new Set<string>());
   const [approvalBusy, setApprovalBusy] = React.useState<ReadonlySet<string>>(() => new Set());
 
@@ -324,15 +322,7 @@ function AppInner() {
     const last = loadThreadModelPrefs().__last__;
     return last?.modelPin || "";
   });
-  const [reviewModalOpen, setReviewModalOpen] = React.useState(false);
-  const [reviewPreview, setReviewPreview] = React.useState<EvidencePacketPreview | null>(null);
-  const [loadingReviewPreview, setLoadingReviewPreview] = React.useState(false);
-  const [selectedAttemptId, setSelectedAttemptId] = React.useState<string | null>(null);
-  const [compareLeftId, setCompareLeftId] = React.useState<string>("");
-  const [compareRightId, setCompareRightId] = React.useState<string>("");
   const [compareMode, setCompareMode] = React.useState<"overlay" | "side-by-side">("overlay");
-  const [leftEvidence, setLeftEvidence] = React.useState<any>(null);
-  const [rightEvidence, setRightEvidence] = React.useState<any>(null);
   const [graphView, setGraphView] = React.useState<ScientificSelection["graphView"]>();
   const [graphDepth, setGraphDepth] = React.useState<GraphDepth>(2);
   const [graphFullscreen, setGraphFullscreen] = React.useState(false);
@@ -345,8 +335,6 @@ function AppInner() {
   const [scienceEpoch, setScienceEpoch] = React.useState(0);
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const compareReqSeqRef = React.useRef(0);
-  const previewReqSeqRef = React.useRef(0);
   const restoringThreadPrefRef = React.useRef(false);
   const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
     const last = loadThreadModelPrefs().__last__;
@@ -648,20 +636,7 @@ function AppInner() {
 
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
-    if (!client) return;
-    const { summary: sum } = await readResults(client, projectId, () => loadProjectList(client));
-    // The user may have switched project meanwhile: a late reply must not choose what is compared in that one.
-    if (openProjectId() !== projectId) return;
-
-    const chosen = (pair: ComparedPair) => comparablePair(sum, pair);
-    if (chosen({ leftId: "", rightId: "" })) {
-      setCompareLeftId(leftId => chosen({ leftId, rightId: "" }).leftId);
-      setCompareRightId(rightId => chosen({ leftId: "", rightId }).rightId);
-    } else {
-      setComparison(null);
-      setLeftEvidence(null);
-      setRightEvidence(null);
-    }
+    if (client) await readResults(client, projectId, () => loadProjectList(client));
   }, []);
 
   const refreshWorkspace = React.useCallback(async (projectId?: string) => {
@@ -682,18 +657,7 @@ function AppInner() {
   }, []);
 
   const refreshApprovals = React.useCallback(async (projectId: string) => {
-    const client = clientRef.current;
-    if (!client) return;
-    const threadId = useAppStore.getState().getSlice(projectId).activeThreadId;
-    if (!threadId) return;
-    try {
-      const res = await client.request("harness.approval.list", { threadId }, { projectId });
-      if (openProjectId() !== projectId) return;
-      if (useAppStore.getState().getSlice(projectId).activeThreadId !== threadId) return;
-      setApprovalHistory({ projectId, threadId, items: res?.approvals ?? [] });
-    } catch {
-      // Keep the last history: the chat still shows pending approvals from Needs You, the next refresh retries.
-    }
+    if (clientRef.current) await readApprovals(clientRef.current, projectId);
   }, []);
 
   // One handler for Needs You, the chat card and the notifications, so all act on the same host approval and are busy
@@ -728,10 +692,7 @@ function AppInner() {
 
   const activeThreadApprovals = React.useMemo(() => {
     if (!activeProjectId || !activeThreadId) return [];
-    const history =
-      approvalHistory?.projectId === activeProjectId && approvalHistory.threadId === activeThreadId
-        ? approvalHistory.items
-        : [];
+    const history = approvalHistory?.threadId === activeThreadId ? approvalHistory.items : [];
     return threadApprovals(history, inbox, activeProjectId, activeThreadId);
   }, [approvalHistory, inbox, activeProjectId, activeThreadId]);
   const activeApprovalBusy = React.useMemo(() => {
@@ -893,9 +854,6 @@ function AppInner() {
       if (prevPid !== projectId) {
         setGraphView(undefined);
         setGraphFocusedNodeId(null);
-        // A packet of the project before must not be sent from this one.
-        previewReqSeqRef.current++;
-        setReviewModalOpen(false);
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
@@ -903,12 +861,6 @@ function AppInner() {
       // The Diff tab asks only when it is chosen. It is open already, and has nothing of this project, or something old.
       if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") void refreshWorkspace(projectId);
       selectionRef.current.invalidateProject(projectId);
-      setEvidence(null);
-      setSelectedAttemptId(null);
-      setLeftEvidence(null);
-      setRightEvidence(null);
-      setCompareLeftId("");
-      setCompareRightId("");
       setAlertBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
       setNoticeBanner(prev => (prev && prev.projectId && prev.projectId !== projectId ? null : prev));
 
@@ -1445,19 +1397,10 @@ function AppInner() {
   React.useEffect(() => {
     const pid = activeProjectId;
     const client = clientRef.current;
-    if (!pid || !client || !compareLeftId || !compareRightId || compareLeftId === compareRightId) {
-      return;
-    }
-    const reqSeq = ++compareReqSeqRef.current;
-    const pair = { leftId: compareLeftId, rightId: compareRightId };
+    if (!pid || !client) return;
     const readPlot = (figure: object) =>
       artifact((m, p) => client.request(m, p, { projectId: pid }), figure, t) as Promise<ScientificPlotPayload>;
-    void readCompared(client, pid, pair, readPlot).then(results => {
-      if (compareReqSeqRef.current !== reqSeq || openProjectId() !== pid) return;
-      setComparison(results.comparison);
-      setLeftEvidence(results.left);
-      setRightEvidence(results.right);
-    });
+    void readComparison(client, pid, readPlot);
   }, [activeProjectId, compareLeftId, compareRightId]);
 
   const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
@@ -1474,38 +1417,22 @@ function AppInner() {
       setAlert(t("center.runSampleFirstError"), originProjectId);
       return;
     }
-    const reqSeq = ++previewReqSeqRef.current;
-    const late = () => previewReqSeqRef.current !== reqSeq;
-    setReviewModalOpen(true);
-    setLoadingReviewPreview(true);
-    setReviewPreview(null);
-    try {
-      const prev = await client.request(
-        "review.packet.preview",
-        {
-          attempt: targetAttempt,
-          bindingId:
-            (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
-            summary?.bindingId ??
-            "oscillator.period",
-        },
-        { projectId: originProjectId },
-      );
-      if (!late()) setReviewPreview(prev);
-    } catch (err) {
-      setAlert((err as Error).message, originProjectId);
-      if (!late()) setReviewModalOpen(false);
-    } finally {
-      if (!late()) setLoadingReviewPreview(false);
-    }
+    const bindingId =
+      (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
+      summary?.bindingId ??
+      "oscillator.period";
+    await openPacket(client, originProjectId, targetAttempt, bindingId).catch(err =>
+      setAlert((err as Error).message, originProjectId),
+    );
   };
 
   const handleConfirmCrossReview = async () => {
     const originProjectId = openProjectId();
     const client = clientRef.current;
+    const reviewPreview = openData(useProjectData.getState()).packet?.preview;
     if (!originProjectId || !client || !reviewPreview) return;
     const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    setReviewModalOpen(false);
+    changeProject(originProjectId, { packet: null });
     setBusy(true);
     setAlert("");
     setNotice(t("center.reviewDispatching"), originProjectId);
@@ -1923,7 +1850,7 @@ function AppInner() {
     const pid = openProjectId();
     const client = clientRef.current;
     if (!pid || !client || projectId !== pid) return;
-    setSelectedAttemptId(attemptId);
+    changeProject(pid, { selectedAttemptId: attemptId });
     setRightRailOpen(true);
     setInspectorTab(targetTab);
     if (pushHistory) {
@@ -1949,22 +1876,15 @@ function AppInner() {
       selectionRef.current.saveToStorage();
       setNavVersion(v => v + 1);
     }
-    const token = selectionRef.current.beginRequest(pid, attemptId);
     try {
-      const ev = await client.request("graph.evidence.get", { attemptId }, { projectId: pid });
-      if (!selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
-        return; // Discard stale RPC response from previous project or earlier R1->R2->R1 click
-      }
-      setEvidence(ev);
-      if (!preserveScroll) {
+      const shown = await readEvidence(client, selectionRef.current, pid, attemptId);
+      if (shown && !preserveScroll) {
         requestAnimationFrame(() => {
           if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
         });
       }
     } catch (err) {
-      if (selectionRef.current.isCurrentRequest(token, pid, attemptId)) {
-        setAlert((err as Error).message, pid);
-      }
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2029,8 +1949,8 @@ function AppInner() {
     setGraphFullscreen(Boolean(sel.graphFullscreen));
     setGraphFocusedNodeId(sel.focusedNodeId ?? null);
     if (sel.compare) {
-      setCompareLeftId(sel.compare.leftAttemptId);
-      setCompareRightId(sel.compare.rightAttemptId);
+      const { leftAttemptId: leftId, rightAttemptId: rightId } = sel.compare;
+      changeProject(sel.projectId, ({ compared }) => ({ compared: { ...compared, leftId, rightId } }));
       setCompareMode(sel.compare.mode);
     }
     setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
@@ -2160,8 +2080,6 @@ function AppInner() {
       // It may still be loading.
       projectLoadRef.current++;
       useProjectData.getState().leaveProject();
-      setEvidence(null);
-      setSelectedAttemptId(null);
     }
   };
 
@@ -2253,24 +2171,20 @@ function AppInner() {
     reason: string,
     resolvedByAttempt?: string,
   ) => {
-    const pid = openProjectId();
     const client = clientRef.current;
-    if (!pid || !client || projectId !== pid) return;
+    if (!client) return;
     try {
-      await client.request(
-        "review.objection.decide",
-        {
-          reviewId,
-          objectionId,
-          status,
-          reason: reason.trim(),
-          ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
-        },
-        { projectId: pid },
-      );
-      await Promise.all([refreshProjectState(pid), refreshInbox()]);
+      const decision = {
+        reviewId,
+        objectionId,
+        status,
+        reason: reason.trim(),
+        ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
+      };
+      if (!(await decideObjection(client, projectId, decision))) return;
+      await Promise.all([refreshProjectState(projectId), refreshInbox()]);
     } catch (err) {
-      setAlert((err as Error).message, pid);
+      setAlert((err as Error).message, projectId);
     }
   };
 
@@ -3005,7 +2919,7 @@ function AppInner() {
                         setInspectorTab(targetTab);
                         if (item.kind === "manuscript") setPaperTask(item);
                         if (item.targetAttemptId) {
-                          setSelectedAttemptId(item.targetAttemptId);
+                          changeProject(item.projectId, { selectedAttemptId: item.targetAttemptId });
                           if (targetTab === "evidence") {
                             await handleLoadEvidence(item.projectId, item.targetAttemptId);
                           }
@@ -3347,19 +3261,17 @@ function AppInner() {
                     compareLeftId={compareLeftId}
                     compareRightId={compareRightId}
                     compareMode={compareMode}
-                    leftEvidence={leftEvidence}
-                    rightEvidence={rightEvidence}
+                    leftEvidence={compared.left}
+                    rightEvidence={compared.right}
                     resultsAreOwn={resultsAreOwn}
                     onChangeCompareLeft={id => {
-                      if (!ownResults(useProjectData.getState())) return;
-                      setCompareLeftId(id);
+                      if (!chooseCompared({ leftId: id })) return;
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
                       });
                     }}
                     onChangeCompareRight={id => {
-                      if (!ownResults(useProjectData.getState())) return;
-                      setCompareRightId(id);
+                      if (!chooseCompared({ rightId: id })) return;
                       selectionRef.current.updateCurrent({
                         compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
                       });
@@ -3416,8 +3328,8 @@ function AppInner() {
                     }}
                     onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
-                      if (summary?.projectId !== openProjectId()) return;
-                      setSelectedAttemptId(attemptId);
+                      if (!summary || summary.projectId !== openProjectId()) return;
+                      changeProject(summary.projectId, { selectedAttemptId: attemptId });
                       void handleOpenCrossReviewModal(attemptId);
                     }}
                     reviewConflict={reviewConflict}
@@ -3429,7 +3341,7 @@ function AppInner() {
                     }}
                     summary={summary}
                     graph={graph}
-                    comparison={comparison}
+                    comparison={compared.comparison}
                     evidence={evidence}
                     filter={filter}
                     onChangeFilter={v => {
@@ -3512,10 +3424,10 @@ function AppInner() {
 
       <ReviewDispatchModal
         locale={locale}
-        open={reviewModalOpen}
+        open={packet !== null}
         projectName={projectLabel}
-        preview={reviewPreview}
-        loadingPreview={loadingReviewPreview}
+        preview={packet?.preview ?? null}
+        loadingPreview={packet?.preview === null}
         harnesses={harnesses}
         probeMap={probeMap}
         modelsByProfile={modelsByProfile}
@@ -3532,7 +3444,7 @@ function AppInner() {
         }}
         onLoadModels={id => handleLoadModels(id, false)}
         onConfirm={() => void handleConfirmCrossReview()}
-        onClose={() => setReviewModalOpen(false)}
+        onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
 
       <CommandPalette

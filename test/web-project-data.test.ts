@@ -5,8 +5,14 @@ import { ScientificSelectionManager } from "../apps/web/src/lib/scientificSelect
 import { ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
 import { openData, ownResults, shownResults, useProjectData } from "../apps/web/src/store/projectData.ts";
 import {
+  chooseCompared,
   closeTerminal,
+  decideObjection,
+  openPacket,
   openTerminal,
+  readApprovals,
+  readComparison,
+  readEvidence,
   readFile,
   readResults,
   readWorkspace,
@@ -18,7 +24,13 @@ import type { WsTransportClient } from "../apps/web/src/transport/client.ts";
 // What the window has of a project, by project (R4, #64). The host is a fake that answers when the test says so.
 
 type Client = Pick<WsTransportClient, "request">;
-type Sent = { method: string; params: Record<string, unknown>; projectId?: string; ok: (result: unknown) => void };
+type Sent = {
+  method: string;
+  params: Record<string, unknown>;
+  projectId?: string;
+  ok: (result: unknown) => void;
+  fail: (err: Error) => void;
+};
 
 const data = () => useProjectData.getState();
 const app = () => useAppStore.getState();
@@ -29,18 +41,21 @@ const settled = () => new Promise(resolve => setImmediate(resolve));
 function fakeHost() {
   const sent: Sent[] = [];
   const request = (method: string, params: Record<string, unknown> = {}, meta?: { projectId?: string }) => {
-    const { promise, resolve } = Promise.withResolvers<unknown>();
-    sent.push({ method, params, projectId: meta?.projectId, ok: resolve });
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    sent.push({ method, params, projectId: meta?.projectId, ok: resolve, fail: reject });
     return promise;
+  };
+  const take = (method: string, projectId: string) => {
+    const at = sent.findIndex(r => r.method === method && r.projectId === projectId);
+    assert.ok(at >= 0, `${method} was not sent for ${projectId}`);
+    return sent.splice(at, 1)[0];
   };
   /** Answers the first request for this method that has no answer yet. */
   const answer = async (method: string, projectId: string, result: unknown) => {
-    const at = sent.findIndex(r => r.method === method && r.projectId === projectId);
-    assert.ok(at >= 0, `${method} was not sent for ${projectId}`);
-    sent.splice(at, 1)[0].ok(result);
+    take(method, projectId).ok(result);
     await settled();
   };
-  return { client: { request } as unknown as Client, sent, answer };
+  return { client: { request } as unknown as Client, sent, take, answer };
 }
 
 /** Project `id` with an attempt `R2`, as every project here has one. */
@@ -219,6 +234,204 @@ test("nothing on the screen may go into a command until both the summary and the
   assert.equal(own(), null);
   data().leaveProject();
   assert.equal(own(), null);
+});
+
+/** Opens a project with the results R1 and R2, which can be compared. */
+async function withResults(host: ReturnType<typeof fakeHost>, projectId: string, ids = ["R1", "R2"]) {
+  const reading = readResults(host.client, projectId, async () => {});
+  const attempts = ids.map(id => ({
+    id,
+    execution: "Complete",
+    primaryValue: 1,
+    checks: [{ name: "cas", passed: true }],
+  }));
+  await host.answer("project.inspect", projectId, { ...summary(projectId), attempts });
+  await host.answer("graph.snapshot", projectId, graph(projectId));
+  await reading;
+}
+const evidenceOf = (id: string, attemptId = "R2") => ({ of: id, manifest: { attempt: { attemptId }, artifacts: [] } });
+/** Answers the three requests for a comparison. */
+async function answerComparison(host: ReturnType<typeof fakeHost>, projectId: string, name = projectId) {
+  await host.answer("graph.compare", projectId, { of: name });
+  await host.answer("graph.evidence.get", projectId, evidenceOf(name));
+  await host.answer("graph.evidence.get", projectId, evidenceOf(name));
+}
+const noPlot = () => Promise.reject(new Error("no plot"));
+const comparison = () => (open().compared.comparison as unknown as { of: string } | null)?.of;
+
+test("a command about a result of the project before is not sent", async () => {
+  const { client, sent } = fakeHost();
+  const selection = new ScientificSelectionManager();
+  data().openProject("A");
+  data().change("A", { summary: summary("A") as never, graph: graph("A") as never });
+  data().openProject("B");
+  assert.equal(results().summary?.projectId, "A", "the results of A are still shown");
+  const decision = { reviewId: "r", objectionId: "o", status: "waived", reason: "why" } as const;
+  assert.equal(await decideObjection(client, "A", decision), false);
+  assert.equal(await readEvidence(client, selection, "A", "R2"), false);
+  await openPacket(client, "A", "R2", "b");
+  assert.equal(chooseCompared({ leftId: "R1", rightId: "R2" }), false);
+  await readComparison(client, "B", noPlot);
+  assert.deepEqual(sent, []);
+  assert.deepEqual([open().compared.leftId, open().packet, data().of("A").packet], ["", null, null]);
+
+  void decideObjection(client, "B", decision);
+  assert.deepEqual(
+    sent.map(r => [r.method, r.params, r.projectId]),
+    [["review.objection.decide", decision, "B"]],
+  );
+});
+
+test("the attempt, the comparison and the packet of one project are never shown in another", async () => {
+  const host = fakeHost();
+  const { client } = host;
+  const selection = new ScientificSelectionManager();
+  data().openProject("A");
+  await withResults(host, "A");
+  assert.deepEqual([open().compared.leftId, open().compared.rightId], ["R1", "R2"]);
+  const shown = [readComparison(client, "A", noPlot), readEvidence(client, selection, "A", "R1")];
+  await answerComparison(host, "A");
+  await host.answer("graph.evidence.get", "A", evidenceOf("A", "R1"));
+  assert.equal((await Promise.all(shown))[1], true);
+  data().change("A", { selectedAttemptId: "R1" });
+  assert.equal(comparison(), "A");
+  const late = [
+    readComparison(client, "A", noPlot),
+    readEvidence(client, selection, "A", "R2"),
+    openPacket(client, "A", "R2", "b"),
+  ];
+
+  selection.invalidateProject("B");
+  data().openProject("B");
+  const { selectedAttemptId, evidence, compared, packet } = open();
+  assert.deepEqual([selectedAttemptId, evidence, compared.comparison, compared.left, packet], Array(5).fill(null));
+  // B has one result, so nothing is compared.
+  await withResults(host, "B", ["R2"]);
+  await answerComparison(host, "A");
+  await host.answer("graph.evidence.get", "A", evidenceOf("A"));
+  await host.answer("review.packet.preview", "A", { digest: "of A" });
+  assert.equal((await Promise.all(late))[1], false);
+  assert.deepEqual([open().evidence, open().packet, open().compared], [null, null, compared]);
+
+  // And A does not begin with the dialog or the attempt of the last time.
+  selection.invalidateProject("A");
+  data().openProject("A");
+  assert.deepEqual([open().evidence, open().packet, comparison()], [null, null, undefined]);
+});
+
+test("the comparison is that of the pair that is chosen now, and the later one of two for the same pair", async () => {
+  const host = fakeHost();
+  const { client } = host;
+  data().openProject("A");
+  await withResults(host, "A", ["R1", "R2", "R3"]);
+  void readComparison(client, "A", noPlot);
+  assert.equal(chooseCompared({ rightId: "R3" }), true);
+  assert.deepEqual([open().compared.leftId, open().compared.rightId], ["R1", "R3"]);
+  await answerComparison(host, "A", "R1 and R2");
+  assert.equal(comparison(), undefined);
+
+  void readComparison(client, "A", noPlot);
+  void readComparison(client, "A", noPlot);
+  const first = [host.take("graph.compare", "A"), ...[1, 2].map(() => host.take("graph.evidence.get", "A"))];
+  await answerComparison(host, "A", "second");
+  assert.equal(comparison(), "second");
+  first.forEach(r => r.ok(evidenceOf("first")));
+  await settled();
+  assert.equal(comparison(), "second");
+
+  // The chosen pair stays when the results are read again, and goes when it cannot be compared any more.
+  await withResults(host, "A", ["R1", "R2", "R3"]);
+  assert.deepEqual([open().compared.rightId, comparison()], ["R3", "second"]);
+  await withResults(host, "A", ["R1"]);
+  assert.deepEqual([comparison(), open().compared.left, open().compared.right], [undefined, null, null]);
+
+  // The same attempt twice is nothing to compare.
+  chooseCompared({ leftId: "R1", rightId: "R1" });
+  void readComparison(client, "A", noPlot);
+  assert.deepEqual(host.sent, []);
+});
+
+test("an attempt that is chosen later is the one that is shown, and only its failure is told", async () => {
+  const host = fakeHost();
+  const selection = new ScientificSelectionManager();
+  data().openProject("A");
+  const [first, second] = ["R1", "R2"].map(id => readEvidence(host.client, selection, "A", id));
+  const earlier = host.take("graph.evidence.get", "A");
+  await host.answer("graph.evidence.get", "A", evidenceOf("A"));
+  earlier.fail(new Error("late"));
+  assert.deepEqual(await Promise.all([first, second]), [false, true]);
+  assert.equal(open().evidence?.manifest.attempt.attemptId, "R2");
+  const third = readEvidence(host.client, selection, "A", "R3");
+  host.take("graph.evidence.get", "A").fail(new Error("corrupt"));
+  await assert.rejects(third, /corrupt/);
+});
+
+test("the dialog for a review shows the packet that it was opened for last, until it is closed", async () => {
+  const host = fakeHost();
+  const { client } = host;
+  const preview = () => (open().packet?.preview as { digest: string } | null | undefined)?.digest;
+  data().openProject("A");
+  void openPacket(client, "A", "R1", "b");
+  const first = host.take("review.packet.preview", "A");
+  assert.deepEqual(first.params, { attempt: "R1", bindingId: "b" });
+  assert.equal(open().packet?.preview, null, "open, and still loading");
+  const second = openPacket(client, "A", "R2", "b");
+  first.ok({ digest: "R1" });
+  await settled();
+  assert.equal(open().packet?.preview, null);
+  await host.answer("review.packet.preview", "A", { digest: "R2" });
+  await second;
+  assert.equal(preview(), "R2");
+  data().openProject("A");
+  assert.equal(preview(), "R2", "it stays after a lost connection");
+
+  void openPacket(client, "A", "R1", "b");
+  data().change("A", { packet: null });
+  await host.answer("review.packet.preview", "A", { digest: "R1" });
+  assert.equal(open().packet, null, "closed while it was loading");
+
+  const refused = openPacket(client, "A", "R1", "b");
+  const { fail } = host.take("review.packet.preview", "A");
+  const last = openPacket(client, "A", "R2", "b");
+  fail(new Error("refused"));
+  await assert.rejects(refused, /refused/);
+  assert.ok(open().packet, "the failure of an earlier one does not close it");
+  host.take("review.packet.preview", "A").fail(new Error("refused"));
+  await assert.rejects(last, /refused/);
+  assert.equal(open().packet, null);
+});
+
+test("the approvals are those of the chat that is open, and stay for the project", async () => {
+  const host = fakeHost();
+  const { client } = host;
+  const chat = (threadId: string) => app().setActiveThreadId("A", threadId);
+  const shown = () => open().approvals && [open().approvals?.threadId, ...open().approvals!.items];
+  data().openProject("A");
+  await readApprovals(client, "A");
+  assert.deepEqual(host.sent, [], "without a chat there is nothing to ask for");
+  chat("one");
+  void readApprovals(client, "A");
+  chat("two");
+  await host.answer("harness.approval.list", "A", { approvals: ["of one"] });
+  assert.equal(shown(), null);
+  void readApprovals(client, "A");
+  void readApprovals(client, "A");
+  const earlier = host.take("harness.approval.list", "A");
+  await host.answer("harness.approval.list", "A", { approvals: ["asked", "decided"] });
+  earlier.ok({ approvals: ["asked"] });
+  await settled();
+  assert.deepEqual(shown(), ["two", "asked", "decided"]);
+
+  const failing = readApprovals(client, "A");
+  host.take("harness.approval.list", "A").fail(new Error("no connection"));
+  await failing;
+  assert.deepEqual(shown(), ["two", "asked", "decided"]);
+  void readApprovals(client, "A");
+  data().openProject("B");
+  await host.answer("harness.approval.list", "A", { approvals: ["late"] });
+  assert.equal(shown(), null);
+  data().openProject("A");
+  assert.deepEqual(shown(), ["two", "late"]);
 });
 
 test("cards of a project without a chat are gone when it is opened again", () => {
