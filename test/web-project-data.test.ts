@@ -135,6 +135,7 @@ test("B1: with an attempt R2 in two projects, no late answer or event of one sho
   data().change("B", { outbox: [], reviewConflict: null });
   const shown = screen();
   assert.equal(results().summary?.attempts[0].primaryValue, 3.14);
+  assert.equal(open().sequence, 1);
 
   // Now all that is late.
   await host.answer("project.inspect", "A", summary("A", 5));
@@ -201,12 +202,20 @@ test("a project keeps its files and its place in the journal while another is op
     terminal: { ...open().terminal, terminalId: "t" },
   });
   data().addWireRecord("A", { seq: 1 } as never);
+  const kept = () => {
+    const { files, sequence, reviewConflict, wire, terminal } = open();
+    return [files, sequence, reviewConflict, wire, terminal.terminalId];
+  };
+  const { A } = data().byProject;
   data().openProject("B");
   assert.deepEqual([open().files, open().sequence], [[], 0]);
   data().openProject("A");
-  const { files, sequence, reviewConflict, wire, terminal } = open();
-  assert.deepEqual([files, sequence, reviewConflict, wire], [[file("A")], 7, null, []]);
-  assert.equal(terminal.terminalId, null);
+  assert.deepEqual(kept(), [[file("A")], 7, null, [], null]);
+  // After a lost connection the same project is opened again.
+  data().change("A", A);
+  assert.equal(open().terminal.terminalId, "t");
+  data().openProject("A");
+  assert.deepEqual(kept(), [[file("A")], 7, null, [], null]);
 
   // Closed by the host while it is on the screen, and while it is not.
   data().forgetProject("A");
@@ -263,6 +272,20 @@ test("terminal: nothing goes to one that is being closed, and its last text stay
   assert.deepEqual(host.sent, [], "it is closed once");
   const { terminalId, chunks, output } = open().terminal;
   assert.deepEqual([terminalId, chunks, output], [null, [], "done"]);
+});
+
+test("terminal: the end of one does not take away another that was opened meanwhile", async () => {
+  const host = fakeHost();
+  data().openProject("A");
+  await withTerminal(host, "A", "t");
+  const closing = closeTerminal(host.client, "A", "t");
+  await host.answer("terminal.unsubscribe", "A", {});
+  data().openProject("B");
+  data().openProject("A");
+  await withTerminal(host, "A", "u");
+  await host.answer("terminal.close", "A", { closed: true });
+  await closing;
+  assert.equal(terminalTakesInput("A", "u"), true);
 });
 
 test("terminal: a stream that is answered after its terminal has gone is ended", async () => {

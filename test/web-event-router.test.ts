@@ -115,7 +115,7 @@ test("the end of a turn brings its saved chat, unless this window waits for the 
   w.registry.setActiveTurn(turn("A", "t", true));
   w.send("journal.event", completed("A", "t"));
   w.send("journal.event", completed("A", "unknown"));
-  assert.deepEqual(w.saved, []);
+  assert.equal(w.saved.length, 0);
 
   w.registry.getActiveTurn("A", "chat")!.awaited = false;
   w.send("journal.event", completed("A", "t"));
