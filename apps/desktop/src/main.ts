@@ -17,7 +17,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ServiceError, type HostConfigPatch, type RpcParamsOf } from "../../../packages/contracts/src/index.ts";
-import { ensureHost, HostClient, readHostConnectionInfo } from "../../server/src/index.ts";
+import { ensureHost, HostClient, readHostConnectionInfo, resolveHostDir } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
   APP_USER_MODEL_ID,
@@ -29,6 +29,7 @@ import {
   PRODUCT_NAME,
 } from "./approval-notice.ts";
 import { answerOf } from "./desktop-answer.ts";
+import { hostFailureText } from "./host-failure.ts";
 import { portableShortcut } from "./portable-shortcut.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
 
@@ -473,7 +474,14 @@ app
       Menu.setApplicationMenu(null);
     }
     bootstrapPromise = resolveHostBootstrap();
-    const boot = await bootstrapPromise;
+    const boot = await bootstrapPromise.catch(error => {
+      // Who started the app with a click sees neither the console nor the exit code. A probe has no user to close the box.
+      if (!probe) {
+        const { title, content } = hostFailureText(error, resolveHostDir());
+        dialog.showErrorBox(title, content);
+      }
+      throw error;
+    });
     const wsPort = wsPortOf(boot.wsUrl);
     protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, wsPort));
     const migration = await migrateLegacyStorage(webRoot, app.getPath("userData"));
