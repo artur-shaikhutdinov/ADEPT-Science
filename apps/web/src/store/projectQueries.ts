@@ -205,6 +205,22 @@ export function terminalTakesInput(projectId: string, terminalId: string | null)
   return terminalId !== null && terminal.terminalId === terminalId && !terminal.closing;
 }
 
+// A pane that is being removed still has the ID of its own terminal, which may be of the project before.
+export async function sendToTerminal(client: Client, projectId: string, terminalId: string | null, data: string) {
+  if (terminalTakesInput(projectId, terminalId))
+    await client.request("terminal.input", { terminalId, data }, { projectId });
+}
+
+export async function resizeTerminal(
+  client: Client,
+  projectId: string,
+  terminalId: string | null,
+  size: { cols: number; rows: number },
+) {
+  if (terminalTakesInput(projectId, terminalId))
+    await client.request("terminal.resize", { terminalId, ...size }, { projectId });
+}
+
 export async function closeTerminal(client: Client, projectId: string, terminalId: string | null): Promise<void> {
   if (!terminalTakesInput(projectId, terminalId)) return;
   const { streamId } = data().of(projectId).terminal;

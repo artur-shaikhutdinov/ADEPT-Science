@@ -34,6 +34,7 @@ import {
   saveOutboxEntry,
   subscribeOutboxStorage,
 } from "./store/outbox.ts";
+import { createChat } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   chooseCompared,
@@ -49,7 +50,8 @@ import {
   readResults,
   readWorkspace,
   reconcileOutbox,
-  terminalTakesInput,
+  resizeTerminal,
+  sendToTerminal,
 } from "./store/projectQueries.ts";
 import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
@@ -96,6 +98,7 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
+import { createDispatcher, quiet, type Command } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
@@ -513,6 +516,9 @@ function AppInner() {
   const undoArchived = activeSlice?.undoArchived ?? null;
 
   const clientRef = React.useRef<WsTransportClient | null>(null);
+  const [{ dispatch, dispatchHost }] = React.useState(() =>
+    createDispatcher({ client: () => clientRef.current, openProject: openProjectId, showError: setAlert }),
+  );
   const bootstrapRef = React.useRef<BootstrapConfig | null>(null);
   const probeMode = Boolean(bootstrapRef.current?.probeMode);
   const { logState, startLogJob, cancelLogJob } = useLogJob(
@@ -627,12 +633,10 @@ function AppInner() {
     if (client) await readResults(client, projectId, () => loadProjectList(client));
   }, []);
 
-  const refreshWorkspace = React.useCallback(async (projectId?: string) => {
-    const pid = projectId ?? openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    await readWorkspace(client, pid).catch(() => {});
-  }, []);
+  const refreshWorkspace = React.useCallback(
+    (project?: string) => dispatch(({ client, projectId }) => readWorkspace(client, projectId), { project, ...quiet }),
+    [dispatch],
+  );
 
   const refreshInbox = React.useCallback(async () => {
     const client = clientRef.current;
@@ -690,7 +694,6 @@ function AppInner() {
 
   const persistThreadItems = React.useCallback(
     (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
-      const client = clientRef.current;
       const slice = useAppStore.getState().getSlice(originProjectId);
       const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
       if (!tid) {
@@ -700,15 +703,14 @@ function AppInner() {
       let before: WorkbenchItem[] = [];
       const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
       const change = savedChange(before, next);
-      if (client && change) {
-        void client
-          .request("thread.update", { threadId: tid, ...change }, { projectId: originProjectId })
-          .catch(err => {
-            setAlert(t("center.threadSaveFailed", { message: (err as Error).message }), originProjectId);
-          });
+      if (change) {
+        void dispatch(({ send }) => send("thread.update", { threadId: tid, ...change }), {
+          project: originProjectId,
+          error: err => t("center.threadSaveFailed", { message: (err as Error).message }),
+        });
       }
     },
-    [setAlert, t],
+    [dispatch, t],
   );
 
   /** Changes the card of a plan in the chat that has it, also if another one is open now. */
@@ -793,19 +795,18 @@ function AppInner() {
   /** Brings an archived chat back, to the top of the list. Its turn may have gone on in the meantime. */
   const restoreThread = React.useCallback(
     (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
-      void clientRef.current
-        ?.request("thread.restore", { threadId, triage: prevTriage }, { projectId })
-        .then(restored => {
-          const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-          const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
-          setProjectThreads(projectId, [restored, ...others], threadId);
-          replaceThread(projectId, restored, threadId);
-          setUndoArchived(projectId, null);
-          settleTurns(projectId, [restored]);
-        })
-        .catch(() => {});
+      const restore = async ({ send }: Command) => {
+        const restored = await send("thread.restore", { threadId, triage: prevTriage });
+        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
+        const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
+        setProjectThreads(projectId, [restored, ...others], threadId);
+        replaceThread(projectId, restored, threadId);
+        setUndoArchived(projectId, null);
+        settleTurns(projectId, [restored]);
+      };
+      void dispatch(restore, { project: projectId, ...quiet });
     },
-    [replaceThread, settleTurns],
+    [dispatch, replaceThread, settleTurns],
   );
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
@@ -1008,29 +1009,13 @@ function AppInner() {
       }
       if (action === "new-thread") {
         e.preventDefault();
-        const pid = openProjectId();
-        const client = clientRef.current;
-        if (pid && client) {
-          void client
-            .request("thread.create", { title: t("threads.new") }, { projectId: pid })
-            .then(created => {
-              const cur = useAppStore.getState().getSlice(pid).threads;
-              useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-            })
-            .catch(() => {});
-        }
+        void dispatch(command => createChat(command, t("threads.new")), quiet);
         return;
       }
       if (action === "undo-archive") {
         const pid = openProjectId();
-        const client = clientRef.current;
         const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
-        if (
-          pid &&
-          client &&
-          undo &&
-          !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")
-        ) {
+        if (pid && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
           e.preventDefault();
           restoreThread(pid, undo);
         }
@@ -1070,11 +1055,11 @@ function AppInner() {
           const curTh = slice.threads[idx];
           const targetBucket: ThreadTriageBucket =
             e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
-          if (curTh && clientRef.current) {
-            void clientRef.current
-              .request("thread.update", { threadId: curTh.threadId, triage: targetBucket }, { projectId: pid })
-              .then(updated => replaceThread(pid, updated, updated.threadId))
-              .catch(() => {});
+          if (curTh) {
+            void dispatch(async ({ projectId, send }) => {
+              const updated = await send("thread.update", { threadId: curTh.threadId, triage: targetBucket });
+              replaceThread(projectId, updated, updated.threadId);
+            }, quiet);
           }
         }
       }
@@ -1082,6 +1067,7 @@ function AppInner() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    dispatch,
     replaceThread,
     restoreThread,
     setDrawerOpen,
@@ -2103,56 +2089,24 @@ function AppInner() {
     return t("restore.reasonOther", { code });
   };
 
-  const handleOpenTerminal = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    try {
-      await openTerminal(client, pid);
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleOpenTerminal = () => dispatch(({ client, projectId }) => openTerminal(client, projectId));
 
-  const handleCloseTerminal = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (pid && client) await closeTerminal(client, pid, terminalId);
-  };
+  const handleCloseTerminal = () => dispatch(({ client, projectId }) => closeTerminal(client, projectId, terminalId));
 
-  const handleSendTerminal = async (data: string) => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    // A pane that is being removed still has the function for its own terminal, which may be of the project before.
-    if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
-    try {
-      await client.request("terminal.input", { terminalId, data }, { projectId: pid });
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleSendTerminal = (data: string) =>
+    dispatch(({ client, projectId }) => sendToTerminal(client, projectId, terminalId, data));
 
   const handleResizeTerminal = React.useCallback(
-    (cols: number, rows: number) => {
-      const pid = openProjectId();
-      const client = clientRef.current;
-      if (!pid || !client || !terminalTakesInput(pid, terminalId)) return;
-      void client.request("terminal.resize", { terminalId, cols, rows }, { projectId: pid }).catch(() => {});
-    },
-    [terminalId],
+    (cols: number, rows: number) =>
+      void dispatch(({ client, projectId }) => resizeTerminal(client, projectId, terminalId, { cols, rows }), quiet),
+    [dispatch, terminalId],
   );
 
-  const handleVerifyStore = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    try {
-      const res = await client.request("journal.verify", {}, { projectId: pid });
-      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), pid);
-    } catch (err) {
-      setAlert((err as Error).message, pid);
-    }
-  };
+  const handleVerifyStore = () =>
+    dispatch(async ({ projectId, send }) => {
+      const res = await send("journal.verify");
+      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
+    });
 
   const handleDecideObjection = async (
     projectId: string,
@@ -2539,12 +2493,9 @@ function AppInner() {
         label: f.path,
         hint: `${f.sizeBytes ?? 0} B`,
         run: () => {
-          const pid = openProjectId();
           setRightRailOpen(true);
           setInspectorTab("diff");
-          if (pid) {
-            if (clientRef.current) void readFile(clientRef.current, pid, f.path).catch(() => {});
-          }
+          void dispatch(({ client, projectId }) => readFile(client, projectId, f.path), quiet);
         },
       })),
   ];
@@ -2553,18 +2504,7 @@ function AppInner() {
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
   const activeThreadTitle = activeThread?.title ?? "";
 
-  const handleCreateThread = () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client) return;
-    void client
-      .request("thread.create", { title: t("threads.new") }, { projectId: pid })
-      .then(created => {
-        const cur = useAppStore.getState().getSlice(pid).threads;
-        useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-      })
-      .catch(err => setAlert((err as Error).message, pid));
-  };
+  const handleCreateThread = () => void dispatch(command => createChat(command, t("threads.new")));
 
   return (
     <div className={`shell ${resizingPanel ? "is-resizing" : ""}`}>
@@ -2847,50 +2787,31 @@ function AppInner() {
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
-                    onSetThreadTriage={(tid, triage) => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
-                      void client
-                        .request("thread.update", { threadId: tid, triage }, { projectId: pid })
-                        .then(updated => replaceThread(pid, updated))
-                        .catch(err => setAlert((err as Error).message, pid));
-                    }}
+                    onSetThreadTriage={(tid, triage) =>
+                      void dispatch(async ({ projectId, send }) =>
+                        replaceThread(projectId, await send("thread.update", { threadId: tid, triage })),
+                      )
+                    }
                     onArchiveThread={tid => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
                       const prevTh = projectThreads.find(x => x.threadId === tid);
-                      void client
-                        .request("thread.archive", { threadId: tid }, { projectId: pid })
-                        .then(() => {
-                          sessionRegistryRef.current.deleteByThread(pid, tid);
-                          setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                          const next = useAppStore
-                            .getState()
-                            .getSlice(pid)
-                            .threads.filter(x => x.threadId !== tid);
-                          useAppStore.getState().setProjectThreads(pid, next);
-                          if (prevTh) {
-                            useAppStore.getState().setUndoArchived(pid, {
-                              threadId: tid,
-                              title: prevTh.title,
-                              prevTriage: prevTh.triage,
-                            });
-                            if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-                            undoTimerRef.current = window.setTimeout(() => {
-                              useAppStore.getState().setUndoArchived(pid, null);
-                            }, 5000);
-                          }
-                          if (next.length === 0) changeProject(pid, { unsavedCards: [] });
-                        })
-                        .catch(err => setAlert((err as Error).message, pid));
+                      void dispatch(async ({ projectId: pid, send }) => {
+                        await send("thread.archive", { threadId: tid });
+                        sessionRegistryRef.current.deleteByThread(pid, tid);
+                        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+                        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
+                        const next = getSlice(pid).threads.filter(x => x.threadId !== tid);
+                        setProjectThreads(pid, next);
+                        if (prevTh) {
+                          setUndoArchived(pid, { threadId: tid, title: prevTh.title, prevTriage: prevTh.triage });
+                          if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+                          undoTimerRef.current = window.setTimeout(() => setUndoArchived(pid, null), 5000);
+                        }
+                        if (next.length === 0) changeProject(pid, { unsavedCards: [] });
+                      });
                     }}
                     onUndoArchive={() => {
                       const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client || !undoArchived) return;
-                      restoreThread(pid, undoArchived);
+                      if (pid && undoArchived) restoreThread(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
                     onDecideApproval={decideApproval}
@@ -3354,12 +3275,7 @@ function AppInner() {
                     }
                     workspaceFiles={files}
                     selectedFile={selectedFile}
-                    onReadFile={rel => {
-                      const pid = openProjectId();
-                      const client = clientRef.current;
-                      if (!pid || !client) return;
-                      void readFile(client, pid, rel).catch(err => setAlert((err as Error).message, pid));
-                    }}
+                    onReadFile={rel => void dispatch(({ client, projectId }) => readFile(client, projectId, rel))}
                     gitStatus={gitStatus}
                     diffResult={diff}
                     notebook={notebook}
