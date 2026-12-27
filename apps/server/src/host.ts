@@ -875,12 +875,11 @@ export class HostServer {
       }
     });
     const unsubTerminalData = terminals.onData(ev => {
-      streams.append(`term-${ev.terminalId}`, ev.data);
       for (const fn of terminalSubs.values()) {
         try {
           fn(ev);
         } catch {
-          // A subscriber that throws must not stop the others; the data is already in the terminal stream.
+          // A subscriber that throws must not stop the others; the data is already in the scrollback of the terminal.
         }
       }
     });

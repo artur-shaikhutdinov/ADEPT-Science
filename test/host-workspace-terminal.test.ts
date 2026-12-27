@@ -90,6 +90,10 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   assert.equal(await diffOf("other.py"), "", "only the file that was asked for");
   await assert.rejects(diffOf("../model.py"), /escapes project root/);
 
+  // What an older host has written about its terminals belongs to the user.
+  const streamsDir = path.join(projectDir, ".adept", "streams");
+  fs.writeFileSync(path.join(streamsDir, "term-old.log"), "old output");
+
   // 3. Interactive real PTY terminal.* push streaming, resize, UTF-8 Cyrillic, and replay-guard metadata
   const term = await client.request("terminal.open", { cols: 90, rows: 24 }, { projectId: opened.projectId });
   assert.equal(term.backend, "node-pty");
@@ -133,10 +137,20 @@ test("HostServer workspace.*, terminal.*, and static dist/web serving work end-t
   }
   assert.match(output, /ADEPT_TERM_OK/);
   assert.match(output, /Привет/);
+  // The output is in the scrollback for the next subscriber, and in no file.
+  const again = await client.request(
+    "terminal.subscribe",
+    { terminalId: term.terminalId },
+    { projectId: opened.projectId },
+  );
+  assert.match(again.buffer, /ADEPT_TERM_OK/);
   const closed = await client.request(
     "terminal.close",
     { terminalId: term.terminalId },
     { projectId: opened.projectId },
   );
   assert.equal(closed.closed, true);
+  await server.openProject(projectDir).streams.close();
+  assert.deepEqual(fs.readdirSync(streamsDir), ["term-old.log"]);
+  assert.equal(fs.readFileSync(path.join(streamsDir, "term-old.log"), "utf8"), "old output");
 });
