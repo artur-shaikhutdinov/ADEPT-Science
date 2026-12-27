@@ -31,6 +31,7 @@ import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
 import { layoutOf } from "./lib/layout.ts";
+import { createSidePanels } from "./lib/sidePanels.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { Drawer } from "./views/Drawer.tsx";
 import { Inspector } from "./views/Inspector.tsx";
@@ -100,17 +101,12 @@ function AppInner() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layoutOf(viewport.w, viewport.h, rightRailOpen);
+  const layout = layoutOf(viewport.w, viewport.h, rightRailOpen);
+  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layout;
 
-  // On initial narrow load, avoid covering the canvas with both overlays at once.
-  const prevNarrowRef = React.useRef(isNarrow);
-  React.useEffect(() => {
-    if (isNarrow && !prevNarrowRef.current) {
-      setLeftRailOpen(false);
-      setRightRailOpen(false);
-    }
-    prevNarrowRef.current = isNarrow;
-  }, [isNarrow]);
+  // Before the paint, so that no overlay covers the canvas for a moment.
+  const [sidePanels] = React.useState(createSidePanels);
+  React.useLayoutEffect(() => sidePanels.follow(layout), [isNarrow, leftIsOverlay, leftRailOpen, rightRailOpen]);
 
   const panels = useResizablePanels(
     viewport.w,
@@ -385,6 +381,7 @@ function AppInner() {
             activeProjectId={activeProjectId}
             connection={connection}
             connectionError={connectionError}
+            dismissNarrowHint={sidePanels.dismissHint}
           />
 
           <DeskProvider

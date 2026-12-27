@@ -4,6 +4,7 @@ import type { DrawerTab } from "../components/BottomDrawer.tsx";
 import type { InspectorTab } from "../components/RightInspector.tsx";
 import type { SettingsTab } from "../components/SettingsView.tsx";
 import { AnswerOrder } from "../lib/hostState.ts";
+import { loadPanelsOpen } from "../lib/panelsOpen.ts";
 import type { ActiveTurnRecord } from "../lib/sessionRegistry.ts";
 
 export type ProjectUiSlice = {
@@ -69,6 +70,8 @@ function emptySlice(): ProjectUiSlice {
 type AppUiState = {
   leftRailOpen: boolean;
   rightRailOpen: boolean;
+  /** The window became too narrow for the side panels, and the user does not know yet why they closed. */
+  narrowHint: boolean;
   viewMode: "workspace" | "settings";
   settingsTab: SettingsTab;
   drawerOpen: boolean;
@@ -88,6 +91,7 @@ type AppUiState = {
 
   setLeftRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setRightRailOpen: (v: boolean | ((p: boolean) => boolean)) => void;
+  setNarrowHint: (shown: boolean) => void;
   setViewMode: (mode: "workspace" | "settings") => void;
   setSettingsTab: (tab: SettingsTab) => void;
   setDrawerOpen: (v: boolean | ((p: boolean) => boolean)) => void;
@@ -169,9 +173,12 @@ export const chatOfPlan = (projectId: string, planId: string): ResearchThread | 
 const threadOrder = new AnswerOrder();
 const byThreadId = (threads: ResearchThread[]) => new Map(threads.map(th => [th.threadId, th]));
 
+const panelsOpen = loadPanelsOpen();
+
 export const useAppStore = create<AppUiState>((set, get) => ({
-  leftRailOpen: true,
-  rightRailOpen: true,
+  leftRailOpen: panelsOpen.left,
+  rightRailOpen: panelsOpen.right,
+  narrowHint: false,
   viewMode: "workspace",
   settingsTab: "harnesses",
   drawerOpen: false,
@@ -188,6 +195,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
 
   setLeftRailOpen: v => set(s => ({ leftRailOpen: typeof v === "function" ? v(s.leftRailOpen) : v })),
   setRightRailOpen: v => set(s => ({ rightRailOpen: typeof v === "function" ? v(s.rightRailOpen) : v })),
+  setNarrowHint: narrowHint => set({ narrowHint }),
   setViewMode: viewMode => set({ viewMode }),
   setSettingsTab: settingsTab => set({ settingsTab }),
   setDrawerOpen: v => set(s => ({ drawerOpen: typeof v === "function" ? v(s.drawerOpen) : v })),

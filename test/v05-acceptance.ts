@@ -266,7 +266,10 @@ try {
     const wide = await win.run("read");
     await win.run("setContentSize", [960, 860]);
     // Crossing the breakpoint closes the rails in a React effect after resize.
-    await win.state(s => s.viewportWidth === 960 && !s.leftRailVisible, "sidebar closed at 960 px");
+    await win.state(
+      s => s.viewportWidth === 960 && !s.leftRailVisible && !s.rightRailVisible && s.narrowPanelsHint,
+      "both panels closed at 960 px, with a hint (UX-06)",
+    );
     await win.run("type", { id: "composer-input", value: "[APPROVAL] Deny from the chat card" });
     await win.run("click", "composer-send");
     const narrowAsk = await win.state(
@@ -287,14 +290,20 @@ try {
       "Deny from the chat card reached the agent",
     );
     await win.run("click", "toggle-left-rail");
-    await win.state(s => s.leftRailVisible && s.approvalCount === 0, "Needs You agrees: nothing pending");
+    await win.state(
+      s => s.leftRailVisible && s.approvalCount === 0 && !s.narrowPanelsHint,
+      "Needs You agrees: nothing pending",
+    );
     record("inline-approval-960", {
       viewportWidth: deniedState.viewportWidth,
       badge: narrowAsk.railApprovalBadge,
       denied: deniedState.streamText.includes("DENIED_BY_CLIENT"),
     });
     await win.run("setContentSize", [wide.viewportWidth, 860]);
-    await win.state(s => s.viewportWidth === wide.viewportWidth, "window back to its width");
+    await win.state(
+      s => s.viewportWidth === wide.viewportWidth && s.rightRailVisible === wide.rightRailVisible,
+      "window back to its width, and the inspector as it was (UX-06)",
+    );
     for (const [visible, toggle, key] of [
       [wide.leftRailVisible, "toggle-left-rail", "leftRailVisible"],
       [wide.rightRailVisible, "toggle-right-rail", "rightRailVisible"],

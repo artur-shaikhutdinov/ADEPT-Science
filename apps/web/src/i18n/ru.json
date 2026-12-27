@@ -160,6 +160,7 @@
   "picker.notInstalled": "CLI этого харнеса не установлен на этой машине.",
   "topbar.toggleLeftRail": "Боковая панель (Ctrl+B)",
   "topbar.toggleRightRail": "Правый инспектор (Ctrl+\\)",
+  "panels.narrowHint": "Окно слишком узкое для боковых панелей, поэтому они закрыты. Их открывают кнопки вверху (Ctrl+B, Ctrl+\\); в более широком окне они вернутся.",
   "threads.title": "Треды",
   "threads.new": "Новый тред",
   "threads.bucket.pinned": "Закреплённые",

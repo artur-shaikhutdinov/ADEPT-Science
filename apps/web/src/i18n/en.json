@@ -160,6 +160,7 @@
   "picker.notInstalled": "Harness CLI not installed on this machine.",
   "topbar.toggleLeftRail": "Toggle sidebar (Ctrl+B)",
   "topbar.toggleRightRail": "Toggle workbench (Ctrl+\\)",
+  "panels.narrowHint": "The window is too narrow for the side panels, so they are closed. Open them with the buttons at the top (Ctrl+B, Ctrl+\\); in a wider window they come back.",
   "threads.title": "Threads",
   "threads.new": "New thread",
   "threads.bucket.pinned": "Pinned",
