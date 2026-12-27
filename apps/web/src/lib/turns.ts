@@ -4,6 +4,7 @@ import type {
   RpcParamsOf,
   RpcResultOf,
 } from "../../../../packages/contracts/src/index.ts";
+import { chatOfPlan } from "../store/useAppStore.ts";
 import type { Command } from "./dispatcher.ts";
 import { makeSessionKey, type ThreadSessionRegistry } from "./sessionRegistry.ts";
 
@@ -67,4 +68,64 @@ export async function sendTurn(
     ...(agent.model ? { pinnedModel: agent.model } : {}),
     awaitCompletion: true,
   });
+}
+
+/** The chat of a plan, its session or its agent is not the one that the plan was made with, or is busy. */
+export class PlanSessionConflict extends Error {}
+
+/**
+ * Approves a plan and runs it in its own chat, also if the user goes to another chat or project meanwhile: they have
+ * decided with the click. `agent` is what the composer showed at that moment, and has to be the agent, the model and the
+ * permission mode of the plan. A chat with an active turn, or one that is archived, does not get the plan.
+ */
+export async function approvePlan(
+  command: Command,
+  registry: ThreadSessionRegistry,
+  plan: ProposedPlan,
+  agent: TurnAgent,
+  { show, run }: { show: (change: Partial<ProposedPlan>) => void; run: (approved: ProposedPlan) => Promise<void> },
+): Promise<void> {
+  const { projectId, send } = command;
+  const { planId, threadId } = plan;
+  if (registry.runningPlans.has(planId)) return;
+  registry.runningPlans.add(planId);
+  const checkChat = () => {
+    const own = threadId && plan.projectId === projectId && chatOfPlan(projectId, planId)?.threadId === threadId;
+    if (!own || registry.getActiveTurn(projectId, threadId)) throw new PlanSessionConflict();
+  };
+  try {
+    checkChat();
+    // A renderer restart clears the local registry, but the host may still own the original transport.
+    const { sessions } = await send("harness.session.list");
+    const source = sessions.find(session => session.sessionId === plan.sessionId);
+    if (
+      !source ||
+      source.profileId !== agent.profileId ||
+      source.model !== (agent.model || null) ||
+      source.permissionMode !== agent.permissionMode ||
+      source.activeTurnId
+    )
+      throw new PlanSessionConflict();
+    const sessionId = source.live ? source.sessionId : await startSession(command, agent);
+    checkChat();
+    const approved = await send("harness.plan.approve", {
+      planId,
+      sessionId,
+      ...(plan.revision !== undefined ? { expectedRevision: plan.revision } : {}),
+      ...(plan.planDigest ? { expectedDigest: plan.planDigest } : {}),
+    });
+    if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
+    // A message may have been sent in the chat meanwhile.
+    checkChat();
+    registry.setSession(sessionKeyOf(projectId, threadId, agent), sessionId);
+    show({ ...approved, status: "executing" });
+    await run(approved);
+    const latest = await send("harness.plan.list").catch(() => null);
+    show(latest?.plans?.find(pl => pl.planId === planId) ?? approved);
+  } catch (err) {
+    show({ status: "aborted" });
+    throw err;
+  } finally {
+    registry.runningPlans.delete(planId);
+  }
 }

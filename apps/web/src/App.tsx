@@ -89,7 +89,7 @@ import {
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
+import { approvePlan, PlanSessionConflict, sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
@@ -1660,6 +1660,29 @@ function AppInner() {
     if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
   };
 
+  /** The user has clicked Approve: from now on it does not matter what is open. */
+  const handleApprovePlan = (planId: string) => {
+    const approve = async (command: Command) => {
+      const { projectId } = command;
+      const card = chatOfPlan(projectId, planId)?.items.find(it => it.plan?.planId === planId);
+      if (!card) return;
+      await approvePlan(command, sessionRegistryRef.current, card.plan, composerAgent, {
+        show: change =>
+          updatePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
+        run: approved =>
+          executeTurn(command, card.plan.threadId, composerAgent, {
+            userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
+            effectiveMode: "research",
+            clearDraft: false,
+            approved,
+          }),
+      });
+    };
+    void dispatch(approve, {
+      error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
+    });
+  };
+
   /** A message for the turn that is running in the chat that is shown. */
   const handleFollowUp = (how: "queue" | "steer") => {
     const sessionId = resolveActiveThreadSessionId();
@@ -2809,112 +2832,27 @@ function AppInner() {
                   onCancelTurn={() => void handleCancelTurn()}
                   onRetryTurn={ctx => void handleRetryTurn(ctx)}
                   onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
-                  onApprovePlan={planId => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client) return;
-                    const planCard = chatOfPlan(pid, planId)?.items.find(it => it.plan?.planId === planId);
-                    const planObj = planCard?.plan;
-                    const originalPrompt =
-                      planCard?.retryContext?.prompt || (planObj ? `Execute approved plan: ${planObj.title}` : "");
-                    void dispatch(async command => {
-                      try {
-                        const slice = useAppStore.getState().getSlice(pid);
-                        const tid = slice.activeThreadId ?? slice.threads[0]?.threadId ?? "";
-                        const conflict = () => new Error(t("plan.sessionConflict"));
-                        if (!tid || !planObj || planObj.threadId !== tid || planObj.projectId !== pid) throw conflict();
-                        // A renderer restart clears the local registry, but the host may still own the original transport.
-                        const { sessions } = await client.request("harness.session.list", {}, { projectId: pid });
-                        const source = sessions.find(session => session.sessionId === planObj.sessionId);
-                        if (
-                          !source ||
-                          source.profileId !== selectedHarness ||
-                          source.model !== (modelPin || null) ||
-                          source.permissionMode !== permissionMode ||
-                          source.activeTurnId
-                        )
-                          throw conflict();
-                        const sid = source.live
-                          ? source.sessionId
-                          : (
-                              await client.request(
-                                "harness.session.start",
-                                {
-                                  profileId: source.profileId,
-                                  model: source.model,
-                                  permissionMode,
-                                  allowUnverifiedAuth: true,
-                                },
-                                { projectId: pid },
-                              )
-                            ).sessionId;
-                        const stillHere = () =>
-                          openProjectId() === pid &&
-                          (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
-                        // Nothing is approved yet, so the plan still waits for a decision.
-                        if (!stillHere()) return setAlert(conflict().message, pid);
-                        const approved = await client.request(
-                          "harness.plan.approve",
-                          {
-                            planId,
-                            ...(sid ? { sessionId: sid } : {}),
-                            ...(planObj?.revision !== undefined ? { expectedRevision: planObj.revision } : {}),
-                            ...(planObj?.planDigest ? { expectedDigest: planObj.planDigest } : {}),
-                          },
-                          { projectId: pid },
-                        );
-                        const approvedSessionId = approved.approvalScope?.sessionId;
-                        if (!approvedSessionId || approvedSessionId !== sid || !stillHere()) throw conflict();
-                        sessionRegistryRef.current.setSession(sessionKeyOf(pid, tid, composerAgent), approvedSessionId);
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: { ...approved, status: "executing" } }));
-                        await executeTurn(command, tid, composerAgent, {
-                          userText: approved.taskPrompt || originalPrompt,
-                          effectiveMode: "research",
-                          clearDraft: false,
-                          approved,
-                        });
-                        const latestPlans = await client
-                          .request("harness.plan.list", {}, { projectId: pid })
-                          .catch(() => null);
-                        const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: finalPlan }));
-                      } catch (err) {
-                        setAlert((err as Error).message, pid);
-                        updatePlanCard(pid, planId, (card, plan) => ({
-                          ...card,
-                          plan: { ...plan, status: "aborted" },
-                        }));
-                      }
-                    });
-                  }}
-                  onRejectPlan={planId => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
-                    void client
-                      .request("harness.plan.reject", { planId }, { projectId: pid })
-                      .then(updated => {
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: updated }));
-                        void refreshInbox();
-                      })
-                      .catch(err => setAlert((err as Error).message, pid));
-                  }}
-                  onRevisePlan={(planId, steps, summary) => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
-                    void client
-                      .request(
-                        "harness.plan.revise",
-                        { planId, steps, ...(summary ? { summary } : {}) },
-                        { projectId: pid },
-                      )
-                      .then(updated => {
-                        updatePlanCard(pid, planId, card => ({ ...card, title: updated.title, plan: updated }));
-                        void refreshInbox();
-                      })
-                      .catch(err => setAlert((err as Error).message, pid));
-                  }}
+                  onApprovePlan={handleApprovePlan}
+                  onRejectPlan={planId =>
+                    void dispatch(async ({ projectId, send }) => {
+                      if (!chatOfPlan(projectId, planId)) return;
+                      const updated = await send("harness.plan.reject", { planId });
+                      updatePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
+                      void refreshInbox();
+                    })
+                  }
+                  onRevisePlan={(planId, steps, summary) =>
+                    void dispatch(async ({ projectId, send }) => {
+                      if (!chatOfPlan(projectId, planId)) return;
+                      const updated = await send("harness.plan.revise", {
+                        planId,
+                        steps,
+                        ...(summary ? { summary } : {}),
+                      });
+                      updatePlanCard(projectId, planId, card => ({ ...card, title: updated.title, plan: updated }));
+                      void refreshInbox();
+                    })
+                  }
                   onQuickOscillator={() => void handleOpenOscillatorSample()}
                   onQuickChecks={() => void handleRunChecks()}
                   onQuickCrossReview={() => void handleOpenCrossReviewModal()}
