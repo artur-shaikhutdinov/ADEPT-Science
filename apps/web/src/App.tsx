@@ -23,7 +23,6 @@ import {
   type ScientificPlotPayload,
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
-import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import type { Locale, Translate } from "./i18n/index.ts";
 import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
@@ -48,13 +47,14 @@ import {
   resizeTerminal,
   sendToTerminal,
 } from "./store/projectQueries.ts";
+import { isOpenInHost, loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
-import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
+import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
@@ -150,11 +150,7 @@ function AppInner() {
   const [sampleOpening, setSampleOpening] = React.useState<SampleOpening | null>(null);
   const sampleOpeningRef = React.useRef(false);
 
-  const [projects, setProjects] = React.useState<ProjectSummaryItem[]>([]);
-  // FUN-03: host recents, the startup restore report and registry problems, from host.projects.list.
-  const [recentProjects, setRecentProjects] = React.useState<HostRecentProject[]>([]);
-  const [restoreReport, setRestoreReport] = React.useState<HostRestoreReport | null>(null);
-  const [registryError, setRegistryError] = React.useState<string | null>(null);
+  const { projects, recent: recentProjects, restore: restoreReport, registryError } = useProjectList();
   const [dismissedRestoreAt, setDismissedRestoreAt] = React.useState<string | null>(() => {
     try {
       return window.localStorage.getItem(RESTORE_NOTICE_DISMISSED_KEY);
@@ -163,19 +159,6 @@ function AppInner() {
     }
   });
   const [answers] = React.useState(() => new AnswerOrder());
-  const loadProjectList = React.useCallback(
-    async (client: WsTransportClient): Promise<HostProjectsListResult> => {
-      const asked = answers.ask();
-      const list = await client.request("host.projects.list");
-      if (!answers.takes("projects", asked)) return list;
-      setProjects(list.projects ?? []);
-      setRecentProjects(list.recent ?? []);
-      setRestoreReport(list.restore ?? null);
-      setRegistryError(list.registryError ?? null);
-      return list;
-    },
-    [answers],
-  );
   const activeProjectId = useProjectData(s => s.activeProjectId);
   const projectData = useProjectData(openData);
   const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
@@ -1265,13 +1248,13 @@ function AppInner() {
 
   const handleNavBack = () => {
     selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.back(sel => projects.some(p => p.projectId === sel.projectId));
+    const target = selectionRef.current.back(sel => isOpenInHost(sel.projectId));
     void applyRestoredSelection(target);
   };
 
   const handleNavForward = () => {
     selectionRef.current.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selectionRef.current.forward(sel => projects.some(p => p.projectId === sel.projectId));
+    const target = selectionRef.current.forward(sel => isOpenInHost(sel.projectId));
     void applyRestoredSelection(target);
   };
   historyRef.current = { back: handleNavBack, forward: handleNavForward };
