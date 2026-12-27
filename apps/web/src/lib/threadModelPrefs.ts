@@ -29,5 +29,7 @@ export function saveThreadModelPref(key: string, pref: ThreadModelPref) {
     all[key] = pref;
     all[LAST_CHOICE] = pref;
     localStorage.setItem(THREAD_MODEL_PREFS_KEY, JSON.stringify(all));
-  } catch {}
+  } catch {
+    // The choice holds until the window is closed.
+  }
 }

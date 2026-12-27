@@ -95,14 +95,18 @@ export function useComposer(activeProjectId: string | null, activeThreadId: stri
       setReasoning(r);
       try {
         window.localStorage.setItem("adept.reasoning", r);
-      } catch {}
+      } catch {
+        // The choice holds until the window is closed.
+      }
     },
     speed,
     changeSpeed: (s: SpeedMode) => {
       setSpeed(s);
       try {
         window.localStorage.setItem("adept.speed", s);
-      } catch {}
+      } catch {
+        // The choice holds until the window is closed.
+      }
     },
     mode,
     setMode,
