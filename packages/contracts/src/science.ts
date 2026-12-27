@@ -196,6 +196,9 @@ export type UncertaintyReport = {
     varianceContribution: number;
     sharePct: number;
   }>;
+  correlationMatrix?: number[][];
+  /** Only pairs of inputs that correlate. */
+  covarianceTerms?: { left: string; right: string; varianceContribution: number }[];
 };
 
 export const CALIBRATION_MODELS = ["linear", "quadratic", "power", "exponential"] as const;
