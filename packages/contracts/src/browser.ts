@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { ServiceError, type FailureCode, type Failure } from "./failures.ts";
+import { ServiceError, type FailureCode } from "./failures.ts";
 import { bindingId, identifier, sha256Schema, bindingIdSchema } from "./primitives.ts";
 
 export * from "./failures.ts";
 export * from "./primitives.ts";
+export * from "./transport.ts";
 
 export type CellExecution = {
   executionId: string;
@@ -599,30 +600,6 @@ export function validateScriptRunSpec(value: unknown): ScriptRunSpec {
   };
 }
 
-// --- V-03 host protocol v1 and multi-harness contracts ---
-
-export const PROTOCOL_VERSION = 1 as const;
-
-export type RpcReqFrame = {
-  kind: "req";
-  id: string;
-  method: string;
-  params?: Record<string, unknown>;
-  meta?: { projectId?: string; requestId?: string };
-};
-
-export type RpcResFrame =
-  { kind: "res"; id: string; ok: true; result: unknown } | { kind: "res"; id: string; ok: false; failure: Failure };
-
-export type RpcEvtFrame = {
-  kind: "evt";
-  streamId: string;
-  topic: string;
-  seq?: number;
-  provisional?: boolean;
-  payload: unknown;
-};
-
 /**
  * UX-01 (#80): progress of `host.sample.open`, sent as `evt` frames with `streamId = progressId` and
  * `provisional: true` to the calling connection only. Frames are not journaled and never mean "ready": only the RPC
@@ -648,10 +625,6 @@ export const sampleProgressSchema = z
   .refine(v => v.step <= v.totalSteps, { message: "step exceeds totalSteps" });
 export type SampleKind = z.infer<typeof sampleKindSchema>;
 export type SampleProgress = z.infer<typeof sampleProgressSchema>;
-
-export type RpcPingFrame = { kind: "ping"; ts: number };
-export type RpcPongFrame = { kind: "pong"; ts: number };
-export type RpcFrame = RpcReqFrame | RpcResFrame | RpcEvtFrame | RpcPingFrame | RpcPongFrame;
 
 export type PermissionMode = "supervised" | "auto-edit" | "auto" | "full";
 export const DEFAULT_PERMISSION_MODE: PermissionMode = "supervised";
