@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { wholeAnswer, withRunningItems } from "../apps/web/src/lib/runningTurn.ts";
-import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
-import type { ResearchThread } from "../packages/contracts/src/index.ts";
+import { chatOfPlan, useAppStore } from "../apps/web/src/store/useAppStore.ts";
+import type { ProposedPlan, ResearchThread } from "../packages/contracts/src/index.ts";
 
 // The chats of a project that change while the window loads them (follow-up of #138). The answer of `thread.list` is
 // shown only when the slower answers of the load have come too.
@@ -188,4 +188,18 @@ test("the chats of a project are known after the first answer, also if that is a
   assert.deepEqual(slice("first").activeStreamIds, ["s"]);
   store.setLoadedThreads("other", store.askThreads(), [thread("a")]);
   assert.deepEqual([slice("other").loaded, slice("other").activeThreadId], [true, "a"]);
+});
+
+test("the card of a plan is found in its chat, also if another chat or project is open", () => {
+  const card = (planId: string) => ({ ...item(planId), kind: "plan" as const, plan: { planId } as ProposedPlan });
+  store.setProjectThreads(
+    "plans",
+    [thread("open", { items: [item("x")] }), thread("planned", { items: [item("y"), card("p1")] })],
+    "open",
+  );
+  store.setProjectThreads("elsewhere", [thread("own", { items: [card("p2")] })], "own");
+  assert.equal(chatOfPlan("plans", "p1")?.threadId, "planned");
+  assert.equal(chatOfPlan("elsewhere", "p2")?.threadId, "own");
+  assert.equal(chatOfPlan("plans", "p2"), undefined, "a plan of another project");
+  assert.equal(chatOfPlan("unknown", "p1"), undefined);
 });

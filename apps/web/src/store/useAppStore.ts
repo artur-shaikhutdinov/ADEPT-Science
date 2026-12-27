@@ -148,6 +148,13 @@ function withThreads(
   };
 }
 
+/** The chat with the card of this plan. It need not be the active one. */
+export const chatOfPlan = (projectId: string, planId: string): ResearchThread | undefined =>
+  useAppStore
+    .getState()
+    .getSlice(projectId)
+    .threads.find(th => th.items.some(it => it.plan?.planId === planId));
+
 const threadOrder = new AnswerOrder();
 const byThreadId = (threads: ResearchThread[]) => new Map(threads.map(th => [th.threadId, th]));
 

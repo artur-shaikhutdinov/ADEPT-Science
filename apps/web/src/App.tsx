@@ -51,7 +51,7 @@ import {
   reconcileOutbox,
   terminalTakesInput,
 } from "./store/projectQueries.ts";
-import { useAppStore } from "./store/useAppStore.ts";
+import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
@@ -711,15 +711,18 @@ function AppInner() {
     [setAlert, t],
   );
 
-  /** Changes the card of a plan in the active chat. */
+  /** Changes the card of a plan in the chat that has it, also if another one is open now. */
   const updatePlanCard = (
     projectId: string,
     planId: string,
     change: (card: WorkbenchItem, plan: ProposedPlan) => WorkbenchItem,
-  ) =>
-    persistThreadItems(projectId, null, prev =>
+  ) => {
+    const chat = chatOfPlan(projectId, planId);
+    if (!chat) return;
+    persistThreadItems(projectId, chat.threadId, prev =>
       prev.map(it => (it.plan?.planId === planId ? change(it, it.plan) : it)),
     );
+  };
 
   /**
    * FUN-02: a project switch is starting. Drop a held decision that belongs to another project now, synchronously,
@@ -3080,7 +3083,7 @@ function AppInner() {
                     const pid = openProjectId();
                     const client = clientRef.current;
                     if (!pid || !client) return;
-                    const planCard = shownItems.find(it => it.plan?.planId === planId);
+                    const planCard = chatOfPlan(pid, planId)?.items.find(it => it.plan?.planId === planId);
                     const planObj = planCard?.plan;
                     const originalPrompt =
                       planCard?.retryContext?.prompt || (planObj ? `Execute approved plan: ${planObj.title}` : "");
@@ -3118,7 +3121,8 @@ function AppInner() {
                         const stillHere = () =>
                           openProjectId() === pid &&
                           (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
-                        if (!stillHere()) throw conflict();
+                        // Nothing is approved yet, so the plan still waits for a decision.
+                        if (!stillHere()) return setAlert(conflict().message, pid);
                         const approved = await client.request(
                           "harness.plan.approve",
                           {
@@ -3151,7 +3155,6 @@ function AppInner() {
                           .request("harness.plan.list", {}, { projectId: pid })
                           .catch(() => null);
                         const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
-                        if (!stillHere()) return;
                         updatePlanCard(pid, planId, card => ({ ...card, plan: finalPlan }));
                       } catch (err) {
                         setAlert((err as Error).message, pid);
@@ -3165,7 +3168,7 @@ function AppInner() {
                   onRejectPlan={planId => {
                     const pid = openProjectId();
                     const client = clientRef.current;
-                    if (!pid || !client) return;
+                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
                     void client
                       .request("harness.plan.reject", { planId }, { projectId: pid })
                       .then(updated => {
@@ -3177,7 +3180,7 @@ function AppInner() {
                   onRevisePlan={(planId, steps, summary) => {
                     const pid = openProjectId();
                     const client = clientRef.current;
-                    if (!pid || !client) return;
+                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
                     void client
                       .request(
                         "harness.plan.revise",
