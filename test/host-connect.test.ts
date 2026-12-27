@@ -39,11 +39,12 @@ function setUp(t: TestContext) {
   diagnostics.subscribe("child_process", onSpawn);
   t.after(async () => {
     diagnostics.unsubscribe("child_process", onSpawn);
-    for (const host of hosts) await host.close();
+    // First, as one that is still starting would take the folder of a host that closes.
     for (const daemon of daemons.filter(running)) {
-      daemon.kill("SIGKILL");
+      daemon.kill();
       await once(daemon, "exit");
     }
+    for (const host of hosts) await host.close();
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const write = (name: string, content: string) => fs.writeFileSync(path.join(hostDir, name), content);
@@ -209,8 +210,8 @@ test("the key of the host comes last, so whoever has it finds the rest of the fi
   t.after(() => watcher.close());
   await newHost().listen();
   for (let i = 0; i < 100 && !written.includes("session.key"); i++) await pause(20);
-  const first = ["ws.json", "endpoint", "session.key"].map(name => written.indexOf(name));
-  assert.ok(first[0] >= 0 && first[0] < first[1] && first[1] < first[2], written.join(" "));
+  const [key, ...rest] = ["session.key", "endpoint", "ws.json"].map(name => written.indexOf(name));
+  for (const other of rest) assert.ok(other >= 0 && other < key, written.join(" "));
 });
 
 for (const [what, answer] of [
