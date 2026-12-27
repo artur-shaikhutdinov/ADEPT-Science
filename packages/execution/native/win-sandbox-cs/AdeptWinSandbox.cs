@@ -228,6 +228,7 @@ internal static class AdeptWinSandbox
                 held = gate.WaitOne(5000);
             }
             catch (AbandonedMutexException) { held = true; }
+            // Without the lock, as said above.
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }
             catch (WaitHandleCannotBeOpenedException) { }
@@ -440,6 +441,7 @@ internal static class AdeptWinSandbox
                         if (line.Trim() == "cancel") { Interlocked.Exchange(ref cancelled, 1); TerminateJobObject(job, 137); return; }
                     }
                 }
+                // An input that cannot be read is as good as closed: nobody can cancel the run any more, so it ends.
                 catch { }
                 Interlocked.Exchange(ref cancelled, 1);
                 TerminateJobObject(job, 137);

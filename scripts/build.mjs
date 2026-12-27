@@ -189,7 +189,8 @@ if (existsSync(nodePtyPkg)) {
     ]) {
       const helper = path.join(destNodePty, rel);
       if (existsSync(helper)) {
-        await chmod(helper, 0o755).catch(() => {});
+        // On Linux and macOS no terminal starts without this bit.
+        await chmod(helper, 0o755).catch(error => console.warn(`${helper} may not be executable: ${error.message}`));
       }
     }
   }

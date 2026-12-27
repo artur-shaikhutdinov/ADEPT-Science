@@ -57,10 +57,14 @@ export async function resolveBootstrap(): Promise<BootstrapConfig> {
       const cfg: BootstrapConfig = { wsUrl, token, hostId, initialProject, clientKind: "web" };
       try {
         window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(cfg));
-      } catch {}
+      } catch {
+        // This window works. After a reload it needs the address with the token again.
+      }
       try {
         window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      } catch {}
+      } catch {
+        // The token stays in the address bar of this window, where the user put it.
+      }
       return cfg;
     }
   }
@@ -68,7 +72,9 @@ export async function resolveBootstrap(): Promise<BootstrapConfig> {
   try {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (raw) return JSON.parse(raw) as BootstrapConfig;
-  } catch {}
+  } catch {
+    // No storage, or a damaged entry: the error below says what is missing.
+  }
 
   throw new Error("Missing ADEPT host connection config (wsUrl + token)");
 }

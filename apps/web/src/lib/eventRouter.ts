@@ -8,6 +8,7 @@ import type {
   TerminalDataEvent,
   WireRecord,
 } from "../../../../packages/contracts/src/browser.ts";
+import { logError } from "./logError.ts";
 import type { ActiveTurnRecord, ThreadSessionRegistry } from "./sessionRegistry.ts";
 
 /** What the host sends without being asked, by topic. */
@@ -51,24 +52,28 @@ export type EventTargets = {
 
 /** Takes each push frame to the state that it changes. Topics that this window does not know are left out. */
 export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => void {
+  /** Shows a chat as the host has saved it. Without it, the next subscription tells. */
+  const showSaved = (projectId: string, threadId: string, before: () => void) => {
+    to.savedChat(projectId, threadId)
+      .then(saved => {
+        before();
+        to.settleTurns(projectId, [saved]);
+      })
+      .catch(error => logError("The chat of a turn was not read", error));
+  };
+  /** Unless this window waits for the answer itself. */
+  const showEnd = (projectId: string, turn: ActiveTurnRecord | undefined) => {
+    if (turn && !turn.awaited) showSaved(projectId, turn.threadId, () => (turn.ended = true));
+  };
+
   const journalEvent = (event: EventRecord, seq: number | undefined) => {
     const pid = to.activeProject();
     if (!pid || event.projectId !== pid) return;
     to.projectChanged(pid, seq ?? event.seq ?? 0);
     if (event.type === "TurnCompleted") {
       const { sessionId, turnId } = event.data as { sessionId: string; turnId: string };
-      const turn = to.registry.findTurn(sessionId, turnId);
-      if (turn && !turn.awaited) {
-        // The host has saved the answer by the time it gets this request.
-        void to
-          .savedChat(pid, turn.threadId)
-          .then(saved => {
-            turn.ended = true;
-            to.settleTurns(pid, [saved]);
-          })
-          // Without a connection, the next subscription tells.
-          .catch(() => {});
-      }
+      // The host has saved the answer by the time it gets this request.
+      showEnd(pid, to.registry.findTurn(sessionId, turnId));
     }
   };
 
@@ -83,17 +88,14 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
       const take = () => to.registry.startTurn(pid, event as StartedTurn);
       if (take()) {
         to.showTurns();
-        // The host has saved its message before this event.
-        void to
-          .savedChat(pid, threadId)
-          .then(saved => {
-            // A list of chats from before this turn may have come meanwhile, and the turn was dropped with it.
-            take();
-            to.settleTurns(pid, [saved]);
-          })
-          // Without a connection, the next subscription tells.
-          .catch(() => {});
+        // The host has saved its message before this event. A list of chats from before this turn may come meanwhile, and
+        // the turn is dropped with it: it is taken again.
+        showSaved(pid, threadId, take);
       }
+    } else if (event.type === "turn.unrecorded" && event.threadId) {
+      // One that waited in the queue is not known here yet.
+      to.registry.startTurn(pid, { ...event, threadId: event.threadId });
+      showEnd(pid, to.registry.findTurn(event.sessionId, event.turnId));
     }
   };
 

@@ -138,6 +138,7 @@ export class LogJobs {
   private requestKill(pid: number) {
     if (process.platform === "win32") {
       const kill = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      // Without taskkill the worker stays, and the wait of the caller ends at its limit.
       kill.on("error", () => {});
       kill.unref();
       return;

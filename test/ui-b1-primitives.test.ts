@@ -88,6 +88,23 @@ test("DraftStore isolates drafts across projectId::threadId and survives reload"
   assert.equal(store3.get("proj-a", "thread-2"), "Inspect unit-error");
 });
 
+test("DraftStore says when the browser does not take the drafts, and keeps them in memory", () => {
+  let full = true;
+  const storage: StorageLike = {
+    getItem: () => "{damaged",
+    setItem: () => {
+      if (full) throw new DOMException("The quota has been exceeded", "QuotaExceededError");
+    },
+    removeItem: () => {},
+  };
+  const store = new DraftStore(storage);
+  store.set("p", "t", "Derive T");
+  assert.equal(store.flush(), false);
+  assert.equal(store.get("p", "t"), "Derive T");
+  full = false;
+  assert.equal(store.flush(), true);
+});
+
 test("clampPanelSizes guarantees Center >= 560px at >= 1280px viewports and enforces bounds", () => {
   const s1280 = clampPanelSizes({ left: 400, right: 680, bottom: 800 }, 1280, 720, {
     leftOpen: true,

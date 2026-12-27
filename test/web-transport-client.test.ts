@@ -45,6 +45,38 @@ const { WsTransportClient } = await import("../apps/web/src/transport/client.ts"
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test("a listener that throws is in the console, and the others are called; a message that is not JSON is too", async t => {
+  const error = t.mock.method(console, "error", () => {});
+  FakeWebSocket.all = [];
+  const client = new WsTransportClient({ wsUrl: "ws://127.0.0.1:1/rpc", token: "t", clientKind: "desktop" });
+  t.after(() => client.close());
+  const heard: string[] = [];
+  const broken = () => {
+    throw new Error("listener");
+  };
+  client.onStatus(broken);
+  client.onStatus(state => heard.push(state));
+  client.onEvent(broken);
+  client.onEvent(ev => heard.push(ev.topic));
+  const connected = client.connect();
+  const [ws] = FakeWebSocket.all;
+  ws.open();
+  await tick();
+  ws.reply(ws.sent[0].id, { protocolVersion: 1 });
+  await connected;
+  const receive = (data: string) => ws.dispatchEvent(Object.assign(new Event("message"), { data }));
+  receive(JSON.stringify({ kind: "evt", streamId: "s", topic: "host.inbox", payload: {} }));
+  receive("{secret");
+  assert.deepEqual(heard, ["connecting", "connected", "host.inbox"]);
+  const lines = error.mock.calls.map(({ arguments: args }) => (args as unknown[]).join(" "));
+  assert.deepEqual(lines, [
+    "A listener for the connection failed: Error: listener",
+    "A listener for the connection failed: Error: listener",
+    "A listener for host.inbox failed: Error: listener",
+    "A message of the host is not JSON",
+  ]);
+});
+
 test("requests other than host.hello are refused until host.hello succeeds, and again after a close", async () => {
   FakeWebSocket.all = [];
   const client = new WsTransportClient({ wsUrl: "ws://127.0.0.1:1/rpc", token: "t", clientKind: "desktop" });

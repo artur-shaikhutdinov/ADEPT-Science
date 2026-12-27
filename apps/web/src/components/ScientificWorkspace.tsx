@@ -80,7 +80,9 @@ function readState(key: string): State {
       x.tabs.every(a => a?.left?.digest && typeof a.key === "string")
     )
       return x;
-  } catch {}
+  } catch {
+    // The desk starts empty, then.
+  }
   return { active: "", tabs: [] };
 }
 export function DeskProvider({
@@ -125,7 +127,9 @@ export function DeskProvider({
   useEffect(() => {
     try {
       localStorage.setItem(storage, JSON.stringify(state));
-    } catch {}
+    } catch {
+      // The open tabs last as long as the window.
+    }
   }, [state, storage]);
   const patch = change =>
     set(old => ({
@@ -1076,6 +1080,7 @@ function Report({ refs }) {
       () =>
         rpc("data.operation.get", { token: operationKey })
           .then(job => updateProgress(job.state + " · " + job.rows))
+          // It is asked again in half a second.
           .catch(() => {}),
       500,
     );
@@ -1086,6 +1091,7 @@ function Report({ refs }) {
   const token = value?.report.table?.token;
   useEffect(
     () => () => {
+      // If this fails, the host keeps a temporary table until it closes the project.
       if (token) void rpc("comparison.release", { token }).catch(() => {});
     },
     [token],

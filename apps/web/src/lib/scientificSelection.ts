@@ -219,7 +219,9 @@ export class ScientificSelectionManager {
     try {
       if (typeof window === "undefined" || !this.current) return;
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.current));
-    } catch {}
+    } catch {
+      // The selection lasts as long as the window.
+    }
   }
 
   loadFromStorage(): ScientificSelection | null {
@@ -234,7 +236,9 @@ export class ScientificSelectionManager {
         this.activeObjectId = parsed.objectId;
         return parsed;
       }
-    } catch {}
+    } catch {
+      // Nothing is selected at first, then.
+    }
     return null;
   }
 }

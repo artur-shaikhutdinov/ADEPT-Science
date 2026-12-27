@@ -221,6 +221,7 @@ async function outputOf(
     const timer = setTimeout(() => finish(null), timeoutMs);
     child.on("error", () => finish(null));
     child.on("close", code => finish(code === 0 ? output : null));
+    // An agent can close its input early. The close handler finishes it.
     child.stdin?.on("error", () => {});
     child.stdin?.end();
     child.stderr?.resume();

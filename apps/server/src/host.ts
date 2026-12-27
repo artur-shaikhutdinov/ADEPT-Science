@@ -17,6 +17,7 @@ import {
   failureOf,
   isRpcMethod,
   keepHelpersIn,
+  logFailure,
   parseRpcParams,
   PROTOCOL_VERSION,
   resolveHostDir,
@@ -778,6 +779,7 @@ export class HostServer {
     try {
       return new Set(this.keychain.listRefs());
     } catch {
+      // An unreadable keychain lists no stored keys: the agent then shows them as missing.
       return new Set();
     }
   }
@@ -1171,12 +1173,14 @@ export class HostServer {
       rt.unsubHarnessWire();
       rt.unsubTerminalData();
       rt.terminals.closeAll();
-      await rt.harness.closeAll().catch(() => {});
-      await rt.streams.close().catch(() => {});
+      // Whatever fails here, the other projects and the lock come next. The process exits then, which frees all files.
+      const failed = (error: unknown) => logFailure("PROJECT_NOT_CLOSED", `${rt.root} at the end of the host`, error);
+      await rt.harness.closeAll().catch(failed);
+      await rt.streams.close().catch(failed);
       try {
         rt.project.close();
-      } catch {
-        // Shutting down: a project that fails to close releases its files when the process exits.
+      } catch (error) {
+        failed(error);
       }
     }
     this.projects.clear();

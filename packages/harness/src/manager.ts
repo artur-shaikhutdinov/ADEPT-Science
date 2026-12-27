@@ -6,6 +6,7 @@ import {
   canonical,
   DEFAULT_PERMISSION_MODE,
   digest,
+  logFailure,
   PERMISSION_RANK,
   ServiceError,
   validatePermissionMode,
@@ -307,8 +308,9 @@ export function buildHarnessEnv(
     if (keychain) {
       try {
         keychainVal = keychain.get(ref);
-      } catch {
-        keychainVal = null;
+      } catch (err) {
+        // The variable of the same name is used then, or the agent starts without the key and asks for a login.
+        logFailure("KEY_NOT_READ", `${ref} was not read from the keychain`, err);
       }
     }
     const envVal = typeof sourceEnv[ref] === "string" && sourceEnv[ref]!.trim().length > 0 ? sourceEnv[ref]! : null;
@@ -363,11 +365,20 @@ export type SendTurnInput = {
 /** How long an agent may take to end a cancelled turn by itself, and how long a turn may take to end after its agent. */
 const TURN_END_LIMIT_MS = 2000;
 
-/** Waits until `work` has ended, well or not, but no longer than `limitMs`. */
+/** Waits until `work` has ended, well or not, but no longer than `limitMs`. Who has started it gets its error. */
 async function ended(work: Promise<unknown>, limitMs: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([work.catch(() => {}), new Promise(resolve => (timer = setTimeout(resolve, limitMs)))]);
   clearTimeout(timer);
+}
+
+/** The session ends or the caller has an error of its own, so nobody else would hear that the agent may still run. */
+async function closeAgent(transport: HarnessTransportHandle, sessionId: string): Promise<void> {
+  try {
+    await transport.close();
+  } catch (err) {
+    logFailure("AGENT_NOT_ENDED", `The agent of session ${sessionId} may still run`, err);
+  }
 }
 
 /** The only kinds that the Plan Gate lets pass. It holds all others, and requests without a kind. */
@@ -936,7 +947,7 @@ export class HarnessManager {
           modelVerificationReason: started.modelVerificationReason,
         };
       } catch (err) {
-        await tr.close().catch(() => {});
+        await closeAgent(tr, sessionId);
         throw err;
       }
     };
@@ -948,7 +959,7 @@ export class HarnessManager {
       // The ceiling or the parent may have been lowered while the agent started.
       this.assertMayStart(sessionId, parentSessionId, permissionMode);
     } catch (err) {
-      await transport.close().catch(() => {});
+      await closeAgent(transport, sessionId);
       throw err;
     }
     const configuredFallback = profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
@@ -1014,7 +1025,7 @@ export class HarnessManager {
       // The project may have closed while the agent started: nobody would stop the agent of this session.
       this.sessions.delete(sessionId);
       this.leases.delete(sessionId);
-      await transport.close().catch(() => {});
+      await closeAgent(transport, sessionId);
       throw err;
     }
 
@@ -1146,15 +1157,7 @@ export class HarnessManager {
       text: new TurnText(),
     };
     live.activeTurn = turn;
-    if (queued && turn.threadId) {
-      const { threadId, mode } = turn;
-      const { profile, permissionMode } = live;
-      try {
-        this.onQueuedTurnStarted?.({ threadId, turnId, prompt: input.prompt, mode, profile, permissionMode });
-      } catch {
-        // The agent gets the message, also if the chat could not be saved.
-      }
-    }
+    if (queued) this.showQueuedMessage(live, turn, input.prompt);
 
     const requestApproval = async (req: ApprovalPromptRequest): Promise<AgentDecision> => {
       const heldByPlanGate = () =>
@@ -1334,7 +1337,7 @@ export class HarnessManager {
             try {
               // Before the agent that runs is ended: if it may not be started again, the session keeps it.
               live.agentEnv();
-              await live.transport.close().catch(() => {});
+              await closeAgent(live.transport, live.sessionId);
               agentGone = true;
               const restarted = await live.transportFactory(alt, false);
               agentGone = false;
@@ -1441,6 +1444,9 @@ export class HarnessManager {
             plan: proposedPlan,
           });
         }
+        // The next message goes to a new agent, and the user has to know that.
+        const errorCode =
+          result.errorCode ?? (result.outcome === "failed" && live.transport.gone ? "AGENT_GONE" : undefined);
         const answer = {
           sessionId: live.sessionId,
           turnId,
@@ -1460,16 +1466,22 @@ export class HarnessManager {
             : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
-          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(errorCode ? { errorCode } : {}),
         };
         this.turnEnded(live, turn, answer);
         // Without an agent the next turn would never end. A closed session is started anew by its client.
-        if (agentGone) void this.closeSession(live.sessionId).catch(() => {});
-        else this.drainQueue(live);
+        if (agentGone) {
+          this.closeSession(live.sessionId).catch(err =>
+            logFailure("SESSION_NOT_CLOSED", `Session ${live.sessionId} has no agent any more`, err),
+          );
+        } else this.drainQueue(live);
         return answer;
       })
       .catch(err => {
         emitText(textScrubber.flush());
+        const error = scrubString(err instanceof Error ? err.message : String(err), live.secretValues);
+        // Often nobody waits for this turn, and then nobody else gets the error.
+        logFailure("TURN_NOT_RECORDED", `Turn ${turnId} of session ${live.sessionId} has no result`, error);
         if (activeApprovedPlan) {
           try {
             this.project.commit({
@@ -1492,10 +1504,11 @@ export class HarnessManager {
           turnId,
           outcome: "failed",
           ...turn.text.read(),
-          error: scrubString(err instanceof Error ? err.message : String(err), live.secretValues),
+          error,
           requestedModel: live.requestedModel,
           resolvedModel: null,
         });
+        this.emitUnrecorded(live, turn);
         this.drainQueue(live);
         if (err instanceof ServiceError) {
           throw new ServiceError(err.failure.code, scrubString(err.message, live.secretValues), err.failure.details);
@@ -1510,7 +1523,8 @@ export class HarnessManager {
     if (input.awaitCompletion) {
       return await runPromise;
     }
-    // Nobody waits for this turn: if its end cannot be saved, the rejection must not stop the process.
+    // Nobody waits for this turn. If its end cannot be saved, the log and the chat have the reason, and the rejection must
+    // not stop the process.
     runPromise.catch(() => {});
     return { sessionId: live.sessionId, turnId, status: "running" as const };
   }
@@ -1523,6 +1537,46 @@ export class HarnessManager {
     } catch {
       // The turn has its result, also if the chat could not be saved.
     }
+  }
+
+  /** For the clients that show the turn as running, or do not know it: no event of the journal will tell them. */
+  private emitUnrecorded(live: LiveSession, { turnId, threadId, startedAt }: ActiveTurn) {
+    const { sessionId, profile } = live;
+    this.emitEvent({ type: "turn.unrecorded", sessionId, turnId, threadId, profileId: profile.id, startedAt });
+  }
+
+  private showQueuedMessage(live: LiveSession, { turnId, threadId, mode }: ActiveTurn, prompt: string) {
+    if (!threadId) return;
+    const { profile, permissionMode } = live;
+    try {
+      this.onQueuedTurnStarted?.({ threadId, turnId, prompt, mode, profile, permissionMode });
+    } catch {
+      // The agent gets the message, also if the chat could not be saved.
+    }
+  }
+
+  /** A message of the queue that is never sent. Its client has had its answer, so the chat shows it with the reason. */
+  private notSent(live: LiveSession, input: SendTurnInput, reason: unknown) {
+    const { sessionId } = live;
+    const turnId = input.turnId || randomUUID();
+    const error = scrubString(reason instanceof Error ? reason.message : String(reason), live.secretValues);
+    logFailure("TURN_NOT_SENT", `Turn ${turnId} was in the queue of session ${sessionId}`, error);
+    // Another request has sent the same turn meanwhile. The chat has the answer of that one.
+    if (this.project.turns.has(turnId)) return;
+    const threadId = input.threadId ?? live.threadId ?? null;
+    const mode = input.mode ?? "research";
+    const turn = { turnId, threadId, mode, startedAt: Date.now(), text: new TurnText() };
+    this.showQueuedMessage(live, turn, input.prompt);
+    this.turnEnded(live, turn, {
+      turnId,
+      outcome: "failed",
+      text: "",
+      error,
+      errorCode: "TURN_NOT_SENT",
+      requestedModel: live.requestedModel,
+      resolvedModel: null,
+    });
+    this.emitUnrecorded(live, turn);
   }
 
   decideApproval(input: { approvalId: string; requestId?: string; decision: ClientApprovalDecision; reason?: string }) {
@@ -1629,7 +1683,11 @@ export class HarnessManager {
     if (live.steering || live.activeTurnId) return;
     if (live.turnQueue.length === 0) {
       // Not before: each message that waited has failed with the reason in the chat. A client starts another session.
-      if (live.transport.gone) void this.closeSession(live.sessionId).catch(() => {});
+      if (live.transport.gone) {
+        this.closeSession(live.sessionId).catch(err =>
+          logFailure("SESSION_NOT_CLOSED", `Session ${live.sessionId} has no agent any more`, err),
+        );
+      }
       return;
     }
     const policy = this.getPolicy ? this.getPolicy() : null;
@@ -1637,8 +1695,9 @@ export class HarnessManager {
       this.lowerSession(live, policy.maxPermissionCeiling);
     }
     const next = live.turnQueue.shift()!;
-    void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(() => {
-      // It has not started. The others do not wait for it.
+    void this.sendTurn({ ...next.input, awaitCompletion: false }, { queued: true }).catch(err => {
+      this.notSent(live, next.input, err);
+      // The others do not wait for it.
       this.drainQueue(live);
     });
   }
@@ -2040,14 +2099,14 @@ export class HarnessManager {
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
     const { sessionId } = live;
-    live.turnQueue.length = 0;
+    for (const { input } of live.turnQueue.splice(0)) this.notSent(live, input, reason);
     this.revokePendingApprovals({ sessionId }, reason);
     if (cancelTurn && live.activeTurnId && live.activeTurnPromise) {
-      // Only the end of the turn counts: an agent that hangs never confirms the cancel.
+      // Only the end of the turn counts: an agent that hangs never confirms the cancel, and it is ended below in any case.
       live.transport.cancelTurn(live.activeTurnId).catch(() => {});
       await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
     }
-    await live.transport.close().catch(() => {});
+    await closeAgent(live.transport, sessionId);
     // Without its agent the turn ends too, and the journal must get that before the project closes.
     if (live.activeTurnPromise) await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
     // What the agent has asked for in the meantime.

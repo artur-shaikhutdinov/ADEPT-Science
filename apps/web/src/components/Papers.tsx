@@ -493,22 +493,25 @@ export function Editor({ desk: d }: { desk: any }) {
             ctx => {
               const ref = ctx.matchBefore(/\[@[\p{L}\p{N}_.-]*/u);
               if (ref)
-                return rpc("library.search", { search: ref.text.slice(2), limit: 25 })
-                  .then(({ items }) =>
-                    ctx.aborted
-                      ? null
-                      : {
-                          from: ref.from,
-                          to: ctx.pos + (ctx.state.sliceDoc(ctx.pos, ctx.pos + 1) === "]" ? 1 : 0),
-                          filter: false,
-                          options: items.map((s: any) => ({
-                            label: "[@" + s.citeKey + "]",
-                            detail: s.title,
-                            type: "reference",
-                          })),
-                        },
-                  )
-                  .catch(() => null);
+                return (
+                  rpc("library.search", { search: ref.text.slice(2), limit: 25 })
+                    .then(({ items }) =>
+                      ctx.aborted
+                        ? null
+                        : {
+                            from: ref.from,
+                            to: ctx.pos + (ctx.state.sliceDoc(ctx.pos, ctx.pos + 1) === "]" ? 1 : 0),
+                            filter: false,
+                            options: items.map((s: any) => ({
+                              label: "[@" + s.citeKey + "]",
+                              detail: s.title,
+                              type: "reference",
+                            })),
+                          },
+                    )
+                    // Typing goes on without suggestions.
+                    .catch(() => null)
+                );
               const w = ctx.matchBefore(/\{\{[\p{L}\p{N}_.:-]*/u);
               return w
                 ? {

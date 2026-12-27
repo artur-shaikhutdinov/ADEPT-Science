@@ -70,6 +70,7 @@ export class ModelHealthStore {
         this.buckets = parsed.buckets;
       }
     } catch {
+      // A cache: later turns fill it again.
       this.buckets = {};
     }
   }

@@ -150,7 +150,7 @@ export function SettingsView(props: Props) {
   const [secretBusy, setSecretBusy] = React.useState(false);
   const [secretFeedback, setSecretFeedback] = React.useState<{ kind: "ok" | "warn"; text: string } | null>(null);
   const [copiedCmd, setCopiedCmd] = React.useState<string | null>(null);
-  const [policyError, setPolicyError] = React.useState<string>("");
+  const [saveError, setSaveError] = React.useState<string>("");
   const [customReviewerModelMode, setCustomReviewerModelMode] = React.useState(false);
 
   React.useEffect(() => {
@@ -201,12 +201,26 @@ export function SettingsView(props: Props) {
     });
   }, [props.harnesses, props.probeMap, harnessQuery, harnessFilter]);
 
-  const handleCopyCommand = (cmd: string) => {
+  const handleCopyCommand = async (cmd: string) => {
+    setSaveError("");
     try {
-      void navigator.clipboard?.writeText(cmd);
+      await navigator.clipboard.writeText(cmd);
       setCopiedCmd(cmd);
       window.setTimeout(() => setCopiedCmd(cur => (cur === cmd ? null : cur)), 1800);
-    } catch {}
+    } catch {
+      // The browser refuses it, for example without the focus. The command is next to the button.
+      setSaveError(t("settings.copyFailed"));
+    }
+  };
+
+  /** What is shown is the config of the host, so a change that was refused goes back, and the user must hear why. */
+  const report = async (saving: Promise<void> | void) => {
+    setSaveError("");
+    try {
+      await saving;
+    } catch (err) {
+      setSaveError((err as Error).message);
+    }
   };
 
   const handleSaveSecret = async (envRef: string) => {
@@ -292,6 +306,17 @@ export function SettingsView(props: Props) {
           data-testid="settings-config-problem"
         >
           {t(`settings.configProblem.${props.hostConfigProblem.kind}`, props.hostConfigProblem)}
+        </div>
+      )}
+
+      {saveError && (
+        <div
+          role="alert"
+          className="banner warn"
+          style={{ margin: "6px 12px", overflowWrap: "anywhere" }}
+          data-testid="settings-save-error"
+        >
+          {saveError}
         </div>
       )}
 
@@ -431,14 +456,16 @@ export function SettingsView(props: Props) {
                               type="checkbox"
                               checked={enabled}
                               onChange={e =>
-                                void props.onUpdateHostConfig?.({
-                                  profileModelDefaults: {
-                                    [h.id]: {
-                                      defaultModel: defaultModel || null,
-                                      enabled: e.target.checked,
+                                void report(
+                                  props.onUpdateHostConfig?.({
+                                    profileModelDefaults: {
+                                      [h.id]: {
+                                        defaultModel: defaultModel || null,
+                                        enabled: e.target.checked,
+                                      },
                                     },
-                                  },
-                                })
+                                  }),
+                                )
                               }
                               data-testid={`toggle-harness-enabled-${h.id}`}
                             />
@@ -520,14 +547,16 @@ export function SettingsView(props: Props) {
                                 <select
                                   value={defaultModel}
                                   onChange={e =>
-                                    void props.onUpdateHostConfig?.({
-                                      profileModelDefaults: {
-                                        [h.id]: {
-                                          defaultModel: e.target.value || null,
-                                          enabled,
+                                    void report(
+                                      props.onUpdateHostConfig?.({
+                                        profileModelDefaults: {
+                                          [h.id]: {
+                                            defaultModel: e.target.value || null,
+                                            enabled,
+                                          },
                                         },
-                                      },
-                                    })
+                                      }),
+                                    )
                                   }
                                   data-testid={`select-default-model-${h.id}`}
                                 >
@@ -885,7 +914,7 @@ export function SettingsView(props: Props) {
                               <button
                                 type="button"
                                 className="ghost"
-                                onClick={() => handleCopyCommand(cliCmd)}
+                                onClick={() => void handleCopyCommand(cliCmd)}
                                 data-testid={`btn-secret-copy-${ref.envRef}`}
                                 style={{ fontSize: 11, padding: "3px 8px" }}
                               >
@@ -1001,16 +1030,18 @@ export function SettingsView(props: Props) {
                                 type="button"
                                 className="primary"
                                 onClick={() =>
-                                  void props.onUpdateSecurityPolicy?.({
-                                    profileCredentialGrants: {
-                                      [h.id]: {
-                                        envRefs: h.envRefs,
-                                        executableDigest: check.executableDigest,
-                                        argumentsDigest: check.argumentsDigest,
-                                        grantedAt: new Date().toISOString(),
+                                  void report(
+                                    props.onUpdateSecurityPolicy?.({
+                                      profileCredentialGrants: {
+                                        [h.id]: {
+                                          envRefs: h.envRefs,
+                                          executableDigest: check.executableDigest,
+                                          argumentsDigest: check.argumentsDigest,
+                                          grantedAt: new Date().toISOString(),
+                                        },
                                       },
-                                    },
-                                  })
+                                    }),
+                                  )
                                 }
                               >
                                 {t("settings.grantAccess")}
@@ -1148,13 +1179,6 @@ export function SettingsView(props: Props) {
                   </p>
                 </div>
 
-                {policyError && (
-                  <div className="banner warn" style={{ fontSize: 12 }} data-testid="permissions-policy-error">
-                    <AlertTriangle size={13} />
-                    <span>{policyError}</span>
-                  </div>
-                )}
-
                 <div className="settings-card">
                   <div className="settings-row">
                     <div className="settings-row-meta">
@@ -1165,11 +1189,8 @@ export function SettingsView(props: Props) {
                       aria-label={t("settings.defaultPermissionLabel")}
                       value={currentDefaultMode}
                       onChange={e => {
-                        setPolicyError("");
                         const next = e.target.value as "supervised" | "auto-edit" | "auto";
-                        void Promise.resolve(props.onUpdateHostConfig?.({ defaultPermissionMode: next })).catch(err =>
-                          setPolicyError((err as Error).message),
-                        );
+                        void report(props.onUpdateHostConfig?.({ defaultPermissionMode: next }));
                       }}
                       data-testid="settings-default-permission-select"
                     >
@@ -1190,19 +1211,16 @@ export function SettingsView(props: Props) {
                       aria-label={t("settings.maxCeilingLabel")}
                       value={currentCeiling}
                       onChange={e => {
-                        setPolicyError("");
                         const next = e.target.value as PermissionMode;
                         const raising = PERMISSION_RANK[next] > PERMISSION_RANK[currentCeiling];
                         const handler = raising ? props.onUpdateSecurityPolicy : props.onUpdateHostConfig;
                         if (raising && !isDesktop) {
-                          setPolicyError(
+                          setSaveError(
                             `${t("settings.ceilingBrowserHint")} adept config set '{"maxPermissionCeiling":"${next}"}'`,
                           );
                           return;
                         }
-                        void Promise.resolve(handler?.({ maxPermissionCeiling: next })).catch(err =>
-                          setPolicyError((err as Error).message),
-                        );
+                        void report(handler?.({ maxPermissionCeiling: next }));
                       }}
                       data-testid="settings-max-ceiling-select"
                     >
@@ -1234,7 +1252,9 @@ export function SettingsView(props: Props) {
                     <input
                       type="checkbox"
                       checked={props.hostConfig?.requirePlanGateForMutating !== false}
-                      onChange={e => void props.onUpdateHostConfig?.({ requirePlanGateForMutating: e.target.checked })}
+                      onChange={e =>
+                        void report(props.onUpdateHostConfig?.({ requirePlanGateForMutating: e.target.checked }))
+                      }
                       data-testid="settings-plan-gate-toggle"
                     />
                   </div>
@@ -1248,7 +1268,7 @@ export function SettingsView(props: Props) {
                       type="checkbox"
                       checked={Boolean(props.hostConfig?.allowFallbackToVerifiedModel)}
                       onChange={e =>
-                        void props.onUpdateHostConfig?.({ allowFallbackToVerifiedModel: e.target.checked })
+                        void report(props.onUpdateHostConfig?.({ allowFallbackToVerifiedModel: e.target.checked }))
                       }
                       data-testid="settings-fallback-verified-toggle"
                     />

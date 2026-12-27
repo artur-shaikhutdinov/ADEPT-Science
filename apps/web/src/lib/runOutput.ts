@@ -1,5 +1,6 @@
 import type { ExecRunLogs, LogStreamName, ProjectSummary } from "../../../../packages/contracts/src/index.ts";
 import type { WsTransportClient } from "../transport/client.ts";
+import { logError } from "./logError.ts";
 
 /** What a script run wrote to one of its streams. */
 export type RunOutput = {
@@ -41,6 +42,7 @@ export class RunOutputReader {
   private again = false;
   private paused = false;
   private stopped = false;
+  private lastError = "";
 
   constructor(client: Pick<WsTransportClient, "request">, projectId: string, show: (outputs: RunOutput[]) => void) {
     this.client = client;
@@ -74,12 +76,19 @@ export class RunOutputReader {
       this.again = false;
       for (const run of this.runs) {
         // A run that cannot be read must not hide the others. The next round or the next state tries again.
-        for (const stream of STREAMS) await this.readStream(run, stream).catch(() => {});
+        for (const stream of STREAMS) await this.readStream(run, stream).catch(this.noteError);
       }
       if (!this.again) await new Promise(resolve => setTimeout(resolve, POLL_MS));
     }
     this.reading = false;
   }
+
+  /** An active run is read twice a second, so the same error is not logged each time. */
+  private readonly noteError = (error: unknown) => {
+    const text = String(error);
+    if (text !== this.lastError) logError("The output of a run was not read", error);
+    this.lastError = text;
+  };
 
   private async readStream(run: ScriptRun, stream: LogStreamName) {
     const { attemptId } = run;

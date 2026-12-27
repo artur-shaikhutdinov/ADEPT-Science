@@ -72,6 +72,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
           set({ token: chosen.token });
           for (let offset = 0; offset < s.file.size; offset += 1048576) {
             if (stopped.current) {
+              // If this fails, the host removes the copy when it opens the project again.
               await rpc("dataset.import.cancel", { token: chosen.token }).catch(() => {});
               return;
             }
@@ -314,6 +315,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
         const job = await rpc("data.operation.get");
         if (current) setActivity(job.state === "running" ? job : null);
       } catch {
+        // It is asked again in a second.
       } finally {
         if (current) timer = setTimeout(poll, 1000);
       }
@@ -522,7 +524,9 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     anchorRow.current = index;
     try {
       localStorage.setItem("row:" + key, String(index));
-    } catch {}
+    } catch {
+      // The table opens at its first row next time.
+    }
     clearTimeout(scrollTimer.current);
     if ((index < from + 10 && from > 0) || (index + Math.ceil(el.clientHeight / 32) + 10 >= to && to < page.total)) {
       scrollTimer.current = setTimeout(() => {

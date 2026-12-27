@@ -624,8 +624,11 @@ test("the window sends the languages with a queued and a steered message, as wit
   );
 });
 
-test("a queued message that the agent never gets is not in the chat, and does not hold up the next one", async t => {
-  const { call, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+test("a queued message that the agent never gets is in the chat with the reason, and does not hold up the next one", async t => {
+  const { call, connect, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+  const log = t.mock.method(console, "error", () => {});
+  const { client, events, subscribe } = await connect();
+  await subscribe();
   await (await openWindow()).change(add(message("a")));
   const a = await start("a");
   const queue = (turnId: string, more: object = {}) =>
@@ -636,11 +639,51 @@ test("a queued message that the agent never gets is not in the chat, and does no
   await queue("too late");
   a.end();
   await running("next");
-  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-next"]);
+  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-refused", "turn-refused", "user-next"]);
   // Its session ends with the queue.
   await harness.closeSession(sessionId);
-  assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-next", "turn-next"]);
+  const saved = await messages();
+  assert.deepEqual(ids(saved).slice(5), ["turn-next", "user-too late", "turn-too late"]);
   assert.deepEqual([...runs.keys()], ["a", "next"]);
+  const reasons = new Map([
+    ["turn-refused", "Request identity conflict"],
+    ["turn-too late", "Session closed"],
+  ]);
+  for (const [id, reason] of reasons) {
+    const { status, errorCode, errorMessage, retryContext } = saved.find(it => it.id === id)!;
+    assert.deepEqual([status, errorCode], ["error", "TURN_NOT_SENT"]);
+    assert.ok(errorMessage?.includes(reason), errorMessage);
+    assert.deepEqual(retryContext, { prompt: id.slice("turn-".length), mode: "research" });
+  }
+  await settle(client);
+  const unrecorded = events.filter(ev => ev.type === "turn.unrecorded").map(ev => ev.turnId);
+  assert.deepEqual(unrecorded, ["refused", "too late"]);
+  const lines = log.mock.calls.map(({ arguments: args }) => String((args as unknown[])[0]));
+  assert.equal(lines.filter(line => line.includes(" TURN_NOT_SENT ")).length, 2);
+  assert.ok(!lines.some(line => line.includes("Derive")), "no text of a message is in the log");
+});
+
+test("a turn whose end cannot be saved does not stay running, and the log says why", async t => {
+  const { connect, messages, openWindow, project, start } = await toldAgent(t);
+  const log = t.mock.method(console, "error", () => {});
+  const { client, events, subscribe } = await connect();
+  await subscribe();
+  await (await openWindow()).change(add(message("t")));
+  const run = await start("t");
+  const { commit } = project;
+  t.mock.method(project, "commit", (command: Parameters<typeof commit>[0]) => {
+    if (command.type === "TurnCompleted") throw Error("database or disk is full");
+    return commit.call(project, command);
+  });
+  run.end();
+  const limit = Date.now() + 10_000;
+  while (!events.some(ev => ev.type === "turn.unrecorded" && ev.turnId === "t")) {
+    assert.ok(Date.now() < limit, "The window was not told");
+    await settle(client);
+  }
+  const answer = (await messages()).at(-1)!;
+  assert.deepEqual([answer.id, answer.status, answer.errorMessage], ["turn-t", "error", "database or disk is full"]);
+  assert.match(String((log.mock.calls.at(-1)!.arguments as unknown[])[0]), / TURN_NOT_RECORDED .*disk is full/);
 });
 
 test("a blank message is refused before the running turn is stopped or anything is queued", async t => {

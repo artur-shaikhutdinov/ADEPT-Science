@@ -87,8 +87,10 @@ test("two plots that cannot have the same axes: the second is left out", async (
   assert.deepEqual([left?.plot, right?.plot, sent.length], [R1, null, 3]);
 });
 
-test("what cannot be read is null, and the rest is shown", async () => {
+test("what cannot be read is null and in the console, and the rest is shown", async t => {
+  const error = t.mock.method(console, "error", () => {});
   const { comparison, left, right } = await read({ R2: null }, null, ["graph.compare"]);
   assert.deepEqual([comparison, right], [null, null]);
   assert.equal(left?.manifest.artifacts.length, 0);
+  assert.equal(error.mock.callCount(), 2);
 });

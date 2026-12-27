@@ -71,7 +71,9 @@ function loadSavedSizes(): PanelSizes {
         bottom: typeof p.bottom === "number" ? p.bottom : PANEL_LIMITS.bottom.default,
       };
     }
-  } catch {}
+  } catch {
+    // The usual sizes, then.
+  }
   return {
     left: PANEL_LIMITS.left.default,
     right: PANEL_LIMITS.right.default,
@@ -82,7 +84,9 @@ function loadSavedSizes(): PanelSizes {
 function saveSizes(s: PanelSizes): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  } catch {}
+  } catch {
+    // The sizes last as long as the window.
+  }
 }
 
 export function useResizablePanels(

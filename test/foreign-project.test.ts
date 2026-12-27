@@ -277,6 +277,18 @@ test("a state file ends no process that this host did not start in this project"
   assert.deepEqual(state, { attemptId: "own", state: "unknown", pid: claim.pid });
 });
 
+test("a run with a damaged state file is unknown, and the log says that its process may still be there", t => {
+  const { attempts, journalRun, reconcile } = setup(t);
+  const log = t.mock.method(console, "error", () => {});
+  journalRun("gone");
+  journalRun("damaged");
+  fs.mkdirSync(path.join(attempts, "damaged"), { recursive: true });
+  fs.writeFileSync(path.join(attempts, "damaged", "state.json"), '{"attemptId":"dam');
+  assert.deepEqual(reconcile(), ["gone", "damaged"]);
+  assert.equal(log.mock.callCount(), 1);
+  assert.match(String((log.mock.calls[0].arguments as unknown[])[0]), /RUN_STATE_DAMAGED .*damaged.state\.json/);
+});
+
 test("a copy of a project does not end the run of the original", async t => {
   const { base, root, project, open, atEnd } = setup(t);
   const key = loadRunKey(path.join(base, "run.key"));

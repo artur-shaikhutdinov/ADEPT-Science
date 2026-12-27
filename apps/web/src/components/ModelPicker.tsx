@@ -32,7 +32,9 @@ function loadFavorites(): string[] {
   try {
     const raw = window.localStorage.getItem(FAV_STORAGE_KEY);
     if (raw) return JSON.parse(raw) as string[];
-  } catch {}
+  } catch {
+    // The usual favorites, then.
+  }
   return ["codex::", "kimi::", "minimax::", "antigravity::", "opencode::"];
 }
 
@@ -152,7 +154,9 @@ export function ModelPicker(props: Props) {
       const next = prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key];
       try {
         window.localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(next));
-      } catch {}
+      } catch {
+        // The favorites last as long as the window.
+      }
       return next;
     });
   };

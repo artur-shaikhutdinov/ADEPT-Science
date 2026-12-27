@@ -89,7 +89,8 @@ export async function sendDecision(
     await showOutbox();
     if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {
       // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
-      // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
+      // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason. Without an
+      // answer too: the host refuses a second decision and sends the first.
       const committed = await send("journal.receipt", { requestId }).catch(() => null);
       if (committed) await news.committed(committed);
       else news.needsReason();

@@ -76,7 +76,9 @@ export function PdfReader({
     if (!doc) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify({ page, zoom }));
-    } catch {}
+    } catch {
+      // The document opens at its first page next time.
+    }
   }, [doc, page, zoom, storageKey]);
   useEffect(() => {
     viewport.current?.scrollTo(0, 0);

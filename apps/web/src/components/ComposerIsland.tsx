@@ -19,6 +19,7 @@ import type {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { useAppStore } from "../store/useAppStore.ts";
 import { ModelPicker, type ReasoningEffort, type SpeedMode } from "./ModelPicker.tsx";
 
 export type ComposerMode = "plan" | "research" | "review";
@@ -79,6 +80,7 @@ type Props = {
 export function ComposerIsland(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
 
+  const draftsSaved = useAppStore(s => s.draftsSaved);
   const [historyIdx, setHistoryIdx] = React.useState(-1);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = React.useState(0);
   const [autocompleteDismissed, setAutocompleteDismissed] = React.useState(false);
@@ -259,6 +261,12 @@ export function ComposerIsland(props: Props) {
             }
           }}
         />
+
+        {!draftsSaved && props.prompt && (
+          <div className="muted" role="status" style={{ fontSize: 11 }} data-testid="draft-not-saved">
+            {t("composer.draftNotSaved")}
+          </div>
+        )}
 
         <div className="composer-toolbar">
           <div className="row">

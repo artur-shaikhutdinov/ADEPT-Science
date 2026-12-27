@@ -1,4 +1,5 @@
 import React from "react";
+import { useAppStore } from "../store/useAppStore.ts";
 
 export type StorageLike = {
   getItem(key: string): string | null;
@@ -38,7 +39,9 @@ export class DraftStore {
           }
         }
       }
-    } catch {}
+    } catch {
+      // Nothing to restore. If the storage cannot be used at all, `flush` says so.
+    }
   }
 
   get(projectId: string | null, threadId: string | null): string {
@@ -65,15 +68,19 @@ export class DraftStore {
     this.flush();
   }
 
-  flush(): void {
-    if (!this.storage) return;
+  /** Returns whether the drafts are saved. */
+  flush(): boolean {
+    if (!this.storage) return false;
     try {
       const obj: Record<string, string> = {};
       for (const [k, v] of this.map.entries()) {
         if (v.length > 0) obj[k] = v;
       }
       this.storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(obj));
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -92,6 +99,8 @@ export function useDraftPersistence(
   const promptRef = React.useRef<string>(prompt);
   promptRef.current = prompt;
 
+  const flush = React.useCallback(() => useAppStore.getState().setDraftsSaved(storeRef.current!.flush()), []);
+
   // Flush previous entity draft and load next entity draft whenever (projectId, threadId) changes.
   React.useEffect(() => {
     const nextKey = draftEntityKey(projectId, threadId);
@@ -102,12 +111,12 @@ export function useDraftPersistence(
         prevTid === "_default" ? null : prevTid,
         promptRef.current,
       );
-      storeRef.current!.flush();
+      flush();
       prevKeyRef.current = nextKey;
       const restored = storeRef.current!.get(projectId, threadId);
       setPrompt(restored);
     }
-  }, [projectId, threadId, setPrompt]);
+  }, [projectId, threadId, setPrompt, flush]);
 
   // Initial load on first mount when project/thread become available.
   const hydratedRef = React.useRef(false);
@@ -125,11 +134,9 @@ export function useDraftPersistence(
   // Debounced persistence (250ms) for current entity.
   React.useEffect(() => {
     storeRef.current!.set(projectId, threadId, prompt);
-    const id = window.setTimeout(() => {
-      storeRef.current!.flush();
-    }, 250);
+    const id = window.setTimeout(flush, 250);
     return () => window.clearTimeout(id);
-  }, [projectId, threadId, prompt]);
+  }, [projectId, threadId, prompt, flush]);
 
   // Flush on page unload.
   React.useEffect(() => {

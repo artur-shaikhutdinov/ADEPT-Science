@@ -21,7 +21,7 @@ export function startTexRun<T>(cancelRun: () => Promise<{ cancelled: boolean }>,
   };
   const result = work()
     .finally(() => (ended = true))
-    // The run can fail before the answer to the cancel is here.
+    // The run can fail before the answer to the cancel is here. `cancel` below says if that request failed.
     .catch(async (error: unknown) => {
       throw (await asked?.catch(() => false)) ? new TexCancelled() : error;
     });

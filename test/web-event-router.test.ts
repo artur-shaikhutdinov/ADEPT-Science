@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createEventRouter } from "../apps/web/src/lib/eventRouter.ts";
 import { ThreadSessionRegistry, type ActiveTurnRecord } from "../apps/web/src/lib/sessionRegistry.ts";
+import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import type { ResearchThread, RpcEvtFrame } from "../packages/contracts/src/index.ts";
 
 // Where the window takes what the host sends without being asked (R4, #64). No React and no Electron: the targets record
@@ -9,7 +10,12 @@ import type { ResearchThread, RpcEvtFrame } from "../packages/contracts/src/inde
 
 function windowOf(open: string | null) {
   const calls: unknown[][] = [];
-  const saved: { projectId: string; threadId: string; answer: (items?: unknown[]) => void; fail: () => void }[] = [];
+  const saved: {
+    projectId: string;
+    threadId: string;
+    answer: (items?: unknown[]) => void;
+    fail: (error: Error) => void;
+  }[] = [];
   const registry = new ThreadSessionRegistry();
   const note =
     (name: string) =>
@@ -35,7 +41,7 @@ function windowOf(open: string | null) {
     savedChat: (projectId, threadId) => {
       const { promise, resolve, reject } = Promise.withResolvers<ResearchThread>();
       const answer = (items: unknown[] = []) => resolve({ threadId, items } as ResearchThread);
-      saved.push({ projectId, threadId, answer, fail: () => reject(new Error("no connection")) });
+      saved.push({ projectId, threadId, answer, fail: reject });
       return promise;
     },
     settleTurns: (projectId, [chat]) =>
@@ -50,6 +56,7 @@ function windowOf(open: string | null) {
   return Object.assign(window, { send });
 }
 
+const offline = new ClientRpcError({ version: 1, code: "TRANSPORT_ERROR", message: "Reconnecting" });
 const settled = () => new Promise(resolve => setImmediate(resolve));
 const completed = (projectId: string, turnId: string) => ({
   type: "TurnCompleted",
@@ -129,7 +136,7 @@ test("the end of a turn brings its saved chat, unless this window waits for the 
   w.registry.setActiveTurn(turn("A", "u", false));
   w.send("journal.event", completed("A", "u"));
   w.news();
-  w.saved[1].fail();
+  w.saved[1].fail(offline);
   await settled();
   assert.deepEqual(w.news(), []);
   assert.equal(w.registry.getActiveTurn("A", "chat")!.ended, undefined, "the next subscription tells");
@@ -165,9 +172,48 @@ test("a turn that the host has started is shown at once and again with its saved
   w.send("harness.event", started("without a chat"));
   assert.deepEqual([w.news(), w.saved.length], [[], 1], "nothing new");
   w.send("harness.event", started("u", "other"));
-  w.saved[1].fail();
+  w.saved[1].fail(offline);
   await settled();
   assert.deepEqual(w.news(), [["showTurns"]], "without the saved chat it still runs");
+});
+
+test("a turn that is over without a word in the journal ends with its saved chat, also one that nobody knew", async () => {
+  const w = windowOf("A");
+  const over = (turnId: string, threadId: string | null = "chat") =>
+    w.send("harness.event", { ...started(turnId, "chat"), type: "turn.unrecorded", threadId });
+  w.send("harness.event", started("t", "chat"));
+  w.saved[0].answer();
+  await settled();
+  w.news();
+  over("t");
+  w.saved[1].answer();
+  await settled();
+  assert.deepEqual(w.news(), [["settleTurns", "A", "chat", true]]);
+
+  w.registry.clearActiveTurn("A", "chat");
+  over("queued");
+  w.saved[2].answer();
+  await settled();
+  assert.deepEqual(w.news(), [["settleTurns", "A", "chat", true]]);
+
+  over("without a chat", null);
+  w.registry.setActiveTurn(turn("A", "own", true));
+  over("own");
+  assert.equal(w.saved.length, 3, "the window that waits gets the error itself");
+});
+
+test("a saved chat that the host refuses is in the console, and one without a connection is not", async t => {
+  const error = t.mock.method(console, "error", () => {});
+  const w = windowOf("A");
+  w.send("harness.event", started("t", "chat"));
+  w.saved[0].fail(offline);
+  w.send("harness.event", started("u", "other"));
+  w.saved[1].fail(new ClientRpcError({ version: 1, code: "INVALID_REQUEST", message: "Unknown threadId" }));
+  await settled();
+  assert.deepEqual(
+    error.mock.calls.map(call => call.arguments),
+    [["The chat of a turn was not read: Unknown threadId"]],
+  );
 });
 
 test("the events of agents belong to the project of their stream, and those of an ended stream to none", () => {

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { StreamTail } from "../../../packages/contracts/src/index.ts";
+import { logFailure, type StreamTail } from "../../../packages/contracts/src/index.ts";
 
 export type StreamChunkEvent = {
   streamId: string;
@@ -14,6 +14,8 @@ type StreamEntry = {
   tail: string;
   totalBytes: number;
   writeChain: Promise<void>;
+  /** The log says so once, since each later chunk may fail as well. */
+  writeFailed: boolean;
   pendingNotify: string;
   notifyTimer: NodeJS.Timeout | null;
   subscribers: Set<(ev: StreamChunkEvent) => void>;
@@ -76,6 +78,7 @@ export class StreamHub {
       tail,
       totalBytes,
       writeChain: Promise.resolve(),
+      writeFailed: false,
       pendingNotify: "",
       notifyTimer: null,
       subscribers: new Set(),
@@ -102,7 +105,12 @@ export class StreamHub {
     entry.tail = (entry.tail + chunk).slice(-MAX_TAIL_CHARS);
 
     // Async serialized disk write (never blocks HostServer event loop)
-    entry.writeChain = entry.writeChain.then(() => fsp.appendFile(entry.filePath, chunk, "utf8")).catch(() => {});
+    entry.writeChain = entry.writeChain
+      .then(() => fsp.appendFile(entry.filePath, chunk, "utf8"))
+      .catch(err => {
+        if (!entry.writeFailed) logFailure("STREAM_NOT_SAVED", `${entry.filePath} lacks a part`, err);
+        entry.writeFailed = true;
+      });
 
     if (entry.subscribers.size > 0) {
       entry.pendingNotify += chunk;
