@@ -62,10 +62,11 @@ export function harnessHandlers(host: HarnessHost) {
         const rt = host.requireProject(projectId);
         // In the same step as the subscription: its first event goes on where the text of these turns ends.
         const runningTurns = rt.harness.runningTurns(sessionId || undefined);
+        const queuedTurns = rt.harness.queuedTurns(sessionId || undefined);
         const streamId = subscribeAfterAnswer(conn, rt.harnessEventSubs, (ev: NormalizedTurnEvent) =>
           sessionId && ev.sessionId !== sessionId ? null : { topic: "harness.event", provisional: true, payload: ev },
         );
-        return { streamId, runningTurns };
+        return { streamId, runningTurns, queuedTurns };
       },
       "harness.session.start": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
@@ -172,6 +173,8 @@ export function harnessHandlers(host: HarnessHost) {
           awaitCompletion: p.awaitCompletion ?? true,
         });
       },
+      "harness.turn.unqueue": ({ projectId, sessionId, turnId }) =>
+        host.requireProject(projectId).harness.unqueueTurn(sessionId, turnId),
       "harness.turn.interrupt": cancelTurn,
       "harness.turn.cancel": cancelTurn,
       "harness.lease.acquire": ({ projectId, sessionId }, { conn }) => {

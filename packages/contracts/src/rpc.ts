@@ -36,6 +36,7 @@ export type {
   TurnSendResult,
   TurnQueueResult,
   TurnCancelResult,
+  TurnUnqueueResult,
   ApprovalDecideResult,
   PlanStepInput,
 } from "./rpc/harness.ts";

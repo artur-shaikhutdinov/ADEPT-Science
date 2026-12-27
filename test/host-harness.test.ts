@@ -495,7 +495,7 @@ test("harness.events.subscribe and harness.wire.subscribe: the frames, and only 
     {
       method: "harness.events.subscribe",
       topic: "harness.event",
-      answer: { runningTurns: [] } as object,
+      answer: { runningTurns: [], queuedTurns: [] } as object,
       sessionIds: ["s1", "s3", undefined, "", null],
       subs: harnessEventSubs as Map<string, (payload: never) => void>,
       payloads: [event("s1", "t1"), event("s2", "t2")] as { sessionId: string }[],
