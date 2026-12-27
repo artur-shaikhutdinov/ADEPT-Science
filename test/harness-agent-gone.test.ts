@@ -231,7 +231,11 @@ for (const kind of ["acp", "codex-app-server"] as const) {
     const { manager, start, send, ends, live, transportOf } = await setup(t, kind);
     const sessionId = await start();
     await send(sessionId, "t1");
-    await endIdle(transportOf(sessionId));
+    const transport = transportOf(sessionId);
+    await endIdle(transport);
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const close = transport.close.bind(transport);
+    transport.close = () => held.then(close);
     const { outcome, error } = await send(sessionId, "t2");
     assert.deepEqual([outcome, error], ["failed", GONE]);
     assert.deepEqual(ends(), [
@@ -239,8 +243,10 @@ for (const kind of ["acp", "codex-app-server"] as const) {
       ["t2", "failed", GONE],
     ]);
     assert.deepEqual(manager.runningTurns(), []);
-    // Already now, although its end may take a moment: a window that asks starts another session for its next message.
+    // Already now, although its end takes a moment: a window that asks starts another session for its next message.
+    assert.equal(manager["sessions"].has(sessionId), true);
     assert.equal(live(sessionId), false);
+    release();
     await assert.rejects(send(sessionId, "t3"), /No active live session/);
     const next = await start();
     assert.equal((await send(next, "t4")).outcome, "completed");
