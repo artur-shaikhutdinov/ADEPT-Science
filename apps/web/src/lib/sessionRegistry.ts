@@ -48,6 +48,8 @@ export class ThreadSessionRegistry {
    * first one of a chat is next when that one is cleared.
    */
   private nextTurns: ActiveTurnRecord[] = [];
+  /** The plans that this window is approving or running, so that a second click does nothing. */
+  readonly runningPlans = new Set<string>();
 
   getSession(key: string): string | undefined {
     return this.sessionByKey.get(key);

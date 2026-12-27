@@ -1,0 +1,146 @@
+import type {
+  PermissionMode,
+  ProposedPlan,
+  RpcParamsOf,
+  RpcResultOf,
+} from "../../../../packages/contracts/src/index.ts";
+import { chatOfPlan } from "../store/useAppStore.ts";
+import type { Command } from "./dispatcher.ts";
+import { makeSessionKey, type ThreadSessionRegistry } from "./sessionRegistry.ts";
+
+// Turns of agents. Each names its chat and its agent, so nothing here depends on what is open.
+
+/** The agent of a turn. An empty `model` is the default one of the agent. */
+export type TurnAgent = { profileId: string; model: string; permissionMode: PermissionMode };
+
+type Message = Pick<
+  RpcParamsOf<"harness.turn.send">,
+  "turnId" | "taskId" | "prompt" | "mode" | "mutating" | "agentLang" | "manuscriptLang"
+>;
+
+export const sessionKeyOf = (projectId: string, threadId: string, agent: TurnAgent) =>
+  makeSessionKey(projectId, threadId, agent.profileId, agent.model, agent.permissionMode);
+
+const startSession = async ({ send }: Command, { profileId, model, permissionMode }: TurnAgent) => {
+  const params = { profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
+  return (await send("harness.session.start", params)).sessionId;
+};
+
+/**
+ * Sends a message to the session that the chat has with this agent, or to a new one, and resolves when the turn has ended.
+ * An approved plan goes to the session that it was approved for. `begins` is called just before the message is sent.
+ */
+export async function sendTurn(
+  command: Command,
+  registry: ThreadSessionRegistry,
+  threadId: string,
+  agent: TurnAgent,
+  message: Message,
+  begins: (sessionId: string) => void,
+  approved?: ProposedPlan,
+): Promise<RpcResultOf<"harness.turn.send">> {
+  const { projectId, send } = command;
+  let sessionId = approved?.approvalScope?.sessionId;
+  if (!sessionId) {
+    if (registry.hasSessions(projectId, threadId)) {
+      // The turn must go to a session that really has the mode the composer shows.
+      const { sessions } = await send("harness.session.list");
+      registry.refileThread(projectId, threadId, sessions);
+    }
+    const key = sessionKeyOf(projectId, threadId, agent);
+    sessionId = registry.getSession(key) ?? (await startSession(command, agent));
+    registry.setSession(key, sessionId);
+  }
+  begins(sessionId);
+  return await send("harness.turn.send", {
+    ...message,
+    sessionId,
+    threadId,
+    ...(approved
+      ? {
+          taskId: approved.taskId || message.taskId,
+          mutating: true,
+          approvedPlanId: approved.planId,
+          approvedPlanRevision: approved.revision,
+          approvedPlanDigest: approved.planDigest,
+        }
+      : {}),
+    ...(agent.model ? { pinnedModel: agent.model } : {}),
+    awaitCompletion: true,
+  });
+}
+
+/** The chat of a plan, its session or its agent is not the one that the plan was made with, or is busy. */
+export class PlanSessionConflict extends Error {}
+
+/**
+ * Approves a plan and runs it in its own chat, also if the user goes to another chat or project meanwhile: they have
+ * decided with the click. `agent` is what the composer showed at that moment, and has to be the agent, the model and the
+ * permission mode of the plan. A chat with an active turn, or one that is archived, does not get the plan.
+ *
+ * As long as the plan waits on the host, its card does too, so the user can approve again after an error.
+ */
+export async function approvePlan(
+  command: Command,
+  registry: ThreadSessionRegistry,
+  plan: ProposedPlan,
+  agent: TurnAgent,
+  { show, run }: { show: (change: Partial<ProposedPlan>) => void; run: (approved: ProposedPlan) => Promise<void> },
+): Promise<void> {
+  const { projectId, send } = command;
+  const { planId, threadId } = plan;
+  if (registry.runningPlans.has(planId)) return;
+  registry.runningPlans.add(planId);
+  const checkChat = () => {
+    const own = threadId && plan.projectId === projectId && chatOfPlan(projectId, planId)?.threadId === threadId;
+    if (!own || registry.getActiveTurn(projectId, threadId)) throw new PlanSessionConflict();
+  };
+  /** Null if the host does not answer. */
+  const planOnHost = () =>
+    send("harness.plan.list").then(
+      ({ plans }) => ({ plan: plans.find(pl => pl.planId === planId) }),
+      () => null,
+    );
+  try {
+    checkChat();
+    // A renderer restart clears the local registry, but the host may still own the original transport.
+    const { sessions } = await send("harness.session.list");
+    const source = sessions.find(session => session.sessionId === plan.sessionId);
+    if (
+      !source ||
+      source.profileId !== agent.profileId ||
+      source.model !== (agent.model || null) ||
+      source.permissionMode !== agent.permissionMode ||
+      source.activeTurnId
+    )
+      throw new PlanSessionConflict();
+    const sessionId = source.live ? source.sessionId : await startSession(command, agent);
+    checkChat();
+    const approved = await send("harness.plan.approve", {
+      planId,
+      sessionId,
+      ...(plan.revision !== undefined ? { expectedRevision: plan.revision } : {}),
+      ...(plan.planDigest ? { expectedDigest: plan.planDigest } : {}),
+    }).catch(async err => {
+      // The host may have approved it before the answer was lost, or somebody else has changed it.
+      const latest = await planOnHost();
+      // Without an answer the card stays as it is: the host does not approve a plan twice.
+      if (latest) show(latest.plan && latest.plan.status !== "approved" ? latest.plan : { status: "aborted" });
+      throw err;
+    });
+    try {
+      if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
+      // A message may have been sent in the chat meanwhile.
+      checkChat();
+      registry.setSession(sessionKeyOf(projectId, threadId, agent), sessionId);
+      show({ ...approved, status: "executing" });
+      await run(approved);
+      show((await planOnHost())?.plan ?? approved);
+    } catch (err) {
+      show({ status: "aborted" });
+      throw err;
+    }
+  } finally {
+    registry.runningPlans.delete(planId);
+  }
+}

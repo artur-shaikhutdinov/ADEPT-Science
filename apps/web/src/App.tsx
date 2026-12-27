@@ -57,13 +57,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette.
 import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail, type ProjectSummaryItem } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
-import {
-  answerCardId,
-  ThreadSessionRegistry,
-  makeSessionKey,
-  makeThreadKey,
-  type ActiveTurnRecord,
-} from "./lib/sessionRegistry.ts";
+import { answerCardId, ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
 import { RightInspector, type InspectorTab } from "./components/RightInspector.tsx";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -92,9 +86,10 @@ import {
   withSettings,
   type ComposerPermission,
 } from "./lib/composerPermission.ts";
-import { createDispatcher, quiet, type Command } from "./lib/dispatcher.ts";
+import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
+import { approvePlan, PlanSessionConflict, sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
 import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
@@ -331,6 +326,8 @@ function AppInner() {
   const [mode, setMode] = React.useState<ComposerMode>("research");
   const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
   const permissionMode = composerMode(composerPermission);
+  /** What the composer shows now. A turn that has begun, or a plan that is approved, keeps its own. */
+  const composerAgent: TurnAgent = { profileId: selectedHarness, model: modelPin, permissionMode };
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
@@ -512,11 +509,10 @@ function AppInner() {
   const localeRef = React.useRef(locale);
   localeRef.current = locale;
   const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
-  const pendingTurnStartRef = React.useRef<number>(0);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   harnessesRef.current = harnesses;
   const loadAgents = React.useCallback(
-    async (client: WsTransportClient) => {
+    async (client: HostCommand["client"]) => {
       const asked = answers.ask();
       const { profiles } = await client.request("harness.catalog.list");
       if (!answers.takes("agents", asked)) return;
@@ -1251,16 +1247,13 @@ function AppInner() {
   };
 
   const handleRunChecks = async () => {
-    const client = clientRef.current;
-    const originProjectId = openProjectId();
-    if (!client || !originProjectId) return;
-    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    setBusy(true);
-    setAlert("");
-    try {
+    const check = async ({ projectId: originProjectId, send }: Command) => {
+      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
+      setBusy(true);
+      setAlert("");
       const [cas, units] = await Promise.all([
-        client.request("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
-        client.request("science.units.check", { massKg: 1, stiffnessNm: 9 }),
+        send("science.cas.verify", { mode: "oscillator", massKg: 1, stiffnessNm: 9 }),
+        send("science.units.check", { massKg: 1, stiffnessNm: 9 }),
       ]);
       const now = Date.now();
       const casParams = {
@@ -1292,11 +1285,8 @@ function AppInner() {
           bodyParams: unitsText.params,
         },
       ]);
-    } catch (err) {
-      setAlert((err as Error).message, originProjectId);
-    } finally {
-      setBusy(false);
-    }
+    };
+    await dispatch(command => check(command).finally(() => setBusy(false)));
   };
 
   React.useEffect(() => {
@@ -1378,21 +1368,13 @@ function AppInner() {
   };
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
-    const client = clientRef.current;
-    if (!client) return;
-    setLoadingProfileId(profileId);
-    void client
-      .request(
-        "harness.models.list",
-        { profileId, refresh },
-        openProjectId() ? { projectId: openProjectId() } : undefined,
-      )
-      .then(res => {
-        if ("profileId" in res) {
-          setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
-        }
-      })
-      .catch(err => {
+    const load = async ({ send }: HostCommand) => {
+      setLoadingProfileId(profileId);
+      const res = await send("harness.models.list", { profileId, refresh });
+      if ("profileId" in res) setModelsByProfile(prev => ({ ...prev, [res.profileId]: res }));
+    };
+    void dispatchHost(load, {
+      error: err => {
         const msg = (err as Error)?.message || "Model discovery failed";
         setModelsByProfile(prev => {
           const existing = prev[profileId];
@@ -1409,58 +1391,34 @@ function AppInner() {
             },
           };
         });
-      })
-      .finally(() => {
-        setLoadingProfileId(curr => (curr === profileId ? null : curr));
-      });
+        return null;
+      },
+    }).finally(() => setLoadingProfileId(curr => (curr === profileId ? null : curr)));
   }, []);
 
-  const executeTurn = async (opts: {
-    userText: string;
-    effectiveMode: ComposerMode;
-    clearDraft: boolean;
-    mutating?: boolean;
-    taskId?: string;
-    approvedSessionId?: string;
-    approvedPlanId?: string;
-    approvedPlanRevision?: number;
-    approvedPlanDigest?: string;
-  }) => {
-    const originProjectId = openProjectId();
-    const client = clientRef.current;
+  /** Runs a turn in this chat of the project of `command`, with this agent, whatever is open or becomes open. */
+  const executeTurn = async (
+    command: Command,
+    originThreadId: string,
+    agent: TurnAgent,
+    opts: { userText: string; effectiveMode: ComposerMode; clearDraft: boolean; approved?: ProposedPlan },
+  ) => {
+    const { projectId: originProjectId } = command;
+    const { profileId, model, permissionMode } = agent;
     const userText = opts.userText.trim();
-    if (!originProjectId || !client || !userText) return;
-    let originSlice = useAppStore.getState().getSlice(originProjectId);
-    let originThreadId = originSlice.activeThreadId ?? originSlice.threads[0]?.threadId ?? null;
-    if (!originThreadId) {
-      try {
-        const created = await client.request(
-          "thread.create",
-          { title: t("threads.new") },
-          { projectId: originProjectId },
-        );
-        const cur = useAppStore.getState().getSlice(originProjectId).threads;
-        useAppStore.getState().setProjectThreads(originProjectId, [created, ...cur], created.threadId);
-        originThreadId = created.threadId;
-      } catch (err) {
-        setAlert((err as Error).message, originProjectId);
-        return;
-      }
-    }
-
-    const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
-    const resolvedDefault = modelsByProfile[selectedHarness]?.resolvedDefaultModel;
-    const initialModelLabel = modelPin || resolvedDefault || "";
+    if (!userText) return;
+    const profileDisplayName = harnesses.find(h => h.id === profileId)?.name ?? profileId;
+    const resolvedDefault = modelsByProfile[profileId]?.resolvedDefaultModel;
+    const initialModelLabel = model || resolvedDefault || "";
     const activeTitle = initialModelLabel ? `${profileDisplayName} · ${initialModelLabel}` : profileDisplayName;
     const startedAt = Date.now();
     // The host uses this ID, so the message is saved with it before the turn is sent, and approvals find the card (UX-02).
     const turnId = crypto.randomUUID();
     const pendingId = answerCardId(turnId);
-    const sessionKey = makeSessionKey(originProjectId, originThreadId, selectedHarness, modelPin, permissionMode);
-    pendingTurnStartRef.current = startedAt;
 
     if (opts.clearDraft) setPrompt("");
-    setAlert("");
+    const { activeThreadId } = useAppStore.getState().getSlice(originProjectId);
+    if (openProjectId() === originProjectId && activeThreadId === originThreadId) setAlert("");
     const retryContext: NonNullable<WorkbenchItem["retryContext"]> = {
       prompt: userText,
       mode: opts.effectiveMode,
@@ -1493,9 +1451,9 @@ function AppInner() {
       projectId: originProjectId,
       threadId: originThreadId,
       cardId: pendingId,
-      sessionId: sessionRegistryRef.current.getSession(sessionKey) ?? "",
+      sessionId: sessionRegistryRef.current.getSession(sessionKeyOf(originProjectId, originThreadId, agent)) ?? "",
       startedAt,
-      profileId: selectedHarness,
+      profileId,
       turnId,
       live: { textStart: 0, text: "" },
       awaited: true,
@@ -1505,52 +1463,22 @@ function AppInner() {
     let sent = false;
 
     try {
-      if (!opts.approvedSessionId && sessionRegistryRef.current.hasSessions(originProjectId, originThreadId)) {
-        // The turn must go to a session that really has the mode the composer shows.
-        const { sessions } = await client.request("harness.session.list", {}, { projectId: originProjectId });
-        sessionRegistryRef.current.refileThread(originProjectId, originThreadId, sessions);
-      }
-      let sid = opts.approvedSessionId ?? sessionRegistryRef.current.getSession(sessionKey);
-      if (!sid) {
-        const started = await client.request(
-          "harness.session.start",
-          {
-            profileId: selectedHarness,
-            model: modelPin || null,
-            permissionMode,
-            allowUnverifiedAuth: true,
-          },
-          { projectId: originProjectId },
-        );
-        sid = started.sessionId;
-        sessionRegistryRef.current.setSession(sessionKey, sid);
-      }
-      activeTurn.sessionId = sid;
-      setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-
-      const taskId = opts.taskId || `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
-      const isMutatingTurn = opts.mutating ?? (opts.effectiveMode === "research" && agreePlanFirst);
-      sent = true;
-      const turn = await client.request(
-        "harness.turn.send",
-        {
-          sessionId: sid,
-          turnId,
-          threadId: originThreadId,
-          taskId,
-          prompt: userText,
-          mode: opts.effectiveMode,
-          ...(isMutatingTurn ? { mutating: true } : {}),
-          ...(opts.approvedPlanId ? { approvedPlanId: opts.approvedPlanId } : {}),
-          ...(opts.approvedPlanRevision !== undefined ? { approvedPlanRevision: opts.approvedPlanRevision } : {}),
-          ...(opts.approvedPlanDigest ? { approvedPlanDigest: opts.approvedPlanDigest } : {}),
-          agentLang,
-          manuscriptLang,
-          ...(modelPin ? { pinnedModel: modelPin } : {}),
-          awaitCompletion: true,
-        },
-        { projectId: originProjectId },
-      );
+      const message = {
+        turnId,
+        taskId: `task-${startedAt}-${Math.random().toString(36).slice(2, 6)}`,
+        prompt: userText,
+        mode: opts.effectiveMode,
+        ...(opts.effectiveMode === "research" && agreePlanFirst ? { mutating: true } : {}),
+        agentLang,
+        manuscriptLang,
+      };
+      const begins = (sessionId: string) => {
+        activeTurn.sessionId = sessionId;
+        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+        sent = true;
+      };
+      const registry = sessionRegistryRef.current;
+      const turn = await sendTurn(command, registry, originThreadId, agent, message, begins, opts.approved);
       const elapsedMs = Date.now() - startedAt;
       const finalStatus: WorkbenchItem["status"] =
         turn?.outcome === "cancelled"
@@ -1558,7 +1486,7 @@ function AppInner() {
           : turn?.outcome === "failed" || turn?.outcome === "stop_unconfirmed"
             ? "error"
             : "done";
-      const resolveDisplayLabel = (profileId: string, modelId?: string | null): string => {
+      const resolveDisplayLabel = (modelId?: string | null): string => {
         if (!modelId) return "";
         const list = modelsByProfile[profileId]?.models ?? [];
         const hit = list.find(m => m.id === modelId);
@@ -1569,8 +1497,8 @@ function AppInner() {
       const requestedModelId: string | null =
         typeof turn?.requestedModel === "string" && turn.requestedModel.trim()
           ? turn.requestedModel.trim()
-          : modelPin || null;
-      const displayModel = resolveDisplayLabel(selectedHarness, resolvedModelId || requestedModelId);
+          : model || null;
+      const displayModel = resolveDisplayLabel(resolvedModelId || requestedModelId);
       const resolvedTitle = displayModel ? `${profileDisplayName} · ${displayModel}` : activeTitle;
       const modelProvenance =
         resolvedModelId || requestedModelId || turn?.modelSelectionVerified !== undefined
@@ -1661,7 +1589,7 @@ function AppInner() {
         ];
       });
       if (turn?.outcome === "completed" || errorCode === "modelNotFound") {
-        handleLoadModels(selectedHarness, false);
+        handleLoadModels(profileId, false);
       }
       if (openProjectId() === originProjectId) {
         await refreshProjectState(originProjectId);
@@ -1674,7 +1602,7 @@ function AppInner() {
         return;
       }
       if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
-        sessionRegistryRef.current.deleteSession(sessionKey);
+        sessionRegistryRef.current.deleteSession(sessionKeyOf(originProjectId, originThreadId, agent));
       }
       const msg = startError(t, err);
       const elapsedMs = Date.now() - startedAt;
@@ -1710,30 +1638,62 @@ function AppInner() {
     if (!tid) return null;
     const activeTurn = sessionRegistryRef.current.getActiveTurn(pid, tid);
     if (activeTurn?.sessionId) return activeTurn.sessionId;
-    const key = makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode);
-    return sessionRegistryRef.current.getSession(key) ?? null;
+    return sessionRegistryRef.current.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
   };
 
-  const handleSendTurn = async () => {
-    await executeTurn({ userText: prompt, effectiveMode: mode, clearDraft: true });
+  /** Runs a turn in the chat that is shown, or in a new one if there is none. */
+  const runShownChat = (userText: string, effectiveMode: ComposerMode, clearDraft: boolean) =>
+    dispatch(async command => {
+      if (!userText.trim()) return;
+      const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
+      const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
+      await executeTurn(command, threadId, composerAgent, { userText, effectiveMode, clearDraft });
+    });
+
+  const handleSendTurn = () => runShownChat(prompt, mode, true);
+
+  const handleRetryTurn = (retryCtx: NonNullable<WorkbenchItem["retryContext"]>) =>
+    runShownChat(retryCtx.prompt, retryCtx.mode as ComposerMode, false);
+
+  const handleCancelTurn = async () => {
+    const sessionId = resolveActiveThreadSessionId();
+    if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
   };
 
-  const handleRetryTurn = async (retryCtx: NonNullable<WorkbenchItem["retryContext"]>) => {
-    await executeTurn({
-      userText: retryCtx.prompt,
-      effectiveMode: retryCtx.mode as ComposerMode,
-      clearDraft: false,
+  /** The user has clicked Approve: from now on it does not matter what is open. */
+  const handleApprovePlan = (planId: string) => {
+    const approve = async (command: Command) => {
+      const { projectId } = command;
+      const card = chatOfPlan(projectId, planId)?.items.find(it => it.plan?.planId === planId);
+      if (!card) return;
+      await approvePlan(command, sessionRegistryRef.current, card.plan, composerAgent, {
+        show: change =>
+          updatePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
+        run: approved =>
+          executeTurn(command, card.plan.threadId, composerAgent, {
+            userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
+            effectiveMode: "research",
+            clearDraft: false,
+            approved,
+          }),
+      });
+    };
+    void dispatch(approve, {
+      error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
     });
   };
 
-  const handleCancelTurn = async () => {
-    const pid = openProjectId();
-    const client = clientRef.current;
-    const sid = resolveActiveThreadSessionId();
-    if (!pid || !client || !sid) return;
-    try {
-      await client.request("harness.turn.cancel", { sessionId: sid }, { projectId: pid });
-    } catch {}
+  /** A message for the turn that is running in the chat that is shown. */
+  const handleFollowUp = (how: "queue" | "steer") => {
+    const sessionId = resolveActiveThreadSessionId();
+    const text = prompt.trim();
+    if (!sessionId || !text) return;
+    void dispatch(({ client, projectId }) => {
+      useAppStore.getState().pushPromptHistory(projectId, text);
+      setPrompt("");
+      const message = { sessionId, prompt: text, mode, agentLang, manuscriptLang };
+      return sendFollowUp(client, how, projectId, message);
+    });
   };
 
   /** Shows an attempt of `projectId`, unless another project is open by now. */
@@ -1744,8 +1704,7 @@ function AppInner() {
   ) => {
     const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
     const pid = openProjectId();
-    const client = clientRef.current;
-    if (!pid || !client || projectId !== pid) return;
+    if (!pid || projectId !== pid) return;
     changeProject(pid, { selectedAttemptId: attemptId });
     setRightRailOpen(true);
     setInspectorTab(targetTab);
@@ -1772,15 +1731,11 @@ function AppInner() {
       selectionRef.current.saveToStorage();
       setNavVersion(v => v + 1);
     }
-    try {
-      const shown = await readEvidence(client, selectionRef.current, pid, attemptId);
-      if (shown && !preserveScroll) {
-        requestAnimationFrame(() => {
-          if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
-        });
-      }
-    } catch (err) {
-      setAlert((err as Error).message, pid);
+    const shown = await dispatch(({ client }) => readEvidence(client, selectionRef.current, pid, attemptId));
+    if (shown && !preserveScroll) {
+      requestAnimationFrame(() => {
+        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+      });
     }
   };
 
@@ -1885,8 +1840,7 @@ function AppInner() {
   };
 
   const handleOpenProject = async () => {
-    const client = clientRef.current;
-    if (!client) return;
+    if (!clientRef.current) return;
     let picked: string | null = null;
     if (window.adeptDesktop?.pickProject) {
       picked = await window.adeptDesktop.pickProject();
@@ -1895,12 +1849,10 @@ function AppInner() {
     }
     if (!picked) return;
     dropHeldDecisionForSwitch(null);
-    try {
-      const opened = await client.request("host.projects.open", { root: picked });
-      await subscribeToProject(opened.projectId);
-    } catch (err) {
-      setAlert(openFailureText(err, picked));
-    }
+    await dispatchHost(
+      async ({ send }) => subscribeToProject((await send("host.projects.open", { root: picked })).projectId),
+      { error: err => openFailureText(err, picked) },
+    );
   };
 
   const refreshProjectList = async () => {
@@ -1915,8 +1867,7 @@ function AppInner() {
 
   /** Welcome recents (FUN-03): select an open project, or reopen a closed one without creating anything. */
   const handleOpenRecent = async (entry: HostRecentProject) => {
-    const client = clientRef.current;
-    if (!client || !entry.available) return;
+    if (!entry.available) return;
     if (entry.isOpen) {
       // A sample that became ready in the background still finishes its open here (UX-01).
       await selectProject(entry.projectId);
@@ -1932,30 +1883,27 @@ function AppInner() {
       await refreshProjectList();
       return;
     }
-    try {
-      const opened = await client.request("host.projects.open", {
-        root: entry.root,
-        mustExist: true,
-        expectedProjectId: entry.projectId,
-      });
+    const { root, projectId: expectedProjectId } = entry;
+    const reopen = async ({ send }: HostCommand) => {
+      const opened = await send("host.projects.open", { root, mustExist: true, expectedProjectId });
       await subscribeToProject(opened.projectId);
-    } catch (err) {
-      setAlert(openFailureText(err, entry.root));
-      await refreshProjectList();
-    }
+    };
+    const error = (err: unknown) => {
+      void refreshProjectList();
+      return openFailureText(err, root);
+    };
+    await dispatchHost(reopen, { error });
   };
 
   /** Projects panel "Close project" (FUN-03): the host refuses while the project has active work (ATTEMPT_ACTIVE). */
   const handleCloseProject = async (projectId: string) => {
     const client = clientRef.current;
     if (!client) return;
-    try {
-      await client.request("host.projects.close", { projectId });
-    } catch (err) {
-      const busy = err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
-      setAlert(busy ? t("notice.projectBusy") : (err as Error).message);
-      return;
-    }
+    const isBusy = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
+    const closed = await dispatchHost(({ send }) => send("host.projects.close", { projectId }).then(() => true), {
+      error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
+    });
+    if (!closed) return;
     // A held decision for the closed project can no longer be sent: dismiss its bar now, not when the timer ends (FUN-02).
     const hold = decisionHoldRef.current;
     if (hold?.current?.entry.projectId === projectId) {
@@ -2050,22 +1998,20 @@ function AppInner() {
   };
 
   const handleProbeHarnesses = React.useCallback(() => {
-    void clientRef.current
-      ?.request("harness.profile.probe", { checkVersion: false })
-      .then(res => {
-        const map: Record<string, HarnessProbeSummary> = {};
-        for (const r of "results" in res ? res.results : []) {
-          map[r.profileId] = {
-            cliStatus: r.cliStatus,
-            authStatus: r.authStatus,
-            activeSource: r.activeSource,
-            cliVersion: r.cliVersion ?? null,
-            credentialGrant: r.credentialGrant,
-          };
-        }
-        setProbeMap(map);
-      })
-      .catch(() => {});
+    void dispatchHost(async ({ send }) => {
+      const res = await send("harness.profile.probe", { checkVersion: false });
+      const map: Record<string, HarnessProbeSummary> = {};
+      for (const r of "results" in res ? res.results : []) {
+        map[r.profileId] = {
+          cliStatus: r.cliStatus,
+          authStatus: r.authStatus,
+          activeSource: r.activeSource,
+          cliVersion: r.cliVersion ?? null,
+          credentialGrant: r.credentialGrant,
+        };
+      }
+      setProbeMap(map);
+    }, quiet);
   }, []);
 
   // The approvals are shown as the host judges them, so it is asked again when an agent or an approval changes.
@@ -2145,25 +2091,25 @@ function AppInner() {
 
   const handleRunConformance = React.useCallback(
     (profileId: string) => {
-      const client = clientRef.current;
-      if (!client) return;
-      setRunningDiagnosticId(profileId);
-      setConformanceErrorByProfile(prev => {
-        const next = { ...prev };
-        delete next[profileId];
-        return next;
-      });
-      void client
-        .request("harness.conformance.run", { profileId })
-        .then(res => showDiagnostic(profileId, res.diagnostic))
-        .catch(err => {
-          const msg = (err as Error).message;
-          setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
-          setAlert(msg);
-        })
-        .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
+      const check = async ({ send }: HostCommand) => {
+        setRunningDiagnosticId(profileId);
+        setConformanceErrorByProfile(prev => {
+          const next = { ...prev };
+          delete next[profileId];
+          return next;
+        });
+        showDiagnostic(profileId, (await send("harness.conformance.run", { profileId })).diagnostic);
+      };
+      const error = (err: unknown) => {
+        const msg = (err as Error).message;
+        setConformanceErrorByProfile(prev => ({ ...prev, [profileId]: msg }));
+        return msg;
+      };
+      void dispatchHost(check, { error }).finally(() =>
+        setRunningDiagnosticId(cur => (cur === profileId ? null : cur)),
+      );
     },
-    [setAlert],
+    [dispatchHost, showDiagnostic],
   );
 
   React.useEffect(() => {
@@ -2174,35 +2120,28 @@ function AppInner() {
 
   const handleRunLiveProbe = React.useCallback(
     (profileId: string) => {
-      const client = clientRef.current;
-      const pid = openProjectId();
-      if (!client || !pid) return;
-      setRunningDiagnosticId(profileId);
-      void client
-        .request("harness.live.probe", { profileId }, { projectId: pid })
-        .then(res => {
-          if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
-        })
-        .catch(err => {
-          setAlert(startError(t, err), pid);
-          // A probe without an answer is recorded too.
-          handleRefreshDiagnostics();
-        })
-        .finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
+      const probe = async ({ send }: Command) => {
+        setRunningDiagnosticId(profileId);
+        const res = await send("harness.live.probe", { profileId });
+        if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
+      };
+      const error = (err: unknown) => {
+        // A probe without an answer is recorded too.
+        handleRefreshDiagnostics();
+        return startError(t, err);
+      };
+      void dispatch(probe, { error }).finally(() => setRunningDiagnosticId(cur => (cur === profileId ? null : cur)));
     },
-    [setAlert, handleRefreshDiagnostics, t],
+    [dispatch, handleRefreshDiagnostics, showDiagnostic, t],
   );
 
   const handleResetModelHealth = React.useCallback(
-    (profileId: string) => {
-      const client = clientRef.current;
-      if (!client) return;
-      void client
-        .request("harness.models.resetHealth", { profileId })
-        .then(() => handleLoadModels(profileId, true))
-        .catch(err => setAlert((err as Error).message));
-    },
-    [handleLoadModels, setAlert],
+    (profileId: string) =>
+      void dispatchHost(async ({ send }) => {
+        await send("harness.models.resetHealth", { profileId });
+        handleLoadModels(profileId, true);
+      }),
+    [dispatchHost, handleLoadModels],
   );
 
   /**
@@ -2488,20 +2427,16 @@ function AppInner() {
             setEditingAcpProfile(prof);
             setCustomAcpModalOpen(true);
           }}
-          onRevokeGrant={profileId => {
-            // The host tells every window the new settings, this one too.
-            void clientRef.current
-              ?.request("harness.profile.revokeGrant", { profileId })
-              .catch(err => setAlert((err as Error).message));
-          }}
-          onRemoveCustomAcp={profileId => {
-            const client = clientRef.current;
-            if (!client) return;
-            void client
-              .request("harness.profile.remove", { profileId })
-              .then(() => loadAgents(client))
-              .catch(err => setAlert((err as Error).message));
-          }}
+          // The host tells every window the new settings, this one too.
+          onRevokeGrant={profileId =>
+            void dispatchHost(({ send }) => send("harness.profile.revokeGrant", { profileId }))
+          }
+          onRemoveCustomAcp={profileId =>
+            void dispatchHost(async ({ client, send }) => {
+              await send("harness.profile.remove", { profileId });
+              await loadAgents(client);
+            })
+          }
           onSelectReviewerHarness={id => {
             setReviewerHarness(id);
             void handleUpdateHostConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
@@ -2892,149 +2827,32 @@ function AppInner() {
                     if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
                     void handleSendTurn();
                   }}
-                  onQueueTurn={() => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    const sid = resolveActiveThreadSessionId();
-                    if (!pid || !client || !sid || !prompt.trim()) return;
-                    const text = prompt.trim();
-                    useAppStore.getState().pushPromptHistory(pid, text);
-                    setPrompt("");
-                    const message = { sessionId: sid, prompt: text, mode, agentLang, manuscriptLang };
-                    void sendFollowUp(client, "queue", pid, message).catch(err =>
-                      setAlert((err as Error).message, pid),
-                    );
-                  }}
-                  onSteerTurn={() => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    const sid = resolveActiveThreadSessionId();
-                    if (!pid || !client || !sid || !prompt.trim()) return;
-                    const text = prompt.trim();
-                    useAppStore.getState().pushPromptHistory(pid, text);
-                    setPrompt("");
-                    const message = { sessionId: sid, prompt: text, mode, agentLang, manuscriptLang };
-                    void sendFollowUp(client, "steer", pid, message).catch(err =>
-                      setAlert((err as Error).message, pid),
-                    );
-                  }}
+                  onQueueTurn={() => handleFollowUp("queue")}
+                  onSteerTurn={() => handleFollowUp("steer")}
                   onCancelTurn={() => void handleCancelTurn()}
                   onRetryTurn={ctx => void handleRetryTurn(ctx)}
                   onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
-                  onApprovePlan={planId => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client) return;
-                    const planCard = chatOfPlan(pid, planId)?.items.find(it => it.plan?.planId === planId);
-                    const planObj = planCard?.plan;
-                    const originalPrompt =
-                      planCard?.retryContext?.prompt || (planObj ? `Execute approved plan: ${planObj.title}` : "");
-                    void (async () => {
-                      try {
-                        const slice = useAppStore.getState().getSlice(pid);
-                        const tid = slice.activeThreadId ?? slice.threads[0]?.threadId ?? "";
-                        const conflict = () => new Error(t("plan.sessionConflict"));
-                        if (!tid || !planObj || planObj.threadId !== tid || planObj.projectId !== pid) throw conflict();
-                        // A renderer restart clears the local registry, but the host may still own the original transport.
-                        const { sessions } = await client.request("harness.session.list", {}, { projectId: pid });
-                        const source = sessions.find(session => session.sessionId === planObj.sessionId);
-                        if (
-                          !source ||
-                          source.profileId !== selectedHarness ||
-                          source.model !== (modelPin || null) ||
-                          source.permissionMode !== permissionMode ||
-                          source.activeTurnId
-                        )
-                          throw conflict();
-                        const sid = source.live
-                          ? source.sessionId
-                          : (
-                              await client.request(
-                                "harness.session.start",
-                                {
-                                  profileId: source.profileId,
-                                  model: source.model,
-                                  permissionMode,
-                                  allowUnverifiedAuth: true,
-                                },
-                                { projectId: pid },
-                              )
-                            ).sessionId;
-                        const stillHere = () =>
-                          openProjectId() === pid &&
-                          (useAppStore.getState().getSlice(pid).activeThreadId ?? slice.threads[0]?.threadId) === tid;
-                        // Nothing is approved yet, so the plan still waits for a decision.
-                        if (!stillHere()) return setAlert(conflict().message, pid);
-                        const approved = await client.request(
-                          "harness.plan.approve",
-                          {
-                            planId,
-                            ...(sid ? { sessionId: sid } : {}),
-                            ...(planObj?.revision !== undefined ? { expectedRevision: planObj.revision } : {}),
-                            ...(planObj?.planDigest ? { expectedDigest: planObj.planDigest } : {}),
-                          },
-                          { projectId: pid },
-                        );
-                        const approvedSessionId = approved.approvalScope?.sessionId;
-                        if (!approvedSessionId || approvedSessionId !== sid || !stillHere()) throw conflict();
-                        sessionRegistryRef.current.setSession(
-                          makeSessionKey(pid, tid, selectedHarness, modelPin, permissionMode),
-                          approvedSessionId,
-                        );
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: { ...approved, status: "executing" } }));
-                        await executeTurn({
-                          userText: approved.taskPrompt || originalPrompt,
-                          effectiveMode: "research",
-                          clearDraft: false,
-                          mutating: true,
-                          taskId: approved.taskId,
-                          approvedSessionId,
-                          approvedPlanId: approved.planId,
-                          approvedPlanRevision: approved.revision,
-                          approvedPlanDigest: approved.planDigest,
-                        });
-                        const latestPlans = await client
-                          .request("harness.plan.list", {}, { projectId: pid })
-                          .catch(() => null);
-                        const finalPlan = latestPlans?.plans?.find(pl => pl.planId === planId) ?? approved;
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: finalPlan }));
-                      } catch (err) {
-                        setAlert((err as Error).message, pid);
-                        updatePlanCard(pid, planId, (card, plan) => ({
-                          ...card,
-                          plan: { ...plan, status: "aborted" },
-                        }));
-                      }
-                    })();
-                  }}
-                  onRejectPlan={planId => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
-                    void client
-                      .request("harness.plan.reject", { planId }, { projectId: pid })
-                      .then(updated => {
-                        updatePlanCard(pid, planId, card => ({ ...card, plan: updated }));
-                        void refreshInbox();
-                      })
-                      .catch(err => setAlert((err as Error).message, pid));
-                  }}
-                  onRevisePlan={(planId, steps, summary) => {
-                    const pid = openProjectId();
-                    const client = clientRef.current;
-                    if (!pid || !client || !chatOfPlan(pid, planId)) return;
-                    void client
-                      .request(
-                        "harness.plan.revise",
-                        { planId, steps, ...(summary ? { summary } : {}) },
-                        { projectId: pid },
-                      )
-                      .then(updated => {
-                        updatePlanCard(pid, planId, card => ({ ...card, title: updated.title, plan: updated }));
-                        void refreshInbox();
-                      })
-                      .catch(err => setAlert((err as Error).message, pid));
-                  }}
+                  onApprovePlan={handleApprovePlan}
+                  onRejectPlan={planId =>
+                    void dispatch(async ({ projectId, send }) => {
+                      if (!chatOfPlan(projectId, planId)) return;
+                      const updated = await send("harness.plan.reject", { planId });
+                      updatePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
+                      void refreshInbox();
+                    })
+                  }
+                  onRevisePlan={(planId, steps, summary) =>
+                    void dispatch(async ({ projectId, send }) => {
+                      if (!chatOfPlan(projectId, planId)) return;
+                      const updated = await send("harness.plan.revise", {
+                        planId,
+                        steps,
+                        ...(summary ? { summary } : {}),
+                      });
+                      updatePlanCard(projectId, planId, card => ({ ...card, title: updated.title, plan: updated }));
+                      void refreshInbox();
+                    })
+                  }
                   onQuickOscillator={() => void handleOpenOscillatorSample()}
                   onQuickChecks={() => void handleRunChecks()}
                   onQuickCrossReview={() => void handleOpenCrossReviewModal()}
