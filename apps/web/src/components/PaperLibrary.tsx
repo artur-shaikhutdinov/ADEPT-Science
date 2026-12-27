@@ -4,6 +4,7 @@ import { ZoteroPanel } from "./ZoteroPanel.tsx";
 import React, { useEffect, useState } from "react";
 import { canonicalLocator, formatLocator, type CitationRecord } from "../../../../packages/contracts/src/paper.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
+import { desktopLibrary } from "../lib/desktopLibrary.ts";
 import { citationField } from "../lib/paperLabels.ts";
 type Entry = CitationRecord & {
   citationId: string;
@@ -21,7 +22,7 @@ type Props = {
 };
 export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, replaceSnapshot }: Props) {
   const [reading, openPdf] = useState<{ citationId: string; digest: string; bytes: Uint8Array }>();
-  const native = (window as any).adeptDesktop?.library;
+  const native = Boolean(window.adeptDesktop?.library);
   const [snapshots, listSnapshots] = useState<{ snapshotId: string; sequence: number; label: string }[]>([]);
   const [materials, listMaterials] = useState<Record<string, { items: any[]; next: number | null }>>({});
   async function loadMaterials(citationId: string, start = 0) {
@@ -296,7 +297,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
               <button
                 onClick={async () => {
                   try {
-                    const added = await native(projectId, "attach", {
+                    const added = await desktopLibrary(projectId, "attach", {
                       citationId: c.citationId,
                       expectedRevision: c.revision,
                     });

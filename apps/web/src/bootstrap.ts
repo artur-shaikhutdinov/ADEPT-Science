@@ -1,3 +1,4 @@
+import type { DesktopAnswer } from "../../../packages/contracts/src/browser.ts";
 import type { ApprovalClick, ApprovalNotices, ApprovalTarget } from "./lib/approvalNotice.ts";
 
 export type BootstrapConfig = {
@@ -14,6 +15,8 @@ declare global {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
+      /** Use `desktopLibrary` of `lib/desktopLibrary.ts`, which throws the failure. */
+      library?: (projectId: string, action: string, params: object) => Promise<DesktopAnswer<any>>;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
       /** All approvals that wait now: the notifications of the others go. */

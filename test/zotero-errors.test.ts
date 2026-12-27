@@ -6,10 +6,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { paperRpc } from "../apps/server/src/paper.ts";
 import { Zotero } from "../apps/server/src/zotero.ts";
-import { failureOf, RPC_COMMON_ERRORS, rpcMethods, type RpcMethod } from "../packages/contracts/src/index.ts";
+import { answerOf } from "../apps/desktop/src/desktop-answer.ts";
+import { desktopLibrary } from "../apps/web/src/lib/desktopLibrary.ts";
+import { nothingWritten } from "../apps/web/src/lib/zoteroBatch.ts";
+import { ClientRpcError } from "../apps/web/src/transport/client.ts";
+import {
+  failureOf,
+  RPC_COMMON_ERRORS,
+  rpcMethods,
+  ServiceError,
+  type RpcMethod,
+} from "../packages/contracts/src/index.ts";
 import { InMemoryKeychainBackend } from "../packages/harness/src/keychain.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
@@ -86,7 +97,12 @@ function library(t: TestContext) {
       },
       `edit-${title}`,
     );
-  return { remote, keys, zotero, rpc, preview, apply, edit };
+  /** The writes to Zotero whose outcome the host does not know. */
+  const open = () => {
+    const { receipts } = zotero as unknown as { receipts: DatabaseSync };
+    return receipts.prepare("SELECT planId FROM sync_patch_checks").all().length;
+  };
+  return { remote, keys, zotero, rpc, preview, apply, edit, open };
 }
 type Library = ReturnType<typeof library>;
 type Row = [
@@ -659,7 +675,7 @@ async function check(t: TestContext, [label, method, run, code, message]: Row) {
   const declared: string[] = [...RPC_COMMON_ERRORS, ...rpcMethods[method].errors];
   assert.ok(declared.includes(code), `${method} does not declare ${code}`);
   assert.doesNotMatch(JSON.stringify(failure), /s3cret/, label);
-  return l;
+  return { open: l.open(), certain: nothingWritten(new ClientRpcError(failure)) };
 }
 
 test("Zotero: what fails while it is read", async t => {
@@ -671,13 +687,43 @@ test("Zotero: what fails in a preview", async t => {
 });
 
 test("Zotero: what fails before anything is written", async t => {
-  for (const row of REFUSED) await check(t, row);
+  // The window gives up the plan, and the host does not wait for an outcome either.
+  for (const row of REFUSED) assert.deepEqual(await check(t, row), { open: 0, certain: true }, row[0]);
 });
 
 test("Zotero: what fails when the write may have been made", async t => {
-  for (const row of UNCERTAIN) await check(t, row);
+  for (const row of UNCERTAIN) assert.deepEqual(await check(t, row), { open: 1, certain: false }, row[0]);
 });
 
 test("Zotero: request IDs, cancelled plans and receipts", async t => {
   for (const row of OTHERS) await check(t, row);
+});
+
+test("the desktop app gives the window the code and the details of a failure, and a good answer as it is", async t => {
+  const { window } = globalThis as { window?: unknown };
+  t.after(() => Object.assign(globalThis, { window }));
+  const calls: unknown[][] = [];
+  let work = async (): Promise<unknown> => null;
+  // Electron copies what goes to the window. Of an error it would keep only the message.
+  const bridge = async (...args: unknown[]) => (calls.push(args), structuredClone(await answerOf(work)));
+  Object.assign(globalThis, { window: { adeptDesktop: { library: bridge } } });
+
+  work = async () => ({ key: KEY });
+  assert.deepEqual(await desktopLibrary("p", "sync.apply", { planId: PLAN }), { key: KEY });
+  assert.deepEqual(calls, [["p", "sync.apply", { planId: PLAN }]]);
+  // The user has closed the dialog.
+  work = async () => null;
+  assert.equal(await desktopLibrary("p", "attach"), null);
+
+  const failed = () =>
+    desktopLibrary("p", "status").then(
+      () => assert.fail("must fail"),
+      (error: unknown) => (assert.ok(error instanceof ClientRpcError), [error.message, error.failure]),
+    );
+  const { failure } = new ServiceError("REVIEW_CONFLICT", "Zotero conflict", { version: 8 });
+  work = () => Promise.reject(new ServiceError("REVIEW_CONFLICT", "Zotero conflict", { version: 8 }));
+  assert.deepEqual(await failed(), ["Zotero conflict", failure]);
+  work = () => Promise.reject(Error("Choose a new publication folder"));
+  const plain = { version: 1, code: "SERVICE_ERROR", message: "Choose a new publication folder" };
+  assert.deepEqual(await failed(), [plain.message, plain]);
 });

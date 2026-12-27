@@ -1,5 +1,6 @@
 import { ZoteroBatch } from "./ZoteroBatch.tsx";
-import type { ZoteroRow } from "../lib/zoteroBatch.ts";
+import { desktopLibrary } from "../lib/desktopLibrary.ts";
+import { nothingWritten, type ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 import type { Translate } from "../i18n/index.ts";
@@ -64,7 +65,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     [error, fail] = useState(""),
     [busy, lock] = useState(false),
     [notice, notify] = useState("");
-  const call = (method: string, params = {}) => (window as any).adeptDesktop.library(projectId, method, params);
+  const call = (method: string, params = {}) => desktopLibrary(projectId, method, params);
   const connection = { channel, library };
   const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   function reset() {
@@ -499,13 +500,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
                     notify(t("common.saved") + " · " + (result.key || result.citeKey));
                   } catch (e) {
                     // A rejected precondition is definitive. A lost response is not.
-                    if (
-                      e instanceof Error &&
-                      /Zotero HTTP (401|403|412|429)\b|Zotero conflict|Citation changed|Zotero instance changed|Zotero citation revision already sent|Zotero citation send in progress/.test(
-                        e.message,
-                      )
-                    )
-                      clearPending();
+                    if (nothingWritten(e)) clearPending();
                     throw e;
                   } finally {
                     show(null);

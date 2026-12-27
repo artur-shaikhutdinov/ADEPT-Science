@@ -367,6 +367,12 @@ export type UnsafeStart = {
   executable: string;
 };
 
+/**
+ * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
+ * keeps only its message, so a failure goes as a value, with its code and details.
+ */
+export type DesktopAnswer<T = unknown> = { ok: true; result: T } | { ok: false; failure: Failure };
+
 export class ServiceError extends Error {
   readonly failure: Failure;
   constructor(code: FailureCode, message: string, details?: unknown) {
