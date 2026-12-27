@@ -1,6 +1,6 @@
 import { ZoteroBatch } from "./ZoteroBatch.tsx";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
-import { nothingWritten, type ZoteroRow } from "../lib/zoteroBatch.ts";
+import { inWords, nothingWritten, type ZoteroRow } from "../lib/zoteroBatch.ts";
 import { ZoteroMaterials } from "./ZoteroMaterials.tsx";
 import React, { useState } from "react";
 import type { Translate } from "../i18n/index.ts";
@@ -65,7 +65,10 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
     [error, fail] = useState(""),
     [busy, lock] = useState(false),
     [notice, notify] = useState("");
-  const call = (method: string, params = {}) => desktopLibrary(projectId, method, params);
+  const call = (method: string, params = {}) =>
+    desktopLibrary(projectId, method, params).catch(e => {
+      throw inWords(t, e);
+    });
   const connection = { channel, library };
   const names = (fields: string[]) => fields.map(field => citationField(t, field)).join(", ");
   function reset() {

@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { previewBatch, applyBatch, nothingWritten, type BatchItem } from "../apps/web/src/lib/zoteroBatch.ts";
+import fs from "node:fs";
+import { applyBatch, inWords, nothingWritten, previewBatch, type BatchItem } from "../apps/web/src/lib/zoteroBatch.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import type { FailureCode } from "../packages/contracts/src/index.ts";
 
 /** A failure of the host, as the window gets it. The window must not read the message. */
-const failure = (code: FailureCode, message = "Text") => new ClientRpcError({ version: 1, code, message });
+const failure = (code: FailureCode, message = "Text", details?: object) =>
+  new ClientRpcError({ version: 1, code, message, ...(details ? { details } : {}) });
 
 const entries = (): BatchItem[] =>
   ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD"].map((key, i) => ({
@@ -137,7 +139,41 @@ test("the code of a failure says whether a Zotero batch goes on, stops, or has t
     ["RECOVERY_REQUIRED", "receipt"],
   ];
   for (const [code, outcome] of outcomes) assert.equal(await after(failure(code)), outcome, code);
+  // The host has asked Zotero in vain. It has another code if Zotero may have got the write.
+  for (const sent of [true, false])
+    assert.equal(await after(failure("TRANSPORT_ERROR", "away", { zotero: "desktop", sent })), "stop");
+  const lost = failure("ATTEMPT_UNCERTAIN", "away", { zotero: "desktop", sent: true });
+  assert.equal(await after(lost), "receipt");
   // Neither the text of the host nor an error of another kind counts.
   assert.equal(await after(failure("SERVICE_ERROR", "Zotero conflict")), "receipt");
   assert.equal(await after(Error("Zotero HTTP 412")), "receipt");
+});
+
+test("the window says in its language that Zotero does not answer, and keeps the code and the details", () => {
+  const say = (locale: "en" | "ru", error: unknown) => {
+    const catalog = JSON.parse(fs.readFileSync(`apps/web/src/i18n/${locale}.json`, "utf8"));
+    return inWords(key => catalog[key], error);
+  };
+  const texts: [details: object, en: RegExp, ru: RegExp][] = [
+    [{ zotero: "desktop", sent: false }, /Start Zotero/, /Запустите Zotero/],
+    [{ zotero: "web", sent: false }, /internet connection/, /подключение к интернету/],
+    [{ zotero: "desktop", sent: true }, /did not answer in time/, /не ответил вовремя/],
+    [{ zotero: "web", sent: true }, /did not answer in time/, /не ответил вовремя/],
+  ];
+  for (const code of ["TRANSPORT_ERROR", "ATTEMPT_UNCERTAIN"] as const)
+    for (const [details, en, ru] of texts) {
+      const error = failure(code, "Zotero did not answer (ECONNRESET)", details);
+      for (const [locale, text] of [
+        ["en", en],
+        ["ru", ru],
+      ] as const) {
+        const said = say(locale, error);
+        assert.ok(said instanceof ClientRpcError);
+        assert.match(said.message, text);
+        assert.deepEqual(said.failure, { ...error.failure, message: said.message });
+      }
+    }
+  // The host itself is lost, or this is not about Zotero at all.
+  for (const other of [failure("TRANSPORT_ERROR"), failure("REVIEW_CONFLICT", "x", { version: 8 }), Error("x"), "x"])
+    assert.equal(say("ru", other), other);
 });

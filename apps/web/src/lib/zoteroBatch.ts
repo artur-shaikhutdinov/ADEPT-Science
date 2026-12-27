@@ -1,4 +1,5 @@
-import type { FailureCode } from "../../../../packages/contracts/src/browser.ts";
+import type { FailureCode, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
+import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
 
 export type ZoteroRow = {
@@ -29,14 +30,33 @@ const NOTHING_WRITTEN: ReadonlySet<FailureCode | undefined> = new Set<FailureCod
   "RESOURCE_LIMIT_EXCEEDED",
   "ATTEMPT_ACTIVE",
 ]);
-/** Whether a failed `sync.apply` has certainly written nothing. Otherwise only its receipt can tell. */
-export const nothingWritten = (e: unknown) => NOTHING_WRITTEN.has(codeOf(e));
+/** Which Zotero does not answer the host, if that is the failure. A lost host has the same code, but not these details. */
+function unreachable(e: unknown): ZoteroUnreachable | undefined {
+  const details = e instanceof ClientRpcError ? (e.failure.details as ZoteroUnreachable | undefined) : undefined;
+  return details?.zotero && details;
+}
+/**
+ * Whether a failed `sync.apply` has certainly written nothing. Otherwise only its receipt can tell. The host has another
+ * code than TRANSPORT_ERROR if Zotero did not answer the write itself.
+ */
+export const nothingWritten = (e: unknown) =>
+  NOTHING_WRITTEN.has(codeOf(e)) || (codeOf(e) === "TRANSPORT_ERROR" && !!unreachable(e));
 
-/** These would meet the next record too: the key does not allow it, or Zotero wants a pause. */
+/** These would meet the next record too: the key does not allow it, Zotero wants a pause, or it is not there. */
 const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
   "UNAUTHORIZED",
   "RESOURCE_LIMIT_EXCEEDED",
+  "TRANSPORT_ERROR",
 ]);
+
+/** The error with a message in the language of the window, if Zotero does not answer. Its code and details stay. */
+export function inWords(t: Translate, e: unknown): unknown {
+  const zotero = unreachable(e);
+  if (!zotero) return e;
+  const web = zotero.zotero === "web";
+  const text = zotero.sent ? "zotero.noAnswer" : web ? "zotero.webUnreachable" : "zotero.desktopUnreachable";
+  return new ClientRpcError({ ...(e as ClientRpcError).failure, message: t(text) });
+}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

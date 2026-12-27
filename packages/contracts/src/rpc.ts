@@ -154,7 +154,10 @@ export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly result?: ResultType<R>;
 };
 
-/** Codes that any method can fail with. `TRANSPORT_ERROR` comes from the client, not from the host. */
+/**
+ * Codes that any method can fail with. `TRANSPORT_ERROR` says that the host is lost or stopping. Only `zotero.*` has it for
+ * something else, and then with `ZoteroUnreachable` as `details`: the host is there, and Zotero does not answer.
+ */
 export const RPC_COMMON_ERRORS: readonly FailureCode[] = [
   "INVALID_REQUEST",
   "UNAUTHORIZED",
@@ -2715,8 +2718,8 @@ export const rpcMethods = {
   }),
   /**
    * Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. INVALID_REQUEST,
-   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written. After any other
-   * failure it may have been, so `zotero.sync.receipt` has to tell.
+   * REVIEW_CONFLICT, UNAUTHORIZED, RESOURCE_LIMIT_EXCEEDED and ATTEMPT_ACTIVE say that nothing was written, and so does
+   * TRANSPORT_ERROR with `ZoteroUnreachable`. After any other failure it may have been, so `zotero.sync.receipt` has to tell.
    */
   "zotero.sync.apply": returns<ZoteroSyncResult>()({
     localOnly: zoteroOnly,

@@ -368,6 +368,16 @@ export type UnsafeStart = {
 };
 
 /**
+ * `details` of a failure because Zotero gives no answer: not the Zotero of this computer, or not its web service. With
+ * TRANSPORT_ERROR it tells Zotero from the host. Without these details that code means that the host itself is lost.
+ */
+export type ZoteroUnreachable = {
+  zotero: "desktop" | "web";
+  /** False if there was no connection, so that Zotero cannot have got the request. */
+  sent: boolean;
+};
+
+/**
  * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
  * keeps only its message, so a failure goes as a value, with its code and details.
  */

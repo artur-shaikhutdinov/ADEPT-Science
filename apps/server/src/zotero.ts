@@ -13,7 +13,13 @@ import { randomInt, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { KeychainBackend } from "../../../packages/harness/src/keychain.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
-import { canonical, digest, ServiceError, type FailureCode } from "../../../packages/contracts/src/index.ts";
+import {
+  canonical,
+  digest,
+  ServiceError,
+  type FailureCode,
+  type ZoteroUnreachable,
+} from "../../../packages/contracts/src/index.ts";
 import { sourceInput, logical } from "../../../packages/contracts/src/paper.ts";
 import {
   citationPreview,
@@ -68,6 +74,40 @@ const HTTP_FAILURES: Partial<Record<number, FailureCode>> = {
 };
 /** If the request that writes fails with one of these, Zotero has refused it. After any other error it may have written. */
 const REFUSED: ReadonlySet<FailureCode | undefined> = new Set(Object.values(HTTP_FAILURES));
+/** The errors behind a failed `fetch`. `localhost` can have two addresses, and then there is one for each. */
+function causesOf(error: unknown): NodeJS.ErrnoException[] {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (cause instanceof AggregateError) return cause.errors;
+  return cause instanceof Error ? [cause] : [];
+}
+/** Whether there was no connection at all, so that nothing of the request can have left this computer. */
+function neverSent(error: unknown) {
+  const causes = causesOf(error);
+  return (
+    causes.length > 0 &&
+    causes.every(
+      ({ code, syscall }) => syscall === "connect" || syscall === "getaddrinfo" || code === "UND_ERR_CONNECT_TIMEOUT",
+    )
+  );
+}
+/**
+ * The error for a request to Zotero without an answer, or with one that ends early. Any other error stays as it is, also
+ * an answer that Zotero should not give: Zotero is there then.
+ */
+function noAnswer(base: string, error: unknown) {
+  const late = error instanceof DOMException && error.name === "TimeoutError";
+  const code = late ? error.name : causesOf(error).find(cause => cause.code)?.code;
+  if (!code) return error;
+  const sent = !neverSent(error);
+  const desktop = base === local;
+  const problem = sent ? "did not answer" : desktop ? "is not running or cannot be reached" : "cannot be reached";
+  const details: ZoteroUnreachable = { zotero: desktop ? "desktop" : "web", sent };
+  const name = desktop ? "Zotero Desktop" : "The Zotero web service";
+  return new ServiceError("TRANSPORT_ERROR", `${name} ${problem} (${code})`, details);
+}
+/** Whether Zotero cannot have got the request that failed with `error`. */
+const notSent = (error: ServiceError) =>
+  error.failure.code === "TRANSPORT_ERROR" && !(error.failure.details as ZoteroUnreachable).sent;
 const keySchema = z.string().regex(/^[A-Za-z0-9]{16,128}$/);
 export class Zotero {
   private plans = new Map<string, Plan>();
@@ -142,8 +182,7 @@ export class Zotero {
     const { base, headers, server } = await this.access(connection);
     if (server !== probe.server) throw new ServiceError("REVIEW_CONFLICT", "Zotero instance changed");
     const route = connection.library + (probe.collection ? "/collections/" : "/items/") + key;
-    const res = await this.request(base, route, headers);
-    const remote = await res.json();
+    const remote = await this.json(base, route, headers);
     if (
       remote.key !== key ||
       !Number.isSafeInteger(remote.version) ||
@@ -300,7 +339,7 @@ export class Zotero {
     body?: unknown,
   ) {
     if (Date.now() < (this.backoff.get(base) ?? 0)) throw new ServiceError("RESOURCE_LIMIT_EXCEEDED", "Zotero Backoff");
-    const res = await this.http(base + route, {
+    const res = await this.fetch(base, base + route, {
       method,
       redirect: "error",
       signal: AbortSignal.timeout(route === "local/authorize" ? 90000 : 15000),
@@ -320,6 +359,19 @@ export class Zotero {
     if (!res.ok) throw new ServiceError(HTTP_FAILURES[res.status] ?? "SERVICE_ERROR", "Zotero HTTP " + res.status);
     return res;
   }
+  /** Every request goes through here, so that each one without an answer fails in the same way. */
+  private fetch(base: string, url: string | URL, init: RequestInit) {
+    return this.http(url, init).catch(error => {
+      throw noAnswer(base, error);
+    });
+  }
+  /** The JSON that Zotero answers. */
+  private async json(...request: Parameters<Zotero["request"]>) {
+    const res = await this.request(...request);
+    return res.json().catch(error => {
+      throw noAnswer(request[0], error);
+    });
+  }
   async status() {
     const r = await this.request(local, "");
     const server = r.headers.get("Zotero-Server-ID");
@@ -329,10 +381,7 @@ export class Zotero {
   }
   async connect(key: string) {
     const secret = keySchema.parse(key);
-    const r = await this.request(cloud, "keys/current", {
-      "Zotero-API-Key": secret,
-    });
-    const { userID, access } = await r.json();
+    const { userID, access } = await this.json(cloud, "keys/current", { "Zotero-API-Key": secret });
     this.keys.set("WEB", secret);
     return { userID, access };
   }
@@ -351,8 +400,7 @@ export class Zotero {
       const id = "DESKTOP_" + digest(server);
       let key = this.keys.get(id);
       if (!key) {
-        const r = await this.request(local, "local/authorize", headers, "POST", { appName: "ADEPT Science" });
-        const authorization = await r.json();
+        const authorization = await this.json(local, "local/authorize", headers, "POST", { appName: "ADEPT Science" });
         key = keySchema.parse(authorization.key);
         if (authorization.remember === true) this.keys.set(id, key);
       }
@@ -390,7 +438,7 @@ export class Zotero {
         .max(1000000)
         .parse(p.start ?? 0);
       const route = connection.library + "/items/" + parent + "/children?itemType=" + kind + "&limit=50&start=" + start;
-      const children: ZoteroObject[] = await (await this.request(base, route, headers)).json();
+      const children: ZoteroObject[] = await this.json(base, route, headers);
       return {
         items: children
           .filter(
@@ -418,9 +466,11 @@ export class Zotero {
         a.data.contentType === "application/pdf" &&
         (a.data.linkMode === "imported_file" || a.data.linkMode === "imported_url");
       if (method === "zotero.pdf.list") {
-        const children: ZoteroObject[] = await (
-          await this.request(base, items + parent + "/children?itemType=attachment&limit=100", headers)
-        ).json();
+        const children: ZoteroObject[] = await this.json(
+          base,
+          items + parent + "/children?itemType=attachment&limit=100",
+          headers,
+        );
         return children.filter(isPdf).map(a => ({
           key: a.key,
           version: a.version,
@@ -438,7 +488,7 @@ export class Zotero {
       if (paperRpc(project, "citation.get", { citationId: ref.citationId }).revision !== ref.expectedRevision)
         throw new ServiceError("REVIEW_CONFLICT", "Citation changed");
       const verify = async () => {
-        const item: ZoteroObject = await (await this.request(base, items + key, headers)).json();
+        const item: ZoteroObject = await this.json(base, items + key, headers);
         if (!isPdf(item) || item.key !== key || item.version !== p.version || !Number.isSafeInteger(item.version))
           throw new ServiceError("REVIEW_CONFLICT", "Zotero attachment changed");
       };
@@ -461,7 +511,7 @@ export class Zotero {
         stream = createReadStream(file);
       } else {
         const signal = AbortSignal.timeout(180000);
-        let response = await this.http(base + items + key + "/file", {
+        let response = await this.fetch(base, base + items + key + "/file", {
           headers: { ...headers, "Zotero-API-Version": "3" },
           redirect: "manual",
           signal,
@@ -476,24 +526,32 @@ export class Zotero {
             !/^(?:[a-z0-9-]+\.)*(?:amazonaws\.com|zotero\.org)$/.test(target.hostname)
           )
             throw Error("Unexpected Zotero download host");
-          response = await this.http(target, { redirect: "error", signal });
+          response = await this.fetch(base, target, { redirect: "error", signal });
         }
         if (!response.ok || !response.body) throw Error("PDF download failed");
         stream = response.body as unknown as AsyncIterable<Uint8Array>;
       }
       async function* checked() {
-        yield* stream;
+        try {
+          yield* stream;
+        } catch (error) {
+          throw noAnswer(base, error);
+        }
         await verify();
       }
       return importPdf(project, checked(), ref, requestId);
     }
     if (method === "zotero.changes") {
-      const result = await this.changes.scan(
-        syncScope(project.projectId, connection, server),
-        { start: p.start, rescan: p.rescan },
-        route => this.request(base, connection.library + route, headers),
-        key => this.linked(project, connection, server, key).citationId,
-      );
+      const result = await this.changes
+        .scan(
+          syncScope(project.projectId, connection, server),
+          { start: p.start, rescan: p.rescan },
+          route => this.request(base, connection.library + route, headers),
+          key => this.linked(project, connection, server, key).citationId,
+        )
+        .catch(error => {
+          throw noAnswer(base, error);
+        });
       return { ...result, items: result.items.map(item => ({ ...item, server })) };
     }
     if (method === "zotero.search" || method === "zotero.collections") {
@@ -508,13 +566,11 @@ export class Zotero {
         .max(10000000)
         .parse(p.start ?? 0);
       const route = method === "zotero.search" ? "/items/top" : "/collections";
-      const items: ZoteroObject[] = await (
-        await this.request(
-          base,
-          connection.library + route + "?limit=50&start=" + start + "&q=" + encodeURIComponent(q),
-          headers,
-        )
-      ).json();
+      const items: ZoteroObject[] = await this.json(
+        base,
+        connection.library + route + "?limit=50&start=" + start + "&q=" + encodeURIComponent(q),
+        headers,
+      );
       return items.map(item => ({
         key: item.key,
         version: item.version,
@@ -529,7 +585,7 @@ export class Zotero {
     const { key, direction } = input;
     const collection = "kind" in input && input.kind === "collection";
     const route = collection ? "/collections/" : "/items/";
-    const item = key ? await (await this.request(base, connection.library + route + key, headers)).json() : null;
+    const item = key ? await this.json(base, connection.library + route + key, headers) : null;
     if (key && (!item?.data || !Number.isSafeInteger(item.version) || (item.key && item.key !== key)))
       throw Error("Invalid Zotero object");
     const remote = item?.data;
@@ -695,7 +751,7 @@ export class Zotero {
     if (server !== plan.server) throw new ServiceError("REVIEW_CONFLICT", "Zotero instance changed");
     const route = connection.library + (collection ? "/collections" : "/items");
     if (direction === "import") {
-      const remote = await (await this.request(base, route + "/" + key, headers)).json();
+      const remote = await this.json(base, route + "/" + key, headers);
       if (remote.version !== plan.version) throw new ServiceError("REVIEW_CONFLICT", "Zotero conflict");
       if ("parent" in plan.input) {
         if (remote.key !== key || canonical(materialChange(plan.input, remote.data)) !== canonical(plan.change))
@@ -765,18 +821,13 @@ export class Zotero {
         const version = res.headers.get("Last-Modified-Version");
         return { key, version: version === null ? null : z.string().regex(/^\d+$/).parse(version) };
       }
-      const result = await (
-        await this.request(
-          base,
-          route,
-          {
-            ...headers,
-            "Zotero-Write-Token": digest(project.projectId + requestId).slice(0, 32),
-          },
-          "POST",
-          [{ ...wire, key: remoteKey, version: 0 }],
-        )
-      ).json();
+      const result = await this.json(
+        base,
+        route,
+        { ...headers, "Zotero-Write-Token": digest(project.projectId + requestId).slice(0, 32) },
+        "POST",
+        [{ ...wire, key: remoteKey, version: 0 }],
+      );
       const created = result.successful?.[0];
       if (result.failed?.[0]) throw new ServiceError("INVALID_REQUEST", "Zotero rejected creation");
       if (!created || created.key !== remoteKey) throw Error("Zotero did not confirm creation");
@@ -785,11 +836,13 @@ export class Zotero {
         version: z.number().int().nonnegative().parse(created.version),
       };
     } catch (error) {
-      if (error instanceof ServiceError && REFUSED.has(error.failure.code)) {
+      const failure = error instanceof ServiceError ? error : undefined;
+      if (failure && (REFUSED.has(failure.failure.code) || notSent(failure))) {
         this.receipts.prepare("DELETE FROM sync_patch_checks WHERE operation=?").run(operation);
-        throw error;
+        throw failure;
       }
-      throw new ServiceError("ATTEMPT_UNCERTAIN", error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      throw new ServiceError("ATTEMPT_UNCERTAIN", message, failure?.failure.details);
     }
   }
 }
