@@ -3,15 +3,11 @@ import { artifact } from "./components/DataTableViewer/Workbench.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
-  type HarnessDiagnosticRecord,
   type HarnessModelsResult,
   type HarnessProfile,
-  type HostConfig,
-  type HostConfigPatch,
   type HostConfigProblem,
   type HostRecentProject,
   type HostRestoreReport,
-  type KeychainStatus,
   type PermissionMode,
   type ProposedPlan,
   type SampleKind,
@@ -57,7 +53,7 @@ import { RightInspector, type InspectorTab } from "./components/RightInspector.t
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
-import { SettingsView, type HarnessProbeSummary } from "./components/SettingsView.tsx";
+import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
@@ -69,7 +65,6 @@ import { useTranslate } from "./hooks/useTranslate.ts";
 import { readSaved } from "./lib/readSaved.ts";
 import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
-import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
 import { createDecisionCommands } from "./lib/decisionCommands.ts";
@@ -77,8 +72,9 @@ import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/d
 import { layoutOf } from "./lib/layout.ts";
 import { createNeedsYouCommands } from "./lib/needsYouCommands.ts";
 import { createNavigationCommands } from "./lib/navigationCommands.ts";
+import { createAgentCommands } from "./lib/agentCommands.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
-import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
+import { HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
 import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
@@ -134,7 +130,6 @@ function AppInner() {
       return null;
     }
   });
-  const [answers] = React.useState(() => new AnswerOrder());
   const activeProjectId = useProjectData(s => s.activeProjectId);
   const projectData = useProjectData(openData);
   const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } = projectData;
@@ -247,20 +242,6 @@ function AppInner() {
 
   const composer = useComposer(activeProjectId, activeThreadId);
 
-  /** Unless newer settings are applied already. `connection`: the one they were asked for on, if a wait came after. */
-  const applyHostConfig = React.useCallback(
-    (cfg: HostConfig, connection?: number) => {
-      if (!hostOrder.takesConfig(cfg, connection)) return;
-      setAgents({
-        hostConfig: cfg,
-        reviewerModelPin: cfg.reviewerModelPin ?? "",
-        ...(cfg.reviewerHarness ? { reviewerHarness: cfg.reviewerHarness } : {}),
-      });
-      composer.applySettings(cfg);
-    },
-    [hostOrder],
-  );
-
   useLayer({
     id: "overlay-left-rail",
     active: viewMode === "workspace" && leftRailOpen && leftIsOverlay,
@@ -297,52 +278,15 @@ function AppInner() {
   const [registry] = React.useState(() => new ThreadSessionRegistry());
   const showTurns = React.useCallback(() => setActiveTurnsByThread(registry.snapshotActiveTurns()), [registry]);
   const [chats] = React.useState(() => createChats({ dispatch, t, registry, agentName, showTurns }));
-  const loadAgents = React.useCallback(
-    async (client: HostCommand["client"]) => {
-      const asked = answers.ask();
-      const { profiles } = await client.request("harness.catalog.list");
-      if (!answers.takes("agents", asked)) return;
-      setAgents({ harnesses: profiles });
-    },
-    [answers],
-  );
-  const loadKeychain = React.useCallback(
-    async (client: WsTransportClient) => {
-      const asked = answers.ask();
-      const status = await client.request("keychain.status");
-      if (answers.takes("keychain", asked)) setAgents({ keychainStatus: status });
-    },
-    [answers],
-  );
-  /** After the user has saved or deleted a key. */
-  const showKeychain = React.useCallback(
-    (status: KeychainStatus) => {
-      answers.changed("keychain");
-      setAgents({ keychainStatus: status });
-    },
-    [answers],
-  );
-  const loadDiagnostics = React.useCallback(
-    async (client: WsTransportClient) => {
-      const asked = answers.ask();
-      const { diagnostics } = await client.request("harness.diagnostics.list");
-      setAgents(({ diagnosticsByProfile: shown }) => ({
-        diagnosticsByProfile: Object.fromEntries(
-          answers.merge("diagnostic", asked, Object.entries(shown), Object.entries(diagnostics)),
-        ),
-      }));
-    },
-    [answers],
-  );
-  /** After a check of this agent has ended. */
-  const showDiagnostic = React.useCallback(
-    (profileId: string, diagnostic: HarnessDiagnosticRecord) => {
-      answers.changed(`diagnostic/${profileId}`);
-      setAgents(({ diagnosticsByProfile: shown }) => ({
-        diagnosticsByProfile: { ...shown, [profileId]: diagnostic },
-      }));
-    },
-    [answers],
+  const [agents] = React.useState(() =>
+    createAgentCommands({
+      dispatch,
+      dispatchHost,
+      client: () => clientRef.current,
+      t,
+      hostOrder,
+      configChanged: composer.applySettings,
+    }),
   );
 
   React.useEffect(() => {
@@ -707,7 +651,7 @@ function AppInner() {
           inbox: state => {
             if (hostOrder.takesInbox(state)) setInbox(state.items);
           },
-          settings: applyHostConfig,
+          settings: agents.applyConfig,
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
             void refreshProjectState(pid);
@@ -734,44 +678,19 @@ function AppInner() {
               .request("host.config.subscribe")
               .then(sub => {
                 // Now, not after the slower answers: until then the composer does not know the ceiling.
-                applyHostConfig(sub.config, connection);
+                agents.applyConfig(sub.config, connection);
                 return sub;
               })
               .catch(() => null),
-            loadAgents(client),
-            loadKeychain(client).catch(() => {}),
-            loadDiagnostics(client).catch(() => {}),
+            agents.loadAgents(client),
+            agents.loadKeychain(client).catch(() => {}),
+            agents.loadDiagnostics(client).catch(() => {}),
           ]);
           if (!mounted) return;
           if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);
-          const profs = useAgents.getState().harnesses;
+          await agents.takeFirstSettings(client, cfgSub, connection);
 
-          setAgents({ hostConfigProblem: cfgSub?.configProblem ?? null });
-
-          // Idempotent one-time migration of legacy localStorage reviewer/language prefs to HostConfig
-          if (cfgSub?.config) {
-            if (!cfgSub.config.meta.migratedFromLocalStorageAt) {
-              try {
-                const legacyRev = window.localStorage.getItem("adept.reviewerHarness");
-                const legacyPin = window.localStorage.getItem("adept.reviewerModelPin");
-                if (legacyRev || legacyPin) {
-                  const { config } = await client.request("host.config.migrateLocalStorage", {
-                    ...(legacyRev ? { reviewerHarness: legacyRev } : {}),
-                    ...(legacyPin !== null ? { reviewerModelPin: legacyPin || null } : {}),
-                  });
-                  applyHostConfig(config, connection);
-                }
-                window.localStorage.removeItem("adept.reviewerHarness");
-                window.localStorage.removeItem("adept.reviewerModelPin");
-              } catch {}
-            }
-          } else if (profs.length > 1) {
-            setAgents(({ reviewerHarness: id }) => ({
-              reviewerHarness: profs.some(p => p.id === id) ? id : profs[1].id,
-            }));
-          }
-
-          composer.keepKnownAgent(profs);
+          composer.keepKnownAgent(useAgents.getState().harnesses);
           setNotebook(nb ?? []);
 
           let targetProjectId = openProjectId();
@@ -832,34 +751,6 @@ function AppInner() {
       { profileId: reviewerHarness, model: reviewerModelPin },
     );
 
-  const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
-    const load = async ({ send }: HostCommand) => {
-      setAgents({ loadingProfileId: profileId });
-      const res = await send("harness.models.list", { profileId, refresh });
-      if ("profileId" in res)
-        setAgents(({ modelsByProfile: shown }) => ({ modelsByProfile: { ...shown, [res.profileId]: res } }));
-    };
-    void dispatchHost(load, {
-      error: err => {
-        const msg = (err as Error)?.message || "Model discovery failed";
-        setAgents(({ modelsByProfile: shown }) => ({
-          modelsByProfile: {
-            ...shown,
-            [profileId]: {
-              ...(shown[profileId] ?? {
-                profileId,
-                models: [{ id: "", label: `${agentName(profileId)} Default`, isDefault: true }],
-              }),
-              status: "timeout",
-              message: msg,
-            },
-          },
-        }));
-        return null;
-      },
-    }).finally(() => setAgents(({ loadingProfileId: id }) => ({ loadingProfileId: id === profileId ? null : id })));
-  }, []);
-
   const turns = turnCommands(
     {
       dispatch,
@@ -867,7 +758,7 @@ function AppInner() {
       chats,
       showTurns,
       t,
-      loadModels: handleLoadModels,
+      loadModels: agents.loadModels,
       refreshResults: refreshProjectState,
       refreshInbox,
     },
@@ -1018,154 +909,20 @@ function AppInner() {
       setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
     });
 
-  const handleProbeHarnesses = React.useCallback(() => {
-    void dispatchHost(async ({ send }) => {
-      const res = await send("harness.profile.probe", { checkVersion: false });
-      const map: Record<string, HarnessProbeSummary> = {};
-      for (const r of "results" in res ? res.results : []) {
-        map[r.profileId] = {
-          cliStatus: r.cliStatus,
-          authStatus: r.authStatus,
-          activeSource: r.activeSource,
-          cliVersion: r.cliVersion ?? null,
-          credentialGrant: r.credentialGrant,
-        };
-      }
-      setAgents({ probeMap: map });
-    }, quiet);
-  }, []);
-
   // The approvals are shown as the host judges them, so it is asked again when an agent or an approval changes.
   const agentsWithKeys = harnesses.some(h => !h.builtin && h.envRefs.length > 0);
   const grants = hostConfig?.profileCredentialGrants;
   React.useEffect(() => {
     if (viewMode === "settings" && settingsTab === "credentials" && connection === "connected" && agentsWithKeys) {
-      handleProbeHarnesses();
+      agents.probe();
     }
-  }, [viewMode, settingsTab, connection, agentsWithKeys, harnesses, grants, handleProbeHarnesses]);
-
-  const handleRefreshKeychain = React.useCallback(() => {
-    if (clientRef.current) void loadKeychain(clientRef.current).catch(() => {});
-  }, [loadKeychain]);
-
-  const handleRefreshDiagnostics = React.useCallback(() => {
-    if (clientRef.current) void loadDiagnostics(clientRef.current).catch(() => {});
-  }, [loadDiagnostics]);
-
-  const handleUpdateHostConfig = React.useCallback(
-    async (patch: HostConfigPatch) => {
-      const client = clientRef.current;
-      if (!client) return;
-      const rev = useAgents.getState().hostConfig?.meta.revision;
-      const updated = await client.request("host.config.update", {
-        patch,
-        ...(typeof rev === "number" ? { expectedRevision: rev } : {}),
-      });
-      applyHostConfig(updated);
-    },
-    [applyHostConfig],
-  );
-
-  const handleUpdateSecurityPolicy = React.useCallback(
-    async (patch: HostConfigPatch) => {
-      if (!window.adeptDesktop?.updateSecurityPolicy) {
-        throw new Error("Security policy elevation requires Desktop IPC or local CLI.");
-      }
-      const rev = useAgents.getState().hostConfig?.meta.revision;
-      // This goes over the connection of the main process, so the answer can come after this window has reconnected.
-      const { connection } = hostOrder;
-      const updated = (await window.adeptDesktop.updateSecurityPolicy(patch, rev)) as HostConfig;
-      applyHostConfig(updated, connection);
-    },
-    [applyHostConfig, hostOrder],
-  );
-
-  const handleSetSecret = React.useCallback(
-    async (envRef: string, value: string) => {
-      if (!window.adeptDesktop?.setSecret) {
-        throw new Error("Secret writes require Desktop IPC or local CLI.");
-      }
-      const res = await window.adeptDesktop.setSecret(envRef, value);
-      if (res?.status) showKeychain(res.status);
-      else handleRefreshKeychain();
-      handleProbeHarnesses();
-      handleRefreshDiagnostics();
-      return res;
-    },
-    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain, showKeychain],
-  );
-
-  const handleDeleteSecret = React.useCallback(
-    async (envRef: string) => {
-      if (!window.adeptDesktop?.deleteSecret) {
-        throw new Error("Secret deletion requires Desktop IPC or local CLI.");
-      }
-      const res = await window.adeptDesktop.deleteSecret(envRef);
-      if (res?.status) showKeychain(res.status);
-      else handleRefreshKeychain();
-      handleProbeHarnesses();
-      handleRefreshDiagnostics();
-      return res;
-    },
-    [handleProbeHarnesses, handleRefreshDiagnostics, handleRefreshKeychain, showKeychain],
-  );
-
-  const handleRunConformance = React.useCallback(
-    (profileId: string) => {
-      const check = async ({ send }: HostCommand) => {
-        setAgents(({ conformanceErrorByProfile: { [profileId]: _, ...others } }) => ({
-          runningDiagnosticId: profileId,
-          conformanceErrorByProfile: others,
-        }));
-        showDiagnostic(profileId, (await send("harness.conformance.run", { profileId })).diagnostic);
-      };
-      const error = (err: unknown) => {
-        const msg = (err as Error).message;
-        setAgents(({ conformanceErrorByProfile: shown }) => ({
-          conformanceErrorByProfile: { ...shown, [profileId]: msg },
-        }));
-        return msg;
-      };
-      void dispatchHost(check, { error }).finally(() =>
-        setAgents(({ runningDiagnosticId: id }) => ({ runningDiagnosticId: id === profileId ? null : id })),
-      );
-    },
-    [dispatchHost, showDiagnostic],
-  );
+  }, [viewMode, settingsTab, connection, agentsWithKeys, harnesses, grants, agents]);
 
   React.useEffect(() => {
     if (viewMode === "settings" && connection === "connected") {
-      handleRefreshDiagnostics();
+      agents.refreshDiagnostics();
     }
-  }, [viewMode, connection, handleRefreshDiagnostics]);
-
-  const handleRunLiveProbe = React.useCallback(
-    (profileId: string) => {
-      const probe = async ({ send }: Command) => {
-        setAgents({ runningDiagnosticId: profileId });
-        const res = await send("harness.live.probe", { profileId });
-        if (res.diagnostic) showDiagnostic(profileId, res.diagnostic);
-      };
-      const error = (err: unknown) => {
-        // A probe without an answer is recorded too.
-        handleRefreshDiagnostics();
-        return startError(t, err);
-      };
-      void dispatch(probe, { error }).finally(() =>
-        setAgents(({ runningDiagnosticId: id }) => ({ runningDiagnosticId: id === profileId ? null : id })),
-      );
-    },
-    [dispatch, handleRefreshDiagnostics, showDiagnostic, t],
-  );
-
-  const handleResetModelHealth = React.useCallback(
-    (profileId: string) =>
-      void dispatchHost(async ({ send }) => {
-        await send("harness.models.resetHealth", { profileId });
-        handleLoadModels(profileId, true);
-      }),
-    [dispatchHost, handleLoadModels],
-  );
+  }, [viewMode, connection, agents]);
 
   /**
    * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
@@ -1423,28 +1180,28 @@ function AppInner() {
           onBack={() => setViewMode("workspace")}
           onSetLocale={loc => {
             setLocale(loc);
-            void handleUpdateHostConfig({ languages: { ui: loc } }).catch(() => {});
+            void agents.updateConfig({ languages: { ui: loc } }).catch(() => {});
           }}
           onSetAgentLang={loc => {
             setAgentLang(loc);
-            void handleUpdateHostConfig({ languages: { agent: loc } }).catch(() => {});
+            void agents.updateConfig({ languages: { agent: loc } }).catch(() => {});
           }}
           onSetManuscriptLang={loc => {
             setManuscriptLang(loc);
-            void handleUpdateHostConfig({ languages: { manuscript: loc } }).catch(() => {});
+            void agents.updateConfig({ languages: { manuscript: loc } }).catch(() => {});
           }}
           onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
           approvalNotices={noticeSwitch}
-          onProbeHarnesses={handleProbeHarnesses}
-          onLoadModels={id => handleLoadModels(id, true)}
-          onResetModelHealth={handleResetModelHealth}
-          onRunConformance={handleRunConformance}
-          onRunLiveProbe={handleRunLiveProbe}
-          onUpdateHostConfig={handleUpdateHostConfig}
-          onUpdateSecurityPolicy={handleUpdateSecurityPolicy}
-          onSetSecret={handleSetSecret}
-          onDeleteSecret={handleDeleteSecret}
-          onRefreshKeychain={handleRefreshKeychain}
+          onProbeHarnesses={agents.probe}
+          onLoadModels={id => agents.loadModels(id, true)}
+          onResetModelHealth={agents.resetModelHealth}
+          onRunConformance={agents.runConformance}
+          onRunLiveProbe={agents.runLiveProbe}
+          onUpdateHostConfig={agents.updateConfig}
+          onUpdateSecurityPolicy={agents.updateSecurityPolicy}
+          onSetSecret={agents.setSecret}
+          onDeleteSecret={agents.deleteSecret}
+          onRefreshKeychain={agents.refreshKeychain}
           onOpenCustomAcpModal={() => {
             setAgents({ editingAcpProfile: null });
             setCustomAcpModalOpen(true);
@@ -1453,23 +1210,15 @@ function AppInner() {
             setAgents({ editingAcpProfile: prof });
             setCustomAcpModalOpen(true);
           }}
-          // The host tells every window the new settings, this one too.
-          onRevokeGrant={profileId =>
-            void dispatchHost(({ send }) => send("harness.profile.revokeGrant", { profileId }))
-          }
-          onRemoveCustomAcp={profileId =>
-            void dispatchHost(async ({ client, send }) => {
-              await send("harness.profile.remove", { profileId });
-              await loadAgents(client);
-            })
-          }
+          onRevokeGrant={agents.revokeGrant}
+          onRemoveCustomAcp={agents.removeCustom}
           onSelectReviewerHarness={id => {
             setAgents({ reviewerHarness: id });
-            void handleUpdateHostConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
+            void agents.updateConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
           }}
           onChangeReviewerModelPin={pin => {
             setAgents({ reviewerModelPin: pin });
-            void handleUpdateHostConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
+            void agents.updateConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
           }}
           onResetPanelSizes={resetAllPanels}
         />
@@ -1777,7 +1526,7 @@ function AppInner() {
                   onOpenRecent={entry => void handleOpenRecent(entry)}
                   onCreateThread={handleCreateThread}
                   onOpenSampleProject={() => void handleOpenOscillatorSample()}
-                  onLoadModels={handleLoadModels}
+                  onLoadModels={agents.loadModels}
                   onSelectModel={composer.selectModel}
                   onSelectReviewerHarness={id => setAgents({ reviewerHarness: id })}
                   onChangeReasoning={composer.changeReasoning}
@@ -1990,13 +1739,13 @@ function AppInner() {
         busy={busy}
         onChangeReviewerHarness={id => {
           setAgents({ reviewerHarness: id });
-          void handleUpdateHostConfig({ reviewerHarness: id }).catch(() => {});
+          void agents.updateConfig({ reviewerHarness: id }).catch(() => {});
         }}
         onChangeReviewerModelPin={pin => {
           setAgents({ reviewerModelPin: pin });
-          void handleUpdateHostConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
+          void agents.updateConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
         }}
-        onLoadModels={id => handleLoadModels(id, false)}
+        onLoadModels={id => agents.loadModels(id, false)}
         onConfirm={() => void confirmReview()}
         onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
@@ -2016,21 +1765,7 @@ function AppInner() {
           setCustomAcpModalOpen(false);
           setAgents({ editingAcpProfile: null });
         }}
-        onSubmit={async profile => {
-          const client = clientRef.current;
-          if (!client) return;
-          await client.request("harness.profile.register", {
-            profile: {
-              ...profile,
-              transport: "acp",
-              builtin: false,
-              envRefs: [],
-              tier: "experimental",
-            },
-          });
-          await loadAgents(client);
-          setAgents({ editingAcpProfile: null });
-        }}
+        onSubmit={agents.registerCustom}
       />
     </div>
   );
