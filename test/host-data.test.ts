@@ -103,6 +103,16 @@ test("only the local client may name a path of this computer, and the project is
     "EXTERNAL_DATA_MISSING",
     "Relink dataset",
   ]);
+  const other = path.join(base, "other.csv");
+  fs.writeFileSync(other, CSV);
+  assert.deepEqual(await ipc.refused("dataset.relink", { source: external, file: other }), [
+    "INVALID_REQUEST",
+    "Cannot relink",
+  ]);
+  assert.deepEqual(await ipc.refused("dataset.relink", { source: packaged, file: other }), [
+    "INVALID_REQUEST",
+    "Cannot relink",
+  ]);
   assert.equal(await ipc.call("dataset.relink", { source: external, file }), true);
   for (const { call } of [ipc, ws]) assert.deepEqual(await call("dataset.verify", { source: external }), { ok: true });
   await ipc.call("data.export", { source: packaged, dest, rawBytes: true });
