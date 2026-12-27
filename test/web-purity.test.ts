@@ -33,8 +33,10 @@ test("apps/web has zero Node, Electron, storage, execution, harness, or server i
   }
 });
 
-test("packages/contracts/src/browser.ts and all it imports are 100% browser-safe with zero node: imports", () => {
-  for (const file of withImports(path.resolve("packages/contracts/src/browser.ts"))) {
-    assert.deepEqual(nodeImports(file), [], path.relative(process.cwd(), file));
+test("browser.ts and rpc.ts in packages/contracts and all they import are 100% browser-safe with zero node: imports", () => {
+  for (const entry of ["browser.ts", "rpc.ts"]) {
+    for (const file of withImports(path.resolve("packages/contracts/src", entry))) {
+      assert.deepEqual(nodeImports(file), [], path.relative(process.cwd(), file));
+    }
   }
 });
