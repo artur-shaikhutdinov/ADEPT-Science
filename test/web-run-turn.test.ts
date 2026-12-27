@@ -222,6 +222,19 @@ test("an empty error is none, and a model that is not found asks for the models"
   assert.deepEqual(w.calls, ["models codex", "results A", "inbox"]);
 });
 
+test("a turn is over here as soon as its answer is shown, so that a plan can be approved at once", async () => {
+  const results = Promise.withResolvers<void>();
+  const w = await turn({ request: { mode: "plan" }, results: () => results.promise });
+  const plan = { planId: "p", title: "Steps", status: "pending" };
+  (await w.send()).ok({ outcome: "completed", text: "1. First", proposedPlan: plan });
+  await settled();
+  assert.deepEqual([w.answer()?.kind, w.calls.at(-1)], ["plan", "results A"], "they are still being read");
+  assert.equal(w.registry.getActiveTurn("A", CHAT), undefined);
+  assert.deepEqual(w.shown.at(-1), []);
+  results.resolve();
+  await w.done;
+});
+
 test("a plan takes the place of the answer and keeps the text of the agent", async () => {
   const w = await turn();
   const proposedPlan = { planId: "p", title: "Steps" };
