@@ -1,5 +1,5 @@
 // An agent that is started again within a session gets its keys only if they are still approved, for the program that is
-// there now. Revoking the approval does not end an agent that runs.
+// there now. One that was switched off in the settings is not started again at all. Neither ends an agent that runs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -85,6 +85,7 @@ async function setup(t: TestContext, transport: HarnessTransportKind = "acp") {
     config.profileCredentialGrants = { [ID]: { envRefs: [KEY], executableDigest, argumentsDigest, grantedAt: "x" } };
   };
   const revoke = () => (config.profileCredentialGrants = {});
+  const switchTo = (enabled: boolean) => (config.profileModelDefaults = { [ID]: { defaultModel: null, enabled } });
   approve();
   const env: NodeJS.ProcessEnv = { ...process.env, [KEY]: "first-key-11111" };
   const project = new Project(path.join(base, "proj"));
@@ -94,7 +95,8 @@ async function setup(t: TestContext, transport: HarnessTransportKind = "acp") {
     project,
     { get: (id: string) => (id === ID ? profile : undefined), list: () => [profile] } as unknown as ProfileStore,
     { homeDir: base, env },
-    { modelHealth, getPolicy: () => config },
+    // Each time as it is now, as from the host: what the session has read at its start does not change.
+    { modelHealth, getPolicy: () => ({ ...config }) },
   );
   manager.onEvent(ev => events.push(ev));
   t.after(async () => {
@@ -128,6 +130,7 @@ async function setup(t: TestContext, transport: HarnessTransportKind = "acp") {
     sessionId,
     approve,
     revoke,
+    switchTo,
     send,
     /** The key of each process, in the order of the starts. */
     starts: () => fs.readFileSync(path.join(base, "starts"), "utf8").trim().split("\n"),
@@ -174,6 +177,65 @@ for (const [what, change, reason] of REFUSALS) {
     assert.doesNotMatch(s.records(), /first-key-11111/);
   });
 }
+
+test("an agent that is switched off is not started again for another model, and the session goes on once it is on", async t => {
+  const s = await setup(t);
+  s.switchTo(false);
+  for (let i = 0; i < 2; i++) {
+    const turn = await s.send();
+    assert.deepEqual([turn.outcome, turn.errorCode], ["failed", "HARNESS_UNAVAILABLE"]);
+    const reason = "the agent cannot be started again with 'second': Harness 'Restart' is disabled in settings";
+    assert.equal(turn.error, `The model 'first' is not available, and ${reason}`);
+    assert.equal(s.project.turns.get(turn.turnId)?.outcome, "failed");
+  }
+  assert.equal(s.starts().length, 1, "no process");
+  assert.equal(s.live(), true, "the agent that runs is not ended");
+
+  s.switchTo(true);
+  assert.equal((await s.send()).outcome, "completed");
+  assert.equal(s.starts().length, 2);
+  // It runs already, so it is not started for the next turn, and that goes on also if it is switched off meanwhile.
+  s.switchTo(false);
+  assert.equal((await s.send()).outcome, "completed");
+  assert.equal(s.starts().length, 2);
+});
+
+test("an agent that is switched off while its old process ends is not started either", async t => {
+  const { manager, sessionId, switchTo, send, starts, live } = await setup(t);
+  const { sessions } = manager as unknown as { sessions: Map<string, { transport: { close: () => Promise<void> } }> };
+  const { transport } = sessions.get(sessionId)!;
+  const close = transport.close.bind(transport);
+  transport.close = async () => {
+    await close();
+    switchTo(false);
+  };
+  assert.equal((await send()).errorCode, "HARNESS_UNAVAILABLE");
+  assert.equal(starts().length, 1);
+  await manager.closeSession(sessionId);
+  assert.equal(live(), false);
+});
+
+test("stream-json: an agent that is switched off gets no process for the next turn, and the running one goes on", async t => {
+  const { base, manager, sessionId, project, switchTo, send, starts, live } = await setup(t, "stream-json");
+  // Switched off while the first turn runs.
+  const running = manager.sendTurn({ sessionId, prompt: "Hello", awaitCompletion: true });
+  for (let i = 0; i < 500 && !fs.existsSync(path.join(base, "starts")); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  switchTo(false);
+  assert.equal(((await running) as { outcome: string }).outcome, "completed");
+
+  const refused = await send();
+  assert.deepEqual([refused.outcome, refused.errorCode], ["failed", "HARNESS_UNAVAILABLE"]);
+  assert.equal(refused.error, "Harness 'Restart' is disabled in settings");
+  assert.equal(project.turns.get(refused.turnId)?.outcome, "failed");
+  assert.equal(starts().length, 1);
+  assert.equal(live(), true);
+
+  switchTo(true);
+  assert.equal((await send()).outcome, "completed");
+  assert.equal(starts().length, 2);
+});
 
 test("a session whose agent could not be started again is closed", async t => {
   const { base, manager, sessionId, send, starts, live } = await setup(t);

@@ -527,6 +527,7 @@ test("review.dispatch: what is refused, in which order, and nothing is started o
   assert.deepEqual(await refused("review.dispatch", plain), [
     "HARNESS_UNAVAILABLE",
     "Harness 'Mock' is disabled in settings",
+    { profileId: REVIEWER, disabled: true },
   ]);
   await send("host.config.update", { patch: { profileModelDefaults: { [REVIEWER]: { enabled: true } } } });
   assert.match(String((await refused("review.dispatch", { ...plain, reviewerModel: "reject-me" }))[1]), /reject-me/);

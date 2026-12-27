@@ -13,6 +13,14 @@ export const grantProblemKey: Record<CredentialGrantProblem, MessageKey> = {
   "arguments-unknown": "settings.grantArgumentsUnknown",
 };
 
+/** What the user can do about a turn that has failed, by the `errorCode` of its result. */
+export const TURN_ERROR_HINTS: ReadonlyMap<string | undefined, MessageKey> = new Map([
+  ["modelNotFound", "center.modelNotFoundHint"],
+  ["APPROVAL_REQUIRED", "center.approvalRequiredHint"],
+  // A turn ends with this code only when its agent is switched off. Without a session there is no turn.
+  ["HARNESS_UNAVAILABLE", "center.agentDisabledHint"],
+]);
+
 /** The message for an agent that was asked. The host writes its errors in English; these the user can mend. */
 export function startError(t: Translate, error: unknown): string {
   const details = error instanceof ClientRpcError ? error.failure.details : undefined;
@@ -21,6 +29,7 @@ export function startError(t: Translate, error: unknown): string {
   if (unsafe?.reason === "argument") return t("center.unsafeStartArgument", params);
   if (unsafe?.reason === "path") return t("center.unsafeStartPath", params);
   if (unsafe?.reason === "length") return t("center.unsafeStartLength", params);
+  if ((details as { disabled?: boolean } | null | undefined)?.disabled) return t("center.agentDisabledHint");
   const grant = details as { grantProblem?: CredentialGrantProblem; profileId?: string } | null | undefined;
   const problem = grant?.grantProblem && grantProblemKey[grant.grantProblem];
   if (problem) {

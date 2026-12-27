@@ -13,7 +13,7 @@ import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { batchFileCommand } from "../packages/harness/src/transports/batch-file.ts";
 import { StreamJsonTransport } from "../packages/harness/src/transports/stream-json.ts";
 import { spawnHarnessProcess } from "../packages/harness/src/transports/types.ts";
-import { startError } from "../apps/web/src/lib/startError.ts";
+import { startError, TURN_ERROR_HINTS } from "../apps/web/src/lib/startError.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 
 type TestContext = { after: (fn: () => unknown) => void };
@@ -326,7 +326,21 @@ test("the window says in its language why an agent was not started", () => {
     assert.equal(new Set(shown).size, 3);
     for (const text of shown) assert.match(text, /C:\\agent\.cmd/);
     for (const text of shown.slice(0, 2)) assert.match(text, / %/);
-    for (const other of [error(), error(null), error({ cliPath: "x" }), new Error("as the host says")]) {
+    // An agent that is switched off, as the start of a session and as the result of a turn.
+    const off = startError(t, error({ profileId: "codex", disabled: true }));
+    assert.match(
+      off,
+      locale === "en" ? /switched off.*Settings → Harnesses & Models/ : /Отключённый.*Харнесы и модели/,
+    );
+    assert.equal(t(TURN_ERROR_HINTS.get("HARNESS_UNAVAILABLE")!), off);
+    assert.equal(new Set([...TURN_ERROR_HINTS.values()].map(key => t(key))).size, 3);
+    for (const other of [
+      error(),
+      error(null),
+      error({ disabled: false }),
+      error({ cliPath: "x" }),
+      new Error("as the host says"),
+    ]) {
       assert.equal(startError(t, other), "as the host says");
     }
   }

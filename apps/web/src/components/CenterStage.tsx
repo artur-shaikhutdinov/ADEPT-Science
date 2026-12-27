@@ -32,6 +32,7 @@ import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
 import { SampleOpenStatus } from "./SampleOpenStatus.tsx";
 import type { SampleOpening } from "../lib/sampleProgress.ts";
+import { TURN_ERROR_HINTS } from "../lib/startError.ts";
 import { InlineApprovals } from "./InlineApproval.tsx";
 import type { ProjectSummaryItem } from "./LeftRail.tsx";
 import { MathBlock } from "./MathBlock.tsx";
@@ -444,6 +445,7 @@ export function CenterStage(props: Props) {
               const displayBody = resolveBody(item);
               const displayMeta = resolveMeta(item);
               const isWorking = item.status === "thinking" || item.status === "streaming";
+              const hintKey = TURN_ERROR_HINTS.get(item.errorCode);
               const attachedApprovals = placedApprovals.byCard.get(item.id) ?? [];
               const waitingForApproval = isWorking && attachedApprovals.some(a => a.pending);
               const elapsedSec =
@@ -781,12 +783,7 @@ export function CenterStage(props: Props) {
                               {item.errorMessage || t("center.turnErrorFallback")}
                             </div>
                           </div>
-                          {item.errorCode === "modelNotFound" && (
-                            <div className="turn-error-hint">{t("center.modelNotFoundHint")}</div>
-                          )}
-                          {item.errorCode === "APPROVAL_REQUIRED" && (
-                            <div className="turn-error-hint">{t("center.approvalRequiredHint")}</div>
-                          )}
+                          {hintKey && <div className="turn-error-hint">{t(hintKey)}</div>}
                           <div className="turn-error-actions">
                             {item.retryContext && (
                               <button
