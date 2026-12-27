@@ -133,6 +133,24 @@ test("a project that is opened has its streams, its chats and its results", asyn
   assert.deepEqual([streams("A"), graphView, focusedNodeId, banners().alert], [[], undefined, null, null]);
 });
 
+test("after a lost connection the open terminal gets its text again", async () => {
+  const { projects, answers, log } = theWindow();
+  await projects.open("A");
+  assert.ok(!log.includes("terminal.subscribe A"), "there is no terminal yet");
+  data().change("A", ({ terminal }) => ({ terminal: { ...terminal, terminalId: "t", streamId: "old" } }));
+  answers["terminal.subscribe"] = ({ terminalId }) => ({
+    streamId: `text of ${terminalId}`,
+    buffer: "PS> meanwhile",
+    seq: 9,
+    ptyGeneration: 1,
+  });
+  await projects.open("A");
+  const { terminalId, streamId, output } = data().of("A").terminal;
+  assert.deepEqual([terminalId, streamId, output], ["t", "text of t", "PS> meanwhile"]);
+  await projects.open("B");
+  assert.equal(data().of("A").terminal.terminalId, null, "another project has no terminal of this one");
+});
+
 test("the same project again keeps the view of its graph, and asks only for what is new", async () => {
   const { projects, answers } = theWindow();
   await projects.open("A");

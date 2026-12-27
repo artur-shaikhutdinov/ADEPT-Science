@@ -6,7 +6,7 @@ import { forgetGraphView, selection } from "../store/navigation.ts";
 import { setProjectTrust } from "../store/projectCommands.ts";
 import { openProjectId, useProjectData } from "../store/projectData.ts";
 import { loadProjectList, useProjectList } from "../store/projectList.ts";
-import { endTerminalStream, readWorkspace } from "../store/projectQueries.ts";
+import { endTerminalStream, followTerminal, readWorkspace } from "../store/projectQueries.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
 import type { DecisionCommands } from "./decisionCommands.ts";
@@ -81,6 +81,7 @@ export function createProjectCommands(
     if (prevPid !== projectId && useAppStore.getState().inspectorTab === "diff") {
       void dispatch(({ client }) => readWorkspace(client, projectId), { project: projectId, ...quiet });
     }
+    void dispatch(({ client }) => followTerminal(client, projectId), { project: projectId });
     selection.invalidateProject(projectId);
     dropOtherBanners(projectId);
 

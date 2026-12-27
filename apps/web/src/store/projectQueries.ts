@@ -8,7 +8,7 @@ import { comparablePair, readCompared, type ComparedPair } from "../lib/compared
 import type { ScientificSelectionManager } from "../lib/scientificSelection.ts";
 import { logError } from "../lib/logError.ts";
 import { stripAnsi } from "../lib/terminalText.ts";
-import type { WsTransportClient } from "../transport/client.ts";
+import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
 import { clearOutboxEntry, listOutboxEntries } from "./outbox.ts";
 import { NO_TERMINAL, openProjectId, ownResults, useProjectData } from "./projectData.ts";
 import { useAppStore } from "./useAppStore.ts";
@@ -180,6 +180,11 @@ export async function openTerminal(client: Client, projectId: string): Promise<v
   data().change(projectId, {
     terminal: { ...NO_TERMINAL, terminalId, last: { generation: ptyGeneration, seq: 0 } },
   });
+  await subscribeToTerminal(client, projectId, terminalId);
+}
+
+/** Shows the text of a terminal that is open here: all that the host has of it, and what comes. */
+async function subscribeToTerminal(client: Client, projectId: string, terminalId: string): Promise<void> {
   // The project was left, or another terminal was opened.
   const gone = () => data().of(projectId).terminal.terminalId !== terminalId;
   const sub = await client.request("terminal.subscribe", { terminalId }, { projectId }).catch(error => {
@@ -188,24 +193,46 @@ export async function openTerminal(client: Client, projectId: string): Promise<v
     throw error;
   });
   if (!sub) return;
-  if (gone()) {
+  if (gone() || data().of(projectId).terminal.streamId) {
     if (sub.streamId) await endTerminalStream(client, projectId, sub.streamId);
     return;
   }
-  const { buffer, seq, ptyGeneration: generation = ptyGeneration } = sub;
-  data().change(projectId, ({ terminal }) => ({
-    terminal: {
-      ...terminal,
-      streamId: sub.streamId,
-      ...(buffer
-        ? {
-            last: { generation, seq },
-            chunks: [{ seq, data: buffer, ptyGeneration: generation, isReplay: true }],
-            output: stripAnsi(buffer).slice(-128000),
-          }
-        : {}),
-    },
-  }));
+  const { buffer, seq } = sub;
+  data().change(projectId, ({ terminal }) => {
+    const { ptyGeneration: generation = terminal.last.generation } = sub;
+    return {
+      terminal: {
+        ...terminal,
+        streamId: sub.streamId,
+        ...(buffer
+          ? {
+              last: { generation, seq },
+              chunks: [{ seq, data: buffer, ptyGeneration: generation, isReplay: true }],
+              output: stripAnsi(buffer).slice(-128000),
+            }
+          : {}),
+      },
+    };
+  });
+}
+
+/** The project was opened again, for example after a lost connection: its terminal has no stream any more. */
+export async function followTerminal(client: Client, projectId: string): Promise<void> {
+  const { terminalId, closing } = data().of(projectId).terminal;
+  if (!terminalId || closing) return;
+  try {
+    await subscribeToTerminal(client, projectId, terminalId);
+  } catch (error) {
+    const code = error instanceof ClientRpcError ? error.failure.code : null;
+    // The next connection does it again.
+    if (code === "TRANSPORT_ERROR") return;
+    // The host does not have it any more. Its last text stays on the screen.
+    if (code === "INVALID_REQUEST")
+      data().change(projectId, ({ terminal }) =>
+        terminal.terminalId === terminalId ? { terminal: { ...NO_TERMINAL, output: terminal.output } } : {},
+      );
+    throw error;
+  }
 }
 
 /** Whether what the user types into this terminal goes to it. */

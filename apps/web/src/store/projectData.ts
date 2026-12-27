@@ -73,7 +73,8 @@ export const NO_TERMINAL: ProjectTerminal = {
 };
 const NO_RESULTS: Results = { summary: null, graph: null, syncedAt: null };
 const NOTHING_COMPARED = { leftId: "", rightId: "", comparison: null, left: null, right: null };
-/** What a project starts with each time it is opened or left. The rest stays for when it is opened again. */
+/** What a project starts with each time it is opened or left. The rest stays for when it is opened again. Its terminal
+ *  goes only when another project is opened: after a lost connection its shell still runs. */
 const FRESH = {
   ...NO_RESULTS,
   reviewConflict: null,
@@ -147,7 +148,11 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
         byProject: {
           ...s.byProject,
           ...(left && s.byProject[left] ? { [left]: { ...s.byProject[left], ...LEFT } } : {}),
-          [projectId]: { ...(s.byProject[projectId] ?? EMPTY), ...FRESH },
+          [projectId]: {
+            ...(s.byProject[projectId] ?? EMPTY),
+            ...FRESH,
+            ...(left === projectId ? { terminal: { ...s.byProject[projectId].terminal, streamId: null } } : {}),
+          },
         },
       };
     }),
@@ -194,7 +199,11 @@ export const useProjectData = create<ProjectDataState>((set, get) => ({
     if (generation === last.generation && seq <= last.seq && seq > 0) return;
     const text = data
       ? {
-          chunks: [...chunks.slice(-800), { seq, data, ptyGeneration: generation }],
+          // What a new shell writes does not go under the text of the one before.
+          chunks: [
+            ...(generation === last.generation ? chunks.slice(-800) : []),
+            { seq, data, ptyGeneration: generation },
+          ],
           output: (output + stripAnsi(data)).slice(-128000),
         }
       : {};
