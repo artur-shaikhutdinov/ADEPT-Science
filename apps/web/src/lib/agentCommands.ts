@@ -34,13 +34,18 @@ export function createAgentCommands(
   const { dispatch, dispatchHost, hostOrder, t } = to;
   const answers = new AnswerOrder();
 
+  /** The changes of the user that the host has not answered yet, for example of the letters that are typed. */
+  const waiting = new Set<HostConfigPatch>();
+  const isChanging = (key: keyof HostConfigPatch) => [...waiting].some(patch => key in patch);
+
   /** Unless newer settings are applied already. `connection`: the one they were asked for on, if a wait came after. */
   const applyConfig = (cfg: HostConfig, connection?: number) => {
     if (!hostOrder.takesConfig(cfg, connection)) return;
     setAgents({
       hostConfig: cfg,
-      reviewerModelPin: cfg.reviewerModelPin ?? "",
-      ...(cfg.reviewerHarness ? { reviewerHarness: cfg.reviewerHarness } : {}),
+      // What the user has chosen since then stays: its own answer comes later.
+      ...(isChanging("reviewerModelPin") ? {} : { reviewerModelPin: cfg.reviewerModelPin ?? "" }),
+      ...(cfg.reviewerHarness && !isChanging("reviewerHarness") ? { reviewerHarness: cfg.reviewerHarness } : {}),
     });
     to.configChanged(cfg);
   };
@@ -145,6 +150,7 @@ export function createAgentCommands(
       patch,
       ...(typeof rev === "number" ? { expectedRevision: rev } : {}),
     });
+    waiting.delete(patch);
     applyConfig(updated);
   };
   let lastChange: Promise<void> = Promise.resolve();
@@ -153,7 +159,8 @@ export function createAgentCommands(
    * the one before has made: the host refuses an older one, for example of the next letter that is typed.
    */
   const updateConfig = (patch: HostConfigPatch): Promise<void> => {
-    const change = lastChange.then(() => sendConfig(patch));
+    waiting.add(patch);
+    const change = lastChange.then(() => sendConfig(patch)).finally(() => waiting.delete(patch));
     lastChange = change.catch(() => {
       // Its caller has the error. The next change does not depend on it.
     });

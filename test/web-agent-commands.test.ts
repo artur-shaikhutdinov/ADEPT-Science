@@ -95,6 +95,33 @@ test("a change waits for the one before, also if that is refused", async () => {
   assert.equal(agents().reviewerModelPin, "k2.5");
 });
 
+test("what the user goes on typing is not set back by the answer to an earlier letter", async () => {
+  const { host, commands } = theWindow();
+  commands.applyConfig(config(1, { reviewerModelPin: null }));
+  const type = (reviewerModelPin: string) => {
+    useAgents.setState({ reviewerModelPin });
+    return commands.updateConfig({ reviewerModelPin } as never);
+  };
+  const typed = [type("k"), type("k2")];
+  (await host.next("host.config.update")).ok(config(2, { reviewerModelPin: "k" }));
+  await typed[0];
+  assert.deepEqual([agents().reviewerModelPin, agents().hostConfig?.reviewerModelPin], ["k2", "k"]);
+  // The host tells every window, this one too, and the event may come before the answer.
+  commands.applyConfig(config(2, { reviewerModelPin: "k", reviewerHarness: "kimi" }));
+  assert.deepEqual([agents().reviewerModelPin, agents().reviewerHarness], ["k2", "kimi"]);
+  (await host.next("host.config.update")).ok(config(3, { reviewerModelPin: "k2" }));
+  await typed[1];
+  assert.equal(agents().reviewerModelPin, "k2");
+  commands.applyConfig(config(4, { reviewerModelPin: "of another window" }));
+  assert.equal(agents().reviewerModelPin, "of another window");
+
+  const refused = type("k3");
+  (await host.next("host.config.update")).fail(new Error("disk full"));
+  await assert.rejects(refused, /disk full/);
+  commands.applyConfig(config(5, { reviewerModelPin: "k4" }));
+  assert.equal(agents().reviewerModelPin, "k4", "a change that was refused waits no more");
+});
+
 test("the reviewer that an older window saved goes to the host once", async () => {
   const { host, hostOrder, commands } = theWindow();
   const saved = page({}, { "adept.reviewerHarness": "codex", "adept.reviewerModelPin": "" });
