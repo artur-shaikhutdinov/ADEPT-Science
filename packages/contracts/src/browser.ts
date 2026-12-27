@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ServiceError, type FailureCode } from "./failures.ts";
-import { bindingId, identifier, sha256Schema, bindingIdSchema } from "./primitives.ts";
+import { sha256Schema } from "./primitives.ts";
+import type { Decision, Receipt, ReviewObjection, AdversarialReview } from "./review.ts";
 
 export * from "./data.ts";
 export * from "./execution.ts";
@@ -9,77 +10,9 @@ export * from "./journal.ts";
 export * from "./primitives.ts";
 export * from "./reproducibility.ts";
 export * from "./results.ts";
+export * from "./review.ts";
 export * from "./science.ts";
 export * from "./transport.ts";
-
-export type Decision = "Accepted" | "Rejected";
-
-export type Review = {
-  projectId: string;
-  requestId: string;
-  bindingId: typeof bindingId;
-  candidate: string;
-  decision: Decision;
-  expectedAccepted: string | null;
-  expectedTarget: string;
-  reason?: string;
-};
-
-export type Receipt = {
-  projectId: string;
-  requestId: string;
-  bindingId: string;
-  candidate: string;
-  decision: Decision;
-  reason?: string;
-  eventId: string;
-  seq: number;
-  actor: string | null;
-  /** When the decision was committed (ISO 8601, the journal event's `ts`). Absent for events written without one. */
-  at?: string;
-};
-
-export const REVIEW_REASON_MAX = 2048;
-
-/**
- * FUN-02 (#79): a Rejected decision must say why. The reason must be non-empty after trimming and at most
- * REVIEW_REASON_MAX characters, with no minimum length ("OOM" and "NaN" are valid reasons). This is checked at
- * ingress only: journal replay still accepts older Rejected events that have no reason.
- */
-export function isRejectionReason(value: unknown): value is string {
-  return typeof value === "string" && value.length <= REVIEW_REASON_MAX && value.trim().length > 0;
-}
-
-export function reviewCommand(value: unknown): Review {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new ServiceError("INVALID_REQUEST", "Expected a review command");
-  }
-  const r = value as Review;
-  const keys = [
-    "projectId",
-    "requestId",
-    "bindingId",
-    "candidate",
-    "decision",
-    "expectedAccepted",
-    "expectedTarget",
-    "reason",
-  ];
-  if (
-    Object.keys(r).some(k => !keys.includes(k)) ||
-    !identifier(r.projectId) ||
-    !identifier(r.requestId) ||
-    r.bindingId !== bindingId ||
-    !identifier(r.candidate) ||
-    !identifier(r.expectedTarget) ||
-    !(r.expectedAccepted === null || identifier(r.expectedAccepted)) ||
-    !(r.decision === "Accepted" || r.decision === "Rejected") ||
-    !(r.decision === "Rejected" ? isRejectionReason(r.reason) : r.reason === undefined)
-  ) {
-    throw new ServiceError("INVALID_REQUEST", "Invalid review fields");
-  }
-  return r;
-}
 
 /**
  * UX-01 (#80): progress of `host.sample.open`, sent as `evt` frames with `streamId = progressId` and
@@ -530,36 +463,6 @@ export function validateCustomAcpProfile(raw: unknown): HarnessProfile {
 
 // --- V-04 canonical research graph, verification checks, adversarial reviews, and bindings ---
 
-export const bindingReviewCommandSchema = z
-  .object({
-    projectId: z.string().trim().min(1).max(512),
-    requestId: z.string().trim().min(1).max(512),
-    bindingId: bindingIdSchema.default(bindingId),
-    candidate: z.string().trim().min(1).max(512),
-    decision: z.enum(["Accepted", "Rejected"]),
-    expectedAccepted: z.string().trim().min(1).max(512).nullable(),
-    expectedTarget: z.string().trim().min(1).max(512),
-    reason: z.string().max(REVIEW_REASON_MAX).optional(),
-  })
-  .strict()
-  .refine(v => v.reason === undefined || v.decision === "Rejected", {
-    message: "reason is only allowed for Rejected decisions",
-  })
-  .refine(v => v.decision !== "Rejected" || isRejectionReason(v.reason), {
-    message: "reason is required for Rejected decisions",
-    path: ["reason"],
-  });
-
-export type BindingReviewCommand = z.infer<typeof bindingReviewCommandSchema>;
-
-export function bindingReviewCommand(value: unknown): BindingReviewCommand {
-  const parsed = bindingReviewCommandSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new ServiceError("INVALID_REQUEST", "Invalid binding review fields", parsed.error.issues);
-  }
-  return parsed.data;
-}
-
 export type GraphNodeKind =
   | "project"
   | "question"
@@ -702,97 +605,6 @@ export type GraphSnapshot = {
   nodes: GraphNode[];
   edges: GraphEdge[];
 };
-
-export type ObjectionSeverity = "blocking" | "major" | "minor" | "note";
-export type ObjectionCategory = "units" | "math" | "numerical" | "provenance" | "methodology";
-export type ObjectionStatus = "open" | "addressed" | "waived" | "rejected";
-
-export const reviewObjectionInputSchema = z.object({
-  objectionId: z.string().trim().min(1).max(256),
-  severity: z.enum(["blocking", "major", "minor", "note"]),
-  category: z.enum(["units", "math", "numerical", "provenance", "methodology"]),
-  summary: z.string().trim().min(1).max(2048),
-});
-
-export type ReviewObjection = {
-  objectionId: string;
-  reviewId: string;
-  targetAttempt: string;
-  bindingId: string;
-  severity: ObjectionSeverity;
-  category: ObjectionCategory;
-  summary: string;
-  status: ObjectionStatus;
-  dispositionReason?: string;
-  resolvedByAttempt?: string;
-  resolvedSeq?: number;
-};
-
-export type ReviewOrigin = "harness_dispatch" | "manual_import";
-export type ReviewVerdict = "approve" | "request-changes" | "reject" | "inconclusive" | "invalid";
-
-export const adversarialReviewSchema = z.object({
-  reviewId: z.string().trim().min(1).max(256),
-  attempt: z.string().trim().min(1).max(256),
-  bindingId: bindingIdSchema.default(bindingId),
-  origin: z.enum(["harness_dispatch", "manual_import"]).default("manual_import"),
-  reviewerProfileId: z.string().trim().min(1).max(128),
-  reviewerModel: z.string().trim().max(256).nullable().optional(),
-  requestedModel: z.string().trim().max(256).nullable().optional(),
-  resolvedModel: z.string().trim().max(256).nullable().optional(),
-  modelSelectionVerified: z.boolean().optional(),
-  reviewerSessionId: z.string().trim().max(256).nullable().optional(),
-  reviewerTurnId: z.string().trim().max(256).nullable().optional(),
-  evidencePacketDigest: sha256Schema.optional(),
-  verdict: z.enum(["approve", "request-changes", "reject", "inconclusive", "invalid"]),
-  summary: z.string().trim().min(1).max(8192),
-  summaryDigest: sha256Schema,
-  evidenceDigests: z.array(sha256Schema).default([]),
-  objections: z.array(reviewObjectionInputSchema).default([]),
-});
-
-export const reviewDispatchCommandSchema = z.object({
-  attempt: z.string().trim().min(1).max(256),
-  bindingId: bindingIdSchema.default(bindingId),
-  reviewerProfileId: z.string().trim().min(1).max(128),
-  reviewerModel: z.string().trim().max(256).nullable().optional(),
-  expectedPacketDigest: sha256Schema.optional(),
-  /** For a mock agent. A host refuses it, unless a test has allowed it in the options of the host. */
-  testDirective: z.string().max(128).optional(),
-});
-
-export type ReviewDispatchCommand = z.infer<typeof reviewDispatchCommandSchema>;
-
-export type AdversarialReview = {
-  reviewId: string;
-  attempt: string;
-  bindingId: string;
-  origin: ReviewOrigin;
-  reviewerProfileId: string;
-  reviewerModel?: string | null;
-  requestedModel?: string | null;
-  resolvedModel?: string | null;
-  modelSelectionVerified?: boolean;
-  reviewerSessionId?: string | null;
-  reviewerTurnId?: string | null;
-  evidencePacketDigest?: string;
-  verdict: ReviewVerdict;
-  summary: string;
-  summaryDigest: string;
-  evidenceDigests: string[];
-  objectionIds: string[];
-  seq: number;
-};
-
-export const objectionDecisionSchema = z.object({
-  objectionId: z.string().trim().min(1).max(256),
-  reviewId: z.string().trim().min(1).max(256),
-  status: z.enum(["addressed", "waived", "rejected"]),
-  reason: z.string().trim().min(1).max(2048),
-  resolvedByAttempt: z.string().trim().min(1).max(256).optional(),
-});
-
-export type ObjectionDecision = z.infer<typeof objectionDecisionSchema>;
 
 export type ComparisonAttemptSide = {
   attemptId: string;
@@ -967,18 +779,6 @@ export type TerminalDataEvent = {
   seq: number;
   ptyGeneration: number;
   isReplay?: boolean;
-};
-
-export type ClientOutboxEntry = {
-  projectId: string;
-  requestId: string;
-  bindingId: string;
-  candidate: string;
-  decision: Decision;
-  expectedTarget: string;
-  expectedAccepted: string | null;
-  reason?: string;
-  createdAt: string;
 };
 
 export type DiscoveredModel = {
