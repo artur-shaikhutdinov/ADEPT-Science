@@ -19,7 +19,6 @@ import {
   type PermissionMode,
   type ProposedPlan,
   type Receipt,
-  type ResearchThread,
   type SampleKind,
   type ScientificPlotPayload,
   type ThreadTriageBucket,
@@ -28,6 +27,7 @@ import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import type { Locale, Translate } from "./i18n/index.ts";
 import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
+import { createChats, showChat } from "./store/chats.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
 import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
@@ -92,7 +92,7 @@ import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/d
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { approvePlan, PlanSessionConflict, sendTurn, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
-import { savedChange, wholeAnswer, withLostAnswer, withRunningCard, withRunningItems } from "./lib/runningTurn.ts";
+import { wholeAnswer } from "./lib/runningTurn.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -109,7 +109,7 @@ const linkIn = (failure: { code: string; details?: unknown }): string | null =>
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 const { change: changeProject } = useProjectData.getState();
-const { setBusy, updateThreadItemsById: changeThreadItems } = useAppStore.getState();
+const { setBusy } = useAppStore.getState();
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -363,7 +363,6 @@ function AppInner() {
       hold.dispose();
     };
   }, []);
-  const undoTimerRef = React.useRef<number | null>(null);
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
   const activeThreadId = activeSlice?.activeThreadId ?? null;
@@ -484,9 +483,14 @@ function AppInner() {
   const runOutputs = useRunOutput(clientRef, activeProjectId, summary, drawerOpen && drawerTab === "logs");
   const sendingReviewRef = React.useRef(false);
   const t = useTranslate(locale);
-  const sessionRegistryRef = React.useRef<ThreadSessionRegistry>(new ThreadSessionRegistry());
+  const [registry] = React.useState(() => new ThreadSessionRegistry());
+  const showTurns = React.useCallback(() => setActiveTurnsByThread(registry.snapshotActiveTurns()), [registry]);
   const harnessesRef = React.useRef<HarnessProfile[]>([]);
   harnessesRef.current = harnesses;
+  const [chats] = React.useState(() => {
+    const agentName = (id: string) => harnessesRef.current.find(h => h.id === id)?.name ?? id;
+    return createChats({ dispatch, t, registry, agentName, showTurns });
+  });
   const loadAgents = React.useCallback(
     async (client: HostCommand["client"]) => {
       const asked = answers.ask();
@@ -636,40 +640,6 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
-  const persistThreadItems = React.useCallback(
-    (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
-      const slice = useAppStore.getState().getSlice(originProjectId);
-      const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
-      if (!tid) {
-        changeProject(originProjectId, ({ unsavedCards }) => ({ unsavedCards: updater(unsavedCards) }));
-        return;
-      }
-      let before: WorkbenchItem[] = [];
-      const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
-      const change = savedChange(before, next);
-      if (change) {
-        void dispatch(({ send }) => send("thread.update", { threadId: tid, ...change }), {
-          project: originProjectId,
-          error: err => t("center.threadSaveFailed", { message: (err as Error).message }),
-        });
-      }
-    },
-    [dispatch, t],
-  );
-
-  /** Changes the card of a plan in the chat that has it, also if another one is open now. */
-  const updatePlanCard = (
-    projectId: string,
-    planId: string,
-    change: (card: WorkbenchItem, plan: ProposedPlan) => WorkbenchItem,
-  ) => {
-    const chat = chatOfPlan(projectId, planId);
-    if (!chat) return;
-    persistThreadItems(projectId, chat.threadId, prev =>
-      prev.map(it => (it.plan?.planId === planId ? change(it, it.plan) : it)),
-    );
-  };
-
   /**
    * FUN-02: a project switch is starting. Drop a held decision that belongs to another project now, synchronously,
    * before anything is awaited, so its timer cannot fire mid-switch. `null` means the target is not known yet (a
@@ -684,71 +654,6 @@ function AppInner() {
       setNotice(t("decision.droppedOnSwitch", { candidate: dropped.candidate }), null);
     }
   }, []);
-
-  const withCard = React.useCallback((items: WorkbenchItem[], turn: ActiveTurnRecord) => {
-    const agent = harnessesRef.current.find(h => h.id === turn.profileId)?.name;
-    return withRunningCard(items, turn, agent ?? turn.profileId);
-  }, []);
-  const threadsFromHost = React.useCallback(
-    (projectId: string, threads: ResearchThread[]) => {
-      const running = (threadId: string) => sessionRegistryRef.current.getActiveTurn(projectId, threadId);
-      const shown = useAppStore.getState().getSlice(projectId).threads;
-      return withRunningItems(threads, shown, threadId => running(threadId)?.turnId).map(th => {
-        const turn = running(th.threadId);
-        return turn ? { ...th, items: withCard(th.items, turn) } : th;
-      });
-    },
-    [withCard],
-  );
-  /** The answer to a change of one chat, for example of its place in the list. */
-  const replaceThread = React.useCallback(
-    (projectId: string, answer: ResearchThread, activeThreadId?: string) => {
-      const [updated] = threadsFromHost(projectId, [answer]);
-      const { getSlice, setProjectThreads } = useAppStore.getState();
-      const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
-      setProjectThreads(projectId, list, activeThreadId);
-    },
-    [threadsFromHost],
-  );
-  /**
-   * Shows what only the host has of chats with a running turn, and ends the turns that this window does not wait for, once
-   * the host has their answers. `threads` are as the host has them.
-   */
-  const settleTurns = React.useCallback(
-    (projectId: string, threads: ResearchThread[]) => {
-      const registry = sessionRegistryRef.current;
-      const { getSlice } = useAppStore.getState();
-      for (const th of threads) {
-        if (registry.getActiveTurn(projectId, th.threadId)) replaceThread(projectId, th);
-        const shown = getSlice(projectId).threads.find(x => x.threadId === th.threadId)?.items ?? [];
-        const settled = registry.settle(projectId, th, shown);
-        if (settled?.answered) replaceThread(projectId, th);
-        else if (settled) {
-          const message = t("center.answerLost");
-          persistThreadItems(projectId, th.threadId, prev => withLostAnswer(prev, settled.turnId, message));
-        }
-      }
-      setActiveTurnsByThread(registry.snapshotActiveTurns());
-    },
-    [persistThreadItems, replaceThread],
-  );
-
-  /** Brings an archived chat back, to the top of the list. Its turn may have gone on in the meantime. */
-  const restoreThread = React.useCallback(
-    (projectId: string, { threadId, prevTriage }: { threadId: string; prevTriage: ResearchThread["triage"] }) => {
-      const restore = async ({ send }: Command) => {
-        const restored = await send("thread.restore", { threadId, triage: prevTriage });
-        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-        const others = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
-        setProjectThreads(projectId, [restored, ...others], threadId);
-        replaceThread(projectId, restored, threadId);
-        setUndoArchived(projectId, null);
-        settleTurns(projectId, [restored]);
-      };
-      void dispatch(restore, { project: projectId, ...quiet });
-    },
-    [dispatch, replaceThread, settleTurns],
-  );
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   const projectLoadRef = React.useRef(0);
@@ -811,7 +716,7 @@ function AppInner() {
         sub => {
           keepStream(sub);
           // Now, since its events come right after it.
-          if (!stale()) sessionRegistryRef.current.takeRunningTurns(projectId, sub.runningTurns ?? []);
+          if (!stale()) registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
         },
         () => {},
       );
@@ -822,9 +727,9 @@ function AppInner() {
       const showThreads = async () => {
         const [{ threads, failed }] = await Promise.all([listed, subscribed]);
         if (stale()) return;
-        useAppStore.getState().setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
+        useAppStore.getState().setLoadedThreads(projectId, asked, threads && chats.fromHost(projectId, threads));
         if (failed !== null) setAlert(t("center.threadsLoadFailed", { message: failed }), projectId);
-        settleTurns(projectId, threads ?? []);
+        chats.settleTurns(projectId, threads ?? []);
       };
       await Promise.all([
         showThreads(),
@@ -833,7 +738,7 @@ function AppInner() {
         refreshOutbox(projectId),
       ]);
     },
-    [dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, settleTurns, threadsFromHost],
+    [chats, dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, registry],
   );
 
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
@@ -853,13 +758,6 @@ function AppInner() {
     [subscribeToProject],
   );
 
-  const showThread = (projectId: string, threadId: string): boolean => {
-    const { getSlice, setActiveThreadId } = useAppStore.getState();
-    if (!getSlice(projectId).threads.some(th => th.threadId === threadId)) return false;
-    setActiveThreadId(projectId, threadId);
-    return true;
-  };
-
   /** A click on an approval notification (#111): its chat, whatever the window was showing. It decides nothing. */
   const openApproval = async (approval: ApprovalTarget) => {
     const client = clientRef.current;
@@ -869,7 +767,7 @@ function AppInner() {
     if (!approval) return setLeftRailOpen(true);
     const { projectId, threadId } = approval;
     try {
-      if (openProjectId() !== projectId || (threadId && !showThread(projectId, threadId))) {
+      if (openProjectId() !== projectId || (threadId && !showChat(projectId, threadId))) {
         const list = await loadProjectList(client);
         if (!list.projects.some(p => p.projectId === projectId)) return;
         await selectProject(projectId);
@@ -887,7 +785,7 @@ function AppInner() {
       setDeskRestore({ target, keepThread: true });
       setNavVersion(v => v + 1);
       if (rightIsOverlay) setRightRailOpen(false);
-      if (!threadId || !showThread(projectId, threadId)) {
+      if (!threadId || !showChat(projectId, threadId)) {
         // A request without a chat is only in Needs You.
         setLeftRailOpen(true);
         return;
@@ -959,7 +857,7 @@ function AppInner() {
         const undo = pid ? useAppStore.getState().getSlice(pid).undoArchived : null;
         if (pid && undo && !["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement)?.tagName || "")) {
           e.preventDefault();
-          restoreThread(pid, undo);
+          void chats.restore(pid, undo);
         }
         return;
       }
@@ -998,27 +896,14 @@ function AppInner() {
           const targetBucket: ThreadTriageBucket =
             e.code === "Digit1" ? "pinned" : e.code === "Digit2" ? "active" : "settled";
           if (curTh) {
-            void dispatch(async ({ projectId, send }) => {
-              const updated = await send("thread.update", { threadId: curTh.threadId, triage: targetBucket });
-              replaceThread(projectId, updated, updated.threadId);
-            }, quiet);
+            void dispatch(command => chats.move(command, curTh.threadId, targetBucket, curTh.threadId), quiet);
           }
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [
-    dispatch,
-    replaceThread,
-    restoreThread,
-    setDrawerOpen,
-    setLeftRailOpen,
-    setPaletteOpen,
-    setRightRailOpen,
-    setThreadSearchOpen,
-    t,
-  ]);
+  }, [chats, dispatch, setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -1055,7 +940,7 @@ function AppInner() {
         const routeEvent = createEventRouter({
           activeProject: openProjectId,
           projectOfStream: useAppStore.getState().projectOfStream,
-          registry: sessionRegistryRef.current,
+          registry,
           inbox: state => {
             if (hostOrder.takesInbox(state)) setInbox(state.items);
           },
@@ -1067,9 +952,9 @@ function AppInner() {
             void refreshApprovals(pid);
           },
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
-          settleTurns,
-          showText: turn => changeThreadItems(turn.projectId, turn.threadId, prev => withCard(prev, turn)),
-          showTurns: () => setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns()),
+          settleTurns: chats.settleTurns,
+          showText: chats.showTurn,
+          showTurns,
           wire: useProjectData.getState().addWireRecord,
           terminal: useProjectData.getState().addTerminalText,
         });
@@ -1230,7 +1115,7 @@ function AppInner() {
         period: Number(cas.period ?? 0).toFixed(6),
       };
       const unitsText = unitsCardText(units);
-      persistThreadItems(originProjectId, originThreadId, prev => [
+      chats.changeItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
           id: `cas-${now}`,
@@ -1308,7 +1193,7 @@ function AppInner() {
         verdict: String(dispatched.verdict ?? ""),
         digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
       };
-      persistThreadItems(originProjectId, originThreadId, prev => [
+      chats.changeItems(originProjectId, originThreadId, prev => [
         ...prev,
         {
           id: dispatched.reviewId,
@@ -1413,22 +1298,22 @@ function AppInner() {
         turnId,
       },
     ];
-    persistThreadItems(originProjectId, originThreadId, appendInitial);
+    chats.changeItems(originProjectId, originThreadId, appendInitial);
 
     // Mark thread active immediately (even while session.start is in flight)
     const activeTurn: ActiveTurnRecord = {
       projectId: originProjectId,
       threadId: originThreadId,
       cardId: pendingId,
-      sessionId: sessionRegistryRef.current.getSession(sessionKeyOf(originProjectId, originThreadId, agent)) ?? "",
+      sessionId: registry.getSession(sessionKeyOf(originProjectId, originThreadId, agent)) ?? "",
       startedAt,
       profileId,
       turnId,
       live: { textStart: 0, text: "" },
       awaited: true,
     };
-    sessionRegistryRef.current.setActiveTurn(activeTurn);
-    setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+    registry.setActiveTurn(activeTurn);
+    showTurns();
     let sent = false;
 
     try {
@@ -1443,10 +1328,9 @@ function AppInner() {
       };
       const begins = (sessionId: string) => {
         activeTurn.sessionId = sessionId;
-        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+        showTurns();
         sent = true;
       };
-      const registry = sessionRegistryRef.current;
       const turn = await sendTurn(command, registry, originThreadId, agent, message, begins, opts.approved);
       const elapsedMs = Date.now() - startedAt;
       const finalStatus: WorkbenchItem["status"] =
@@ -1496,7 +1380,7 @@ function AppInner() {
         );
       }
 
-      persistThreadItems(originProjectId, originThreadId, prev => {
+      chats.changeItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         const rawBody = wholeAnswer(idx >= 0 ? prev[idx].body : "", turn?.text);
         const missingChars = rawBody === turn?.text ? undefined : prev[idx]?.missingChars;
@@ -1571,12 +1455,12 @@ function AppInner() {
         return;
       }
       if (err instanceof ClientRpcError && err.failure.code === "HARNESS_UNAVAILABLE") {
-        sessionRegistryRef.current.deleteSession(sessionKeyOf(originProjectId, originThreadId, agent));
+        registry.deleteSession(sessionKeyOf(originProjectId, originThreadId, agent));
       }
       const msg = startError(t, err);
       const elapsedMs = Date.now() - startedAt;
       setAlert(msg, originProjectId);
-      persistThreadItems(originProjectId, originThreadId, prev => {
+      chats.changeItems(originProjectId, originThreadId, prev => {
         const idx = prev.findIndex(x => x.id === pendingId);
         if (idx < 0) return prev;
         const copy = [...prev];
@@ -1591,12 +1475,12 @@ function AppInner() {
       });
     } finally {
       if (activeTurn.awaited) {
-        sessionRegistryRef.current.clearActiveTurn(originProjectId, originThreadId);
+        registry.clearActiveTurn(originProjectId, originThreadId);
         // The host may have started the next one from the queue before its answer came here.
-        const next = sessionRegistryRef.current.getActiveTurn(originProjectId, originThreadId);
-        if (next) changeThreadItems(originProjectId, originThreadId, prev => withCard(prev, next));
+        const next = registry.getActiveTurn(originProjectId, originThreadId);
+        if (next) chats.showTurn(next);
       }
-      setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
+      showTurns();
     }
   };
 
@@ -1605,9 +1489,9 @@ function AppInner() {
     if (!pid) return null;
     const tid = useAppStore.getState().getSlice(pid).activeThreadId;
     if (!tid) return null;
-    const activeTurn = sessionRegistryRef.current.getActiveTurn(pid, tid);
+    const activeTurn = registry.getActiveTurn(pid, tid);
     if (activeTurn?.sessionId) return activeTurn.sessionId;
-    return sessionRegistryRef.current.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
+    return registry.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
   };
 
   /** Runs a turn in the chat that is shown, or in a new one if there is none. */
@@ -1635,9 +1519,9 @@ function AppInner() {
       const { projectId } = command;
       const card = chatOfPlan(projectId, planId)?.items.find(it => it.plan?.planId === planId);
       if (!card) return;
-      await approvePlan(command, sessionRegistryRef.current, card.plan, composerAgent, {
+      await approvePlan(command, registry, card.plan, composerAgent, {
         show: change =>
-          updatePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
+          chats.changePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
         run: approved =>
           executeTurn(command, card.plan.threadId, composerAgent, {
             userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
@@ -2186,7 +2070,7 @@ function AppInner() {
         ),
       );
       if (!alreadyHasCard) {
-        persistThreadItems(projectId, sampleThreadId, prev => [
+        chats.changeItems(projectId, sampleThreadId, prev => [
           ...prev,
           {
             id: "oscillator-sample-card",
@@ -2574,7 +2458,7 @@ function AppInner() {
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
-              if (tid !== activeThreadId) showThread(activeProjectId, tid);
+              if (tid !== activeThreadId) showChat(activeProjectId, tid);
             }}
             openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
@@ -2621,31 +2505,14 @@ function AppInner() {
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
-                    onSetThreadTriage={(tid, triage) =>
-                      void dispatch(async ({ projectId, send }) =>
-                        replaceThread(projectId, await send("thread.update", { threadId: tid, triage })),
-                      )
-                    }
+                    onSetThreadTriage={(tid, triage) => void dispatch(command => chats.move(command, tid, triage))}
                     onArchiveThread={tid => {
-                      const prevTh = projectThreads.find(x => x.threadId === tid);
-                      void dispatch(async ({ projectId: pid, send }) => {
-                        await send("thread.archive", { threadId: tid });
-                        sessionRegistryRef.current.deleteByThread(pid, tid);
-                        setActiveTurnsByThread(sessionRegistryRef.current.snapshotActiveTurns());
-                        const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
-                        const next = getSlice(pid).threads.filter(x => x.threadId !== tid);
-                        setProjectThreads(pid, next);
-                        if (prevTh) {
-                          setUndoArchived(pid, { threadId: tid, title: prevTh.title, prevTriage: prevTh.triage });
-                          if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-                          undoTimerRef.current = window.setTimeout(() => setUndoArchived(pid, null), 5000);
-                        }
-                        if (next.length === 0) changeProject(pid, { unsavedCards: [] });
-                      });
+                      const chat = projectThreads.find(x => x.threadId === tid);
+                      if (chat) void dispatch(command => chats.archive(command, chat));
                     }}
                     onUndoArchive={() => {
                       const pid = openProjectId();
-                      if (pid && undoArchived) restoreThread(pid, undoArchived);
+                      if (pid && undoArchived) void chats.restore(pid, undoArchived);
                     }}
                     approvalBusy={approvalBusy}
                     onDecideApproval={decideApproval}
@@ -2658,7 +2525,7 @@ function AppInner() {
                           if (item.projectId !== openProjectId()) return;
                         }
                         if (item.kind === "plan") {
-                          if (item.targetThreadId) showThread(item.projectId, item.targetThreadId);
+                          if (item.targetThreadId) showChat(item.projectId, item.targetThreadId);
                           return;
                         }
                         setRightRailOpen(true);
@@ -2815,7 +2682,7 @@ function AppInner() {
                     void dispatch(async ({ projectId, send }) => {
                       if (!chatOfPlan(projectId, planId)) return;
                       const updated = await send("harness.plan.reject", { planId });
-                      updatePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
+                      chats.changePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
                       void refreshInbox();
                     })
                   }
@@ -2827,7 +2694,11 @@ function AppInner() {
                         steps,
                         ...(summary ? { summary } : {}),
                       });
-                      updatePlanCard(projectId, planId, card => ({ ...card, title: updated.title, plan: updated }));
+                      chats.changePlanCard(projectId, planId, card => ({
+                        ...card,
+                        title: updated.title,
+                        plan: updated,
+                      }));
                       void refreshInbox();
                     })
                   }

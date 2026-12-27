@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createDispatcher } from "../apps/web/src/lib/dispatcher.ts";
+import { ThreadSessionRegistry, type ActiveTurnRecord } from "../apps/web/src/lib/sessionRegistry.ts";
+import { createChats } from "../apps/web/src/store/chats.ts";
 import { openProjectId, useProjectData } from "../apps/web/src/store/projectData.ts";
 import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
 
@@ -40,6 +42,34 @@ export function fakeHost() {
   };
   return { client, dispatch, sent, errors, next };
 }
+
+/** The chats of the window. A text is its key and its values, so the tests do not depend on the language. */
+export const text = (key: string, vars?: object) => (vars ? `${key} ${JSON.stringify(vars)}` : key);
+export function chatsOf({ dispatch }: Pick<ReturnType<typeof fakeHost>, "dispatch">) {
+  const registry = new ThreadSessionRegistry();
+  const agentName = (profileId: string) => `Agent ${profileId}`;
+  /** The running turns, each time that the window was told to show them. */
+  const shown: string[][] = [];
+  const showTurns = () => void shown.push(Object.values(registry.snapshotActiveTurns()).map(turn => turn.turnId));
+  const chats = createChats({ dispatch, t: text, registry, agentName, showTurns });
+  return { registry, chats, shown, showTurns };
+}
+export const runningTurn = (projectId: string, threadId: string, more: Partial<ActiveTurnRecord> = {}) => ({
+  projectId,
+  threadId,
+  cardId: "turn-t",
+  sessionId: "s",
+  startedAt: 1,
+  profileId: "codex",
+  turnId: "t",
+  live: { textStart: 0, text: "" },
+  awaited: true,
+  ...more,
+});
+export const itemsOf = (projectId: string, threadId: string) =>
+  app()
+    .getSlice(projectId)
+    .threads.find(th => th.threadId === threadId)?.items;
 
 export const chat = (threadId: string, items: object[] = []) =>
   ({ threadId, title: threadId, triage: "active", items }) as never;

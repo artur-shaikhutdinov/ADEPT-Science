@@ -77,3 +77,5 @@ export function createDispatcher(to: {
     },
   };
 }
+
+export type Dispatcher = ReturnType<typeof createDispatcher>;
