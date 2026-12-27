@@ -4,6 +4,14 @@ import { bindingId, identifier, sha256Schema, bindingIdSchema } from "./primitiv
 
 export type Decision = "Accepted" | "Rejected";
 
+/** What became of the last decision on a candidate. A withdrawn one is no longer in force, and the candidate can be decided again. */
+export type DecisionStatus = Decision | "Withdrawn";
+
+/** Whether a decision on the candidate is in force. */
+export function isDecided(status: DecisionStatus | undefined): status is Decision {
+  return status === "Accepted" || status === "Rejected";
+}
+
 export type Review = {
   projectId: string;
   requestId: string;
@@ -20,13 +28,41 @@ export type Receipt = {
   requestId: string;
   bindingId: string;
   candidate: string;
-  decision: Decision;
+  /** "Withdrawn" only for a request that withdrew a decision (`WithdrawalReceipt`). */
+  decision: DecisionStatus;
   reason?: string;
   eventId: string;
   seq: number;
   actor: string | null;
   /** When the decision was committed (ISO 8601, the journal event's `ts`). Absent for events written without one. */
   at?: string;
+};
+
+/** The receipt of `review.withdraw` (#110). The withdrawn decision keeps its own event and receipt in the journal. */
+export type WithdrawalReceipt = Receipt & {
+  decision: "Withdrawn";
+  reason: string;
+  previousDecision: Decision;
+  withdrawnEventId: string;
+  withdrawnSeq: number;
+};
+
+/** One decision on a candidate of a binding, or the withdrawal of one, in the order of the journal. */
+export type DecisionHistoryEntry = {
+  seq: number;
+  eventId: string;
+  requestId: string;
+  candidate: string;
+  decision: DecisionStatus;
+  /** The target and the published candidate of the binding just before this event. */
+  target: string;
+  previousAccepted: string | null;
+  actor: string | null;
+  reason?: string;
+  at?: string;
+  /** Only of a withdrawal: which decision it withdrew. */
+  previousDecision?: Decision;
+  withdrawnEventId?: string;
 };
 
 export const REVIEW_REASON_MAX = 2048;
@@ -97,6 +133,28 @@ export function bindingReviewCommand(value: unknown): BindingReviewCommand {
   const parsed = bindingReviewCommandSchema.safeParse(value);
   if (!parsed.success) {
     throw new ServiceError("INVALID_REQUEST", "Invalid binding review fields", parsed.error.issues);
+  }
+  return parsed.data;
+}
+
+/** Withdraws the decision in force on `candidate` (#110). `withdrawnEventId` is the event of that decision, from its receipt. */
+export const bindingWithdrawCommandSchema = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  requestId: z.string().trim().min(1).max(512),
+  bindingId: bindingIdSchema.default(bindingId),
+  candidate: z.string().trim().min(1).max(512),
+  withdrawnEventId: z.string().trim().min(1).max(512),
+  expectedAccepted: z.string().trim().min(1).max(512).nullable(),
+  expectedTarget: z.string().trim().min(1).max(512),
+  reason: z.string().refine(isRejectionReason, { message: "reason is required to withdraw a decision" }),
+});
+
+export type BindingWithdrawCommand = z.infer<typeof bindingWithdrawCommandSchema>;
+
+export function bindingWithdrawCommand(value: unknown): BindingWithdrawCommand {
+  const parsed = bindingWithdrawCommandSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new ServiceError("INVALID_REQUEST", "Invalid review withdrawal fields", parsed.error.issues);
   }
   return parsed.data;
 }
