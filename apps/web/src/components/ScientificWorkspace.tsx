@@ -381,7 +381,7 @@ export function GalleryButton({ disabled, kind = "gallery", opening = false, tit
 }
 export function OpenData({ d }) {
   const { pid, open, t } = useContext(Context);
-  return <button onClick={() => open(fromData(pid, d))}>{t("stand.Openincenter")}</button>;
+  return <button onClick={() => open(fromData(pid, d))}>↖ {t("stand.Openincenter")}</button>;
 }
 export function Compact({ ev, onOpen }) {
   const { pid, open, client, t, locale } = useContext(Context);
@@ -410,7 +410,7 @@ export function Compact({ ev, onOpen }) {
           ))}
         </select>
         <button data-testid="center-open" onClick={() => open(ref)}>
-          {t("stand.Openincenter")}
+          ↖ {t("stand.Openincenter")}
         </button>
         <button data-testid="center-compare" onClick={() => open(ref, true)}>
           {t("stand.Compare")}
