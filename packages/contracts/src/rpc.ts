@@ -31,7 +31,6 @@ import {
   type PlotQueryResult,
   type OscillatorCasResult,
   type ReproducibilityVerification,
-  type ResearchThread,
   type ResultManifest,
   type ReviewObjection,
   type RpcReqFrame,
@@ -46,8 +45,6 @@ import {
   type TableStatistics,
   type TerminalReplay,
   type TerminalSessionInfo,
-  type ThreadMessageItem,
-  type ThreadTriageBucket,
   type TypedArtifactRef,
   type UncertaintyReport,
   type UnitAuditResult,
@@ -103,6 +100,7 @@ import {
   changesPaper,
   readsPaper,
 } from "./rpc/shared.ts";
+import { threadsMethods } from "./rpc/threads.ts";
 
 export type { RpcMethodSpec } from "./rpc/shared.ts";
 export type {
@@ -204,13 +202,6 @@ const measured = z
   .refine(input => input.distribution !== "student_t" || (input.dof ?? 0) > 2, {
     error: "The distribution student_t needs a dof above 2",
   });
-
-/** A chat. An unknown one, also an empty one, has an answer of its own. */
-const threadId = z.string({ error: "threadId is required" });
-const triageBuckets = ["pinned", "active", "working", "settled", "archived"] as const satisfies ThreadTriageBucket[];
-/** Where the window shows a chat. An unknown bucket counts as none. */
-const triage = z.enum(triageBuckets).nullish().catch(undefined);
-const notItemIds = "changed must be an array of item IDs";
 
 /** The units of the axes of a plot. A client may send the whole axes. */
 const axisPair = (name: string) => {
@@ -964,47 +955,7 @@ export const rpcMethods = {
   ...reviewMethods,
   ...samplesMethods,
   ...settingsMethods,
-  "thread.list": returns<{ threads: ResearchThread[] }>()({
-    params: z.object({
-      projectId,
-      includeArchived: optional(z.boolean({ error: "includeArchived must be a boolean" })),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "thread.history": returns<ResearchThread>()({
-    params: z.object({ projectId, threadId }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "thread.create": returns<ResearchThread>()({
-    params: z.object({ projectId, title: optional(text("title")), triage }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "thread.update": returns<ResearchThread>()({
-    params: z.object({
-      projectId,
-      threadId,
-      /** Blank keeps the current one. */
-      title: optional(text("title")),
-      triage,
-      /** Kept as they came. */
-      items: optional(z.array(z.custom<ThreadMessageItem>(), { error: "items must be a list" })),
-      /**
-       * The IDs of the items that are new or different: only these are taken from `items`. Left out, as by older clients,
-       * `items` replaces all. So null is refused: this client did not ask for that.
-       */
-      changed: z.array(z.string({ error: notItemIds }), { error: notItemIds }).optional(),
-    }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "thread.archive": returns<ResearchThread>()({
-    params: z.object({ projectId, threadId }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  /** Without a bucket, and with "archived", the chat becomes active. */
-  "thread.restore": returns<ResearchThread>()({
-    params: z.object({ projectId, threadId, triage }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
+  ...threadsMethods,
   /**
    * The specification names its attempt and request itself: a `requestId` in `meta` or beside `spec` is not looked at. It
    * may also come flat, its fields beside `projectId`; the types only offer `spec`.
