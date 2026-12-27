@@ -22,12 +22,12 @@ import {
 const CHAT = "chat of A";
 const agent: TurnAgent = { profileId: "codex", model: "m1", permissionMode: "supervised" };
 const request: TurnRequest = {
-  userText: "  Do it ",
-  effectiveMode: "research",
+  text: "  Do it ",
+  mode: "research",
   agreePlanFirst: false,
   agentLang: "en",
   manuscriptLang: "ru",
-  profileDisplayName: "Codex",
+  agentName: "Codex",
   models: { profileId: "codex", models: [{ id: "m1", label: "Model One" }], resolvedDefaultModel: "m0" } as never,
 };
 
@@ -265,6 +265,27 @@ test("a session that the host does not have any more is forgotten, and after ano
   }
 });
 
+test("the turn has the session that was started for it, also if the start took a while", async () => {
+  const w = await turn({ session: false });
+  const session = () => w.registry.getActiveTurn("A", CHAT)?.sessionId;
+  assert.equal(session(), "");
+  (await w.next("harness.session.start")).ok({ sessionId: "new" });
+  await w.next("harness.turn.send");
+  assert.equal(session(), "new");
+});
+
+test("an error changes only the card of its turn", async () => {
+  const before = { id: "turn-before", kind: "assistant", title: "", body: "done", status: "done" };
+  app().setProjectThreads("A", [chat(CHAT, [before])], CHAT);
+  const w = await turn();
+  (await w.send()).fail(failure("OTHER"));
+  await w.done;
+  assert.deepEqual(
+    itemsOf("A", CHAT)?.map(it => it.status),
+    ["done", undefined, "error"],
+  );
+});
+
 test("an error adds no card to a chat that does not have it any more", async () => {
   const w = await turn();
   const sent = await w.send();
@@ -292,6 +313,13 @@ test("the turn that the host has started from the queue meanwhile is next, with 
     ],
   );
   assert.deepEqual(w.shown.at(-1), ["q"]);
+});
+
+test("the card says which model the agent was asked for, also if the user chose none", async () => {
+  const w = await turn({ agent: { model: "" } });
+  (await w.send()).ok({ outcome: "completed", text: "x", requestedModel: "m9" });
+  await w.done;
+  assert.equal(w.answer()?.modelProvenance?.requestedModel, "m9");
 });
 
 test("a change to another agent is said in the project of the turn", async () => {
@@ -323,19 +351,19 @@ test("a turn takes away the alert of its own chat only", async () => {
 });
 
 test("the agent is asked for a plan first only in research, and only if the user has agreed to that", async () => {
-  for (const [effectiveMode, agreePlanFirst, mutating] of [
+  for (const [mode, agreePlanFirst, mutating] of [
     ["research", true, true],
     ["research", false, undefined],
     ["plan", true, undefined],
   ] as const) {
     openTwoProjects();
-    const w = await turn({ request: { effectiveMode, agreePlanFirst } });
+    const w = await turn({ request: { mode, agreePlanFirst } });
     assert.equal((await w.send()).params.mutating, mutating);
   }
 });
 
 test("a message without a text does nothing", async () => {
-  const w = await turn({ request: { userText: " \n" } });
+  const w = await turn({ request: { text: " \n" } });
   await w.done;
   assert.deepEqual([w.sent, itemsOf("A", CHAT), w.shown], [[], [], []]);
 });

@@ -1261,18 +1261,14 @@ function AppInner() {
   };
 
   /** Runs a turn in this chat with the agent of the composer as it is now. */
-  const executeTurn = (
-    command: Command,
-    threadId: string,
-    turn: Pick<TurnRequest, "userText" | "effectiveMode" | "approved">,
-  ) => {
-    const profileDisplayName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
+  const executeTurn = (command: Command, threadId: string, turn: Pick<TurnRequest, "text" | "mode" | "approved">) => {
+    const agentName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
     const models = modelsByProfile[selectedHarness];
     return runTurn(
       command,
       threadId,
       composerAgent,
-      { ...turn, agreePlanFirst, agentLang, manuscriptLang, profileDisplayName, models },
+      { ...turn, agreePlanFirst, agentLang, manuscriptLang, agentName, models },
       {
         registry,
         chats,
@@ -1286,13 +1282,13 @@ function AppInner() {
   };
 
   /** Runs a turn in the chat that is shown, or in a new one if there is none. */
-  const runShownChat = (userText: string, effectiveMode: ComposerMode, clearDraft: boolean) =>
+  const runShownChat = (text: string, turnMode: ComposerMode, clearDraft: boolean) =>
     dispatch(async command => {
-      if (!userText.trim()) return;
+      if (!text.trim()) return;
       const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
       const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
       if (clearDraft) setPrompt("");
-      await executeTurn(command, threadId, { userText, effectiveMode });
+      await executeTurn(command, threadId, { text, mode: turnMode });
     });
 
   const handleSendTurn = () => runShownChat(prompt, mode, true);
@@ -1316,8 +1312,8 @@ function AppInner() {
           chats.changePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
         run: approved =>
           executeTurn(command, card.plan.threadId, {
-            userText: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
-            effectiveMode: "research",
+            text: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
+            mode: "research",
             approved,
           }),
       });
