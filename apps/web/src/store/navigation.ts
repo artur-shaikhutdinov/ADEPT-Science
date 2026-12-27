@@ -10,7 +10,7 @@ type Navigation = {
   graphView: ScientificSelection["graphView"];
   graphDepth: NonNullable<ScientificSelection["graphDepth"]>;
   graphFullscreen: boolean;
-  graphFocusedNodeId: string | null;
+  focusedNodeId: string | null;
   compareMode: Compare["mode"];
   /** What the workspace has to show again. `keepThread`: without a change of the chat. */
   deskRestore: { target: ScientificSelection; keepThread?: boolean } | null;
@@ -26,7 +26,7 @@ export const useNavigation = create<Navigation>(() => ({
   graphView: undefined,
   graphDepth: 2,
   graphFullscreen: false,
-  graphFocusedNodeId: null,
+  focusedNodeId: null,
   compareMode: "overlay",
   deskRestore: null,
   scienceEpoch: 0,
@@ -40,17 +40,17 @@ export const historyChanged = () => useNavigation.setState(({ version }) => ({ v
 
 /** What the history keeps of the view, as it is now. */
 export function shownView() {
-  const { filter, graphDepth, graphView, graphFullscreen, graphFocusedNodeId, compareMode } = useNavigation.getState();
+  const { filter, graphDepth, graphView, graphFullscreen, focusedNodeId, compareMode } = useNavigation.getState();
   const { leftId, rightId } = openData(useProjectData.getState()).compared;
   return {
     filter,
     graphDepth,
     graphView,
     graphFullscreen,
-    focusedNodeId: graphFocusedNodeId,
+    focusedNodeId,
     compare: leftId && rightId ? { leftAttemptId: leftId, rightAttemptId: rightId, mode: compareMode } : undefined,
   } satisfies Partial<ScientificSelection>;
 }
 
 /** Another project comes on the screen: its graph begins with the overview. */
-export const forgetGraphView = () => useNavigation.setState({ graphView: undefined, graphFocusedNodeId: null });
+export const forgetGraphView = () => useNavigation.setState({ graphView: undefined, focusedNodeId: null });

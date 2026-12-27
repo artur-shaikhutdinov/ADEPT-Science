@@ -78,6 +78,7 @@ import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
+import { createNavigationCommands } from "./lib/navigationCommands.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
@@ -200,8 +201,7 @@ function AppInner() {
   const [reviewerHarness, setReviewerHarness] = React.useState<string>("kimi");
   const [reviewerModelPin, setReviewerModelPin] = React.useState<string>("");
   const [editingAcpProfile, setEditingAcpProfile] = React.useState<HarnessProfile | null>(null);
-  const navigation = useNavigation();
-  const { filter, graphView, graphDepth, graphFullscreen, graphFocusedNodeId, compareMode, scienceEpoch } = navigation;
+  const view = useNavigation();
   const [paperTask, setPaperTask] = React.useState<InboxItem | null>(null);
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
@@ -605,6 +605,24 @@ function AppInner() {
     [chats, dropHeldDecisionForSwitch, refreshOutbox, refreshProjectState, registry],
   );
 
+  const [navigation] = React.useState(() => {
+    const inspector = inspectorScrollRef;
+    return createNavigationCommands({
+      dispatch,
+      openProject: subscribeToProject,
+      page: {
+        scrollTop: () => inspector.current?.scrollTop ?? 0,
+        scrollTo: top =>
+          requestAnimationFrame(() => {
+            if (inspector.current) inspector.current.scrollTop = top;
+          }),
+        focus: testId =>
+          requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)?.focus()),
+        width: () => window.innerWidth,
+      },
+    });
+  });
+
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
   // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
   const pendingSampleLoadsRef = React.useRef(new Map<string, (projectId: string) => Promise<void>>());
@@ -672,9 +690,6 @@ function AppInner() {
     setAlert(failed, null);
   };
 
-  /** The shortcuts are registered once, long before there are projects to go back to. */
-  const historyRef = React.useRef({ back: () => {}, forward: () => {} });
-
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
     const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -728,12 +743,12 @@ function AppInner() {
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
-          historyRef.current.back();
+          navigation.back();
           return;
         }
         if (e.key === "ArrowRight") {
           e.preventDefault();
-          historyRef.current.forward();
+          navigation.forward();
           return;
         }
       }
@@ -767,7 +782,17 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chats, dispatch, setDrawerOpen, setLeftRailOpen, setPaletteOpen, setRightRailOpen, setThreadSearchOpen, t]);
+  }, [
+    chats,
+    dispatch,
+    navigation,
+    setDrawerOpen,
+    setLeftRailOpen,
+    setPaletteOpen,
+    setRightRailOpen,
+    setThreadSearchOpen,
+    t,
+  ]);
 
   // Main WebSocket connection & subscriptions
   React.useEffect(() => {
@@ -1098,134 +1123,6 @@ function AppInner() {
       manuscriptLang,
     },
   );
-
-  /** Shows an attempt of `projectId`, unless another project is open by now. */
-  const handleLoadEvidence = async (
-    projectId: string | undefined,
-    attemptId: string,
-    opts: { pushHistory?: boolean; targetTab?: InspectorTab; preserveScroll?: boolean } = {},
-  ) => {
-    const { pushHistory = true, targetTab = "evidence", preserveScroll = false } = opts;
-    const pid = openProjectId();
-    if (!pid || projectId !== pid) return;
-    changeProject(pid, { selectedAttemptId: attemptId });
-    setRightRailOpen(true);
-    setInspectorTab(targetTab);
-    if (pushHistory) {
-      selection.updateCurrent({ scienceViews: captureScienceViews() });
-      restoreScienceViews();
-      selection.select({
-        projectId: pid,
-        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
-        objectKind: "attempt",
-        objectId: attemptId,
-        inspectorTab: targetTab,
-        scrollPosition: 0,
-        ...shownView(),
-      });
-      selection.saveToStorage();
-      historyChanged();
-    }
-    const shown = await dispatch(({ client }) => readEvidence(client, selection, pid, attemptId));
-    if (shown && !preserveScroll) {
-      requestAnimationFrame(() => {
-        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
-      });
-    }
-  };
-
-  const handleSelectInspectorTab = (nextTab: InspectorTab) => {
-    const pid = openProjectId();
-    setInspectorTab(nextTab);
-    if (pid) {
-      selection.updateCurrent({ scienceViews: captureScienceViews() });
-      restoreScienceViews();
-      selection.select({
-        projectId: pid,
-        threadId: useAppStore.getState().getSlice(pid).activeThreadId,
-        objectKind: nextTab === "graph" ? "graph" : nextTab === "notebook" ? "notebook" : "attempt",
-        objectId: openData(useProjectData.getState()).selectedAttemptId || "root",
-        inspectorTab: nextTab,
-        scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-        ...shownView(),
-      });
-      selection.saveToStorage();
-      historyChanged();
-    }
-  };
-
-  const handleSelectAttemptFromGraph = (attemptId: string) => {
-    const { graph } = shownResults(useProjectData.getState());
-    if (!graph || graph.projectId !== openProjectId()) return;
-    // Snapshot current graph context BEFORE navigating to the clicked attempt's evidence
-    const { compare: _, ...view } = shownView();
-    selection.updateCurrent({
-      inspectorTab: "graph",
-      ...view,
-      scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-    });
-    useNavigation.setState({ graphFullscreen: false });
-    void handleLoadEvidence(graph.projectId, attemptId, { pushHistory: true, targetTab: "evidence" });
-  };
-
-  const applyRestoredSelection = async (sel: ScientificSelection | null) => {
-    if (!sel) return;
-    historyChanged();
-    if (sel.projectId !== openProjectId()) {
-      await subscribeToProject(sel.projectId);
-      // The user chose another project while this one was loading.
-      if (sel.projectId !== openProjectId()) return;
-    }
-    restoreScienceViews(sel.scienceViews);
-    useNavigation.setState(({ scienceEpoch }) => ({
-      deskRestore: { target: sel },
-      scienceEpoch: scienceEpoch + 1,
-      graphView: sel.graphView,
-      graphFullscreen: Boolean(sel.graphFullscreen),
-      graphFocusedNodeId: sel.focusedNodeId ?? null,
-      ...(sel.filter !== undefined ? { filter: sel.filter } : {}),
-      ...(sel.graphDepth !== undefined ? { graphDepth: sel.graphDepth } : {}),
-      ...(sel.compare ? { compareMode: sel.compare.mode } : {}),
-    }));
-    if (sel.compare) {
-      const { leftAttemptId: leftId, rightAttemptId: rightId } = sel.compare;
-      changeProject(sel.projectId, ({ compared }) => ({ compared: { ...compared, leftId, rightId } }));
-    }
-    setRightRailOpen(!sel.workspaceTab || window.innerWidth >= 1280);
-    setInspectorTab(sel.inspectorTab);
-    if (sel.workspaceTab) return;
-    if (["attempt", "compare", "graph"].includes(sel.objectKind) && sel.objectId && sel.objectId !== "root") {
-      await handleLoadEvidence(sel.projectId, sel.objectId, {
-        pushHistory: false,
-        targetTab: sel.inspectorTab,
-        preserveScroll: true,
-      });
-    }
-    if (sel.scrollPosition !== undefined) {
-      requestAnimationFrame(() => {
-        if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = sel.scrollPosition!;
-      });
-    }
-    if (sel.focusTestId) {
-      requestAnimationFrame(() => {
-        const el = document.querySelector(`[data-testid="${sel.focusTestId}"]`) as HTMLElement | null;
-        el?.focus();
-      });
-    }
-  };
-
-  const handleNavBack = () => {
-    selection.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selection.back(sel => isOpenInHost(sel.projectId));
-    void applyRestoredSelection(target);
-  };
-
-  const handleNavForward = () => {
-    selection.updateCurrent({ scienceViews: captureScienceViews() });
-    const target = selection.forward(sel => isOpenInHost(sel.projectId));
-    void applyRestoredSelection(target);
-  };
-  historyRef.current = { back: handleNavBack, forward: handleNavForward };
 
   const handleOpenProject = async () => {
     if (!clientRef.current) return;
@@ -1721,7 +1618,7 @@ function AppInner() {
       group: "attempts" as const,
       label: `${a.id}${a.primaryValue != null ? ` · ${Number(a.primaryValue).toFixed(6)} ${a.primaryUnit ?? ""}` : ""}`,
       hint: a.published ? t("inspector.published") : a.freshness || "",
-      run: () => void handleLoadEvidence(summary.projectId, a.id),
+      run: () => void navigation.loadEvidence(summary.projectId, a.id),
     })),
     ...files
       .filter(f => f.kind === "file")
@@ -1983,12 +1880,12 @@ function AppInner() {
             projects={projects}
             client={clientRef.current}
             manager={selection}
-            restore={navigation.deskRestore}
-            historyBack={handleNavBack}
-            historyForward={handleNavForward}
+            restore={view.deskRestore}
+            historyBack={navigation.back}
+            historyForward={navigation.forward}
             onHistoryChange={historyChanged}
-            epoch={scienceEpoch}
-            openAttempt={id => void handleLoadEvidence(activeProjectId, id)}
+            epoch={view.scienceEpoch}
+            openAttempt={id => void navigation.loadEvidence(activeProjectId, id)}
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
@@ -2068,7 +1965,7 @@ function AppInner() {
                         if (item.targetAttemptId) {
                           changeProject(item.projectId, { selectedAttemptId: item.targetAttemptId });
                           if (targetTab === "evidence") {
-                            await handleLoadEvidence(item.projectId, item.targetAttemptId);
+                            await navigation.loadEvidence(item.projectId, item.targetAttemptId);
                           }
                         }
                       };
@@ -2193,7 +2090,7 @@ function AppInner() {
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
                     setRightRailOpen(true);
-                    void handleLoadEvidence(activeProjectId, id);
+                    void navigation.loadEvidence(activeProjectId, id);
                   }}
                 />
               </Desk>
@@ -2223,7 +2120,7 @@ function AppInner() {
                     />
                   )}
                   <RightInspector
-                    scienceEpoch={scienceEpoch}
+                    scienceEpoch={view.scienceEpoch}
                     dataClient={clientRef.current}
                     importSignal={importSignal}
                     dataProject={activeProjectId}
@@ -2233,11 +2130,11 @@ function AppInner() {
                     isFullscreen={isNarrow}
                     onCloseOverlay={() => setRightRailOpen(false)}
                     tab={inspectorTab}
-                    onSelectTab={handleSelectInspectorTab}
+                    onSelectTab={navigation.selectTab}
                     canNavBack={selection.canBack()}
                     canNavForward={selection.canForward()}
-                    onNavBack={handleNavBack}
-                    onNavForward={handleNavForward}
+                    onNavBack={navigation.back}
+                    onNavForward={navigation.forward}
                     scrollRef={inspectorScrollRef}
                     onScrollInspector={scrollTop => {
                       selection.updateCurrent({ scrollPosition: scrollTop });
@@ -2245,28 +2142,13 @@ function AppInner() {
                     selectedAttemptId={selectedAttemptId}
                     compareLeftId={compareLeftId}
                     compareRightId={compareRightId}
-                    compareMode={compareMode}
+                    compareMode={view.compareMode}
                     leftEvidence={compared.left}
                     rightEvidence={compared.right}
                     resultsAreOwn={resultsAreOwn}
-                    onChangeCompareLeft={id => {
-                      if (!chooseCompared({ leftId: id })) return;
-                      selection.updateCurrent({
-                        compare: { leftAttemptId: id, rightAttemptId: compareRightId, mode: compareMode },
-                      });
-                    }}
-                    onChangeCompareRight={id => {
-                      if (!chooseCompared({ rightId: id })) return;
-                      selection.updateCurrent({
-                        compare: { leftAttemptId: compareLeftId, rightAttemptId: id, mode: compareMode },
-                      });
-                    }}
-                    onChangeCompareMode={m => {
-                      useNavigation.setState({ compareMode: m });
-                      selection.updateCurrent({
-                        compare: { leftAttemptId: compareLeftId, rightAttemptId: compareRightId, mode: m },
-                      });
-                    }}
+                    onChangeCompareLeft={leftId => navigation.compare({ leftId })}
+                    onChangeCompareRight={rightId => navigation.compare({ rightId })}
+                    onChangeCompareMode={navigation.setCompareMode}
                     graphViewport={
                       activeProjectId
                         ? selection.getGraphViewport(activeProjectId, selectedAttemptId || "root")
@@ -2277,40 +2159,15 @@ function AppInner() {
                         selection.setGraphViewport(activeProjectId, selectedAttemptId || "root", vp);
                       }
                     }}
-                    graphView={graphView}
-                    onGraphView={view => {
-                      useNavigation.setState({ graphView: view });
-                      const current = selection.getCurrent();
-                      if (current && current.projectId === activeProjectId) {
-                        selection.select({
-                          ...current,
-                          inspectorTab: "graph",
-                          graphView: view,
-                          graphDepth,
-                          graphFullscreen,
-                          focusedNodeId: graphFocusedNodeId,
-                          scrollPosition: inspectorScrollRef.current?.scrollTop ?? 0,
-                        });
-                        selection.saveToStorage();
-                        historyChanged();
-                      }
-                    }}
-                    graphDepth={graphDepth}
-                    onChangeGraphDepth={d => {
-                      useNavigation.setState({ graphDepth: d });
-                      selection.updateCurrent({ graphDepth: d });
-                    }}
-                    graphFullscreen={graphFullscreen}
-                    onChangeGraphFullscreen={fs => {
-                      useNavigation.setState({ graphFullscreen: fs });
-                      selection.updateCurrent({ graphFullscreen: fs });
-                    }}
-                    graphFocusedNodeId={graphFocusedNodeId}
-                    onChangeGraphFocusedNodeId={id => {
-                      useNavigation.setState({ graphFocusedNodeId: id });
-                      selection.updateCurrent({ focusedNodeId: id });
-                    }}
-                    onSelectAttemptFromGraph={handleSelectAttemptFromGraph}
+                    graphView={view.graphView}
+                    onGraphView={navigation.showGraphView}
+                    graphDepth={view.graphDepth}
+                    onChangeGraphDepth={graphDepth => navigation.adjust({ graphDepth })}
+                    graphFullscreen={view.graphFullscreen}
+                    onChangeGraphFullscreen={graphFullscreen => navigation.adjust({ graphFullscreen })}
+                    graphFocusedNodeId={view.focusedNodeId}
+                    onChangeGraphFocusedNodeId={focusedNodeId => navigation.adjust({ focusedNodeId })}
+                    onSelectAttemptFromGraph={navigation.selectAttemptFromGraph}
                     onOpenReviewModal={attemptId => {
                       if (!summary || summary.projectId !== openProjectId()) return;
                       changeProject(summary.projectId, { selectedAttemptId: attemptId });
@@ -2327,11 +2184,8 @@ function AppInner() {
                     graph={graph}
                     comparison={compared.comparison}
                     evidence={evidence}
-                    filter={filter}
-                    onChangeFilter={v => {
-                      useNavigation.setState({ filter: v });
-                      selection.updateCurrent({ filter: v });
-                    }}
+                    filter={view.filter}
+                    onChangeFilter={filter => navigation.adjust({ filter })}
                     reasons={reasons}
                     onChangeReason={(id, val) => setReasons(prev => ({ ...prev, [id]: val }))}
                     busy={busy}
@@ -2340,7 +2194,7 @@ function AppInner() {
                     onDecideReview={handleDecideReview}
                     heldDecision={heldDecision}
                     onRetryOutbox={entry => void submitReview(entry, true)}
-                    onLoadEvidence={id => void handleLoadEvidence(summary?.projectId, id)}
+                    onLoadEvidence={id => void navigation.loadEvidence(summary?.projectId, id)}
                     onDecideObjection={(revId, objId, status, reason, resolvedByAttempt) =>
                       graph &&
                       void handleDecideObjection(graph.projectId, revId, objId, status, reason, resolvedByAttempt)
