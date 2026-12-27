@@ -65,6 +65,16 @@ function loadNodePty(): NodePtyModule {
   return cachedNodePty;
 }
 
+/**
+ * Stops node-pty from ending processes by their PID. On Windows its `kill()` asks a helper for the processes in the console
+ * of the shell. The shell is gone by then, so the helper fails, and 5 s later node-pty ends the process that has the PID of
+ * the shell now: any program of the user. `taskkill` and the end of the console do this work already.
+ */
+function withoutLateKill(pty: IPty) {
+  const agent = (pty as { _agent?: { _getConsoleProcessList?: () => Promise<number[]> } })._agent;
+  if (agent?._getConsoleProcessList) agent._getConsoleProcessList = () => Promise.resolve([]);
+}
+
 const MAX_SCROLLBACK_LINES = 5000;
 const MAX_BUFFER_CHARS = 512 * 1024;
 
@@ -249,11 +259,7 @@ export class TerminalManager {
     entry.disposables.length = 0;
     if (entry.info.state === "running") {
       const pid = entry.info.pid;
-      try {
-        entry.pty.kill();
-      } catch {
-        // The pty has already exited; on Windows taskkill below also ends its process tree.
-      }
+      // First, while the shell lives: taskkill finds what it has started only then, and nobody else has its PID.
       if (process.platform === "win32" && pid > 0) {
         try {
           spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -264,6 +270,12 @@ export class TerminalManager {
         } catch {
           // Best effort: the process tree may already be gone, and the session is marked exited either way.
         }
+      }
+      try {
+        withoutLateKill(entry.pty);
+        entry.pty.kill();
+      } catch {
+        // The pty has already exited.
       }
       entry.info.state = "exited";
     }

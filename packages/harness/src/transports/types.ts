@@ -79,6 +79,8 @@ export type TransportStartResult = {
 };
 
 export interface HarnessTransportHandle {
+  /** Why the agent can get no more messages, or null while it can. Absent if each turn starts an agent of its own. */
+  readonly gone?: Error | null;
   start(
     cwd: string,
     model: string | null,
@@ -160,6 +162,34 @@ export function spawnHarnessProcess(
   const child = spawn(start.command, start.args, { ...start.options, cwd, stdio: ["pipe", "pipe", "pipe"] });
   if (isBatchFile(executable)) child.once("exit", () => cmdLives.set(child, { from, to: Date.now() }));
   return child;
+}
+
+/**
+ * Calls `abort`, perhaps more than once, when an agent that runs for many turns can answer nothing more. The function that it
+ * returns says why the agent gets no more messages, or null while it does: Node closes the input of a process that has
+ * ended, and what is written after that is lost without an event.
+ */
+export function watchAgent(child: ChildProcess, closed: string, abort: (reason: Error) => void): () => Error | null {
+  let failure: Error | undefined;
+  const failed = (err: Error) => {
+    failure ??= err;
+    abort(err);
+  };
+  const ended = () => abort(Error(closed));
+  child.on("error", failed);
+  child.stdin?.on("error", failed);
+  child.on("close", ended);
+  // What the agent has started can outlive it and hold its stderr, and then there is no "close" yet.
+  child.once("exit", () => {
+    if (child.stdout?.closed) ended();
+    else child.stdout?.once("close", ended);
+  });
+  return () => {
+    const how = child.signalCode ?? (child.exitCode === null ? null : `exit code ${child.exitCode}`);
+    if (how) return Error(`The agent had already ended (${how}), so it did not get this message`);
+    if (!failure && child.stdin?.writable) return null;
+    return Error("The agent takes no more messages" + (failure ? `: ${failure.message}` : ""));
+  };
 }
 
 /** From when to when a cmd.exe with an agent has lived. Until Node reports its end, Windows gives its PID to no other. */
