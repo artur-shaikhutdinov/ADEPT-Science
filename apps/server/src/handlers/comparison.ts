@@ -148,13 +148,13 @@ export function comparisonHandlers(host: ComparisonHost) {
       "comparison.release": compared("comparison.release"),
       "comparison.snapshot.create": async ({ projectId, requestId, ...input }) => {
         const owner = host.requireProject(projectId).project;
-        if (!requestId) throw Error("Snapshot requires requestId");
+        if (!requestId) throw new ServiceError("INVALID_REQUEST", "Snapshot requires requestId");
         const prior = replaySnapshot(owner, requestId, input);
         if (prior) return prior;
         const { report, projects } = await compare(owner, input);
         try {
           if (projects.some((project, i) => project.events.length !== report.sequence[i]))
-            throw Error("Source changed during comparison");
+            throw new ServiceError("REVIEW_CONFLICT", "Source changed during comparison");
           report.evidence = input.refs.map((ref, i) =>
             "attemptId" in ref ? snapshotEvidence(projects[i], ref) : null,
           );

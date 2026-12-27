@@ -646,7 +646,8 @@ export const comparisonSnapshotInput = z.strictObject({
 });
 export type ComparisonSnapshotInput = z.infer<typeof comparisonSnapshotInput>;
 const namesSnapshot = z.object({ projectId, snapshotId: sha256Schema });
-const readsSnapshot = ["PROJECT_NOT_OPEN", "CORRUPT_STORE"] as const;
+/** The digest is a good one, but the project has no snapshot with it: ARTIFACT_NOT_FOUND, as for any other artifact. */
+const readsSnapshot = ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "CORRUPT_STORE"] as const;
 
 /** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
 export type AttemptSummary = {
@@ -2091,10 +2092,13 @@ export const rpcMethods = {
     params: z.object({ projectId, token: text("token") }),
     errors: ["PROJECT_NOT_OPEN"],
   }),
-  /** Needs a `requestId`. A repeat gets the first answer, also if a project of a side is not open anymore. */
+  /**
+   * Needs a `requestId`. A repeat gets the first answer, also if a project of a side is not open anymore. REVIEW_CONFLICT: a
+   * project of a side has changed during the comparison.
+   */
   "comparison.snapshot.create": returns<ComparisonSnapshot>()({
     params: comparisonSnapshotInput.extend({ projectId, requestId }),
-    errors: [...compareResources.errors, "RECOVERY_REQUIRED"],
+    errors: [...compareResources.errors, "REQUEST_ID_REUSED", "REVIEW_CONFLICT", "RECOVERY_REQUIRED"],
   }),
   "comparison.snapshot.list": returns<{ snapshotId: string; sequence: number; label: string }[]>()({
     params: z.object({ projectId }),

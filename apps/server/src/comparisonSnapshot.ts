@@ -1,6 +1,7 @@
 import {
   canonical,
   digest,
+  ServiceError,
   type ComparisonSnapshot,
   type ComparisonSnapshotInput,
   type ResourceComparison,
@@ -11,11 +12,11 @@ import { field } from "../../../packages/harness/src/json-field.ts";
 
 export function lookupSnapshot(project: Project, snapshotId: string): ComparisonSnapshot {
   const event = project.events.find(e => e.type === "ComparisonSnapshotCreated" && e.data.digest === snapshotId);
-  if (!event) throw Error("Unknown comparison snapshot");
+  if (!event) throw new ServiceError("ARTIFACT_NOT_FOUND", "Unknown comparison snapshot");
   // A snapshot is a report that storeSnapshot() wrote; its digest is checked below.
   const report = JSON.parse(project.bytes(snapshotId).toString()) as StoredComparison;
   if (report.ownerProjectId !== project.projectId || digest(canonical(report)) !== snapshotId)
-    throw Error("Comparison snapshot integrity failure");
+    throw new ServiceError("CORRUPT_STORE", "Comparison snapshot integrity failure");
   return { snapshotId, report };
 }
 export function replaySnapshot(project: Project, requestId: string, input: ComparisonSnapshotInput) {
@@ -25,7 +26,7 @@ export function replaySnapshot(project: Project, requestId: string, input: Compa
     event.type !== "ComparisonSnapshotCreated" ||
     field(event.data.data, "commandDigest") !== digest(canonical(input))
   )
-    throw Error("Request ID reused");
+    throw new ServiceError("REQUEST_ID_REUSED", "Request ID reused");
   return lookupSnapshot(project, String(event.data.digest));
 }
 export function storeSnapshot(
@@ -38,7 +39,7 @@ export function storeSnapshot(
   if (prior) return prior;
   const { table, ...summary } = result;
   if (!result.allowed || result.reason || (!table && !result.quantity?.unitsCompatible))
-    throw Error("A compatible numerical comparison is required");
+    throw new ServiceError("INVALID_REQUEST", "A compatible numerical comparison is required");
   const report = {
     ...summary,
     algorithm: "adept.compare.1",

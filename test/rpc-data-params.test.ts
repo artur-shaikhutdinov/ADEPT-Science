@@ -799,7 +799,7 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     undefined,
     { requestId: "bad" },
   );
-  await check(ws, create, [["no request ID", { refs: [d, e], query }, "SERVICE_ERROR"]]);
+  await check(ws, create, [["no request ID", { refs: [d, e], query }, refused]]);
   assert.equal(project.events.length, 5);
   /** The digest of the command, which a repeat must have too. */
   const command = (requestId: string) =>
@@ -824,11 +824,14 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
   const { report } = await ws.call("comparison.snapshot.get", { snapshotId: window.snapshotId });
   const again = { refs: report.refs, query: report.query, confirmed: report.confirmed };
   assert.deepEqual(await ws.call(create, again, { requestId: "tables" }), window);
+  await check(ws, create, [["the ID of another request", { refs: [A, B] }, "REQUEST_ID_REUSED"]], undefined, {
+    requestId: "tables",
+  });
   const { snapshotId } = kept;
   for (const method of ["get", "verify", "sources"].map(end => "comparison.snapshot." + end))
     await check(ws, method, [
       ["the window", { snapshotId }, "ok"],
-      ["an unknown one", { snapshotId: "0".repeat(64) }, "SERVICE_ERROR"],
+      ["an unknown one", { snapshotId: "0".repeat(64) }, "ARTIFACT_NOT_FOUND"],
       ["no digest", { snapshotId: "x" }, refused],
       ["none", {}, refused],
       ["a list", { snapshotId: [snapshotId] }, refused],
