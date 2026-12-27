@@ -28,7 +28,7 @@ import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
-import { createChat, sendDecision } from "./store/projectCommands.ts";
+import { createChat, sendDecision, setProjectTrust } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   chooseCompared,
@@ -2356,10 +2356,17 @@ function AppInner() {
   ];
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
+  const activeProjectTrusted = activeProject ? activeProject.trusted : undefined;
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
   const activeThreadTitle = activeThread?.title ?? "";
 
   const handleCreateThread = () => void dispatch(command => createChat(command, t("threads.new")));
+  const handleSetProjectTrust = (trusted: boolean) =>
+    dispatch(command =>
+      setProjectTrust(command, trusted, () =>
+        clientRef.current ? loadProjectList(clientRef.current) : Promise.resolve(),
+      ),
+    );
 
   return (
     <div className={`shell ${resizingPanel ? "is-resizing" : ""}`}>
@@ -2459,6 +2466,11 @@ function AppInner() {
             rightRailOpen={rightRailOpen}
             compactMode={isNarrow}
             pendingApprovalCount={pendingApprovalCount}
+            projectTrusted={activeProjectTrusted}
+            onInspectTrust={() => {
+              setRightRailOpen(true);
+              setInspectorTab("diff");
+            }}
             onToggleLeftRail={() => {
               setLeftRailOpen(v => {
                 const next = !v;
@@ -3017,6 +3029,10 @@ function AppInner() {
                     onReadFile={rel => void dispatch(({ client, projectId }) => readFile(client, projectId, rel))}
                     gitStatus={gitStatus}
                     diffResult={diff}
+                    projectTrusted={activeProjectTrusted}
+                    onSetProjectTrust={async trusted => {
+                      await handleSetProjectTrust(trusted);
+                    }}
                     notebook={notebook}
                     onRefreshWorkspace={() => void refreshWorkspace()}
                     onInsertDiffComment={(filePath, lineNum, lineText, meta) => {

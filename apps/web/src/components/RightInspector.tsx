@@ -16,6 +16,8 @@ import {
   MessageSquarePlus,
   Network,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type {
@@ -128,6 +130,8 @@ type Props = {
   onReadFile: (relPath: string) => void;
   gitStatus: WorkspaceGitStatus | null;
   diffResult: WorkspaceDiffResult | null;
+  projectTrusted?: boolean;
+  onSetProjectTrust?: (trusted: boolean) => Promise<void> | void;
   notebook: any[];
   onRefreshWorkspace: () => void;
   onInsertDiffComment: (
@@ -257,6 +261,21 @@ export function RightInspector(props: Props) {
   const [sourceExpanded, setSourceExpanded] = React.useState(false);
   const [objReasons, setObjReasons] = React.useState<Record<string, string>>({});
   const [objAttempts, setObjAttempts] = React.useState<Record<string, string>>({});
+  const [confirmTrust, setConfirmTrust] = React.useState(false);
+  const [trustBusy, setTrustBusy] = React.useState(false);
+  React.useEffect(() => {
+    setConfirmTrust(false);
+  }, [props.dataProject, props.projectTrusted]);
+  const handleTrustChange = async (trusted: boolean) => {
+    if (!props.onSetProjectTrust || trustBusy) return;
+    setTrustBusy(true);
+    try {
+      await props.onSetProjectTrust(trusted);
+      setConfirmTrust(false);
+    } finally {
+      setTrustBusy(false);
+    }
+  };
   // FUN-02: the open confirm step (one at a time, for the card or the sticky bar).
   const [confirming, setConfirming] = React.useState<ConfirmTarget | null>(null);
   const summaryProjectId: string | undefined = props.summary?.projectId;
@@ -837,7 +856,7 @@ export function RightInspector(props: Props) {
         {props.tab === "diff" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="diff-panel">
             <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
-              <div className="row" style={{ gap: 5 }}>
+              <div className="row" style={{ gap: 5, flexWrap: "wrap" }}>
                 {gitSurface.repoState === "git" ? (
                   <>
                     <span className="pill accent" data-testid="git-head-pill">
@@ -854,7 +873,18 @@ export function RightInspector(props: Props) {
                         ? t("inspector.gitDirty", { count: gitSurface.changedFilesCount || 1 })
                         : t("inspector.gitClean")}
                     </span>
+                    {gitSurface.sandboxed && (
+                      <span className="pill warn" data-testid="git-sandboxed-pill">
+                        <ShieldAlert size={12} />
+                        {t("trust.gitSandboxedBadge")}
+                      </span>
+                    )}
                   </>
+                ) : gitSurface.repoState === "unavailable" ? (
+                  <span className="pill danger" data-testid="git-unavailable-pill">
+                    <ShieldAlert size={12} />
+                    {t("trust.gitUnavailableBadge")}
+                  </span>
                 ) : (
                   <span className="pill warn" data-testid="git-not-repo-pill">
                     <GitBranch size={12} />
@@ -865,7 +895,87 @@ export function RightInspector(props: Props) {
               <button onClick={props.onRefreshWorkspace}>{t("rail.probeAll")}</button>
             </div>
 
-            {gitSurface.repoState !== "git" ? (
+            {props.projectTrusted === false && (
+              <div
+                className="compare-box"
+                style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                data-testid="project-trust-bar"
+              >
+                <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
+                  <span className="pill warn" data-testid="project-trust-status">
+                    <ShieldAlert size={12} />
+                    {t("trust.untrustedStatus")}
+                  </span>
+                  {!confirmTrust && props.onSetProjectTrust && (
+                    <button
+                      type="button"
+                      disabled={trustBusy || !props.connected}
+                      onClick={() => setConfirmTrust(true)}
+                      data-testid="btn-trust-project"
+                    >
+                      {t("trust.trustAction")}
+                    </button>
+                  )}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {t("trust.untrustedDesc")}
+                </div>
+                {confirmTrust && (
+                  <div
+                    className="compare-box"
+                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                    data-testid="trust-confirm-box"
+                  >
+                    <div style={{ fontSize: 12 }}>{t("trust.confirmWarning")}</div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={trustBusy}
+                        onClick={() => setConfirmTrust(false)}
+                      >
+                        {t("decision.cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={trustBusy || !props.connected}
+                        onClick={() => void handleTrustChange(true)}
+                        data-testid="btn-trust-confirm"
+                      >
+                        {t("trust.confirmAction")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {props.projectTrusted === true && (
+              <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }} data-testid="project-trust-bar">
+                <span className="pill ok" data-testid="project-trust-status">
+                  <ShieldCheck size={12} />
+                  {t("trust.trustedStatus")}
+                </span>
+                {props.onSetProjectTrust && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={trustBusy || !props.connected}
+                    onClick={() => void handleTrustChange(false)}
+                    data-testid="btn-untrust-project"
+                  >
+                    {t("trust.untrustAction")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {gitSurface.repoState === "unavailable" ? (
+              <div className="compare-box muted" style={{ fontSize: 12 }} data-testid="git-unavailable-hint">
+                {t("trust.gitUnavailableHint", { reason: gitSurface.unavailableReason ?? "" })}
+              </div>
+            ) : gitSurface.repoState !== "git" ? (
               <div className="compare-box muted" style={{ fontSize: 12 }} data-testid="git-not-repo-hint">
                 {t("inspector.gitNotRepoHint")}
               </div>

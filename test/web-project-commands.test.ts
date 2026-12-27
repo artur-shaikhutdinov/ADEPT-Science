@@ -1,7 +1,7 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { listOutboxEntries } from "../apps/web/src/store/outbox.ts";
-import { createChat, sendDecision } from "../apps/web/src/store/projectCommands.ts";
+import { createChat, sendDecision, setProjectTrust } from "../apps/web/src/store/projectCommands.ts";
 import { resizeTerminal, sendToTerminal } from "../apps/web/src/store/projectQueries.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
 import { app, chat, data, fakeHost, openTwoProjects } from "./web-command-fixture.ts";
@@ -161,4 +161,35 @@ test("if the results cannot be read after a decision, that does not send it agai
   (await host.next("review.submit")).ok({ seq: 7 });
   await done;
   assert.deepEqual([await saved(), news, host.sent], [0, [["unknown", "TRANSPORT_ERROR!"]], []]);
+});
+
+test("setProjectTrust sends host.projects.trust.set to the originating project and refreshes project list & workspace", async () => {
+  const host = fakeHost();
+  let refreshedProjects = 0;
+  const done = host.dispatch(command =>
+    setProjectTrust(command, true, async () => {
+      refreshedProjects++;
+    }),
+  );
+  // Switch to B while the trust change for A is in flight.
+  data().openProject("B");
+  const trustReq = await host.next("host.projects.trust.set");
+  assert.deepEqual([trustReq.params, trustReq.meta], [{ trusted: true }, { projectId: "A" }]);
+  trustReq.ok({ projectId: "A", root: "/a", trusted: true });
+
+  const filesReq = await host.next("workspace.files.list");
+  const gitReq = await host.next("workspace.git.status");
+  const diffReq = await host.next("workspace.diff.turn");
+  assert.deepEqual(filesReq.meta, { projectId: "A" });
+  assert.deepEqual(gitReq.meta, { projectId: "A" });
+  assert.deepEqual(diffReq.meta, { projectId: "A" });
+  filesReq.ok({ files: [] });
+  gitReq.ok({ isGitRepo: true, branch: "main", entries: [], gitSandboxed: false });
+  diffReq.ok({ isGitRepo: true, diff: "", untracked: [], gitSandboxed: false });
+
+  const res = await done;
+  assert.deepEqual(res, { projectId: "A", root: "/a", trusted: true });
+  assert.equal(refreshedProjects, 1);
+  assert.equal(data().of("A").gitStatus?.branch, "main");
+  assert.equal(data().of("B").gitStatus, null);
 });

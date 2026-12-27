@@ -444,12 +444,27 @@ test("PR-B2 P1: diffParser parses exact file/line headers & separates Repo, HEAD
   assert.equal(nonRepo.worktreeState, "not-applicable");
 
   const detachedDirty = deriveGitSurfaceState(
-    { isGitRepo: true, branch: "HEAD", entries: [{ status: "M", path: "src/oscillator.py" }] },
-    { isGitRepo: true, diff: sampleDiff, untracked: [] },
+    { isGitRepo: true, branch: "HEAD", entries: [{ status: "M", path: "src/oscillator.py" }], gitSandboxed: true },
+    { isGitRepo: true, diff: sampleDiff, untracked: [], gitSandboxed: true },
   );
   assert.equal(detachedDirty.repoState, "git");
   assert.equal(detachedDirty.headState, "detached");
   assert.equal(detachedDirty.worktreeState, "dirty");
+  assert.equal(detachedDirty.sandboxed, true);
+  assert.equal(detachedDirty.unavailableReason, null);
+
+  const unavailable = deriveGitSurfaceState(
+    {
+      isGitRepo: false,
+      branch: null,
+      entries: [],
+      gitUnavailable: "git sandbox unavailable: AppContainer denied",
+    },
+    { isGitRepo: false, diff: "", untracked: [], gitUnavailable: "git sandbox unavailable: AppContainer denied" },
+  );
+  assert.equal(unavailable.repoState, "unavailable");
+  assert.equal(unavailable.worktreeState, "not-applicable");
+  assert.equal(unavailable.unavailableReason, "git sandbox unavailable: AppContainer denied");
 });
 
 test("PR-B2 P1: listPendingInboxItems sorts critical -> high -> normal and populates createdAt, consequenceKey & targetAttemptId", async () => {

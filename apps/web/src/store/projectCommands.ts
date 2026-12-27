@@ -4,9 +4,21 @@ import { isLegacyReasonlessReject } from "../lib/reviewDecision.ts";
 import { ClientRpcError } from "../transport/client.ts";
 import { clearOutboxEntry, listOutboxEntries, saveOutboxEntry } from "./outbox.ts";
 import { useProjectData } from "./projectData.ts";
+import { readWorkspace } from "./projectQueries.ts";
 import { useAppStore } from "./useAppStore.ts";
 
 // Commands of the user about one project, as `dispatch` runs them.
+
+/** Updates host project trust (#53) and refreshes the project list and workspace git state. */
+export async function setProjectTrust(
+  { client, projectId, send }: Command,
+  trusted: boolean,
+  refreshProjects: () => Promise<unknown>,
+) {
+  const result = await send("host.projects.trust.set", { trusted });
+  await Promise.all([refreshProjects(), readWorkspace(client, projectId).catch(() => {})]);
+  return result;
+}
 
 /** Creates a chat at the top of the list and shows it. Returns its ID. */
 export async function createChat({ projectId, send }: Command, title: string): Promise<string> {

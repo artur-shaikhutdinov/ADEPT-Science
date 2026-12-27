@@ -1143,5 +1143,17 @@
   "graph.visibleNodes": "Visible nodes",
   "graph.visibleEdges": "edges",
   "graph.newBranch": "Create new branch",
-  "graph.recordDeadEnd": "Record dead end"
+  "graph.recordDeadEnd": "Record dead end",
+  "trust.untrustedBadge": "Untrusted",
+  "trust.untrustedTopbarTitle": "Untrusted project — git inspection runs inside the OS sandbox. Click to review.",
+  "trust.untrustedStatus": "Untrusted project",
+  "trust.trustedStatus": "Trusted project",
+  "trust.untrustedDesc": "Git status and diff run inside the OS sandbox because this directory was not created by ADEPT Science.",
+  "trust.gitSandboxedBadge": "Sandboxed git",
+  "trust.gitUnavailableBadge": "Git sandbox unavailable",
+  "trust.gitUnavailableHint": "Git inspection was skipped because the project is untrusted and the OS sandbox could not run git: {reason}",
+  "trust.trustAction": "Trust project",
+  "trust.untrustAction": "Mark untrusted",
+  "trust.confirmWarning": "Trusting this project allows ADEPT Science to run hardened git commands without the OS sandbox. Only trust repositories whose contents and .git directory you trust.",
+  "trust.confirmAction": "Confirm trust"
 }
