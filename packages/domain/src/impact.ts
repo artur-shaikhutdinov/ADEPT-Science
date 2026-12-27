@@ -8,10 +8,18 @@ export type ImpactStep = {
   additional?: { parent: string; edgeId: string; kind: GraphEdge["kind"] }[];
 };
 
-// Keep the predecessor tree compact even for long dependency chains.
-export function impactTree(nodes: Map<string, GraphNode>, edges: Iterable<GraphEdge>, root: string) {
+/**
+ * Keep the predecessor tree compact even for long dependency chains. `citations` are edges of nodes that depend on `root`
+ * too, although they name another node.
+ */
+export function impactTree(
+  nodes: Map<string, GraphNode>,
+  edges: Iterable<GraphEdge>,
+  root: string,
+  citations: GraphEdge[] = [],
+) {
   if (!nodes.has(root)) return [];
-  const outgoing = new Map<string, GraphEdge[]>();
+  const outgoing = new Map<string, GraphEdge[]>([[root, [...citations]]]);
   const previous = new Set<string>();
   const remaining = new Map<string, Set<string>>();
   const eligible = (id: string) => {
@@ -82,6 +90,34 @@ export function impactTree(nodes: Map<string, GraphNode>, edges: Iterable<GraphE
     }
   }
   return steps;
+}
+
+/**
+ * What cites the result of an attempt that is accepted on a binding: the `binds_manuscript` edges to its artifacts, and to
+ * the comparisons made with them. A historical citation has another kind of edge or is left out by `impactTree`.
+ */
+function citationsOf(nodes: Map<string, GraphNode>, edges: GraphEdge[], bindingId: string, attemptId: string) {
+  const cited = new Set<string>();
+  for (const { id, kind, data } of nodes.values())
+    if (kind === "artifact" && data.attemptId === attemptId && data.bindingId === bindingId) cited.add(id);
+  const compared = edges.filter(e => e.kind === "derivedFrom" && e.from.startsWith("comparison:") && cited.has(e.to));
+  for (const { from } of compared) cited.add(from);
+  return edges.filter(e => e.kind === "binds_manuscript" && cited.has(e.to));
+}
+
+/**
+ * What loses its basis when the acceptance of `attemptId` is withdrawn (#110): what depends on the binding, and the live
+ * citations of the result. Not the attempt, its artifacts and the comparisons: they did not change, and a result that
+ * counts as stale could not be accepted again.
+ */
+export function withdrawalImpact(
+  nodes: Map<string, GraphNode>,
+  edges: Iterable<GraphEdge>,
+  bindingId: string,
+  attemptId: string,
+) {
+  const all = [...edges];
+  return impactTree(nodes, all, "binding:" + bindingId, citationsOf(nodes, all, bindingId, attemptId));
 }
 
 export function previewImpact(graph: GraphSnapshot, root: string) {

@@ -440,6 +440,8 @@ export class Project {
       const snapshotPath = path.join(this.dir, "snapshot-head.json");
       let usedSnapshotDelta = false;
       let newlyIndexed = 0;
+      // Another build wrote the caches: the same events may give another graph now.
+      let otherFormat = false;
 
       if (indexExisted && fs.existsSync(snapshotPath)) {
         try {
@@ -455,6 +457,7 @@ export class Project {
             { value?: string } | undefined;
 
           const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+          otherFormat = snap?.schema !== CHECKPOINT_SCHEMA;
           const seq = typeof projRow?.sequence === "number" ? projRow.sequence : -1;
           const count = typeof countRow?.n === "number" ? countRow.n : -1;
           const segPath = path.join(this.dir, "events", segmentFileName(Number(snap?.activeSegmentIndex ?? 1)));
@@ -580,7 +583,7 @@ export class Project {
         this.setMeta("project_id", this.projectId);
         this.setMeta("head_fingerprint", "");
         this.setMeta("index_schema", "v063b");
-      } else if (appliedSeq < loaded.length) {
+      } else if (appliedSeq < loaded.length || otherFormat) {
         this.index.exec("BEGIN");
       }
 
@@ -601,7 +604,7 @@ export class Project {
             throw Error(`Cannot replay ${source}: ${(error as Error).message}`);
           }
         }
-        if (!canIncremental) {
+        if (!canIncremental || otherFormat) {
           this.syncGraphTablesFull();
           this.index.exec("COMMIT");
         } else if (appliedSeq < loaded.length) {

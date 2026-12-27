@@ -1,4 +1,4 @@
-import { impactTree } from "./impact.ts";
+import { impactTree, type ImpactStep } from "./impact.ts";
 import {
   bindingId as defaultBindingId,
   normalizeResultManifest,
@@ -22,9 +22,15 @@ import type { ProjectState } from "./state.ts";
  * - `supersedes` (new -> old): preserves history without propagating stale to independent branches.
  * - `dead_end` nodes: permanent negative results — never deleted and never converted to current/published.
  */
-export function propagateStaleFrom(state: ProjectState, rootNodeId: string, seq: number, reason: string): string[] {
+export function propagateStaleFrom(
+  state: ProjectState,
+  rootNodeId: string,
+  seq: number,
+  reason: string,
+  impact: ImpactStep[] = impactTree(state.nodes, state.edges.values(), rootNodeId),
+): string[] {
   const marked: string[] = [];
-  for (const { id, parent, edge } of impactTree(state.nodes, state.edges.values(), rootNodeId)) {
+  for (const { id, parent, edge } of impact) {
     const node = state.nodes.get(id)!;
     node.freshness = "stale";
     node.updatedSeq = seq;

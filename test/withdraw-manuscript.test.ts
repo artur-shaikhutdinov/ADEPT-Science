@@ -64,6 +64,19 @@ async function setup(t: TestContext) {
   };
   return { base, project, accept, withdraw, read, run, create, final, reopen };
 }
+/** How the graph shows the last revision of each text. */
+const freshness = (project: Project) =>
+  Object.fromEntries(
+    project
+      .graphSnapshot()
+      .nodes.filter(n => n.kind === "manuscript_fragment" && !n.id.startsWith("project:"))
+      .map(n => [n.id.replace(/^(paper:manuscript_fragment|manuscript):/, "").replace(/:\d+$/, ""), n.freshness]),
+  );
+const pick = ({ title, text, language }: { title: string; text: string; language: string }) => ({
+  title,
+  text,
+  language,
+});
 const codes = (doc: { issues: Array<{ code: string }> }) => doc.issues.map(i => i.code);
 
 test("a document that cites a withdrawn result is not exported as final, and a historical citation stays as it was", async t => {
@@ -80,7 +93,10 @@ test("a document that cites a withdrawn result is not exported as final, and a h
   assert.match(final("live")(), /3\.14159/);
   assert.deepEqual(paperInbox(project), []);
 
+  assert.deepEqual(freshness(project), { live: "current", old: "current", late: "current" });
+
   withdraw();
+  assert.deepEqual(freshness(project), { live: "stale", old: "current", late: "stale" });
   assert.deepEqual(codes(read("live")), ["CANDIDATE_PENDING"]);
   assert.equal(read("live").allowed, false);
   assert.throws(final("live"), /Unresolved/);
@@ -100,6 +116,8 @@ test("a document that cites a withdrawn result is not exported as final, and a h
   assert.throws(() => run("late", "rebind", { binding }));
   assert.throws(() => run("live", "proposeUpdate", { keys: ["period"] }), "there is nothing to update to");
   assert.equal(project.events.length, before);
+  run("late", "document.update", { document: { ...pick(read("late")), title: "New title" } });
+  assert.equal(freshness(project).late, "stale", "a new title is no new evidence");
 
   // The new acceptance is another one: the author takes it over, as any other update.
   const again = accept("a2");
@@ -107,6 +125,7 @@ test("a document that cites a withdrawn result is not exported as final, and a h
   run("live", "proposeUpdate", { keys: ["period"] });
   run("live", "applyChangeSet", { keys: ["period"] });
   assert.equal(read("live").allowed, true);
+  assert.equal(freshness(project).live, "current");
   assert.equal(read("live").bindings[0].reviewEventId, again.eventId);
   assert.throws(() => run("live", "proposeUpdate", { keys: ["period"] }), "it has the acceptance in force already");
   assert.deepEqual(read("old"), old);
@@ -162,7 +181,9 @@ test("fragments: a live one is unresolved after the withdrawal, a historical one
   ]);
   const both = exportTo("both");
   assert.ok(both.includes(first.eventId) && both.includes(second.eventId));
+  assert.deepEqual(freshness(project), { old: "current", live: "current" });
   withdraw();
+  assert.deepEqual(freshness(project), { old: "current", live: "stale" });
   assert.deepEqual(statuses(), [
     ["old", "historical"],
     ["live", "unresolved"],

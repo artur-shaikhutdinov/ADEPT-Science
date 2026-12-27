@@ -41,6 +41,7 @@ import {
   type TurnOutcome,
 } from "../../contracts/src/index.ts";
 import { propagateStaleFrom } from "./graph.ts";
+import { withdrawalImpact } from "./impact.ts";
 import { receiptFromEvent, withdrawalReceiptFromEvent } from "./review.ts";
 import type { JobRecord, ProjectState } from "./state.ts";
 
@@ -136,6 +137,25 @@ export function createProjectState(projectId: string): ProjectState {
     data: { projectId },
   });
   return state;
+}
+
+/**
+ * The binding whose accepted result `targetId` stands for, if that acceptance was withdrawn and none came after it (#110).
+ * `targetId` is an artifact of the result, or a comparison made with one.
+ */
+function withdrawnBinding(state: ProjectState, targetId: string): string | undefined {
+  const node = state.nodes.get(targetId);
+  if (node?.kind === "artifact") {
+    const binding = state.bindings.get(String(node.data.bindingId));
+    const last = binding?.decisionHistory.findLast(h => h.candidate === node.data.attemptId);
+    return last?.previousDecision === "Accepted" ? binding?.bindingId : undefined;
+  }
+  if (!targetId.startsWith("comparison:")) return undefined;
+  for (const { kind, from, to } of state.edges.values()) {
+    const found = kind === "derivedFrom" && from === targetId && withdrawnBinding(state, to);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 function refreshBindingGraphFreshness(state: ProjectState, bId: string, seq: number) {
@@ -395,16 +415,19 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
           ["derivedFrom", "dependsOn", "cites", "binds_manuscript"].includes(edge.kind) &&
           (state.nodes.get(edge.targetId)?.freshness === "stale" ||
             (edge.kind === "binds_manuscript" &&
-              parsed.data.attemptId !== undefined &&
-              state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId)),
+              ((parsed.data.attemptId !== undefined &&
+                state.bindings.get(String(parsed.data.bindingId))?.accepted !== parsed.data.attemptId) ||
+                // A document that is edited after the withdrawal still cites the withdrawn result.
+                withdrawnBinding(state, edge.targetId)))),
       );
       if (dependency) {
         const reason = "Outdated dependency " + dependency.targetId;
+        const withdrawn = dependency.kind === "binds_manuscript" && withdrawnBinding(state, dependency.targetId);
         inserted.freshness = "stale";
         state.staleReasons.set(parsed.nodeId, {
           nodeId: parsed.nodeId,
           reason,
-          rootCauseNodeId: dependency.targetId,
+          rootCauseNodeId: withdrawn ? "binding:" + withdrawn : dependency.targetId,
           rootCauseSeq: e.seq,
           markedAtSeq: e.seq,
           edgePath: [{ from: parsed.nodeId, to: dependency.targetId, kind: dependency.kind }],
@@ -638,7 +661,13 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       });
     }
     if (previousDecision === "Accepted") {
-      propagateStaleFrom(state, bindingNodeId, e.seq, `Acceptance of ${attempt} on binding ${bId} was withdrawn`);
+      propagateStaleFrom(
+        state,
+        bindingNodeId,
+        e.seq,
+        `Acceptance of ${attempt} on binding ${bId} was withdrawn`,
+        withdrawalImpact(state.nodes, state.edges.values(), bId, attempt),
+      );
     }
   } else if (e.type === "SessionStarted") {
     const sessionId = String(d.sessionId);

@@ -453,6 +453,87 @@ test("what depends on the binding becomes stale when its acceptance is withdrawn
   );
 });
 
+test("the live citations of the withdrawn result become stale, and it can still be accepted again", t => {
+  const { root, project, open, reopen } = setup(t);
+  const cite = (nodeId: string, targetId: string, data = {}, kind = "manuscript_fragment", edge = "binds_manuscript") =>
+    project.commit({
+      requestId: nodeId,
+      type: "EpistemicNodeRecorded",
+      data: { nodeId, kind, label: nodeId, data, edges: [{ kind: edge, targetId }] },
+    });
+  decide(project, "R1", "Accepted", "a1");
+  cite("text:before", "artifact:R1:T");
+  const accepted = decide(project, "R2", "Accepted", "a2");
+  cite("text:live", "artifact:R2:T");
+  cite("export:live", "text:live", {}, "publication", "derivedFrom");
+  cite("text:historical", "artifact:R2:T", { historical: true });
+  cite("comparison:c", "artifact:R2:T", {}, "evidence", "derivedFrom");
+  cite("text:compares", "comparison:c");
+  cite("text:compared", "comparison:c", {}, "manuscript_fragment", "historicalReference");
+  const of = (p: Project) =>
+    Object.fromEntries(
+      p
+        .graphSnapshot()
+        .nodes.filter(n => /^(text|export|comparison|artifact:R2|attempt:R2)/.test(n.id))
+        .map(n => [n.id, n.freshness]),
+    );
+  const before = of(project);
+  assert.deepEqual([...new Set(Object.values(before))], ["current"]);
+
+  const { seq } = project.withdrawDecision(withdrawal(project, accepted, "w2"));
+  const stale = { "text:live": "stale", "export:live": "stale", "text:compares": "stale" };
+  assert.deepEqual(of(project), { ...before, ...stale });
+  assert.deepEqual(project.staleExplanation("text:live"), {
+    nodeId: "text:live",
+    reason: `Acceptance of R2 on binding ${bindingId} was withdrawn`,
+    rootCauseNodeId: "binding:" + bindingId,
+    rootCauseSeq: seq,
+    edgePath: [{ from: "text:live", to: "artifact:R2:T", kind: "binds_manuscript" }],
+    markedAtSeq: seq,
+  });
+
+  // An edited text still cites the withdrawn result. One that cites a result without a decision is as before.
+  cite("text:edited", "artifact:R2:T");
+  cite("text:compares-again", "comparison:c");
+  cite("text:pending", "artifact:R3:T");
+  const rejected = decide(project, "R4", "Rejected", "r4");
+  project.withdrawDecision(withdrawal(project, rejected, "w4"));
+  cite("text:never-accepted", "artifact:R4:T");
+  const edited = {
+    "text:edited": "stale",
+    "text:compares-again": "stale",
+    "text:pending": "current",
+    "text:never-accepted": "current",
+  };
+  assert.deepEqual(of(project), { ...before, ...stale, ...edited });
+  for (const id of ["text:edited", "text:compares-again"])
+    assert.equal(project.staleExplanation(id)?.rootCauseNodeId, "binding:" + bindingId, id);
+
+  // A checkpoint and an index of the build before are not taken over: it did not mark the citations.
+  const live = of(project);
+  project.close();
+  const adept = path.join(root, ".adept");
+  const checkpoint = path.join(adept, "snapshot-head.json");
+  const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
+  for (const [, node] of saved.state.nodes) if (node.freshness === "stale") node.freshness = "current";
+  fs.writeFileSync(checkpoint, JSON.stringify({ ...saved, schema: "v063b-withdrawn" }));
+  const db = new DatabaseSync(path.join(adept, "index.sqlite"));
+  db.exec("UPDATE graph_nodes SET freshness = 'current'");
+  db.close();
+  open.project = new Project(root);
+  assert.equal(open.project.lastOpenMode, "incremental");
+  assert.deepEqual(of(open.project), live);
+  open.project.close();
+  const rows = tables(root)["graph_nodes ORDER BY id"] as Array<{ id: string; freshness: string }>;
+  assert.equal(rows.find(r => r.id === "text:live")?.freshness, "stale");
+
+  assert.equal(
+    codeOf(() => decide(reopen(), "R2", "Accepted", "a3")),
+    "ok",
+  );
+  assert.equal(attemptOf(open.project, "R2").published, true);
+});
+
 /** A second binding with result `M1`, besides those of the default one. */
 function seedTwoBindings(project: Project) {
   seedResults(project);
