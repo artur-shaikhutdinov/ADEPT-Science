@@ -33,7 +33,6 @@ import {
   chooseCompared,
   closeTerminal,
   endTerminalStream,
-  openPacket,
   openTerminal,
   readApprovals,
   readComparison,
@@ -73,6 +72,7 @@ import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
+import { confirmCrossReview, openCrossReview } from "./lib/crossReviewCommands.ts";
 import { createDecisionCommands } from "./lib/decisionCommands.ts";
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createNavigationCommands } from "./lib/navigationCommands.ts";
@@ -889,74 +889,11 @@ function AppInner() {
     void readComparison(client, pid, readPlot);
   }, [activeProjectId, compareLeftId, compareRightId]);
 
-  const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
-    const originProjectId = openProjectId();
-    if (!originProjectId || (summary && summary.projectId !== originProjectId)) return;
-    const attempts: any[] = summary?.attempts ?? [];
-    const candidateId = overrideAttemptId ?? selectedAttemptId;
-    const targetAttempt =
-      (candidateId && attempts.some(a => a.id === candidateId) ? candidateId : null) ??
-      attempts[attempts.length - 1]?.id ??
-      null;
-    if (!targetAttempt) {
-      setAlert(t("center.runSampleFirstError"), originProjectId);
-      return;
-    }
-    const bindingId =
-      (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
-      summary?.bindingId ??
-      "oscillator.period";
-    await dispatch(({ client, projectId }) => openPacket(client, projectId, targetAttempt, bindingId));
-  };
-
-  const handleConfirmCrossReview = async () => {
-    const reviewPreview = openData(useProjectData.getState()).packet?.preview;
-    if (!reviewPreview) return;
-    const review = async ({ projectId: originProjectId, send }: Command) => {
-      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-      changeProject(originProjectId, { packet: null });
-      setBusy(true);
-      setAlert("");
-      setNotice(t("center.reviewDispatching"), originProjectId);
-      const dispatched = await send("review.dispatch", {
-        attempt: reviewPreview.attemptId,
-        bindingId: reviewPreview.bindingId,
-        reviewerProfileId: reviewerHarness,
-        ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
-        expectedPacketDigest: reviewPreview.digest,
-      });
-      await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
-      const reviewMetaParams = {
-        verdict: String(dispatched.verdict ?? ""),
-        digest: String(dispatched.evidencePacketDigest || "").slice(0, 10),
-      };
-      chats.changeItems(originProjectId, originThreadId, prev => [
-        ...prev,
-        {
-          id: dispatched.reviewId,
-          kind: "review",
-          title: t("center.crossReviewTitle", { reviewer: reviewerHarness }),
-          titleKey: "center.crossReviewTitle",
-          titleParams: { reviewer: reviewerHarness },
-          passed: dispatched.verdict === "approve",
-          meta: t("center.reviewMeta", reviewMetaParams),
-          metaKey: "center.reviewMeta",
-          metaParams: reviewMetaParams,
-          body: dispatched.summary,
-          attemptRefs: [reviewPreview.attemptId],
-        },
-      ]);
-      setNotice("");
-      if (openProjectId() === originProjectId) {
-        setInspectorTab("graph");
-      }
-    };
-    const error = (err: unknown) => {
-      setNotice("");
-      return startError(t, err);
-    };
-    await dispatch(command => review(command).finally(() => setBusy(false)), { error });
-  };
+  const confirmReview = () =>
+    confirmCrossReview(
+      { dispatch, chats, t, refreshResults: refreshProjectState, refreshInbox },
+      { profileId: reviewerHarness, model: reviewerModelPin },
+    );
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
     const load = async ({ send }: HostCommand) => {
@@ -1949,7 +1886,7 @@ function AppInner() {
                   onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
                   onQuickOscillator={() => void handleOpenOscillatorSample()}
                   onQuickChecks={() => void handleRunChecks()}
-                  onQuickCrossReview={() => void handleOpenCrossReviewModal()}
+                  onQuickCrossReview={() => void openCrossReview(dispatch, t)}
                   onVerifyStore={() => void handleVerifyStore()}
                   onOpenEvidence={id => {
                     setRightRailOpen(true);
@@ -2034,7 +1971,7 @@ function AppInner() {
                     onOpenReviewModal={attemptId => {
                       if (!summary || summary.projectId !== openProjectId()) return;
                       changeProject(summary.projectId, { selectedAttemptId: attemptId });
-                      void handleOpenCrossReviewModal(attemptId);
+                      void openCrossReview(dispatch, t, attemptId);
                     }}
                     reviewConflict={reviewConflict}
                     onDismissConflict={() =>
@@ -2143,7 +2080,7 @@ function AppInner() {
           void handleUpdateHostConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
         }}
         onLoadModels={id => handleLoadModels(id, false)}
-        onConfirm={() => void handleConfirmCrossReview()}
+        onConfirm={() => void confirmReview()}
         onClose={() => activeProjectId && changeProject(activeProjectId, { packet: null })}
       />
 
