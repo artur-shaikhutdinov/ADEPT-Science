@@ -114,10 +114,10 @@ const SCIENCE = [
   ["science.metrology.auditUnits", { source: "" }, "auditUnits"],
 ] as const;
 
-/** Methods that only ask Zotero or its web service, and what they call. The test answers instead. */
+/** Methods that only ask Zotero or its web service, their params, and what they call. The test answers instead. */
 const ZOTERO = [
-  ["zotero.status", "status"],
-  ["zotero.connect", "connect"],
+  ["zotero.status", {}, "status"],
+  ["zotero.connect", { key: "k".repeat(16) }, "connect"],
 ] as const;
 
 test("every method reaches its handler, and an unknown one is refused", async t => {
@@ -159,10 +159,10 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     t.mock.method(ScienceWorkerClient.prototype, call, () => Promise.resolve({ called: call }));
     assert.deepEqual(await ws.request<unknown>(method, params), { called: call }, method);
   }
-  for (const [method, call] of ZOTERO) {
+  for (const [method, params, call] of ZOTERO) {
     t.mock.method(Zotero.prototype, call, () => Promise.resolve({ called: call }));
     assert.equal(await code(ws, method), "UNAUTHORIZED", `${method} over WebSocket`);
-    assert.deepEqual(await ipc.request<unknown>(method, {}), { called: call }, method);
+    assert.deepEqual(await ipc.request<unknown>(method, params), { called: call }, method);
   }
   for (const method of [
     "terminal.nope",
@@ -171,6 +171,8 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     "comparison.nope",
     "library.nope",
     "library.attachment.nope",
+    "zotero.nope",
+    "zotero.",
     "constructor",
     "__proto__",
     "toString",

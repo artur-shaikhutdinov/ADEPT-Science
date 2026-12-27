@@ -3,6 +3,11 @@
 import { z } from "zod";
 
 export const logical = z.string().regex(/^[\p{L}\p{N}_.-]{1,80}$/u);
+/** The same with messages that name the field: the name that a client gives a document, a source or a node of the graph. */
+export const logicalId = (name: string) =>
+  z.string({ error: `${name} must be a string` }).refine(value => logical.safeParse(value).success, {
+    error: `${name} must have 1 to 80 letters, digits, "_", "." or "-"`,
+  });
 export const templates = [
   "article",
   "report",

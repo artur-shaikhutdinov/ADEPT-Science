@@ -569,6 +569,48 @@ const invalidAttachment = ({ projectId }: InvalidContext): InvalidRow[] => {
   ];
 };
 
+/** A valid request to a Zotero library with `fields`, and the rows for the library itself. */
+const ofZotero = ({ projectId }: InvalidContext, fields: object = {}) => {
+  const connection = { channel: "desktop", library: "users/0" };
+  const valid = { projectId, connection, ...fields };
+  const at = (more: object) => ({ ...connection, ...more });
+  const rows: InvalidRow[] = [
+    ...wrong(valid, "connection", /^connection must name a channel and a library$/, undefined, null, "users/0"),
+    ...wrong(valid, "connection", /^connection\.channel must be desktop or web$/, at({ channel: "cloud" })),
+    ...wrong(
+      valid,
+      "connection",
+      /^connection\.library must be users\/ID or groups\/ID$/,
+      at({ library: "users/0/x" }),
+    ),
+    ...wrong(valid, "connection", /^Unknown field: connection\.key$/, at({ key: "k" })),
+    ...wrong(valid, "later", /^Unknown field: later$/, null),
+  ];
+  return { valid, rows };
+};
+const KEY = "ABCD2345";
+const wrongKey = (valid: object, field: string, ...values: unknown[]): InvalidRow[] => [
+  ...wrong(valid, field, new RegExp(`^${field} must be a string$`), null, 5, ...values),
+  ...wrong(valid, field, new RegExp(`^${field} must have 8 capital letters or digits$`), "", "abcd2345", "../../ABCD"),
+];
+const invalidZoteroPage = (context: InvalidContext): InvalidRow[] => {
+  const { valid, rows } = ofZotero(context);
+  return [
+    ...rows,
+    ...wrong(valid, "query", /^query must be a string$/, 5),
+    ...wrong(valid, "query", /^query must have at most 256 characters$/, "x".repeat(257)),
+    ...wrong(valid, "start", /^start must be a whole number$/, "0", 0.5, -1),
+    ...wrong(valid, "start", /^start must be at most 10 000 000$/, 10_000_001),
+  ];
+};
+const invalidPlan = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, planId: "00000000-0000-4000-8000-000000000000" };
+  return [
+    ...wrong(valid, "planId", /^planId must be the ID of a preview$/, undefined, null, 5, "x"),
+    ...wrong(valid, "later", /^Unknown field: later$/, null),
+  ];
+};
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
@@ -1652,6 +1694,99 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ),
   ],
   "library.attachment.verify": invalidAttachment,
+  "zotero.status": () => [["params are a string", "x", /params must be an object/]],
+  "zotero.connect": () => [
+    ...wrong({}, "key", /^key is required$/, undefined, null, 5, ["a".repeat(16)]),
+    ...wrong(
+      {},
+      "key",
+      /^A Zotero key has 16 to 128 letters and digits$/,
+      "",
+      "a".repeat(15),
+      "a".repeat(129),
+      "a-".repeat(9),
+    ),
+  ],
+  "zotero.search": invalidZoteroPage,
+  "zotero.collections": invalidZoteroPage,
+  "zotero.changes": context => {
+    const { valid, rows } = ofZotero(context);
+    return [
+      ...rows,
+      ...wrong(valid, "start", /^start must be a whole number$/, null, "0", 0.5, -1),
+      ...wrong(valid, "rescan", /^rescan must be a boolean$/, null, "true"),
+    ];
+  },
+  "zotero.material.list": context => {
+    const { valid, rows } = ofZotero(context, { kind: "note", parent: KEY });
+    return [
+      ...rows,
+      ...wrong(valid, "kind", /^kind must be note or annotation$/, undefined, null, "tag"),
+      ...wrongKey(valid, "parent", undefined),
+      ...wrong(valid, "start", /^start must be a whole number$/, "0", 0.5, -1),
+      ...wrong(valid, "start", /^start must be at most 1 000 000$/, 1_000_001),
+    ];
+  },
+  "zotero.pdf.list": context => {
+    const { valid, rows } = ofZotero(context, { parent: KEY });
+    return [...rows, ...wrongKey(valid, "parent", undefined)];
+  },
+  "zotero.pdf.import": context => {
+    const file = { parent: KEY, key: KEY, server: "S", version: 1, citationId: "s", expectedRevision: 1 };
+    const { valid, rows } = ofZotero(context, file);
+    return [
+      ...rows,
+      ...wrongChange({ ...valid, requestId: "r" }),
+      ...wrongKey(valid, "parent", undefined),
+      ...wrongKey(valid, "key", undefined),
+      ...wrong(valid, "server", /^server must be a string$/, undefined, null, 5),
+      ...wrongRevision(valid, "version"),
+      ...wrongName(valid, "citationId"),
+      ...wrongRevision(valid, "expectedRevision", 1),
+    ];
+  },
+  "zotero.sync.preview": context => {
+    const source = ofZotero(context, { citationId: "s", direction: "send" });
+    const note = ofZotero(context, { kind: "note", parent: KEY, citationId: "s", direction: "send", text: "x" });
+    const collection = ofZotero(context, { kind: "collection", direction: "send", name: "C" });
+    const direction = /^direction must be import or send$/;
+    return [
+      ...source.rows,
+      ...note.rows,
+      ...collection.rows,
+      ...wrong(source.valid, "projectId", /^projectId is required$/, undefined),
+      ...wrongKey(source.valid, "key"),
+      ...wrongKey(source.valid, "collection"),
+      ...wrongName(source.valid, "citationId"),
+      ...wrong(source.valid, "direction", direction, undefined, "both"),
+      ...wrong(source.valid, "text", /^Unknown field: text$/, "x"),
+      ...wrong(note.valid, "kind", /^kind must be note, annotation or collection$/, undefined, null, "tag"),
+      ...wrongKey(note.valid, "parent", undefined),
+      ...wrongKey(note.valid, "key"),
+      ...wrong(note.valid, "direction", direction, undefined, "both"),
+      ...wrong(note.valid, "text", /^text must be a string$/, null, 5),
+      ...wrong(note.valid, "expectedVersion", /^expectedVersion must be a number$/, null, "1"),
+      ...wrong(note.valid, "server", /^server must be a string$/, null, 5),
+      ...wrong(note.valid, "collection", /^Unknown field: collection$/, KEY),
+      ...wrongKey(collection.valid, "key"),
+      ...wrong(collection.valid, "direction", /direction must be send$/, undefined, "import"),
+      ...wrong(collection.valid, "name", /^name must be a string$/, undefined, 5),
+      ...wrong(collection.valid, "name", /^name is required$/, "", " "),
+      ...wrong(collection.valid, "citationId", /^Unknown field: citationId$/, "s"),
+    ];
+  },
+  "zotero.sync.apply": context => [
+    ...invalidPlan(context),
+    ...wrong(
+      { projectId: context.projectId, planId: "00000000-0000-4000-8000-000000000000" },
+      "resolveConflicts",
+      /^resolveConflicts must be a boolean$/,
+      "true",
+      1,
+    ),
+  ],
+  "zotero.sync.cancel": invalidPlan,
+  "zotero.sync.receipt": invalidPlan,
 };
 
 /** Every file and folder below `dir` with its size and time of change. */

@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { ThreadStore } from "../apps/server/src/threads.ts";
 import { HostConfigStore } from "../apps/server/src/config.ts";
-import { materialChange, materialInput } from "../apps/server/src/zoteroMaterials.ts";
+import { materialChange } from "../apps/server/src/zoteroMaterials.ts";
+import { materialInput } from "../packages/contracts/src/zoteroInput.ts";
 import type { HostConfigPatch } from "../packages/contracts/src/index.ts";
 
 function tmp(t: { after: (fn: () => void) => void }) {

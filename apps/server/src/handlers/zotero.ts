@@ -1,36 +1,31 @@
-// The Zotero libraries of the user: `zotero.*`. Only the local client may use them, also for a name that does not exist.
-// All methods are in ../zotero.ts, which reads the name of the method itself.
-import { ServiceError } from "../../../../packages/contracts/src/index.ts";
+// The Zotero libraries of the user: `zotero.*`. Only the local client may use them. All methods are in ../zotero.ts, which
+// reads the name of the method itself.
 import type { Zotero } from "../zotero.ts";
-import type { ProjectHost, UnmappedCall, UnmappedHandlers, UnmappedRule } from "./shared.ts";
+import type { ProjectHost, RpcHandlers } from "./shared.ts";
 
 /** The host keeps the connection to Zotero: it closes its database when it stops. */
 export type ZoteroHost = ProjectHost<"project"> & { zotero: Pick<Zotero, "status" | "connect" | "rpc"> };
 
-function requireLocal({ conn }: UnmappedCall) {
-  if (conn.transport !== "ipc") throw new ServiceError("UNAUTHORIZED", "Trusted local connection required");
-}
-
 export function zoteroHandlers(host: ZoteroHost) {
+  const library =
+    (method: string) =>
+    ({ projectId, requestId, ...params }: { projectId: string; requestId?: string | null | undefined }) =>
+      host.zotero.rpc(host.requireProject(projectId).project, method, params, requestId || undefined);
+
   return {
-    unmapped: {
-      "zotero.status": call => {
-        requireLocal(call);
-        return host.zotero.status();
-      },
-      "zotero.connect": call => {
-        requireLocal(call);
-        return host.zotero.connect(call.p.key);
-      },
-    } satisfies UnmappedHandlers,
-    rules: [
-      {
-        matches: method => method.startsWith("zotero."),
-        handler: call => {
-          requireLocal(call);
-          return host.zotero.rpc(host.requireProject(call.projectId).project, call.method, call.p, call.requestId);
-        },
-      },
-    ] satisfies UnmappedRule[],
+    mapped: {
+      "zotero.status": () => host.zotero.status(),
+      "zotero.connect": ({ key }) => host.zotero.connect(key),
+      "zotero.search": library("zotero.search"),
+      "zotero.collections": library("zotero.collections"),
+      "zotero.changes": library("zotero.changes"),
+      "zotero.material.list": library("zotero.material.list"),
+      "zotero.pdf.list": library("zotero.pdf.list"),
+      "zotero.pdf.import": library("zotero.pdf.import"),
+      "zotero.sync.preview": library("zotero.sync.preview"),
+      "zotero.sync.apply": library("zotero.sync.apply"),
+      "zotero.sync.cancel": library("zotero.sync.cancel"),
+      "zotero.sync.receipt": library("zotero.sync.receipt"),
+    } satisfies Partial<RpcHandlers>,
   };
 }

@@ -1233,25 +1233,21 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
   const reads = (valid: object, show: unknown): Outcome[] => [
     ["what the window sends", { connection, ...valid }, show],
     ["the web", { ...valid, connection: { channel: "web", library: "groups/12" } }, show],
-    ["no connection", valid, "SERVICE_ERROR"],
-    ["an unknown channel", { ...valid, connection: { ...connection, channel: "cloud" } }, "SERVICE_ERROR"],
-    ["no library", { ...valid, connection: { ...connection, library: "" } }, "SERVICE_ERROR"],
-    [
-      "another library in the path",
-      { ...valid, connection: { ...connection, library: "users/0/../1" } },
-      "SERVICE_ERROR",
-    ],
-    ["an unknown field of the connection", { ...valid, connection: { ...connection, key: "k" } }, "SERVICE_ERROR"],
-    ...noObject("SERVICE_ERROR"),
+    ["no connection", valid, refused],
+    ["an unknown channel", { ...valid, connection: { ...connection, channel: "cloud" } }, refused],
+    ["no library", { ...valid, connection: { ...connection, library: "" } }, refused],
+    ["another library in the path", { ...valid, connection: { ...connection, library: "users/0/../1" } }, refused],
+    ["an unknown field of the connection", { ...valid, connection: { ...connection, key: "k" } }, refused],
+    ...noObject(refused),
   ];
   const keys = (list: { key: string }[]) => list.map(i => i.key).join();
   const pages: Outcome[] = [
     ["a start that is null", { connection, start: null, query: null }, KEY],
-    ["a start as text", { connection, start: "0" }, "SERVICE_ERROR"],
-    ["a negative start", { connection, start: -50 }, "SERVICE_ERROR"],
-    ["a query that is a number", { connection, query: 5 }, "SERVICE_ERROR"],
-    ["a long query", { connection, query: "x".repeat(257) }, "SERVICE_ERROR"],
-    ["a misspelled query", { connection, qery: "none" }, KEY],
+    ["a start as text", { connection, start: "0" }, refused],
+    ["a negative start", { connection, start: -50 }, refused],
+    ["a query that is a number", { connection, query: 5 }, refused],
+    ["a long query", { connection, query: "x".repeat(257) }, refused],
+    ["a misspelled query", { connection, qery: "none" }, refused],
   ];
   await check(ipc, "zotero.search", [...reads({ query: "z", start: 0 }, KEY), ...pages], keys);
   await check(ipc, "zotero.collections", [...reads({ query: "" }, KEY), ...pages], keys);
@@ -1262,9 +1258,9 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
       ...reads({ start: 0, rescan: false }, 1),
       ["only the connection", { connection }, 1],
       ["a full rescan", { connection, start: 50, rescan: true }, 1],
-      ["a start that is null", { connection, start: null }, "SERVICE_ERROR"],
-      ["rescan as text", { connection, rescan: "true" }, "SERVICE_ERROR"],
-      ["a misspelled rescan", { connection, reScan: true }, 1],
+      ["a start that is null", { connection, start: null }, refused],
+      ["rescan as text", { connection, rescan: "true" }, refused],
+      ["a misspelled rescan", { connection, reScan: true }, refused],
     ],
     a => a.count,
   );
@@ -1275,10 +1271,10 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
       ...reads({ kind: "note", parent: KEY, start: 0 }, 1),
       ["highlights", { connection, kind: "annotation", parent: KEY }, 0],
       ["a start that is null", { connection, kind: "note", parent: KEY, start: null }, 1],
-      ["an unknown kind", { connection, kind: "tag", parent: KEY }, "SERVICE_ERROR"],
-      ["no kind", { connection, parent: KEY }, "SERVICE_ERROR"],
-      ["a parent with a slash", { connection, kind: "note", parent: "../../X" }, "SERVICE_ERROR"],
-      ["no parent", { connection, kind: "note" }, "SERVICE_ERROR"],
+      ["an unknown kind", { connection, kind: "tag", parent: KEY }, refused],
+      ["no kind", { connection, parent: KEY }, refused],
+      ["a parent with a slash", { connection, kind: "note", parent: "../../X" }, refused],
+      ["no parent", { connection, kind: "note" }, refused],
     ],
     a => a.items.length,
   );
@@ -1287,8 +1283,8 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     "zotero.pdf.list",
     [
       ...reads({ parent: KEY }, "FILE2345"),
-      ["no parent", { connection }, "SERVICE_ERROR"],
-      ["a key in small letters", { connection, parent: "abcd2345" }, "SERVICE_ERROR"],
+      ["no parent", { connection }, refused],
+      ["a key in small letters", { connection, parent: "abcd2345" }, refused],
     ],
     keys,
   );
@@ -1307,14 +1303,14 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     ["what the window sends", file, "SERVICE_ERROR"],
     ["another server", { ...file, server: "T" }, "SERVICE_ERROR"],
     ["an old revision", { ...file, expectedRevision: 1 }, "SERVICE_ERROR"],
-    ["no revision", { ...file, expectedRevision: undefined }, "SERVICE_ERROR"],
-    ["no version", { ...file, version: undefined }, "SERVICE_ERROR"],
-    ["no key", { ...file, key: undefined }, "SERVICE_ERROR"],
-    ["an unknown field", { ...file, title: "PDF" }, "SERVICE_ERROR"],
-    ["no connection", { ...file, connection: undefined }, "SERVICE_ERROR"],
-    ...noObject("SERVICE_ERROR"),
+    ["no revision", { ...file, expectedRevision: undefined }, refused],
+    ["no version", { ...file, version: undefined }, refused],
+    ["no key", { ...file, key: undefined }, refused],
+    ["an unknown field", { ...file, title: "PDF" }, refused],
+    ["no connection", { ...file, connection: undefined }, refused],
+    ...noObject(refused),
   ]);
-  assert.deepEqual(asked, Array(3).fill("users/0/items/FILE2345"));
+  assert.deepEqual(asked, ["users/0/items/FILE2345"]);
 
   const imported = { citationId: "z-1", direction: "import", key: KEY };
   const record = { connection, ...imported };
@@ -1346,16 +1342,16 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
       ["a new collection", collection, "name C2"],
       ["a name with spaces around it", { ...collection, name: " C2 " }, "name C2"],
       ["another name for a collection", { ...collection, key: KEY }, "name C2"],
-      ["a collection without a name", { ...collection, name: " " }, "SERVICE_ERROR"],
-      ["a collection from Zotero", { ...collection, direction: "import" }, "SERVICE_ERROR"],
-      ["an unknown kind", { ...record, kind: "tag" }, "SERVICE_ERROR"],
-      ["an unknown direction", { ...record, direction: "both" }, "SERVICE_ERROR"],
-      ["no direction", { ...record, direction: undefined }, "SERVICE_ERROR"],
-      ["no source", { ...record, citationId: undefined }, "SERVICE_ERROR"],
-      ["a key that is empty", { ...record, key: "" }, "SERVICE_ERROR"],
-      ["a key that is null", { ...record, key: null }, "SERVICE_ERROR"],
-      ["an unknown field", { ...record, resolveConflicts: true }, "SERVICE_ERROR"],
-      ["the text of a note without its kind", { ...record, text: "x" }, "SERVICE_ERROR"],
+      ["a collection without a name", { ...collection, name: " " }, refused],
+      ["a collection from Zotero", { ...collection, direction: "import" }, refused],
+      ["an unknown kind", { ...record, kind: "tag" }, refused],
+      ["an unknown direction", { ...record, direction: "both" }, refused],
+      ["no direction", { ...record, direction: undefined }, refused],
+      ["no source", { ...record, citationId: undefined }, refused],
+      ["a key that is empty", { ...record, key: "" }, refused],
+      ["a key that is null", { ...record, key: null }, refused],
+      ["an unknown field", { ...record, resolveConflicts: true }, refused],
+      ["the text of a note without its kind", { ...record, text: "x" }, refused],
     ],
     ({ change }) => {
       const field = ["collections", "title", "note", "name"].find(name => change[name])!;
@@ -1372,9 +1368,9 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     };
   const wrong: Outcome[] = [
     ["an unknown plan", { planId: PLAN }, "SERVICE_ERROR"],
-    ["a plan that is no UUID", { planId: "x" }, "SERVICE_ERROR"],
-    ["no plan", {}, "SERVICE_ERROR"],
-    ...noObject("SERVICE_ERROR"),
+    ["a plan that is no UUID", { planId: "x" }, refused],
+    ["no plan", {}, refused],
+    ...noObject(refused),
   ];
   await check(ipc, "zotero.sync.cancel", [["what the window sends", plan(), true], ...wrong], done => done);
   await check(
@@ -1408,8 +1404,8 @@ test("zotero.sync.apply: conflicts are only overwritten if the client says true"
       ["nothing said", conflicting(), "SERVICE_ERROR"],
       ["false", conflicting({ resolveConflicts: false }), "SERVICE_ERROR"],
       ["null", conflicting({ resolveConflicts: null }), "SERVICE_ERROR"],
-      ["true as text", conflicting({ resolveConflicts: "true" }), "SERVICE_ERROR"],
-      ["a misspelled field", conflicting({ resolveConflict: true }), "SERVICE_ERROR"],
+      ["true as text", conflicting({ resolveConflicts: "true" }), refused],
+      ["a misspelled field", conflicting({ resolveConflict: true }), refused],
       ["true", conflicting({ resolveConflicts: true }), "7"],
     ],
     c => c.version,
@@ -1429,7 +1425,7 @@ test("zotero.connect: a wrong key is refused before it is used, and no answer re
       },
     );
   for (const params of [{ key: secret }, { key: [secret] }, { key: { secret } }, { Key: secret }, {}, secret, [secret]])
-    assert.equal(await connect(params), "SERVICE_ERROR");
+    assert.equal(await connect(params), refused);
   assert.ok(
     answers.every(answer => !answer.includes(secret)),
     answers.join(),
@@ -1443,7 +1439,7 @@ test("zotero.connect: a wrong key is refused before it is used, and no answer re
   await check(
     ipc,
     "zotero.status",
-    [["nothing", {}, true], ["more", { key: 5 }, true], ...noObject(true)],
+    [["nothing", {}, true], ["more", { key: 5 }, true], ...noObject(refused)],
     a => a.available,
   );
 });

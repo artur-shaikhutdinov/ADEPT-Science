@@ -271,7 +271,7 @@ test("citations take both clients; a change needs a request ID, which gets into 
   }
 });
 
-test("Zotero answers only over IPC, also for an unknown method; only its status and its key need no project", async t => {
+test("Zotero answers only over IPC; only its status and its key need no project", async t => {
   const { ipc, ws, project, projectId, written } = await dataHost(t);
   const calls: unknown[][] = [];
   for (const name of ["status", "connect"] as const)
@@ -285,42 +285,48 @@ test("Zotero answers only over IPC, also for an unknown method; only its status 
   });
   const before = written();
   const local = ["UNAUTHORIZED", "Trusted local connection required"];
-  const methods = ["zotero.status", "zotero.connect", "zotero.search", "zotero.sync.apply", "zotero.nope", "zotero."];
+  const methods = ["zotero.status", "zotero.connect", "zotero.search", "zotero.sync.apply"];
   for (const method of methods)
     for (const meta of [{}, closed]) assert.deepEqual(await ws.refused(method, { key: "k" }, meta), local, method);
   assert.deepEqual(calls, []);
 
   assert.deepEqual(await ipc.call("zotero.status", { key: "k" }, closed), { called: "status" });
-  assert.deepEqual(await ipc.call("zotero.connect", { key: "k", more: 1 }, closed), { called: "connect" });
-  assert.deepEqual(calls.splice(0), [["status"], ["connect", "k"]]);
-  for (const method of ["zotero.search", "zotero.status.more", "zotero.nope", "zotero."]) {
+  const key = "k".repeat(16);
+  assert.deepEqual(await ipc.call("zotero.connect", { key, more: 1 }, closed), { called: "connect" });
+  assert.deepEqual(calls.splice(0), [["status"], ["connect", key]]);
+  // A search has no use for a request ID; a change gets that of `meta` before that of the params.
+  const connection = { channel: "desktop", library: "users/0" };
+  const plan = { planId: "00000000-0000-4000-8000-000000000000" };
+  for (const [method, params, changes] of [
+    ["zotero.search", { connection }, false],
+    ["zotero.sync.apply", plan, true],
+    ["zotero.sync.cancel", plan, true],
+    ["zotero.sync.receipt", plan, false],
+  ] as const) {
     assert.equal((await ipc.refused(method, {}, closed))[0], "PROJECT_NOT_OPEN", method);
-    // The params as they came, and the request ID of `meta` before that of the params.
-    const params = { manuscriptId: "m", requestId: "a" };
-    assert.deepEqual(await ipc.call(method, params, { requestId: "b" }), { called: "rpc" }, method);
-    await ipc.call(method, { projectId, requestId: "a" }, { projectId: undefined });
-    await ipc.call(method);
+    const sent = { ...params, requestId: "a" };
+    assert.deepEqual(await ipc.call(method, sent, { requestId: "b" }), { called: "rpc" }, method);
+    await ipc.call(method, { ...sent, projectId }, { projectId: undefined });
+    await ipc.call(method, { ...params, requestId: "" });
+    await ipc.call(method, params);
+    const ids = changes ? ["b", "a", undefined, undefined] : Array(4).fill(undefined);
     assert.deepEqual(
       calls.splice(0),
-      [
-        [true, method, params, "b"],
-        [true, method, { projectId, requestId: "a" }, "a"],
-        [true, method, {}, undefined],
-      ],
+      ids.map(id => [true, method, params, id]),
       method,
     );
   }
 
   // The real one refuses these before it asks Zotero.
   rpc.mock.restore();
-  const planId = "00000000-0000-4000-8000-000000000000";
+  const { planId } = plan;
   for (const method of ["zotero.sync.apply", "zotero.sync.cancel"]) {
     assert.deepEqual(await ipc.refused(method, { planId }), ["SERVICE_ERROR", "Missing Zotero request ID"], method);
     const expired = ["SERVICE_ERROR", "Expired Zotero plan"];
     assert.deepEqual(await ipc.refused(method, { planId }, { requestId: "z" }), expired, method);
   }
   assert.equal(await ipc.call("zotero.sync.receipt", { planId }), null);
-  for (const method of ["zotero", "Zotero.status", "my.zotero.status"])
+  for (const method of ["zotero", "zotero.", "zotero.nope", "zotero.status.more", "Zotero.status", "my.zotero.status"])
     for (const { refused } of [ipc, ws])
       assert.deepEqual(await refused(method), ["INVALID_REQUEST", `Unsupported host method: ${method}`]);
   assert.deepEqual(written(), before);

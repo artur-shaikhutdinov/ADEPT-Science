@@ -100,7 +100,8 @@ import {
   type WorkspaceGitStatus,
 } from "./browser.ts";
 import type { ManuscriptBinding } from "./paper.ts";
-import { logical, sourceInput, type CitationRecord } from "./paperInput.ts";
+import { logicalId, sourceInput, type CitationRecord } from "./paperInput.ts";
+import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
 
 /**
  * The RPC method map (R2, #62): what a host method takes, returns and refuses. The web client, the CLI and `HostClient`
@@ -648,20 +649,29 @@ const whole = (name: string, min = 0) => {
   const error = `${name} must be a whole number${min ? ` from ${min}` : ""}`;
   return z.number({ error }).int({ error }).min(min, { error });
 };
-/** The name that the client gives a document, a source or a node of the graph. */
-const logicalId = (name: string) =>
-  text(name).refine(value => logical.safeParse(value).success, {
-    error: `${name} must have 1 to 80 letters, digits, "_", "." or "-"`,
-  });
+/** Passes on what `schema` finds wrong in `value`. An unknown field keeps its code: its message is made from its name. */
+const addIssues = (
+  ctx: z.RefinementCtx,
+  schema: z.ZodType,
+  value: unknown,
+  named = (text: string, _: string) => text,
+) => {
+  for (const issue of schema.safeParse(value).error?.issues ?? []) {
+    const path = [...issue.path];
+    if (issue.code === "unrecognized_keys") ctx.addIssue({ code: issue.code, keys: issue.keys, path });
+    else ctx.addIssue({ code: "custom", message: named(issue.message, path.join(".")), path });
+  }
+};
 /** The same as `asSent` for an object, and the message says which of its fields is wrong. */
 const objectAsSent = <T extends z.ZodType>(name: string, schema: T) =>
-  z.custom<z.input<T>>().superRefine((value, ctx) => {
-    for (const issue of schema.safeParse(value).error?.issues ?? []) {
-      const { path, message } = issue;
-      if (issue.code === "unrecognized_keys") ctx.addIssue({ code: issue.code, keys: issue.keys, path: [...path] });
-      else ctx.addIssue({ code: "custom", message: `${[name, ...path].join(".")}: ${message}`, path: [...path] });
-    }
-  });
+  z
+    .custom<z.input<T>>()
+    .superRefine((value, ctx) =>
+      addIssues(ctx, schema, value, (message, path) => `${name}${path && "."}${path}: ${message}`),
+    );
+/** The params of a method that takes several kinds of them: `pick` says which schema they must match. They stay as sent. */
+const oneOfKinds = <S extends z.ZodRawShape>(shape: S, pick: (fields: Record<string, unknown>) => z.ZodType) =>
+  z.looseObject(shape).superRefine((fields, ctx) => addIssues(ctx, pick(fields), fields));
 
 const citationId = logicalId("citationId");
 /** Left out, `library.search` answers with every record; with `limit` with a page of them, without the BibTeX. */
@@ -696,6 +706,18 @@ const saveCitation = returns<CitationRevision>()({
 });
 /** A PDF of a source. A client may send the whole entry of `library.attachment.list`. */
 const attachment = { projectId, attachmentId: text("attachmentId"), pdfDigest: text("pdfDigest") };
+
+const zoteroOnly = "Trusted local connection required";
+const zoteroLibrary = { projectId, connection: zoteroConnection };
+/** Of the first item of a page. */
+const zoteroStart = whole("start").max(10_000_000, { error: "start must be at most 10 000 000" });
+const zoteroPage = z.strictObject({
+  ...zoteroLibrary,
+  query: optional(text("query").max(256, { error: "query must have at most 256 characters" })),
+  start: optional(zoteroStart),
+});
+/** What a client got from `zotero.sync.preview`. */
+const zoteroPlan = { projectId, planId: z.uuid({ error: "planId must be the ID of a preview" }) };
 
 /** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
 export type AttemptSummary = {
@@ -797,6 +819,46 @@ export type LibraryMaterial = {
   context: string;
   change: { note: string } | { text: string; comment: string; page: string; position: string };
 };
+
+/** A record of a Zotero library, as a list shows it. */
+export type ZoteroRecord = {
+  key: string;
+  version: number;
+  title: string;
+  /** The Zotero that has answered. A client sends it back: another one may have another record under this key. */
+  server: string;
+  /** The source of this project that it is linked to. */
+  citationId?: string;
+};
+
+export type ZoteroChangesPage = {
+  /** All records that have changed since the last exchange. */
+  count: number;
+  offset: number;
+  /** The sources whose records are no longer in Zotero. */
+  unavailable: string[];
+  items: ZoteroRecord[];
+};
+
+/** What `zotero.sync.apply` would do. A plan ends after five minutes. */
+export type ZoteroPlan = {
+  planId: string;
+  server: string;
+  /** Of the record in Zotero, if there is one. */
+  version?: number;
+  before: Record<string, unknown> | null;
+  change: Record<string, unknown>;
+  /** The next fields are only there for a source. Its version in Zotero at the last exchange. */
+  baseVersion?: number | null;
+  /** Fields that both sides have changed since then. */
+  conflicts?: string[];
+  retained?: string[];
+  skipped?: string[];
+};
+
+/** What Zotero has saved, or the source, note or highlight that the project has now. */
+export type ZoteroSyncResult =
+  { key: string; version: number | string | null; reconciled?: true } | CitationRevision | LibraryMaterial;
 
 export type JournalSubscribeResult = {
   streamId: string;
@@ -2283,6 +2345,114 @@ export const rpcMethods = {
   }),
   "library.attachment.verify": returns<LibraryAttachment & { verified: true }>()({
     params: z.object(attachment),
+    errors: [...readsPaper],
+  }),
+  /** Whether Zotero runs on this computer and lets other programs in. */
+  "zotero.status": returns<{ server: string | null; version: string | null; available: boolean }>()({
+    localOnly: zoteroOnly,
+    params: z.object({}),
+    errors: [],
+  }),
+  /** Keeps a key of the Zotero web service in the keychain, after a request with it. No message repeats the params. */
+  "zotero.connect": returns<{ userID?: unknown; access?: unknown }>()({
+    localOnly: zoteroOnly,
+    params: z.object({
+      key: z
+        .string({ error: "key is required" })
+        .regex(/^[A-Za-z0-9]{16,128}$/, { error: "A Zotero key has 16 to 128 letters and digits" }),
+    }),
+    errors: [],
+  }),
+  "zotero.search": returns<ZoteroRecord[]>()({
+    localOnly: zoteroOnly,
+    params: zoteroPage,
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  "zotero.collections": returns<Pick<ZoteroRecord, "key" | "version" | "title">[]>()({
+    localOnly: zoteroOnly,
+    params: zoteroPage,
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Asks for the changes since the last time, with `rescan` for all records, and answers with a page of those to review. */
+  "zotero.changes": returns<ZoteroChangesPage>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      start: whole("start").optional(),
+      rescan: z.boolean({ error: "rescan must be a boolean" }).optional(),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The notes or the highlights of a record. `next` is the start of the next page. */
+  "zotero.material.list": returns<{
+    items: { key: string; version: number; summary: string }[];
+    next: number | null;
+    server: string;
+  }>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      kind: z.enum(["note", "annotation"], { error: "kind must be note or annotation" }),
+      parent: zoteroKey("parent"),
+      start: optional(whole("start").max(1_000_000, { error: "start must be at most 1 000 000" })),
+    }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The PDF files of a record that Zotero itself keeps. */
+  "zotero.pdf.list": returns<Omit<ZoteroRecord, "citationId">[]>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({ ...zoteroLibrary, parent: zoteroKey("parent") }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** Copies a PDF of `zotero.pdf.list` into the project. Needs a `requestId`. */
+  "zotero.pdf.import": returns<LibraryAttachment>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroLibrary,
+      requestId,
+      parent: zoteroKey("parent"),
+      key: zoteroKey("key"),
+      server: text("server"),
+      version: whole("version"),
+      citationId,
+      expectedRevision: whole("expectedRevision", 1),
+    }),
+    errors: [...changesPaper, "RESOURCE_LIMIT_EXCEEDED"],
+  }),
+  /** Compares a source, a note, a highlight or a collection with Zotero. Changes nothing. */
+  "zotero.sync.preview": returns<ZoteroPlan>()({
+    localOnly: zoteroOnly,
+    params: oneOfKinds({ projectId }, ({ kind, parent }) =>
+      (kind === "collection"
+        ? collectionPreview
+        : kind !== undefined || parent !== undefined
+          ? materialPreview
+          : citationPreview
+      ).extend({ projectId }),
+    ),
+    errors: [...readsPaper],
+  }),
+  /** Does what the preview has shown. Needs a `requestId`; the same one again gets the first answer. */
+  "zotero.sync.apply": returns<ZoteroSyncResult>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({
+      ...zoteroPlan,
+      requestId,
+      /** Overwrites fields that both sides have changed. */
+      resolveConflicts: flag("resolveConflicts"),
+    }),
+    errors: [...changesPaper],
+  }),
+  /** Gives up a plan. Needs a `requestId`. */
+  "zotero.sync.cancel": returns<true>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject({ ...zoteroPlan, requestId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
+  /** The outcome of a plan that the desktop app has applied, also if its answer was lost. Null if there is none. */
+  "zotero.sync.receipt": returns<ZoteroSyncResult | null>()({
+    localOnly: zoteroOnly,
+    params: z.strictObject(zoteroPlan),
     errors: [...readsPaper],
   }),
 };

@@ -306,8 +306,9 @@ ipcMain.handle("desktop:library", async (event, projectId: string, action: strin
     );
   }
   if (action === "connect") {
-    if (typeof params.key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(params.key)) throw Error("Invalid Zotero key");
-    return withLocalHostIpc(client => client.request("zotero.connect", { key: params.key }, meta));
+    const { key } = params;
+    if (typeof key !== "string" || !/^[a-zA-Z0-9]{16,128}$/.test(key)) throw Error("Invalid Zotero key");
+    return withLocalHostIpc(client => client.request("zotero.connect", { key }, meta));
   }
   if (
     ![
