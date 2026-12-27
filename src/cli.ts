@@ -95,6 +95,45 @@ function numberArgs(cmd: string, args: string[]): Record<string, number | undefi
   }
 }
 
+const TURN_FIELDS = [
+  "sessionId",
+  "prompt",
+  "pinnedModel",
+  // Only without `sessionId`, for the start of a session.
+  "profileId",
+  "model",
+  "permissionMode",
+  "allowUnverifiedAuth",
+];
+
+/** The JSON of `adept harness-turn`, sent on as RPC params (see rpc-params.ts). */
+function turnPayload(cmd: string, [root, jsonArg]: string[]): RpcParams {
+  if (cmd !== "harness-turn") return {};
+  if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-turn PROJECT JSON");
+  let payload: RpcParams;
+  try {
+    payload = JSON.parse(jsonArg);
+  } catch {
+    throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
+  }
+  // Only these are sent on, so the host would not see the mistake: a misspelled mode would be the default one.
+  const unknown = Object.keys(payload).find(name => !TURN_FIELDS.includes(name));
+  if (unknown !== undefined) {
+    throw new ServiceError("INVALID_REQUEST", `Unknown field: ${unknown}. The fields are ${TURN_FIELDS.join(", ")}`);
+  }
+  // The host never sees both: the turn is sent without the mode. Null counts as left out there, too.
+  if (payload.sessionId && (payload.permissionMode ?? null) !== null) {
+    throw new ServiceError(
+      "INVALID_REQUEST",
+      "permissionMode is not for a turn: a session has its mode from its start. Leave it out, or leave out sessionId to start a new session",
+    );
+  }
+  return payload;
+}
+
 /** The `--name value` options of the artifact and manuscript export commands. */
 function readOptions(cmd: string, args: string[]): Record<string, unknown> {
   const first = new Map([
@@ -157,6 +196,7 @@ async function runCommand(cmd: string, args: string[]) {
   // Before the host is contacted, and started if it is not running.
   const numbers = numberArgs(cmd, args);
   const options = readOptions(cmd, args);
+  const payload = turnPayload(cmd, args);
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
     if (cmd === "citation" && (args[0] === "import" || args[0] === "export")) {
@@ -376,16 +416,7 @@ async function runCommand(cmd: string, args: string[]) {
         if (!args[0]) throw new ServiceError("INVALID_REQUEST", "adept harness-remove PROFILE_ID");
         return await client.request("harness.profile.remove", { profileId: args[0] });
       case "harness-turn": {
-        const [root, jsonArg] = args;
-        if (!root || !jsonArg) throw new ServiceError("INVALID_REQUEST", "adept harness-turn PROJECT JSON");
-        // The user's JSON, sent on as RPC params (see rpc-params.ts).
-        let payload: RpcParams;
-        try {
-          payload = JSON.parse(jsonArg);
-        } catch {
-          throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
-        }
-        const opened = await openProject(client, root);
+        const opened = await openProject(client, args[0]);
         let sessionId = payload.sessionId;
         if (!sessionId) {
           const started = await client.request(

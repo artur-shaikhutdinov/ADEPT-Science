@@ -9,6 +9,7 @@ import {
   withRunningCard,
   withRunningItems,
 } from "../apps/web/src/lib/runningTurn.ts";
+import { sendFollowUp } from "../apps/web/src/lib/followUp.ts";
 import { answerCardId, ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type {
@@ -588,6 +589,41 @@ test("queued and steered messages are in the chat once the agent has them, in it
   assert.deepEqual(order, ["TurnStarted false", "TurnStarted false", "TurnStarted false"]);
 });
 
+test("the window sends the languages with a queued and a steered message, as with any other", async t => {
+  const { connect, messages, openWindow, projectId, running, runs, sessionId, start } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const { client } = await connect();
+  const next = async (count: number) => {
+    const limit = Date.now() + 10_000;
+    while (runs.size < count) {
+      assert.ok(Date.now() < limit, `Turn ${count} has not started`);
+      await settle(client);
+    }
+    return await running([...runs.keys()][count - 1]);
+  };
+  const session = { sessionId, mode: "research" } as const;
+  const queued = { ...session, prompt: "Queued", agentLang: "ru", manuscriptLang: "en" } as const;
+  await sendFollowUp(client, "queue", projectId, queued);
+  a.end();
+  const second = await next(2);
+  assert.match(
+    second.prompt,
+    /^\[ADEPT Language Policy: Отвечай [^]*manuscript\/LaTeX text in English[^]*\]\n\nQueued$/,
+  );
+  const steered = { ...session, prompt: "Steered", agentLang: "en", manuscriptLang: "ru" } as const;
+  const answer = sendFollowUp(client, "steer", projectId, steered);
+  const third = await next(3);
+  assert.match(third.prompt, /^\[ADEPT Language Policy: Reply [^]*рукописи и LaTeX на русском[^]*\]\n\nSteered$/);
+  third.end();
+  assert.equal(((await answer) as { outcome: string }).outcome, "completed");
+  // The chat has what the user wrote.
+  assert.deepEqual(
+    said(await messages()).filter(text => text.startsWith("user")),
+    ["user: Derive", "user: Queued", "user: Steered"],
+  );
+});
+
 test("a queued message that the agent never gets is not in the chat, and does not hold up the next one", async t => {
   const { call, harness, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
   await (await openWindow()).change(add(message("a")));
@@ -604,6 +640,34 @@ test("a queued message that the agent never gets is not in the chat, and does no
   // Its session ends with the queue.
   await harness.closeSession(sessionId);
   assert.deepEqual(ids(await messages()), ["user-a", "turn-a", "user-next", "turn-next"]);
+  assert.deepEqual([...runs.keys()], ["a", "next"]);
+});
+
+test("a blank message is refused before the running turn is stopped or anything is queued", async t => {
+  const { call, harness, journal, messages, openWindow, runs, running, sessionId, start } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const before = journal().length;
+  for (const method of ["harness.turn.queue", "harness.turn.steer"]) {
+    for (const prompt of ["", " ", "\n\t"]) {
+      const refused = call(method, { sessionId, turnId: "blank", prompt, awaitCompletion: false });
+      await assert.rejects(refused, { message: "Prompt must be a non-empty string" }, method);
+      const live = harness["sessions"].get(sessionId)!;
+      assert.deepEqual([live.turnQueue.length, live.steering], [0, false], method);
+    }
+  }
+  assert.equal(journal().length, before);
+  assert.deepEqual(
+    harness.runningTurns().map(turn => turn.turnId),
+    ["a"],
+  );
+
+  // The turn goes on to its own end, and the next message is not held up.
+  await call("harness.turn.queue", { sessionId, turnId: "next", prompt: "Next" });
+  a.say("One");
+  a.end();
+  (await running("next")).end();
+  assert.deepEqual(said(await messages()).slice(0, 3), ["user: Derive", "done: One", "user: Next"]);
   assert.deepEqual([...runs.keys()], ["a", "next"]);
 });
 

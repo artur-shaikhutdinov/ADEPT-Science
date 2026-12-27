@@ -81,7 +81,10 @@ type LiveSession = {
   manualModelPin: boolean;
   accountKey: string;
   cwd: string;
-  /** What a process of this agent gets if it starts now. Throws when the agent may not have its keys any more. */
+  /**
+   * What a process of this agent gets if it starts now. Throws APPROVAL_REQUIRED when the agent may not have its keys any
+   * more, and HARNESS_UNAVAILABLE when it is switched off.
+   */
   agentEnv: () => NodeJS.ProcessEnv;
   transportFactory: (
     overrideModel: string | null,
@@ -252,6 +255,21 @@ function isBaselineEnvKey(key: string): boolean {
   if (/^MOCK_HARNESS_/i.test(key)) return true;
   return false;
 }
+
+/** Off in the settings, an agent gets no new process. One that runs goes on. */
+function assertEnabled(profile: HarnessProfile, policy: HostConfig | null) {
+  if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
+    throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`, {
+      profileId: profile.id,
+      disabled: true,
+    });
+  }
+}
+
+/** Why an agent did not start: what the user can mend in the settings. */
+const isForSettings = ({ failure }: ServiceError) =>
+  failure.code === "APPROVAL_REQUIRED" ||
+  Boolean((failure.details as { disabled?: boolean } | null | undefined)?.disabled);
 
 /** For a client without texts of its own; the window has them in two languages. */
 const GRANT_PROBLEMS: Record<CredentialGrantProblem, (ref: string) => string> = {
@@ -795,9 +813,7 @@ export class HarnessManager {
       throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
     }
     const policy = this.getPolicy ? this.getPolicy() : null;
-    if (policy?.profileModelDefaults?.[profile.id]?.enabled === false) {
-      throw new ServiceError("HARNESS_UNAVAILABLE", `Harness '${profile.name}' is disabled in settings`);
-    }
+    assertEnabled(profile, policy);
     // The ID may come from a client as any JSON. Only these mean that there is none; `wireFile` checks all others.
     const none = input.sessionId === undefined || input.sessionId === null || input.sessionId === "";
     const sessionId = none ? randomUUID() : input.sessionId!;
@@ -836,9 +852,12 @@ export class HarnessManager {
     const homeDir = this.probeEnv.homeDir ?? os.homedir();
     /** Also the keys that the agent had before: what it said with them may still come. */
     const secretValues: string[] = [];
-    // Asked for each process: since the last one the approval may have been revoked, or the program or a key replaced.
+    // Asked for each process: since the last one the agent may have been switched off, its approval revoked, or the program
+    // or a key replaced.
     const agentEnv = () => {
-      const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, this.getPolicy?.() ?? null);
+      const now = this.getPolicy?.() ?? null;
+      assertEnabled(profile, now);
+      const built = buildHarnessEnv(profile, resolvedBin, sourceEnv, this.keychain, now);
       for (const secret of built.secretValues) if (!secretValues.includes(secret)) secretValues.push(secret);
       return reviewFolder ? withoutProjectPath(built.env, this.project.root, homeDir) : built.env;
     };
@@ -1040,6 +1059,12 @@ export class HarnessManager {
     }
   }
 
+  private assertPrompt(prompt: unknown) {
+    if (typeof prompt !== "string" || !prompt.trim()) {
+      throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
+    }
+  }
+
   /** `queued`: the message came by queue or steer, and the host puts it into the chat. */
   async sendTurn(input: SendTurnInput, { queued = false } = {}) {
     this.project.assertHealthy();
@@ -1052,9 +1077,7 @@ export class HarnessManager {
     if (policy) {
       enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
     }
-    if (typeof input.prompt !== "string" || !input.prompt.trim()) {
-      throw new ServiceError("INVALID_REQUEST", "Prompt must be a non-empty string");
-    }
+    this.assertPrompt(input.prompt);
 
     if (input.threadId) live.threadId ??= input.threadId;
     const turnId = input.turnId || randomUUID();
@@ -1345,7 +1368,7 @@ export class HarnessManager {
               }
             } catch (err) {
               // The fallback retry failed: keep the result of the first attempt, but say so if only the user can help.
-              if (err instanceof ServiceError && err.failure.code === "APPROVAL_REQUIRED") {
+              if (err instanceof ServiceError && isForSettings(err)) {
                 const error = `The model '${failedModel}' is not available, and the agent cannot be started again with '${alt}': ${err.message}`;
                 result = { ...result, error: scrubString(error, live.secretValues), errorCode: err.failure.code };
               }
@@ -1617,6 +1640,7 @@ export class HarnessManager {
   async queueTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
     this.assertNewTurn(input.turnId);
+    this.assertPrompt(input.prompt);
     if (!live.activeTurnId) {
       return await this.sendTurn(input, { queued: true });
     }
@@ -1656,6 +1680,8 @@ export class HarnessManager {
   async steerTurn(input: SendTurnInput) {
     const live = this.openSession(input.sessionId);
     this.assertNewTurn(input.turnId);
+    // Before the running turn is stopped for it.
+    this.assertPrompt(input.prompt);
     live.steering = true;
     try {
       if (live.activeTurnId) {

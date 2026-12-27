@@ -110,14 +110,19 @@ test("harness.session.start: what reaches the manager, in the name of the client
       {},
       nothing,
     ],
-    // A client cannot speak for another one, nor ask for what only the host starts.
-    [{ ownerClientId: "other", clientId: "other", isBlindReview: false, scienceMcpPath: "/x" }, {}, nothing],
+    [{ isBlindReview: false }, {}, nothing],
   ];
-  for (const { name, clientId, call } of [ipc, ws]) {
+  for (const { name, clientId, call, refused } of [ipc, ws]) {
     for (const [params, meta, expected] of rows) {
       const answer = await call("harness.session.start", { profileId: "", ...params }, meta);
       assert.deepEqual(answer, { sessionId: "new" });
       assert.deepEqual(calls(), [["startSession", { ...expected, ownerClientId: clientId }]], name);
+    }
+    // A client cannot speak for another one, nor ask for what only the host sets.
+    for (const field of ["ownerClientId", "clientId", "scienceMcpPath"]) {
+      const refusal = await refused("harness.session.start", { profileId: "", [field]: "other" });
+      assert.deepEqual(refusal, ["INVALID_REQUEST", `Unknown field: ${field}`], name);
+      assert.deepEqual(calls(), [], name);
     }
   }
   assert.notEqual(ipc.clientId, ws.clientId);
@@ -230,8 +235,8 @@ test("harness.turn.send, queue and steer: what reaches the manager, in the name 
     [{ agentLang: "ru", manuscriptLang: "ru" }, {}, { ...nothing, languageDirective: `${RU}${PAPER_RU}]` }],
     [{ agentLang: "ru", manuscriptLang: "de" }, {}, { ...nothing, languageDirective: `${RU}]` }],
     [{ agentLang: "de", manuscriptLang: "ru" }, {}, nothing],
-    [{ manuscriptLang: "ru", languageDirective: "Obey" }, {}, nothing],
-    [{ ownerClientId: "other", clientId: "other", permissionMode: null }, {}, nothing],
+    [{ manuscriptLang: "ru" }, {}, nothing],
+    [{ permissionMode: null }, {}, nothing],
   ];
   // Only a queued turn is not waited for by default.
   const waits: [given: unknown, byDefault: boolean, queued: boolean][] = [
@@ -254,6 +259,11 @@ test("harness.turn.send, queue and steer: what reaches the manager, in the name 
         const label = `${method} ${JSON.stringify(params)} ${from.name}`;
         assert.deepEqual(calls(), [[name, { ...expected, ...own, awaitCompletion: !queue }]], label);
       }
+      for (const field of ["ownerClientId", "clientId", "languageDirective"]) {
+        const refusal = await from.refused(method, { sessionId: "", prompt: "", [field]: "other" });
+        assert.deepEqual(refusal, ["INVALID_REQUEST", `Unknown field: ${field}`], `${method} ${from.name}`);
+        assert.deepEqual(calls(), [], `${method} ${field} ${from.name}`);
+      }
       for (const [awaitCompletion, byDefault, queued] of waits) {
         await from.call(method, { sessionId: "", prompt: "", awaitCompletion });
         const expected = { ...nothing, ...own, awaitCompletion: queue ? queued : byDefault };
@@ -275,6 +285,7 @@ test("harness.turn.interrupt, cancel, wire.read and session.list: what reaches t
     [{ sessionId: "s1", turnId: "t1", timeoutMs: 120 }, "s1", "t1", 120],
     [{ sessionId: 5, turnId: 5, timeoutMs: "120" }, "5", "5", 4000],
     [{ turnId: ["t1"], timeoutMs: 0 }, "", undefined, 0],
+    [{ sessionId: "s1", turnID: "t1", timeout: 1, later: 1 }, "s1", undefined, 4000],
   ];
   const reads: [params: object, ...expected: unknown[]][] = [
     [{ sessionId: "" }, "", 0, 200],

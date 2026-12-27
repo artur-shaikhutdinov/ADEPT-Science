@@ -109,15 +109,15 @@ import type { ManuscriptBinding } from "./paper.ts";
  * add one:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
- *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`). Declare `projectId` and
- *    `requestId` only if the method uses them, any client may send them anyway; the host answers PROJECT_NOT_OPEN before
- *    it checks the other params of a method that declares `projectId`.
- * 3. Move its handler in `apps/server/src/handlers/` from `unmapped` to `mapped`; a method that one of the `rules` there
- *    takes gets a handler of its own. The compiler reports a missing handler, and a result that does not match.
+ *    and newer clients keep working. A method refuses them (`z.strictObject`) if without the field it would do something
+ *    else than the client meant: calculate, save or export another thing, or, with a misspelled `permissionMode`, give an
+ *    agent more rights. Declare `projectId` and `requestId` only if the method uses them, any client may send them anyway;
+ *    the host answers PROJECT_NOT_OPEN before it checks the other params of a method that declares `projectId`.
+ * 3. Move its handler in `apps/server/src/handlers/` to a `mapped` table. The compiler reports a missing handler, and a
+ *    result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
  *
  * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
- * If a dropped field could give an agent more rights than the client meant, set `exactNames`.
  */
 
 /** Marks the result type of a method. It is never set: results are not checked at runtime. */
@@ -136,11 +136,6 @@ export type RpcMethodSpec<P extends z.ZodObject, R> = {
   readonly invalid?: string;
   /** The `requestId` in the params is a value that the method looks up, not the ID of the request: `meta` has no say. */
   readonly looksUpRequestId?: true;
-  /**
-   * Refuses an unknown field whose name differs from a known one only in case, "-" or "_". For methods whose params say
-   * what an agent may do: without it `permission_mode` is dropped, and the session gets more rights than the client meant.
-   */
-  readonly exactNames?: true;
   /** The codes a client may want to handle, besides `RPC_COMMON_ERRORS`. */
   readonly errors: readonly FailureCode[];
   readonly result?: ResultType<R>;
@@ -292,9 +287,9 @@ const permissionModes = ["supervised", "auto-edit", "auto", "full"] as const sat
 /** Another language than these is no mistake: the agent gets no rule about it. */
 const language = z.enum(["en", "ru"]).nullish().catch(undefined);
 
-/** A turn for a session: it says what the agent may do, so nothing that is wrong counts as left out. */
+/** A turn for a session: it says what the agent may do, so nothing that is wrong or unknown counts as left out. */
 const turn = {
-  params: z.object({
+  params: z.strictObject({
     projectId,
     requestId,
     sessionId,
@@ -319,12 +314,11 @@ const turn = {
     manuscriptLang: language,
     /** False: the answer comes when the turn has started. Left out it counts as true, only for a queued turn as false. */
     awaitCompletion: optional(z.boolean({ error: "awaitCompletion must be a boolean" })),
-    /** A session has its mode from its start. Dropped here, it would look as if the turn had these rights. */
+    /** Declared for its message: a session has its mode from its start. */
     permissionMode: z
       .null({ error: "permissionMode is not for a turn: it belongs to the start of the session" })
       .optional(),
   }),
-  exactNames: true,
   errors: [
     "PROJECT_NOT_OPEN",
     "HARNESS_UNAVAILABLE",
@@ -336,7 +330,10 @@ const turn = {
   ],
 } as const;
 
-/** The stop must work: a wrong field is never refused, only a session that is not live. */
+/**
+ * The stop must work: a wrong field is never refused, only a session that is not live. An unknown one is dropped. It may be
+ * a misspelled `turnId`, and the running turn is stopped without it.
+ */
 const cancelTurn = returns<TurnCancelResult>()({
   params: z.object({
     projectId,
@@ -1330,7 +1327,7 @@ export const rpcMethods = {
   "harness.events.unsubscribe": unsubscribe,
   /** Starts an agent, which can take many seconds. */
   "harness.session.start": returns<SessionStartResult>()({
-    params: z.object({
+    params: z.strictObject({
       projectId,
       requestId,
       /** Empty: the host picks the ID. */
@@ -1352,10 +1349,9 @@ export const rpcMethods = {
       allowUnverifiedAuth: optional(z.boolean({ error: "allowUnverifiedAuth must be a boolean" })),
       /** A thread of the agent itself, to go on with. Empty means a new one. */
       resumeThreadId: optional(text("resumeThreadId")),
-      /** Dropped, it would give the client a normal session instead of one that cannot see the project. */
+      /** Declared for its message. */
       isBlindReview: optional(z.literal(false, { error: "Only the host starts a blind reviewer (review.dispatch)" })),
     }),
-    exactNames: true,
     errors: [
       "PROJECT_NOT_OPEN",
       "HARNESS_UNAVAILABLE",
@@ -2135,14 +2131,6 @@ export function isRpcMethod(method: string): method is RpcMethod {
   return Object.hasOwn(rpcMethods, method);
 }
 
-function assertExactNames(fields: object, known: string[]) {
-  const plain = (name: string) => name.toLowerCase().replace(/[-_]/g, "");
-  for (const name of Object.keys(fields)) {
-    const meant = known.includes(name) ? undefined : known.find(k => plain(k) === plain(name));
-    if (meant) throw new ServiceError("INVALID_REQUEST", `Unknown field ${name}: it must be written ${meant}`);
-  }
-}
-
 /**
  * Checks the params of a request and returns them, or throws `INVALID_REQUEST`. `projectId` and `requestId` may come in
  * `meta` or in `params`; `meta` wins, and then the field in `params` is not looked at. Only `looksUpRequestId` is different.
@@ -2157,7 +2145,6 @@ export function parseRpcParams<M extends RpcMethod>(
     throw new ServiceError("INVALID_REQUEST", `${method}: params must be an object`);
   }
   const spec: RpcMethodSpec<z.ZodObject, unknown> = rpcMethods[method];
-  if (spec.exactNames) assertExactNames(given, Object.keys(spec.params.shape));
   const sent = given as Record<string, unknown>;
   const { projectId, requestId, ...fields } = spec.normalize?.(sent) ?? sent;
   // Any request may have these two. A schema that does not declare them does not get them, so a strict one has no objection.
