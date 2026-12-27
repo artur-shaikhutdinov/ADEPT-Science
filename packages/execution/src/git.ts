@@ -1,5 +1,7 @@
+import * as fs from "node:fs";
 import os from "node:os";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import path from "node:path";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 
 /**
  * Hardened `git` for project directories (SEC-04, #51).
@@ -35,9 +37,28 @@ export type GitRunner = ((args: string[], opts?: GitRunOptions) => SpawnSyncRetu
    */
   readonly unavailable: string | null;
 };
+export type GitAsyncRunResult = {
+  stdout: string;
+  stderr: string;
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error?: Error;
+};
+export type AsyncGitRunner = ((args: string[], opts?: GitRunOptions) => Promise<GitAsyncRunResult>) & {
+  /**
+   * Why this runner refuses to run git, or `null` when the hardening is in place. When set, calls
+   * never start a process (fail closed) and resolve to a failed result carrying this reason.
+   */
+  readonly unavailable: string | null;
+};
 export type GitRunnerOptions = {
   /** Output of `git --version` to use instead of probing (tests). */
   gitVersion?: string;
+};
+export type GitDriverCacheStats = {
+  hits: number;
+  misses: number;
+  size: number;
 };
 
 /** `GIT_CONFIG_COUNT` needs Git 2.31; `config --show-scope` needs 2.26. */
@@ -52,6 +73,15 @@ export const GIT_UNAVAILABLE = {
 /** Config keys whose value is a command run during status/diff. */
 const DRIVER_COMMAND_KEY = /^(filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command))$/i;
 const FILTER_REQUIRED_KEY = /^filter\..+\.required$/i;
+/** Config keys that pull in external files or branch/env-conditional config; never cached. */
+const INCLUDE_KEY = /^(include\.path|includeif\..+\.path)$/i;
+
+const DEFAULT_MAX_BUFFER = 1024 * 1024;
+const MAX_CACHED_CONFIG_BYTES = 128 * 1024;
+const MAX_GITFILE_BYTES = 4096;
+const MAX_DRIVER_CACHE_ENTRIES = 64;
+const DRIVER_CACHE_TTL_MS = 60_000;
+const POST_KILL_SETTLE_MS = 250;
 
 /**
  * Inherited variables that would redirect git to another repository, index or object store, or add
@@ -119,8 +149,109 @@ export function gitVersionProblem(versionText: string | null): string | null {
   return null;
 }
 
+function spawnGitAsync(args: string[], env: NodeJS.ProcessEnv, opts: GitRunOptions = {}): Promise<GitAsyncRunResult> {
+  const maxBuffer = opts.maxBuffer !== undefined && opts.maxBuffer > 0 ? opts.maxBuffer : DEFAULT_MAX_BUFFER;
+  return new Promise<GitAsyncRunResult>(resolve => {
+    const child = spawn("git", args, {
+      windowsHide: true,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let runError: Error | undefined;
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    let killSettleHandle: NodeJS.Timeout | undefined;
+
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (killSettleHandle) clearTimeout(killSettleHandle);
+      const finalError = runError ?? error;
+      resolve({
+        stdout: stdoutChunks.length ? Buffer.concat(stdoutChunks).toString("utf8") : "",
+        stderr: stderrChunks.length ? Buffer.concat(stderrChunks).toString("utf8") : "",
+        status,
+        signal,
+        ...(finalError ? { error: finalError } : {}),
+      });
+    };
+
+    const abortChild = (err: Error) => {
+      if (settled || runError) return;
+      runError = err;
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      try {
+        child.kill();
+      } catch {
+        // Process already exited.
+      }
+      killSettleHandle = setTimeout(() => {
+        finish(null, null, err);
+      }, POST_KILL_SETTLE_MS);
+      killSettleHandle.unref?.();
+    };
+
+    if (opts.timeout !== undefined && opts.timeout > 0) {
+      timeoutHandle = setTimeout(() => {
+        const err = Object.assign(new Error(`git timed out after ${opts.timeout}ms`), { code: "ETIMEDOUT" });
+        abortChild(err);
+      }, opts.timeout);
+      timeoutHandle.unref?.();
+    }
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled || runError) return;
+      const remaining = maxBuffer - stdoutBytes;
+      if (chunk.length > remaining) {
+        if (remaining > 0) {
+          stdoutChunks.push(chunk.subarray(0, remaining));
+          stdoutBytes += remaining;
+        }
+        const err = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" });
+        abortChild(err);
+        return;
+      }
+      stdoutChunks.push(chunk);
+      stdoutBytes += chunk.length;
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (settled || runError) return;
+      const remaining = maxBuffer - stderrBytes;
+      if (chunk.length > remaining) {
+        if (remaining > 0) {
+          stderrChunks.push(chunk.subarray(0, remaining));
+          stderrBytes += remaining;
+        }
+        const err = Object.assign(new Error("stderr maxBuffer length exceeded"), { code: "ENOBUFS" });
+        abortChild(err);
+        return;
+      }
+      stderrChunks.push(chunk);
+      stderrBytes += chunk.length;
+    });
+
+    child.on("error", err => {
+      finish(null, null, err);
+    });
+
+    child.on("close", (code, signal) => {
+      finish(code, signal);
+    });
+  });
+}
+
 // Probed once per process. A failed probe is not cached, so installing git later is picked up.
 let cachedGitVersion: string | null = null;
+let versionProbeInFlight: Promise<string | null> | null = null;
+
 function probeGitVersion(): string | null {
   if (cachedGitVersion !== null) return cachedGitVersion;
   const res = spawnSync("git", ["--version"], { encoding: "utf8", timeout: 5000, windowsHide: true, env: baseEnv() });
@@ -129,33 +260,280 @@ function probeGitVersion(): string | null {
   return cachedGitVersion;
 }
 
+function probeGitVersionAsync(): Promise<string | null> {
+  if (cachedGitVersion !== null) return Promise.resolve(cachedGitVersion);
+  if (versionProbeInFlight) return versionProbeInFlight;
+  versionProbeInFlight = spawnGitAsync(["--version"], baseEnv(), { timeout: 5000 })
+    .then(res => {
+      if (res.status !== 0 || res.error || !res.stdout) return null;
+      cachedGitVersion = res.stdout.trim();
+      return cachedGitVersion;
+    })
+    .finally(() => {
+      versionProbeInFlight = null;
+    });
+  return versionProbeInFlight;
+}
+
+type WatchedEntry =
+  { path: string; kind: "absent" } | { path: string; kind: "dir" } | { path: string; kind: "file"; bytes: Buffer };
+
+type RepoConfigWatch = {
+  repoRoot: string | null;
+  entries: WatchedEntry[];
+  watchedConfigPaths: Set<string>;
+};
+
+type DriverCacheEntry = {
+  overrides: Array<[string, string]>;
+  watch: RepoConfigWatch;
+  cachedAt: number;
+};
+
+const driverOverrideCache = new Map<string, DriverCacheEntry>();
+let driverCacheHits = 0;
+let driverCacheMisses = 0;
+
+/** Clears the per-root driver-override cache (primarily for deterministic testing). */
+export function resetGitDriverCache(): void {
+  driverOverrideCache.clear();
+  driverCacheHits = 0;
+  driverCacheMisses = 0;
+}
+
+/** Diagnostics for the per-root driver-override cache. */
+export function getGitDriverCacheStats(): GitDriverCacheStats {
+  return { hits: driverCacheHits, misses: driverCacheMisses, size: driverOverrideCache.size };
+}
+
+function normalizeCanonicalPath(filePath: string): string | null {
+  try {
+    const resolved = fs.realpathSync.native(filePath);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  } catch {
+    return null;
+  }
+}
+
+function safeLstat(target: string): { stat: fs.Stats | null; absent: boolean } {
+  try {
+    return { stat: fs.lstatSync(target), absent: false };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return { stat: null, absent: code === "ENOENT" };
+  }
+}
+
+function readSmallNonSymlinkFile(filePath: string, maxBytes: number): Buffer | null {
+  const { stat } = safeLstat(filePath);
+  if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) return null;
+  try {
+    const bytes = fs.readFileSync(filePath);
+    return bytes.length <= maxBytes ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Filter and diff drivers defined by the repository itself, blanked out, or `null` if the listing
- * failed. Listing config runs no command, and it already runs with fsmonitor and hooks disabled.
- * Even outside a repository `git config --list` exits 0 with global/system entries, and inside one
- * the local config is never empty, so a failure or empty output here is abnormal.
+ * Captures an exact filesystem watch snapshot of all paths that determine a root's local/worktree
+ * git configuration (`.git` discovery chain, `config`, and `config.worktree`). Comparing exact
+ * file bytes defeats coarse filesystem mtime granularity and same-size in-place overwrites.
+ * Returns `null` if any path is unusual (symlinks, bare-repo `HEAD`, oversized config, etc.).
  */
-function repositoryDriverOverrides(root: string, base: Array<[string, string]>): Array<[string, string]> | null {
-  const res = spawnSync(
-    "git",
-    [...BASE_FLAGS, "-C", root, "config", "--null", "--list", "--show-scope", "--includes"],
-    {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-      env: configEnv(base),
-    },
-  );
-  if (res.status !== 0 || res.error || !res.stdout) return null;
+function buildWatchSnapshot(canonicalRoot: string): RepoConfigWatch | null {
+  const entries: WatchedEntry[] = [];
+  const watchedConfigPaths = new Set<string>();
+  const visitedDirs: string[] = [];
+
+  let cur = canonicalRoot;
+  let repoRoot: string | null = null;
+  let dotGitStat: fs.Stats | null = null;
+
+  for (;;) {
+    visitedDirs.push(cur);
+    const dotGit = path.join(cur, ".git");
+    const probe = safeLstat(dotGit);
+    if (probe.absent) {
+      entries.push({ path: dotGit, kind: "absent" });
+    } else if (probe.stat) {
+      if (probe.stat.isSymbolicLink()) return null;
+      repoRoot = cur;
+      dotGitStat = probe.stat;
+      break;
+    } else {
+      return null;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  if (!repoRoot || !dotGitStat) {
+    // Non-repo directory: also verify no ancestor contains a bare-repo `HEAD`.
+    for (const dir of visitedDirs) {
+      const headPath = path.join(dir, "HEAD");
+      const headProbe = safeLstat(headPath);
+      if (!headProbe.absent) return null;
+      entries.push({ path: headPath, kind: "absent" });
+    }
+    return { repoRoot: null, entries, watchedConfigPaths };
+  }
+
+  const dotGitPath = path.join(repoRoot, ".git");
+  let gitDir: string;
+  let commonDir: string;
+
+  if (dotGitStat.isDirectory()) {
+    entries.push({ path: dotGitPath, kind: "dir" });
+    gitDir = dotGitPath;
+    commonDir = dotGitPath;
+  } else if (dotGitStat.isFile()) {
+    const gitfileBytes = readSmallNonSymlinkFile(dotGitPath, MAX_GITFILE_BYTES);
+    if (!gitfileBytes) return null;
+    entries.push({ path: dotGitPath, kind: "file", bytes: gitfileBytes });
+    const firstLine = gitfileBytes.toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+    const match = /^gitdir:\s*(.+?)\s*$/.exec(firstLine);
+    if (!match) return null;
+    gitDir = path.resolve(repoRoot, match[1]);
+    const gitDirProbe = safeLstat(gitDir);
+    if (!gitDirProbe.stat || gitDirProbe.stat.isSymbolicLink() || !gitDirProbe.stat.isDirectory()) return null;
+    entries.push({ path: gitDir, kind: "dir" });
+
+    const commonDirFile = path.join(gitDir, "commondir");
+    const commonProbe = safeLstat(commonDirFile);
+    if (commonProbe.absent) {
+      entries.push({ path: commonDirFile, kind: "absent" });
+      commonDir = gitDir;
+    } else if (commonProbe.stat && !commonProbe.stat.isSymbolicLink() && commonProbe.stat.isFile()) {
+      const commonBytes = readSmallNonSymlinkFile(commonDirFile, MAX_GITFILE_BYTES);
+      if (!commonBytes) return null;
+      entries.push({ path: commonDirFile, kind: "file", bytes: commonBytes });
+      const rawCommon = commonBytes.toString("utf8").trim();
+      if (!rawCommon) return null;
+      commonDir = path.resolve(gitDir, rawCommon);
+      const resolvedCommonProbe = safeLstat(commonDir);
+      if (
+        !resolvedCommonProbe.stat ||
+        resolvedCommonProbe.stat.isSymbolicLink() ||
+        !resolvedCommonProbe.stat.isDirectory()
+      ) {
+        return null;
+      }
+      entries.push({ path: commonDir, kind: "dir" });
+    } else {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  const configPath = path.join(commonDir, "config");
+  const configBytes = readSmallNonSymlinkFile(configPath, MAX_CACHED_CONFIG_BYTES);
+  const configCanonical = configBytes ? normalizeCanonicalPath(configPath) : null;
+  if (!configBytes || !configCanonical) return null;
+  entries.push({ path: configPath, kind: "file", bytes: configBytes });
+  watchedConfigPaths.add(configCanonical);
+
+  const worktreeConfigPath = path.join(gitDir, "config.worktree");
+  const wtProbe = safeLstat(worktreeConfigPath);
+  if (wtProbe.absent) {
+    entries.push({ path: worktreeConfigPath, kind: "absent" });
+  } else if (wtProbe.stat && !wtProbe.stat.isSymbolicLink() && wtProbe.stat.isFile()) {
+    const wtBytes = readSmallNonSymlinkFile(worktreeConfigPath, MAX_CACHED_CONFIG_BYTES);
+    const wtCanonical = wtBytes ? normalizeCanonicalPath(worktreeConfigPath) : null;
+    if (!wtBytes || !wtCanonical) return null;
+    entries.push({ path: worktreeConfigPath, kind: "file", bytes: wtBytes });
+    watchedConfigPaths.add(wtCanonical);
+  } else {
+    return null;
+  }
+
+  return { repoRoot, entries, watchedConfigPaths };
+}
+
+function isWatchValid(watch: RepoConfigWatch): boolean {
+  for (const entry of watch.entries) {
+    const probe = safeLstat(entry.path);
+    if (entry.kind === "absent") {
+      if (!probe.absent) return false;
+      continue;
+    }
+    if (!probe.stat || probe.stat.isSymbolicLink()) return false;
+    if (entry.kind === "dir") {
+      if (!probe.stat.isDirectory()) return false;
+      continue;
+    }
+    if (!probe.stat.isFile() || probe.stat.size !== entry.bytes.length) return false;
+    try {
+      if (!fs.readFileSync(entry.path).equals(entry.bytes)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function lookupDriverCache(canonicalRoot: string): Array<[string, string]> | null {
+  const entry = driverOverrideCache.get(canonicalRoot);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > DRIVER_CACHE_TTL_MS || !isWatchValid(entry.watch)) {
+    driverOverrideCache.delete(canonicalRoot);
+    return null;
+  }
+  // Refresh LRU order.
+  driverOverrideCache.delete(canonicalRoot);
+  driverOverrideCache.set(canonicalRoot, entry);
+  driverCacheHits += 1;
+  return entry.overrides;
+}
+
+function storeDriverCache(canonicalRoot: string, overrides: Array<[string, string]>, watch: RepoConfigWatch): void {
+  if (!isWatchValid(watch)) return;
+  if (driverOverrideCache.has(canonicalRoot)) {
+    driverOverrideCache.delete(canonicalRoot);
+  } else if (driverOverrideCache.size >= MAX_DRIVER_CACHE_ENTRIES) {
+    const oldestKey = driverOverrideCache.keys().next().value;
+    if (oldestKey !== undefined) driverOverrideCache.delete(oldestKey);
+  }
+  driverOverrideCache.set(canonicalRoot, { overrides, watch, cachedAt: Date.now() });
+}
+
+function parseDriverOverrides(
+  stdout: string,
+  watchBefore: RepoConfigWatch | null,
+): { overrides: Array<[string, string]>; cacheable: boolean } {
   const overrides: Array<[string, string]> = [];
   const seen = new Set<string>();
-  // --null --show-scope: "<scope>\0<key>\n<value>\0" for every entry.
-  const parts = res.stdout.split("\0");
-  for (let i = 0; i + 1 < parts.length; i += 2) {
+  let cacheable = watchBefore !== null;
+  let observedLocalEntries = 0;
+
+  // --null --show-scope --show-origin: "<scope>\0<origin>\0<key>\n<value>\0" for every entry.
+  const parts = stdout.split("\0");
+  for (let i = 0; i + 2 < parts.length; i += 3) {
     const scope = parts[i];
     if (scope !== "local" && scope !== "worktree") continue;
-    const nl = parts[i + 1].indexOf("\n");
-    const key = nl >= 0 ? parts[i + 1].slice(0, nl) : parts[i + 1];
+    observedLocalEntries += 1;
+    const origin = parts[i + 1];
+    const entry = parts[i + 2];
+    const nl = entry.indexOf("\n");
+    const key = nl >= 0 ? entry.slice(0, nl) : entry;
+
+    if (cacheable) {
+      if (INCLUDE_KEY.test(key) || !origin.startsWith("file:") || !watchBefore?.repoRoot) {
+        cacheable = false;
+      } else {
+        const rawOriginPath = origin.slice("file:".length);
+        const resolvedOrigin = path.isAbsolute(rawOriginPath)
+          ? rawOriginPath
+          : path.resolve(watchBefore.repoRoot, rawOriginPath);
+        const canonicalOrigin = normalizeCanonicalPath(resolvedOrigin);
+        if (!canonicalOrigin || !watchBefore.watchedConfigPaths.has(canonicalOrigin)) {
+          cacheable = false;
+        }
+      }
+    }
+
     if (seen.has(key)) continue;
     if (DRIVER_COMMAND_KEY.test(key)) {
       seen.add(key);
@@ -165,6 +543,66 @@ function repositoryDriverOverrides(root: string, base: Array<[string, string]>):
       seen.add(key);
       overrides.push([key, "false"]);
     }
+  }
+
+  if (cacheable && watchBefore) {
+    const expectedRepo = watchBefore.repoRoot !== null;
+    if (observedLocalEntries > 0 !== expectedRepo) {
+      cacheable = false;
+    }
+  }
+
+  return { overrides, cacheable };
+}
+
+function configListArgs(root: string): string[] {
+  return [...BASE_FLAGS, "-C", root, "config", "--null", "--list", "--show-scope", "--show-origin", "--includes"];
+}
+
+/**
+ * Filter and diff drivers defined by the repository itself, blanked out, or `null` if the listing
+ * failed. Listing config runs no command, and it already runs with fsmonitor and hooks disabled.
+ * Even outside a repository `git config --list` exits 0 with global/system entries, and inside one
+ * the local config is never empty, so a failure or empty output here is abnormal.
+ */
+function repositoryDriverOverrides(root: string, base: Array<[string, string]>): Array<[string, string]> | null {
+  const canonicalRoot = normalizeCanonicalPath(path.resolve(root));
+  if (canonicalRoot) {
+    const cached = lookupDriverCache(canonicalRoot);
+    if (cached !== null) return cached;
+  }
+  driverCacheMisses += 1;
+  const watchBefore = canonicalRoot ? buildWatchSnapshot(canonicalRoot) : null;
+  const res = spawnSync("git", configListArgs(root), {
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+    env: configEnv(base),
+  });
+  if (res.status !== 0 || res.error || !res.stdout) return null;
+  const { overrides, cacheable } = parseDriverOverrides(res.stdout, watchBefore);
+  if (canonicalRoot && cacheable && watchBefore) {
+    storeDriverCache(canonicalRoot, overrides, watchBefore);
+  }
+  return overrides;
+}
+
+async function repositoryDriverOverridesAsync(
+  root: string,
+  base: Array<[string, string]>,
+): Promise<Array<[string, string]> | null> {
+  const canonicalRoot = normalizeCanonicalPath(path.resolve(root));
+  if (canonicalRoot) {
+    const cached = lookupDriverCache(canonicalRoot);
+    if (cached !== null) return cached;
+  }
+  driverCacheMisses += 1;
+  const watchBefore = canonicalRoot ? buildWatchSnapshot(canonicalRoot) : null;
+  const res = await spawnGitAsync(configListArgs(root), configEnv(base), { timeout: 5000 });
+  if (res.status !== 0 || res.error || !res.stdout) return null;
+  const { overrides, cacheable } = parseDriverOverrides(res.stdout, watchBefore);
+  if (canonicalRoot && cacheable && watchBefore) {
+    storeDriverCache(canonicalRoot, overrides, watchBefore);
   }
   return overrides;
 }
@@ -187,6 +625,19 @@ function refusingRunner(reason: string): GitRunner {
     signal: null,
     error: new Error(reason),
   })) as unknown as GitRunner;
+  return Object.assign(run, { unavailable: reason });
+}
+
+/** An async runner that never starts git and reports why. */
+function refusingAsyncRunner(reason: string): AsyncGitRunner {
+  const run = (): Promise<GitAsyncRunResult> =>
+    Promise.resolve({
+      stdout: "",
+      stderr: reason,
+      status: null,
+      signal: null,
+      error: new Error(reason),
+    });
   return Object.assign(run, { unavailable: reason });
 }
 
@@ -214,7 +665,29 @@ export function createGitRunner(root: string, options: GitRunnerOptions = {}): G
   return Object.assign(run, { unavailable: null });
 }
 
+/**
+ * Prepare non-blocking hardened git calls for one project root, sharing the same fail-closed
+ * version probe and content-verified driver-override cache as `createGitRunner`.
+ */
+export async function createAsyncGitRunner(root: string, options: GitRunnerOptions = {}): Promise<AsyncGitRunner> {
+  const versionText = options.gitVersion !== undefined ? options.gitVersion : await probeGitVersionAsync();
+  const versionProblem = gitVersionProblem(versionText);
+  if (versionProblem) return refusingAsyncRunner(versionProblem);
+  const base = hardeningConfig();
+  const drivers = await repositoryDriverOverridesAsync(root, base);
+  if (drivers === null) return refusingAsyncRunner(GIT_UNAVAILABLE.configListingFailed);
+  const env = configEnv([...base, ...drivers]);
+  const run = (args: string[], opts: GitRunOptions = {}) =>
+    spawnGitAsync([...BASE_FLAGS, "-C", root, ...hardenArgs(args)], env, opts);
+  return Object.assign(run, { unavailable: null });
+}
+
 /** One hardened git call in `root`. */
 export function runGit(root: string, args: string[], opts?: GitRunOptions): SpawnSyncReturns<string> {
   return createGitRunner(root)(args, opts);
+}
+
+/** One non-blocking hardened git call in `root`. */
+export async function runGitAsync(root: string, args: string[], opts?: GitRunOptions): Promise<GitAsyncRunResult> {
+  return (await createAsyncGitRunner(root))(args, opts);
 }

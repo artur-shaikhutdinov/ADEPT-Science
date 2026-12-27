@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
-import { createGitRunner, type GitRunner } from "../../../packages/execution/src/index.ts";
+import { createAsyncGitRunner, type AsyncGitRunner } from "../../../packages/execution/src/index.ts";
 import {
   digest,
   ServiceError,
@@ -130,9 +130,10 @@ export function readWorkspaceFile(root: string, relPath: string): WorkspaceFileC
   };
 }
 
-export function getGitStatus(root: string, git: GitRunner = createGitRunner(root)): WorkspaceGitStatus {
-  if (git.unavailable) return { isGitRepo: false, branch: null, entries: [], gitUnavailable: git.unavailable };
-  const res = git(["status", "--porcelain=v1", "-b"], { timeout: 5000 });
+export async function getGitStatus(root: string, git?: AsyncGitRunner): Promise<WorkspaceGitStatus> {
+  const runner = git ?? (await createAsyncGitRunner(root));
+  if (runner.unavailable) return { isGitRepo: false, branch: null, entries: [], gitUnavailable: runner.unavailable };
+  const res = await runner(["status", "--porcelain=v1", "-b"], { timeout: 5000 });
   if (res.status !== 0 || res.error) {
     return { isGitRepo: false, branch: null, entries: [] };
   }
@@ -149,12 +150,9 @@ export function getGitStatus(root: string, git: GitRunner = createGitRunner(root
   return { isGitRepo: true, branch, entries };
 }
 
-export function getTurnDiff(
-  root: string,
-  relPath?: string,
-  git: GitRunner = createGitRunner(root),
-): WorkspaceDiffResult {
-  const status = getGitStatus(root, git);
+export async function getTurnDiff(root: string, relPath?: string, git?: AsyncGitRunner): Promise<WorkspaceDiffResult> {
+  const runner = git ?? (await createAsyncGitRunner(root));
+  const status = await getGitStatus(root, runner);
   if (!status.isGitRepo) {
     return status.gitUnavailable
       ? { isGitRepo: false, diff: "", untracked: [], gitUnavailable: status.gitUnavailable }
@@ -165,7 +163,7 @@ export function getTurnDiff(
     safeResolveInProject(root, relPath);
     args.push("--", relPath);
   }
-  const res = git(args, { timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
+  const res = await runner(args, { timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
   const untracked = status.entries.filter(e => e.status === "??").map(e => e.path);
   return {
     isGitRepo: true,
