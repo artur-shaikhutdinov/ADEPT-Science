@@ -1,5 +1,5 @@
 import type { RpcMeta, RpcMethod, RpcRequestArgs, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
-import type { WsTransportClient } from "../transport/client.ts";
+import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
 import { logError } from "./logError.ts";
 
 type Client = Pick<WsTransportClient, "request">;
@@ -43,10 +43,17 @@ const sender =
     return client.request(method, ...args);
   };
 
-/** For a view that reads and writes in one project itself. Every request has an ID of its own. */
+/**
+ * For a view that reads and writes in one project itself. Every request has an ID of its own. Without a connection or a
+ * project it fails, as it does while the connection is lost.
+ */
 export const requestsOf =
-  (client: Client, projectId: string): Send =>
+  (client: Client | null, projectId: string | null): Send =>
   (method, ...[params, meta]) => {
+    if (!client || !projectId) {
+      const message = "Host WebSocket is not connected";
+      return Promise.reject(new ClientRpcError({ version: 1, code: "TRANSPORT_ERROR", message }));
+    }
     // As in `sender`.
     const args = [params ?? {}, { requestId: crypto.randomUUID(), ...meta, projectId }];
     return client.request(method, ...(args as RpcRequestArgs<typeof method>));

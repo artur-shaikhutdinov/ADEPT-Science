@@ -51,7 +51,7 @@ const fromArtifact = (projectId, ev, a): Ref => ({
   label: a.label,
 });
 const wrap =
-  (client, pid) =>
+  (client, pid): any =>
   (method, params = {}) =>
     client.request(method, params, {
       projectId: pid,
@@ -386,7 +386,7 @@ export function OpenData({ d }) {
 export function Compact({ ev, onOpen }) {
   const { pid, open, client, t, locale } = useContext(Context);
   const list = ev.manifest.artifacts,
-    [view, setView] = useView(
+    [view, setView] = useView<any>(
       JSON.stringify(["compact", pid, ev.manifest.attempt.attemptId, ev.manifest.attempt.inputRevision]),
       {},
     );
@@ -421,7 +421,7 @@ export function Compact({ ev, onOpen }) {
         <EvidenceData
           key={id}
           {...{
-            client,
+            rpc: wrap(client, pid),
             pid,
             locale,
             ev,
@@ -1365,7 +1365,7 @@ function Overlay({ sides, refs, t, client, rpc }) {
           wrap(client, refs[i].projectId),
           { ...refs[i], digest },
           t,
-          s.seriesDigest ? "series" : "curves",
+          s.seriesDigest ? "series" : ("curves" as any),
         );
         return typeof raw === "string" ? JSON.parse(raw) : raw;
       }),

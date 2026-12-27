@@ -157,7 +157,7 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
       return (
         <>
           <EvidenceData
-            {...{ client, pid, locale, ev, onOpen }}
+            {...{ rpc, pid, locale, ev, onOpen }}
             selected={a.artifactId}
             warning={ev.staleExplanation || ev.manifest.checks.some(c => !c.passed) ? "⚠" : ""}
           />

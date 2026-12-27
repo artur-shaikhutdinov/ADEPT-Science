@@ -1,5 +1,5 @@
 // Each finite run is sampled independently. Keep its endpoints and envelope.
-export function sample(points: number[][], budget: number) {
+export function sample<P extends readonly number[]>(points: P[], budget: number) {
   if (points.length <= budget) return points;
   const indices = new Set([0, points.length - 1]);
   const step = (points.length - 2) / Math.max(1, Math.floor(budget / 3));
@@ -38,7 +38,7 @@ export function sample(points: number[][], budget: number) {
     .sort((a, b) => a - b)
     .map(i => points[i]);
 }
-export function extent(values: number[]) {
+export function extent(values: number[]): [number, number] {
   let lo = Infinity,
     hi = -Infinity;
   for (const v of values)
