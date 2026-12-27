@@ -341,6 +341,7 @@ function AppInner() {
   const selectionRef = React.useRef<ScientificSelectionManager>(new ScientificSelectionManager());
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
   const compareReqSeqRef = React.useRef(0);
+  const previewReqSeqRef = React.useRef(0);
   const restoringThreadPrefRef = React.useRef(false);
   const [reasoning, setReasoning] = React.useState<ReasoningEffort>(() => {
     const last = loadThreadModelPrefs().__last__;
@@ -919,6 +920,9 @@ function AppInner() {
       if (prevPid !== projectId) {
         setGraphView(undefined);
         setGraphFocusedNodeId(null);
+        // A packet of the project before must not be sent from this one.
+        previewReqSeqRef.current++;
+        setReviewModalOpen(false);
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
@@ -1104,7 +1108,7 @@ function AppInner() {
             .then(created => {
               const cur = useAppStore.getState().getSlice(pid).threads;
               useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-              setStreamItems([]);
+              if (activeProjectRef.current === pid) setStreamItems([]);
             })
             .catch(() => {});
         }
@@ -1558,6 +1562,8 @@ function AppInner() {
       setAlert(t("center.runSampleFirstError"), originProjectId);
       return;
     }
+    const reqSeq = ++previewReqSeqRef.current;
+    const late = () => previewReqSeqRef.current !== reqSeq;
     setReviewModalOpen(true);
     setLoadingReviewPreview(true);
     setReviewPreview(null);
@@ -1573,12 +1579,12 @@ function AppInner() {
         },
         { projectId: originProjectId },
       );
-      setReviewPreview(prev);
+      if (!late()) setReviewPreview(prev);
     } catch (err) {
       setAlert((err as Error).message, originProjectId);
-      setReviewModalOpen(false);
+      if (!late()) setReviewModalOpen(false);
     } finally {
-      setLoadingReviewPreview(false);
+      if (!late()) setLoadingReviewPreview(false);
     }
   };
 
@@ -2283,7 +2289,7 @@ function AppInner() {
     try {
       await openTerminal(client, pid);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2301,7 +2307,7 @@ function AppInner() {
     try {
       await client.request("terminal.input", { terminalId, data }, { projectId: pid });
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2321,9 +2327,9 @@ function AppInner() {
     if (!pid || !client) return;
     try {
       const res = await client.request("journal.verify", {}, { projectId: pid });
-      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }));
+      setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), pid);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert((err as Error).message, pid);
     }
   };
 
@@ -2741,9 +2747,9 @@ function AppInner() {
       .then(created => {
         const cur = useAppStore.getState().getSlice(pid).threads;
         useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-        setStreamItems([]);
+        if (activeProjectRef.current === pid) setStreamItems([]);
       })
-      .catch(err => setAlert((err as Error).message));
+      .catch(err => setAlert((err as Error).message, pid));
   };
 
   return (
@@ -3040,7 +3046,7 @@ function AppInner() {
                       void client
                         .request("thread.update", { threadId: tid, triage }, { projectId: pid })
                         .then(updated => replaceThread(pid, updated))
-                        .catch(err => setAlert((err as Error).message));
+                        .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onArchiveThread={tid => {
                       const pid = activeProjectRef.current;
@@ -3068,11 +3074,11 @@ function AppInner() {
                               useAppStore.getState().setUndoArchived(pid, null);
                             }, 5000);
                           }
-                          if (activeThreadId === tid) {
+                          if (activeProjectRef.current === pid && activeThreadId === tid) {
                             setStreamItems(next[0]?.items ?? []);
                           }
                         })
-                        .catch(err => setAlert((err as Error).message));
+                        .catch(err => setAlert((err as Error).message, pid));
                     }}
                     onUndoArchive={() => {
                       const pid = activeProjectRef.current;
@@ -3360,7 +3366,7 @@ function AppInner() {
                         updatePlanCard(pid, planId, card => ({ ...card, plan: updated }));
                         void refreshInbox();
                       })
-                      .catch(err => setAlert((err as Error).message));
+                      .catch(err => setAlert((err as Error).message, pid));
                   }}
                   onRevisePlan={(planId, steps, summary) => {
                     const pid = activeProjectRef.current;
