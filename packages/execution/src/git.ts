@@ -2,6 +2,13 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import {
+  prepareGitSandboxSpawn,
+  probeGitSandbox,
+  type GitSandboxDriver,
+  type GitSandboxMode,
+  type GitSandboxProbeResult,
+} from "./git-sandbox.ts";
 
 /**
  * Hardened `git` for project directories (SEC-04, #51).
@@ -36,6 +43,8 @@ export type GitRunner = ((args: string[], opts?: GitRunOptions) => SpawnSyncRetu
    * never start a process (fail closed) and return a failed result carrying this reason.
    */
   readonly unavailable: string | null;
+  /** OS sandbox driver enforcing read-only/no-network isolation, or `"none"` for unsandboxed host runs. */
+  readonly sandboxDriver: GitSandboxDriver;
 };
 export type GitAsyncRunResult = {
   stdout: string;
@@ -50,10 +59,19 @@ export type AsyncGitRunner = ((args: string[], opts?: GitRunOptions) => Promise<
    * never start a process (fail closed) and resolve to a failed result carrying this reason.
    */
   readonly unavailable: string | null;
+  /** OS sandbox driver enforcing read-only/no-network isolation, or `"none"` for unsandboxed host runs. */
+  readonly sandboxDriver: GitSandboxDriver;
 };
 export type GitRunnerOptions = {
   /** Output of `git --version` to use instead of probing (tests). */
   gitVersion?: string;
+  /**
+   * `"required"` runs read-only git calls inside the OS sandbox (read-only repo, no network) and
+   * fails closed if the OS sandbox is unavailable. Defaults to `"off"` (SEC-04 host hardening).
+   */
+  sandbox?: GitSandboxMode;
+  /** Optional OS sandbox probe override (tests). */
+  sandboxProbe?: () => GitSandboxProbeResult;
 };
 export type GitDriverCacheStats = {
   hits: number;
@@ -68,7 +86,11 @@ export const GIT_UNAVAILABLE = {
   versionUnknown: "git version unknown",
   tooOld: `git>=${MIN_GIT_VERSION.join(".")} required`,
   configListingFailed: "config listing failed",
+  sandboxUnavailable: "git sandbox unavailable",
 } as const;
+
+const SANDBOXED_READONLY_SUBCOMMANDS = new Set(["status", "diff", "rev-parse", "ls-files"]);
+const SANDBOXED_SUBCOMMAND_DENIED = "sandboxed git only permits read-only subcommands";
 
 /** Config keys whose value is a command run during status/diff. */
 const DRIVER_COMMAND_KEY = /^(filter\..+\.(clean|smudge|process)|diff\..+\.(textconv|command))$/i;
@@ -99,6 +121,7 @@ const INHERITED_GIT_VARS = new Set([
   "GIT_CONFIG_PARAMETERS",
   "GIT_CONFIG_COUNT",
   "GIT_EXTERNAL_DIFF",
+  "GIT_CEILING_DIRECTORIES",
 ]);
 const INHERITED_GIT_CONFIG_ENTRY = /^GIT_CONFIG_(KEY|VALUE)_\d+$/;
 
@@ -149,12 +172,19 @@ export function gitVersionProblem(versionText: string | null): string | null {
   return null;
 }
 
-function spawnGitAsync(args: string[], env: NodeJS.ProcessEnv, opts: GitRunOptions = {}): Promise<GitAsyncRunResult> {
+function spawnCommandAsync(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  opts: GitRunOptions = {},
+  cwd?: string,
+): Promise<GitAsyncRunResult> {
   const maxBuffer = opts.maxBuffer !== undefined && opts.maxBuffer > 0 ? opts.maxBuffer : DEFAULT_MAX_BUFFER;
   return new Promise<GitAsyncRunResult>(resolve => {
-    const child = spawn("git", args, {
+    const child = spawn(command, args, {
       windowsHide: true,
       env,
+      ...(cwd ? { cwd } : {}),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -263,7 +293,7 @@ function probeGitVersion(): string | null {
 function probeGitVersionAsync(): Promise<string | null> {
   if (cachedGitVersion !== null) return Promise.resolve(cachedGitVersion);
   if (versionProbeInFlight) return versionProbeInFlight;
-  versionProbeInFlight = spawnGitAsync(["--version"], baseEnv(), { timeout: 5000 })
+  versionProbeInFlight = spawnCommandAsync("git", ["--version"], baseEnv(), { timeout: 5000 })
     .then(res => {
       if (res.status !== 0 || res.error || !res.stdout) return null;
       cachedGitVersion = res.stdout.trim();
@@ -559,13 +589,47 @@ function configListArgs(root: string): string[] {
   return [...BASE_FLAGS, "-C", root, "config", "--null", "--list", "--show-scope", "--show-origin", "--includes"];
 }
 
+function isTimedOutResult(res: { status: number | null; error?: Error }): boolean {
+  return (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || res.status === 124;
+}
+
+function sandboxUnavailableReason(probe: GitSandboxProbeResult): string {
+  return probe.reason ? `${GIT_UNAVAILABLE.sandboxUnavailable}: ${probe.reason}` : GIT_UNAVAILABLE.sandboxUnavailable;
+}
+
+function syncRefusalResult(reason: string): SpawnSyncReturns<string> {
+  return {
+    pid: 0,
+    output: [null, "", reason],
+    stdout: "",
+    stderr: reason,
+    status: null,
+    signal: null,
+    error: new Error(reason),
+  };
+}
+
+function asyncRefusalResult(reason: string): GitAsyncRunResult {
+  return {
+    stdout: "",
+    stderr: reason,
+    status: null,
+    signal: null,
+    error: new Error(reason),
+  };
+}
+
 /**
  * Filter and diff drivers defined by the repository itself, blanked out, or `null` if the listing
  * failed. Listing config runs no command, and it already runs with fsmonitor and hooks disabled.
  * Even outside a repository `git config --list` exits 0 with global/system entries, and inside one
  * the local config is never empty, so a failure or empty output here is abnormal.
  */
-function repositoryDriverOverrides(root: string, base: Array<[string, string]>): Array<[string, string]> | null {
+function repositoryDriverOverrides(
+  root: string,
+  base: Array<[string, string]>,
+  sandboxProbe?: GitSandboxProbeResult,
+): Array<[string, string]> | null {
   const canonicalRoot = normalizeCanonicalPath(path.resolve(root));
   if (canonicalRoot) {
     const cached = lookupDriverCache(canonicalRoot);
@@ -573,12 +637,39 @@ function repositoryDriverOverrides(root: string, base: Array<[string, string]>):
   }
   driverCacheMisses += 1;
   const watchBefore = canonicalRoot ? buildWatchSnapshot(canonicalRoot) : null;
-  const res = spawnSync("git", configListArgs(root), {
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-    env: configEnv(base),
-  });
+  if (sandboxProbe && canonicalRoot && watchBefore && watchBefore.repoRoot === null) {
+    // Verified non-repo (no .git or HEAD in any ancestor): avoid ascending into restricted parent dirs inside sandbox.
+    const empty: Array<[string, string]> = [];
+    storeDriverCache(canonicalRoot, empty, watchBefore);
+    return empty;
+  }
+  let res: SpawnSyncReturns<string>;
+  if (sandboxProbe) {
+    const realRoot = canonicalRoot ? fs.realpathSync(path.resolve(root)) : path.resolve(root);
+    const spec = prepareGitSandboxSpawn({
+      root: realRoot,
+      gitArgs: configListArgs(realRoot),
+      configEntries: base,
+      timeoutMs: 5000,
+      probe: sandboxProbe,
+    });
+    if (!spec) return null;
+    res = spawnSync(spec.command, spec.args, {
+      encoding: "utf8",
+      cwd: spec.cwd,
+      timeout: 5000 + (spec.timeoutHeadroomMs ?? 0),
+      windowsHide: true,
+      env: spec.env,
+    });
+    spec.onSpawnComplete?.(isTimedOutResult(res));
+  } else {
+    res = spawnSync("git", configListArgs(root), {
+      encoding: "utf8",
+      timeout: 5000,
+      windowsHide: true,
+      env: configEnv(base),
+    });
+  }
   if (res.status !== 0 || res.error || !res.stdout) return null;
   const { overrides, cacheable } = parseDriverOverrides(res.stdout, watchBefore);
   if (canonicalRoot && cacheable && watchBefore) {
@@ -590,6 +681,7 @@ function repositoryDriverOverrides(root: string, base: Array<[string, string]>):
 async function repositoryDriverOverridesAsync(
   root: string,
   base: Array<[string, string]>,
+  sandboxProbe?: GitSandboxProbeResult,
 ): Promise<Array<[string, string]> | null> {
   const canonicalRoot = normalizeCanonicalPath(path.resolve(root));
   if (canonicalRoot) {
@@ -598,7 +690,33 @@ async function repositoryDriverOverridesAsync(
   }
   driverCacheMisses += 1;
   const watchBefore = canonicalRoot ? buildWatchSnapshot(canonicalRoot) : null;
-  const res = await spawnGitAsync(configListArgs(root), configEnv(base), { timeout: 5000 });
+  if (sandboxProbe && canonicalRoot && watchBefore && watchBefore.repoRoot === null) {
+    const empty: Array<[string, string]> = [];
+    storeDriverCache(canonicalRoot, empty, watchBefore);
+    return empty;
+  }
+  let res: GitAsyncRunResult;
+  if (sandboxProbe) {
+    const realRoot = canonicalRoot ? fs.realpathSync(path.resolve(root)) : path.resolve(root);
+    const spec = prepareGitSandboxSpawn({
+      root: realRoot,
+      gitArgs: configListArgs(realRoot),
+      configEntries: base,
+      timeoutMs: 5000,
+      probe: sandboxProbe,
+    });
+    if (!spec) return null;
+    res = await spawnCommandAsync(
+      spec.command,
+      spec.args,
+      spec.env,
+      { timeout: 5000 + (spec.timeoutHeadroomMs ?? 0) },
+      spec.cwd,
+    );
+    spec.onSpawnComplete?.(isTimedOutResult(res));
+  } else {
+    res = await spawnCommandAsync("git", configListArgs(root), configEnv(base), { timeout: 5000 });
+  }
   if (res.status !== 0 || res.error || !res.stdout) return null;
   const { overrides, cacheable } = parseDriverOverrides(res.stdout, watchBefore);
   if (canonicalRoot && cacheable && watchBefore) {
@@ -616,44 +734,78 @@ function hardenArgs(args: string[]): string[] {
 
 /** A runner that never starts git and reports why. */
 function refusingRunner(reason: string): GitRunner {
-  const run = (() => ({
-    pid: 0,
-    output: [null, "", reason],
-    stdout: "",
-    stderr: reason,
-    status: null,
-    signal: null,
-    error: new Error(reason),
-  })) as unknown as GitRunner;
-  return Object.assign(run, { unavailable: reason });
+  const run = (() => syncRefusalResult(reason)) as unknown as GitRunner;
+  return Object.assign(run, { unavailable: reason, sandboxDriver: "none" as const });
 }
 
 /** An async runner that never starts git and reports why. */
 function refusingAsyncRunner(reason: string): AsyncGitRunner {
-  const run = (): Promise<GitAsyncRunResult> =>
-    Promise.resolve({
-      stdout: "",
-      stderr: reason,
-      status: null,
-      signal: null,
-      error: new Error(reason),
-    });
-  return Object.assign(run, { unavailable: reason });
+  const run = (): Promise<GitAsyncRunResult> => Promise.resolve(asyncRefusalResult(reason));
+  return Object.assign(run, { unavailable: reason, sandboxDriver: "none" as const });
 }
 
 /**
  * Prepare hardened git calls for one project root. Reuse the runner for several calls on the same
  * root (it lists the repository's drivers once). If the hardening cannot be guaranteed (git missing
- * or older than 2.31, or the driver listing failed), the runner fails closed: it never runs git and
- * `runner.unavailable` says why.
+ * or older than 2.31, driver listing failed, or `sandbox: "required"` with an unavailable OS
+ * sandbox), the runner fails closed: it never runs git and `runner.unavailable` says why.
  */
 export function createGitRunner(root: string, options: GitRunnerOptions = {}): GitRunner {
   const versionProblem = gitVersionProblem(options.gitVersion ?? probeGitVersion());
   if (versionProblem) return refusingRunner(versionProblem);
+
+  const requireSandbox = options.sandbox === "required";
+  let sbProbe: GitSandboxProbeResult | undefined;
+  if (requireSandbox) {
+    sbProbe = (options.sandboxProbe ?? probeGitSandbox)();
+    if (!sbProbe.available || sbProbe.driver === "none") {
+      return refusingRunner(sandboxUnavailableReason(sbProbe));
+    }
+  }
+
   const base = hardeningConfig();
-  const drivers = repositoryDriverOverrides(root, base);
+  const drivers = repositoryDriverOverrides(root, base, sbProbe);
   if (drivers === null) return refusingRunner(GIT_UNAVAILABLE.configListingFailed);
-  const env = configEnv([...base, ...drivers]);
+  const allConfig = [...base, ...drivers];
+
+  if (sbProbe) {
+    const activeProbe = sbProbe;
+    const run = (args: string[], opts: GitRunOptions = {}) => {
+      if (!args.length || !SANDBOXED_READONLY_SUBCOMMANDS.has(args[0])) {
+        return syncRefusalResult(SANDBOXED_SUBCOMMAND_DENIED);
+      }
+      const realRoot = (() => {
+        try {
+          return fs.realpathSync(path.resolve(root));
+        } catch {
+          return path.resolve(root);
+        }
+      })();
+      const spec = prepareGitSandboxSpawn({
+        root: realRoot,
+        gitArgs: [...BASE_FLAGS, "-C", realRoot, ...hardenArgs(args)],
+        configEntries: allConfig,
+        timeoutMs: opts.timeout,
+        probe: activeProbe,
+      });
+      if (!spec) return syncRefusalResult(GIT_UNAVAILABLE.sandboxUnavailable);
+      const outerTimeout =
+        opts.timeout !== undefined ? opts.timeout + (spec.timeoutHeadroomMs ?? 0) : spec.timeoutHeadroomMs;
+      const res = spawnSync(spec.command, spec.args, {
+        encoding: "utf8",
+        cwd: spec.cwd,
+        windowsHide: true,
+        env: spec.env,
+        ...(outerTimeout !== undefined ? { timeout: outerTimeout } : {}),
+        ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
+      });
+      spec.onSpawnComplete?.(isTimedOutResult(res));
+      return res;
+    };
+    return Object.assign(run, { unavailable: null, sandboxDriver: activeProbe.driver });
+  }
+
+  const env = configEnv(allConfig);
   const run = (args: string[], opts: GitRunOptions = {}) =>
     spawnSync("git", [...BASE_FLAGS, "-C", root, ...hardenArgs(args)], {
       encoding: "utf8",
@@ -662,24 +814,75 @@ export function createGitRunner(root: string, options: GitRunnerOptions = {}): G
       ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
       ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
     });
-  return Object.assign(run, { unavailable: null });
+  return Object.assign(run, { unavailable: null, sandboxDriver: "none" as const });
 }
 
 /**
  * Prepare non-blocking hardened git calls for one project root, sharing the same fail-closed
- * version probe and content-verified driver-override cache as `createGitRunner`.
+ * version probe, OS sandbox support, and content-verified driver-override cache as `createGitRunner`.
  */
 export async function createAsyncGitRunner(root: string, options: GitRunnerOptions = {}): Promise<AsyncGitRunner> {
   const versionText = options.gitVersion !== undefined ? options.gitVersion : await probeGitVersionAsync();
   const versionProblem = gitVersionProblem(versionText);
   if (versionProblem) return refusingAsyncRunner(versionProblem);
+
+  const requireSandbox = options.sandbox === "required";
+  let sbProbe: GitSandboxProbeResult | undefined;
+  if (requireSandbox) {
+    sbProbe = (options.sandboxProbe ?? probeGitSandbox)();
+    if (!sbProbe.available || sbProbe.driver === "none") {
+      return refusingAsyncRunner(sandboxUnavailableReason(sbProbe));
+    }
+  }
+
   const base = hardeningConfig();
-  const drivers = await repositoryDriverOverridesAsync(root, base);
+  const drivers = await repositoryDriverOverridesAsync(root, base, sbProbe);
   if (drivers === null) return refusingAsyncRunner(GIT_UNAVAILABLE.configListingFailed);
-  const env = configEnv([...base, ...drivers]);
+  const allConfig = [...base, ...drivers];
+
+  if (sbProbe) {
+    const activeProbe = sbProbe;
+    const run = async (args: string[], opts: GitRunOptions = {}): Promise<GitAsyncRunResult> => {
+      if (!args.length || !SANDBOXED_READONLY_SUBCOMMANDS.has(args[0])) {
+        return asyncRefusalResult(SANDBOXED_SUBCOMMAND_DENIED);
+      }
+      const realRoot = (() => {
+        try {
+          return fs.realpathSync(path.resolve(root));
+        } catch {
+          return path.resolve(root);
+        }
+      })();
+      const spec = prepareGitSandboxSpawn({
+        root: realRoot,
+        gitArgs: [...BASE_FLAGS, "-C", realRoot, ...hardenArgs(args)],
+        configEntries: allConfig,
+        timeoutMs: opts.timeout,
+        probe: activeProbe,
+      });
+      if (!spec) return asyncRefusalResult(GIT_UNAVAILABLE.sandboxUnavailable);
+      const outerTimeout =
+        opts.timeout !== undefined ? opts.timeout + (spec.timeoutHeadroomMs ?? 0) : spec.timeoutHeadroomMs;
+      const res = await spawnCommandAsync(
+        spec.command,
+        spec.args,
+        spec.env,
+        {
+          ...(outerTimeout !== undefined ? { timeout: outerTimeout } : {}),
+          ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
+        },
+        spec.cwd,
+      );
+      spec.onSpawnComplete?.(isTimedOutResult(res));
+      return res;
+    };
+    return Object.assign(run, { unavailable: null, sandboxDriver: activeProbe.driver });
+  }
+
+  const env = configEnv(allConfig);
   const run = (args: string[], opts: GitRunOptions = {}) =>
-    spawnGitAsync([...BASE_FLAGS, "-C", root, ...hardenArgs(args)], env, opts);
-  return Object.assign(run, { unavailable: null });
+    spawnCommandAsync("git", [...BASE_FLAGS, "-C", root, ...hardenArgs(args)], env, opts);
+  return Object.assign(run, { unavailable: null, sandboxDriver: "none" as const });
 }
 
 /** One hardened git call in `root`. */
