@@ -1001,6 +1001,7 @@
   "paper.materialHighlight": "Highlight",
   "paper.useMaterialPage": "Use page {page}",
   "paper.noPdfs": "No PDFs",
+  "paper.noProject": "Open a project to see its manuscripts.",
   "paper.openPdf": "Open PDF",
   "paper.insertCitation": "Insert citation",
   "paper.confirmReading": "I have read this passage",

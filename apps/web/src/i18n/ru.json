@@ -1001,6 +1001,7 @@
   "paper.materialHighlight": "Выделение",
   "paper.useMaterialPage": "Указать страницу {page}",
   "paper.noPdfs": "Нет PDF",
+  "paper.noProject": "Откройте проект, чтобы увидеть его рукописи.",
   "paper.openPdf": "Открыть PDF",
   "paper.insertCitation": "Вставить ссылку",
   "paper.confirmReading": "Подтверждаю прочтение",

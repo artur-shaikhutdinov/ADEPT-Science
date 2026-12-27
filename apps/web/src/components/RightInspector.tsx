@@ -459,7 +459,13 @@ export function RightInspector(props: Props) {
         onScroll={e => props.onScrollInspector?.((e.currentTarget as HTMLDivElement).scrollTop)}
       >
         {/* Truly sticky Selected Result action bar: direct child of .pane-scroll so it stays visible during deep comparison scroll */}
-        {props.tab === "manuscript" && desk && <Papers desk={desk} key={desk.pid} />}
+        {props.tab === "manuscript" &&
+          desk &&
+          (desk.pid && desk.client ? (
+            <Papers desk={desk} key={desk.pid} />
+          ) : (
+            <p className="muted">{t("paper.noProject")}</p>
+          ))}
         {props.tab === "evidence" &&
           !desk?.current &&
           props.evidence &&
