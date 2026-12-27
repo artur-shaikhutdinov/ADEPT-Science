@@ -7,31 +7,19 @@ import {
   SYMBOL_ASSUMPTIONS,
   UNCERTAINTY_DISTRIBUTIONS,
   verificationCheckSchema,
-  type AdversarialReview,
-  type ArtifactContent,
-  type AttemptTerminalRecord,
   type CalibrationFitResult,
   type CalibrationReport,
   type ComparisonAttemptSide,
-  type ComparisonReport,
   type DataOperation,
   type DatasetColumn,
   type DatasetDescriptor,
   type EventRecord,
   type FailureCode,
-  type FrozenSnapshot,
-  type GraphEdge,
-  type GraphNode,
-  type GraphSnapshot,
   type IdentityCasResult,
-  type LineageChain,
   type PlotQueryResult,
   type OscillatorCasResult,
   type ReproducibilityVerification,
-  type ResultManifest,
-  type ReviewObjection,
   type RpcReqFrame,
-  type SandboxReport,
   type ScienceEnvironment,
   epistemicNodeRecordSchema,
   type EpistemicNodeRecord,
@@ -42,7 +30,6 @@ import {
   type UncertaintyReport,
   type UnitAuditResult,
   type UnitsCheckResult,
-  type VerificationCheck,
 } from "./browser.ts";
 import type { ManuscriptBinding, ManuscriptIssue } from "./paper.ts";
 import {
@@ -55,6 +42,7 @@ import {
 } from "./paperInput.ts";
 import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
 import { execMethods } from "./rpc/exec.ts";
+import { type AttemptEvidence, graphMethods } from "./rpc/graph.ts";
 import { harnessMethods } from "./rpc/harness.ts";
 import { hostMethods } from "./rpc/host.ts";
 import { profilesMethods } from "./rpc/profiles.ts";
@@ -93,6 +81,7 @@ import { workspaceMethods } from "./rpc/workspace.ts";
 
 export type { RpcMethodSpec } from "./rpc/shared.ts";
 export type { ExecRunStartResult, ExecRunStatus, ExecRunLogs, LogJob, LogLines } from "./rpc/exec.ts";
+export type { AttemptEvidence, ArtifactListItem, GraphImpact } from "./rpc/graph.ts";
 export type {
   SessionStartResult,
   SessionListItem,
@@ -164,9 +153,6 @@ const oneOf = <T extends string>(name: string, values: readonly T[]) =>
     ctx.addIssue({ code: "custom", message: `${name} must be one of: ${values.join(", ")}` });
     return z.NEVER;
   });
-
-/** Which artifact. A client may send the whole entry of `graph.artifacts.list`. */
-const artifactKey = { attemptId: text("attemptId"), artifactId: text("artifactId"), digest: text("digest") };
 
 /** An input of an uncertainty budget. */
 const measured = z
@@ -820,62 +806,12 @@ export type StoredComparison = Omit<ResourceComparison, "table" | "refs"> & {
 };
 export type ComparisonSnapshot = { snapshotId: string; report: StoredComparison };
 
-/** A committed result with what it was computed from and what was said about it since. */
-export type AttemptEvidence = {
-  manifest: ResultManifest;
-  /** The small text artifacts, by artifact ID: JSON is parsed. */
-  artifactPayloads: Record<string, unknown>;
-  /** Parsed if it is JSON, like `environment`. */
-  input: unknown;
-  source: string;
-  environment: unknown;
-  staleExplanation?: StaleExplanation;
-  reproducibilityVerifications?: ReproducibilityVerification[];
-  snapshot?: FrozenSnapshot;
-  sandbox?: SandboxReport;
-  terminal?: AttemptTerminalRecord;
-  verifications?: VerificationCheck[];
-  reviews?: AdversarialReview[];
-  objections?: ReviewObjection[];
-};
-
-/** An artifact of a committed result. The attempt, the ID and the digest together find it again. */
-export type ArtifactListItem = {
-  projectId: string;
-  attemptId: string;
-  /** The digest of the inputs of the result. */
-  inputRevision: string;
-} & Pick<TypedArtifactRef, "artifactId" | "digest" | "label" | "kind">;
-
-/** What depends on a node, as a tree: every step names its parent. */
-export type GraphImpact = {
-  /** The project as the request named it: its ID or its root directory. */
-  projectId: string;
-  sequence: number;
-  nodeId: string;
-  affected: {
-    id: string;
-    parent: string;
-    depth: number;
-    edgeId: string;
-    kind: GraphEdge["kind"];
-    /** The other ways that lead to the node. */
-    additional?: { parent: string; edgeId: string; kind: GraphEdge["kind"] }[];
-  }[];
-};
-
 /** The fields of the mode that was asked for. */
 export type CasVerifyResult = { passed: boolean } & Partial<OscillatorCasResult & IdentityCasResult>;
 
-/** `project.evidence` and `graph.evidence.get` are the same method. */
-const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChain }>()({
-  params: z.object({ projectId, attemptId: requiredTextOrNumber("attemptId") }),
-  normalize: fields => ({ ...fields, attemptId: fields.attemptId || fields.resultId }),
-  errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "CORRUPT_STORE", "RECOVERY_REQUIRED"],
-});
-
 export const rpcMethods = {
   ...execMethods,
+  ...graphMethods,
   ...harnessMethods,
   ...hostMethods,
   ...profilesMethods,
@@ -885,85 +821,6 @@ export const rpcMethods = {
   ...settingsMethods,
   ...threadsMethods,
   ...workspaceMethods,
-  "graph.artifacts.list": returns<{ items: ArtifactListItem[]; total: number }>()({
-    params: z.object({ projectId, attemptId: filter("attemptId"), offset: optional(numeric("offset")) }),
-    errors: ["PROJECT_NOT_OPEN"],
-  }),
-  "graph.artifact.describe": returns<{ artifact: TypedArtifactRef; lineage: LineageChain }>()({
-    params: z.object({ projectId, ...artifactKey }),
-    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
-  }),
-  "graph.artifact.lineage": returns<LineageChain>()({
-    params: z.object({ projectId, ...artifactKey }),
-    errors: ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "RECOVERY_REQUIRED"],
-  }),
-  "graph.artifact.get": returns<ArtifactContent>()({
-    params: z.object({
-      projectId,
-      attemptId: text("attemptId"),
-      artifactId: text("artifactId"),
-      /** `content` if left out. Which other parts there are depends on the kind of the artifact. */
-      part: optional(text("part")),
-      /** Null is refused: the client wanted a check and had nothing to compare with. */
-      expectedDigest: text("expectedDigest").optional(),
-      offset: optional(z.number({ error: "offset must be a number" })),
-      length: optional(z.number({ error: "length must be a number" })),
-      encoding: optional(z.enum(["base64", "utf8"], { error: "encoding must be base64 or utf8" })),
-    }),
-    errors: [
-      "PROJECT_NOT_OPEN",
-      "ATTEMPT_NOT_FOUND",
-      "ARTIFACT_NOT_FOUND",
-      "EXTERNAL_DATA_MISSING",
-      "RESOURCE_LIMIT_EXCEEDED",
-      "CORRUPT_STORE",
-    ],
-  }),
-  "project.evidence": evidence,
-  "graph.evidence.get": evidence,
-  /** Refuses unknown fields, like `science.*`. */
-  "graph.impact": returns<GraphImpact>()({
-    params: z.strictObject({
-      projectId,
-      nodeId: requiredText("nodeId").max(1024, { error: "nodeId must have at most 1024 characters" }),
-    }),
-    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
-  }),
-  "graph.snapshot": returns<GraphSnapshot>()({
-    params: z.object({ projectId }),
-    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
-  }),
-  "graph.query": returns<{ nodes: GraphNode[] }>()({
-    params: z.object({
-      projectId,
-      kind: filter("kind"),
-      freshness: filter("freshness"),
-      status: filter("status"),
-      bindingId: filter("bindingId"),
-    }),
-    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
-  }),
-  "graph.node.get": returns<{ node: GraphNode; edges: GraphEdge[] }>()({
-    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
-    errors: ["PROJECT_NOT_OPEN", "RECOVERY_REQUIRED"],
-  }),
-  /** `nodeId` is a node, a binding, an attempt or a digest. Each may also come under its own name. */
-  "graph.lineage.get": returns<LineageChain>()({
-    params: z.object({ projectId, nodeId: requiredTextOrNumber("nodeId") }),
-    normalize: fields => ({
-      ...fields,
-      nodeId: fields.nodeId || fields.bindingId || fields.digest || fields.attemptId,
-    }),
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
-  }),
-  "graph.compare": returns<ComparisonReport>()({
-    params: z.object({
-      projectId,
-      leftId: requiredTextOrNumber("leftId"),
-      rightId: requiredTextOrNumber("rightId"),
-    }),
-    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
-  }),
   // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass. A field of
   // the other mode is refused too, as in the tools of the agents: the answer would be about something that nobody asked.
   "science.env": returns<ScienceEnvironment>()({ params: z.strictObject({}), errors: [] }),
