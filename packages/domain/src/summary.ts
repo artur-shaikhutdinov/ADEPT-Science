@@ -1,11 +1,21 @@
 import {
   bindingId as defaultBindingId,
   normalizeResultManifest,
+  type DecisionHistoryEntry,
   type ProjectSummary,
 } from "../../contracts/src/index.ts";
 import type { ProjectState } from "./state.ts";
 
 export function buildProjectSummary(state: ProjectState): ProjectSummary {
+  const histories = new Map<string, DecisionHistoryEntry[]>();
+  for (const { bindingId, decisionHistory } of state.bindings.values()) {
+    for (const entry of decisionHistory) {
+      const key = JSON.stringify([bindingId, entry.candidate]);
+      const list = histories.get(key);
+      if (list) list.push(entry);
+      else histories.set(key, [entry]);
+    }
+  }
   return {
     projectId: state.projectId,
     bindingId: defaultBindingId,
@@ -19,6 +29,7 @@ export function buildProjectSummary(state: ProjectState): ProjectSummary {
       const target = binding?.target ?? state.target;
       const accepted = binding?.accepted ?? state.accepted;
       const decision = binding?.decisions[id] ?? state.decisions.get(id);
+      const decisionHistory = histories.get(JSON.stringify([j.bindingId, id]));
       const receipt = binding?.reviews[id] ?? state.reviews.get(id) ?? null;
       const execution = r ? "complete" : (t?.outcome ?? "incomplete");
       const extraVerifications = state.verifications.get(id);
@@ -34,6 +45,7 @@ export function buildProjectSummary(state: ProjectState): ProjectSummary {
         freshness: j.target === target && !staleExplanation ? "current" : "stale",
         review: decision ?? (r ? "pending" : null),
         receipt,
+        ...(decisionHistory ? { decisionHistory } : {}),
         published: accepted === id,
 
         artifactDigest: norm?.primaryArtifactDigest,

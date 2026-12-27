@@ -1,4 +1,9 @@
-import { bindingId as defaultBindingId, normalizeResultManifest, type InboxItem } from "../../contracts/src/index.ts";
+import {
+  bindingId as defaultBindingId,
+  isDecided,
+  normalizeResultManifest,
+  type InboxItem,
+} from "../../contracts/src/index.ts";
 import { evaluateCandidateEligibility } from "./review.ts";
 import type { ProjectState } from "./state.ts";
 
@@ -104,9 +109,11 @@ export function listPendingInboxItems(state: ProjectState, projectRoot: string):
     const job = state.jobs.get(id);
     const bId = job?.bindingId ?? defaultBindingId;
     const binding = state.bindings.get(bId);
-    const decided = binding ? Boolean(binding.decisions[id]) : state.decisions.has(id);
-    if (!decided) {
+    const status = binding ? binding.decisions[id] : state.decisions.get(id);
+    if (!isDecided(status)) {
       const elig = evaluateCandidateEligibility(state, id, bId);
+      // An outdated candidate does not come back only because its decision was withdrawn (#110).
+      if (status === "Withdrawn" && elig.freshness !== "current") continue;
       const meta = state.resultMeta.get(id) ?? resultEventMap.get(id);
       const norm = normalizeResultManifest(result, bId);
       items.push({

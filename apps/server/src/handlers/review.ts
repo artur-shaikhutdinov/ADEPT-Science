@@ -12,6 +12,7 @@ import {
   type HarnessProfile,
   type ReviewDispatchResult,
   type RpcParamsOf,
+  type RpcReqFrame,
   type ScientificCheckIdentity,
 } from "../../../../packages/contracts/src/index.ts";
 import {
@@ -346,18 +347,24 @@ export function reviewHandlers(host: ReviewHost) {
     };
   }
 
+  /**
+   * A command names its project and request itself: here `params` win over `meta`, and another project in them is refused
+   * instead of ignored.
+   */
+  const named = (projectId: string, requestId: string, req: Pick<RpcReqFrame, "params">) => {
+    const own = req.params ?? {};
+    return { projectId: own.projectId ?? projectId, requestId: own.requestId ?? requestId };
+  };
+
   return {
     mapped: {
       "review.submit": ({ projectId, ...command }, { req }) => {
         const rt = host.requireProject(projectId);
-        // The command names its project and request itself: here `params` win over `meta`, and another project in them is
-        // refused instead of ignored.
-        const own = req.params ?? {};
-        return rt.project.reviewBinding({
-          ...command,
-          projectId: own.projectId ?? rt.projectId,
-          requestId: own.requestId ?? command.requestId,
-        });
+        return rt.project.reviewBinding({ ...command, ...named(rt.projectId, command.requestId, req) });
+      },
+      "review.withdraw": ({ projectId, ...command }, { req }) => {
+        const rt = host.requireProject(projectId);
+        return rt.project.withdrawDecision({ ...command, ...named(rt.projectId, command.requestId, req) });
       },
       "review.record": ({ projectId, requestId, origin, ...review }) => {
         if (origin === "harness_dispatch") {

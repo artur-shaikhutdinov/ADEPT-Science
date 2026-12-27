@@ -51,6 +51,7 @@ export function buildGraphSnapshot(state: ProjectState): GraphSnapshot {
     bindings: [...state.bindings.values()].map(b => ({
       ...b,
       revisions: [...b.revisions],
+      decisionHistory: [...b.decisionHistory],
       decisions: { ...b.decisions },
       reviews: { ...b.reviews },
     })),

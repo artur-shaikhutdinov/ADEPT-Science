@@ -10,6 +10,7 @@ import {
   type ManuscriptFragment as Fragment,
   type TypedArtifactRef,
 } from "../../../packages/contracts/src/index.ts";
+import { acceptanceBefore } from "../../../packages/domain/src/index.ts";
 import type { Project } from "../../../packages/storage/src/index.ts";
 import { field } from "../../../packages/harness/src/json-field.ts";
 import type { RpcParams } from "./rpc-params.ts";
@@ -55,21 +56,19 @@ function describe(project: Project, id: string, artifactId: string) {
   if (!m || !a || !["quantity", "figure", "table"].includes(a.kind)) invalid("Unknown or unsupported artifact");
   const binding = project.bindings.get(m.bindingId);
   const receipt = binding?.reviews[id];
-  const accepted = binding?.decisions[id] === "Accepted";
+  const accepted = binding?.decisions[id] === "Accepted" && !!receipt;
   const current =
     binding?.accepted === id &&
     binding.target === m.attempt.inputRevision &&
     !project.staleExplanation("attempt:" + id);
   const summary = project.summary().attempts.find(r => r.id === id);
-  const valid =
-    accepted &&
-    !!receipt &&
+  const sound =
     m.checks.every(c => c.passed || c.blocking === false) &&
     !summary?.verifications?.some(c => c.blocking && !c.passed) &&
     ![...project.objections.values()].some(
       o => o.targetAttempt === id && o.severity === "blocking" && o.status === "open",
     );
-  return { a, m, receipt, current, valid, binding };
+  return { a, m, receipt, current, sound, valid: accepted && sound, binding };
 }
 function render(a: TypedArtifactRef) {
   if (a.kind !== "quantity") return a.label + " [" + a.digest.slice(0, 12) + "]";
@@ -77,9 +76,14 @@ function render(a: TypedArtifactRef) {
   const uncertainty = a.uncertaintyGUM ?? a.uncertaintyMC;
   return String(a.value) + (uncertainty == null ? "" : " ± " + uncertainty) + " " + a.unit;
 }
-function status(project: Project, f: Fragment) {
-  const { valid, current, binding, a } = describe(project, f.attemptId, f.artifactId);
-  if (!valid || f.artifactDigest !== a.digest) return "unresolved";
+/** What a fragment that is marked as historical relied on. It keeps that when the acceptance is withdrawn (#110). */
+function historicalAcceptance(project: Project, f: Fragment & { seq?: number }) {
+  if (!f.historical || f.seq === undefined) return undefined;
+  return acceptanceBefore(project.bindings.get(f.bindingId), f.attemptId, f.seq);
+}
+function status(project: Project, f: Fragment & { seq?: number }) {
+  const { valid, sound, current, binding, a } = describe(project, f.attemptId, f.artifactId);
+  if (!(valid || (sound && historicalAcceptance(project, f))) || f.artifactDigest !== a.digest) return "unresolved";
   if (f.historical) return "historical";
   // A valid artifact has an accepted decision, so its binding exists.
   if (binding?.accepted !== f.attemptId) return "update_available";
@@ -297,7 +301,9 @@ function exportDocument(project: Project, heads: ReturnType<typeof currentFragme
       latex.push("\\section*{DRAFT — " + issues.length + " unresolved}");
     }
     const fragments = heads.map(f => {
-      const { a, m, receipt } = describe(project, f.attemptId, f.artifactId);
+      const { a, m, receipt: inForce } = describe(project, f.attemptId, f.artifactId);
+      const relied = historicalAcceptance(project, f);
+      const receipt = relied ? project.receipt(project.projectId, relied.requestId) : inForce;
       const prefix = f.status === "current" ? "" : "[" + f.status + " · " + f.attemptId + "] ";
       const [before, after] = f.template.split("{{result}}");
       const name = "a-" + a.digest + "-" + f.seq;

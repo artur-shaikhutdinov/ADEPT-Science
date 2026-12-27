@@ -8,6 +8,7 @@ const relevant = new Set([
   "ResultCommitted",
   "Accepted",
   "Rejected",
+  "BindingDecisionWithdrawn",
   "TargetChanged",
   "BindingTargetChanged",
   "VerificationRecorded",

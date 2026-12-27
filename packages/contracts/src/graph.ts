@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sha256Schema } from "./primitives.ts";
-import type { Decision, Receipt, ReviewObjection, AdversarialReview } from "./review.ts";
+import type { DecisionHistoryEntry, DecisionStatus, Receipt, ReviewObjection, AdversarialReview } from "./review.ts";
 
 // --- V-04 canonical research graph, verification checks, adversarial reviews, and bindings ---
 
@@ -65,7 +65,8 @@ export type GraphEdgeKind =
   | "reviews"
   | "branchedFrom"
   | "historicalReference"
-  | "binds_manuscript";
+  | "binds_manuscript"
+  | "withdraws";
 
 export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "derivedFrom",
@@ -86,6 +87,7 @@ export const GRAPH_EDGE_KINDS: readonly GraphEdgeKind[] = [
   "branchedFrom",
   "historicalReference",
   "binds_manuscript",
+  "withdraws",
 ];
 
 export type StaleExplanation = {
@@ -133,8 +135,12 @@ export type BindingState = {
   label: string;
   target: string;
   accepted: string | null;
+  /** The published candidates. A withdrawal adds nothing here and removes nothing: see `decisionHistory`. */
   revisions: BindingRevision[];
-  decisions: Record<string, Decision>;
+  /** Every decision and every withdrawal, oldest first (#110). */
+  decisionHistory: DecisionHistoryEntry[];
+  decisions: Record<string, DecisionStatus>;
+  /** The receipts of the decisions in force. That of a withdrawn one is no longer here. */
   reviews: Record<string, Receipt>;
 };
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ClientOutboxEntry } from "../packages/contracts/src/browser.ts";
 import {
   acceptPreview,
+  awaitsDecision,
   buildDecisionEntry,
   DECISION_HOLD_MS,
   DecisionHold,
@@ -13,6 +14,7 @@ import {
   REVIEW_REASON_MAX,
   type ReviewSummaryLike,
 } from "../apps/web/src/lib/reviewDecision.ts";
+import { deriveScientificStatuses } from "../apps/web/src/lib/scientificStatus.ts";
 
 // The default binding as the domain summary reports it: R1 published, R2 a pending candidate.
 const summary: ReviewSummaryLike = {
@@ -41,6 +43,17 @@ const summary: ReviewSummaryLike = {
     { id: "M1", bindingId: "metrology.resistance", bindingTarget: "rev-m", bindingAccepted: null, primaryValue: 10 },
   ],
 };
+
+test("a candidate whose decision was withdrawn can be decided in the window again (#110)", () => {
+  const review = ["pending", "Withdrawn", "Accepted", "Rejected", null, undefined];
+  assert.deepEqual(review.map(awaitsDecision), [true, true, false, false, false, false]);
+  const attempt = { id: "R2", execution: "complete", freshness: "current", review: "Withdrawn", receipt: null };
+  const { decision, canAccept } = deriveScientificStatuses(
+    { ...attempt, checks: [{ name: "period", passed: true }] },
+    [],
+  );
+  assert.deepEqual([decision.status, canAccept], ["pending", true]);
+});
 
 test("FUN-02: Accept preview names the binding, the value it replaces and the new value [US-070]", () => {
   assert.deepEqual(acceptPreview(summary, "R2"), {

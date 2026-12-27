@@ -268,6 +268,48 @@ test("review.submit: the command names its project and request itself", async t 
   assert.equal(await outcome("review.submit", without("reason"), { projectId, requestId: "x" }), "PROJECT_NOT_OPEN");
 });
 
+test("review.withdraw: the command names its project and request itself, and a repeated one gets its receipt", async t => {
+  const { root, projectId, check, send, journal } = await rpcHost(t, seedResults);
+  const meta = { projectId };
+  const { target } = await send("project.inspect", {}, meta);
+  const binding = { bindingId: "oscillator.period", expectedAccepted: null, expectedTarget: target };
+  const events: string[] = [];
+  for (const candidate of ["R0", "R1", "R2"]) {
+    const decision = { ...binding, candidate, decision: "Rejected", reason: "NaN" };
+    events.push((await send("review.submit", decision, { projectId, requestId: "reject-" + candidate })).eventId);
+  }
+  const command = (index: number, requestId: string, more = {}) => ({
+    projectId,
+    requestId,
+    ...binding,
+    candidate: "R" + index,
+    withdrawnEventId: events[index],
+    reason: "Wrong solver",
+    ...more,
+  });
+  await check("review.withdraw", [
+    ["params and meta", command(0, "w0"), { projectId, requestId: "w0" }, "ok"],
+    ["the same again", command(0, "w0"), { projectId, requestId: "w0" }, "ok"],
+    ["all in params, no binding", command(1, "w1", { bindingId: undefined }), undefined, "ok"],
+    ["withdrawn before", command(0, "x"), meta, "REVIEW_CONFLICT"],
+    ["request ID used before", command(2, "w0"), meta, "REQUEST_ID_REUSED"],
+    ["no reason", command(2, "x", { reason: undefined }), meta, "INVALID_REQUEST"],
+    ["an unknown field", command(2, "x", { decision: "Rejected" }), meta, "INVALID_REQUEST"],
+    ["another project in params", command(2, "x", { projectId: "other" }), meta, "PROJECT_MISMATCH"],
+    ["project by root in params", command(2, "x", { projectId: root }), undefined, "PROJECT_MISMATCH"],
+    ["unknown project", command(2, "x"), { projectId: "nope" }, "PROJECT_NOT_OPEN"],
+  ]);
+  const receipt = await send("review.withdraw", command(2, " w2 "), { projectId, requestId: "other" });
+  assert.deepEqual([receipt.requestId, receipt.decision, receipt.previousDecision], ["w2", "Withdrawn", "Rejected"]);
+  assert.deepEqual(await send("journal.receipt", { requestId: "w2" }, meta), receipt);
+  assert.deepEqual(
+    journal()
+      .slice(-3)
+      .map(e => [e.type, e.requestId, e.data.attempt]),
+    ["0", "1", "2"].map(i => ["BindingDecisionWithdrawn", "w" + i, "R" + i]),
+  );
+});
+
 test("review.record: a review made outside the host", async t => {
   const { projectId, check, send, journal } = await rpcHost(t, seedResults);
   const meta = { projectId };

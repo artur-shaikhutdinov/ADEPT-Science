@@ -121,7 +121,7 @@ export function compareAttempts(
     projectId: state.projectId,
     bindingId: bId,
     currentTarget: binding?.target ?? state.target,
-    acceptedAttempt: binding?.accepted ?? state.accepted,
+    acceptedAttempt: binding ? binding.accepted : state.accepted,
     left,
     right,
     primaryComparison,

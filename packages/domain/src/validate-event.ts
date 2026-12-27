@@ -6,6 +6,8 @@ import {
   GRAPH_EDGE_KINDS,
   GRAPH_NODE_KINDS,
   identifier,
+  isDecided,
+  isRejectionReason,
   objectionDecisionSchema,
   PERMISSION_RANK,
   reproducibilityVerificationSchema,
@@ -275,7 +277,8 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       break;
     }
     case "Accepted":
-    case "Rejected": {
+    case "Rejected":
+    case "BindingDecisionWithdrawn": {
       const attempt = String(d.attempt);
       const bId = typeof d.bindingId === "string" && d.bindingId ? d.bindingId : defaultBindingId;
       if (!bindingIdSchema.safeParse(bId).success) {
@@ -285,9 +288,18 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
       const binding = state.bindings.get(bId);
       const currentAccepted = binding ? binding.accepted : bId === defaultBindingId ? state.accepted : null;
       const currentTarget = binding ? binding.target : bId === defaultBindingId ? state.target : "";
-      const alreadyDecided = binding ? Boolean(binding.decisions[attempt]) : state.decisions.has(attempt);
+      const status = binding ? binding.decisions[attempt] : state.decisions.get(attempt);
+      // The receipt of the decision in force. That of a withdrawn one is gone, so the candidate counts as not decided.
+      const receipt = binding?.reviews[attempt] ?? state.reviews.get(attempt);
+      // An acceptance that a later one replaced is not in force: to withdraw it must not unbind its successor.
+      const allowed =
+        e.type === "BindingDecisionWithdrawn"
+          ? isDecided(status) &&
+            receipt?.eventId === d.withdrawnEventId &&
+            (status === "Rejected" || currentAccepted === attempt)
+          : !isDecided(status);
 
-      if (!result || d.expectedAccepted !== currentAccepted || d.expectedTarget !== currentTarget || alreadyDecided) {
+      if (!result || d.expectedAccepted !== currentAccepted || d.expectedTarget !== currentTarget || !allowed) {
         throw new ServiceError("REVIEW_CONFLICT", "Review conflict", {
           projectId: state.projectId,
           bindingId: bId,
@@ -295,10 +307,14 @@ export function validateDomainEvent(state: ProjectState, e: EventRecord, resolve
           accepted: currentAccepted,
           sequence: state.events.length,
           candidate: attempt,
-          review: binding?.reviews[attempt] ?? state.reviews.get(attempt) ?? (result ? "pending" : null),
+          review: receipt ?? (result ? "pending" : null),
         });
       }
-      if (e.type === "Accepted") {
+      if (e.type === "BindingDecisionWithdrawn") {
+        if (d.withdrawnSeq !== receipt?.seq || d.previousDecision !== status || !isRejectionReason(d.reason)) {
+          throw new ServiceError("INVALID_REQUEST", "Invalid BindingDecisionWithdrawn fields");
+        }
+      } else if (e.type === "Accepted") {
         const elig = evaluateCandidateEligibility(state, attempt, bId);
         if (!elig.eligible) {
           throw new ServiceError(

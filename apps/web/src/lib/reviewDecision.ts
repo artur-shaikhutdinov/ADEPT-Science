@@ -32,6 +32,11 @@ export type ReviewSummaryLike = {
   attempts: AttemptLike[];
 };
 
+/** Whether a candidate can be decided: it never was, or its decision was withdrawn (#110). */
+export function awaitsDecision(review: string | null | undefined): boolean {
+  return review === "pending" || review === "Withdrawn";
+}
+
 /** The trimmed reason if it is a valid rejection reason, otherwise null. */
 export function normalizeReason(raw: string | undefined | null): string | null {
   const reason = (raw ?? "").trim();
