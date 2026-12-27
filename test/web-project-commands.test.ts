@@ -1,63 +1,14 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { createDispatcher } from "../apps/web/src/lib/dispatcher.ts";
 import { listOutboxEntries } from "../apps/web/src/store/outbox.ts";
 import { createChat, sendDecision } from "../apps/web/src/store/projectCommands.ts";
-import { openProjectId, useProjectData } from "../apps/web/src/store/projectData.ts";
 import { resizeTerminal, sendToTerminal } from "../apps/web/src/store/projectQueries.ts";
-import { useAppStore } from "../apps/web/src/store/useAppStore.ts";
 import { ClientRpcError } from "../apps/web/src/transport/client.ts";
+import { app, chat, data, fakeHost, openTwoProjects } from "./web-command-fixture.ts";
 
-// Commands about one project (R4, #64), with a second one that the user goes to meanwhile. The host is a fake that
-// answers when the test says so.
+// Commands about one project (R4, #64), with a second one that the user goes to meanwhile.
 
-type Sent = {
-  method: string;
-  params: Record<string, any>;
-  meta: { projectId: string; requestId?: string };
-  ok: (result: unknown) => void;
-  fail: (err: Error) => void;
-};
-
-const data = () => useProjectData.getState();
-const app = () => useAppStore.getState();
-const settled = () => new Promise(resolve => setImmediate(resolve));
-
-function fakeHost() {
-  const sent: Sent[] = [];
-  const errors: [string, string | undefined][] = [];
-  const request = (method: string, params: Record<string, any>, meta: Sent["meta"]) => {
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-    sent.push({ method, params, meta, ok: resolve, fail: reject });
-    return promise;
-  };
-  const client = { request } as never;
-  const { dispatch } = createDispatcher({
-    client: () => client,
-    openProject: openProjectId,
-    showError: (text, projectId) => void errors.push([text, projectId]),
-  });
-  /** The next request, which has to be this one. */
-  const next = async (method: string) => {
-    await settled();
-    const request = sent.shift();
-    assert.equal(request?.method, method);
-    return request!;
-  };
-  return { client, dispatch, sent, errors, next };
-}
-
-const chat = (threadId: string, items: object[] = []) =>
-  ({ threadId, title: threadId, triage: "active", items }) as never;
-
-beforeEach(() => {
-  useProjectData.setState(useProjectData.getInitialState(), true);
-  useAppStore.setState({ byProject: {} });
-  for (const projectId of ["B", "A"]) {
-    data().openProject(projectId);
-    app().setProjectThreads(projectId, [chat(`chat of ${projectId}`), chat("other")], `chat of ${projectId}`);
-  }
-});
+beforeEach(openTwoProjects);
 
 test("a new chat goes to the project where it was asked for", async () => {
   const { dispatch, next } = fakeHost();
