@@ -63,7 +63,7 @@ test("a PDF of this computer is imported only over IPC and with a request ID, an
   assert.deepEqual(await refused({ ...input, more: 1 }), ["INVALID_REQUEST", "Unknown field: more"]);
   const text = path.join(base, "text.pdf");
   fs.writeFileSync(text, "text");
-  assert.deepEqual(await refused({ ...input, file: text }), ["SERVICE_ERROR", "Invalid PDF envelope"]);
+  assert.deepEqual(await refused({ ...input, file: text }), ["INVALID_REQUEST", "Invalid PDF envelope"]);
   assert.deepEqual(written(), before);
 
   const record = await ipc.call("library.attachment.import", input, { requestId: "pdf" });

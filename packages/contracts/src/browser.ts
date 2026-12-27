@@ -368,6 +368,12 @@ export type UnsafeStart = {
 };
 
 /**
+ * `details` of INVALID_REQUEST for a file that the user has chosen: a new one has the name of a file that is there, or the
+ * file for a dataset has other contents than the dataset. `file` is its name without the folder.
+ */
+export type FileProblem = { fileProblem: "exists" | "contents"; file: string };
+
+/**
  * `details` of a failure because Zotero gives no answer: not the Zotero of this computer, or not its web service. With
  * TRANSPORT_ERROR it tells Zotero from the host. Without these details that code means that the host itself is lost.
  */
