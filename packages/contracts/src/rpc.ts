@@ -1112,6 +1112,12 @@ export type ZoteroPlan = {
 export type ZoteroSyncResult =
   { key: string; version: number | string | null; reconciled?: true } | CitationRevision | LibraryMaterial;
 
+/**
+ * `details` of REVIEW_CONFLICT from `zotero.sync.receipt` if the record in Zotero has other contents than were sent. The
+ * write can do nothing any more, so the host does not wait for it.
+ */
+export type ZoteroRecordChanged = { changedRecord: string };
+
 export type JournalSubscribeResult = {
   streamId: string;
   projectId: string;

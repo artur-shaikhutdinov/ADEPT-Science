@@ -390,12 +390,6 @@ export type ZoteroUnreachable = {
 export type ZoteroUncertain = Partial<ZoteroUnreachable> & { planId: string };
 
 /**
- * `details` of REVIEW_CONFLICT from `zotero.sync.receipt` if the record in Zotero has other contents than were sent. The
- * write can do nothing any more, so the host does not wait for it.
- */
-export type ZoteroRecordChanged = { changedRecord: string };
-
-/**
  * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
  * keeps only its message, so a failure goes as a value, with its code and details.
  */

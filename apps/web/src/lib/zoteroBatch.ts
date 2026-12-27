@@ -1,9 +1,5 @@
-import type {
-  FailureCode,
-  ZoteroRecordChanged,
-  ZoteroUncertain,
-  ZoteroUnreachable,
-} from "../../../../packages/contracts/src/browser.ts";
+import type { FailureCode, ZoteroUncertain, ZoteroUnreachable } from "../../../../packages/contracts/src/browser.ts";
+import type { ZoteroRecordChanged } from "../../../../packages/contracts/src/rpc.ts";
 import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
 
