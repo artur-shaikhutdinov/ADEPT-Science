@@ -269,12 +269,16 @@ test("a command about a result of the project before is not sent", async () => {
   data().openProject("B");
   assert.equal(results().summary?.projectId, "A", "the results of A are still shown");
   const decision = { reviewId: "r", objectionId: "o", status: "waived", reason: "why" } as const;
-  assert.equal(await decideObjection(client, "A", decision), false);
-  assert.equal(await readEvidence(client, selection, "A", "R2"), false);
-  await openPacket(client, "A", "R2", "b");
   assert.equal(chooseCompared({ leftId: "R1", rightId: "R2" }), false);
-  await readComparison(client, "B", noPlot);
+  const refused = [
+    decideObjection(client, "A", decision),
+    readEvidence(client, selection, "A", "R2"),
+    openPacket(client, "A", "R2", "b"),
+    readComparison(client, "B", noPlot),
+  ];
+  await settled();
   assert.deepEqual(sent, []);
+  assert.deepEqual(await Promise.all(refused), [false, false, undefined, undefined]);
   assert.deepEqual([open().compared.leftId, open().packet, data().of("A").packet], ["", null, null]);
 
   void decideObjection(client, "B", decision);
@@ -577,6 +581,8 @@ test("outbox: a decision with a receipt is done, the others stay, each in its pr
   await host.answer("journal.receipt", "A", { status: "accepted" });
   await host.answer("journal.receipt", "A", null);
   host.take("journal.receipt", "A").fail(new Error("offline"));
+  await settled();
+  assert.deepEqual(host.sent, [], "nothing is asked for the other project");
   await reading;
   assert.deepEqual(receipts, [{ status: "accepted" }]);
   const ids = (entries: { requestId: string }[]) => entries.map(e => e.requestId);
