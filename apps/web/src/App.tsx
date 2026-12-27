@@ -944,6 +944,9 @@ function AppInner() {
     setAlert(failed, null);
   };
 
+  /** The shortcuts are registered once, long before there are projects to go back to. */
+  const historyRef = React.useRef({ back: () => {}, forward: () => {} });
+
   // Global keyboard shortcuts using physical e.code (works identically in EN and RU layouts)
   React.useEffect(() => {
     const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
@@ -997,12 +1000,12 @@ function AppInner() {
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
-          handleNavBack();
+          historyRef.current.back();
           return;
         }
         if (e.key === "ArrowRight") {
           e.preventDefault();
-          handleNavForward();
+          historyRef.current.forward();
           return;
         }
       }
@@ -1838,6 +1841,7 @@ function AppInner() {
     const target = selectionRef.current.forward(sel => projects.some(p => p.projectId === sel.projectId));
     void applyRestoredSelection(target);
   };
+  historyRef.current = { back: handleNavBack, forward: handleNavForward };
 
   const handleOpenProject = async () => {
     if (!clientRef.current) return;
