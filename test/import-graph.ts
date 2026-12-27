@@ -27,3 +27,23 @@ export function withImports(file: string, seen = new Set<string>()): Set<string>
   for (const imported of importedFiles(file)) withImports(imported, seen);
   return seen;
 }
+
+/** The files of the first import cycle in their order, with the first one again at the end. Empty if there is none. */
+export function findImportCycle(files: string[]): string[] {
+  const done = new Set<string>();
+  const visit = (file: string, importers: string[]): string[] => {
+    if (importers.includes(file)) return [...importers.slice(importers.indexOf(file)), file];
+    if (done.has(file)) return [];
+    for (const imported of importedFiles(file)) {
+      const cycle = visit(imported, [...importers, file]);
+      if (cycle.length) return cycle;
+    }
+    done.add(file);
+    return [];
+  };
+  for (const file of files) {
+    const cycle = visit(file, []);
+    if (cycle.length) return cycle;
+  }
+  return [];
+}
