@@ -15,7 +15,6 @@ import {
   type ThreadTriageBucket,
 } from "../../../packages/contracts/src/browser.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
-import type { Locale } from "./i18n/index.ts";
 import { agentName, useAgents } from "./store/agents.ts";
 import { dropOtherBanners, isShown, setAlert, setNotice, useBanners } from "./store/banners.ts";
 import { createChats, showChat } from "./store/chats.ts";
@@ -45,7 +44,6 @@ import { ClientRpcError, WsTransportClient, type ConnectionState } from "./trans
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette.tsx";
-import { CustomAcpModal } from "./components/CustomAcpModal.tsx";
 import { LeftRail } from "./components/LeftRail.tsx";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { ThreadSessionRegistry, makeThreadKey, type ActiveTurnRecord } from "./lib/sessionRegistry.ts";
@@ -53,16 +51,15 @@ import { RightInspector, type InspectorTab } from "./components/RightInspector.t
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
 import { ReviewDispatchModal } from "./components/ReviewDispatchModal.tsx";
-import { SettingsView } from "./components/SettingsView.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { LayerStackProvider, LAYER_PRIORITY, useLayer } from "./hooks/useLayerStack.ts";
 import { useApprovalInbox } from "./hooks/useApprovalInbox.ts";
 import { useComposer } from "./hooks/useComposer.ts";
 import { useLogJob } from "./hooks/useLogJob.ts";
+import { usePreferences } from "./hooks/usePreferences.ts";
 import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
-import { readSaved } from "./lib/readSaved.ts";
 import { runQuickChecks } from "./lib/quickChecks.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { threadApprovals } from "./lib/approvals.ts";
@@ -77,6 +74,7 @@ import { createEventRouter } from "./lib/eventRouter.ts";
 import { HostStateOrder } from "./lib/hostState.ts";
 import { turnCommands } from "./lib/turnCommands.ts";
 import { captureScienceViews, restoreScienceViews, type ScientificSelection } from "./lib/scientificSelection.ts";
+import { CustomAgent, Settings } from "./views/Settings.tsx";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
@@ -105,12 +103,9 @@ export function App() {
 }
 
 function AppInner() {
-  const [locale, setLocaleState] = React.useState<Locale>(() => readSaved("adept.locale", "en"));
-  const [agentLang, setAgentLangState] = React.useState<Locale>(() => readSaved("adept.agentLang", "en"));
-  const [manuscriptLang, setManuscriptLangState] = React.useState<Locale>(() =>
-    readSaved("adept.manuscriptLang", "en"),
-  );
-  const [theme, setThemeState] = React.useState<"dark" | "light">(() => readSaved("adept.theme", "dark"));
+  const clientRef = React.useRef<WsTransportClient | null>(null);
+  const preferences = usePreferences(loc => clientRef.current?.setLocale(loc));
+  const { locale, setLocale, agentLang, manuscriptLang, theme, toggleTheme } = preferences;
 
   const [connection, setConnection] = React.useState<ConnectionState>("connecting");
   const [connectionError, setConnectionError] = React.useState("");
@@ -157,21 +152,8 @@ function AppInner() {
   });
   const approvalBusy = useDecidingApprovals(s => s.keys);
 
-  const {
-    harnesses,
-    probeMap,
-    modelsByProfile,
-    diagnosticsByProfile,
-    conformanceErrorByProfile,
-    loadingProfileId,
-    runningDiagnosticId,
-    hostConfig,
-    hostConfigProblem,
-    keychainStatus,
-    reviewerHarness,
-    reviewerModelPin,
-    editingAcpProfile,
-  } = useAgents();
+  const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness, reviewerModelPin } =
+    useAgents();
   const [hostOrder] = React.useState(() => new HostStateOrder());
   const view = useNavigation();
   const inspectorScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -180,11 +162,9 @@ function AppInner() {
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
   const rightRailOpen = useAppStore(s => s.rightRailOpen);
   const viewMode = useAppStore(s => s.viewMode);
-  const settingsTab = useAppStore(s => s.settingsTab);
   const setLeftRailOpen = useAppStore(s => s.setLeftRailOpen);
   const setRightRailOpen = useAppStore(s => s.setRightRailOpen);
   const setViewMode = useAppStore(s => s.setViewMode);
-  const setSettingsTab = useAppStore(s => s.setSettingsTab);
   const drawerOpen = useAppStore(s => s.drawerOpen);
   const setDrawerOpen = useAppStore(s => s.setDrawerOpen);
   const drawerTab = useAppStore(s => s.drawerTab);
@@ -193,8 +173,6 @@ function AppInner() {
   const setInspectorTab = useAppStore(s => s.setInspectorTab);
   const paletteOpen = useAppStore(s => s.paletteOpen);
   const setPaletteOpen = useAppStore(s => s.setPaletteOpen);
-  const customAcpModalOpen = useAppStore(s => s.customAcpModalOpen);
-  const setCustomAcpModalOpen = useAppStore(s => s.setCustomAcpModalOpen);
   const threadSearchOpen = useAppStore(s => s.threadSearchOpen);
   const setThreadSearchOpen = useAppStore(s => s.setThreadSearchOpen);
   const threadSearchQuery = useAppStore(s => s.threadSearchQuery);
@@ -261,7 +239,6 @@ function AppInner() {
   const promptHistory = activeSlice?.promptHistory ?? [];
   const undoArchived = activeSlice?.undoArchived ?? null;
 
-  const clientRef = React.useRef<WsTransportClient | null>(null);
   const [{ dispatch, dispatchHost }] = React.useState(() =>
     createDispatcher({ client: () => clientRef.current, openProject: openProjectId, showError: setAlert }),
   );
@@ -288,40 +265,6 @@ function AppInner() {
       configChanged: composer.applySettings,
     }),
   );
-
-  React.useEffect(() => {
-    document.documentElement.lang = locale;
-  }, [locale]);
-
-  React.useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    void window.adeptDesktop?.setTitleBarTheme?.(theme);
-    try {
-      window.localStorage.setItem("adept.theme", theme);
-    } catch {}
-  }, [theme]);
-
-  const setLocale = React.useCallback((loc: Locale) => {
-    setLocaleState(loc);
-    clientRef.current?.setLocale(loc);
-    try {
-      window.localStorage.setItem("adept.locale", loc);
-    } catch {}
-  }, []);
-
-  const setAgentLang = (loc: Locale) => {
-    setAgentLangState(loc);
-    try {
-      window.localStorage.setItem("adept.agentLang", loc);
-    } catch {}
-  };
-
-  const setManuscriptLang = (loc: Locale) => {
-    setManuscriptLangState(loc);
-    try {
-      window.localStorage.setItem("adept.manuscriptLang", loc);
-    } catch {}
-  };
 
   const refreshProjectState = React.useCallback(async (projectId: string) => {
     const client = clientRef.current;
@@ -909,21 +852,6 @@ function AppInner() {
       setNotice(t("notice.storeVerified", { objects: res.objectsVerified, seq: res.sequence }), projectId);
     });
 
-  // The approvals are shown as the host judges them, so it is asked again when an agent or an approval changes.
-  const agentsWithKeys = harnesses.some(h => !h.builtin && h.envRefs.length > 0);
-  const grants = hostConfig?.profileCredentialGrants;
-  React.useEffect(() => {
-    if (viewMode === "settings" && settingsTab === "credentials" && connection === "connected" && agentsWithKeys) {
-      agents.probe();
-    }
-  }, [viewMode, settingsTab, connection, agentsWithKeys, harnesses, grants, agents]);
-
-  React.useEffect(() => {
-    if (viewMode === "settings" && connection === "connected") {
-      agents.refreshDiagnostics();
-    }
-  }, [viewMode, connection, agents]);
-
   /**
    * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
    * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
@@ -1051,7 +979,7 @@ function AppInner() {
       group: "commands",
       label: t("palette.toggleTheme"),
       hint: theme,
-      run: () => setThemeState(th => (th === "dark" ? "light" : "dark")),
+      run: toggleTheme,
     },
     {
       id: "toggle-drawer",
@@ -1155,71 +1083,13 @@ function AppInner() {
       />
       <SampleProgressAnnounce locale={locale} opening={sampleOpening} />
       {viewMode === "settings" ? (
-        <SettingsView
-          locale={locale}
-          theme={theme}
-          agentLang={agentLang}
-          manuscriptLang={manuscriptLang}
+        <Settings
+          agents={agents}
+          preferences={preferences}
           connection={connection}
-          harnesses={harnesses}
-          probeMap={probeMap}
-          modelsByProfile={modelsByProfile}
-          diagnosticsByProfile={diagnosticsByProfile}
-          hostConfig={hostConfig}
-          hostConfigProblem={hostConfigProblem}
-          keychainStatus={keychainStatus}
           isDesktop={bootstrapRef.current?.clientKind === "desktop"}
-          loadingProfileId={loadingProfileId}
-          runningDiagnosticId={runningDiagnosticId}
-          conformanceErrorByProfile={conformanceErrorByProfile}
-          reviewerHarness={reviewerHarness}
-          reviewerModelPin={reviewerModelPin}
           permissionMode={composer.permissionMode}
-          activeTab={settingsTab}
-          onSelectTab={setSettingsTab}
-          onBack={() => setViewMode("workspace")}
-          onSetLocale={loc => {
-            setLocale(loc);
-            void agents.updateConfig({ languages: { ui: loc } }).catch(() => {});
-          }}
-          onSetAgentLang={loc => {
-            setAgentLang(loc);
-            void agents.updateConfig({ languages: { agent: loc } }).catch(() => {});
-          }}
-          onSetManuscriptLang={loc => {
-            setManuscriptLang(loc);
-            void agents.updateConfig({ languages: { manuscript: loc } }).catch(() => {});
-          }}
-          onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
           approvalNotices={noticeSwitch}
-          onProbeHarnesses={agents.probe}
-          onLoadModels={id => agents.loadModels(id, true)}
-          onResetModelHealth={agents.resetModelHealth}
-          onRunConformance={agents.runConformance}
-          onRunLiveProbe={agents.runLiveProbe}
-          onUpdateHostConfig={agents.updateConfig}
-          onUpdateSecurityPolicy={agents.updateSecurityPolicy}
-          onSetSecret={agents.setSecret}
-          onDeleteSecret={agents.deleteSecret}
-          onRefreshKeychain={agents.refreshKeychain}
-          onOpenCustomAcpModal={() => {
-            setAgents({ editingAcpProfile: null });
-            setCustomAcpModalOpen(true);
-          }}
-          onEditCustomAcp={prof => {
-            setAgents({ editingAcpProfile: prof });
-            setCustomAcpModalOpen(true);
-          }}
-          onRevokeGrant={agents.revokeGrant}
-          onRemoveCustomAcp={agents.removeCustom}
-          onSelectReviewerHarness={id => {
-            setAgents({ reviewerHarness: id });
-            void agents.updateConfig({ reviewerHarness: id }).catch(err => setAlert((err as Error).message));
-          }}
-          onChangeReviewerModelPin={pin => {
-            setAgents({ reviewerModelPin: pin });
-            void agents.updateConfig({ reviewerModelPin: pin.trim() || null }).catch(() => {});
-          }}
           onResetPanelSizes={resetAllPanels}
         />
       ) : (
@@ -1440,7 +1310,7 @@ function AppInner() {
                     }}
                     onOpenSettings={() => setViewMode("settings")}
                     onSetLocale={setLocale}
-                    onToggleTheme={() => setThemeState(th => (th === "dark" ? "light" : "dark"))}
+                    onToggleTheme={toggleTheme}
                     onCloseOverlay={() => setLeftRailOpen(false)}
                   />
                   {!leftIsOverlay && (
@@ -1757,16 +1627,7 @@ function AppInner() {
         onClose={() => setPaletteOpen(false)}
       />
 
-      <CustomAcpModal
-        locale={locale}
-        open={customAcpModalOpen}
-        editingProfile={editingAcpProfile}
-        onClose={() => {
-          setCustomAcpModalOpen(false);
-          setAgents({ editingAcpProfile: null });
-        }}
-        onSubmit={agents.registerCustom}
-      />
+      <CustomAgent agents={agents} locale={locale} />
     </div>
   );
 }
