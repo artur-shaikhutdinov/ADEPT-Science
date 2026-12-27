@@ -1963,7 +1963,7 @@ export const rpcMethods = {
       token: uploadToken,
       /** How much the host has already. */
       offset: z.number({ error: "offset must be a number" }),
-      /** Base64. */
+      /** Base64 with its padding, and without line breaks. */
       data: text("data"),
     }),
     errors: ["PROJECT_NOT_OPEN"],

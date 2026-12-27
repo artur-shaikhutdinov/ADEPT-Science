@@ -550,7 +550,10 @@ export async function dataRpc(
     if (!up || up.project !== p) invalid("Upload");
     if (method.endsWith("append")) {
       if (up.local || q.offset !== fs.statSync(up.file).size || q.data.length > 1400000) invalid("Offset");
-      await fp.appendFile(up.file, Buffer.from(q.data, "base64"));
+      const bytes = Buffer.from(q.data, "base64");
+      // Node leaves out what it cannot read, and the table would lose a part without a word.
+      if (bytes.toString("base64") !== q.data) invalid("data must be base64");
+      await fp.appendFile(up.file, bytes);
       return true;
     }
     if (method.endsWith("preview")) return run(p, { action: "preview", file: up.file, options: q.options });

@@ -205,6 +205,40 @@ test("an upload over WebSocket: the request ID gets into the journal, and a repe
   });
 });
 
+test("dataset.import.append: a chunk that is no base64 is refused, and the upload goes on from where it was", async t => {
+  const { ipc, ws, project } = await dataHost(t);
+  const { token } = await ws.call("dataset.import.begin", {});
+  const append = "dataset.import.append";
+  const file = path.join(project.dir, token + ".upload");
+  const chunk = (text: string) => Buffer.from(text).toString("base64");
+  // "x,y\n1,2" has a rest of one byte, and the last text has the two characters that base64url writes in another way.
+  const [head, tail, rest] = [chunk("x,y\n1,2"), chunk("\n"), chunk("3,>4,?\n")];
+  assert.match(rest, /\+.*\//);
+  await ws.call(append, { token, offset: 0, data: head });
+  const bad: [label: string, data: string][] = [
+    ["a text", "3,4\n"],
+    ["one foreign character", rest.slice(0, 4) + "!" + rest.slice(4)],
+    ["a line break", rest + "\n"],
+    ["base64url", rest.replaceAll("+", "-").replaceAll("/", "_")],
+    ["no padding", tail.replace(/=+$/, "")],
+    ["cut off", rest.slice(0, -1)],
+    ["bits that say nothing", "Ch=="],
+    ["two parts in one", head + tail],
+    ["a data URL", "data:text/csv;base64," + tail],
+  ];
+  for (const { name, refused } of [ipc, ws])
+    for (const [label, data] of bad) {
+      const answer = await refused(append, { token, offset: 7, data });
+      assert.deepEqual(answer, ["INVALID_REQUEST", "data must be base64"], `${label} ${name}`);
+      assert.equal(fs.readFileSync(file, "utf8"), "x,y\n1,2", label);
+    }
+  await ws.call(append, { token, offset: 7, data: tail });
+  await ws.call(append, { token, offset: 8, data: "" });
+  await ws.call(append, { token, offset: 8, data: rest });
+  assert.equal(fs.readFileSync(file, "utf8"), "x,y\n1,2\n3,>4,?\n");
+  assert.equal(await ws.call("dataset.import.cancel", { token }), true);
+});
+
 test("data.export: it writes the table and its provenance or neither, and never over a file of the user", async t => {
   let source = {};
   const { ipc, base, project } = await dataHost(t, p => {
