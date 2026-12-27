@@ -1,7 +1,9 @@
 import React from "react";
+import type { Translate } from "../i18n/index.ts";
 import { MathBlock } from "./MathBlock.tsx";
 
 type Props = {
+  t: Translate;
   text: string;
   onOpenEvidence?: (attemptId: string) => void;
 };
@@ -135,7 +137,7 @@ function parseBlocks(src: string): Block[] {
 const INLINE_RE =
   /(`[^`\n]+`)|(\\\$)|(\$(?!\s)([^$\n]+?)(?<!\s)\$)|(\\\((.+?)\\\))|(<run:([A-Za-z0-9._-]+)\/>)|(<run\s+id="([^"]+)"[^>]*\/>)|(<file\s+path="([^"]+)"(?:\s+lines="([^"]+)")?[^>]*\/>)|(<claim:([A-Za-z0-9._-]+)\/>)|(<binding:([A-Za-z0-9._:/-]+)\/>)|(\*\*([^*\n]+)\*\*)|(\*([^*\n]+)\*)/g;
 
-function renderInline(text: string, onOpenEvidence?: (attemptId: string) => void): React.ReactNode[] {
+function renderInline(text: string, t: Translate, onOpenEvidence?: (attemptId: string) => void): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let last = 0;
   let key = 0;
@@ -166,9 +168,10 @@ function renderInline(text: string, onOpenEvidence?: (attemptId: string) => void
           type="button"
           className="pill accent rich-pill"
           data-testid={`inline-run-pill-${runId}`}
+          title={`<run:${runId}/>`}
           onClick={() => onOpenEvidence?.(runId)}
         >
-          {`<run:${runId}/>`}
+          {t("ref.run", { id: runId })}
         </button>,
       );
     } else if (m[12]) {
@@ -181,14 +184,14 @@ function renderInline(text: string, onOpenEvidence?: (attemptId: string) => void
       );
     } else if (m[15]) {
       out.push(
-        <span key={key++} className="pill accent mono rich-pill">
-          {`<claim:${m[15]}/>`}
+        <span key={key++} className="pill accent rich-pill" title={`<claim:${m[15]}/>`}>
+          {t("ref.claim", { id: m[15] })}
         </span>,
       );
     } else if (m[17]) {
       out.push(
-        <span key={key++} className="pill mono rich-pill">
-          {`<binding:${m[17]}/>`}
+        <span key={key++} className="pill rich-pill" title={`<binding:${m[17]}/>`}>
+          {t("ref.binding", { id: m[17] })}
         </span>,
       );
     } else if (m[19]) {
@@ -204,7 +207,7 @@ function renderInline(text: string, onOpenEvidence?: (attemptId: string) => void
   return out;
 }
 
-export function RichMessageBody({ text, onOpenEvidence }: Props) {
+export function RichMessageBody({ t, text, onOpenEvidence }: Props) {
   const blocks = React.useMemo(() => parseBlocks(text), [text]);
   if (!text) return null;
 
@@ -225,7 +228,7 @@ export function RichMessageBody({ text, onOpenEvidence }: Props) {
         if (b.kind === "heading") {
           return (
             <div key={idx} className={`rich-heading h${b.level}`}>
-              {renderInline(b.content, onOpenEvidence)}
+              {renderInline(b.content, t, onOpenEvidence)}
             </div>
           );
         }
@@ -234,14 +237,14 @@ export function RichMessageBody({ text, onOpenEvidence }: Props) {
           return (
             <Tag key={idx} className="rich-list">
               {b.items.map((item, j) => (
-                <li key={j}>{renderInline(item, onOpenEvidence)}</li>
+                <li key={j}>{renderInline(item, t, onOpenEvidence)}</li>
               ))}
             </Tag>
           );
         }
         return (
           <p key={idx} className="rich-p">
-            {renderInline(b.content, onOpenEvidence)}
+            {renderInline(b.content, t, onOpenEvidence)}
           </p>
         );
       })}

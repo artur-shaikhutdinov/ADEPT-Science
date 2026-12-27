@@ -85,6 +85,9 @@ test("thread.*: the answers, the file and no journal event", async t => {
   const saved = () => JSON.parse(fs.readFileSync(path.join(root, ".adept", "threads.json"), "utf8")).threads;
   const [first] = (await call("thread.list")).threads;
   assert.equal(first.title, "Research Session");
+  assert.equal(first.titleIsDefault, true, "a window shows it in its own language (UX-09)");
+  const sameName = await call("thread.update", { threadId: first.threadId, title: "Research Session" });
+  assert.deepEqual([sameName.title, "titleIsDefault" in sameName], ["Research Session", false], "a name of the user");
 
   const created = await call("thread.create", { title: " Audit ", triage: "nope" });
   const { threadId, createdAt } = created;

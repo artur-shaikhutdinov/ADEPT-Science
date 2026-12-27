@@ -101,7 +101,7 @@ function TextView({ raw, display, t }: { raw: string; display?: string; t: Trans
         />
       </div>
       {!original && !search && raw.length < 262144 && display === "markdown" ? (
-        <RichMessageBody text={raw} />
+        <RichMessageBody t={t} text={raw} />
       ) : !original && !search && raw.length < 262144 && display === "json" ? (
         <JsonPreview raw={raw} />
       ) : (

@@ -77,6 +77,8 @@ export type ResearchThread = {
   threadId: string;
   projectId: string;
   title: string;
+  /** The host has made this chat for a new project, and nobody has named it. A window shows a name in its language. */
+  titleIsDefault?: true;
   triage: ThreadTriageBucket;
   items: ThreadMessageItem[];
   createdAt: string;

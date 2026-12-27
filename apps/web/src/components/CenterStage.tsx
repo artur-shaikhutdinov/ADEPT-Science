@@ -732,7 +732,7 @@ export function CenterStage(props: Props) {
                             {t("plan.rawAgentResponse")}
                           </summary>
                           <div style={{ marginTop: 6 }}>
-                            <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
+                            <RichMessageBody t={t} text={displayBody} onOpenEvidence={props.onOpenEvidence} />
                           </div>
                         </details>
                       )}
@@ -788,7 +788,7 @@ export function CenterStage(props: Props) {
                       ) : null}
                       {displayBody && (
                         <div>
-                          <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
+                          <RichMessageBody t={t} text={displayBody} onOpenEvidence={props.onOpenEvidence} />
                           {item.status === "streaming" && <span className="stream-cursor">▍</span>}
                         </div>
                       )}
@@ -849,9 +849,10 @@ export function CenterStage(props: Props) {
                               type="button"
                               className={`pill ${liveAttempt?.published ? "ok" : "accent"}`}
                               onClick={() => props.onOpenEvidence(ref)}
+                              title={`<run:${ref}/>`}
                               data-testid={`pill-run-${ref}`}
                             >
-                              <span>{`<run:${ref}/>`}</span>
+                              <span>{t("ref.run", { id: ref })}</span>
                               {liveTag && <span className="muted">· {liveTag}</span>}
                             </button>
                           );

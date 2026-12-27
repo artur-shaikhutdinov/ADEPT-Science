@@ -30,6 +30,7 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
+import { chatTitle } from "./lib/chatTitle.ts";
 import { layoutOf } from "./lib/layout.ts";
 import { createSidePanels } from "./lib/sidePanels.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
@@ -341,7 +342,7 @@ function AppInner() {
             locale={locale}
             connection={connection}
             projectName={projectLabel}
-            threadTitle={activeThread?.title ?? ""}
+            threadTitle={activeThread ? chatTitle(t, activeThread) : ""}
             sequence={summary?.sequence ?? null}
             leftRailOpen={leftRailOpen}
             rightRailOpen={rightRailOpen}
