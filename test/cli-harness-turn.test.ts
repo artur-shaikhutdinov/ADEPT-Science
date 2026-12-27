@@ -1,5 +1,5 @@
-// `adept harness-turn PROJECT JSON` with the ID of a session and a permission mode. The turn goes to the host without the
-// mode, so only the CLI can say that the session keeps the one that it has.
+// What `adept harness-turn PROJECT JSON` refuses itself: a permission mode for a session that is there, and a field that it
+// does not know. Neither gets to the host, so only the CLI can say that it would not count.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -24,7 +24,7 @@ function cli(hostDir: string, ...args: string[]): Promise<{ status: number; stde
   });
 }
 
-test("harness-turn refuses a permission mode for a session that is there, before a host is started", async t => {
+test("harness-turn refuses a mode for a session that is there and an unknown field, before a host is started", async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "adept-cli-turn-"));
   t.after(async () => {
     // None, if the test passes.
@@ -39,7 +39,14 @@ test("harness-turn refuses a permission mode for a session that is there, before
       [root, JSON.stringify({ sessionId: "s1", permissionMode, prompt: "Derive" })],
       both,
     ]),
-    [[root, "{"], /^Expected a JSON turn payload$/],
+    ...["permisionMode", "permission_mode", "mode", "mutating"].map((name): [string[], RegExp] => [
+      [root, JSON.stringify({ profileId: "acp:mock", [name]: "supervised", prompt: "Derive" })],
+      new RegExp(`^Unknown field: ${name}\\. The fields are sessionId, prompt, `),
+    ]),
+    ...["{", "null", "[]", '"Derive"'].map((json): [string[], RegExp] => [
+      [root, json],
+      /^Expected a JSON turn payload$/,
+    ]),
     [[root], /^adept harness-turn PROJECT JSON$/],
   ];
   await Promise.all(

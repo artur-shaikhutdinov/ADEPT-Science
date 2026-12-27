@@ -95,6 +95,17 @@ function numberArgs(cmd: string, args: string[]): Record<string, number | undefi
   }
 }
 
+const TURN_FIELDS = [
+  "sessionId",
+  "prompt",
+  "pinnedModel",
+  // Only without `sessionId`, for the start of a session.
+  "profileId",
+  "model",
+  "permissionMode",
+  "allowUnverifiedAuth",
+];
+
 /** The JSON of `adept harness-turn`, sent on as RPC params (see rpc-params.ts). */
 function turnPayload(cmd: string, [root, jsonArg]: string[]): RpcParams {
   if (cmd !== "harness-turn") return {};
@@ -105,8 +116,16 @@ function turnPayload(cmd: string, [root, jsonArg]: string[]): RpcParams {
   } catch {
     throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
   }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new ServiceError("INVALID_REQUEST", "Expected a JSON turn payload");
+  }
+  // Only these are sent on, so the host would not see the mistake: a misspelled mode would be the default one.
+  const unknown = Object.keys(payload).find(name => !TURN_FIELDS.includes(name));
+  if (unknown !== undefined) {
+    throw new ServiceError("INVALID_REQUEST", `Unknown field: ${unknown}. The fields are ${TURN_FIELDS.join(", ")}`);
+  }
   // The host never sees both: the turn is sent without the mode. Null counts as left out there, too.
-  if (payload?.sessionId && (payload.permissionMode ?? null) !== null) {
+  if (payload.sessionId && (payload.permissionMode ?? null) !== null) {
     throw new ServiceError(
       "INVALID_REQUEST",
       "permissionMode is not for a turn: a session has its mode from its start. Leave it out, or leave out sessionId to start a new session",
