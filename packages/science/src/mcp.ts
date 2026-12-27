@@ -25,6 +25,9 @@ const OSCILLATOR = "For the mode oscillator only";
 const massKg = z.number().positive().optional().describe(`${OSCILLATOR}. 1 if left out`);
 const stiffnessNm = z.number().positive().optional().describe(`${OSCILLATOR}. 4 if left out`);
 
+/** An empty list is refused: with two of them the tool would answer `passed: true` about nothing. */
+const comparedNumbers = z.union([z.number(), z.array(z.number()).min(1, { error: "At least one number is required" })]);
+
 // Every schema is strict: a misspelled field would be dropped, and the tool would calculate with a default.
 export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
   const server = new McpServer({
@@ -134,8 +137,8 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     {
       description: "Compare two numeric scalars or arrays within absolute and relative tolerances.",
       inputSchema: z.strictObject({
-        left: z.union([z.number(), z.array(z.number())]),
-        right: z.union([z.number(), z.array(z.number())]),
+        left: comparedNumbers,
+        right: comparedNumbers,
         atol: z.number().nonnegative().default(1e-9),
         rtol: z.number().nonnegative().default(1e-7),
       }),

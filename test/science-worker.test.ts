@@ -6,6 +6,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { createScienceMcpServer } from "../packages/science/src/mcp.ts";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
 
 const mcpEntry = fileURLToPath(new URL("../packages/science/src/mcp.ts", import.meta.url));
 
@@ -178,6 +179,9 @@ test("MCP tools: a missing or misspelled field is refused, and the worker is not
     ["adept_oscillator_solve", { stiffness: 9 }, 'Unrecognized key: "stiffness"'],
     ["adept_numeric_compare", { left: 1, right: 2, tol: 0 }, 'Unrecognized key: "tol"'],
     ["adept_numeric_compare", { left: 1 }, "at right"],
+    ["adept_numeric_compare", { left: [], right: [] }, "At least one number is required at left"],
+    ["adept_numeric_compare", { left: [1], right: [] }, "At least one number is required at right"],
+    ["adept_numeric_compare", { left: [0], right: [0] }, { left: [0], right: [0], atol: 1e-9, rtol: 1e-7 }],
     ["adept_metrology_propagate", { ...law, samples: 500 }, 'Unrecognized key: "samples"'],
     ["adept_metrology_propagate", { ...law, inputs: [{ ...input, units: "m" }] }, 'Unrecognized key: "units"'],
     ["adept_metrology_propagate", { ...law, correlations: [{ ...both[0], rho: 1 }] }, 'Unrecognized key: "rho"'],
@@ -202,6 +206,22 @@ test("MCP tools: a missing or misspelled field is refused, and the worker is not
       assert.deepEqual(calls[0][1], expected, label);
     }
   }
+});
+
+test("numericCompare: an empty list is refused, and the worker is not asked", async t => {
+  const worker = new ScienceWorkerClient();
+  const call = t.mock.method(worker, "call", async () => ({ passed: true }));
+  for (const [left, right, side] of [
+    [[], [], "left"],
+    [[], 1, "left"],
+    [[1], [], "right"],
+  ] as [number[], number | number[], string][])
+    await assert.rejects(worker.numericCompare({ left, right }), ({ failure }: ServiceError) => {
+      assert.deepEqual([failure.code, failure.message], ["INVALID_REQUEST", `${side} must have at least one number`]);
+      return true;
+    });
+  assert.equal(call.mock.callCount(), 0);
+  assert.equal((await worker.numericCompare({ left: [0], right: 0 })).passed, true);
 });
 
 test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Request identity conflict for R1/target", async t => {
