@@ -96,7 +96,14 @@ export async function runTurn(
     if (from && to) setNotice(t("center.autoFallbackNotice", { from, to }), projectId);
     chats.changeItems(projectId, threadId, prev => withEndedTurn(prev, turn, result, elapsedMs));
     if (result.outcome === "completed" || result.errorCode === "modelNotFound") loadModels(profileId);
-    if (openProjectId() === projectId) await refreshResults(projectId);
+    if (openProjectId() === projectId) {
+      // The turn has ended well, whatever comes of this.
+      await refreshResults(projectId).catch(err => {
+        // Without a connection the window says so, and reads them again when it has one.
+        if (err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") return;
+        setAlert(t("center.resultsNotRead", { message: (err as Error).message }), projectId);
+      });
+    }
     void refreshInbox();
   } catch (err) {
     const code = err instanceof ClientRpcError ? err.failure.code : null;

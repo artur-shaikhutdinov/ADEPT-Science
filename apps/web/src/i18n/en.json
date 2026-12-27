@@ -305,6 +305,7 @@
   "center.answerLost": "The connection to the host was lost during this turn, and the host has no answer for it. Send the message again if you still need it.",
   "center.threadsLoadFailed": "Failed to load the threads of this project; the list may be incomplete: {message}",
   "center.threadSaveFailed": "Failed to save thread history: {message}",
+  "center.resultsNotRead": "The results of the project were not read again: {message}",
   "center.casObserved": "{criterion} · T = {period} s",
   "center.unitsObserved": "{criterion} · observed: {observed}",
   "center.unitsPassed": "T = {period} {periodUnit} · dimension {dimension} · trajectory in {trajectoryUnit}, expected {expectedUnit}",

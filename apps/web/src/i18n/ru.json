@@ -305,6 +305,7 @@
   "center.answerLost": "Связь с хостом прервалась во время этого хода, и ответа на него у хоста нет. Отправьте сообщение ещё раз, если ответ ещё нужен.",
   "center.threadsLoadFailed": "Не удалось загрузить треды этого проекта, список может быть неполным: {message}",
   "center.threadSaveFailed": "Не удалось сохранить историю треда: {message}",
+  "center.resultsNotRead": "Не удалось заново прочитать результаты проекта: {message}",
   "center.casObserved": "{criterion} · T = {period} с",
   "center.unitsObserved": "{criterion} · получено: {observed}",
   "center.unitsPassed": "T = {period} {periodUnit} · размерность {dimension} · траектория в {trajectoryUnit}, ожидается {expectedUnit}",

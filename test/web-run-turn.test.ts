@@ -37,7 +37,15 @@ beforeEach(() => {
 });
 
 /** Sends a message in the chat of A. Its session is known already. */
-async function turn(more: { request?: Partial<TurnRequest>; agent?: Partial<TurnAgent>; session?: boolean } = {}) {
+async function turn(
+  more: {
+    request?: Partial<TurnRequest>;
+    agent?: Partial<TurnAgent>;
+    session?: boolean;
+    /** While the results are read again. */
+    results?: () => Promise<void>;
+  } = {},
+) {
   const host = fakeHost();
   const { registry, chats, shown, showTurns } = chatsOf(host);
   const calls: string[] = [];
@@ -56,7 +64,10 @@ async function turn(more: { request?: Partial<TurnRequest>; agent?: Partial<Turn
         showTurns,
         t: text,
         loadModels: id => void calls.push(`models ${id}`),
-        refreshResults: async id => void calls.push(`results ${id}`),
+        refreshResults: async id => {
+          calls.push(`results ${id}`);
+          await more.results?.();
+        },
         refreshInbox: async () => void calls.push("inbox"),
       },
     ),
@@ -143,6 +154,22 @@ test("the results are read again if the project is still open", async () => {
   await w.done;
   assert.deepEqual(w.calls, ["models codex", "results A", "inbox"]);
 });
+
+for (const [code, alert] of [
+  ["CORRUPT_STORE", { projectId: "A", text: text("center.resultsNotRead", { message: "CORRUPT_STORE!" }) }],
+  // The window says that it has no connection, and reads all again when it has one.
+  ["TRANSPORT_ERROR", null],
+] as const) {
+  test(`an answer stays as it is if the results cannot be read after it: ${code}`, async () => {
+    const w = await turn({ results: () => Promise.reject(failure(code)) });
+    (await w.send()).ok({ outcome: "completed", text: "Done" });
+    await w.done;
+    const { status, body, errorMessage } = w.answer()!;
+    assert.deepEqual([status, body, errorMessage], ["done", "Done", undefined]);
+    assert.equal(w.registry.getActiveTurn("A", CHAT), undefined);
+    assert.deepEqual([useBanners.getState().alert, w.calls.at(-1)], [alert, "inbox"]);
+  });
+}
 
 test("what the window has seen stays if the result has less, and says what is missing", async () => {
   const w = await turn();
