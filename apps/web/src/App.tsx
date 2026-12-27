@@ -48,7 +48,7 @@ import {
   resizeTerminal,
   sendToTerminal,
 } from "./store/projectQueries.ts";
-import { chatOfPlan, useAppStore } from "./store/useAppStore.ts";
+import { useAppStore } from "./store/useAppStore.ts";
 import { ClientRpcError, WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { BottomDrawer, type DrawerTab } from "./components/BottomDrawer.tsx";
 import { CenterStage, type WorkbenchItem } from "./components/CenterStage.tsx";
@@ -75,7 +75,6 @@ import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
-import { sendFollowUp } from "./lib/followUp.ts";
 import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
@@ -91,8 +90,7 @@ import {
 import { createDispatcher, quiet, type Command, type HostCommand } from "./lib/dispatcher.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { AnswerOrder, HostStateOrder } from "./lib/hostState.ts";
-import { runTurn, type TurnRequest } from "./lib/runTurn.ts";
-import { approvePlan, PlanSessionConflict, sessionKeyOf, type TurnAgent } from "./lib/turns.ts";
+import { turnCommands } from "./lib/turnCommands.ts";
 import {
   ScientificSelectionManager,
   captureScienceViews,
@@ -306,8 +304,6 @@ function AppInner() {
   const [mode, setMode] = React.useState<ComposerMode>("research");
   const [composerPermission, setComposerPermission] = React.useState<ComposerPermission>(UNKNOWN_PERMISSION);
   const permissionMode = composerMode(composerPermission);
-  /** What the composer shows now. A turn that has begun, or a plan that is approved, keeps its own. */
-  const composerAgent: TurnAgent = { profileId: selectedHarness, model: modelPin, permissionMode };
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
 
@@ -1250,91 +1246,29 @@ function AppInner() {
     }).finally(() => setLoadingProfileId(curr => (curr === profileId ? null : curr)));
   }, []);
 
-  const resolveActiveThreadSessionId = (): string | null => {
-    const pid = openProjectId();
-    if (!pid) return null;
-    const tid = useAppStore.getState().getSlice(pid).activeThreadId;
-    if (!tid) return null;
-    const activeTurn = registry.getActiveTurn(pid, tid);
-    if (activeTurn?.sessionId) return activeTurn.sessionId;
-    return registry.getSession(sessionKeyOf(pid, tid, composerAgent)) ?? null;
-  };
-
-  /** Runs a turn in this chat with the agent of the composer as it is now. */
-  const executeTurn = (command: Command, threadId: string, turn: Pick<TurnRequest, "text" | "mode" | "approved">) => {
-    const agentName = harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness;
-    const models = modelsByProfile[selectedHarness];
-    return runTurn(
-      command,
-      threadId,
-      composerAgent,
-      { ...turn, agreePlanFirst, agentLang, manuscriptLang, agentName, models },
-      {
-        registry,
-        chats,
-        showTurns,
-        t,
-        loadModels: handleLoadModels,
-        refreshResults: refreshProjectState,
-        refreshInbox,
-      },
-    );
-  };
-
-  /** Runs a turn in the chat that is shown, or in a new one if there is none. */
-  const runShownChat = (text: string, turnMode: ComposerMode, clearDraft: boolean) =>
-    dispatch(async command => {
-      if (!text.trim()) return;
-      const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
-      const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
-      if (clearDraft) setPrompt("");
-      await executeTurn(command, threadId, { text, mode: turnMode });
-    });
-
-  const handleSendTurn = () => runShownChat(prompt, mode, true);
-
-  const handleRetryTurn = (retryCtx: NonNullable<WorkbenchItem["retryContext"]>) =>
-    runShownChat(retryCtx.prompt, retryCtx.mode as ComposerMode, false);
-
-  const handleCancelTurn = async () => {
-    const sessionId = resolveActiveThreadSessionId();
-    if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
-  };
-
-  /** The user has clicked Approve: from now on it does not matter what is open. */
-  const handleApprovePlan = (planId: string) => {
-    const approve = async (command: Command) => {
-      const { projectId } = command;
-      const card = chatOfPlan(projectId, planId)?.items.find(it => it.plan?.planId === planId);
-      if (!card) return;
-      await approvePlan(command, registry, card.plan, composerAgent, {
-        show: change =>
-          chats.changePlanCard(projectId, planId, (shown, plan) => ({ ...shown, plan: { ...plan, ...change } })),
-        run: approved =>
-          executeTurn(command, card.plan.threadId, {
-            text: approved.taskPrompt || card.retryContext?.prompt || `Execute approved plan: ${approved.title}`,
-            mode: "research",
-            approved,
-          }),
-      });
-    };
-    void dispatch(approve, {
-      error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
-    });
-  };
-
-  /** A message for the turn that is running in the chat that is shown. */
-  const handleFollowUp = (how: "queue" | "steer") => {
-    const sessionId = resolveActiveThreadSessionId();
-    const text = prompt.trim();
-    if (!sessionId || !text) return;
-    void dispatch(({ client, projectId }) => {
-      useAppStore.getState().pushPromptHistory(projectId, text);
-      setPrompt("");
-      const message = { sessionId, prompt: text, mode, agentLang, manuscriptLang };
-      return sendFollowUp(client, how, projectId, message);
-    });
-  };
+  const turns = turnCommands(
+    {
+      dispatch,
+      registry,
+      chats,
+      showTurns,
+      t,
+      loadModels: handleLoadModels,
+      refreshResults: refreshProjectState,
+      refreshInbox,
+    },
+    {
+      agent: { profileId: selectedHarness, model: modelPin, permissionMode },
+      agentName: harnesses.find(h => h.id === selectedHarness)?.name ?? selectedHarness,
+      models: modelsByProfile[selectedHarness],
+      prompt,
+      clearPrompt: () => setPrompt(""),
+      mode,
+      agreePlanFirst,
+      agentLang,
+      manuscriptLang,
+    },
+  );
 
   /** Shows an attempt of `projectId`, unless another project is open by now. */
   const handleLoadEvidence = async (
@@ -2454,41 +2388,15 @@ function AppInner() {
                     setThreadSearchOpen(false);
                     setThreadSearchQuery("");
                   }}
-                  onSendTurn={() => {
-                    const pid = openProjectId();
-                    if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
-                    void handleSendTurn();
-                  }}
-                  onQueueTurn={() => handleFollowUp("queue")}
-                  onSteerTurn={() => handleFollowUp("steer")}
-                  onCancelTurn={() => void handleCancelTurn()}
-                  onRetryTurn={ctx => void handleRetryTurn(ctx)}
+                  onSendTurn={() => void turns.send()}
+                  onQueueTurn={() => void turns.followUp("queue")}
+                  onSteerTurn={() => void turns.followUp("steer")}
+                  onCancelTurn={() => void turns.cancel()}
+                  onRetryTurn={ctx => void turns.retry(ctx)}
                   onSwitchModel={() => setOpenModelPickerSeq(s => s + 1)}
-                  onApprovePlan={handleApprovePlan}
-                  onRejectPlan={planId =>
-                    void dispatch(async ({ projectId, send }) => {
-                      if (!chatOfPlan(projectId, planId)) return;
-                      const updated = await send("harness.plan.reject", { planId });
-                      chats.changePlanCard(projectId, planId, card => ({ ...card, plan: updated }));
-                      void refreshInbox();
-                    })
-                  }
-                  onRevisePlan={(planId, steps, summary) =>
-                    void dispatch(async ({ projectId, send }) => {
-                      if (!chatOfPlan(projectId, planId)) return;
-                      const updated = await send("harness.plan.revise", {
-                        planId,
-                        steps,
-                        ...(summary ? { summary } : {}),
-                      });
-                      chats.changePlanCard(projectId, planId, card => ({
-                        ...card,
-                        title: updated.title,
-                        plan: updated,
-                      }));
-                      void refreshInbox();
-                    })
-                  }
+                  onApprovePlan={planId => void turns.approvePlan(planId)}
+                  onRejectPlan={planId => void turns.rejectPlan(planId)}
+                  onRevisePlan={(planId, steps, summary) => void turns.revisePlan(planId, steps, summary)}
                   onQuickOscillator={() => void handleOpenOscillatorSample()}
                   onQuickChecks={() => void handleRunChecks()}
                   onQuickCrossReview={() => void handleOpenCrossReviewModal()}

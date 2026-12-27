@@ -1,0 +1,234 @@
+import { beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { turnCommands, type ComposerState } from "../apps/web/src/lib/turnCommands.ts";
+import { sessionKeyOf, type TurnAgent } from "../apps/web/src/lib/turns.ts";
+import {
+  app,
+  chat,
+  chatsOf,
+  data,
+  fakeHost,
+  itemsOf,
+  openTwoProjects,
+  runningTurn,
+  settled,
+  text,
+} from "./web-command-fixture.ts";
+
+// What the user does with turns (R4, #64). Every command acts on the chat that was shown at the click.
+
+const CHAT = "chat of A";
+const agent: TurnAgent = { profileId: "codex", model: "m1", permissionMode: "supervised" };
+const languages = { agentLang: "en", manuscriptLang: "ru" } as const;
+
+beforeEach(openTwoProjects);
+
+function composer(more: Partial<ComposerState> = {}) {
+  const host = fakeHost();
+  const { registry, chats, showTurns } = chatsOf(host);
+  const calls: string[] = [];
+  const commands = turnCommands(
+    {
+      dispatch: host.dispatch,
+      registry,
+      chats,
+      showTurns,
+      t: text,
+      loadModels: () => {},
+      refreshResults: async () => {},
+      refreshInbox: async () => void calls.push("inbox"),
+    },
+    {
+      agent,
+      agentName: "Codex",
+      prompt: " Do it ",
+      clearPrompt: () => void calls.push("clear"),
+      mode: "plan",
+      agreePlanFirst: false,
+      ...languages,
+      ...more,
+    },
+  );
+  /** The requests so far, without those that save a chat. */
+  const requests = async () => {
+    await settled();
+    return host.sent.filter(r => r.method !== "thread.update");
+  };
+  return { ...host, registry, chats, calls, commands, requests };
+}
+
+test("a message goes to the chat that is shown, is remembered, and empties the composer", async () => {
+  app().setActiveThreadId("A", "other");
+  const w = composer();
+  void w.commands.send();
+  data().openProject("B");
+  const [started] = await w.requests();
+  assert.deepEqual([started.method, started.meta], ["harness.session.start", { projectId: "A" }]);
+  assert.deepEqual([itemsOf("A", "other")?.length, itemsOf("A", CHAT)?.length], [2, 0]);
+  assert.deepEqual([app().getSlice("A").promptHistory, w.calls], [["Do it"], ["clear"]]);
+  started.ok({ sessionId: "s" });
+  const turn = (await w.requests())[1];
+  assert.deepEqual([turn.params.threadId, turn.params.prompt, turn.params.mode], ["other", "Do it", "plan"]);
+});
+
+test("without a chat a message gets a new one, and the composer keeps the text until that is there", async () => {
+  app().setProjectThreads("A", []);
+  const w = composer();
+  void w.commands.send();
+  const [created] = await w.requests();
+  assert.deepEqual([created.method, created.params, w.calls], ["thread.create", { title: "threads.new" }, []]);
+  created.ok(chat("new"));
+  await settled();
+  assert.deepEqual([itemsOf("A", "new")?.length, w.calls], [2, ["clear"]]);
+});
+
+test("if no chat can be made, the text stays in the composer", async () => {
+  app().setProjectThreads("A", []);
+  const w = composer();
+  const done = w.commands.send();
+  (await w.requests())[0].fail(new Error("no"));
+  await done;
+  assert.deepEqual([w.calls, w.errors], [[], [["no", "A"]]]);
+});
+
+test("an empty message does nothing", async () => {
+  const w = composer({ prompt: "  " });
+  await w.commands.send();
+  await w.commands.followUp("queue");
+  assert.deepEqual([w.sent, w.calls, app().getSlice("A").promptHistory], [[], [], []]);
+});
+
+test("a turn is tried again with its own text and mode, and the draft stays", async () => {
+  const w = composer();
+  void w.commands.retry({ prompt: "Again", mode: "review" });
+  (await w.requests())[0].ok({ sessionId: "s" });
+  const { params } = (await w.requests())[1];
+  assert.deepEqual([params.prompt, params.mode, w.calls], ["Again", "review", []]);
+  assert.deepEqual(app().getSlice("A").promptHistory, []);
+});
+
+test("the running turn of the chat is stopped, also if the composer shows another agent", async () => {
+  const w = composer({ agent: { ...agent, profileId: "kimi" } });
+  w.registry.setSession(sessionKeyOf("A", CHAT, { ...agent, profileId: "kimi" }), "of kimi");
+  w.registry.setActiveTurn(runningTurn("A", CHAT, { sessionId: "of codex" }));
+  void w.commands.cancel();
+  const [{ method, params, meta, fail }] = await w.requests();
+  assert.deepEqual([method, params, meta], ["harness.turn.cancel", { sessionId: "of codex" }, { projectId: "A" }]);
+  fail(new Error("gone"));
+  await settled();
+  assert.deepEqual(w.errors, []);
+});
+
+test("without a running turn the session of the composer's agent is meant, and without one nothing is sent", async () => {
+  const w = composer();
+  await w.commands.cancel();
+  assert.deepEqual(w.sent, []);
+  w.registry.setSession(sessionKeyOf("A", CHAT, agent), "s");
+  void w.commands.cancel();
+  assert.deepEqual((await w.requests())[0].params, { sessionId: "s" });
+  app().setActiveThreadId("A", null);
+  await w.commands.cancel();
+  data().leaveProject();
+  await w.commands.cancel();
+  assert.equal(w.sent.length, 1);
+});
+
+for (const how of ["queue", "steer"] as const) {
+  test(`a message to ${how} goes to the running turn, and empties the composer`, async () => {
+    const w = composer();
+    await w.commands.followUp(how);
+    assert.deepEqual([w.sent, w.calls], [[], []], "no session");
+    w.registry.setActiveTurn(runningTurn("A", CHAT));
+    void w.commands.followUp(how);
+    const [{ method, params, meta }] = await w.requests();
+    assert.deepEqual([method, meta], [`harness.turn.${how}`, { projectId: "A" }]);
+    assert.deepEqual(params, { sessionId: "s", prompt: "Do it", mode: "plan", ...languages });
+    assert.deepEqual([w.calls, app().getSlice("A").promptHistory], [["clear"], ["Do it"]]);
+  });
+}
+
+const plan = { planId: "p", projectId: "A", threadId: CHAT, sessionId: "s", status: "pending", title: "Steps" };
+const withPlan = (more: object = {}) =>
+  app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", kind: "plan", title: "Steps", plan, ...more }])], CHAT);
+const planCard = () => itemsOf("A", CHAT)?.find(it => it.kind === "plan");
+
+test("a plan that is rejected or revised changes its card, also if another project is open by then", async () => {
+  withPlan();
+  const w = composer();
+  const steps = [{ id: "1", description: "First" }];
+  void w.commands.revisePlan("p", steps, "Shorter");
+  data().openProject("B");
+  const [revised] = await w.requests();
+  assert.deepEqual([revised.method, revised.meta], ["harness.plan.revise", { projectId: "A" }]);
+  assert.deepEqual(revised.params, { planId: "p", steps, summary: "Shorter" });
+  revised.ok({ ...plan, title: "New steps", revision: 2 });
+  await settled();
+  assert.deepEqual([planCard()?.title, planCard()?.plan?.revision, w.calls], ["New steps", 2, ["inbox"]]);
+  data().openProject("A");
+  void w.commands.rejectPlan("p");
+  const rejected = (await w.requests())[1];
+  assert.deepEqual([rejected.method, rejected.params], ["harness.plan.reject", { planId: "p" }]);
+  rejected.ok({ ...plan, status: "rejected" });
+  await settled();
+  assert.deepEqual([planCard()?.plan?.status, w.calls], ["rejected", ["inbox", "inbox"]]);
+});
+
+test("a plan that no chat of the open project has is left alone", async () => {
+  const w = composer();
+  await Promise.all([
+    w.commands.approvePlan("p"),
+    w.commands.rejectPlan("p"),
+    w.commands.revisePlan("p", [], undefined),
+  ]);
+  assert.deepEqual([w.sent, w.errors], [[], []]);
+});
+
+for (const [from, approved, retryContext, prompt] of [
+  ["its task", { taskPrompt: "The task" }, { prompt: "Asked" }, "The task"],
+  ["the message that asked for it", {}, { prompt: "Asked" }, "Asked"],
+  ["its title", {}, undefined, "Execute approved plan: Steps"],
+] as const) {
+  test(`an approved plan runs in its chat with ${from}`, async () => {
+    withPlan({ retryContext });
+    const w = composer({ prompt: "a draft" });
+    void w.commands.approvePlan("p");
+    app().setActiveThreadId("A", "other");
+    data().openProject("B");
+    const answer = async (method: string, result: object) => {
+      const request = (await w.requests()).at(-1)!;
+      assert.equal(request.method, method);
+      request.ok(result);
+      return request;
+    };
+    const { profileId, model, permissionMode } = agent;
+    const session = { sessionId: "s", profileId, model, permissionMode, live: true };
+    await answer("harness.session.list", { sessions: [session] });
+    await answer("harness.plan.approve", {
+      ...plan,
+      status: "approved",
+      approvalScope: { sessionId: "s" },
+      ...approved,
+    });
+    const turn = await answer("harness.turn.send", { outcome: "completed" });
+    assert.deepEqual([turn.params.prompt, turn.params.mode, turn.params.threadId], [prompt, "research", CHAT]);
+    assert.equal(planCard()?.plan?.status, "executing");
+    await answer("harness.plan.list", { plans: [{ ...plan, status: "completed" }] });
+    await settled();
+    assert.deepEqual([planCard()?.plan?.status, w.calls], ["completed", ["inbox"]]);
+  });
+}
+
+test("a plan of another agent is refused with a text that says why, and another error with its own", async () => {
+  withPlan();
+  const w = composer();
+  const refused = w.commands.approvePlan("p");
+  (await w.requests())[0].ok({ sessions: [] });
+  await refused;
+  const failed = w.commands.approvePlan("p");
+  (await w.requests())[1].fail(new Error("no answer"));
+  await failed;
+  assert.deepEqual(w.errors, [
+    ["plan.sessionConflict", "A"],
+    ["no answer", "A"],
+  ]);
+});
