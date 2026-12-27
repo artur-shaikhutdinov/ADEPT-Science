@@ -4,8 +4,8 @@
  *
  * A module exports one function. It takes the part of the host that its family uses, as a type that names each part, and
  * returns the handlers by method name: `mapped` for the methods of the RPC method map (R2, #62), `unmapped` for those
- * that still take untyped params. When a method gets its schema, its handler moves from `unmapped` to `mapped`. A family
- * whose methods are told apart behind their prefix also returns `rules`.
+ * that still take untyped params. When a method gets its schema, its handler moves from `unmapped` to `mapped`. Only
+ * `hostMethods` in `host.ts` is still unmapped.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -117,26 +117,6 @@ export function mergeUnmapped(...families: UnmappedHandlers[]): UnmappedHandlers
     }
   }
   return all;
-}
-
-/**
- * Takes every method for which `matches` is true, also one that does not exist: the code behind a prefix has its own error
- * for an unknown name. Rules may overlap, and the params may decide between them, so their order counts.
- */
-export type UnmappedRule = {
-  matches: (method: string, p: RpcParams) => boolean;
-  handler: (call: UnmappedCall) => unknown;
-};
-
-/** The handler of a method that is not in the map: the one with exactly this name, or that of the first rule that matches. */
-export function findUnmapped(
-  handlers: UnmappedHandlers,
-  rules: readonly UnmappedRule[],
-  method: string,
-  p: RpcParams,
-): UnmappedHandlers[string] | undefined {
-  if (Object.hasOwn(handlers, method)) return handlers[method];
-  return rules.find(rule => rule.matches(method, p))?.handler;
 }
 
 /**

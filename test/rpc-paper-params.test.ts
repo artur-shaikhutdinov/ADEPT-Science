@@ -37,10 +37,10 @@ const { Zotero } = await import("../apps/server/src/zotero.ts");
 type Outcome = [label: string, params: unknown, expected: unknown];
 const refused = "INVALID_REQUEST";
 const conflict = "REVIEW_CONFLICT";
-/** What a method answers for params that are no object. */
-const noObject = (expected: unknown): Outcome[] => [
-  ["params that are a text", "x", expected],
-  ["params that are a list", [], expected],
+/** Every method refuses params that are no object. */
+const noObject: Outcome[] = [
+  ["params that are a text", "x", refused],
+  ["params that are a list", [], refused],
 ];
 
 let requests = 0;
@@ -134,13 +134,13 @@ const but =
 const ofRevision = (make: () => Promise<object>): Outcome[] => [
   ["another revision", but(make, { expectedRevision: 99 }), conflict],
   ["another base digest", but(make, { baseDigest: "0".repeat(64) }), conflict],
-  ["no revision", but(make, { expectedRevision: undefined }), conflict],
-  ["a revision as text", but(make, { expectedRevision: "1" }), conflict],
-  ["no base digest", but(make, { baseDigest: undefined }), conflict],
+  ["no revision", but(make, { expectedRevision: undefined }), refused],
+  ["a revision as text", but(make, { expectedRevision: "1" }), refused],
+  ["no base digest", but(make, { baseDigest: undefined }), refused],
   ["an unknown document", but(make, { manuscriptId: "none" }), conflict],
-  ["a document ID that is a number", but(make, { manuscriptId: 5 }), "SERVICE_ERROR"],
-  ["a document ID with a slash", but(make, { manuscriptId: "a/b" }), "SERVICE_ERROR"],
-  ...noObject("SERVICE_ERROR"),
+  ["a document ID that is a number", but(make, { manuscriptId: 5 }), refused],
+  ["a document ID with a slash", but(make, { manuscriptId: "a/b" }), refused],
+  ...noObject,
 ];
 
 test("citation.create, .import.apply, .update, .confirmReading: which source gets into the library", async t => {
@@ -174,7 +174,7 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
     ["an unknown field of the source", create({}, { publisher: "P" }), refused],
     ["the DOI of another source", create({}, { doi: "https://doi.org/10.0000/S" }), conflict],
     ["an unknown field", create({ note: "read it" }), refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   const revision = (c: { revision: number }) => c.revision;
   await check(ws, "citation.create", rows, revision);
@@ -211,7 +211,7 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
       ["an unknown source", next({ citationId: "none" }), conflict],
       ["no source", next({ source: undefined }), refused],
       ["an unknown field", next({ locator: "p. 6" }), refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     c => (head = c.revision),
   );
@@ -231,7 +231,7 @@ test("citation.create, .import.apply, .update, .confirmReading: which source get
       ["an unknown source", reading({ citationId: "none" }), conflict],
       // It would not be saved.
       ["the source too", reading({ locator: "p. 8", source: { ...SOURCE, title: "Other" } }), refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     c => ((head = c.revision), c.read),
   );
@@ -245,7 +245,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
     ["no source", {}, refused],
     ["a source that is a number", { citationId: 5 }, refused],
     ["a source ID with a slash", { citationId: "a/b" }, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   const id: Outcome[] = [
     ["the ID", { citationId: "s" }, 2],
@@ -278,7 +278,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
         ["a long search", { search: "x".repeat(513), limit: 1 }, refused],
         ["a search that is null, with a limit", { search: null, limit: 1 }, refused],
         ["an unknown field", { limit: 1, serch: "none" }, refused],
-        ...noObject(refused),
+        ...noObject,
       ],
       show,
     );
@@ -287,11 +287,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
   await check(
     ws,
     "citation.exportBibTeX",
-    [
-      ["nothing", {}, 1],
-      ["a selection, which the export does not have", { search: "none" }, refused],
-      ...noObject(refused),
-    ],
+    [["nothing", {}, 1], ["a selection, which the export does not have", { search: "none" }, refused], ...noObject],
     text => text.match(/^@/gm).length,
   );
   await check(
@@ -303,7 +299,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
       ["no text", {}, refused],
       ["a list of texts", { text: ["@article{x, title={T}}"] }, refused],
       ["more than 4 000 000 characters", { text: " ".repeat(4_000_001) }, refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     list => list.map((c: { citeKey: string }) => c.citeKey),
   );
@@ -317,7 +313,7 @@ test("citation.get, .history, .list, .exportBibTeX, .import.preview and library.
     ["an old revision", { citationId: "s", expectedRevision: 1, provider: "arXiv" }, refused],
     // It has no arXiv ID, so nothing is asked.
     ["a source without this identifier", { citationId: "s", expectedRevision: 2, provider: "arXiv" }, "SERVICE_ERROR"],
-    ...noObject(refused),
+    ...noObject,
   ]);
 });
 
@@ -340,7 +336,7 @@ test("library.attachment.*: which PDF", async t => {
       ["no source", { ...input, citationId: undefined }, refused],
       ["an unknown source", { ...input, citationId: "none" }, refused],
       ["an unknown field", { ...input, title: "The PDF" }, refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     record => record.citationId,
   );
@@ -358,7 +354,7 @@ test("library.attachment.*: which PDF", async t => {
       ["an unknown source", { citationId: "none" }, 0],
       ["no source", {}, refused],
       ["a source that is a number", { citationId: 5 }, refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     list => list.length,
   );
@@ -372,7 +368,7 @@ test("library.attachment.*: which PDF", async t => {
       ["a start as text", { citationId: "s", start: "0" }, refused],
       ["a negative start", { citationId: "s", start: -1 }, refused],
       ["no source", {}, refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     page => page.next,
   );
@@ -384,7 +380,7 @@ test("library.attachment.*: which PDF", async t => {
     ["no digest", { attachmentId }, refused],
     ["no attachment", { pdfDigest }, refused],
     ["nothing", {}, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   await check(
     ws,
@@ -418,14 +414,14 @@ test("graph.branch.create, graph.deadEnd.record and graph.epistemic.*: the resea
     ["what the window sends", node(from), "Node"],
     ["a node that is not there", node("none"), refused],
     ["no node", node(from, { from: undefined }), refused],
-    ["a node ID with a space", node(from, { nodeId: "a b" }), "SERVICE_ERROR"],
-    ["no node ID", node(from, { nodeId: undefined }), "SERVICE_ERROR"],
-    ["an empty title", node(from, { title: "" }), "SERVICE_ERROR"],
-    ["a title that is a number", node(from, { title: 5 }), "SERVICE_ERROR"],
-    ["an empty reason", node(from, { reason: " " }), "SERVICE_ERROR"],
-    ["no reason", node(from, { reason: undefined }), "SERVICE_ERROR"],
-    ["an unknown field", node(from, { label: "More" }), "Node"],
-    ...noObject("SERVICE_ERROR"),
+    ["a node ID with a space", node(from, { nodeId: "a b" }), refused],
+    ["no node ID", node(from, { nodeId: undefined }), refused],
+    ["an empty title", node(from, { title: "" }), refused],
+    ["a title that is a number", node(from, { title: 5 }), refused],
+    ["an empty reason", node(from, { reason: " " }), refused],
+    ["no reason", node(from, { reason: undefined }), refused],
+    ["an unknown field", node(from, { label: "More" }), refused],
+    ...noObject,
   ];
   await check(ws, "graph.deadEnd.record", branch("ep:h:1"), n => n.title);
   await check(ws, "graph.branch.create", branch("paper:dead_end:n1:1"), n => n.title);
@@ -450,25 +446,21 @@ test("graph.branch.create, graph.deadEnd.record and graph.epistemic.*: the resea
       ],
       ["fields that are null", record({ expectedRevision: null, data: null, edges: null }), "claim"],
       ["another revision", record({ expectedRevision: 1 }), conflict],
-      ["a revision as text", record({ expectedRevision: "0" }), conflict],
+      ["a revision as text", record({ expectedRevision: "0" }), refused],
       ["a fragment", record({ kind: "manuscript_fragment" }), refused],
-      ["an unknown kind", record({ kind: "idea" }), "SERVICE_ERROR"],
-      ["no kind", record({ kind: undefined }), "SERVICE_ERROR"],
-      ["no label", record({ label: undefined }), "SERVICE_ERROR"],
-      ["an empty label", record({ label: " " }), "SERVICE_ERROR"],
+      ["an unknown kind", record({ kind: "idea" }), refused],
+      ["no kind", record({ kind: undefined }), refused],
+      ["no label", record({ label: undefined }), refused],
+      ["an empty label", record({ label: " " }), refused],
       ["a node ID with a colon", record({ nodeId: "a:b" }), refused],
       ["no node ID", record({ nodeId: undefined }), refused],
       ["an edge to a node that is not there", record({ edges: [{ targetId: "none", kind: "supports" }] }), refused],
-      ["an edge of another kind", record({ edges: [{ targetId: "ep:h:1", kind: "verifies" }] }), "SERVICE_ERROR"],
-      [
-        "an edge with a field more",
-        record({ edges: [{ targetId: "ep:h:1", kind: "cites", why: "" }] }),
-        "SERVICE_ERROR",
-      ],
-      ["data that is a text", record({ data: "ab" }), "claim"],
-      ["data that is a list", record({ data: ["ab"] }), "claim"],
-      ["a misspelled field", record({ edge: [{ targetId: "ep:h:1", kind: "supports" }] }), "claim"],
-      ...noObject(refused),
+      ["an edge of another kind", record({ edges: [{ targetId: "ep:h:1", kind: "verifies" }] }), refused],
+      ["an edge with a field more", record({ edges: [{ targetId: "ep:h:1", kind: "cites", why: "" }] }), refused],
+      ["data that is a text", record({ data: "ab" }), refused],
+      ["data that is a list", record({ data: ["ab"] }), refused],
+      ["a misspelled field", record({ edge: [{ targetId: "ep:h:1", kind: "supports" }] }), refused],
+      ...noObject,
     ],
     n => n.kind,
   );
@@ -488,10 +480,10 @@ test("graph.branch.create, graph.deadEnd.record and graph.epistemic.*: the resea
       ["filters that are null", { kind: null, bindingId: null, freshness: null }, total],
       ["a freshness", { freshness: "stale" }, 1],
       ["a binding", { bindingId: "none" }, 0],
-      ["a kind that is a number", { kind: 5 }, 0],
-      ["a misspelled filter", { kinds: "hypothesis" }, total],
-      ["the ID of a document", { manuscriptId: "none" }, total],
-      ...noObject(total),
+      ["a kind that is a number", { kind: 5 }, refused],
+      ["a misspelled filter", { kinds: "hypothesis" }, refused],
+      ["the ID of a document", { manuscriptId: "none" }, refused],
+      ...noObject,
     ],
     list => list.length,
   );
@@ -503,7 +495,7 @@ test("graph.branch.create, graph.deadEnd.record and graph.epistemic.*: the resea
     ["a node that is a number", { nodeId: 5 }, refused],
     ["a node ID with a space", { nodeId: "a b" }, refused],
     ["an unknown revision", { nodeId: "ep:none:1" }, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   await check(
     ws,
@@ -539,20 +531,20 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
       ["the example in the README", bind({ template: "T = {{result}}" }), "T = 3 s"],
       ["fields that are null", bind({ template: null, label: null, expectedRevision: null }), "3 s"],
       ["a historical one", bind({ attemptId: "R1", historical: true }), "2 s"],
-      ["a historical one as text", bind({ attemptId: "R1", historical: "true" }), "CANDIDATE_INELIGIBLE"],
+      ["a historical one as text", bind({ attemptId: "R1", historical: "true" }), refused],
       ["the older result", bind({ attemptId: "R1" }), "CANDIDATE_INELIGIBLE"],
       ["a template without a place", bind({ template: "T" }), refused],
       ["a template that is a number", bind({ template: 5 }), refused],
-      ["a label that is a number", bind({ label: 5 }), "3 s"],
+      ["a label that is a number", bind({ label: 5 }), refused],
       ["another revision", bind({ expectedRevision: 1 }), conflict],
-      ["a revision as text", bind({ expectedRevision: "0" }), conflict],
+      ["a revision as text", bind({ expectedRevision: "0" }), refused],
       ["an unknown result", bind({ attemptId: "none" }), refused],
       ["no result", bind({ attemptId: undefined }), refused],
       ["no fragment ID", bind({ fragmentId: undefined }), refused],
       ["a fragment ID with a space", bind({ fragmentId: "a b" }), refused],
-      ["a misspelled field", bind({ templates: "T = {{result}}" }), "3 s"],
-      ["a binding, as a document has it", bind({ binding: { key: "T" } }), "3 s"],
-      ...noObject(refused),
+      ["a misspelled field", bind({ templates: "T = {{result}}" }), refused],
+      ["a binding, as a document has it", bind({ binding: { key: "T" } }), refused],
+      ...noObject,
     ],
     text,
   );
@@ -560,7 +552,7 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
     ["the ID", { fragmentId: "f1" }, show],
     ["no fragment", {}, refused],
     ["a fragment that is a number", { fragmentId: 1 }, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   await check(
     ws,
@@ -580,9 +572,9 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
     "manuscript.list",
     [
       ["nothing", {}, length],
-      ["the ID of a document", { manuscriptId: "none" }, conflict],
-      ["an unknown field", { kind: "x" }, length],
-      ...noObject(length),
+      ["the ID of a document", { manuscriptId: "none" }, refused],
+      ["an unknown field", { kind: "x" }, refused],
+      ...noObject,
     ],
     list => list.length,
   );
@@ -598,10 +590,10 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
   const decisions = (make: () => Promise<object>): Outcome[] => [
     ["another revision", but(make, { expectedRevision: 9 }), conflict],
     ["no revision", but(make, { expectedRevision: undefined }), conflict],
-    ["a revision as text", but(make, { expectedRevision: "1" }), conflict],
+    ["a revision as text", but(make, { expectedRevision: "1" }), refused],
     ["an unknown fragment", but(make, { fragmentId: "none", expectedRevision: 0 }), refused],
     ["no fragment", but(make, { fragmentId: undefined }), refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   const plain = () => older();
   const offered = () => older(true);
@@ -613,8 +605,8 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
       ["another template and label", but(plain, { template: "= {{result}}", label: "L" }), "= 3 s"],
       ["fields that are null", but(plain, { template: null, artifactId: null, label: null }), "3 s"],
       ["an unknown artifact", but(plain, { artifactId: "none" }), refused],
-      ["a misspelled template", but(plain, { templat: "= {{result}}" }), "3 s"],
-      ["the keys of a document", but(plain, { keys: ["T"] }), "3 s"],
+      ["a misspelled template", but(plain, { templat: "= {{result}}" }), refused],
+      ["the keys of a document", but(plain, { keys: ["T"] }), refused],
       ...decisions(plain),
     ],
     f => f.data.proposal.text,
@@ -625,7 +617,7 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
     [
       ["the README", offered, "3 s"],
       ["no proposal", plain, conflict],
-      ["another template, which the proposal has already", but(offered, { template: "= {{result}}" }), "3 s"],
+      ["another template, which the proposal has already", but(offered, { template: "= {{result}}" }), refused],
       ...decisions(offered),
     ],
     text,
@@ -637,7 +629,7 @@ test("the fragments of the CLI: manuscript.bind, .get, .history, .list and the d
     [
       ["the README", plain, "2 s"],
       ["another template and label", but(plain, { template: "was {{result}}", label: "L" }), "was 2 s"],
-      ["a reason, which only a document keeps", but(plain, { reason: "Old" }), "2 s"],
+      ["a reason, which only a document keeps", but(plain, { reason: "Old" }), refused],
       ...decisions(plain),
     ],
     text,
@@ -664,33 +656,33 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
       ["all fields", create({}, { authors: "A", template: "ieee", language: "en" }), "Study"],
       ["the document again", create({ manuscriptId: "d1" }), conflict],
       ["another revision", create({ expectedRevision: 1 }), conflict],
-      ["no revision", create({ expectedRevision: undefined }), conflict],
-      ["no document ID", create({ manuscriptId: undefined }), "SERVICE_ERROR"],
-      ["no document", create({ document: undefined }), "SERVICE_ERROR"],
-      ["an empty title", create({}, { title: " " }), "SERVICE_ERROR"],
-      ["no text", create({}, { text: undefined }), "SERVICE_ERROR"],
-      ["an unknown template", create({}, { template: "nature" }), "SERVICE_ERROR"],
-      ["an unknown language", create({}, { language: "de" }), "SERVICE_ERROR"],
-      ["an unknown field of the document", create({}, { abstract: "A" }), "SERVICE_ERROR"],
-      ["an unknown field", create({ title: "Other" }), "Study"],
-      ...noObject("SERVICE_ERROR"),
+      ["no revision", create({ expectedRevision: undefined }), refused],
+      ["no document ID", create({ manuscriptId: undefined }), refused],
+      ["no document", create({ document: undefined }), refused],
+      ["an empty title", create({}, { title: " " }), refused],
+      ["no text", create({}, { text: undefined }), refused],
+      ["an unknown template", create({}, { template: "nature" }), refused],
+      ["an unknown language", create({}, { language: "de" }), refused],
+      ["an unknown field of the document", create({}, { abstract: "A" }), refused],
+      ["an unknown field", create({ title: "Other" }), refused],
+      ...noObject,
     ],
     d => d.title,
   );
   await check(
     ws,
     "manuscript.document.list",
-    [["nothing", {}, true], ["the ID of a document", { manuscriptId: "d1" }, true], ...noObject(true)],
+    [["nothing", {}, true], ["the ID of a document", { manuscriptId: "d1" }, true], ...noObject],
     list => list.length > 2,
   );
   const reads = (show: unknown): Outcome[] => [
     ["the ID", { manuscriptId: "d1" }, show],
     ["the revision too", () => at("d1"), show],
-    ["no document", {}, "SERVICE_ERROR"],
+    ["no document", {}, refused],
     ["an unknown document", { manuscriptId: "none" }, conflict],
-    ["a document ID that is a number", { manuscriptId: 5 }, "SERVICE_ERROR"],
-    ["an empty document ID", { manuscriptId: "" }, "SERVICE_ERROR"],
-    ...noObject("SERVICE_ERROR"),
+    ["a document ID that is a number", { manuscriptId: 5 }, refused],
+    ["an empty document ID", { manuscriptId: "" }, refused],
+    ...noObject,
   ];
   for (const method of ["document.get", "validate", "binding.list"])
     await check(ws, `manuscript.${method}`, reads("Study"), d => d.title);
@@ -707,9 +699,9 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
   const change = [
     ["the document of the window", but(made, { document }), "Changed"],
     ["the smallest document", but(made, { document: { title: "Changed", text: "" } }), "Changed"],
-    ["no document", made, "SERVICE_ERROR"],
-    ["an unknown field of the document", but(made, { document: { ...document, revision: 1 } }), "SERVICE_ERROR"],
-    ["an unknown field", but(made, { document, title: "Other" }), "Changed"],
+    ["no document", made, refused],
+    ["an unknown field of the document", but(made, { document: { ...document, revision: 1 } }), refused],
+    ["an unknown field", but(made, { document, title: "Other" }), refused],
     ...ofRevision(but(made, { document })),
   ] satisfies Outcome[];
   await check(ws, "manuscript.document.update", change, d => d.title);
@@ -720,7 +712,7 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
       ...change,
       ["no draft expected", but(made, { document, expectedDraft: null }), "Changed"],
       ["a draft that is not there", but(made, { document, expectedDraft: "0".repeat(64) }), conflict],
-      ["a draft that is a number", but(made, { document, expectedDraft: 0 }), conflict],
+      ["a draft that is a number", but(made, { document, expectedDraft: 0 }), refused],
     ],
     d => d.title,
   );
@@ -733,7 +725,7 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
       `manuscript.document.${method}`,
       [
         ["what the window sends", made, archived],
-        ["an unknown field", but(made, { title: "Other" }), archived],
+        ["an unknown field", but(made, { title: "Other" }), refused],
         ...ofRevision(made),
       ],
       d => d.archived,
@@ -748,10 +740,10 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
     [
       ["what the window sends", copy(), "Copy"],
       ["the ID of another document", copy({ newId: "d1" }), conflict],
-      ["no new ID", copy({ newId: undefined }), "SERVICE_ERROR"],
-      ["no title", copy({ title: undefined }), "SERVICE_ERROR"],
-      ["an empty title", copy({ title: " " }), "SERVICE_ERROR"],
-      ["an unknown field", copy({ document }), "Copy"],
+      ["no new ID", copy({ newId: undefined }), refused],
+      ["no title", copy({ title: undefined }), refused],
+      ["an empty title", copy({ title: " " }), refused],
+      ["an unknown field", copy({ document }), refused],
       ...ofRevision(copy()),
     ],
     d => d.title,
@@ -764,8 +756,8 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
       ["the ID", { manuscriptId: "d1" }, 1],
       ["what the window sends", () => at("d1"), 1],
       ["an unknown document", { manuscriptId: "none" }, 0],
-      ["no document", {}, "SERVICE_ERROR"],
-      ...noObject("SERVICE_ERROR"),
+      ["no document", {}, refused],
+      ...noObject,
     ],
     list => list.length,
   );
@@ -774,13 +766,13 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
     "manuscript.revision.get",
     [
       ["a revision", { manuscriptId: "d1", revision: 1 }, "Study"],
-      ["a revision as text", { manuscriptId: "d1", revision: "1" }, "Study"],
+      ["a revision as text", { manuscriptId: "d1", revision: "1" }, refused],
       ["a revision that is not there", { manuscriptId: "d1", revision: 2 }, refused],
       ["revision 0", { manuscriptId: "d1", revision: 0 }, refused],
       ["half a revision", { manuscriptId: "d1", revision: 1.5 }, refused],
       ["no revision", { manuscriptId: "d1" }, refused],
-      ["no document", { revision: 1 }, "SERVICE_ERROR"],
-      ...noObject("SERVICE_ERROR"),
+      ["no document", { revision: 1 }, refused],
+      ...noObject,
     ],
     d => d.title,
   );
@@ -791,9 +783,9 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
       ["what the CLI sends", { manuscriptId: "d1", a: 1, b: 1 }, ["Study", "Study"]],
       ["one that is not there", { manuscriptId: "d1", a: 1, b: 2 }, refused],
       ["only one", { manuscriptId: "d1", a: 1 }, refused],
-      ["as text", { manuscriptId: "d1", a: "1", b: "1" }, ["Study", "Study"]],
-      ["no document", { a: 1, b: 1 }, "SERVICE_ERROR"],
-      ...noObject("SERVICE_ERROR"),
+      ["as text", { manuscriptId: "d1", a: "1", b: "1" }, refused],
+      ["no document", { a: 1, b: 1 }, refused],
+      ...noObject,
     ],
     ({ before, after }) => [before.title, after.title],
   );
@@ -802,10 +794,10 @@ test("manuscript.document.*, .validate, .impact, .binding.list and .revision.*: 
     "manuscript.revision.restore",
     [
       ["what the window sends", but(made, { revision: 1 }), 2],
-      ["a revision as text", but(made, { revision: "1" }), 2],
+      ["a revision as text", but(made, { revision: "1" }), refused],
       ["a revision that is not there", but(made, { revision: 5 }), refused],
       ["no revision to restore", made, refused],
-      ["an unknown field", but(made, { revision: 1, document }), 2],
+      ["an unknown field", but(made, { revision: 1, document }), refused],
       ...ofRevision(but(made, { revision: 1 })),
     ],
     d => d.revision,
@@ -824,11 +816,11 @@ test("manuscript.draft.*: a draft is saved, read and given up, also one that an 
       ["what the window sends first", but(made, { text: "a" }), "a"],
       ["an empty text", but(made, { text: "" }), ""],
       ["a draft before it that is not there", but(made, { text: "a", previous: "0".repeat(64) }), conflict],
-      ["a draft before it that is null", but(made, { text: "a", previous: null }), conflict],
-      ["no text", made, "SERVICE_ERROR"],
-      ["a text that is a number", but(made, { text: 5 }), "SERVICE_ERROR"],
-      ["more than 2 000 000 characters", but(made, { text: "x".repeat(2_000_001) }), "SERVICE_ERROR"],
-      ["a misspelled field", but(made, { text: "a", previos: "x" }), "a"],
+      ["a draft before it that is null", but(made, { text: "a", previous: null }), refused],
+      ["no text", made, refused],
+      ["a text that is a number", but(made, { text: 5 }), refused],
+      ["more than 2 000 000 characters", but(made, { text: "x".repeat(2_000_001) }), refused],
+      ["a misspelled field", but(made, { text: "a", previos: "x" }), refused],
       ...ofRevision(but(made, { text: "a" })),
     ],
     d => d.text,
@@ -860,9 +852,9 @@ test("manuscript.draft.*: a draft is saved, read and given up, also one that an 
     [
       ["the ID", { manuscriptId }, "second"],
       ["more", named, "second"],
-      ["no document", {}, "SERVICE_ERROR"],
+      ["no document", {}, refused],
       ["an unknown document", { manuscriptId: "none" }, conflict],
-      ...noObject("SERVICE_ERROR"),
+      ...noObject,
     ],
     d => d.text,
   );
@@ -901,8 +893,8 @@ test("manuscript.draft.*: a draft is saved, read and given up, also one that an 
       ["no draft is there", made, true],
       ["another draft", but(drafted, { previous: "0".repeat(64) }), conflict],
       ["a draft that the client does not name", but(drafted, { previous: undefined }), conflict],
-      ["a draft that is null", but(made, { previous: null }), conflict],
-      ["a misspelled field", but(made, { previos: "x" }), true],
+      ["a draft that is null", but(made, { previous: null }), refused],
+      ["a misspelled field", but(made, { previos: "x" }), refused],
       ...ofRevision(drafted),
     ],
     done => done,
@@ -927,11 +919,11 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
   const binding = { key: "T", attemptId: "R2", artifactId: "T" };
   const bindings = (of: { bindings: { key: string; value: string }[] }) => of.bindings.map(b => `${b.key} ${b.value}`);
   const invalid = (make: () => Promise<object>): Outcome[] => [
-    ["no binding", make, "SERVICE_ERROR"],
+    ["no binding", make, refused],
     ["an unknown result", but(make, { binding: { ...binding, attemptId: "none" } }), refused],
-    ["a binding without a key", but(make, { binding: { ...binding, key: undefined } }), "SERVICE_ERROR"],
-    ["digits as text", but(make, { binding: { ...binding, digits: "2" } }), "SERVICE_ERROR"],
-    ["an unknown field of the binding", but(make, { binding: { ...binding, value: "9 s" } }), "SERVICE_ERROR"],
+    ["a binding without a key", but(make, { binding: { ...binding, key: undefined } }), refused],
+    ["digits as text", but(make, { binding: { ...binding, digits: "2" } }), refused],
+    ["an unknown field of the binding", but(make, { binding: { ...binding, value: "9 s" } }), refused],
   ];
   await check(
     ws,
@@ -941,12 +933,11 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
       ["digits and a place", but(made, { binding: { ...binding, digits: 2 }, at: 0 }), ["T 3.00 s"]],
       ["a place that is null", but(made, { binding, at: null }), ["T 3 s"]],
       ["a place after the end", but(made, { binding, at: 999 }), "SERVICE_ERROR"],
-      ["a place as text", but(made, { binding, at: "0" }), "SERVICE_ERROR"],
+      ["a place as text", but(made, { binding, at: "0" }), refused],
       ["a key that is there", but(bound, { binding }), conflict],
-      ["the fields of a fragment too", but(made, { binding, template: "T = {{result}}" }), ["T 3 s"]],
+      ["the fields of a fragment too", but(made, { binding, template: "T = {{result}}" }), refused],
       ...invalid(made),
-      ...ofRevision(but(made, { binding })).slice(0, -2),
-      ...noObject(refused),
+      ...ofRevision(but(made, { binding })),
     ],
     bindings,
   );
@@ -956,10 +947,9 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
     [
       ["the newer result", but(bound, { binding }), ["T 3 s", "U 2 s"]],
       ["a key that is not there", but(bound, { binding: { ...binding, key: "none" } }), refused],
-      ["an unknown field", but(bound, { binding, at: 5 }), ["T 3 s", "U 2 s"]],
+      ["an unknown field", but(bound, { binding, at: 5 }), refused],
       ...invalid(bound),
-      ...ofRevision(but(bound, { binding })).slice(0, -2),
-      ...noObject(refused),
+      ...ofRevision(but(bound, { binding })),
     ],
     bindings,
   );
@@ -971,7 +961,7 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
       ["a key that is not there", but(bound, { key: "none" }), refused],
       ["no key", bound, refused],
       ["a list of keys", but(bound, { key: ["T"] }), refused],
-      ["keys, which it does not know", but(bound, { key: "T", keys: ["T", "U"] }), ["U 2 s"]],
+      ["keys, which it does not know", but(bound, { key: "T", keys: ["T", "U"] }), refused],
       ...ofRevision(but(bound, { key: "T" })),
     ],
     bindings,
@@ -982,15 +972,14 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
     ["all keys", but(make, { keys: ["T", "U"] }), both],
     ["a key twice", but(make, { keys: ["T", "T"] }), one],
     ["keys that are null", but(make, { key: "T", keys: null }), one],
-    ["a key and other keys", but(make, { key: "U", keys: ["T"] }), one],
+    ["a key and other keys", but(make, { key: "U", keys: ["T"] }), refused],
     ["an unknown key", but(make, { key: "none" }), refused],
-    ["no key", make, "SERVICE_ERROR"],
-    ["an empty list of keys", but(make, { keys: [] }), "SERVICE_ERROR"],
-    ["keys that are a text", but(make, { keys: "T" }), "SERVICE_ERROR"],
-    ["a key that is a number", but(make, { key: 5 }), "SERVICE_ERROR"],
-    ["an unknown field", but(make, { key: "T", fragmentId: "f" }), one],
-    ...ofRevision(but(make, { key: "T" })).slice(0, -2),
-    ...noObject(refused),
+    ["no key", make, refused],
+    ["an empty list of keys", but(make, { keys: [] }), refused],
+    ["keys that are a text", but(make, { keys: "T" }), refused],
+    ["a key that is a number", but(make, { key: 5 }), refused],
+    ["an unknown field", but(make, { key: "T", fragmentId: "f" }), refused],
+    ...ofRevision(but(make, { key: "T" })),
   ];
   const proposals = (of: { proposals: { key: string }[] }) => of.proposals.map(b => b.key);
   await check(ws, "manuscript.proposeUpdate", keys(bound, ["T"], ["T", "U"]), proposals);
@@ -1004,8 +993,8 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
     "manuscript.markHistorical",
     [
       ...keys(but(bound, { reason: "Old" }), ["Old"], ["Old", "Old"]),
-      ["an empty reason", but(bound, { key: "T", reason: " " }), "SERVICE_ERROR"],
-      ["no reason", but(bound, { key: "T" }), "SERVICE_ERROR"],
+      ["an empty reason", but(bound, { key: "T", reason: " " }), refused],
+      ["no reason", but(bound, { key: "T" }), refused],
     ],
     historical,
   );
@@ -1021,13 +1010,12 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
       ["the citation that it is from", but(made, { ...number, role: "citation", citationAt }), ["citation"]],
       ["no citation", but(made, { ...number, role: "citation" }), refused],
       ["a role and a citation", but(made, { ...number, role: "example", citationAt }), ["example"]],
-      ["an unknown role", but(made, { ...number, role: "guess" }), "SERVICE_ERROR"],
-      ["no role", but(made, number), "SERVICE_ERROR"],
+      ["an unknown role", but(made, { ...number, role: "guess" }), refused],
+      ["no role", but(made, number), refused],
       ["no number there", but(made, { at: 0, role: "constant" }), refused],
       ["a place as text", but(made, { at: String(number.at), role: "constant" }), refused],
       ["no place", but(made, { role: "constant" }), refused],
-      ...ofRevision(but(made, { ...number, role: "constant" })).slice(0, -2),
-      ...noObject(refused),
+      ...ofRevision(but(made, { ...number, role: "constant" })),
     ],
     roles,
   );
@@ -1039,9 +1027,8 @@ test("the results, sources and numbers of a document: .bind, .rebind, the decisi
       ["no citation there", but(made, { at: 0 }), refused],
       ["a place as text", but(made, { at: String(citationAt) }), refused],
       ["no place", made, refused],
-      ["an unknown field", but(made, { at: citationAt, key: "s" }), ["s"]],
-      ...ofRevision(but(made, { at: citationAt })).slice(0, -2),
-      ...noObject(refused),
+      ["an unknown field", but(made, { at: citationAt, key: "s" }), refused],
+      ...ofRevision(but(made, { at: citationAt })),
     ],
     d => Object.keys(d.sources),
   );
@@ -1070,17 +1057,17 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ["with a PDF", to(clean, { mode: "final", includePdf: true }), "document final manuscript.md manuscript.pdf"],
       ["a draft", to(() => doc(), { mode: "draft" }), "document draft manuscript.md"],
       ["no mode", to(clean), "document final manuscript.md"],
-      ["a mode that is null", to(clean, { mode: null }), "SERVICE_ERROR"],
-      ["an unknown mode", to(clean, { mode: "--draft" }), "SERVICE_ERROR"],
+      ["a mode that is null", to(clean, { mode: null }), refused],
+      ["an unknown mode", to(clean, { mode: "--draft" }), refused],
       ["open issues", to(() => doc()), "CANDIDATE_INELIGIBLE"],
-      ["includePdf as text", to(clean, { includePdf: "true" }), "SERVICE_ERROR"],
-      ["includePdf that is null", to(clean, { includePdf: null }), "SERVICE_ERROR"],
+      ["includePdf as text", to(clean, { includePdf: "true" }), refused],
+      ["includePdf that is null", to(clean, { includePdf: null }), refused],
       ["a folder that is there", to(clean, { dest: base }), refused],
-      ["no folder", to(clean, { dest: undefined }), "SERVICE_ERROR"],
-      ["an empty folder name", to(clean, { dest: "" }), "SERVICE_ERROR"],
-      ["a misspelled field", to(clean, { includePDF: true }), "document final manuscript.md"],
-      ["a format, which only fragments have", to(clean, { format: "latex" }), "document final manuscript.md"],
-      ...ofRevision(to(clean)).slice(0, -2),
+      ["no folder", to(clean, { dest: undefined }), refused],
+      ["an empty folder name", to(clean, { dest: "" }), refused],
+      ["a misspelled field", to(clean, { includePDF: true }), refused],
+      ["a format, which only fragments have", to(clean, { format: "latex" }), refused],
+      ...ofRevision(to(clean)),
     ],
     shown,
   );
@@ -1099,12 +1086,12 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ["an unknown mode", to(none, { mode: "last" }), refused],
       ["no folder", {}, refused],
       ["a folder that is a number", { dest: 5 }, refused],
-      ["an option of another command", to(none, { encoding: "utf8" }), "fragments final manuscript.md"],
-      // These export something else than the client meant.
-      ["a PDF, which fragments do not have", to(none, { includePdf: true }), "fragments final manuscript.md"],
-      ["a document that is null", to(none, { manuscriptId: null }), "fragments final manuscript.md"],
-      ["a document that is empty", to(none, { manuscriptId: "" }), "fragments final manuscript.md"],
-      ...noObject(refused),
+      ["an option of another command", to(none, { encoding: "utf8" }), refused],
+      // These would export something else than the client meant.
+      ["a PDF, which fragments do not have", to(none, { includePdf: true }), refused],
+      ["a document that is null", to(none, { manuscriptId: null }), refused],
+      ["a document that is empty", to(none, { manuscriptId: "" }), refused],
+      ...noObject,
     ],
     shown,
   );
@@ -1117,12 +1104,12 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ["what the CLI sends", { mode: "draft", format: "latex" }, "fragments draft latex"],
       ["fields that are null", { mode: null, format: null }, "fragments final both"],
       ["an unknown mode", { mode: "last" }, refused],
-      ["a misspelled mode", { mod: "draft" }, "fragments final both"],
+      ["a misspelled mode", { mod: "draft" }, refused],
       ["a document", async () => ({ manuscriptId: (await clean()).manuscriptId }), "document Study"],
       ["a document with its revision", clean, "document Study"],
-      ["a document that is null", { manuscriptId: null }, "fragments final both"],
+      ["a document that is null", { manuscriptId: null }, refused],
       ["an unknown document", { manuscriptId: "none" }, conflict],
-      ...noObject("fragments final both"),
+      ...noObject,
     ],
     a => (a.title ? `document ${a.title}` : `fragments ${a.mode} ${a.format}`),
   );
@@ -1133,12 +1120,11 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ...["md", "tex", "bib"].map((format): Outcome => [format, but(clean, { format, mode: "final" }), format]),
       ["a draft", but(() => doc(), { format: "md", mode: "draft" }), "md"],
       ["open issues", but(() => doc(), { format: "md", mode: "final" }), "CANDIDATE_INELIGIBLE"],
-      ["no mode", but(clean, { format: "md" }), "SERVICE_ERROR"],
-      ["no format", but(clean, { mode: "final" }), "SERVICE_ERROR"],
-      ["an unknown format", but(clean, { mode: "final", format: "latex" }), "SERVICE_ERROR"],
-      ["an unknown field", but(clean, { format: "md", mode: "final", dest: "x" }), "md"],
-      ...ofRevision(but(clean, { format: "md", mode: "final" })).slice(0, -2),
-      ...noObject(refused),
+      ["no mode", but(clean, { format: "md" }), refused],
+      ["no format", but(clean, { mode: "final" }), refused],
+      ["an unknown format", but(clean, { mode: "final", format: "latex" }), refused],
+      ["an unknown field", but(clean, { format: "md", mode: "final", dest: "x" }), refused],
+      ...ofRevision(but(clean, { format: "md", mode: "final" })),
     ],
     a => a.format,
   );
@@ -1150,9 +1136,9 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ["a draft", but(() => doc(), { mode: "draft" }), 1],
       ["no mode", clean, 1],
       ["a mode that is null", but(clean, { mode: null }), 1],
-      ["an unknown mode", but(clean, { mode: "none" }), "SERVICE_ERROR"],
+      ["an unknown mode", but(clean, { mode: "none" }), refused],
       ["open issues", () => doc(), "CANDIDATE_INELIGIBLE"],
-      ["a folder, which it does not write", but(clean, { dest: "x" }), 1],
+      ["a folder, which it does not write", but(clean, { dest: "x" }), refused],
       ...ofRevision(clean),
     ],
     a => a.revision,
@@ -1160,21 +1146,16 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
   await check(
     ws,
     "tex.cancel",
-    [["nothing", {}, false], ["whatever else", { mode: 5, runId: ["x"], requestId: 5 }, false], ...noObject(false)],
+    [["nothing", {}, false], ["whatever else", { mode: 5, runId: ["x"], requestId: 5 }, false], ...noObject],
     a => a.cancelled,
   );
-  await check(
-    ws,
-    "tex.status",
-    [["nothing", {}, true], ["more", { mode: 5 }, true], ...noObject(true)],
-    a => a.available,
-  );
+  await check(ws, "tex.status", [["nothing", {}, true], ["more", { mode: 5 }, true], ...noObject], a => a.available);
 
   const list = await ws.call("publication.list");
   await check(
     ws,
     "publication.list",
-    [["nothing", {}, list.length], ["more", { mode: "draft" }, list.length], ...noObject(list.length)],
+    [["nothing", {}, list.length], ["more", { mode: "draft" }, list.length], ...noObject],
     l => l.length,
   );
   const [{ publicationId }] = list;
@@ -1187,7 +1168,7 @@ test("manuscript.export, .export.preview, .export.source, tex.* and publication.
       ["an unknown one", { publicationId: "none" }, refused],
       ["no ID", {}, refused],
       ["an ID that is a number", { publicationId: 5 }, refused],
-      ...noObject(refused),
+      ...noObject,
     ],
     p => p.publicationId,
   );
@@ -1238,7 +1219,7 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     ["no library", { ...valid, connection: { ...connection, library: "" } }, refused],
     ["another library in the path", { ...valid, connection: { ...connection, library: "users/0/../1" } }, refused],
     ["an unknown field of the connection", { ...valid, connection: { ...connection, key: "k" } }, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   const keys = (list: { key: string }[]) => list.map(i => i.key).join();
   const pages: Outcome[] = [
@@ -1308,7 +1289,7 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     ["no key", { ...file, key: undefined }, refused],
     ["an unknown field", { ...file, title: "PDF" }, refused],
     ["no connection", { ...file, connection: undefined }, refused],
-    ...noObject(refused),
+    ...noObject,
   ]);
   assert.deepEqual(asked, ["users/0/items/FILE2345"]);
 
@@ -1370,7 +1351,7 @@ test("zotero.*: what the panel, the batch and the CLI ask", async t => {
     ["an unknown plan", { planId: PLAN }, "SERVICE_ERROR"],
     ["a plan that is no UUID", { planId: "x" }, refused],
     ["no plan", {}, refused],
-    ...noObject(refused),
+    ...noObject,
   ];
   await check(ipc, "zotero.sync.cancel", [["what the window sends", plan(), true], ...wrong], done => done);
   await check(
@@ -1436,12 +1417,7 @@ test("zotero.connect: a wrong key is refused before it is used, and no answer re
   assert.equal(await connect({ key }), "ok");
   assert.deepEqual(calls, [[key]]);
   t.mock.method(Zotero.prototype, "status", async () => ({ available: true }));
-  await check(
-    ipc,
-    "zotero.status",
-    [["nothing", {}, true], ["more", { key: 5 }, true], ...noObject(refused)],
-    a => a.available,
-  );
+  await check(ipc, "zotero.status", [["nothing", {}, true], ["more", { key: 5 }, true], ...noObject], a => a.available);
 });
 
 test("zotero.sync.apply and zotero.pdf.import: the project stays open until they end", async t => {

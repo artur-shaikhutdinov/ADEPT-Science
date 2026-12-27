@@ -611,6 +611,120 @@ const invalidPlan = ({ projectId }: InvalidContext): InvalidRow[] => {
   ];
 };
 
+const wrongDocumentId = (valid: object): InvalidRow[] => [
+  ...wrong(valid, "projectId", /^projectId is required$/, undefined),
+  ...wrongName(valid, "manuscriptId"),
+];
+const ofDocument = ({ projectId }: InvalidContext) => wrongDocumentId({ projectId, manuscriptId: "m" });
+/** A valid change of the document `m` with `fields`, and the rows for what every change of a document must name. */
+const ofRevision = ({ projectId }: InvalidContext, fields: object = {}) => {
+  const head = { manuscriptId: "m", expectedRevision: 1, baseDigest: "0".repeat(64) };
+  const valid = { projectId, requestId: "r", ...head, ...fields };
+  const rows: InvalidRow[] = [
+    ...wrongChange(valid),
+    ...wrongRevision(valid),
+    ...wrong(valid, "baseDigest", /^baseDigest must be a string$/, undefined, null, 5),
+  ];
+  return { valid, rows: [...wrongName(valid, "manuscriptId"), ...rows], ofBoth: rows };
+};
+const onlyRevision = (context: InvalidContext) => ofRevision(context).rows;
+const wrongDocument = (valid: { [name: string]: unknown; document?: object }): InvalidRow[] => {
+  const of = (more: object) => ({ ...valid, document: { ...valid.document, ...more } });
+  return [
+    ...wrong(valid, "document", /^document: /, undefined, null, "x", []),
+    ["no title", of({ title: undefined }), /^document\.title: /],
+    ["a blank title", of({ title: " " }), /^document\.title: /],
+    ["no text", of({ text: undefined }), /^document\.text: /],
+    ["authors", of({ authors: 5 }), /^document\.authors: /],
+    ["an unknown language", of({ language: "de" }), /^document\.language: /],
+    ["an unknown template", of({ template: "nature" }), /^document\.template: /],
+    ["an unknown field of the document", of({ abstract: "A" }), /^Unknown field: document\.abstract$/],
+  ];
+};
+const DOCUMENT = { title: "T", text: "" };
+const invalidUpdate = (context: InvalidContext): InvalidRow[] => {
+  const { valid, rows } = ofRevision(context, { document: DOCUMENT });
+  return [...rows, ...wrongDocument(valid)];
+};
+const BINDING = { key: "T", attemptId: "a", artifactId: "T" };
+const wrongBinding = (valid: object): InvalidRow[] => {
+  const of = (more: object) => ({ ...valid, binding: { ...BINDING, ...more } });
+  return [
+    ...wrong(valid, "binding", /^binding: /, undefined, null, "T"),
+    ["no key", of({ key: undefined }), /^binding\.key: /],
+    ["no attempt", of({ attemptId: "" }), /^binding\.attemptId: /],
+    ["no artifact", of({ artifactId: undefined }), /^binding\.artifactId: /],
+    ["digits", of({ digits: "2" }), /^binding\.digits: /],
+    ["a metric", of({ metric: 5 }), /^binding\.metric: /],
+    ["an unknown field of the binding", of({ value: "9 s" }), /^Unknown field: binding\.value$/],
+  ];
+};
+const invalidKeys = (valid: object): InvalidRow[] => [
+  ...wrongName(valid, "key").slice(1),
+  ...wrong(valid, "keys", /^Name either key or keys$/, ["T"]),
+  ...wrong({ ...valid, key: undefined }, "keys", /^Name either key or keys$/, undefined, null),
+  ...wrong({ ...valid, key: undefined }, "keys", /^keys must be a list$/, "T"),
+  ...wrong({ ...valid, key: undefined }, "keys", /^keys must name at least one result$/, []),
+  ...wrong({ ...valid, key: undefined }, "keys", /^Each of keys must /, [5], ["T", "a b"]),
+];
+/** The rows of a method that a document and a fragment have. */
+const ofBoth = (context: InvalidContext, document: object, fragment: object) => {
+  const { valid, ofBoth: rows } = ofRevision(context, document);
+  const older = { projectId: context.projectId, requestId: "r", fragmentId: "f", ...fragment };
+  return {
+    document: valid,
+    fragment: older,
+    rows: [
+      ...rows,
+      ...wrongName(valid, "manuscriptId").slice(1),
+      ...wrongName(older, "fragmentId"),
+      ...wrong(older, "manuscriptId", /^manuscriptId must /, null, "", 0, false),
+      ...wrong(older, "expectedRevision", /^expectedRevision must be a whole number$/, "1", 0.5, -1),
+      ...wrong(older, "later", /^Unknown field: later$/, null),
+      ...wrong(older, "baseDigest", /^Unknown field: baseDigest$/, "x"),
+      ...wrong(valid, "fragmentId", /^Unknown field: fragmentId$/, "f"),
+    ] satisfies InvalidRow[],
+  };
+};
+const invalidDecision = (context: InvalidContext): InvalidRow[] => {
+  const { document, fragment, rows } = ofBoth(context, { key: "T" }, {});
+  return [...rows, ...invalidKeys(document), ...wrong(fragment, "template", /^Unknown field: template$/, "{{result}}")];
+};
+const wrongFragmentText = (valid: object): InvalidRow[] => [
+  ...wrong(valid, "template", /^template must be a string$/, 5),
+  ...wrong(valid, "label", /^label must be a string$/, 5),
+];
+const invalidBranch = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, requestId: "r", from: "ep:h:1", nodeId: "n", title: "T", reason: "R" };
+  return [
+    ...wrongChange(valid),
+    ...wrongName(valid, "nodeId"),
+    ...wrong(valid, "from", /^from must be a string$/, undefined, null, 5),
+    ...wrong(valid, "title", /^title must be a string$/, undefined, 5),
+    ...wrong(valid, "title", /^title is required$/, ""),
+    ...wrong(valid, "reason", /^reason is required$/, undefined, 5, " "),
+  ];
+};
+const wrongFilters = (valid: object): InvalidRow[] => [
+  ...wrong(valid, "kind", /^kind must be a string$/, 5),
+  ...wrong(valid, "bindingId", /^bindingId must be a string$/, 5),
+  ...wrong(valid, "kinds", /^Unknown field: kinds$/, "claim"),
+];
+const invalidNode = ({ projectId }: InvalidContext): InvalidRow[] => [
+  ...wrong({ projectId }, "nodeId", /^nodeId must be a string$/, undefined, null, 5),
+  ...wrongFilters({ projectId, nodeId: "n" }),
+];
+const invalidFragment = ({ projectId }: InvalidContext): InvalidRow[] => {
+  const valid = { projectId, fragmentId: "f" };
+  return [...wrongName(valid, "fragmentId"), ...wrong(valid, "manuscriptId", /^Unknown field: manuscriptId$/, "m")];
+};
+const wrongFragmentsExport = (valid: object): InvalidRow[] => [
+  ...wrong(valid, "mode", /^mode must be draft or final$/, "last", 5),
+  ...wrong(valid, "format", /^format must be markdown, latex or both$/, "pdf", 5),
+  ...wrong(valid, "manuscriptId", /^manuscriptId must /, null, "", 5),
+  ...wrong(valid, "mod", /^Unknown field: mod$/, "draft"),
+];
+
 /**
  * Requests that break the schema of their method in one place; without that they would succeed or change something (a plan
  * approval and a dispatch would also need a live session and a reviewer).
@@ -1787,6 +1901,214 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
   ],
   "zotero.sync.cancel": invalidPlan,
   "zotero.sync.receipt": invalidPlan,
+  "publication.list": () => [["no project", {}, /projectId is required/]],
+  "publication.get": ({ projectId }) =>
+    wrong({ projectId }, "publicationId", /^publicationId must be a string$/, undefined, null, 5),
+  "graph.deadEnd.record": invalidBranch,
+  "graph.branch.create": invalidBranch,
+  "graph.epistemic.list": ({ projectId }) => [
+    ...wrongFilters({ projectId }),
+    ...wrong({ projectId }, "freshness", /^freshness must be a string$/, true),
+  ],
+  "graph.epistemic.get": invalidNode,
+  "graph.epistemic.history": invalidNode,
+  "graph.epistemic.record": ({ projectId }) => {
+    const valid = { projectId, requestId: "r", nodeId: "n", kind: "claim", label: "C" };
+    const edge = { targetId: "ep:h:1", kind: "supports" };
+    return [
+      ...wrongChange(valid),
+      ...wrongName(valid, "nodeId"),
+      ...wrong(valid, "kind", /^kind must be a kind of node$/, undefined, null, "idea"),
+      ...wrong(valid, "label", /^label is required$/, undefined, 5, " "),
+      ...wrong(valid, "label", /^label must have at most 512 characters$/, "x".repeat(513)),
+      ...wrong(valid, "expectedRevision", /^expectedRevision must be a whole number$/, "0", 0.5, -1),
+      ...wrong(valid, "data", /^data must be an object$/, "ab", ["ab"], 5),
+      ...wrong(valid, "edges", /^edges must be a list$/, edge, "x"),
+      ...wrong(valid, "edges", /^Each edge must be an object$/, ["ep:h:1"], [null]),
+      ...wrong(valid, "edges", /^targetId of an edge must be a string$/, [{ ...edge, targetId: 5 }]),
+      ...wrong(valid, "edges", /^kind of an edge must be /, [{ ...edge, kind: "verifies" }], [{ targetId: "x" }]),
+      ...wrong(valid, "edges", /^Unknown field: edges\.0\.why$/, [{ ...edge, why: "" }]),
+      ...wrong(valid, "edge", /^Unknown field: edge$/, [edge]),
+    ];
+  },
+  "manuscript.document.list": () => [["no project", {}, /projectId is required/]],
+  "manuscript.document.get": ofDocument,
+  "manuscript.validate": ofDocument,
+  "manuscript.impact": ofDocument,
+  "manuscript.binding.list": ofDocument,
+  "manuscript.document.create": ({ projectId }) => {
+    const valid = { projectId, requestId: "r", manuscriptId: "m", expectedRevision: 0, document: DOCUMENT };
+    return [
+      ...wrongChange(valid),
+      ...wrongName(valid, "manuscriptId"),
+      ...wrongRevision(valid),
+      ...wrongDocument(valid),
+    ];
+  },
+  "manuscript.document.update": invalidUpdate,
+  "manuscript.document.archive": onlyRevision,
+  "manuscript.document.restore": onlyRevision,
+  "manuscript.document.duplicate": context => {
+    const { valid, rows } = ofRevision(context, { newId: "n", title: "T" });
+    return [
+      ...rows,
+      ...wrongName(valid, "newId"),
+      ...wrong(valid, "title", /^title is required$/, undefined, null, 5, " "),
+      ...wrong(valid, "title", /^title must have at most 300 characters$/, "x".repeat(301)),
+    ];
+  },
+  "manuscript.revision.list": ofDocument,
+  "manuscript.revision.get": ({ projectId }) => {
+    const valid = { projectId, manuscriptId: "m", revision: 1 };
+    return [...wrongDocumentId(valid), ...wrongRevision(valid, "revision", 1)];
+  },
+  "manuscript.revision.diff": ({ projectId }) => {
+    const valid = { projectId, manuscriptId: "m", a: 1, b: 1 };
+    return [...wrongDocumentId(valid), ...wrongRevision(valid, "a", 1), ...wrongRevision(valid, "b", 1)];
+  },
+  "manuscript.revision.save": context => [
+    ...invalidUpdate(context),
+    ...wrong(
+      ofRevision(context, { document: DOCUMENT }).valid,
+      "expectedDraft",
+      /^expectedDraft must be a string or null$/,
+      0,
+      false,
+    ),
+  ],
+  "manuscript.revision.restore": context => {
+    const { valid, rows } = ofRevision(context, { revision: 1 });
+    return [...rows, ...wrongRevision(valid, "revision", 1)];
+  },
+  "manuscript.draft.get": ofDocument,
+  "manuscript.draft.save": context => {
+    const { valid, rows } = ofRevision(context, { text: "x" });
+    return [
+      ...rows,
+      ...wrong(valid, "text", /^text must be a string$/, undefined, null, 5),
+      ...wrong(valid, "text", /^text must have at most 2 000 000 characters$/, "x".repeat(2_000_001)),
+      ...wrong(valid, "previous", /^previous must be a string$/, null, 5),
+    ];
+  },
+  "manuscript.draft.discard": context => {
+    const { valid, rows } = ofRevision(context);
+    return [...rows, ...wrong(valid, "previous", /^previous must be a string$/, null, 5)];
+  },
+  "manuscript.rebind": context => {
+    const { valid, rows } = ofRevision(context, { binding: BINDING });
+    return [...rows, ...wrongBinding(valid), ...wrong(valid, "at", /^Unknown field: at$/, 0)];
+  },
+  "manuscript.binding.remove": context => {
+    const { valid, rows } = ofRevision(context, { key: "T" });
+    return [...rows, ...wrongName(valid, "key"), ...wrong(valid, "keys", /^Unknown field: keys$/, ["T"])];
+  },
+  "manuscript.applyChangeSet": context => {
+    const { valid, rows } = ofRevision(context, { key: "T" });
+    return [...rows, ...invalidKeys(valid)];
+  },
+  "manuscript.citation.refresh": context => {
+    const { valid, rows } = ofRevision(context, { at: 0 });
+    return [...rows, ...wrongRevision(valid, "at")];
+  },
+  "manuscript.classify": context => {
+    const { valid, rows } = ofRevision(context, { at: 0, role: "constant" });
+    return [
+      ...rows,
+      ...wrongRevision(valid, "at"),
+      ...wrong(valid, "role", /^role must be constant, example, structural or citation$/, undefined, null, "guess"),
+      ...wrong(valid, "citationAt", /^citationAt must be a whole number$/, "0", 0.5),
+    ];
+  },
+  "manuscript.export.source": ({ projectId }) => {
+    const valid = {
+      projectId,
+      manuscriptId: "m",
+      expectedRevision: 1,
+      baseDigest: "0".repeat(64),
+      mode: "final",
+      format: "md",
+    };
+    return [
+      ...wrongDocumentId(valid),
+      ...wrongRevision(valid),
+      ...wrong(valid, "baseDigest", /^baseDigest must be a string$/, undefined),
+      ...wrong(valid, "mode", /^mode must be draft or final$/, undefined, null, "last"),
+      ...wrong(valid, "format", /^format must be tex, md or bib$/, undefined, null, "latex"),
+      ...wrong(valid, "dest", /^Unknown field: dest$/, "x"),
+    ];
+  },
+  "manuscript.list": ({ projectId }) => wrong({ projectId }, "manuscriptId", /^Unknown field: manuscriptId$/, "m"),
+  "manuscript.get": invalidFragment,
+  "manuscript.history": invalidFragment,
+  "manuscript.bind": context => {
+    const result = { attemptId: "a", artifactId: "T" };
+    const { document, fragment, rows } = ofBoth(context, { binding: BINDING }, result);
+    return [
+      ...rows,
+      ...wrongBinding(document),
+      ...wrong(document, "at", /^at must be a whole number$/, "0", 0.5, -1),
+      ...wrong(document, "template", /^Unknown field: template$/, "{{result}}"),
+      ...wrong(fragment, "attemptId", /^attemptId must be a string$/, undefined, null, 5),
+      ...wrong(fragment, "artifactId", /^artifactId must be a string$/, undefined, null, 5),
+      ...wrongFragmentText(fragment),
+      ...wrong(fragment, "historical", /^historical must be a boolean$/, "true", 1),
+      ...wrong(fragment, "binding", /^Unknown field: binding$/, BINDING),
+    ];
+  },
+  "manuscript.proposeUpdate": context => {
+    const { document, fragment, rows } = ofBoth(context, { key: "T" }, {});
+    return [
+      ...rows,
+      ...invalidKeys(document),
+      ...wrongFragmentText(fragment),
+      ...wrong(fragment, "artifactId", /^artifactId must be a string$/, 5),
+      ...wrong(fragment, "keys", /^Unknown field: keys$/, ["T"]),
+    ];
+  },
+  "manuscript.acceptUpdate": invalidDecision,
+  "manuscript.keepPrevious": invalidDecision,
+  "manuscript.markHistorical": context => {
+    const { document, fragment, rows } = ofBoth(context, { key: "T", reason: "Old" }, {});
+    return [
+      ...rows,
+      ...invalidKeys(document),
+      ...wrong(document, "reason", /^reason is required$/, undefined, null, 5, " "),
+      ...wrongFragmentText(fragment),
+      ...wrong(fragment, "reason", /^Unknown field: reason$/, "Old"),
+    ];
+  },
+  "manuscript.export": context => {
+    const { projectId, fresh } = context;
+    const { valid, ofBoth: rows } = ofRevision(context, { dest: fresh });
+    const fragments = { projectId, dest: fresh };
+    return [
+      ...rows,
+      ...wrongName(valid, "manuscriptId").slice(1),
+      ...wrong(valid, "dest", /^Local output required$/, undefined, null, 5, "", " "),
+      ...wrong(valid, "mode", /^mode must be draft or final$/, null, "--draft"),
+      ...wrong(valid, "includePdf", /^includePdf must be a boolean$/, null, "true", 1),
+      ...wrong(valid, "format", /^Unknown field: format$/, "latex"),
+      ...wrongFragmentsExport(fragments),
+      ...wrong(fragments, "dest", /^Local output required$/, undefined, null, 5, ""),
+      ...wrong(fragments, "includePdf", /^Unknown field: includePdf$/, true, false),
+    ];
+  },
+  "manuscript.export.preview": ({ projectId }) => [
+    ...wrongFragmentsExport({ projectId }),
+    ...wrong({ projectId }, "manuscriptId", /^manuscriptId must have /, "a b"),
+  ],
+  "tex.status": () => [["params are a string", "x", /params must be an object/]],
+  "tex.compile": ({ projectId }) => {
+    const valid = { projectId, manuscriptId: "m", expectedRevision: 1, baseDigest: "0".repeat(64) };
+    return [
+      ...wrongDocumentId(valid),
+      ...wrongRevision(valid),
+      ...wrong(valid, "baseDigest", /^baseDigest must be a string$/, undefined, null),
+      ...wrong(valid, "mode", /^mode must be draft or final$/, "last", 5),
+      ...wrong(valid, "dest", /^Unknown field: dest$/, "x"),
+    ];
+  },
+  "tex.cancel": ({ projectId }) => [["params are a string", "x", /params must be an object/, { projectId }]],
 };
 
 /** Every file and folder below `dir` with its size and time of change. */
@@ -1833,10 +2155,11 @@ test("invalid params of every method in the map are refused before any side effe
         return true;
       });
       assert.deepEqual(journal(), events, `${name}: no journal entry`);
-      assert.deepEqual(tree(base), files, `${name}: no file written`);
       assert.deepEqual(started, [], `${name}: no process started`);
       assert.deepEqual(keychain.listRefs(), [], `${name}: no key stored`);
     }
+    // Not after each row: reading the folders takes longer than the requests.
+    assert.deepEqual(tree(base), files, `${method}: no file written`);
   }
   assert.deepEqual(await send("host.projects.list", {}), projects, "the same projects are open");
   t.mock.restoreAll();

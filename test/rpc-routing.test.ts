@@ -28,7 +28,7 @@ const NEEDS_PROJECT = list(`
   project.inspect project.demo project.evidence project.rerunVerify
   graph.evidence.get graph.artifact.get graph.snapshot graph.query graph.node.get graph.lineage.get graph.compare
   graph.artifact.lineage graph.artifacts.list graph.artifact.describe graph.impact graph.compare.v2 graph.branch.create
-  graph.deadEnd.record graph.epistemic.list graph.epistemic.record
+  graph.deadEnd.record graph.epistemic.list graph.epistemic.get graph.epistemic.history graph.epistemic.record
   workspace.files.list workspace.files.read workspace.git.status workspace.diff.turn
   terminal.open terminal.list terminal.input terminal.resize terminal.close terminal.subscribe
   jobs.load jobs.status jobs.lines jobs.cancel
@@ -50,9 +50,14 @@ const NEEDS_PROJECT = list(`
   citation.confirmReading citation.create citation.exportBibTeX citation.get citation.history citation.import.apply
   citation.import.preview citation.list citation.update citation.verify
   publication.get publication.list
-  manuscript.document.create manuscript.document.get manuscript.revision.save manuscript.draft.get
-  manuscript.binding.list manuscript.validate manuscript.applyChangeSet manuscript.impact manuscript.list
-  manuscript.bind
+  manuscript.document.list manuscript.document.get manuscript.document.create manuscript.document.update
+  manuscript.document.archive manuscript.document.restore manuscript.document.duplicate
+  manuscript.revision.list manuscript.revision.get manuscript.revision.diff manuscript.revision.save
+  manuscript.revision.restore manuscript.draft.get manuscript.draft.save manuscript.draft.discard
+  manuscript.binding.list manuscript.binding.remove manuscript.validate manuscript.impact manuscript.rebind
+  manuscript.applyChangeSet manuscript.citation.refresh manuscript.classify manuscript.export.source
+  manuscript.list manuscript.get manuscript.history manuscript.bind manuscript.proposeUpdate manuscript.acceptUpdate
+  manuscript.keepPrevious manuscript.markHistorical manuscript.export.preview
 `);
 
 /** Methods that refuse a WebSocket client before they look for the project. */
@@ -171,6 +176,10 @@ test("every method reaches its handler, and an unknown one is refused", async t 
     "comparison.nope",
     "library.nope",
     "library.attachment.nope",
+    "manuscript.nope",
+    "publication.nope",
+    "graph.epistemic.nope",
+    "tex.nope",
     "zotero.nope",
     "zotero.",
     "constructor",
