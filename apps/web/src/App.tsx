@@ -27,14 +27,8 @@ import {
 import type { HostProjectsListResult } from "../../../packages/contracts/src/rpc.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { translate, type Locale } from "./i18n/index.ts";
-import {
-  clearOutboxEntry,
-  getOutboxStorage,
-  listOutboxEntries,
-  saveOutboxEntry,
-  subscribeOutboxStorage,
-} from "./store/outbox.ts";
-import { createChat } from "./store/projectCommands.ts";
+import { getOutboxStorage, subscribeOutboxStorage } from "./store/outbox.ts";
+import { createChat, sendDecision } from "./store/projectCommands.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "./store/projectData.ts";
 import {
   chooseCompared,
@@ -109,21 +103,7 @@ import {
   type ScientificSelection,
 } from "./lib/scientificSelection.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./lib/sampleProgress.ts";
-import {
-  buildDecisionEntry,
-  DecisionHold,
-  isLegacyReasonlessReject,
-  SerialReviewSender,
-  type HeldDecision,
-} from "./lib/reviewDecision.ts";
-
-const TERMINAL_CONFLICT_CODES = new Set([
-  "REVIEW_CONFLICT",
-  "CANDIDATE_INELIGIBLE",
-  "REQUEST_ID_REUSED",
-  "INVALID_REQUEST",
-  "PROJECT_MISMATCH",
-]);
+import { buildDecisionEntry, DecisionHold, SerialReviewSender, type HeldDecision } from "./lib/reviewDecision.ts";
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
 /** The link for which the host refused a project, or null if that was not the reason. */
@@ -656,26 +636,23 @@ function AppInner() {
   // together. Resolves with the error, if the decision was refused or not sent.
   const decideApproval = React.useCallback(
     async (projectId: string, approvalId: string, decision: ClientApprovalDecision, reason?: string | null) => {
-      const client = clientRef.current;
       const key = `${projectId}::${approvalId}`;
       if (approvalBusyRef.current.has(key)) return null;
-      if (!client) return t("approval.notSent");
+      if (!clientRef.current) return t("approval.notSent");
       approvalBusyRef.current.add(key);
       setApprovalBusy(new Set(approvalBusyRef.current));
-      const failed = await client
-        .request("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }, { projectId })
-        .then(
-          () => null,
-          err => (err as Error).message,
-        );
-      if (failed) setAlert(failed, projectId);
+      let failed: string | null = null;
+      await dispatch(
+        ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
+        { project: projectId, error: err => (failed = (err as Error).message) },
+      );
       void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => {
         approvalBusyRef.current.delete(key);
         setApprovalBusy(new Set(approvalBusyRef.current));
       });
       return failed;
     },
-    [refreshApprovals, refreshInbox, setAlert, t],
+    [dispatch, refreshApprovals, refreshInbox, t],
   );
 
   React.useEffect(() => {
@@ -1224,86 +1201,36 @@ function AppInner() {
     };
   }, []);
 
-  const showOutbox = async (projectId: string) =>
-    changeProject(projectId, { outbox: await listOutboxEntries(projectId) });
-
   const submitReview = (entry: ClientOutboxEntry, isRetry = false) => reviewSenderRef.current!.submit(entry, isRetry);
 
   // Runs one review send. SerialReviewSender makes sure only one runs at a time (FUN-02).
   const sendReview = async (entry: ClientOutboxEntry, isRetry: boolean) => {
-    const client = clientRef.current;
-    if (!client) return;
-    sendingReviewRef.current = true;
-    setBusy(true);
-    setAlert("");
-    setNotice("");
-    try {
-      if (!isRetry) {
-        await saveOutboxEntry(entry);
-        await showOutbox(entry.projectId);
-      }
-      const receipt = await client.request(
-        "review.submit",
-        {
-          projectId: entry.projectId,
-          bindingId: entry.bindingId,
-          candidate: entry.candidate,
-          decision: entry.decision,
-          requestId: entry.requestId,
-          expectedAccepted: entry.expectedAccepted,
-          expectedTarget: entry.expectedTarget,
-          ...(entry.reason ? { reason: entry.reason } : {}),
-        },
-        { projectId: entry.projectId, requestId: entry.requestId },
-      );
-      await clearOutboxEntry(entry.projectId, entry.requestId);
-      await showOutbox(entry.projectId);
-      setNotice(formatReceiptNotice(locale, receipt), entry.projectId);
-      await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
-    } catch (err) {
-      const code = err instanceof ClientRpcError ? err.failure.code : "TRANSPORT_ERROR";
-      if (TERMINAL_CONFLICT_CODES.has(code)) {
-        await clearOutboxEntry(entry.projectId, entry.requestId);
-        await showOutbox(entry.projectId);
-        const winning = err instanceof ClientRpcError ? (err.failure.details as any)?.review : null;
-        if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {
-          // FUN-02: an outbox entry from before reasons were required. If it was committed after all, show its
-          // receipt; otherwise the host refused it, so it is gone and the user has to reject again with a reason.
-          const committed = await client
-            .request("journal.receipt", { requestId: entry.requestId }, { projectId: entry.projectId })
-            .catch(() => null);
-          if (committed) {
-            setNotice(formatReceiptNotice(locale, committed), entry.projectId);
-            await Promise.all([refreshProjectState(entry.projectId), refreshInbox()]);
-          } else {
+    const { projectId, candidate, requestId } = entry;
+    const send = async (command: Command) => {
+      sendingReviewRef.current = true;
+      setBusy(true);
+      setAlert("");
+      setNotice("");
+      try {
+        await sendDecision(command, entry, isRetry, {
+          committed: async receipt => {
+            setNotice(formatReceiptNotice(locale, receipt), projectId);
+            await Promise.all([refreshProjectState(projectId), refreshInbox()]);
+          },
+          refused: (code, message, winning) =>
             setAlert(
-              t("decision.legacyRejectCleared", { candidate: entry.candidate, requestId: entry.requestId }),
-              entry.projectId,
-            );
-          }
-          return;
-        }
-        if (code === "REVIEW_CONFLICT") {
-          changeProject(entry.projectId, {
-            reviewConflict: {
-              candidate: entry.candidate,
-              attemptedDecision: entry.decision,
-              winningReceipt: winning && typeof winning === "object" ? winning : null,
-              message: (err as Error).message,
-            },
-          });
-        }
-        setAlert(
-          `${code} · ${(err as Error).message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
-          entry.projectId,
-        );
-      } else {
-        setAlert(t("notice.reviewStatusCheck", { message: (err as Error).message }), entry.projectId);
+              `${code} · ${message}${winning?.decision ? " · " + formatReceiptNotice(locale, winning) : ""}`,
+              projectId,
+            ),
+          needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
+          unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
+        });
+      } finally {
+        sendingReviewRef.current = false;
+        setBusy(false);
       }
-    } finally {
-      sendingReviewRef.current = false;
-      setBusy(false);
-    }
+    };
+    await dispatch(send, { project: projectId });
   };
   sendReviewRef.current = sendReview;
 
@@ -1382,8 +1309,7 @@ function AppInner() {
 
   const handleOpenCrossReviewModal = async (overrideAttemptId?: string) => {
     const originProjectId = openProjectId();
-    const client = clientRef.current;
-    if (!originProjectId || !client || (summary && summary.projectId !== originProjectId)) return;
+    if (!originProjectId || (summary && summary.projectId !== originProjectId)) return;
     const attempts: any[] = summary?.attempts ?? [];
     const candidateId = overrideAttemptId ?? selectedAttemptId;
     const targetAttempt =
@@ -1398,33 +1324,25 @@ function AppInner() {
       (summary?.attempts.find(x => x.id === targetAttempt) as any)?.bindingId ??
       summary?.bindingId ??
       "oscillator.period";
-    await openPacket(client, originProjectId, targetAttempt, bindingId).catch(err =>
-      setAlert((err as Error).message, originProjectId),
-    );
+    await dispatch(({ client, projectId }) => openPacket(client, projectId, targetAttempt, bindingId));
   };
 
   const handleConfirmCrossReview = async () => {
-    const originProjectId = openProjectId();
-    const client = clientRef.current;
     const reviewPreview = openData(useProjectData.getState()).packet?.preview;
-    if (!originProjectId || !client || !reviewPreview) return;
-    const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
-    changeProject(originProjectId, { packet: null });
-    setBusy(true);
-    setAlert("");
-    setNotice(t("center.reviewDispatching"), originProjectId);
-    try {
-      const dispatched = await client.request(
-        "review.dispatch",
-        {
-          attempt: reviewPreview.attemptId,
-          bindingId: reviewPreview.bindingId,
-          reviewerProfileId: reviewerHarness,
-          ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
-          expectedPacketDigest: reviewPreview.digest,
-        },
-        { projectId: originProjectId },
-      );
+    if (!reviewPreview) return;
+    const review = async ({ projectId: originProjectId, send }: Command) => {
+      const originThreadId = useAppStore.getState().getSlice(originProjectId).activeThreadId;
+      changeProject(originProjectId, { packet: null });
+      setBusy(true);
+      setAlert("");
+      setNotice(t("center.reviewDispatching"), originProjectId);
+      const dispatched = await send("review.dispatch", {
+        attempt: reviewPreview.attemptId,
+        bindingId: reviewPreview.bindingId,
+        reviewerProfileId: reviewerHarness,
+        ...(reviewerModelPin ? { reviewerModel: reviewerModelPin } : {}),
+        expectedPacketDigest: reviewPreview.digest,
+      });
       await Promise.all([refreshProjectState(originProjectId), refreshInbox()]);
       const reviewMetaParams = {
         verdict: String(dispatched.verdict ?? ""),
@@ -1450,12 +1368,12 @@ function AppInner() {
       if (openProjectId() === originProjectId) {
         setInspectorTab("graph");
       }
-    } catch (err) {
+    };
+    const error = (err: unknown) => {
       setNotice("");
-      setAlert(startError(t, err), originProjectId);
-    } finally {
-      setBusy(false);
-    }
+      return startError(t, err);
+    };
+    await dispatch(command => review(command).finally(() => setBusy(false)), { error });
   };
 
   const handleLoadModels = React.useCallback((profileId: string, refresh = false) => {
@@ -2116,21 +2034,18 @@ function AppInner() {
     reason: string,
     resolvedByAttempt?: string,
   ) => {
-    const client = clientRef.current;
-    if (!client) return;
-    try {
-      const decision = {
-        reviewId,
-        objectionId,
-        status,
-        reason: reason.trim(),
-        ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
-      };
+    const decision = {
+      reviewId,
+      objectionId,
+      status,
+      reason: reason.trim(),
+      ...(resolvedByAttempt ? { resolvedByAttempt } : {}),
+    };
+    const decide = async ({ client }: Command) => {
       if (!(await decideObjection(client, projectId, decision))) return;
       await Promise.all([refreshProjectState(projectId), refreshInbox()]);
-    } catch (err) {
-      setAlert((err as Error).message, projectId);
-    }
+    };
+    await dispatch(decide, { project: projectId });
   };
 
   const handleProbeHarnesses = React.useCallback(() => {
