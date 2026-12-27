@@ -135,6 +135,7 @@ async function run() {
     const done = new Promise((resolve, reject) => {
       finish = { resolve, reject };
     });
+    // If the start below fails, nobody waits for this one.
     done.catch(() => {});
     const started = await request("turn/start", {
       threadId: session,
@@ -183,6 +184,7 @@ try {
   if (child.exitCode === null && child.signalCode === null) {
     const closed = once(child, "close");
     child.kill();
+    // An "error" event ends the wait too. The result of the probe is known by now.
     await closed.catch(() => {});
   }
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

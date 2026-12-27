@@ -76,6 +76,7 @@ import {
   canonical,
   digest,
   failureOf,
+  logFailure,
   scientificTableSchema,
   ServiceError,
   type FileProblem,
@@ -143,7 +144,8 @@ function wrongFile(fileProblem: FileProblem["fileProblem"], message: string, fil
 }
 const inTheWay = (file: string) => wrongFile("exists", "File exists: " + path.basename(file), file);
 /** Removes a file that the host has made itself. If that fails, the result of the command is still the one to report. */
-const discard = (file: string) => fp.rm(file, { force: true }).catch(() => {});
+const discard = (file: string) =>
+  fp.rm(file, { force: true }).catch(err => logFailure("FILE_NOT_REMOVED", `${file} is left over`, err));
 /**
  * Gives finished files their names, all of them or none. A name that is taken is refused: a rename would replace that
  * file. Each pair is the temporary file, which stays, and the name.
@@ -281,6 +283,7 @@ function run<T = unknown>(
       err = String(b);
       if (+err) job.rows = +err;
     });
+    // A worker that ends early closes the pipe. Its exit code and output say what happened.
     child.stdin.on("error", () => {});
     child.stdout.setEncoding("utf8");
     child.once("error", reject);

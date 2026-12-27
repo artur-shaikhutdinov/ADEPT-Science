@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import {
   requestedEnvironmentOf,
+  logFailure,
   ServiceError,
   type PermissionMode,
   type TokenUsage,
@@ -400,7 +401,8 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
           const allowed = profile ? grantForTurn(profile.grant) : { decision: "accept" };
           this.send({ id: pkt.id, result: decision === "allow-once" ? allowed : refusal });
         })
-        .catch(() => {
+        .catch(error => {
+          logFailure("APPROVAL_FAILED", `A request of the agent was refused in turn ${turn.turnId}`, error);
           this.refuse({ id: pkt.id, result: refusal });
         });
       return;
@@ -425,6 +427,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     const done = new Promise<string>((resolve, reject) => {
       this.turnFinish = { resolve, reject };
     });
+    // Until `await done` below nobody handles its error: the agent can end before it has answered `turn/start`.
     done.catch(() => {});
 
     try {

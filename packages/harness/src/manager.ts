@@ -6,6 +6,7 @@ import {
   canonical,
   DEFAULT_PERMISSION_MODE,
   digest,
+  logFailure,
   PERMISSION_RANK,
   ServiceError,
   validatePermissionMode,
@@ -307,8 +308,9 @@ export function buildHarnessEnv(
     if (keychain) {
       try {
         keychainVal = keychain.get(ref);
-      } catch {
-        keychainVal = null;
+      } catch (err) {
+        // The variable of the same name is used then, or the agent starts without the key and asks for a login.
+        logFailure("KEY_NOT_READ", `${ref} was not read from the keychain`, err);
       }
     }
     const envVal = typeof sourceEnv[ref] === "string" && sourceEnv[ref]!.trim().length > 0 ? sourceEnv[ref]! : null;
@@ -363,11 +365,20 @@ export type SendTurnInput = {
 /** How long an agent may take to end a cancelled turn by itself, and how long a turn may take to end after its agent. */
 const TURN_END_LIMIT_MS = 2000;
 
-/** Waits until `work` has ended, well or not, but no longer than `limitMs`. */
+/** Waits until `work` has ended, well or not, but no longer than `limitMs`. Who has started it gets its error. */
 async function ended(work: Promise<unknown>, limitMs: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([work.catch(() => {}), new Promise(resolve => (timer = setTimeout(resolve, limitMs)))]);
   clearTimeout(timer);
+}
+
+/** The session ends or the caller has an error of its own, so nobody else would hear that the agent may still run. */
+async function closeAgent(transport: HarnessTransportHandle, sessionId: string): Promise<void> {
+  try {
+    await transport.close();
+  } catch (err) {
+    logFailure("AGENT_NOT_ENDED", `The agent of session ${sessionId} may still run`, err);
+  }
 }
 
 /** The only kinds that the Plan Gate lets pass. It holds all others, and requests without a kind. */
@@ -936,7 +947,7 @@ export class HarnessManager {
           modelVerificationReason: started.modelVerificationReason,
         };
       } catch (err) {
-        await tr.close().catch(() => {});
+        await closeAgent(tr, sessionId);
         throw err;
       }
     };
@@ -948,7 +959,7 @@ export class HarnessManager {
       // The ceiling or the parent may have been lowered while the agent started.
       this.assertMayStart(sessionId, parentSessionId, permissionMode);
     } catch (err) {
-      await transport.close().catch(() => {});
+      await closeAgent(transport, sessionId);
       throw err;
     }
     const configuredFallback = profile.id === "codex" && !requestedModel ? readCodexConfiguredDefault(homeDir) : null;
@@ -1014,7 +1025,7 @@ export class HarnessManager {
       // The project may have closed while the agent started: nobody would stop the agent of this session.
       this.sessions.delete(sessionId);
       this.leases.delete(sessionId);
-      await transport.close().catch(() => {});
+      await closeAgent(transport, sessionId);
       throw err;
     }
 
@@ -1334,7 +1345,7 @@ export class HarnessManager {
             try {
               // Before the agent that runs is ended: if it may not be started again, the session keeps it.
               live.agentEnv();
-              await live.transport.close().catch(() => {});
+              await closeAgent(live.transport, live.sessionId);
               agentGone = true;
               const restarted = await live.transportFactory(alt, false);
               agentGone = false;
@@ -1464,12 +1475,18 @@ export class HarnessManager {
         };
         this.turnEnded(live, turn, answer);
         // Without an agent the next turn would never end. A closed session is started anew by its client.
-        if (agentGone) void this.closeSession(live.sessionId).catch(() => {});
-        else this.drainQueue(live);
+        if (agentGone) {
+          this.closeSession(live.sessionId).catch(err =>
+            logFailure("SESSION_NOT_CLOSED", `Session ${live.sessionId} has no agent any more`, err),
+          );
+        } else this.drainQueue(live);
         return answer;
       })
       .catch(err => {
         emitText(textScrubber.flush());
+        const error = scrubString(err instanceof Error ? err.message : String(err), live.secretValues);
+        // Often nobody waits for this turn, and then nobody else gets the error.
+        logFailure("TURN_NOT_RECORDED", `Turn ${turnId} of session ${live.sessionId} has no result`, error);
         if (activeApprovedPlan) {
           try {
             this.project.commit({
@@ -1492,7 +1509,7 @@ export class HarnessManager {
           turnId,
           outcome: "failed",
           ...turn.text.read(),
-          error: scrubString(err instanceof Error ? err.message : String(err), live.secretValues),
+          error,
           requestedModel: live.requestedModel,
           resolvedModel: null,
         });
@@ -1510,7 +1527,8 @@ export class HarnessManager {
     if (input.awaitCompletion) {
       return await runPromise;
     }
-    // Nobody waits for this turn: if its end cannot be saved, the rejection must not stop the process.
+    // Nobody waits for this turn. If its end cannot be saved, the log and the chat have the reason, and the rejection must
+    // not stop the process.
     runPromise.catch(() => {});
     return { sessionId: live.sessionId, turnId, status: "running" as const };
   }
@@ -2043,11 +2061,11 @@ export class HarnessManager {
     live.turnQueue.length = 0;
     this.revokePendingApprovals({ sessionId }, reason);
     if (cancelTurn && live.activeTurnId && live.activeTurnPromise) {
-      // Only the end of the turn counts: an agent that hangs never confirms the cancel.
+      // Only the end of the turn counts: an agent that hangs never confirms the cancel, and it is ended below in any case.
       live.transport.cancelTurn(live.activeTurnId).catch(() => {});
       await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
     }
-    await live.transport.close().catch(() => {});
+    await closeAgent(live.transport, sessionId);
     // Without its agent the turn ends too, and the journal must get that before the project closes.
     if (live.activeTurnPromise) await ended(live.activeTurnPromise, TURN_END_LIMIT_MS);
     // What the agent has asked for in the meantime.

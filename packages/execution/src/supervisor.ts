@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   isAttemptFolderName,
+  logFailure,
   normalizeSandboxGrant,
   ServiceError,
   validateScriptRunSpec,
@@ -198,6 +199,7 @@ export class ScriptSupervisor {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8")) as RuntimeStateFile;
     } catch {
+      // Without a process ID there is nothing to end. `reconcile` logs it.
       return null;
     }
   }
@@ -281,6 +283,9 @@ export class ScriptSupervisor {
 
       const ownFolder = this.hasOwnFolder(attemptId);
       if (ownFolder && (rtState || !this.readFolderState(attemptId))) {
+        if (!rtState && fs.existsSync(this.stateFilePath(attemptId))) {
+          logFailure("RUN_STATE_DAMAGED", this.stateFilePath(attemptId), "a process of this run may still be there");
+        }
         const attemptDir = path.join(this.attemptsRoot, attemptId);
         cleanupDirectory(path.join(attemptDir, "in"));
         cleanupDirectory(path.join(attemptDir, "tmp"));
@@ -612,6 +617,7 @@ export class ScriptSupervisor {
       const bytes = run.scopeMonitor ? run.scopeMonitor.filterStderr(d) : d;
       if (bytes.length) onOutput("stderr", bytes);
     });
+    // The pipe only takes the word to cancel. A helper that has ended needs none.
     child.stdin?.on("error", () => {});
 
     // Watchdog timeout (slightly above helper timeout on Windows so helper reports 124 cleanly first).

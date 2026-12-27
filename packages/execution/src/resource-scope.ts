@@ -444,6 +444,7 @@ export class ResourceScopeMonitor {
   private watchEvents() {
     try {
       const w = this.fsImpl.watch(path.posix.join(this.spec.cgroupDir, "pids.events"), () => this.readPidsEvents());
+      // Without the watcher the interval below still reads the counter.
       w.on("error", () => {});
       this.watchers.push(w);
     } catch {
@@ -495,7 +496,7 @@ export class ResourceScopeMonitor {
   }
 }
 
-/** Removes the run's empty slice without waiting for it. */
+/** Removes the run's empty slice without waiting for it. One that stays holds nothing. */
 function stopRunSlice(unit: string) {
   const slice = runSliceName(unit);
   const env = scopeClientEnv(defaultScopeProbeDeps);
@@ -517,7 +518,7 @@ export function killScopeUnit(unit: string): boolean {
   return res.status === 0;
 }
 
-/** Like `killScopeUnit`, but only sends the SIGKILL and does not wait for systemd. */
+/** Like `killScopeUnit`, but only sends the SIGKILL and does not wait for systemd. The caller also kills the child. */
 export function requestScopeKill(unit: string) {
   const env = scopeClientEnv(defaultScopeProbeDeps);
   if (!runSliceName(unit) || !env) return;

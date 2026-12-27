@@ -102,6 +102,7 @@ export class ScienceWorkerClient {
         windowsHide: true,
       },
     );
+    // A worker that ends early closes the pipe. `proc` then fails with its exit code and output.
     proc.child.stdin?.on("error", () => {});
     const request = JSON.stringify({ action, params }) + "\n";
     let refused: { reason: unknown } | undefined;

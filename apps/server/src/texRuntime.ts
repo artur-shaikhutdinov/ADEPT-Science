@@ -130,6 +130,7 @@ export async function compilePaper(source: string, signal: AbortSignal, root = h
       const stop = () => {
         if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end("KILL\n");
       };
+      // A helper that ends early closes the pipe. Its exit code says what happened.
       child.stdin.on("error", () => {});
       signal.addEventListener("abort", stop, { once: true });
       const timer = setTimeout(stop, grant.timeoutMs + 2000);

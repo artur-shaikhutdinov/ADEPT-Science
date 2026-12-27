@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import {
+  logFailure,
   ServiceError,
   toolKindOf,
   type PermissionMode,
@@ -364,7 +365,8 @@ export class AcpTransport implements HarnessTransportHandle {
           }
           this.send({ id: pkt.id, result: result ?? REFUSED });
         })
-        .catch(() => {
+        .catch(error => {
+          logFailure("APPROVAL_FAILED", `A request of the agent was refused in turn ${turn.turnId}`, error);
           this.refuse({ id: pkt.id, result: REFUSED });
         });
       return;

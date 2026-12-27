@@ -308,6 +308,7 @@ export class HarnessDiagnosticsStore {
         this.records = parsed.records;
       }
     } catch {
+      // Without its record an agent counts as not checked, and the next check makes a new one.
       this.records = {};
     }
   }
