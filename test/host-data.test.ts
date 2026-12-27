@@ -412,6 +412,58 @@ test("science.calibration.run: the whole request ID names the attempt, and one t
   );
 });
 
+test("an unknown column is named before Python starts, and a calibration leaves neither a run nor a target", async t => {
+  const { ipc, ws, base, written, project, fit, calculated } = await calibrationHost(t);
+  const { source } = fit;
+  const xy = { source, x: "x", y: "y" };
+  const dest = path.join(base, "out.csv");
+  const files = () => fs.readdirSync(project.dir, { recursive: true }).toSorted();
+  const before = [written(), files()];
+  const filters = [
+    { id: "x", op: "present" },
+    { id: "Y", op: "present" },
+  ];
+  const sort = [{ id: "x" }, { id: "Y" }];
+  const fits: [field: string, params: object][] = [
+    ["x", { x: "Y" }],
+    ["y", { y: "Y" }],
+    ["sigma", { sigma: "Y" }],
+    ["filters", { filters }],
+    ["sort", { sort }],
+  ];
+  const rows: [method: string, field: string, params: object][] = [
+    ...fits.map(([field, params]): [string, string, object] => [RUN, field, { ...fit, ...params }]),
+    ...fits.map(([field, params]): [string, string, object] => ["calibration.preview", field, { ...fit, ...params }]),
+    ["table.query", "filters", { source, filters }],
+    ["table.query", "sort", { source, sort }],
+    ["table.query", "columns", { source, columns: ["x", "Y"] }],
+    ["table.statistics", "columns", { source, columns: ["Y"] }],
+    ["plot.query", "ys", { ...xy, ys: ["y", "Y"] }],
+    ["plot.query", "low", { ...xy, low: "Y" }],
+    ["plot.query", "high", { ...xy, high: "Y" }],
+    ["plot.nearest", "pickY", { ...xy, at: 1, pickY: "Y" }],
+    ["plot.nearest", "y", { ...xy, at: 1, ys: ["y"], y: "Y" }],
+    ["data.export", "columns", { source, dest, columns: ["Y"] }],
+    ["data.export", "x", { source, dest, x: "Y", xRange: [1, 2] }],
+  ];
+  for (const client of [ipc, ws])
+    for (const [method, field, params] of rows) {
+      if (method === "data.export" && client === ws) continue;
+      const answer = await client.refused(method, params, { requestId: "calibrate-1" });
+      assert.deepEqual(answer, ["INVALID_REQUEST", `Unknown column "Y" in ${field}`], `${client.name} ${method}`);
+    }
+  const range = await ipc.refused("data.export", { source, dest, xRange: [1, 2] });
+  assert.deepEqual(range, ["INVALID_REQUEST", "x is required with xRange"]);
+  assert.deepEqual([written(), files()], before);
+  assert.equal(calculated(), 0);
+  // The ID is still free, and what a method does not read is not looked at: the window sends its whole view.
+  assert.equal((await ws.call(RUN, { ...fit, low: "Y" }, { requestId: "calibrate-1" })).report.n, 4);
+  const view = { source, x: "Y", y: "Y", sigma: "Y", low: "Y" };
+  assert.equal((await ws.call("table.query", view)).total, 4);
+  assert.equal((await ws.call("plot.query", { ...xy, y: "Y", ys: ["y"] })).total, 4);
+  assert.ok((await ipc.call("data.export", { ...view, dest, rawBytes: true, columns: ["Y"] })).digest);
+});
+
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {
   const { ipc, ws, written, journal, fit, python, calculated } = await calibrationHost(t);
   const meta = { requestId: "calibrate-1" };

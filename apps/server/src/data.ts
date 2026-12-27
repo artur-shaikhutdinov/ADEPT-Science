@@ -271,6 +271,40 @@ export function sourceKind(ref: unknown): "artifact" | "dataset" {
   if (artifact && field(ref, "datasetId")) invalid("Name a result or a dataset, not both");
   return artifact ? "artifact" : "dataset";
 }
+/**
+ * Refuses a column that the table does not have. The worker finds it too, but only at work: it says "x is not in list", and
+ * a calibration has a failed run in the journal by then. A column that the method does not read is not looked at, because
+ * the window sends its whole view with every request.
+ */
+function checkColumns(d: TableSource, method: string, q: RpcParams) {
+  const known = new Set(d.columns.map(c => c.id));
+  const check = (field: string, ids: string[]) => {
+    for (const id of ids) if (!known.has(id)) invalid(`Unknown column "${id}" in ${field}`);
+  };
+  const one = (field: string) => check(field, q[field] ? [q[field]] : []);
+  const list = (field: string, items: { id: string }[] | undefined) =>
+    check(
+      field,
+      (items ?? []).map(item => item.id),
+    );
+  list("filters", q.filters);
+  list("sort", q.sort);
+  check("columns", q.columns ?? []);
+  if (method === "data.export" && q.xRange) {
+    if (!q.x) invalid("x is required with xRange");
+    one("x");
+  }
+  const plots = method.startsWith("plot.");
+  if (!plots && method !== "calibration.preview" && method !== "science.calibration.run") return;
+  one("x");
+  one("sigma");
+  // With `ys`, a plot reads `y` only to find the line that is meant.
+  if (!plots || !q.ys?.length || (method === "plot.nearest" && !q.pickY)) one("y");
+  if (plots) {
+    check("ys", q.ys ?? []);
+    for (const field of ["low", "high", "pickY"]) one(field);
+  }
+}
 async function indexArgs(p: Project, d: TableSource, verify = false) {
   const dir = path.join(p.dir, "indexes");
   fs.mkdirSync(dir, { recursive: true });
@@ -570,6 +604,8 @@ export async function dataRpc(
     return true;
   }
   if (method === "dataset.get" || method === "table.describe") return d;
+  // The file as it is has no columns to choose.
+  if (method !== "dataset.verify" && !(method === "data.export" && q.rawBytes)) checkColumns(d, method, q);
   const args = await indexArgs(
     p,
     d,

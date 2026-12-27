@@ -261,7 +261,7 @@ test("science.calibration.run: what is fitted, and what gets into the journal", 
   const bad: [label: string, params: unknown, code: string, events: number][] = [
     ["no model", { ...fit, model: undefined }, refused, 0],
     ["an unknown model", named({ model: "cubic" }), refused, 0],
-    ["an unknown column", named({ y: "z" }), refused, 3],
+    ["an unknown column", named({ y: "z" }), refused, 0],
     ["an attempt with a space", named({ attemptId: "a b" }), refused, 0],
     ["an attempt in a list", named({ attemptId: ["a b"] }), refused, 0],
     ["an attempt of a result", named({ attemptId: "R1" }), refused, 0],
