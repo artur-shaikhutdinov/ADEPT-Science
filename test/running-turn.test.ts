@@ -9,6 +9,7 @@ import {
   withRunningCard,
   withRunningItems,
 } from "../apps/web/src/lib/runningTurn.ts";
+import { sendFollowUp } from "../apps/web/src/lib/followUp.ts";
 import { answerCardId, ThreadSessionRegistry } from "../apps/web/src/lib/sessionRegistry.ts";
 import { HostClient } from "../apps/server/src/index.ts";
 import type {
@@ -586,6 +587,41 @@ test("queued and steered messages are in the chat once the agent has them, in it
   const [asked, plan] = (await messages()).slice(-2);
   assert.deepEqual([asked.title, plan.kind, plan.turnId], ["PLAN · Mock (supervised)", "plan", "c"]);
   assert.deepEqual(order, ["TurnStarted false", "TurnStarted false", "TurnStarted false"]);
+});
+
+test("the window sends the languages with a queued and a steered message, as with any other", async t => {
+  const { connect, messages, openWindow, projectId, running, runs, sessionId, start } = await toldAgent(t);
+  await (await openWindow()).change(add(message("a")));
+  const a = await start("a");
+  const { client } = await connect();
+  const next = async (count: number) => {
+    const limit = Date.now() + 10_000;
+    while (runs.size < count) {
+      assert.ok(Date.now() < limit, `Turn ${count} has not started`);
+      await settle(client);
+    }
+    return await running([...runs.keys()][count - 1]);
+  };
+  const session = { sessionId, mode: "research" } as const;
+  const queued = { ...session, prompt: "Queued", agentLang: "ru", manuscriptLang: "en" } as const;
+  await sendFollowUp(client, "queue", projectId, queued);
+  a.end();
+  const second = await next(2);
+  assert.match(
+    second.prompt,
+    /^\[ADEPT Language Policy: Отвечай [^]*manuscript\/LaTeX text in English[^]*\]\n\nQueued$/,
+  );
+  const steered = { ...session, prompt: "Steered", agentLang: "en", manuscriptLang: "ru" } as const;
+  const answer = sendFollowUp(client, "steer", projectId, steered);
+  const third = await next(3);
+  assert.match(third.prompt, /^\[ADEPT Language Policy: Reply [^]*рукописи и LaTeX на русском[^]*\]\n\nSteered$/);
+  third.end();
+  assert.equal(((await answer) as { outcome: string }).outcome, "completed");
+  // The chat has what the user wrote.
+  assert.deepEqual(
+    said(await messages()).filter(text => text.startsWith("user")),
+    ["user: Derive", "user: Queued", "user: Steered"],
+  );
 });
 
 test("a queued message that the agent never gets is not in the chat, and does not hold up the next one", async t => {

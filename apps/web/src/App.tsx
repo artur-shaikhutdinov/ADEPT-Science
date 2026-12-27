@@ -72,6 +72,7 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { matchShortcut } from "./lib/shortcuts.ts";
 import { startError } from "./lib/startError.ts";
+import { sendFollowUp } from "./lib/followUp.ts";
 import { unitsCardText } from "./lib/unitsCard.ts";
 import { threadApprovals } from "./lib/approvals.ts";
 import type { ApprovalClick, ApprovalTarget } from "./lib/approvalNotice.ts";
@@ -3364,9 +3365,10 @@ function AppInner() {
                     const text = prompt.trim();
                     useAppStore.getState().pushPromptHistory(pid, text);
                     setPrompt("");
-                    void client
-                      .request("harness.turn.queue", { sessionId: sid, prompt: text, mode }, { projectId: pid })
-                      .catch(err => setAlert((err as Error).message, pid));
+                    const message = { sessionId: sid, prompt: text, mode, agentLang, manuscriptLang };
+                    void sendFollowUp(client, "queue", pid, message).catch(err =>
+                      setAlert((err as Error).message, pid),
+                    );
                   }}
                   onSteerTurn={() => {
                     const pid = activeProjectRef.current;
@@ -3376,9 +3378,10 @@ function AppInner() {
                     const text = prompt.trim();
                     useAppStore.getState().pushPromptHistory(pid, text);
                     setPrompt("");
-                    void client
-                      .request("harness.turn.steer", { sessionId: sid, prompt: text, mode }, { projectId: pid })
-                      .catch(err => setAlert((err as Error).message, pid));
+                    const message = { sessionId: sid, prompt: text, mode, agentLang, manuscriptLang };
+                    void sendFollowUp(client, "steer", pid, message).catch(err =>
+                      setAlert((err as Error).message, pid),
+                    );
                   }}
                   onCancelTurn={() => void handleCancelTurn()}
                   onRetryTurn={ctx => void handleRetryTurn(ctx)}
