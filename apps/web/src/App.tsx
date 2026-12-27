@@ -124,6 +124,7 @@ const linkIn = (failure: { code: string; details?: unknown }): string | null =>
 const linkOf = (err: unknown) => (err instanceof ClientRpcError ? linkIn(err.failure) : null);
 
 const { change: changeProject } = useProjectData.getState();
+const { updateThreadItemsById: changeThreadItems } = useAppStore.getState();
 
 function readSaved<T extends string>(key: string, fallback: T): T {
   try {
@@ -263,7 +264,9 @@ function AppInner() {
     [answers],
   );
   const activeProjectId = useProjectData(s => s.activeProjectId);
-  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal } = useProjectData(openData);
+  const { outbox, reviewConflict, files, gitStatus, diff, selectedFile, wire, terminal, unsavedCards } =
+    useProjectData(openData);
+  const wasInProject = useProjectData(s => s.before.summary !== null);
   const { terminalId } = terminal;
   const results = useProjectData(useShallow(shownResults));
   const resultsAreOwn = useProjectData(ownResults) !== null;
@@ -357,7 +360,6 @@ function AppInner() {
   const permissionMode = composerMode(composerPermission);
   const [prompt, setPrompt] = React.useState("");
   const [activeTurnsByThread, setActiveTurnsByThread] = React.useState<Record<string, ActiveTurnRecord>>({});
-  const [streamItems, setStreamItems] = React.useState<WorkbenchItem[]>([]);
 
   const leftRailOpen = useAppStore(s => s.leftRailOpen);
   const rightRailOpen = useAppStore(s => s.rightRailOpen);
@@ -418,6 +420,8 @@ function AppInner() {
   const activeSlice = activeProjectId ? byProject[activeProjectId] : undefined;
   const projectThreads = activeSlice?.threads ?? [];
   const activeThreadId = activeSlice?.activeThreadId ?? null;
+  const activeThread = projectThreads.find(th => th.threadId === activeThreadId);
+  const shownItems = activeThread?.items ?? unsavedCards;
 
   const [viewport, setViewport] = React.useState(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 1360,
@@ -743,34 +747,14 @@ function AppInner() {
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
   }, [approvalBusy, activeProjectId]);
 
-  /** Changes the messages of a chat, also on the screen if it is the active one. */
-  const changeThreadItems = React.useCallback(
-    (projectId: string, threadId: string, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]): WorkbenchItem[] => {
-      const next = useAppStore.getState().updateThreadItemsById(projectId, threadId, updater);
-      const { activeThreadId: shown } = useAppStore.getState().getSlice(projectId);
-      if (openProjectId() === projectId && shown === threadId) setStreamItems(next);
-      return next;
-    },
-    [],
-  );
   const persistThreadItems = React.useCallback(
-    (
-      originProjectId: string,
-      originThreadId: string | null,
-      updater: (prev: WorkbenchItem[]) => WorkbenchItem[],
-    ): WorkbenchItem[] => {
+    (originProjectId: string, originThreadId: string | null, updater: (prev: WorkbenchItem[]) => WorkbenchItem[]) => {
       const client = clientRef.current;
       const slice = useAppStore.getState().getSlice(originProjectId);
       const tid = originThreadId ?? slice.activeThreadId ?? slice.threads[0]?.threadId ?? null;
       if (!tid) {
-        let next: WorkbenchItem[] = [];
-        if (openProjectId() === originProjectId) {
-          setStreamItems(prev => {
-            next = updater(prev);
-            return next;
-          });
-        }
-        return next;
+        changeProject(originProjectId, ({ unsavedCards }) => ({ unsavedCards: updater(unsavedCards) }));
+        return;
       }
       let before: WorkbenchItem[] = [];
       const next = changeThreadItems(originProjectId, tid, prev => updater((before = prev)));
@@ -782,9 +766,8 @@ function AppInner() {
             setAlert(t("center.threadSaveFailed", { message: (err as Error).message }), originProjectId);
           });
       }
-      return next;
     },
-    [changeThreadItems, setAlert, t],
+    [setAlert, t],
   );
 
   /** Changes the card of a plan in the active chat. */
@@ -837,8 +820,6 @@ function AppInner() {
       const { getSlice, setProjectThreads } = useAppStore.getState();
       const list = getSlice(projectId).threads.map(th => (th.threadId === updated.threadId ? updated : th));
       setProjectThreads(projectId, list, activeThreadId);
-      if (openProjectId() === projectId && getSlice(projectId).activeThreadId === updated.threadId)
-        setStreamItems(updated.items);
     },
     [threadsFromHost],
   );
@@ -923,9 +904,6 @@ function AppInner() {
         // A packet of the project before must not be sent from this one.
         previewReqSeqRef.current++;
         setReviewModalOpen(false);
-        // The cards of a chat have buttons too, and they act on the open project.
-        const { threads, activeThreadId } = useAppStore.getState().getSlice(projectId);
-        setStreamItems(threads.find(th => th.threadId === activeThreadId)?.items ?? []);
       }
       const terminalStream = prevPid && useProjectData.getState().of(prevPid).terminal.streamId;
       if (terminalStream) void endTerminalStream(client, prevPid, terminalStream);
@@ -968,14 +946,9 @@ function AppInner() {
       const showThreads = async () => {
         const [{ threads, failed }] = await Promise.all([listed, subscribed]);
         if (stale()) return;
-        const loadedThreads = useAppStore
-          .getState()
-          .setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
+        useAppStore.getState().setLoadedThreads(projectId, asked, threads && threadsFromHost(projectId, threads));
         if (failed !== null)
           setAlert(translate(localeRef.current, "center.threadsLoadFailed", { message: failed }), projectId);
-        const curSlice = useAppStore.getState().getSlice(projectId);
-        const curThread = loadedThreads.find(t => t.threadId === curSlice.activeThreadId) ?? loadedThreads[0];
-        setStreamItems(curThread?.items ?? []);
         settleTurns(projectId, threads ?? []);
       };
       await Promise.all([
@@ -1006,13 +979,9 @@ function AppInner() {
   );
 
   const showThread = (projectId: string, threadId: string): boolean => {
-    const thread = useAppStore
-      .getState()
-      .getSlice(projectId)
-      .threads.find(th => th.threadId === threadId);
-    if (!thread) return false;
-    useAppStore.getState().setActiveThreadId(projectId, threadId);
-    setStreamItems(thread.items ?? []);
+    const { getSlice, setActiveThreadId } = useAppStore.getState();
+    if (!getSlice(projectId).threads.some(th => th.threadId === threadId)) return false;
+    setActiveThreadId(projectId, threadId);
     return true;
   };
 
@@ -1112,7 +1081,6 @@ function AppInner() {
             .then(created => {
               const cur = useAppStore.getState().getSlice(pid).threads;
               useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-              if (openProjectId() === pid) setStreamItems([]);
             })
             .catch(() => {});
         }
@@ -1162,10 +1130,7 @@ function AppInner() {
               ? (idx + 1) % slice.threads.length
               : (idx - 1 + slice.threads.length) % slice.threads.length;
           const nextTh = slice.threads[nextIdx];
-          if (nextTh) {
-            useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
-            setStreamItems(nextTh.items ?? []);
-          }
+          if (nextTh) useAppStore.getState().setActiveThreadId(pid, nextTh.threadId);
         } else if (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") {
           const curTh = slice.threads[idx];
           const targetBucket: ThreadTriageBucket =
@@ -2255,7 +2220,6 @@ function AppInner() {
       useProjectData.getState().leaveProject();
       setEvidence(null);
       setSelectedAttemptId(null);
-      setStreamItems([]);
     }
   };
 
@@ -2709,9 +2673,7 @@ function AppInner() {
       hint: th.triage,
       run: () => {
         const pid = openProjectId();
-        if (!pid) return;
-        useAppStore.getState().setActiveThreadId(pid, th.threadId);
-        setStreamItems(th.items ?? []);
+        if (pid) useAppStore.getState().setActiveThreadId(pid, th.threadId);
       },
     })),
     ...((summary?.attempts ?? []) as any[]).map(a => ({
@@ -2742,8 +2704,7 @@ function AppInner() {
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
   const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
-  const activeThreadObj = projectThreads.find(th => th.threadId === activeThreadId);
-  const activeThreadTitle = activeThreadObj?.title ?? "";
+  const activeThreadTitle = activeThread?.title ?? "";
 
   const handleCreateThread = () => {
     const pid = openProjectId();
@@ -2754,7 +2715,6 @@ function AppInner() {
       .then(created => {
         const cur = useAppStore.getState().getSlice(pid).threads;
         useAppStore.getState().setProjectThreads(pid, [created, ...cur], created.threadId);
-        if (openProjectId() === pid) setStreamItems([]);
       })
       .catch(err => setAlert((err as Error).message, pid));
   };
@@ -2993,11 +2953,7 @@ function AppInner() {
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
-              const th = projectThreads.find(x => x.threadId === tid);
-              if (th && tid !== activeThreadId) {
-                useAppStore.getState().setActiveThreadId(activeProjectId, tid);
-                setStreamItems(th.items);
-              }
+              if (tid !== activeThreadId) showThread(activeProjectId, tid);
             }}
             openGallery={(kind: "gallery" | "manuscript" = "gallery") => openGallerySample(kind)}
           >
@@ -3041,8 +2997,6 @@ function AppInner() {
                       const pid = openProjectId();
                       if (!pid) return;
                       useAppStore.getState().setActiveThreadId(pid, tid);
-                      const found = projectThreads.find(x => x.threadId === tid);
-                      setStreamItems(found?.items ?? []);
                       if (leftIsOverlay) setLeftRailOpen(false);
                     }}
                     onCreateThread={handleCreateThread}
@@ -3081,9 +3035,7 @@ function AppInner() {
                               useAppStore.getState().setUndoArchived(pid, null);
                             }, 5000);
                           }
-                          if (openProjectId() === pid && activeThreadId === tid) {
-                            setStreamItems(next[0]?.items ?? []);
-                          }
+                          if (next.length === 0) changeProject(pid, { unsavedCards: [] });
                         })
                         .catch(err => setAlert((err as Error).message, pid));
                     }}
@@ -3196,7 +3148,8 @@ function AppInner() {
                   sampleOpening={sampleOpening}
                   connected={connection === "connected"}
                   openModelPickerSeq={openModelPickerSeq}
-                  items={streamItems}
+                  items={shownItems}
+                  loading={wasInProject && Boolean(activeProjectId) && !activeSlice?.loaded}
                   approvals={activeThreadApprovals}
                   approvalBusy={activeApprovalBusy}
                   onDecideApproval={(approvalId, decision) => {
@@ -3283,7 +3236,7 @@ function AppInner() {
                     const pid = openProjectId();
                     const client = clientRef.current;
                     if (!pid || !client) return;
-                    const planCard = streamItems.find(it => it.plan?.planId === planId);
+                    const planCard = shownItems.find(it => it.plan?.planId === planId);
                     const planObj = planCard?.plan;
                     const originalPrompt =
                       planCard?.retryContext?.prompt || (planObj ? `Execute approved plan: ${planObj.title}` : "");

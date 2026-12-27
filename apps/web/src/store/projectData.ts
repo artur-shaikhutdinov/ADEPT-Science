@@ -10,6 +10,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceGitStatus,
 } from "../../../../packages/contracts/src/index.ts";
+import type { WorkbenchItem } from "../components/CenterStage.tsx";
 import type { ReviewConflictBanner } from "../components/RightInspector.tsx";
 import type { TerminalChunk } from "../components/TerminalPane.tsx";
 import { AnswerOrder } from "../lib/hostState.ts";
@@ -41,6 +42,8 @@ export type ProjectData = {
   selectedFile: WorkspaceFileContent | null;
   wire: WireRecord[];
   terminal: ProjectTerminal;
+  /** What the centre shows if the project has no chat, for example after quick checks. */
+  unsavedCards: WorkbenchItem[];
 };
 
 type Results = Pick<ProjectData, "summary" | "graph" | "syncedAt">;
@@ -55,7 +58,7 @@ export const NO_TERMINAL: ProjectTerminal = {
 };
 const NO_RESULTS: Results = { summary: null, graph: null, syncedAt: null };
 /** What a project starts with each time it is opened or left. The rest stays for when it is opened again. */
-const FRESH = { ...NO_RESULTS, reviewConflict: null, wire: [], terminal: NO_TERMINAL };
+const FRESH = { ...NO_RESULTS, reviewConflict: null, wire: [], terminal: NO_TERMINAL, unsavedCards: [] };
 const EMPTY: ProjectData = {
   ...FRESH,
   sequence: 0,

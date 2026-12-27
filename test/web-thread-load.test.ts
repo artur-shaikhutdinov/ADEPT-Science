@@ -178,3 +178,14 @@ test("the saved answer has the text that came while another project was open", (
   assert.equal(wholeAnswer("first model, second model", "second model"), "first model, second model");
   for (const none of [undefined, null, ""]) assert.equal(wholeAnswer("one", none), "one");
 });
+
+test("the chats of a project are known after the first answer, also if that is a failure", () => {
+  assert.equal(slice("first").loaded, false);
+  store.setProjectStreamIds("first", ["s"]);
+  assert.equal(slice("first").loaded, false);
+  assert.deepEqual(store.setLoadedThreads("first", store.askThreads(), null), []);
+  assert.equal(slice("first").loaded, true);
+  assert.deepEqual(slice("first").activeStreamIds, ["s"]);
+  store.setLoadedThreads("other", store.askThreads(), [thread("a")]);
+  assert.deepEqual([slice("other").loaded, slice("other").activeThreadId], [true, "a"]);
+});

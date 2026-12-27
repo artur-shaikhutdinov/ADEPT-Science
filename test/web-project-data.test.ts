@@ -221,6 +221,16 @@ test("nothing on the screen may go into a command until both the summary and the
   assert.equal(own(), null);
 });
 
+test("cards of a project without a chat are gone when it is opened again", () => {
+  data().openProject("A");
+  data().change("A", ({ unsavedCards }) => ({ unsavedCards: [...unsavedCards, { id: "units" } as never] }));
+  assert.equal(open().unsavedCards.length, 1);
+  data().openProject("B");
+  assert.deepEqual(open().unsavedCards, []);
+  data().openProject("A");
+  assert.deepEqual(open().unsavedCards, []);
+});
+
 test("a project keeps its files and its place in the journal while another is open, but no terminal and no wire", () => {
   data().openProject("A");
   data().change("A", {

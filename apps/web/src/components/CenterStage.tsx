@@ -77,6 +77,8 @@ type Props = {
   connected: boolean;
   openModelPickerSeq?: number;
   items: WorkbenchItem[];
+  /** The chats of the project that was just opened are not known yet. */
+  loading: boolean;
   /** Approvals of the active thread (UX-02): pending ones with actions, decided ones as records. */
   approvals: ApprovalView[];
   approvalBusy: ReadonlySet<string>;
@@ -285,7 +287,7 @@ export function CenterStage(props: Props) {
         onMouseUp={handleStreamMouseUp}
       >
         <div className="stream-inner">
-          {visibleItems.length === 0 ? (
+          {visibleItems.length === 0 && props.loading ? null : visibleItems.length === 0 ? (
             <div className="welcome-hero" data-testid="welcome-card">
               <div className="welcome-hero-head">
                 <span className="welcome-hero-mark">
