@@ -263,6 +263,9 @@ test("science.cas.verify: an oscillator, or two sides of an identity", async t =
     // The worker has an answer for these: it only looks at the quotient.
     oscillator({ massKg: -1, stiffnessNm: -4 }, "INVALID_REQUEST"),
     identity({ mode: null, symbols: null, assumptions: null }, {}),
+    identity({ massKg: 1 }, "INVALID_REQUEST"),
+    oscillator({ lhs: "x", rhs: "y" }, "INVALID_REQUEST"),
+    oscillator({ massKg: 2, symbols: null, assumptions: null }),
     identity({ rhs: 1 }, { rhs: "1" }),
     identity({ rhs: 0 }, { rhs: "0" }),
     identity(
@@ -340,6 +343,8 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       units({ massKg: null }, "INVALID_REQUEST"),
       units({ massKg: "abc" }, "INVALID_REQUEST"),
       units({ ...convert, value: undefined }, "INVALID_REQUEST"),
+      units({ ...convert, mode: undefined }, "INVALID_REQUEST"),
+      units({ ...convert, massKg: 1 }, "INVALID_REQUEST"),
       units({ trajectoryUnit: 5 }, "INVALID_REQUEST"),
       units({ massUnit: null }, "INVALID_REQUEST"),
       units("x", "INVALID_REQUEST"),

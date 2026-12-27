@@ -7,11 +7,12 @@ import childProcess, { type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { dataRpc } from "../apps/server/src/data.ts";
+import { dataRpc, prepareComparison, recoverDataStaging, sampleCalibration } from "../apps/server/src/data.ts";
+import { HostServer } from "../apps/server/src/index.ts";
 import { exportErrorText } from "../apps/web/src/lib/exportError.ts";
-import { digest } from "../packages/contracts/src/index.ts";
+import { digest, type ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
-import type { Project } from "../packages/storage/src/index.ts";
+import { Project } from "../packages/storage/src/index.ts";
 import { dataHost, quantity, seedDataset, seedResult } from "./data-fixture.ts";
 
 const XY = [
@@ -132,7 +133,7 @@ test("dataset.*, table.describe, data.operation.*: the answers, and where the pr
     ]);
   }
   assert.deepEqual(await ws.call("data.operation.get"), { state: "idle" });
-  assert.deepEqual(await ipc.call("data.operation.cancel"), { state: "idle" });
+  assert.deepEqual(await ipc.call("data.operation.cancel", { token: "none" }), { state: "idle" });
   assert.deepEqual(await ws.call("dataset.verify", { source }), { ok: true });
   const done = await ws.call("data.operation.get");
   assert.deepEqual(done, { id: done.id, state: "done", rows: 0 });
@@ -203,6 +204,40 @@ test("an upload over WebSocket: the request ID gets into the journal, and a repe
     valid: 4,
     excluded: 0,
   });
+});
+
+test("dataset.import.append: a chunk that is no base64 is refused, and the upload goes on from where it was", async t => {
+  const { ipc, ws, project } = await dataHost(t);
+  const { token } = await ws.call("dataset.import.begin", {});
+  const append = "dataset.import.append";
+  const file = path.join(project.dir, token + ".upload");
+  const chunk = (text: string) => Buffer.from(text).toString("base64");
+  // "x,y\n1,2" has a rest of one byte, and the last text has the two characters that base64url writes in another way.
+  const [head, tail, rest] = [chunk("x,y\n1,2"), chunk("\n"), chunk("3,>4,?\n")];
+  assert.match(rest, /\+.*\//);
+  await ws.call(append, { token, offset: 0, data: head });
+  const bad: [label: string, data: string][] = [
+    ["a text", "3,4\n"],
+    ["one foreign character", rest.slice(0, 4) + "!" + rest.slice(4)],
+    ["a line break", rest + "\n"],
+    ["base64url", rest.replaceAll("+", "-").replaceAll("/", "_")],
+    ["no padding", tail.replace(/=+$/, "")],
+    ["cut off", rest.slice(0, -1)],
+    ["bits that say nothing", "Ch=="],
+    ["two parts in one", head + tail],
+    ["a data URL", "data:text/csv;base64," + tail],
+  ];
+  for (const { name, refused } of [ipc, ws])
+    for (const [label, data] of bad) {
+      const answer = await refused(append, { token, offset: 7, data });
+      assert.deepEqual(answer, ["INVALID_REQUEST", "data must be base64"], `${label} ${name}`);
+      assert.equal(fs.readFileSync(file, "utf8"), "x,y\n1,2", label);
+    }
+  await ws.call(append, { token, offset: 7, data: tail });
+  await ws.call(append, { token, offset: 8, data: "" });
+  await ws.call(append, { token, offset: 8, data: rest });
+  assert.equal(fs.readFileSync(file, "utf8"), "x,y\n1,2\n3,>4,?\n");
+  assert.equal(await ws.call("dataset.import.cancel", { token }), true);
 });
 
 test("data.export: it writes the table and its provenance or neither, and never over a file of the user", async t => {
@@ -302,7 +337,7 @@ async function calibrationHost(t: TestContext) {
     mock.mock.restore();
     syncBuiltinESMExports();
   });
-  const fit = { source, x: "x", y: "y", model: "linear" };
+  const fit = { source, x: "x", y: "y", model: "linear", operationKey: "fit" };
   return { ...host, fit, python, calculated: () => python.count };
 }
 /** Calls `act` once, when the next run is in the journal and before its fit starts. */
@@ -313,7 +348,7 @@ function onRunRequested(project: Project, act: () => void) {
     act();
   });
 }
-const cancel = (project: Project) => void dataRpc(project, "data.operation.cancel", {});
+const cancel = (project: Project) => void dataRpc(project, "data.operation.cancel", { token: "fit" });
 const execution = (project: Project) =>
   Object.fromEntries(project.summary().attempts.map(a => [a.id, [a.execution, a.freshness]]));
 const RUN = "science.calibration.run";
@@ -410,6 +445,58 @@ test("science.calibration.run: the whole request ID names the attempt, and one t
     next,
     ids.map(id => "CAL-" + digest(id).slice(0, 12)),
   );
+});
+
+test("an unknown column is named before Python starts, and a calibration leaves neither a run nor a target", async t => {
+  const { ipc, ws, base, written, project, fit, calculated } = await calibrationHost(t);
+  const { source } = fit;
+  const xy = { source, x: "x", y: "y" };
+  const dest = path.join(base, "out.csv");
+  const files = () => fs.readdirSync(project.dir, { recursive: true }).toSorted();
+  const before = [written(), files()];
+  const filters = [
+    { id: "x", op: "present" },
+    { id: "Y", op: "present" },
+  ];
+  const sort = [{ id: "x" }, { id: "Y" }];
+  const fits: [field: string, params: object][] = [
+    ["x", { x: "Y" }],
+    ["y", { y: "Y" }],
+    ["sigma", { sigma: "Y" }],
+    ["filters", { filters }],
+    ["sort", { sort }],
+  ];
+  const rows: [method: string, field: string, params: object][] = [
+    ...fits.map(([field, params]): [string, string, object] => [RUN, field, { ...fit, ...params }]),
+    ...fits.map(([field, params]): [string, string, object] => ["calibration.preview", field, { ...fit, ...params }]),
+    ["table.query", "filters", { source, filters }],
+    ["table.query", "sort", { source, sort }],
+    ["table.query", "columns", { source, columns: ["x", "Y"] }],
+    ["table.statistics", "columns", { source, columns: ["Y"] }],
+    ["plot.query", "ys", { ...xy, ys: ["y", "Y"] }],
+    ["plot.query", "low", { ...xy, low: "Y" }],
+    ["plot.query", "high", { ...xy, high: "Y" }],
+    ["plot.nearest", "pickY", { ...xy, at: 1, pickY: "Y" }],
+    ["plot.nearest", "y", { ...xy, at: 1, ys: ["y"], y: "Y" }],
+    ["data.export", "columns", { source, dest, columns: ["Y"] }],
+    ["data.export", "x", { source, dest, x: "Y", xRange: [1, 2] }],
+  ];
+  for (const client of [ipc, ws])
+    for (const [method, field, params] of rows) {
+      if (method === "data.export" && client === ws) continue;
+      const answer = await client.refused(method, params, { requestId: "calibrate-1" });
+      assert.deepEqual(answer, ["INVALID_REQUEST", `Unknown column "Y" in ${field}`], `${client.name} ${method}`);
+    }
+  const range = await ipc.refused("data.export", { source, dest, xRange: [1, 2] });
+  assert.deepEqual(range, ["INVALID_REQUEST", "x is required with xRange"]);
+  assert.deepEqual([written(), files()], before);
+  assert.equal(calculated(), 0);
+  // The ID is still free, and what a method does not read is not looked at: the window sends its whole view.
+  assert.equal((await ws.call(RUN, { ...fit, low: "Y" }, { requestId: "calibrate-1" })).report.n, 4);
+  const view = { source, x: "Y", y: "Y", sigma: "Y", low: "Y" };
+  assert.equal((await ws.call("table.query", view)).total, 4);
+  assert.equal((await ws.call("plot.query", { ...xy, y: "Y", ys: ["y"] })).total, 4);
+  assert.ok((await ipc.call("data.export", { ...view, dest, rawBytes: true, columns: ["Y"] })).digest);
 });
 
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {
@@ -592,6 +679,202 @@ test("science.calibration.run: an attempt that another run has taken meanwhile l
   };
   assert.deepEqual(await ipc.refused(RUN, { ...fit, attemptId: "mine" }, { requestId: "calibrate-1" }), taken);
   assert.equal(written().events, before);
+});
+
+const HOST_STOPPED = "Cancelled because the host stopped";
+/** The files of the data operations that are in the folder of the project. */
+const staging = (dir: string) => fs.readdirSync(dir).filter(name => /\.(csv|upload|part)$|^diff-/.test(name));
+/** Opens the project in the next host with the same folder. `answer` is what a request to it is answered. */
+async function nextHost(
+  { base, root }: { base: string; root: string },
+  check: (project: Project, answer: (params: object, id: string) => Promise<unknown[]>) => Promise<void>,
+) {
+  const server = new HostServer(path.join(base, "host"));
+  const { project } = server.openProject(root);
+  const answer = (params: object, id: string) =>
+    dataRpc(project, RUN, params, id).then(
+      ({ report }) => ["ok", report.n],
+      ({ failure }: ServiceError) => [failure.code, failure.message],
+    );
+  try {
+    await check(project, answer);
+  } finally {
+    await server.close();
+  }
+}
+
+test("a cancel without a name stops nothing, also if the host itself sends it", async t => {
+  const { ipc, project, fit } = await calibrationHost(t);
+  const cancelled: Promise<unknown>[] = [];
+  onRunRequested(project, () => {
+    for (const params of [{}, { id: "", token: "" }])
+      cancelled.push(dataRpc(project, "data.operation.cancel", params).catch((err: ServiceError) => err.failure.code));
+  });
+  assert.equal((await ipc.call(RUN, fit)).report.n, 4);
+  assert.deepEqual(await Promise.all(cancelled), ["INVALID_REQUEST", "INVALID_REQUEST"]);
+});
+
+test("close() cancels a calibration: the journal has its end, nothing is left, and a repeat gets that answer", async t => {
+  const { ipc, server, base, root, project, fit, python } = await calibrationHost(t);
+  const good = await ipc.call(RUN, { ...fit, attemptId: "good" }, { requestId: "good" });
+  const { source } = fit;
+  // An upload, a file of the user that an import reads, and a comparison that was prepared.
+  const { token } = await ipc.call("dataset.import.begin", {});
+  await ipc.call("dataset.import.append", { token, offset: 0, data: "eCx5" });
+  const mine = path.join(base, "mine.csv");
+  fs.writeFileSync(mine, CSV);
+  await ipc.call("dataset.import.begin", { file: mine });
+  await prepareComparison(project, [project, project], { refs: [source, source], query: { keys: [["x", "x"]] } });
+  assert.equal(staging(project.dir).length, 2);
+
+  const params = { ...fit, sigma: "y" };
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => (stopped = server.close()));
+  const answer = dataRpc(project, RUN, params, "calibrate-1").catch((err: ServiceError) => err.failure);
+  const { code, message } = (await answer) as { code: string; message: string };
+  assert.deepEqual([code, message], ["INVALID_REQUEST", HOST_STOPPED]);
+  await stopped;
+  assert.notEqual(python.child!.exitCode ?? python.child!.signalCode, null, "Python has ended before close() did");
+  assert.deepEqual(staging(project.dir), []);
+  assert.equal(fs.readFileSync(mine, "utf8"), CSV);
+  await assert.rejects(dataRpc(project, "table.query", { source }), /The host is stopping/);
+
+  await nextHost({ base, root }, async (next, answer) => {
+    const attemptId = "CAL-" + digest("calibrate-1").slice(0, 12);
+    const { outcome, reason } = next.terminals.get(attemptId)!;
+    assert.deepEqual([outcome, reason], ["cancelled", HOST_STOPPED]);
+    assert.deepEqual(execution(next), { good: ["complete", "current"], [attemptId]: ["cancelled", "stale"] });
+    const events = next.events.length;
+    assert.equal(next.events.at(-1)!.requestId, "calibrate-1", "the next host has nothing to recover");
+    assert.deepEqual(await answer(params, "calibrate-1"), ["INVALID_REQUEST", HOST_STOPPED]);
+    assert.deepEqual(await answer({ ...params, model: "quadratic" }, "calibrate-1"), reused);
+    assert.deepEqual(await answer({ ...fit, attemptId: "good" }, "good"), ["ok", good.report.n]);
+    assert.equal(next.events.length, events);
+    assert.deepEqual(await answer(params, "calibrate-2"), ["ok", 4]);
+  });
+});
+
+test("close() leaves the reason of the client, and nothing of a calibration that has no run yet", async t => {
+  for (const early of [false, true]) {
+    const { server, base, root, project, fit, python } = await calibrationHost(t);
+    const { length } = project.events;
+    let stopped: Promise<void> | undefined;
+    if (early) python.atStart = () => void setImmediate(() => (stopped = server.close()));
+    else
+      onRunRequested(project, () => {
+        cancel(project);
+        stopped = server.close();
+      });
+    await assert.rejects(dataRpc(project, RUN, fit, "calibrate-1", false, "fit"));
+    await stopped;
+    assert.deepEqual(staging(project.dir), []);
+    await nextHost({ base, root }, async (next, answer) => {
+      if (early) {
+        assert.equal(next.events.length, length);
+        assert.deepEqual(await answer(fit, "calibrate-1"), ["ok", 4]);
+      } else assert.deepEqual(await answer(fit, "calibrate-1"), ["INVALID_REQUEST", "Cancelled by client request"]);
+    });
+  }
+});
+
+test("close() ends the calibration of a sample, and the next host calculates it", async t => {
+  const { server, base, root, project } = await calibrationHost(t);
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => (stopped = server.close()));
+  await assert.rejects(sampleCalibration(project), new RegExp(HOST_STOPPED));
+  await stopped;
+  assert.deepEqual(staging(project.dir), []);
+  await nextHost({ base, root }, async (next, answer) => {
+    assert.equal(next.terminals.get("CAL1")!.outcome, "cancelled");
+    await sampleCalibration(next);
+    assert.ok(next.results.has("CAL1-2"));
+  });
+});
+
+test("close() ends a comparison of two projects and the one that waits for it", async t => {
+  const { server, base, project, fit, python } = await calibrationHost(t);
+  const other = server.openProject(path.join(base, "other")).project;
+  const refs = [fit.source, seedDataset(other, "d", XY, CSV)];
+  const compare = (owner: Project) =>
+    prepareComparison(owner, [project, other], { refs, query: { keys: [["x", "x"]] } }).then(
+      () => "ok",
+      (err: Error) => err.message,
+    );
+  let stopped: Promise<void> | undefined;
+  python.atStart = () => void setImmediate(() => (stopped = server.close()));
+  const answers = await Promise.all([compare(project), compare(other)]);
+  await stopped;
+  assert.deepEqual(answers[1], "Cancelled");
+  assert.notEqual(answers[0], "ok");
+  assert.equal(python.count, 1);
+  for (const { dir } of [project, other]) assert.deepEqual(staging(dir), []);
+});
+
+test("a calibration that does not end holds close() for the limit, and the next host marks it as unknown", async t => {
+  const { server, base, root, project, fit, python } = await calibrationHost(t);
+  let kill = () => {};
+  let started = 0;
+  let stopped: Promise<void> | undefined;
+  onRunRequested(project, () => {
+    // Python never gets the fit, and no signal reaches it.
+    const child = python.child!;
+    const real = child.kill.bind(child);
+    kill = () => void real("SIGKILL");
+    child.kill = () => false;
+    child.stdin!.end = () => child.stdin!;
+    started = performance.now();
+    stopped = server.close();
+  });
+  const answer = dataRpc(project, RUN, fit, "calibrate-1").catch((err: ServiceError) => err.failure.message);
+  try {
+    while (!stopped) await new Promise(resolve => setTimeout(resolve, 20));
+    await stopped;
+  } finally {
+    kill();
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed > 4900 && elapsed < 9500, `close() took ${Math.round(elapsed)} ms`);
+  // It ends after the host, and does not write into the journal that belongs to the next one.
+  assert.equal(await answer, HOST_STOPPED);
+  await nextHost({ base, root }, async (next, answer) => {
+    const attemptId = "CAL-" + digest("calibrate-1").slice(0, 12);
+    assert.equal(next.terminals.get(attemptId)!.outcome, "unknown");
+    assert.equal((await answer(fit, "calibrate-1"))[0], "ATTEMPT_UNCERTAIN");
+  });
+});
+
+test("opening a project removes the tables that a calibration has left there, and nothing else", async t => {
+  const { project } = await dataHost(t);
+  const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(project.dir, name), text);
+  write(id(1) + ".csv", "id,x,y,sigma,fit,residual\r\n1,1,2,,2,0\r\n");
+  write(id(2) + ".csv", "id,x,y,si");
+  write(id(3) + ".csv", "");
+  write(id(4) + ".csv", "V,K,sigma\n0,273,0.1");
+  write(id(5) + ".part", "x");
+  write(`diff-${id(6)}.sqlite`, "x");
+  const kept = {
+    [id(7) + ".csv"]: "id,x,y\n1,2,3\n",
+    [id(8) + ".csv"]: "id,x,y,sigma,fit,residuals\r\n",
+    ["a" + id(1) + ".csv"]: "V,K,sigma\n",
+    "mine.csv": "",
+    [id(1) + ".csv.bak"]: "",
+  };
+  for (const [name, text] of Object.entries(kept)) write(name, text);
+  fs.mkdirSync(path.join(project.dir, id(9) + ".csv"));
+  const before = fs.readdirSync(project.dir);
+  recoverDataStaging(project);
+  const gone = before.filter(name => !fs.existsSync(path.join(project.dir, name)));
+  assert.deepEqual(gone, [1, 2, 3, 4].map(n => id(n) + ".csv").concat(id(5) + ".part", `diff-${id(6)}.sqlite`));
+
+  // A Python that has outlived its host can hold a file on Windows. That must not close the project to the user.
+  write(id(1) + ".csv", "");
+  const busy = t.mock.method(fs, "rmSync", () => {
+    throw Object.assign(Error("EBUSY"), { code: "EBUSY" });
+  });
+  recoverDataStaging(project);
+  assert.equal(busy.mock.callCount(), 1);
+  busy.mock.restore();
 });
 
 test("plot.convertAxes: asks the science worker for both axes, without a project", async t => {

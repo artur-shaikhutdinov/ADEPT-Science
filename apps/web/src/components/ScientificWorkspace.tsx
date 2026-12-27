@@ -2,7 +2,7 @@ import { Editor } from "./Papers.tsx";
 import { ChevronLeft, ChevronRight, X, ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
 import { captureScienceViews, restoreScienceViews } from "../lib/scientificSelection.ts";
 import { comparisonMarkdown } from "../../../../packages/contracts/src/comparison-report.ts";
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useMemo } from "react";
 import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
 import { Plot, useView } from "./ScientificPlot/Plot.tsx";
@@ -1054,13 +1054,15 @@ function Report({ refs }) {
   const [generation, refresh] = useState(0);
   const [reset, change] = useState(0);
   const key = JSON.stringify([refs, params, confirmed, generation, reset]);
+  // A name of its own for each comparison: another window may compare the same two, and must not be stopped with this one.
+  const operationKey = useMemo(() => crypto.randomUUID(), [key]);
   const { value, waiting } = useLoad<any>(key, async () => {
     const sides = await Promise.all(refs.map(r => sideData(client, r)));
     const report = await rpc("graph.compare.v2", {
       refs,
       query: params,
       confirmed,
-      operationKey: key,
+      operationKey,
     });
     return { sides, report };
   });
@@ -1069,13 +1071,13 @@ function Report({ refs }) {
     if (value || !params) return;
     const timer = setInterval(
       () =>
-        rpc("data.operation.get", { token: key })
+        rpc("data.operation.get", { token: operationKey })
           .then(job => updateProgress(job.state + " · " + job.rows))
           .catch(() => {}),
       500,
     );
     return () => clearInterval(timer);
-  }, [key, value]);
+  }, [operationKey, value]);
   const [csv, full] = useState(false),
     [notice, setNotice] = useState("");
   const token = value?.report.table?.token;
@@ -1101,7 +1103,9 @@ function Report({ refs }) {
             >
               {t("stand.resetMapping")}
             </button>
-            <button onClick={() => rpc("comparison.cancel", { token: key })}>{t("stand.Canceloperation")}</button>
+            <button onClick={() => rpc("comparison.cancel", { token: operationKey })}>
+              {t("stand.Canceloperation")}
+            </button>
           </>
         )}
       </>

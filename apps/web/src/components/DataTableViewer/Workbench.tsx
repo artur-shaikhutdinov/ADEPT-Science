@@ -2,6 +2,7 @@ import { OpenData } from "../ScientificWorkspace.tsx";
 import { translate, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
 import { exportErrorText } from "../../lib/exportError.ts";
+import { NamedOperation } from "../../lib/namedOperation.ts";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
 import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
@@ -473,6 +474,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
   const restorePlot = useRef(initialScienceView(plotKey));
   const [state, update] = useState<any>({}),
     seq = useRef(0);
+  const [operation] = useState(() => new NamedOperation());
   const patch = part => update(v => ({ ...v, ...part }));
   const body = { ...q, source };
   const scroller = useRef<HTMLDivElement>(null);
@@ -537,7 +539,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     const token = ++seq.current;
     patch({ busy: true, error: "" });
     try {
-      const value = await rpc(method, { ...body, ...extra });
+      const value = await operation.run(rpc, method, { ...body, ...extra });
       if (token === seq.current) {
         patch({ [method]: value });
         if (method === "science.calibration.run") onOpen(value.attemptId);
@@ -1017,7 +1019,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
         <button onClick={() => exportRows(true)}>{t("data.rawFile")}</button>
         <button onClick={() => exportRows()}>↓ CSV</button>
       </details>
-      {state.busy && <button onClick={() => rpc("data.operation.cancel")}>… {t("common.cancelOperation")}</button>}
+      {state.busy && <button onClick={() => operation.cancel()}>… {t("common.cancelOperation")}</button>}
       {state.error}
     </Frame>
   );

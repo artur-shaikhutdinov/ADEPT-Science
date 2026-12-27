@@ -512,6 +512,8 @@ const invalidCancel = ({ projectId }: InvalidContext): InvalidRow[] => [
   ["id", { projectId, id: 0 }, /id must be a string/],
   ["token", { projectId, token: ["x"] }, /token must be a string/],
   ["a misspelled token", { projectId, tokn: "x" }, /^Unknown field: tokn$/],
+  ["no name", { projectId }, /^Name the operation to cancel by its id or its token$/],
+  ["empty names", { projectId, id: "", token: null }, /^Name the operation to cancel by its id or its token$/],
 ];
 
 /**
@@ -1190,7 +1192,26 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ),
       ["no lhs", { rhs: "x" }, /lhs is required/],
       ["no rhs", { lhs: "x" }, /rhs is required/],
-      ["another mode", { mode: "oscilator", massKg: 1 }, /lhs is required/],
+      ["another mode", { mode: "oscilator" }, /lhs is required/],
+      ["a misspelled mode", { mode: "oscilator", massKg: 1 }, /^Only the mode "oscillator" uses massKg$/],
+      ...[
+        ["massKg", 1],
+        ["stiffnessNm", 9],
+        ["displacementM", 0],
+        ["velocityMs", 0],
+      ].flatMap(([name, value]) =>
+        [undefined, null, "identity"].map((mode): InvalidRow => [
+          `${name} with the mode ${mode}`,
+          { ...identity, mode, [name!]: value },
+          new RegExp(`^Only the mode "oscillator" uses ${name}$`),
+        ]),
+      ),
+      ...Object.entries({ lhs: "", rhs: 0, symbols: [], assumptions: {} }).map(([name, value]): InvalidRow => [
+        `${name} with the oscillator`,
+        { ...oscillator, [name]: value },
+        new RegExp(`^Only the mode "identity" uses ${name}$`),
+      ]),
+      ["an oscillator without its mode", { massKg: 1, velocityMs: 0 }, /"oscillator" uses massKg, velocityMs$/],
       ["blank lhs", { ...identity, lhs: " " }, /lhs is required/],
       ["lhs", { ...identity, lhs: ["x"] }, /lhs must be a string/],
       ["rhs", { ...identity, rhs: null }, /rhs must be a string/],
@@ -1215,6 +1236,26 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["no value", { ...convert, value: undefined }, required],
       ["no fromUnit", { ...convert, fromUnit: undefined }, required],
       ["no toUnit", { ...convert, toUnit: undefined }, required],
+      ["no mode", { ...convert, mode: undefined }, /^Only the mode "convert" uses value, fromUnit, toUnit$/],
+      ["null as the mode", { value: 0, mode: null }, /^Only the mode "convert" uses value$/],
+      ...["value", "fromUnit", "toUnit"].map((name): InvalidRow => [
+        `${name} with the oscillator`,
+        { mode: "oscillator", massKg: 1, [name]: convert[name as "value"] },
+        new RegExp(`^Only the mode "convert" uses ${name}$`),
+      ]),
+      ...Object.entries({
+        massKg: 1,
+        stiffnessNm: 4,
+        massUnit: "gram",
+        stiffnessUnit: "newton / meter",
+        expectedUnit: "second",
+        trajectoryUnit: "meter",
+        expectedLengthUnit: "",
+      }).map(([name, value]): InvalidRow => [
+        `${name} with a conversion`,
+        { ...convert, [name]: value },
+        new RegExp(`^Only the mode "oscillator" uses ${name}$`),
+      ]),
       ["massKg", { massKg: "heavy" }, /massKg must be a number/],
       ["stiffnessNm", { stiffnessNm: null }, /stiffnessNm must be a number/],
       ["a misspelled mass", { massKG: 2 }, /^Unknown field: massKG$/],

@@ -1,5 +1,5 @@
 import { Zotero } from "./zotero.ts";
-import { recoverDataStaging, hasActiveData } from "./data.ts";
+import { cancelDataForHostStop, recoverDataStaging, hasActiveData } from "./data.ts";
 import { setHostKey } from "./dataLinks.ts";
 import { affectsPaperInbox, paperInbox } from "./paperInbox.ts";
 import * as fs from "node:fs";
@@ -875,12 +875,11 @@ export class HostServer {
       }
     });
     const unsubTerminalData = terminals.onData(ev => {
-      streams.append(`term-${ev.terminalId}`, ev.data);
       for (const fn of terminalSubs.values()) {
         try {
           fn(ev);
         } catch {
-          // A subscriber that throws must not stop the others; the data is already in the terminal stream.
+          // A subscriber that throws must not stop the others; the data is already in the scrollback of the terminal.
         }
       }
     });
@@ -1052,6 +1051,7 @@ export class HostServer {
         rt.supervisor.cancelAllForHostStop(deadline),
         rt.jobs.cancelForHostStop(deadline),
         cancelTexForHostStop(rt, deadline),
+        cancelDataForHostStop(rt.project, deadline),
       ]),
     );
     for (const rt of [...this.projects.values()]) {

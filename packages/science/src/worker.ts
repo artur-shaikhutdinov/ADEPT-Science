@@ -197,7 +197,13 @@ export class ScienceWorkerClient {
     }>("oscillator.solve", params, before);
   }
 
-  numericCompare(params: { left: number | number[]; right: number | number[]; atol?: number; rtol?: number }) {
+  async numericCompare(params: { left: number | number[]; right: number | number[]; atol?: number; rtol?: number }) {
+    // For two empty lists the worker answers `passed: true`, and nothing was compared.
+    for (const side of ["left", "right"] as const) {
+      const value = params[side];
+      if (Array.isArray(value) && !value.length)
+        throw new ServiceError("INVALID_REQUEST", `${side} must have at least one number`);
+    }
     return this.call<{
       passed: boolean;
       maxAbsError?: number;

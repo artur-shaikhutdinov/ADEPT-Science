@@ -156,12 +156,12 @@ test("a comparison: what is refused, in which order, and nothing is written", as
   assert.equal((await ws.refused(create, { refs: 1 }, { ...closed, ...meta }))[0], "PROJECT_NOT_OPEN");
   for (const params of [{}, { refs: [T] }]) assert.deepEqual(await ws.refused(create, params), selectTwo);
   assert.deepEqual(await ws.refused(create, { refs: [T, T2], more: 1 }), ["INVALID_REQUEST", "Unknown field: more"]);
-  assert.deepEqual(await ws.refused(create, { refs: [T, T] }), ["SERVICE_ERROR", "Snapshot requires requestId"]);
+  assert.deepEqual(await ws.refused(create, { refs: [T, T] }), ["INVALID_REQUEST", "Snapshot requires requestId"]);
   for (const [label, params, expected] of rows.slice(4))
     assert.deepEqual(await ws.refused(create, params, meta), expected, `${create}: ${label}`);
   // The seeded dataset and the quantity have nothing in common, so there is no comparison to keep.
   assert.deepEqual(await ipc.refused(create, { refs: [T, d] }, meta), [
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "A compatible numerical comparison is required",
   ]);
   assert.deepEqual([written(), written(second)], before);
@@ -423,7 +423,7 @@ test("comparison.snapshot.create: a repeat is answered from the journal, before 
   const create = "comparison.snapshot.create";
   const meta = { requestId: "snap" };
   assert.deepEqual(await ws.refused(create, { refs: [T, T2] }, meta), [
-    "SERVICE_ERROR",
+    "INVALID_REQUEST",
     "A compatible numerical comparison is required",
   ]);
   // A snapshot keeps only the known fields of a ref.
@@ -452,7 +452,7 @@ test("comparison.snapshot.create: a repeat is answered from the journal, before 
   for (const { name, call, refused } of [ipc, ws]) {
     assert.deepEqual(await call(create, { refs: [S, S2] }, meta), snapshot, name);
     assert.deepEqual(await call(create, { refs: [S, S2], confirmed: false }, meta), snapshot, "a default is no change");
-    const reused = ["SERVICE_ERROR", "Request ID reused"];
+    const reused = ["REQUEST_ID_REUSED", "Request ID reused"];
     assert.deepEqual(await refused(create, { refs: [S, S2], confirmed: true }, meta), reused, name);
     assert.deepEqual(await refused(create, { refs: [S2, S] }, meta), reused, name);
     assert.deepEqual(await refused(create, { refs: [S, S2] }, { requestId: "R/run" }), reused, "of another method");
@@ -475,7 +475,7 @@ test("comparison.snapshot.create: the table is given back after success and afte
   const changed = ws.refused(create, params, { requestId: "two" });
   await active(project, changed);
   second.commit({ requestId: "meanwhile", type: "TargetChanged", data: { target: second.json({ k: 5 }) } });
-  assert.deepEqual(await changed, ["SERVICE_ERROR", "Source changed during comparison"]);
+  assert.deepEqual(await changed, ["REVIEW_CONFLICT", "Source changed during comparison"]);
   assert.deepEqual(written(), before, "no table, no snapshot and no event");
 });
 
@@ -521,17 +521,26 @@ test("comparison.snapshot.list, get, verify, sources: the answers, and a source 
     });
     for (const method of ["get", "verify", "sources"].map(end => `comparison.snapshot.${end}`)) {
       const unknown = await refused(method, { snapshotId: "0".repeat(64) });
-      assert.deepEqual(unknown, ["SERVICE_ERROR", "Unknown comparison snapshot"], method);
+      assert.deepEqual(unknown, ["ARTIFACT_NOT_FOUND", "Unknown comparison snapshot"], method);
       assert.equal((await refused(method, { snapshotId: "0".repeat(64) }, closed))[0], "PROJECT_NOT_OPEN");
       // The project may also be named in the params, as everywhere.
       const answer = await call(method, { snapshotId });
       assert.deepEqual(await call(method, { snapshotId, projectId }, {}), answer, method);
     }
     assert.deepEqual(await refused("comparison.snapshot.get", { snapshotId }, { projectId: second.projectId }), [
-      "SERVICE_ERROR",
+      "ARTIFACT_NOT_FOUND",
       "Unknown comparison snapshot",
     ]);
   }
+  // The journal names a report of another project: the file is whole, but it is not a snapshot of this one.
+  const foreign = project.json({ ...results.report, ownerProjectId: second.projectId });
+  project.commit({ requestId: "foreign", type: "ComparisonSnapshotCreated", data: { ...first.data, digest: foreign } });
+  for (const method of ["get", "verify", "sources"].map(end => `comparison.snapshot.${end}`))
+    assert.deepEqual(
+      await ws.refused(method, { snapshotId: foreign }),
+      ["CORRUPT_STORE", "Comparison snapshot integrity failure"],
+      method,
+    );
   await send("host.projects.close", { projectId: other });
   assert.deepEqual(await ws.call("comparison.snapshot.sources", { snapshotId }), {
     sides: [sides[0], { state: "missing_source" }],

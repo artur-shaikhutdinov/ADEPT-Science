@@ -470,6 +470,8 @@ const tableView = {
   /** False: a text may start a formula in a spreadsheet. Null is refused: it counted as false. */
   safe: z.boolean({ error: "safe must be a boolean" }).optional(),
   bom: flag("bom"),
+  /** Names the operation for `data.operation.cancel`. The client picks a new one for each request. */
+  operationKey: optional(text("operationKey")),
   // Only for the window: no method reads them.
   hidden: z.unknown().optional(),
   more: z.unknown().optional(),
@@ -521,18 +523,45 @@ const tableColumns = z.custom<DatasetColumn[]>().superRefine((value, ctx) => {
 /** The token of an import. An unknown one has an answer of its own. */
 const uploadToken = text("token");
 
-/** An operation on the tables of a project. Without `id` and `token`, or if they are empty, the last one is meant. */
+/** Refuses the fields that only another mode uses. Null counts as left out. */
+function refuseFields<P extends object>(
+  params: P,
+  names: readonly (keyof P & string)[],
+  mode: string,
+  ctx: z.RefinementCtx,
+) {
+  const given = names.filter(name => params[name] != null);
+  if (given.length) ctx.addIssue({ code: "custom", message: `Only the mode "${mode}" uses ${given.join(", ")}` });
+}
+
+/** What `science.units.check` takes for the oscillator. */
+const oscillatorUnits = [
+  "massKg",
+  "stiffnessNm",
+  "massUnit",
+  "stiffnessUnit",
+  "expectedUnit",
+  "trajectoryUnit",
+  "expectedLengthUnit",
+] as const;
+
+/** An operation on the tables of a project. The answer is always about the last one, also if another one is named. */
 const operation = {
   projectId,
   id: optional(text("id")),
-  /** The `operationKey` of a comparison, or the token of an import. */
+  /** The `operationKey` of the request, or the token of an import. */
   token: optional(text("token")),
 };
 /**
- * Refuses a field that it does not know: without the misspelled name the request would stop an operation that the client
- * does not mean.
+ * Stops the operation only if it is the one that is named: another window, or a calibration, may have started one since the
+ * client looked. The answer is the state of the last operation, whether it was stopped or not.
  */
-const cancelOperation = returns<DataOperation>()({ params: z.strictObject(operation), errors: ["PROJECT_NOT_OPEN"] });
+const cancelOperation = returns<DataOperation>()({
+  params: z
+    .strictObject(operation)
+    .refine(({ id, token }) => id || token, { error: "Name the operation to cancel by its id or its token" }),
+  errors: ["PROJECT_NOT_OPEN"],
+});
 
 /** The file that an export writes. The host knows only the local client well enough to let it name one. */
 const outputFile = z
@@ -636,7 +665,8 @@ export const comparisonSnapshotInput = z.strictObject({
 });
 export type ComparisonSnapshotInput = z.infer<typeof comparisonSnapshotInput>;
 const namesSnapshot = z.object({ projectId, snapshotId: sha256Schema });
-const readsSnapshot = ["PROJECT_NOT_OPEN", "CORRUPT_STORE"] as const;
+/** The digest is a good one, but the project has no snapshot with it: ARTIFACT_NOT_FOUND, as for any other artifact. */
+const readsSnapshot = ["PROJECT_NOT_OPEN", "ARTIFACT_NOT_FOUND", "CORRUPT_STORE"] as const;
 
 /** An attempt in `ProjectSummary`. The fields from `artifactDigest` to `checks` are only there with a result. */
 export type AttemptSummary = {
@@ -1754,7 +1784,8 @@ export const rpcMethods = {
     }),
     errors: ["PROJECT_NOT_OPEN", "ATTEMPT_NOT_FOUND", "RECOVERY_REQUIRED"],
   }),
-  // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass.
+  // The calculations refuse unknown fields: with a misspelled `massKG` they would run with the default mass. A field of
+  // the other mode is refused too, as in the tools of the agents: the answer would be about something that nobody asked.
   "science.env": returns<ScienceEnvironment>()({ params: z.strictObject({}), errors: [] }),
   /** With the mode "oscillator" the period of an oscillator, otherwise whether `lhs` equals `rhs`. */
   "science.cas.verify": returns<CasVerifyResult>()({
@@ -1776,6 +1807,11 @@ export const rpcMethods = {
           ),
         ),
       })
+      .superRefine((p, ctx) =>
+        p.mode === "oscillator"
+          ? refuseFields(p, ["lhs", "rhs", "symbols", "assumptions"], "identity", ctx)
+          : refuseFields(p, ["massKg", "stiffnessNm", "displacementM", "velocityMs"], "oscillator", ctx),
+      )
       // A side that is missing, for example misspelled, must not count as 0: `{}` would be a proof.
       .refine(p => p.mode === "oscillator" || p.lhs?.trim(), { error: "lhs is required" })
       .refine(p => p.mode === "oscillator" || p.rhs?.trim(), { error: "rhs is required" }),
@@ -1784,7 +1820,7 @@ export const rpcMethods = {
   "science.units.check": returns<UnitsCheckResult>()({
     params: z
       .strictObject({
-        /** Another mode is refused: the worker would check the oscillator instead. */
+        /** The oscillator if it is left out. Another mode is refused: the worker would check the oscillator instead. */
         mode: optional(z.enum(["oscillator", "convert"], { error: "mode must be oscillator or convert" })),
         value: numeric("value").optional(),
         fromUnit: text("fromUnit").optional(),
@@ -1797,6 +1833,11 @@ export const rpcMethods = {
         trajectoryUnit: text("trajectoryUnit").optional(),
         expectedLengthUnit: text("expectedLengthUnit").optional(),
       })
+      .superRefine((p, ctx) =>
+        p.mode === "convert"
+          ? refuseFields(p, oscillatorUnits, "oscillator", ctx)
+          : refuseFields(p, ["value", "fromUnit", "toUnit"], "convert", ctx),
+      )
       .refine(
         p => p.mode !== "convert" || (p.value !== undefined && p.fromUnit !== undefined && p.toUnit !== undefined),
         { error: "value, fromUnit and toUnit are required" },
@@ -1951,7 +1992,7 @@ export const rpcMethods = {
       token: uploadToken,
       /** How much the host has already. */
       offset: z.number({ error: "offset must be a number" }),
-      /** Base64. */
+      /** Base64 with its padding, and without line breaks. */
       data: text("data"),
     }),
     errors: ["PROJECT_NOT_OPEN"],
@@ -2080,10 +2121,13 @@ export const rpcMethods = {
     params: z.object({ projectId, token: text("token") }),
     errors: ["PROJECT_NOT_OPEN"],
   }),
-  /** Needs a `requestId`. A repeat gets the first answer, also if a project of a side is not open anymore. */
+  /**
+   * Needs a `requestId`. A repeat gets the first answer, also if a project of a side is not open anymore. REVIEW_CONFLICT: a
+   * project of a side has changed during the comparison.
+   */
   "comparison.snapshot.create": returns<ComparisonSnapshot>()({
     params: comparisonSnapshotInput.extend({ projectId, requestId }),
-    errors: [...compareResources.errors, "RECOVERY_REQUIRED"],
+    errors: [...compareResources.errors, "REQUEST_ID_REUSED", "REVIEW_CONFLICT", "RECOVERY_REQUIRED"],
   }),
   "comparison.snapshot.list": returns<{ snapshotId: string; sequence: number; label: string }[]>()({
     params: z.object({ projectId }),

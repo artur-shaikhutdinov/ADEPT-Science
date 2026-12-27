@@ -261,7 +261,7 @@ test("science.calibration.run: what is fitted, and what gets into the journal", 
   const bad: [label: string, params: unknown, code: string, events: number][] = [
     ["no model", { ...fit, model: undefined }, refused, 0],
     ["an unknown model", named({ model: "cubic" }), refused, 0],
-    ["an unknown column", named({ y: "z" }), refused, 3],
+    ["an unknown column", named({ y: "z" }), refused, 0],
     ["an attempt with a space", named({ attemptId: "a b" }), refused, 0],
     ["an attempt in a list", named({ attemptId: ["a b"] }), refused, 0],
     ["an attempt of a result", named({ attemptId: "R1" }), refused, 0],
@@ -577,12 +577,16 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   await check(ws, "dataset.relink", [["not from this computer", { source, file }, "UNAUTHORIZED"]]);
   await check(ws, "data.export", [["not from this computer", { source, dest: file + ".x" }, "UNAUTHORIZED"]]);
 
-  const operations: Outcome[] = [
-    ["the window", {}, "failed"],
-    ["no params", undefined, "failed"],
+  const named: Outcome[] = [
     ["the window, by token", { token: "mine" }, "failed"],
     ["the window, by ID", { id: "1" }, "failed"],
-    ["nulls", { id: null, token: null }, "failed"],
+    ["null for the other name", { id: null, token: "mine" }, "failed"],
+  ];
+  const unnamed = (later: unknown): Outcome[] => [
+    ["no name", {}, later],
+    ["no params", undefined, later],
+    ["nulls", { id: null, token: null }, later],
+    ["empty names", { id: "", token: "" }, later],
   ];
   const wrong = (later: unknown): Outcome[] => [
     ["a token in a list", { token: ["mine"] }, refused],
@@ -591,19 +595,26 @@ test("dataset.* and data.operation.*: which dataset and which operation", async 
   ];
   await ipc.refused("dataset.verify", { source: { datasetId: "none" } });
   const state = (answer: RpcResult) => answer.state;
-  await check(ws, "data.operation.get", [...operations, ...wrong("failed")], state);
-  await check(ws, "data.operation.cancel", [...operations, ...wrong(refused)], state);
-  await check(ws, "comparison.cancel", [...operations, ...wrong(refused)], state);
+  await check(ws, "data.operation.get", [...named, ...unnamed("failed"), ...wrong("failed")], state);
+  for (const method of ["data.operation.cancel", "comparison.cancel"])
+    await check(ws, method, [...named, ...unnamed(refused), ...wrong(refused)], state);
 });
 
 test("data.operation.cancel and comparison.cancel: what they stop", async t => {
   const { ws, source, project } = await fixture(t);
+  /** Without a name, or with one of another operation, nothing is stopped. ID stands for the one of the operation. */
   const rows: [object | undefined, string][] = [
+    [{ token: "mine" }, "cancelled"],
+    [{ id: "ID" }, "cancelled"],
+    [{ id: "ID", token: "mine" }, "cancelled"],
+    [{ id: "ID", token: "" }, "cancelled"],
     [{ id: "another" }, "done"],
     [{ token: "another" }, "done"],
-    [{}, "cancelled"],
-    [undefined, "cancelled"],
-    [{ id: "", token: null }, "cancelled"],
+    [{ id: "another", token: "mine" }, "done"],
+    [{ id: "ID", token: "another" }, "done"],
+    [{}, "done"],
+    [undefined, "done"],
+    [{ id: "", token: null }, "done"],
     // Each of these would stop an operation that it does not name.
     [{ operationId: "another" }, "done"],
     [{ Token: "another" }, "done"],
@@ -611,12 +622,14 @@ test("data.operation.cancel and comparison.cancel: what they stop", async t => {
   ];
   for (const method of ["data.operation.cancel", "comparison.cancel"])
     for (const [params, expected] of rows) {
-      const running = ws.call("table.statistics", { source }).then(
+      const running = ws.call("table.statistics", { source, operationKey: "mine" }).then(
         () => "done",
         () => "cancelled",
       );
-      while ((await ws.call("data.operation.get")).state !== "running");
-      await ws.call(method, params).catch(() => {});
+      const { id, state } = await ws.call("data.operation.get");
+      assert.equal(state, "running");
+      const named = params && "id" in params && params.id === "ID" ? { ...params, id } : params;
+      await ws.call(method, named).catch(() => {});
       assert.equal(await running, expected, `${method} ${JSON.stringify(params)}`);
     }
   assert.equal(project.events.length, 4);
@@ -786,7 +799,7 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
     undefined,
     { requestId: "bad" },
   );
-  await check(ws, create, [["no request ID", { refs: [d, e], query }, "SERVICE_ERROR"]]);
+  await check(ws, create, [["no request ID", { refs: [d, e], query }, refused]]);
   assert.equal(project.events.length, 5);
   /** The digest of the command, which a repeat must have too. */
   const command = (requestId: string) =>
@@ -811,11 +824,14 @@ test("comparison.snapshot.*: what is kept, and which snapshot", async t => {
   const { report } = await ws.call("comparison.snapshot.get", { snapshotId: window.snapshotId });
   const again = { refs: report.refs, query: report.query, confirmed: report.confirmed };
   assert.deepEqual(await ws.call(create, again, { requestId: "tables" }), window);
+  await check(ws, create, [["the ID of another request", { refs: [A, B] }, "REQUEST_ID_REUSED"]], undefined, {
+    requestId: "tables",
+  });
   const { snapshotId } = kept;
   for (const method of ["get", "verify", "sources"].map(end => "comparison.snapshot." + end))
     await check(ws, method, [
       ["the window", { snapshotId }, "ok"],
-      ["an unknown one", { snapshotId: "0".repeat(64) }, "SERVICE_ERROR"],
+      ["an unknown one", { snapshotId: "0".repeat(64) }, "ARTIFACT_NOT_FOUND"],
       ["no digest", { snapshotId: "x" }, refused],
       ["none", {}, refused],
       ["a list", { snapshotId: [snapshotId] }, refused],

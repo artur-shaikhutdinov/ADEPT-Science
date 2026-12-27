@@ -54,7 +54,8 @@ test("CAL1 weighted SciPy, QR, repeat, version invalidation", async t => {
 test("a sample whose calibration was cut short gets another one, and only one", async t => {
   const { p, call } = fixture(t);
   const stop = p.onCommit(e => {
-    if (e.type === "RunRequested") void call("data.operation.cancel");
+    if (e.type === "RunRequested")
+      void call("data.operation.get").then(({ id }) => call("data.operation.cancel", { id }));
   });
   await assert.rejects(sampleCalibration(p), /Cancelled by client request/);
   stop();

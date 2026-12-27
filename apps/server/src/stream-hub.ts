@@ -29,8 +29,9 @@ function sanitizeStreamKey(streamId: string): string {
 
 /**
  * Out-of-journal asynchronous stream hub (T3 CommandOutputHub pattern):
- * buffers high-frequency stdout/wire/terminal streams on disk via async fs.promises
+ * buffers high-frequency stdout/wire streams on disk via async fs.promises
  * without blocking the HostServer event loop or polluting the canonical journal.
+ * The output of a terminal is not among them: it can hold secrets, and only the scrollback in memory keeps it.
  */
 export class StreamHub {
   private readonly dir: string;

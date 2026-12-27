@@ -581,14 +581,14 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     assert.equal(await outcome("terminal.subscribe", params, meta), "INVALID_REQUEST");
   assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
 
-  // `stream.*` of the window: `term-` and the ID of the terminal.
-  const id = "term-t1";
+  // `stream.*`: the host keeps the raw messages of an agent under `wire-` and the ID of the session.
+  const id = "wire-s1";
   runtime.streams.append(id, "abc");
   const { subscriptionId, ...first } = await web.send("stream.subscribe", { streamId: id }, meta);
   assert.deepEqual(first, { streamId: id, data: "abc", totalBytes: 3 });
   seen.length = 0;
   runtime.streams.append(id, "def");
-  runtime.streams.append("term-t2", "no");
+  runtime.streams.append("wire-s2", "no");
   for (let i = 0; i < 200 && seen.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(seen, [[subscriptionId, "def"]]);
   assert.deepEqual(await web.send("stream.unsubscribe", { streamId: subscriptionId }), { unsubscribed: true });
