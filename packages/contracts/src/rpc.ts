@@ -102,7 +102,8 @@ import {
   type ManuscriptDocument,
 } from "./paperInput.ts";
 import { citationPreview, collectionPreview, materialPreview, zoteroConnection, zoteroKey } from "./zoteroInput.ts";
-import { type ProjectSummary, type HostProjectListItem, projectsMethods } from "./rpc/projects.ts";
+import { hostMethods } from "./rpc/host.ts";
+import { type ProjectSummary, projectsMethods } from "./rpc/projects.ts";
 import {
   type RpcMethodSpec,
   returns,
@@ -134,6 +135,7 @@ import {
 } from "./rpc/shared.ts";
 
 export type { RpcMethodSpec } from "./rpc/shared.ts";
+export type { HostInfo } from "./rpc/host.ts";
 export type {
   AttemptSummary,
   ProjectSummary,
@@ -927,19 +929,6 @@ export type ZoteroSyncResult =
  */
 export type ZoteroRecordChanged = { changedRecord: string };
 
-export type HostInfo = {
-  hostId: string;
-  pid: number;
-  hostDir: string;
-  ipcEndpoint: string;
-  wsUrl: string;
-  httpUrl: string;
-  /** The file that the host was started from. A host of an older version does not say it. */
-  daemonEntry?: string;
-  projects: HostProjectListItem[];
-  inboxCount: number;
-};
-
 export type KeychainSetResult = { saved: true; envRef: string; status: KeychainStatus };
 
 export type KeychainDeleteResult = {
@@ -1218,13 +1207,8 @@ const evidence = returns<AttemptEvidence & { svg?: unknown; lineage: LineageChai
 });
 
 export const rpcMethods = {
+  ...hostMethods,
   ...projectsMethods,
-  // A client of another version asks a host who it is and stops it with these three (`ensureHost` in
-  // `apps/server/src/client.ts`). So they need nothing, refuse no field, and are open to every client.
-  "host.ping": returns<{ pid: number; hostId: string; rss: number }>()({ params: z.object({}), errors: [] }),
-  "host.info": returns<HostInfo>()({ params: z.object({}), errors: [] }),
-  /** Stops the host after the answer, unless a project has active work. */
-  "host.shutdown": returns<{ stopping: true }>()({ params: z.object({}), errors: ["ATTEMPT_ACTIVE"] }),
   /** Makes the sample if it is not there yet, which can take minutes. */
   "host.sample.open": returns<SampleOpenResult>()({
     params: z.object({
