@@ -43,6 +43,7 @@ import {
   buildProjectSummary,
   compareAttempts,
   createProjectState,
+  eventSchemaOf,
   listPendingInboxItems,
   queryGraphNodes,
   type GraphFilter,
@@ -75,10 +76,11 @@ const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
 /**
  * The format of `snapshot-head.json`. A build that opens a project from it does not look at the events in it again, so an
  * older build would take over a state made by events that it does not know, instead of refusing the project with
- * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type, and with
- * the shape of ProjectState. "v063b" was the format before `BindingDecisionWithdrawn` (#110).
+ * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type or event schema,
+ * with the shape of ProjectState, and when the same events give another state. The formats before were "v063b" and, with
+ * `BindingDecisionWithdrawn` (#110), "v063b-withdrawn".
  */
-const CHECKPOINT_SCHEMA = "v063b-withdrawn";
+const CHECKPOINT_SCHEMA = "v063b-reaccepted";
 
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 
@@ -950,8 +952,8 @@ export class Project {
         throw Error("Invalid event identity or checksum");
       }
     }
-    // After the checksum: only an intact record tells which build wrote it.
-    if (schema > 2) throw new UnknownEventError("event schema " + schema);
+    // After the checksum: only an intact record tells which build wrote it. One of schema 3 is known only where it belongs.
+    if (schema > eventSchemaOf(this.state, e)) throw new UnknownEventError("event schema " + schema);
     const d = e.data;
     if (e.fingerprint !== digest(canonical({ type: e.type, data: d }))) {
       throw Error("Journal fingerprint mismatch");
@@ -1123,7 +1125,7 @@ export class Project {
       throw new ServiceError("REQUEST_ID_REUSED", "Request identity conflict for " + requestId);
     }
     const original = {
-      schema: 2 as const,
+      schema: eventSchemaOf(this.state, { type, data }),
       projectId: this.projectId,
       eventId: randomUUID(),
       actor: userInfo().username,
