@@ -21,6 +21,7 @@ import type {
   HarnessModelsResult,
   HarnessProfile,
   HostRecentProject,
+  ModelProvenance,
   PermissionMode,
   QueuedTurnItem,
   SampleKind,
@@ -29,6 +30,7 @@ import type {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { repeatedModelWarnings } from "../lib/turnCards.ts";
 import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
 import type { HarnessProbeSummary } from "./SettingsView.tsx";
@@ -248,6 +250,9 @@ export function CenterStage(props: Props) {
   const resolveMeta = (it: WorkbenchItem) =>
     it.metaKey ? t(it.metaKey as Parameters<typeof translate>[1], it.metaParams) : it.meta;
 
+  const modelStatus = ({ verified }: ModelProvenance) =>
+    verified ? t("center.modelVerified") : t("center.modelUnverified");
+
   const searchQ = props.searchQuery.trim().toLowerCase();
   const visibleItems = searchQ
     ? props.items.filter(it => {
@@ -261,6 +266,7 @@ export function CenterStage(props: Props) {
         );
       })
     : props.items;
+  const saidAlready = repeatedModelWarnings(visibleItems);
   const visibleWaiting = searchQ
     ? props.waiting.filter(it => it.prompt.toLowerCase().includes(searchQ))
     : props.waiting;
@@ -542,13 +548,10 @@ export function CenterStage(props: Props) {
                           <span>{item.passed ? t("center.passed") : t("center.failed")}</span>
                         </span>
                       )}
-                      {item.modelProvenance && (
+                      {item.modelProvenance && !saidAlready.has(item.id) && (
                         <span
                           className={`pill ${item.modelProvenance.verified ? "ok" : "warn"}`}
-                          title={
-                            item.modelProvenance.warning ||
-                            (item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified"))
-                          }
+                          title={item.modelProvenance.warning || modelStatus(item.modelProvenance)}
                           data-testid="model-provenance-badge"
                         >
                           {item.modelProvenance.verified ? "✓" : "⚠"}
@@ -560,9 +563,12 @@ export function CenterStage(props: Props) {
                   {item.modelProvenance && (
                     <details className="provenance-details" data-testid="model-provenance-details">
                       <summary>
-                        {t("center.modelProvenanceDetails")}:{" "}
-                        {item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified")}
+                        {t("center.modelProvenanceDetails")}
+                        {!saidAlready.has(item.id) && `: ${modelStatus(item.modelProvenance)}`}
                       </summary>
+                      {saidAlready.has(item.id) && (
+                        <div style={{ paddingTop: 3 }}>{modelStatus(item.modelProvenance)}</div>
+                      )}
                       <div className="mono" style={{ paddingTop: 3 }}>
                         {t("center.provenanceRequested")}: {item.modelProvenance.requestedModel || t("picker.default")}{" "}
                         · {t("center.provenanceResolved")}: {item.modelProvenance.resolvedModel || "—"}

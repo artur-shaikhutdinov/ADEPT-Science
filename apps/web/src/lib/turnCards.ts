@@ -63,6 +63,22 @@ function provenanceOf({ agent, models }: SentTurn, result: TurnResult): ModelPro
   };
 }
 
+/**
+ * The replies whose model is as unconfirmed as that of the reply before (UX-08): the same agent, the same model and the
+ * same reason. The first one says it, and a later one only in its details.
+ */
+export function repeatedModelWarnings(items: ThreadMessageItem[]): Set<string> {
+  const repeated = new Set<string>();
+  let before = "";
+  for (const { id, title, modelProvenance: m } of items) {
+    if (!m) continue;
+    const state = m.verified ? "" : JSON.stringify([title, m.requestedModel, m.resolvedModel, m.warning]);
+    if (state && state === before) repeated.add(id);
+    before = state;
+  }
+  return repeated;
+}
+
 const statusOf = ({ outcome }: TurnResult): ThreadMessageItem["status"] => {
   if (outcome === "cancelled") return "cancelled";
   return outcome === "failed" || outcome === "stop_unconfirmed" ? "error" : "done";

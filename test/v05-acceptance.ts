@@ -302,6 +302,8 @@ try {
         !s.alert,
       "Deny from the chat card reached the agent",
     );
+    assert.ok(deniedState.modelDetails >= 2, "each reply keeps the details of its model");
+    assert.equal(deniedState.modelWarnings, 1, "the model is unconfirmed: said once, not on every reply (UX-08)");
     await win.run("click", "toggle-left-rail");
     await win.state(
       s => s.leftRailVisible && s.approvalCount === 0 && !s.narrowPanelsHint,

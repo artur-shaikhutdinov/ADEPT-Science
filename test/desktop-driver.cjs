@@ -419,6 +419,8 @@ function controls(action, payload) {
     reviewCanConfirm: byId("btn-confirm-cross-review")?.disabled === false,
     reviewHarness: byId("review-modal-harness-select")?.value,
     agentWarning: byId("agent-not-installed")?.textContent ?? "",
+    modelWarnings: document.querySelectorAll('[data-testid="model-provenance-badge"].warn').length,
+    modelDetails: document.querySelectorAll('[data-testid="model-provenance-details"]').length,
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),

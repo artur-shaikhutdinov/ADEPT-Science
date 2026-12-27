@@ -467,7 +467,7 @@ export function ModelPicker(props: Props) {
                     type="button"
                     className="picker-reason-btn"
                     disabled
-                    title={t("picker.v06OptionsNote")}
+                    title={t("picker.optionsNote")}
                     data-testid={`reasoning-${eff}`}
                   >
                     <span>{effortLabel(props.locale, eff)}</span>
@@ -490,12 +490,12 @@ export function ModelPicker(props: Props) {
                     {t("picker.contextBadge", { k: Math.round(activeChoice.contextWindow / 1000) })}
                   </div>
                 )}
-                <div className="picker-hint">{t("picker.v06OptionsNote")}</div>
+                <div className="picker-hint">{t("picker.optionsNote")}</div>
               </div>
             </div>
 
             <div className="model-picker-footer" data-testid="model-picker-footer">
-              <div className="lang-group" title={t("picker.v06OptionsNote")}>
+              <div className="lang-group" title={t("picker.optionsNote")}>
                 <button type="button" className="active" disabled>
                   <span>{t("picker.speedStandard")}</span>
                 </button>

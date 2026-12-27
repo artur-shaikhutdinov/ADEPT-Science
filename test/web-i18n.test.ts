@@ -36,6 +36,14 @@ test("apps/web EN and RU i18n catalogs have 100% key and placeholder parity [US-
   }
 });
 
+test("UX-08: no text of the window promises something for a milestone of the plan, such as V-06", () => {
+  for (const locale of ["en", "ru"]) {
+    const catalog = JSON.parse(fs.readFileSync(path.resolve(`apps/web/src/i18n/${locale}.json`), "utf8"));
+    const promises = Object.entries<string>(catalog).filter(([, text]) => /\bV-0\d/.test(text));
+    assert.deepEqual(promises, [], locale);
+  }
+});
+
 test("apps/web components avoid stray hardcoded English labels in JSX buttons and headings", () => {
   const dir = path.resolve("apps/web/src/components");
   const files = fs.readdirSync(dir).filter(f => f.endsWith(".tsx"));
