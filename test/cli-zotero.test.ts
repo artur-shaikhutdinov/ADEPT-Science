@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HostServer } from "../apps/server/src/index.ts";
@@ -54,9 +55,10 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
     [["pdf.list", root, json], "zotero.pdf.list", query, "new"],
     [["pdf.import", root, json], "zotero.pdf.import", query, "new"],
     [["sync-preview", root, json], "zotero.sync.preview", query, "new"],
-    [["sync-apply", root, PLAN], "zotero.sync.apply", { planId: PLAN }, "new"],
+    // The host looks for the receipt under the request ID of `sync-apply`.
+    [["sync-apply", root, PLAN], "zotero.sync.apply", { planId: PLAN }, `zotero-${PLAN}`],
     [["sync-cancel", root, PLAN], "zotero.sync.cancel", { planId: PLAN }, "new"],
-    [["sync-receipt", root, `{"planId":"${PLAN}"}`], "zotero.sync.receipt", { planId: PLAN }, "new"],
+    [["sync-receipt", root, PLAN], "zotero.sync.receipt", { planId: PLAN }, "new"],
   ];
   for (const [args, method, params, requestId] of good) {
     sent.length = 0;
@@ -76,21 +78,24 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
     [["zotero.connect", { key }]],
   );
 
-  const wrong: [label: string, args: string[], code: string, message: RegExp][] = [
-    ["a plan ID", ["sync-receipt", root, PLAN], "TRANSPORT_ERROR", /JSON/],
-    ["no plan", ["sync-receipt", root], "TRANSPORT_ERROR", /JSON/],
-    ["no JSON", ["search", root], "TRANSPORT_ERROR", /JSON/],
-    ["text that is no JSON", ["search", root, "z"], "TRANSPORT_ERROR", /JSON/],
-    ["no project", ["search"], "TRANSPORT_ERROR", /./],
-    ["no command", [], "TRANSPORT_ERROR", /./],
+  const usage = /^adept zotero status \| .*sync-receipt PROJECT PLAN_ID$/;
+  const wrong: [label: string, args: string[], message: RegExp][] = [
+    ["no plan", ["sync-receipt", root], usage],
+    ["no JSON", ["search", root], usage],
+    ["text that is no JSON", ["search", root, "z"], /^Expected JSON\. adept zotero/],
+    ["no project", ["search"], usage],
+    ["no command", [], usage],
   ];
-  for (const [label, args, code, message] of wrong) {
+  // No host is started for them.
+  const idle = path.join(base, "idle");
+  for (const [label, args, message] of wrong) {
     sent.length = 0;
-    const { status, stderr } = await cli(hostDir, ["zotero", ...args]);
+    const { status, stderr } = await cli(idle, ["zotero", ...args]);
     assert.equal(status, 1, label);
     const failure = JSON.parse(stderr);
-    assert.equal(failure.code, code, label);
+    assert.equal(failure.code, "INVALID_REQUEST", label);
     assert.match(failure.message, message, label);
     assert.deepEqual(sent, [], label);
+    assert.equal(fs.existsSync(idle), false, label);
   }
 });

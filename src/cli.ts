@@ -96,6 +96,32 @@ function numberArgs(cmd: string, args: string[]): Record<string, number | undefi
   }
 }
 
+const ZOTERO_USAGE = [
+  "adept zotero status",
+  "connect < KEY_FILE",
+  "search | collections | changes | material.list | pdf.list | pdf.import | sync-preview PROJECT JSON",
+  "sync-apply | sync-cancel | sync-receipt PROJECT PLAN_ID",
+].join(" | ");
+
+/** What `adept zotero` sends for a project. Undefined for the actions without one. */
+function zoteroRequest(cmd: string, [action, root, value]: string[]) {
+  if (cmd !== "zotero" || action === "status" || action === "connect") return undefined;
+  if (!action || !root || !value) throw new ServiceError("INVALID_REQUEST", ZOTERO_USAGE);
+  const method = "zotero." + action.replace("sync-", "sync.");
+  if (["sync-apply", "sync-cancel", "sync-receipt"].includes(action)) {
+    // As the desktop app does: `sync-receipt` finds the outcome of a plan by this ID.
+    const requestId = action === "sync-apply" ? "zotero-" + value : randomUUID();
+    return { root, method, params: { planId: value }, requestId };
+  }
+  let params: RpcParams;
+  try {
+    params = JSON.parse(value);
+  } catch {
+    throw new ServiceError("INVALID_REQUEST", `Expected JSON. ${ZOTERO_USAGE}`);
+  }
+  return { root, method, params, requestId: randomUUID() };
+}
+
 const TURN_FIELDS = [
   "sessionId",
   "prompt",
@@ -198,6 +224,7 @@ async function runCommand(cmd: string, args: string[]) {
   const numbers = numberArgs(cmd, args);
   const options = readOptions(cmd, args);
   const payload = turnPayload(cmd, args);
+  const zotero = zoteroRequest(cmd, args);
   const client = await connectCliHost(cmd !== "host-shutdown" && cmd !== "shutdown");
   try {
     if (cmd === "citation" && (args[0] === "import" || args[0] === "export")) {
@@ -285,25 +312,20 @@ async function runCommand(cmd: string, args: string[]) {
       await fs.writeFile(destination, Buffer.from(pdf, "base64"), { flag: "wx" });
       return result;
     }
-    if (cmd === "zotero") {
-      const [action, root, value] = args;
-      if (action === "status") return await client.request("zotero.status", {});
-      if (action === "connect") {
-        if (process.stdin.isTTY) throw Error("Supply a Zotero Web API key via stdin");
-        let key = "";
-        for await (const chunk of process.stdin) {
-          key += chunk;
-          if (key.length > 256) throw Error("Invalid key");
-        }
-        return await client.request("zotero.connect", { key: key.trim() });
-      }
+    if (zotero) {
+      const { root, method, params, requestId } = zotero;
       const { projectId } = await openProject(client, root);
-      const method = action.replace("sync-", "sync.");
-      return await client.requestByName(
-        "zotero." + method,
-        method === "sync.apply" || method === "sync.cancel" ? { planId: value } : JSON.parse(value),
-        { projectId, requestId: randomUUID() },
-      );
+      return await client.requestByName(method, params, { projectId, requestId });
+    }
+    if (cmd === "zotero") {
+      if (args[0] === "status") return await client.request("zotero.status", {});
+      if (process.stdin.isTTY) throw Error("Supply a Zotero Web API key via stdin");
+      let key = "";
+      for await (const chunk of process.stdin) {
+        key += chunk;
+        if (key.length > 256) throw Error("Invalid key");
+      }
+      return await client.request("zotero.connect", { key: key.trim() });
     }
     if (cmd === "manuscript") {
       const [action, root, manuscriptId, a, b] = args;
