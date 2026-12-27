@@ -133,6 +133,8 @@ test("the plan of a session that was lowered does not go to a session with its f
   const supervised = await start(manager);
   const approved = manager.approvePlan(planId, { sessionId: supervised.sessionId });
   assert.equal(approved.approvalScope?.sessionId, supervised.sessionId);
+  // The window counts on this if the answer to an approval was lost (R4, #64).
+  assert.throws(() => manager.approvePlan(planId, { sessionId: supervised.sessionId }), failsWith("REVIEW_CONFLICT"));
 });
 
 test("a lowering that the queue finds is recorded too", async t => {

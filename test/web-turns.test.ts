@@ -39,13 +39,17 @@ function approve(more: { plan?: object; agent?: object; busy?: boolean } = {}) {
   const registry = new ThreadSessionRegistry();
   if (more.busy) registry.setActiveTurn(turnIn(CHAT));
   const shown: (string | undefined)[] = [];
+  const changes: object[] = [];
   const errors: unknown[] = [];
   const began: string[] = [];
   const click = () =>
     host.dispatch(
       command =>
         approvePlan(command, registry, { ...plan, ...more.plan } as never, { ...agent, ...more.agent } as TurnAgent, {
-          show: ({ status }) => void shown.push(status),
+          show: change => {
+            shown.push(change.status);
+            changes.push(change);
+          },
           run: async approved => {
             await sendTurn(command, registry, CHAT, agent, message, sessionId => void began.push(sessionId), approved);
           },
@@ -53,12 +57,16 @@ function approve(more: { plan?: object; agent?: object; busy?: boolean } = {}) {
       { error: err => (errors.push(err), null) },
     );
   const done = click();
-  const refused = async () => {
+  /** Nothing ran. The card shows these statuses, or none if it has stayed as it was. */
+  const refused = async (...statuses: string[]) => {
+    await settled();
+    assert.deepEqual(host.sent, []);
     await done;
+    assert.equal(errors.length, 1);
     assert.ok(errors[0] instanceof PlanSessionConflict);
-    assert.deepEqual([shown, began, host.sent], [["aborted"], [], []]);
+    assert.deepEqual([shown, began, host.sent], [statuses, [], []]);
   };
-  return { ...host, registry, shown, errors, began, click, done, refused };
+  return { ...host, registry, shown, changes, errors, began, click, done, refused };
 }
 
 /** Where the user can go while the approval is on its way. */
@@ -155,7 +163,7 @@ test("a plan is refused if its chat has an active turn at the click, before the 
   data().openProject("B");
   later.registry.setActiveTurn(turnIn(CHAT));
   asked.ok(approvedFor("s"));
-  await later.refused();
+  await later.refused("aborted");
 });
 
 test("a turn in another chat is no reason to refuse a plan", async () => {
@@ -172,14 +180,14 @@ test("a plan does not run in a chat that was archived meanwhile, or in a session
   const asked = await archived.next("harness.plan.approve");
   app().setProjectThreads("A", [chat("other")]);
   asked.ok(approvedFor("s"));
-  await archived.refused();
+  await archived.refused("aborted");
 
   openTwoProjects();
   app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", plan }])], CHAT);
   const wrong = approve();
   (await wrong.next("harness.session.list")).ok({ sessions: [source] });
   (await wrong.next("harness.plan.approve")).ok(approvedFor("x"));
-  await wrong.refused();
+  await wrong.refused("aborted");
 });
 
 test("a second click while a plan is being approved or runs does nothing, and after a refusal it counts again", async () => {
@@ -189,9 +197,74 @@ test("a second click while a plan is being approved or runs does nothing, and af
   assert.deepEqual([w.sent, w.shown], [[], []]);
   listed.fail(new Error("no connection"));
   await w.done;
-  assert.deepEqual(w.shown, ["aborted"]);
+  assert.deepEqual(w.shown, []);
   void w.click();
   await w.next("harness.session.list");
+});
+
+test("a plan that was not approved keeps its card, and a second click with the right model runs it", async () => {
+  const w = approve();
+  (await w.next("harness.session.list")).ok({ sessions: [{ ...source, model: "m2" }] });
+  data().openProject("B");
+  await w.refused();
+  data().openProject("A");
+  void w.click();
+  (await w.next("harness.session.list")).ok({ sessions: [source] });
+  (await w.next("harness.plan.approve")).ok(approvedFor("s"));
+  assert.equal((await w.next("harness.turn.send")).params.approvedPlanId, "p");
+  assert.deepEqual(w.shown, ["executing"]);
+});
+
+test("a plan keeps its card if its agent does not start", async () => {
+  const w = approve();
+  (await w.next("harness.session.list")).ok({ sessions: [{ ...source, live: false }] });
+  const failed = new Error("not signed in");
+  (await w.next("harness.session.start")).fail(failed);
+  await w.done;
+  assert.deepEqual([w.shown, w.errors, w.sent], [[], [failed], []]);
+});
+
+test("if the approval fails, the card shows what the host has, and stays as it is if the host does not answer", async () => {
+  const other = { ...approvedFor("s"), planId: "q" };
+  const revised = { ...plan, revision: 3, planDigest: "new" };
+  const cases: [what: string, plans: object[] | null, shown: object[]][] = [
+    ["it still waits", [other, plan], [plan]],
+    ["it was changed", [other, revised], [revised]],
+    ["it was rejected", [{ ...plan, status: "rejected" }], [{ ...plan, status: "rejected" }]],
+    ["it is approved, but does not run", [approvedFor("s")], [{ status: "aborted" }]],
+    ["the host does not know it", [other], [{ status: "aborted" }]],
+    ["no answer", null, []],
+  ];
+  for (const [what, plans, shown] of cases) {
+    openTwoProjects();
+    app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", plan }])], CHAT);
+    const w = approve();
+    (await w.next("harness.session.list")).ok({ sessions: [source] });
+    const asked = await w.next("harness.plan.approve");
+    data().openProject("B");
+    const failed = new Error("the approval has failed");
+    asked.fail(failed);
+    const listed = await w.next("harness.plan.list");
+    assert.deepEqual(listed.meta, { projectId: "A" }, what);
+    if (plans) listed.ok({ plans });
+    else listed.fail(new Error("no connection"));
+    await settled();
+    assert.deepEqual([w.changes, w.errors, w.began, w.sent], [shown, [failed], [], []], what);
+    data().openProject("A");
+    void w.click();
+    await w.next("harness.session.list");
+  }
+});
+
+test("an approved plan whose turn cannot be sent is aborted", async () => {
+  const w = approve();
+  (await w.next("harness.session.list")).ok({ sessions: [source] });
+  (await w.next("harness.plan.approve")).ok(approvedFor("s"));
+  const turn = await w.next("harness.turn.send");
+  data().openProject("B");
+  turn.fail(new Error("the host has refused it"));
+  await w.done;
+  assert.deepEqual([w.shown, w.errors.length, w.sent], [["executing", "aborted"], 1, []]);
 });
 
 test("a message goes to the session that the chat has with this agent, in the mode that the host reports", async () => {

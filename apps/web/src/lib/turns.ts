@@ -77,6 +77,8 @@ export class PlanSessionConflict extends Error {}
  * Approves a plan and runs it in its own chat, also if the user goes to another chat or project meanwhile: they have
  * decided with the click. `agent` is what the composer showed at that moment, and has to be the agent, the model and the
  * permission mode of the plan. A chat with an active turn, or one that is archived, does not get the plan.
+ *
+ * As long as the plan waits on the host, its card does too, so the user can approve again after an error.
  */
 export async function approvePlan(
   command: Command,
@@ -93,6 +95,12 @@ export async function approvePlan(
     const own = threadId && plan.projectId === projectId && chatOfPlan(projectId, planId)?.threadId === threadId;
     if (!own || registry.getActiveTurn(projectId, threadId)) throw new PlanSessionConflict();
   };
+  /** Null if the host does not answer. */
+  const planOnHost = () =>
+    send("harness.plan.list").then(
+      ({ plans }) => ({ plan: plans.find(pl => pl.planId === planId) }),
+      () => null,
+    );
   try {
     checkChat();
     // A renderer restart clears the local registry, but the host may still own the original transport.
@@ -113,18 +121,25 @@ export async function approvePlan(
       sessionId,
       ...(plan.revision !== undefined ? { expectedRevision: plan.revision } : {}),
       ...(plan.planDigest ? { expectedDigest: plan.planDigest } : {}),
+    }).catch(async err => {
+      // The host may have approved it before the answer was lost, or somebody else has changed it.
+      const latest = await planOnHost();
+      // Without an answer the card stays as it is: the host does not approve a plan twice.
+      if (latest) show(latest.plan && latest.plan.status !== "approved" ? latest.plan : { status: "aborted" });
+      throw err;
     });
-    if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
-    // A message may have been sent in the chat meanwhile.
-    checkChat();
-    registry.setSession(sessionKeyOf(projectId, threadId, agent), sessionId);
-    show({ ...approved, status: "executing" });
-    await run(approved);
-    const latest = await send("harness.plan.list").catch(() => null);
-    show(latest?.plans?.find(pl => pl.planId === planId) ?? approved);
-  } catch (err) {
-    show({ status: "aborted" });
-    throw err;
+    try {
+      if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
+      // A message may have been sent in the chat meanwhile.
+      checkChat();
+      registry.setSession(sessionKeyOf(projectId, threadId, agent), sessionId);
+      show({ ...approved, status: "executing" });
+      await run(approved);
+      show((await planOnHost())?.plan ?? approved);
+    } catch (err) {
+      show({ status: "aborted" });
+      throw err;
+    }
   } finally {
     registry.runningPlans.delete(planId);
   }
