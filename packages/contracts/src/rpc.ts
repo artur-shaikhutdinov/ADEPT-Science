@@ -120,12 +120,11 @@ import { citationPreview, collectionPreview, materialPreview, zoteroConnection, 
  * add one:
  * 1. Write down what every client sends today. The schema must accept all of it.
  * 2. Add an entry to `rpcMethods`. Use `optional()` for a field that may be left out. Unknown fields are dropped, so older
- *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`), and a method that would save or
- *    export something else than the client meant. Declare `projectId` and `requestId` only if the method uses them, any
- *    client may send them anyway; the host answers PROJECT_NOT_OPEN before it checks the other params of a method that
- *    declares `projectId`.
- * 3. Move its handler from the untyped table to a `mapped` one in `apps/server/src/handlers/`. The compiler reports a
- *    missing handler, and a result that does not match.
+ *    and newer clients keep working. Only a calculation refuses them (`z.strictObject`). Declare `projectId` and
+ *    `requestId` only if the method uses them, any client may send them anyway; the host answers PROJECT_NOT_OPEN before
+ *    it checks the other params of a method that declares `projectId`.
+ * 3. Move its handler in `apps/server/src/handlers/` from `unmapped` to `mapped`; a method that one of the `rules` there
+ *    takes gets a handler of its own. The compiler reports a missing handler, and a result that does not match.
  * 4. Add its rows to `INVALID` in `test/rpc-method-params.test.ts`, which does not compile without them.
  *
  * If only a local client may call the method, say so in `localOnly`: a check in the handler comes after that of the params.
