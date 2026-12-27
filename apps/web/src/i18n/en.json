@@ -279,6 +279,7 @@
   "center.oscillatorSampleTitle": "Harmonic Oscillator Sample (R1 k=4, R2 k=9, unit-error)",
   "center.oscillatorSampleBody": "Completed R1 (T = π s) and R2 (T = 2π/3 s) in isolated sample project.",
   "center.retryTurn": "Retry",
+  "center.agentGoneHint": "Retry or your next message starts a new agent. It does not remember this chat.",
   "center.turnNotSentHint": "This message waited in the queue and was never sent to the agent. Press Retry to send it.",
   "center.chatsLostTitle": "The chats of this project could not be loaded",
   "center.chatsDamaged": "The file with the chats is damaged. It was kept as {file}.",

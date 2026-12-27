@@ -210,7 +210,7 @@ async function setup(t: TestContext, transport: HarnessTransportKind) {
     (await inTime(
       "The turn",
       manager.sendTurn({ sessionId, turnId, threadId: "chat", prompt, awaitCompletion: true }),
-    )) as { outcome: string; error?: string };
+    )) as { outcome: string; error?: string; errorCode?: string };
   return {
     dir,
     project,
@@ -236,8 +236,8 @@ for (const kind of ["acp", "codex-app-server"] as const) {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const close = transport.close.bind(transport);
     transport.close = () => held.then(close);
-    const { outcome, error } = await send(sessionId, "t2");
-    assert.deepEqual([outcome, error], ["failed", GONE]);
+    const { outcome, error, errorCode } = await send(sessionId, "t2");
+    assert.deepEqual([outcome, error, errorCode], ["failed", GONE, "AGENT_GONE"]);
     assert.deepEqual(ends(), [
       ["t1", "completed", undefined],
       ["t2", "failed", GONE],
@@ -265,7 +265,8 @@ test("messages that wait for an agent that has ended each get a failed answer in
     manager.onEvent(ev => ev.type === "turn.completed" && ev.turnId === "t3" && resolve());
   });
   childOf(manager["sessions"].get(sessionId)!.transport).kill();
-  assert.equal((await turn).error, "ACP agent transport closed");
+  const { error, errorCode } = await turn;
+  assert.deepEqual([error, errorCode], ["ACP agent transport closed", "AGENT_GONE"]);
   await inTime("The queue", last);
   await inTime("The session", manager.closeSession(sessionId));
   assert.deepEqual(
@@ -296,8 +297,9 @@ test("stream-json: a turn whose agent cannot be started ends as failed, also in 
   fs.mkdirSync(cwd);
   const sessionId = await start(cwd);
   fs.rmdirSync(cwd);
-  const { outcome, error } = await send(sessionId, "t1");
-  assert.equal(outcome, "failed");
+  const { outcome, error, errorCode } = await send(sessionId, "t1");
+  // The window says with the other code that the next agent does not remember the chat. Here nothing was lost.
+  assert.deepEqual([outcome, errorCode === "AGENT_GONE"], ["failed", false]);
   assert.match(error!, /^The agent could not be started: spawn .*ENOENT/);
   assert.deepEqual(ends(), [["t1", "failed", error]]);
   assert.equal(live(sessionId), true, "each turn starts an agent of its own");

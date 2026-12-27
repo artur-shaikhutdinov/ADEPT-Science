@@ -1444,6 +1444,9 @@ export class HarnessManager {
             plan: proposedPlan,
           });
         }
+        // The next message goes to a new agent, and the user has to know that.
+        const errorCode =
+          result.errorCode ?? (result.outcome === "failed" && live.transport.gone ? "AGENT_GONE" : undefined);
         const answer = {
           sessionId: live.sessionId,
           turnId,
@@ -1463,7 +1466,7 @@ export class HarnessManager {
             : {}),
           ...(result.usage ? { usage: result.usage } : {}),
           ...(result.error ? { error: result.error } : {}),
-          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(errorCode ? { errorCode } : {}),
         };
         this.turnEnded(live, turn, answer);
         // Without an agent the next turn would never end. A closed session is started anew by its client.
@@ -1680,7 +1683,11 @@ export class HarnessManager {
     if (live.steering || live.activeTurnId) return;
     if (live.turnQueue.length === 0) {
       // Not before: each message that waited has failed with the reason in the chat. A client starts another session.
-      if (live.transport.gone) void this.closeSession(live.sessionId).catch(() => {});
+      if (live.transport.gone) {
+        this.closeSession(live.sessionId).catch(err =>
+          logFailure("SESSION_NOT_CLOSED", `Session ${live.sessionId} has no agent any more`, err),
+        );
+      }
       return;
     }
     const policy = this.getPolicy ? this.getPolicy() : null;
