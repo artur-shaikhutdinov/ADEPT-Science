@@ -3,6 +3,7 @@ import type {
   HostConfig,
   InboxState,
   NormalizedTurnEvent,
+  QueuedTurnItem,
   ResearchThread,
   RpcEvtFrame,
   TerminalDataEvent,
@@ -46,6 +47,8 @@ export type EventTargets = {
   showText: (turn: ActiveTurnRecord) => void;
   /** Another turn is running. */
   showTurns: () => void;
+  /** All that waits in a session now. */
+  queue: (projectId: string, sessionId: string, waiting: QueuedTurnItem[]) => void;
   wire: (projectId: string, record: WireRecord) => void;
   terminal: (event: TerminalDataEvent) => void;
 };
@@ -92,6 +95,8 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
         // the turn is dropped with it: it is taken again.
         showSaved(pid, threadId, take);
       }
+    } else if (event.type === "queue.changed") {
+      to.queue(pid, event.sessionId, event.queue);
     } else if (event.type === "turn.unrecorded" && event.threadId) {
       // One that waited in the queue is not known here yet.
       to.registry.startTurn(pid, { ...event, threadId: event.threadId });

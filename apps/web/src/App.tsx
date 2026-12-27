@@ -226,6 +226,7 @@ function AppInner() {
           settleTurns: chats.settleTurns,
           showText: chats.showTurn,
           showTurns,
+          queue: useProjectData.getState().showQueue,
           wire: useProjectData.getState().addWireRecord,
           terminal: useProjectData.getState().addTerminalText,
         });

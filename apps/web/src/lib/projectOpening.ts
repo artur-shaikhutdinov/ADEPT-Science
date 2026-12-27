@@ -100,7 +100,9 @@ export function createProjectCommands(
       sub => {
         keepStream(sub);
         // Now, since its events come right after it.
-        if (!stale()) registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
+        if (stale()) return;
+        registry.takeRunningTurns(projectId, sub.runningTurns ?? []);
+        useProjectData.getState().change(projectId, { queue: sub.queuedTurns ?? [] });
       },
       err => logError("The turns of the project do not show while they run", err),
     );

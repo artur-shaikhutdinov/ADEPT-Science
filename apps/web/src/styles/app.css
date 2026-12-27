@@ -988,6 +988,17 @@ html[data-desktop="darwin"] .topbar {
   border: 1px solid var(--border);
 }
 
+/* Waits for the running turn: not a part of the conversation yet. */
+.turn-card.queued {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
+.turn-card .queued-hint {
+  font-size: 12px;
+}
+
 .turn-card.assistant,
 .turn-card.plan,
 .turn-card.cas,

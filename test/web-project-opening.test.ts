@@ -181,6 +181,27 @@ test("the terminal of the project before ends", async () => {
   assert.ok(log.includes("terminal.unsubscribe A"));
 });
 
+test("what waits in the host is shown after each opening, unless the user has gone elsewhere", async () => {
+  const { projects, answers, held, release } = theWindow();
+  const queue = (projectId: string) => data().of(projectId).queue;
+  let queuedTurns: object[] | undefined = [{ turnId: "q", sessionId: "s" }];
+  answers["harness.events.subscribe"] = () => ({ streamId: "events", runningTurns: [], queuedTurns });
+  await projects.open("A");
+  assert.deepEqual(queue("A"), queuedTurns);
+  held.add("harness.events.subscribe");
+  const again = projects.open("A");
+  await settled();
+  assert.deepEqual(queue("A"), [], "nobody knows yet");
+  held.clear();
+  await projects.open("C");
+  await release("harness.events.subscribe");
+  await again;
+  assert.deepEqual(queue("A"), []);
+  queuedTurns = undefined;
+  await projects.open("A");
+  assert.deepEqual(queue("A"), [], "an older host does not say");
+});
+
 test("a turn that runs in the host is running here, unless the user has gone elsewhere", async () => {
   const { projects, answers, held, release, registry } = theWindow();
   const running = { threadId: "t", sessionId: "s", profileId: "codex", startedAt: 1, textStart: 0, text: "" };

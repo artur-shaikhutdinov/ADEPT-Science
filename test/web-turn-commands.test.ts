@@ -1,6 +1,7 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { turnCommands, type ComposerState } from "../apps/web/src/lib/turnCommands.ts";
+import { useBanners } from "../apps/web/src/store/banners.ts";
 import { sessionKeyOf, type TurnAgent } from "../apps/web/src/lib/turns.ts";
 import {
   app,
@@ -146,6 +147,62 @@ for (const how of ["queue", "steer"] as const) {
     assert.deepEqual([w.calls, app().getSlice("A").promptHistory], [["clear"], ["Do it"]]);
   });
 }
+
+const waiting = (turnId: string, sessionId = "s") => ({ turnId, sessionId, threadId: CHAT, prompt: turnId }) as never;
+const queueOf = (projectId: string) =>
+  data()
+    .of(projectId)
+    .queue.map(item => item.turnId);
+
+test("a message is taken out of the queue in its project, also if the user has left that meanwhile", async () => {
+  const w = composer();
+  useBanners.setState(useBanners.getInitialState(), true);
+  data().showQueue("A", "s", [waiting("first"), waiting("second")]);
+  void w.commands.unqueue(waiting("first"));
+  data().openProject("B");
+  data().showQueue("B", "s", [waiting("first")]);
+  const [{ method, params, meta, ok }] = await w.requests();
+  assert.deepEqual([method, params], ["harness.turn.unqueue", { sessionId: "s", turnId: "first" }]);
+  assert.deepEqual(meta, { projectId: "A" });
+  ok({ status: "removed" });
+  await settled();
+  assert.deepEqual([queueOf("B"), useBanners.getState().notice, w.errors], [["first"], null, []]);
+});
+
+for (const [status, notice] of [
+  ["removed", null],
+  ["notQueued", null],
+  ["started", { projectId: "A", text: "queue.alreadySent" }],
+] as const) {
+  test(`a message that the host calls ${status} waits no more${notice ? ", and the window says why it stays" : ""}`, async () => {
+    const w = composer();
+    useBanners.setState(useBanners.getInitialState(), true);
+    data().showQueue("A", "s", [waiting("first"), waiting("second")]);
+    void w.commands.unqueue(waiting("first"));
+    assert.deepEqual(queueOf("A"), ["first", "second"], "not before the host has said so");
+    (await w.requests())[0].ok({ status });
+    await settled();
+    assert.deepEqual([queueOf("A"), useBanners.getState().notice], [["second"], notice]);
+    assert.deepEqual(itemsOf("A", CHAT), []);
+  });
+}
+
+test("without an answer of the host the message still waits, and the window says why", async () => {
+  const w = composer();
+  data().showQueue("A", "s", [waiting("first")]);
+  void w.commands.unqueue(waiting("first"));
+  (await w.requests())[0].fail(new Error("no connection"));
+  await settled();
+  assert.deepEqual([queueOf("A"), w.errors], [["first"], [["no connection", "A"]]]);
+});
+
+test("what waits in one session leaves that of the others", () => {
+  data().showQueue("A", "s", [waiting("first")]);
+  data().showQueue("A", "other", [waiting("second", "other")]);
+  data().showQueue("A", "s", []);
+  data().showQueue("closed", "s", [waiting("third")]);
+  assert.deepEqual([queueOf("A"), queueOf("closed")], [["second"], []]);
+});
 
 const plan = { planId: "p", projectId: "A", threadId: CHAT, sessionId: "s", status: "pending", title: "Steps" };
 const withPlan = (more: object = {}) =>

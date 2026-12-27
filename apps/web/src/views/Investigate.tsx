@@ -36,7 +36,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
   const { locale, agentLang, manuscriptLang } = preferences;
   const { activeProjectId, slice, activeThreadId, activeThread } = useOpenProject();
   const { projects, recent: recentProjects, sampleOpening } = useProjectList();
-  const { files, unsavedCards, approvals: approvalHistory } = useProjectData(openData);
+  const { files, unsavedCards, queue, approvals: approvalHistory } = useProjectData(openData);
   const { summary } = useProjectData(useShallow(shownResults));
   const wasInProject = useProjectData(s => s.before.summary !== null);
   const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness } = useAgents();
@@ -51,6 +51,10 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
     const history = approvalHistory?.threadId === activeThreadId ? approvalHistory.items : [];
     return threadApprovals(history, inbox, activeProjectId, activeThreadId);
   }, [approvalHistory, inbox, activeProjectId, activeThreadId]);
+  const waiting = React.useMemo(
+    () => queue.filter(item => item.threadId !== null && item.threadId === activeThreadId),
+    [queue, activeThreadId],
+  );
   const activeApprovalBusy = React.useMemo(() => {
     const prefix = `${activeProjectId}::`;
     return new Set([...approvalBusy].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)));
@@ -119,6 +123,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
       connected={connected}
       openModelPickerSeq={composer.modelPickerSeq}
       items={activeThread?.items ?? unsavedCards}
+      waiting={waiting}
       loading={wasInProject && Boolean(activeProjectId) && !slice?.loaded}
       approvals={activeThreadApprovals}
       approvalBusy={activeApprovalBusy}
@@ -149,6 +154,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
       onQueueTurn={() => void turns.followUp("queue")}
       onSteerTurn={() => void turns.followUp("steer")}
       onCancelTurn={() => void turns.cancel()}
+      onUnqueueTurn={item => void turns.unqueue(item)}
       onRetryTurn={ctx => void turns.retry(ctx)}
       onSwitchModel={composer.openModelPicker}
       onApprovePlan={planId => void turns.approvePlan(planId)}
