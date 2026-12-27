@@ -4,6 +4,7 @@ import { initialScienceView, registerScienceView } from "../../lib/scientificSel
 import { createPortal } from "react-dom";
 import { logError } from "../../lib/logError.ts";
 import { sample, extent, save, sha } from "../../lib/plot/sample.ts";
+import { sourceLine, type PlotSource } from "../../lib/plot/plotSource.ts";
 import { useLayer } from "../../hooks/useLayerStack.ts";
 import type { Translate } from "../../i18n/index.ts";
 import type { ScientificPlotPayload, TablePage } from "../../../../../packages/contracts/src/browser.ts";
@@ -22,14 +23,7 @@ export type PlotData = Pick<ScientificPlotPayload, "title" | "xAxis" | "yAxis"> 
   /** How many points a series has, if these are only some of them. */
   total?: number;
 };
-/** Where the data come from. A saved figure has all of it beside it. */
-export type PlotSource = {
-  attemptId?: string;
-  datasetId?: string;
-  warning?: string;
-  A?: object;
-  [more: string]: unknown;
-};
+
 export type Range = [number, number];
 export type Row = TablePage["rows"][number];
 /** Finds the row of a series that is next to `at` on the x axis, for a plot that shows only some rows. */
@@ -530,7 +524,7 @@ export function Plot({
     const lines = [
       options.caption,
       ...legend.map(o => o.s.label),
-      source?.attemptId || source?.datasetId || "",
+      sourceLine(source),
       (source?.warning || "") + " " + count + " / " + nTotal + (count < nTotal ? " · " + t("plot.subsetShown") : ""),
     ];
     lines.forEach((l, i) => {

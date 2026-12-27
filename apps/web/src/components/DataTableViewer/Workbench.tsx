@@ -6,20 +6,12 @@ import { pickDataset, saveDataset } from "../../lib/desktopLibrary.ts";
 import { NamedOperation } from "../../lib/namedOperation.ts";
 import type { TableMethod } from "../../lib/namedOperation.ts";
 import { optionOf } from "../../lib/optionOf.ts";
+import type { PlotSource } from "../../lib/plot/plotSource.ts";
 import { errorText } from "../../lib/errorText.ts";
 import { requestsOf, type Params, type Send } from "../../lib/dispatcher.ts";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
 import type { WsTransportClient } from "../../transport/client.ts";
-import {
-  Plot,
-  Frame,
-  useView,
-  type Nearest,
-  type PlotData,
-  type PlotSource,
-  type Range,
-  type Row,
-} from "../ScientificPlot/Plot.tsx";
+import { Plot, Frame, useView, type Nearest, type PlotData, type Range, type Row } from "../ScientificPlot/Plot.tsx";
 import {
   scientificPlotSchema,
   type ArtifactContent,
