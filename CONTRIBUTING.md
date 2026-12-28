@@ -31,7 +31,9 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs   # skip formatting-only 
 ## Checks
 
 Run these before you open a pull request. CI runs the same steps on `ubuntu-latest`, `windows-latest` and
-`macos-latest`, and a pull request is merged only when all three are green.
+`macos-latest`, and a pull request is merged only when all three are green. Pull requests that only touch `*.md`
+files automatically take a fast docs-only CI path (~15 s) that runs `pnpm format:check` and (when `README.md`
+changes) `pnpm test:stories` while keeping all three `verify (<os>)` checks active.
 
 ```sh
 pnpm format:check   # Prettier; `pnpm format` rewrites the files
@@ -63,29 +65,27 @@ retry it until it passes and stay silent.
 - **Prettier** formats TypeScript, JavaScript, CSS, JSON, YAML and HTML (`.prettierrc.json`). Markdown is not
   formatted: the docs are edited by hand. Formatting-only commits, such as the one that formatted the whole
   repository, are listed in `.git-blame-ignore-revs` so that `git blame` skips them.
-- **oxlint** (`.oxlintrc.json`) runs a small rule set, raised one package at a time:
+- **oxlint** (`.oxlintrc.json`) runs a focused rule set across the workspace:
   - `no-empty`: an empty block, including `catch {}`, needs a comment saying why ignoring the error is safe;
   - `typescript/no-explicit-any`: prefer `unknown` plus a check, or a real type;
   - `typescript/no-floating-promises` in `apps/server`: await the promise, handle its rejection, or mark it with `void`.
 
-  A rule at `warn` is reported in CI but does not fail it. Once a package reaches zero warnings for a rule, the rule
-  becomes `error` for that package, so it cannot regress. Tracking: #60, #61 and #66.
+  `no-empty` and `typescript/no-explicit-any` are enforced as `error` in every workspace project except `test/`
+  (where they remain `warn`).
 
-- **TypeScript** (`pnpm typecheck`, which runs `tsc -b`): `tsconfig.base.json` holds the shared options. Every package
+- **TypeScript** (`pnpm typecheck`, which runs `tsc -b`): `tsconfig.base.json` holds the shared options, with
+  `"strict": true` enabled globally across every workspace project (including `apps/web` and `test/`). Every package
   and app, and `src/`, `scripts/` and `test/`, has its own `tsconfig.json` with project references, and the root
-  `tsconfig.json` lists them all. Strictness is raised the same way as the lint rules: a project that reached it sets
-  `"strict": true` in its own `tsconfig.json` (now every project except `apps/web` and `test/`), so CI fails if it
-  regresses. Such a project also moves the lint rules above to `error`: `no-empty` and `typescript/no-explicit-any` are
-  errors in all of them. Output from vendor CLIs and the files they write is untrusted and changes between versions:
-  parse it as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without casting it to a
-  type. A host RPC method belongs in the method map, `packages/contracts/src/rpc.ts` (R2, #62), in the file of its family
-  in `packages/contracts/src/rpc/`: it gives the method a params schema, a result type and its failure codes, the host
-  refuses invalid params with `INVALID_REQUEST` before the method runs, and the clients' `request()` is typed. The comment
-  in `rpc.ts` says how to add one. `RpcParams` and `RpcResult` in `apps/server/src/rpc-params.ts` are `any`, only for the
-  places that do not know the method when they are compiled. Code that validates its params takes
-  `Record<string, unknown>`, and new code should not add to that boundary. A new folder of TypeScript files needs a
-  project of its own, or it is not checked. `tsc -b` writes only declarations, to `node_modules/.cache/tsc`; nothing
-  reads them at runtime.
+  `tsconfig.json` lists them all. Output from vendor CLIs and the files they write is untrusted and changes between
+  versions: parse it as `unknown` and read it with `field()` from `packages/harness/src/json-field.ts`, without
+  casting it to a type. All 216 host RPC methods live in the typed method map in `packages/contracts/src/rpc/`
+  (split by handler family and re-exported from `packages/contracts/src/rpc.ts`): each entry defines a params schema,
+  a result type and its failure codes, the host refuses invalid params with `INVALID_REQUEST` before the method runs,
+  and the clients' `request()` is typed. The comment in `rpc.ts` says how to add one. `RpcParams` and `RpcResult` in
+  `apps/server/src/rpc-params.ts` are `any`, only for the places that do not know the method when they are compiled.
+  Code that validates its params takes `Record<string, unknown>`, and new code should not add to that boundary. A new
+  folder of TypeScript files needs a project of its own, or it is not checked. `tsc -b` writes only declarations, to
+  `node_modules/.cache/tsc`; nothing reads them at runtime.
 
 ## Pull requests
 
@@ -115,9 +115,9 @@ These come from the architecture decisions; a pull request that breaks one will 
 - **Localization:** every user-facing string goes into both `apps/web/src/i18n/en.json` and `ru.json`, never an inline
   `locale === "ru"` check.
 - **README:** the `# User Stories` section of `README.md` stays intact (keep its `Implemented` / `Partial` / `Planned`
-  status column in sync with `pnpm test:stories`). Update the milestone row of the status table in the same pull
-  request: add the PR number and a short note on what it delivers, with `closes #N` for the issues it closes. The
-  squash commit SHA is not known before the merge, so leave it out.
+  status column in sync with `pnpm test:stories`). Keep the `Milestone Progress` table compact (1–2 lines per
+  milestone or sub-milestone): update it when a milestone completes or when architecture, CLI commands, or setup steps
+  change, rather than appending a paragraph per PR. Leave out squash commit SHAs (they are not known before merge).
 - **Docs:** architecture and slice reports are kept in English and Russian. If your change affects one, say so in the
   pull request.
 
