@@ -224,7 +224,14 @@ export type CalibrationFitResult = {
 };
 
 export type UnitAuditResult = {
+  /** Only if the audit has checked at least one operation and found no error. */
   passed: boolean;
+  status: "passed" | "failed" | "nothing_to_check";
+  /**
+   * How many operations the audit could check. It knows a unit only by the ending of a name (`length_m`), so it says
+   * nothing about the rest of the source.
+   */
+  checkedOperations: number;
   errorCount: number;
   warningCount: number;
   findings: Array<{
