@@ -11,24 +11,27 @@ type Parts = {
   /** The inspector with this tab on a desk with these values. */
   inspector: (desk: Props, props: Props) => string;
   graph: (props: Props) => string;
+  banners: (props: Props) => string;
   /** What the window knows about its projects from now on. */
-  setProjects: (projects: Props[]) => void;
+  setProjects: (list: Props) => void;
 };
 
 /** The components are TSX, which Node does not read. */
-const { inspector, graph, setProjects }: Parts = (() => {
+const { inspector, graph, banners, setProjects }: Parts = (() => {
   const { outputFiles } = buildSync({
     stdin: {
       contents: `
         import React from "react";
         import { renderToStaticMarkup } from "react-dom/server";
+        import { Banners } from "./apps/web/src/components/Banners.tsx";
         import { Context } from "./apps/web/src/components/ScientificWorkspace.tsx";
         import { ProvenanceGraph } from "./apps/web/src/components/ProvenanceGraph.tsx";
         import { RightInspector } from "./apps/web/src/components/RightInspector.tsx";
         import { useProjectList } from "./apps/web/src/store/projectList.ts";
         export const graph = props => renderToStaticMarkup(React.createElement(ProvenanceGraph, props));
         // A static rendering reads the state with which a store begins.
-        export const setProjects = projects => void Object.assign(useProjectList.getInitialState(), { projects });
+        export const setProjects = list => void Object.assign(useProjectList.getInitialState(), list);
+        export const banners = props => renderToStaticMarkup(React.createElement(Banners, props));
         export const inspector = (desk, props) => renderToStaticMarkup(
           React.createElement(Context.Provider, { value: desk }, React.createElement(RightInspector, props)));`,
       resolveDir: path.resolve("."),
@@ -93,12 +96,33 @@ test("The graph calls its project as the rest of the window does, and has its ID
   const shown = (locale: string) =>
     graph({ locale, graph: { projectId, sequence: 1, nodes, edges: [] }, onSelectAttempt: () => {} });
   const project = (html: string) => /<button[^>]*title="project:([^"]+)"[^>]*><span[^>]*>([^<]*)</.exec(html)?.slice(1);
-  t.after(() => setProjects([]));
+  t.after(() => setProjects({ projects: [] }));
 
   assert.deepEqual(project(shown("en")), [projectId, projectId], "a project that the window does not know");
-  setProjects([{ projectId, root: "C:\\work\\Pendulum" }]);
+  setProjects({ projects: [{ projectId, root: "C:\\work\\Pendulum" }] });
   assert.deepEqual(project(shown("en")), [projectId, "Pendulum"]);
-  setProjects([{ projectId, root: "C:\\work\\sample-osc", sampleKind: "oscillator" }]);
+  setProjects({ projects: [{ projectId, root: "C:\\work\\sample-osc", sampleKind: "oscillator" }] });
   assert.deepEqual(project(shown("ru")), [projectId, "Осциллятор и калибровка"]);
   assert.match(shown("en"), /title="attempt:R1"/);
+});
+
+test("A sample that was not opened again has its name, and a project of the user that of its folder (#206)", t => {
+  const root = "C:\\host\\samples\\sample-osc";
+  const skipped = { projectId: "S", root, code: "PROJECT_LOCKED", message: "" };
+  const restore = {
+    at: "2026-12-28T00:00:00.000Z",
+    skipped: [skipped, { ...skipped, projectId: "U", root: "C:\\my" }],
+  };
+  const names = (recent: Props[]) => {
+    setProjects({ restore, recent });
+    const html = banners({ locale: "ru", activeProjectId: null, connection: "connected", connectionError: "" });
+    return [...html.matchAll(/<li[^>]*><span class="mono">([^<]*)</g)].map(found => found[1]);
+  };
+  t.after(() => setProjects({ restore: null, recent: [] }));
+
+  const sample = { projectId: "S", root, sampleKind: "oscillator" };
+  assert.deepEqual(names([sample, { projectId: "U", root: "C:\\my" }]), ["Осциллятор и калибровка", "my"]);
+  // Only what the host has recorded about this very project counts.
+  assert.deepEqual(names([{ ...sample, projectId: "other" }]), ["sample-osc", "my"]);
+  assert.deepEqual(names([{ ...sample, root: "C:\\elsewhere" }]), ["sample-osc", "my"]);
 });
