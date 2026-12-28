@@ -67,6 +67,15 @@ test("LayerStackManager closes highest-priority layer first and restores focusOr
   assert.deepEqual(closed, ["picker", "palette", "drawer"]);
   assert.equal(focusRestored, 1);
   assert.equal(mgr.handleEscape(), false);
+
+  // A layer that returns false leaves the Escape to the one below, and nothing is handled if no layer takes it (#206).
+  const asked: string[] = [];
+  mgr.push({ id: "panel", priority: LAYER_PRIORITY.DRAWER, onEscape: () => void asked.push("panel") });
+  mgr.push({ id: "hold", priority: LAYER_PRIORITY.POPOVER, onEscape: () => asked.push("hold") === 0 });
+  assert.equal(mgr.handleEscape(), true);
+  assert.deepEqual(asked, ["hold", "panel"]);
+  mgr.remove("panel");
+  assert.equal(mgr.handleEscape(), false);
 });
 
 test("DraftStore isolates drafts across projectId::threadId and survives reload", () => {
