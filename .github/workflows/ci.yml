@@ -37,6 +37,42 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Detect docs-only changes
+        id: changes
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          docs_only="false"
+          readme_changed="false"
+          FILES=""
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            FILES=""
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            FILES="$(git diff --name-only "$PR_BASE_SHA"...HEAD 2>/dev/null | tr -d '\r' || true)"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            FILES="$(git diff --name-only "$PUSH_BEFORE_SHA"..HEAD 2>/dev/null | tr -d '\r' || true)"
+          fi
+
+          if [ -n "$FILES" ]; then
+            NON_MD="$(printf '%s\n' "$FILES" | grep -Eiv '\.md$' || true)"
+            if [ -z "$NON_MD" ]; then
+              docs_only="true"
+              if printf '%s\n' "$FILES" | grep -Fxq 'README.md'; then
+                readme_changed="true"
+              fi
+            fi
+          fi
+
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "readme_changed=$readme_changed" >> "$GITHUB_OUTPUT"
+          echo "Detected docs_only=$docs_only readme_changed=$readme_changed"
 
       - uses: pnpm/action-setup@v4
 
@@ -46,12 +82,14 @@ jobs:
           cache: pnpm
 
       - uses: actions/setup-python@v5
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: science/requirements.txt
 
       - name: Cache Electron binary
+        if: steps.changes.outputs.docs_only != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -63,7 +101,7 @@ jobs:
             ${{ runner.os }}-electron-
 
       - name: Cache Windows sandbox Cargo build
-        if: runner.os == 'Windows'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
         uses: actions/cache@v4
         with:
           path: |
@@ -75,24 +113,32 @@ jobs:
             windows-win-sandbox-
 
       - name: Install Python scientific stack
+        if: steps.changes.outputs.docs_only != 'true'
         run: python -m pip install -r science/requirements.txt
 
       - name: Install Node dependencies
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm install --frozen-lockfile
 
+      - name: Install Node dependencies (docs-only)
+        if: steps.changes.outputs.docs_only == 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
       - name: Keep the files of failed Electron suites
+        if: steps.changes.outputs.docs_only != 'true'
         shell: bash
         run: echo "ADEPT_FAILED_ARTIFACTS=$RUNNER_TEMP/failed-suites" >> "$GITHUB_ENV"
 
       - name: Install Electron runtime
+        if: steps.changes.outputs.docs_only != 'true'
         run: node node_modules/electron/install.js
 
       - name: Build Windows sandbox helper
-        if: runner.os == 'Windows'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
         run: pnpm build:win-sandbox
 
       - name: Prepare Linux sandbox, Keychain & virtual display
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb bubblewrap libsecret-tools gnome-keyring dbus-x11
@@ -103,7 +149,7 @@ jobs:
       # SEC-06: Linux runs are capped by a systemd user scope. A runner has no login session, so start the runner
       # user's systemd manager and fail the cgroup tests instead of skipping them when the caps are not enforced.
       - name: Start systemd user manager for the sandbox cgroup caps
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: |
           sudo loginctl enable-linger "$(id -un)"
           uid="$(id -u)"
@@ -124,78 +170,86 @@ jobs:
         run: pnpm format:check
 
       - name: Lint (oxlint; warnings are reported, errors fail)
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm lint
 
       - name: TypeScript typecheck
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm typecheck
 
       - name: Build all packages & apps
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm build
 
       - name: Unit & integration test suite
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test
 
       - name: User Story coverage matrix & traceability check
+        if: steps.changes.outputs.docs_only != 'true' || steps.changes.outputs.readme_changed == 'true'
         run: pnpm test:stories
 
       - name: V-02 OS sandbox & frozen snapshot acceptance
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test:v02
 
       - name: V-03 Host control plane & harness conformance acceptance
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test:v03
 
       - name: V-04 Research graph, SymPy/SciPy/Pint & review acceptance
+        if: steps.changes.outputs.docs_only != 'true'
         run: pnpm test:v04
 
       - name: V-01 Desktop/CLI review agreement (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/desktop-review.ts
 
       - name: V-01 Desktop/CLI review agreement (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/desktop-review.ts
 
       - name: V-05/V-06 Web & thin Electron E2E acceptance (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/v05-acceptance.ts
 
       - name: V-05/V-06 Web & thin Electron E2E acceptance (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/v05-acceptance.ts
       - name: Scientific charts and tables (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/v063c-acceptance.ts
       - name: Scientific charts and tables (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/v063c-acceptance.ts
 
       - name: Scientific workspace (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/v063d-acceptance.ts
       - name: Scientific workspace (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/v063d-acceptance.ts
 
       - name: Linked manuscript workflow (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/v063e-acceptance.ts
       - name: Linked manuscript workflow (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/v063e-acceptance.ts
 
       - name: Tutorial sample progress (Linux)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
         run: xvfb-run -a node test/ux01-sample-progress.ts
       - name: Tutorial sample progress (Windows/macOS)
-        if: runner.os != 'Linux'
+        if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Linux'
         run: node test/ux01-sample-progress.ts
 
       - name: Package desktop app (on-demand)
-        if: inputs.package_desktop == true
+        if: steps.changes.outputs.docs_only != 'true' && inputs.package_desktop == true
         run: pnpm package
 
       - name: Upload files of failed Electron suites
-        if: failure()
+        if: failure() && steps.changes.outputs.docs_only != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: failed-suites-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
@@ -206,7 +260,7 @@ jobs:
 
       - name: Upload acceptance reports
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.changes.outputs.docs_only != 'true'
         with:
           name: ci-reports-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: release/*.json
