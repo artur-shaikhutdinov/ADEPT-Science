@@ -733,7 +733,7 @@ export function CenterStage(props: Props) {
                         </details>
                       )}
 
-                      {item.plan.status === "pending" && editingPlanId !== item.plan.planId && (
+                      {["pending", "approved"].includes(item.plan.status) && editingPlanId !== item.plan.planId && (
                         <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                           <button
                             type="button"
@@ -742,7 +742,7 @@ export function CenterStage(props: Props) {
                             data-testid={`plan-approve-${item.plan.planId}`}
                           >
                             <CheckCircle2 size={12} />
-                            <span>{t("plan.approveAndExecute")}</span>
+                            <span>{t(item.plan.status === "approved" ? "plan.run" : "plan.approveAndExecute")}</span>
                           </button>
                           <button
                             type="button"

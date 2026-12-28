@@ -60,6 +60,9 @@ function approve(more: { plan?: object; agent?: object; busy?: boolean } = {}) {
   /** Nothing ran. The card shows these statuses, or none if it has stayed as it was. */
   const refused = async (...statuses: string[]) => {
     await settled();
+    // After the approval the card shows the plan as the host has it.
+    if (statuses.length) (await host.next("harness.plan.list")).ok({ plans: [approvedFor("s")] });
+    await settled();
     assert.deepEqual(host.sent, []);
     await done;
     assert.equal(errors.length, 1);
@@ -163,7 +166,7 @@ test("a plan is refused if its chat has an active turn at the click, before the 
   data().openProject("B");
   later.registry.setActiveTurn(turnIn(CHAT));
   asked.ok(approvedFor("s"));
-  await later.refused("aborted");
+  await later.refused("approved");
 });
 
 test("a turn in another chat is no reason to refuse a plan", async () => {
@@ -180,14 +183,14 @@ test("a plan does not run in a chat that was archived meanwhile, or in a session
   const asked = await archived.next("harness.plan.approve");
   app().setProjectThreads("A", [chat("other")]);
   asked.ok(approvedFor("s"));
-  await archived.refused("aborted");
+  await archived.refused("approved");
 
   openTwoProjects();
   app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", plan }])], CHAT);
   const wrong = approve();
   (await wrong.next("harness.session.list")).ok({ sessions: [source] });
   (await wrong.next("harness.plan.approve")).ok(approvedFor("x"));
-  await wrong.refused("aborted");
+  await wrong.refused("approved");
 });
 
 test("a second click while a plan is being approved or runs does nothing, and after a refusal it counts again", async () => {
@@ -231,7 +234,7 @@ test("if the approval fails, the card shows what the host has, and stays as it i
     ["it still waits", [other, plan], [plan]],
     ["it was changed", [other, revised], [revised]],
     ["it was rejected", [{ ...plan, status: "rejected" }], [{ ...plan, status: "rejected" }]],
-    ["it is approved, but does not run", [approvedFor("s")], [{ status: "aborted" }]],
+    ["it is approved, but does not run", [approvedFor("s")], [approvedFor("s")]],
     ["the host does not know it", [other], [{ status: "aborted" }]],
     ["no answer", null, []],
   ];
@@ -256,15 +259,63 @@ test("if the approval fails, the card shows what the host has, and stays as it i
   }
 });
 
-test("an approved plan whose turn cannot be sent is aborted", async () => {
+test("a plan whose turn is refused is still approved on its card, and a second click runs it", async () => {
   const w = approve();
   (await w.next("harness.session.list")).ok({ sessions: [source] });
   (await w.next("harness.plan.approve")).ok(approvedFor("s"));
   const turn = await w.next("harness.turn.send");
   data().openProject("B");
   turn.fail(new Error("the host has refused it"));
+  (await w.next("harness.plan.list")).ok({ plans: [approvedFor("s")] });
   await w.done;
-  assert.deepEqual([w.shown, w.errors.length, w.sent], [["executing", "aborted"], 1, []]);
+  assert.deepEqual([w.shown, w.errors.length, w.sent], [["executing", "approved"], 1, []]);
+  data().openProject("A");
+  void w.click();
+  (await w.next("harness.session.list")).ok({ sessions: [source] });
+  (await w.next("harness.plan.approve")).ok(approvedFor("s"));
+  assert.equal((await w.next("harness.turn.send")).params.approvedPlanId, "p");
+});
+
+test("a session that was started for a plan is closed if the plan does not run, and one that was there stays", async () => {
+  /** Up to the point where the agent has started. */
+  const started = async () => {
+    openTwoProjects();
+    app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", plan }]), chat("other")], CHAT);
+    const w = approve();
+    (await w.next("harness.session.list")).ok({ sessions: [{ ...source, live: false }] });
+    const session = await w.next("harness.session.start");
+    return { w, answer: () => session.ok({ sessionId: "new" }) };
+  };
+  const closed = async ({ next, done, sent }: Awaited<ReturnType<typeof started>>["w"], ok = true) => {
+    const { params, meta, ...close } = await next("harness.session.close");
+    assert.deepEqual([params, meta], [{ sessionId: "new" }, { projectId: "A" }]);
+    if (ok) close.ok({ closed: true });
+    else close.fail(new Error("no connection"));
+    await done;
+    assert.deepEqual(sent, []);
+  };
+
+  const busy = await started();
+  busy.w.registry.setActiveTurn(turnIn(CHAT));
+  busy.answer();
+  await closed(busy.w);
+  assert.ok(busy.w.errors[0] instanceof PlanSessionConflict);
+
+  const refused = await started();
+  refused.answer();
+  const failed = new Error("the approval has failed");
+  (await refused.w.next("harness.plan.approve")).fail(failed);
+  (await refused.w.next("harness.plan.list")).ok({ plans: [plan] });
+  await closed(refused.w, false);
+  assert.deepEqual(refused.w.errors, [failed], "the user gets the reason, not that the session is still there");
+
+  const archived = await started();
+  archived.answer();
+  const asked = await archived.w.next("harness.plan.approve");
+  app().setProjectThreads("A", [chat("other")]);
+  asked.ok(approvedFor("new"));
+  (await archived.w.next("harness.plan.list")).ok({ plans: [approvedFor("new")] });
+  await closed(archived.w);
 });
 
 test("a message goes to the session that the chat has with this agent, in the mode that the host reports", async () => {

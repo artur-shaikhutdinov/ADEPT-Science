@@ -291,6 +291,11 @@ export const harnessMethods = {
     params: z.object({ projectId }),
     errors: ["PROJECT_NOT_OPEN"],
   }),
+  /** Ends the agent of a session that has nothing to do; with a turn this is ATTEMPT_ACTIVE. One that is not live is no error. */
+  "harness.session.close": returns<{ closed: boolean }>()({
+    params: z.object({ projectId, sessionId }),
+    errors: ["PROJECT_NOT_OPEN", "ATTEMPT_ACTIVE"],
+  }),
   /** A session runs one turn at a time: with another one this is ATTEMPT_ACTIVE. */
   "harness.turn.send": returns<TurnSendResult>()(turn),
   /** The turn starts after the running one and those that wait already. */

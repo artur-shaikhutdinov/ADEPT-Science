@@ -95,6 +95,8 @@ export function harnessHandlers(host: HarnessHost) {
         const rt = host.requireProject(projectId);
         return { sessions: rt.harness.listSessions() };
       },
+      "harness.session.close": ({ projectId, sessionId }) =>
+        host.requireProject(projectId).harness.closeIdleSession(sessionId),
       "harness.turn.send": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
         const { agentLang, manuscriptLang } = p;

@@ -78,7 +78,8 @@ export class PlanSessionConflict extends Error {}
  * decided with the click. `agent` is what the composer showed at that moment, and has to be the agent, the model and the
  * permission mode of the plan. A chat with an active turn, or one that is archived, does not get the plan.
  *
- * As long as the plan waits on the host, its card does too, so the user can approve again after an error.
+ * The card shows the plan as the host has it, so after an error the user can approve it again. That also goes for one that
+ * is approved but has not run.
  */
 export async function approvePlan(
   command: Command,
@@ -102,6 +103,8 @@ export async function approvePlan(
       ({ plans }) => ({ plan: plans.find(pl => pl.planId === planId) }),
       () => null,
     );
+  /** The session that was started only for this plan. */
+  let started: string | undefined;
   try {
     checkChat();
     // A renderer restart clears the local registry, but the host may still own the original transport.
@@ -115,7 +118,7 @@ export async function approvePlan(
       source.activeTurnId
     )
       throw new PlanSessionConflict();
-    const sessionId = source.live ? source.sessionId : await startSession(command, agent);
+    const sessionId = source.live ? source.sessionId : (started = await startSession(command, agent));
     checkChat();
     const approved = await send("harness.plan.approve", {
       planId,
@@ -125,8 +128,8 @@ export async function approvePlan(
     }).catch(async err => {
       // The host may have approved it before the answer was lost, or somebody else has changed it.
       const latest = await planOnHost();
-      // Without an answer the card stays as it is: the host does not approve a plan twice.
-      if (latest) show(latest.plan && latest.plan.status !== "approved" ? latest.plan : { status: "aborted" });
+      // Without an answer the card stays as it is.
+      if (latest) show(latest.plan ?? { status: "aborted" });
       throw err;
     });
     try {
@@ -134,13 +137,17 @@ export async function approvePlan(
       // A message may have been sent in the chat meanwhile.
       const chatId = checkChat();
       registry.setSession(sessionKeyOf(projectId, chatId, agent), sessionId);
+      started = undefined;
       show({ ...approved, status: "executing" });
       await run(approved);
+    } finally {
+      // Its turn may have been refused, and then it is still approved.
       show((await planOnHost())?.plan ?? approved);
-    } catch (err) {
-      show({ status: "aborted" });
-      throw err;
     }
+  } catch (err) {
+    // Nobody would use it: the chat does not know it.
+    if (started) await send("harness.session.close", { sessionId: started }).catch(() => {});
+    throw err;
   } finally {
     registry.runningPlans.delete(planId);
   }

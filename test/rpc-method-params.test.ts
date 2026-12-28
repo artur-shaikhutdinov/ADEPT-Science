@@ -986,6 +986,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ];
   },
   "harness.session.list": onlyProjectRows,
+  "harness.session.close": sessionRows,
   "thread.list": context => [
     ...onlyProjectRows(context),
     ["includeArchived", { projectId: context.projectId, includeArchived: "no" }, /includeArchived must be a boolean/],

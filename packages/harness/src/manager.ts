@@ -1882,7 +1882,8 @@ export class HarnessManager {
     if (options.expectedDigest && plan.planDigest && options.expectedDigest !== plan.planDigest) {
       throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} digest mismatch`);
     }
-    if (plan.status !== "pending") {
+    // An approved plan whose turn has not begun can be approved again: its session may be gone by now.
+    if (plan.status !== "pending" && plan.status !== "approved") {
       throw new ServiceError("REVIEW_CONFLICT", `Plan ${planId} cannot be approved from status '${plan.status}'`);
     }
     // Never silently approve on a session other than the one about to execute.
@@ -2159,6 +2160,17 @@ export class HarnessManager {
   async closeSession(sessionId: string): Promise<void> {
     const live = this.sessions.get(sessionId);
     if (live) await (live.closing ??= this.endSession(live, "Session closed", true));
+  }
+
+  /** For a client that has started a session and does not need it: work that it does not know of is not broken off. */
+  async closeIdleSession(sessionId: string): Promise<{ closed: boolean }> {
+    const live = this.sessions.get(sessionId);
+    if (!live) return { closed: false };
+    if (live.activeTurnId || live.turnQueue.length) {
+      throw new ServiceError("ATTEMPT_ACTIVE", "The session has a turn that runs or waits: " + sessionId);
+    }
+    await this.closeSession(sessionId);
+    return { closed: true };
   }
 
   private async endSession(live: LiveSession, reason: string, cancelTurn: boolean): Promise<void> {
