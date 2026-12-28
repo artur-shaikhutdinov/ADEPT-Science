@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { ServiceError } from "../packages/contracts/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
@@ -185,7 +186,8 @@ test("on-disk .adept layout, 16-byte SQLite magic headers, writer lock, WAL file
     string,
     unknown
   >;
-  for (const key of [
+  // A change here needs another CHECKPOINT_SCHEMA, or a build would open a checkpoint that it does not understand.
+  assert.deepEqual(Object.keys(snapshotHead), [
     "schema",
     "projectId",
     "headSeq",
@@ -195,9 +197,33 @@ test("on-disk .adept layout, 16-byte SQLite magic headers, writer lock, WAL file
     "activeSegmentBytes",
     "activeSegmentDigest",
     "state",
-  ]) {
-    assert.ok(key in snapshotHead, `snapshot-head.json missing ${key}`);
-  }
+  ]);
+  assert.deepEqual(Object.keys(snapshotHead.state as object), [
+    "projectId",
+    "target",
+    "accepted",
+    "events",
+    "jobs",
+    "results",
+    "decisions",
+    "reviews",
+    "requests",
+    "chunks",
+    "terminals",
+    "sessions",
+    "turns",
+    "approvals",
+    "bindings",
+    "nodes",
+    "edges",
+    "verifications",
+    "adversarialReviews",
+    "objections",
+    "resultMeta",
+    "staleReasons",
+    "reproducibilityVerifications",
+    "plans",
+  ]);
   assert.equal(snapshotHead.schema, "v063b-reaccepted");
   assert.equal(snapshotHead.projectId, p.projectId);
   assert.equal(snapshotHead.headSeq, 1);
@@ -288,6 +314,120 @@ test("on-disk .adept layout, 16-byte SQLite magic headers, writer lock, WAL file
   } finally {
     db.close();
   }
+});
+
+// SEC-08: the files of the journal, written out here and not taken from the code. If one of these tests fails, projects on
+// the computers of the users no longer match: change it only together with the version of the format and a migration.
+
+/** The object `{"k":1}`, and what the journal says when it becomes the target. */
+const K1 = "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0";
+const K1_FINGERPRINT = "1495b25cc2dc83197fcd1397c34b66551f33ec8e0f2f313881b337053785f0f8";
+const objectPath = (hash: string) => ["objects", "sha256", hash.slice(0, 2), hash].join("/");
+
+test("SEC-08: a closed project has these files and no others, and each line of the journal these fields", t => {
+  const root = tempRoot(t);
+  const adeptDir = path.join(root, ".adept");
+  const p = new Project(root, undefined, undefined, { segmentMaxEvents: 2 });
+  const targets = [1, 2, 3].map(k => p.json({ k }));
+  targets.forEach((target, i) => p.commit({ requestId: `t-${i + 1}`, type: "TargetChanged", data: { target } }));
+  p.close();
+
+  const files = fs
+    .readdirSync(adeptDir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(adeptDir, path.join(entry.parentPath, entry.name)).replaceAll(path.sep, "/"));
+  assert.deepEqual(
+    files.sort(),
+    [
+      "events/seg-000001.ndjson",
+      "events/seg-000002.ndjson",
+      "index.sqlite",
+      "project.json",
+      "snapshot-head.json",
+      "writer.sqlite",
+      ...targets.map(objectPath),
+    ].sort(),
+  );
+  const { projectId } = p;
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(adeptDir, "project.json"), "utf8")), {
+    schema: 2,
+    projectId,
+    journalFormat: "segmented",
+  });
+  assert.equal(targets[0], K1);
+  assert.equal(fs.readFileSync(path.join(adeptDir, objectPath(K1)), "utf8"), '{"k":1}');
+
+  const segments = [1, 2].map(n => fs.readFileSync(path.join(adeptDir, "events", `seg-00000${n}.ndjson`), "utf8"));
+  assert.deepEqual(
+    segments.map(text => [text.split("\n").length - 1, text.endsWith("}\n")]),
+    [
+      [2, true],
+      [1, true],
+    ],
+    "one event on each line, and each line is ended",
+  );
+  const [first] = segments[0]!.split("\n");
+  const { eventId, actor, ts, checksum, ...event } = JSON.parse(first!);
+  assert.deepEqual(Object.keys(JSON.parse(first!)), [
+    "schema",
+    "projectId",
+    "eventId",
+    "actor",
+    "ts",
+    "seq",
+    "requestId",
+    "type",
+    "data",
+    "fingerprint",
+    "checksum",
+  ]);
+  assert.deepEqual(event, {
+    schema: 2,
+    projectId,
+    seq: 1,
+    requestId: "t-1",
+    type: "TargetChanged",
+    data: { target: K1 },
+    fingerprint: K1_FINGERPRINT,
+  });
+  assert.match(eventId, UUID_V4_RE);
+  assert.equal(new Date(ts).toISOString(), ts);
+  // The SHA-256 of the line without its checksum, with sorted keys.
+  const { data, fingerprint, requestId, schema, seq, type } = event;
+  const sorted = { actor, data, eventId, fingerprint, projectId, requestId, schema, seq, ts, type };
+  assert.equal(checksum, createHash("sha256").update(JSON.stringify(sorted)).digest("hex"));
+});
+
+test("SEC-08: a project that was written in this format is opened, from its journal alone", t => {
+  const root = tempRoot(t);
+  const projectId = "7d0a3c55-3f52-4b0e-8a7e-2f1f6f0f9b01";
+  const line =
+    `{"schema":2,"projectId":"${projectId}","eventId":"b2ad43b5-5f0c-4d59-9f0e-6d1c1c6c7a10","actor":"tester",` +
+    `"ts":"2026-12-28T00:00:00.000Z","seq":1,"requestId":"t-1","type":"TargetChanged","data":{"target":"${K1}"},` +
+    `"fingerprint":"${K1_FINGERPRINT}",` +
+    '"checksum":"f1261b5aca0decfe19ccabb8ce4e83d62376c4adf921c769dbec0d847c4f3df0"}\n';
+  const saved = {
+    "project.json": `{"schema":2,"projectId":"${projectId}","journalFormat":"segmented"}`,
+    "events/seg-000001.ndjson": line,
+    [objectPath(K1)]: '{"k":1}',
+  };
+  for (const [file, text] of Object.entries(saved)) {
+    fs.mkdirSync(path.dirname(path.join(root, ".adept", file)), { recursive: true });
+    fs.writeFileSync(path.join(root, ".adept", file), text);
+  }
+  const p = new Project(root);
+  try {
+    assert.deepEqual([p.projectId, p.lastOpenMode, p.events.length], [projectId, "rebuilt", 1]);
+    assert.equal(p.bindings.get("oscillator.period")?.target, K1);
+    assert.equal(p.verify().ok, true);
+  } finally {
+    p.close();
+  }
+  assert.equal(
+    fs.readFileSync(path.join(root, ".adept", "events/seg-000001.ndjson"), "utf8"),
+    line,
+    "and stays as it is",
+  );
 });
 
 test("empty project projection_meta, ResultCommitted -> Accepted eligibility, Unicode/NULL round-trip, and incremental reopen", t => {
