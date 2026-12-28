@@ -1,6 +1,8 @@
-import { graphRoots, graphScope, type GraphMode, type GraphView } from "../lib/graphScope.ts";
+import { graphRoots, graphScope, withProjectNames, type GraphMode, type GraphView } from "../lib/graphScope.ts";
 import { previewImpact } from "../../../../packages/domain/src/impact.ts";
 import { graphSvg } from "../lib/graphSvg.ts";
+import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
+import { useProjectList } from "../store/projectList.ts";
 import React from "react";
 import {
   Background,
@@ -155,8 +157,16 @@ function collectSubgraphIds(graph: GraphSnapshot, anchorNodeId: string | null, d
 }
 
 export function ProvenanceGraph(props: Props) {
-  const { locale, graph, selectedAttemptId, savedViewport, onViewportChange, onSelectAttempt } = props;
+  const { locale, graph: stored, selectedAttemptId, savedViewport, onViewportChange, onSelectAttempt } = props;
   const t = useTranslate(locale);
+  const projects = useProjectList(s => s.projects);
+  const graph = React.useMemo(() => {
+    const nameOf = (projectId: string) => {
+      const project = projects.find(p => p.projectId === projectId);
+      return project && formatProjectDisplayName(t, project.root, projects);
+    };
+    return stored && withProjectNames(stored, nameOf);
+  }, [stored, projects, locale, t]);
 
   const [localDepth, setLocalDepth] = React.useState<GraphDepth>(2);
   const [localFullscreen, setLocalFullscreen] = React.useState(false);
@@ -364,6 +374,7 @@ export function ProvenanceGraph(props: Props) {
         position: pos,
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
+        domAttributes: { title: n.id },
         data: { label: `${n.label} (${localizeNodeKind(locale, n.kind)})`, kind: n.kind, rawLabel: n.label },
         style: {
           background: isSelected ? "var(--accent-soft)" : "var(--bg-elevated)",
@@ -421,7 +432,7 @@ export function ProvenanceGraph(props: Props) {
     handleFit();
   }, [depth, fullscreen, nodes.length, handleFit, mode, root?.id]);
 
-  if (!graph || graph.nodes.length === 0) return null;
+  if (!stored || !graph || graph.nodes.length === 0) return null;
 
   const allKinds = [...new Set(graph.nodes.map(n => n.kind))];
   const labels = new Map(graph.nodes.map(n => [n.id, n.label]));
@@ -436,6 +447,7 @@ export function ProvenanceGraph(props: Props) {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
+  /** The picture is as shown here. The JSON has the graph as the host has it. */
   const download = (svg = false) => {
     const scoped = scope
       ? {
@@ -444,10 +456,10 @@ export function ProvenanceGraph(props: Props) {
           mode,
           rootId: root?.id,
           depth,
-          nodes: graph.nodes.filter(n => scope.ids.has(n.id)),
+          nodes: stored.nodes.filter(n => scope.ids.has(n.id)),
           edges: graph.edges.filter(e => scope.edgeIds.has(e.id)),
         }
-      : graph;
+      : stored;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
       new Blob(
@@ -695,6 +707,7 @@ export function ProvenanceGraph(props: Props) {
           <button
             key={n.id}
             type="button"
+            title={n.id}
             className={`list-item mono ${n.id === anchorId ? "active" : ""}`}
             style={{ fontSize: 11, padding: "3px 6px" }}
             onClick={() => {
