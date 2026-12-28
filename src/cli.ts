@@ -15,6 +15,7 @@ import {
   type LogStreamName,
   type RpcParamsOf,
   type ScriptRunSpec,
+  type ZoteroConflicts,
   type ArtifactListItem,
   type RpcResultOf,
 } from "../packages/contracts/src/index.ts";
@@ -96,22 +97,29 @@ function numberArgs(cmd: string, args: string[]): Record<string, number | undefi
   }
 }
 
+/** Never the default: it overwrites what one side has changed. */
+const RESOLVE_CONFLICTS = "--resolve-conflicts";
+
 const ZOTERO_USAGE = [
   "adept zotero status",
   "connect < KEY_FILE",
   "search|collections|changes|material.list|pdf.list|pdf.import|sync-preview PROJECT JSON",
-  "sync-apply|sync-cancel|sync-receipt PROJECT PLAN_ID",
+  `sync-apply PROJECT PLAN_ID [${RESOLVE_CONFLICTS}]`,
+  "sync-cancel|sync-receipt PROJECT PLAN_ID",
 ].join("; ");
 
 /** What `adept zotero` sends for a project. Undefined for the actions without one. */
-function zoteroRequest(cmd: string, [action, root, value]: string[]) {
+function zoteroRequest(cmd: string, [action, root, value, ...more]: string[]) {
   if (cmd !== "zotero" || action === "status" || action === "connect") return undefined;
-  if (!action || !root || !value) throw new ServiceError("INVALID_REQUEST", ZOTERO_USAGE);
+  const resolveConflicts = action === "sync-apply" && more[0] === RESOLVE_CONFLICTS;
+  // A misspelled option must not look as if it had worked.
+  if (!action || !root || !value || more.length > (resolveConflicts ? 1 : 0))
+    throw new ServiceError("INVALID_REQUEST", ZOTERO_USAGE);
   const method = "zotero." + action.replace("sync-", "sync.");
   if (["sync-apply", "sync-cancel", "sync-receipt"].includes(action)) {
     // As the desktop app does: `sync-receipt` finds the outcome of a plan by this ID.
     const requestId = action === "sync-apply" ? "zotero-" + value : randomUUID();
-    return { root, method, params: { planId: value }, requestId };
+    return { root, method, params: { planId: value, ...(resolveConflicts ? { resolveConflicts } : {}) }, requestId };
   }
   let params: RpcParams;
   try {
@@ -120,6 +128,20 @@ function zoteroRequest(cmd: string, [action, root, value]: string[]) {
     throw new ServiceError("INVALID_REQUEST", `Expected JSON. ${ZOTERO_USAGE}`);
   }
   return { root, method, params, requestId: randomUUID() };
+}
+
+/** The refusal of a plan with conflicts, with what the user of the CLI can do. Any other error stays as it is. */
+function withConflictHint(error: unknown): unknown {
+  if (!(error instanceof ServiceError) || error.failure.code !== "REVIEW_CONFLICT") return error;
+  const conflicts = (error.failure.details as ZoteroConflicts | undefined)?.conflicts;
+  if (!conflicts) return error;
+  return new ServiceError(
+    "REVIEW_CONFLICT",
+    `Nothing was written: the project and Zotero have different values for ${conflicts.join(", ")}. ` +
+      "In the answer of sync-preview, change has the values that would replace those of before. " +
+      `To replace them: adept zotero sync-apply PROJECT PLAN_ID ${RESOLVE_CONFLICTS}`,
+    error.failure.details,
+  );
 }
 
 const TURN_FIELDS = [
@@ -330,7 +352,11 @@ async function runCommand(cmd: string, args: string[]) {
     if (zotero) {
       const { root, method, params, requestId } = zotero;
       const { projectId } = await openProject(client, root);
-      return await client.requestByName(method, params, { projectId, requestId });
+      try {
+        return await client.requestByName(method, params, { projectId, requestId });
+      } catch (error) {
+        throw withConflictHint(error);
+      }
     }
     if (cmd === "zotero") {
       if (args[0] === "status") return await client.request("zotero.status", {});

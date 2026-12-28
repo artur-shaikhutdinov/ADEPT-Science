@@ -21,6 +21,7 @@ import {
   type FailureCode,
   type ZoteroRecordChanged,
   type ZoteroUncertain,
+  type ZoteroConflicts,
   type ZoteroUnreachable,
 } from "../../../packages/contracts/src/index.ts";
 import { sourceInput, logical } from "../../../packages/contracts/src/paper.ts";
@@ -326,7 +327,9 @@ export class Zotero {
     if (project.events.some(e => e.requestId === requestId))
       throw new ServiceError("REQUEST_ID_REUSED", "Zotero request ID already committed");
     if (plan.conflicts?.length && !resolveConflicts)
-      throw new ServiceError("REVIEW_CONFLICT", "Review Zotero field conflicts");
+      throw new ServiceError("REVIEW_CONFLICT", "Review Zotero field conflicts", {
+        conflicts: plan.conflicts,
+      } satisfies ZoteroConflicts);
     const { dispatch } = plan;
     if (dispatch) {
       if (!Object.keys(plan.change).length) throw new ServiceError("INVALID_REQUEST", "No Zotero changes to send");

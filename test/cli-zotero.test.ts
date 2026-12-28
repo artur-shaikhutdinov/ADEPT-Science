@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HostServer } from "../apps/server/src/index.ts";
-import type { RpcReqFrame } from "../packages/contracts/src/index.ts";
+import { ServiceError, type RpcReqFrame } from "../packages/contracts/src/index.ts";
 import { rpcHost } from "./rpc-fixture.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -33,10 +33,11 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
   const sent: RpcReqFrame[] = [];
   const host = HostServer.prototype as unknown as { dispatch(conn: unknown, req: RpcReqFrame): Promise<unknown> };
   const { dispatch } = host;
+  let answer: () => unknown = () => null;
   t.mock.method(host, "dispatch", async function (this: unknown, conn: unknown, req: RpcReqFrame) {
     if (req.method.startsWith("host.")) return await dispatch.call(this, conn, req);
     sent.push(req);
-    return null;
+    return answer();
   });
   const query = { connection: { channel: "desktop", library: "users/0" }, query: "z" };
   const json = JSON.stringify(query);
@@ -57,6 +58,12 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
     [["sync-preview", root, json], "zotero.sync.preview", query, "new"],
     // The host looks for the receipt under the request ID of `sync-apply`.
     [["sync-apply", root, PLAN], "zotero.sync.apply", { planId: PLAN }, `zotero-${PLAN}`],
+    [
+      ["sync-apply", root, PLAN, "--resolve-conflicts"],
+      "zotero.sync.apply",
+      { planId: PLAN, resolveConflicts: true },
+      `zotero-${PLAN}`,
+    ],
     [["sync-cancel", root, PLAN], "zotero.sync.cancel", { planId: PLAN }, "new"],
     [["sync-receipt", root, PLAN], "zotero.sync.receipt", { planId: PLAN }, "new"],
   ];
@@ -78,9 +85,40 @@ test("adept zotero: what the commands send, and wrong arguments", async t => {
     [["zotero.connect", { key }]],
   );
 
-  const usage = /^adept zotero status; .*\|sync-receipt PROJECT PLAN_ID$/;
+  // A plan with conflicts: the answer names the fields and the option that replaces them. Other refusals stay as they are.
+  const conflict = { conflicts: ["title", "doi"] };
+  for (const [refusal, message] of [
+    [
+      new ServiceError("REVIEW_CONFLICT", "Review Zotero field conflicts", conflict),
+      /different values for title, doi\. .*: adept zotero sync-apply PROJECT PLAN_ID --resolve-conflicts$/,
+    ],
+    [new ServiceError("REVIEW_CONFLICT", "Expired Zotero plan"), /^Expired Zotero plan$/],
+  ] as const) {
+    sent.length = 0;
+    answer = () => {
+      throw refusal;
+    };
+    const { status, stderr } = await cli(hostDir, ["zotero", "sync-apply", root, PLAN]);
+    assert.equal(status, 1);
+    const failure = JSON.parse(stderr);
+    assert.equal(failure.code, "REVIEW_CONFLICT");
+    assert.match(failure.message, message);
+    assert.deepEqual(failure.details, refusal.failure.details);
+    assert.deepEqual(
+      sent.map(req => req.params),
+      [{ planId: PLAN }],
+      "the CLI does not try again by itself",
+    );
+  }
+
+  const usage =
+    /^adept zotero status; .*sync-apply PROJECT PLAN_ID \[--resolve-conflicts\]; .*\|sync-receipt PROJECT PLAN_ID$/;
   const wrong: [label: string, args: string[], message: RegExp][] = [
     ["no plan", ["sync-receipt", root], usage],
+    ["a misspelled option", ["sync-apply", root, PLAN, "--resolve-conflict"], usage],
+    ["the option of another command", ["sync-cancel", root, PLAN, "--resolve-conflicts"], usage],
+    ["the option before the plan", ["sync-apply", root, "--resolve-conflicts", PLAN], usage],
+    ["more after the option", ["sync-apply", root, PLAN, "--resolve-conflicts", "true"], usage],
     ["no JSON", ["search", root], usage],
     ["text that is no JSON", ["search", root, "z"], /^Expected JSON\. adept zotero/],
     ["no project", ["search"], usage],

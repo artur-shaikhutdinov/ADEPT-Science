@@ -77,6 +77,12 @@ export type ZoteroUnreachable = {
 export type ZoteroUncertain = Partial<ZoteroUnreachable> & { planId: string };
 
 /**
+ * `details` of REVIEW_CONFLICT from `zotero.sync.apply` without `resolveConflicts`: the fields in conflict, which it would
+ * overwrite.
+ */
+export type ZoteroConflicts = { conflicts: string[] };
+
+/**
  * What the main process of the desktop app answers the window for a call of the host. An error that goes through Electron
  * keeps only its message, so a failure goes as a value, with its code and details.
  */
