@@ -4,12 +4,71 @@ import { initialScienceView, registerScienceView } from "../../lib/scientificSel
 import { createPortal } from "react-dom";
 import { logError } from "../../lib/logError.ts";
 import { sample, extent, save, sha } from "../../lib/plot/sample.ts";
+import { sourceLine, type PlotSource } from "../../lib/plot/plotSource.ts";
 import { useLayer } from "../../hooks/useLayerStack.ts";
 import type { Translate } from "../../i18n/index.ts";
-export function useView(key: string, initial: any) {
-  const [v, set] = state(() => {
+import type { ScientificPlotPayload, TablePage } from "../../../../../packages/contracts/src/browser.ts";
+import { errorText } from "../../lib/errorText.ts";
+
+type Samples = (number | null)[];
+export type PlotSeries = Pick<ScientificPlotPayload["series"][number], "id" | "label" | "role"> & {
+  x: Samples;
+  y: Samples;
+  yErr?: Samples | null;
+  yLow?: Samples | null;
+  yHigh?: Samples | null;
+};
+export type PlotData = Pick<ScientificPlotPayload, "title" | "xAxis" | "yAxis"> & {
+  series: PlotSeries[];
+  /** How many points a series has, if these are only some of them. */
+  total?: number;
+};
+
+export type Range = [number, number];
+export type Row = TablePage["rows"][number];
+/** Finds the row of a series that is next to `at` on the x axis, for a plot that shows only some rows. */
+export type Nearest = (
+  at: number,
+  series: string,
+  location: { nearY: number; spanX: number; spanY: number },
+) => Promise<Row | null>;
+type Pin = { i: number; j: number; at: number; nearY: number; spanX: number; spanY: number };
+type PlotView = {
+  hidden: string[];
+  style: string;
+  bars: boolean;
+  res: boolean;
+  logX?: boolean;
+  logY?: boolean;
+  std?: boolean;
+  band?: boolean;
+  box?: boolean;
+  axis?: string;
+  /** What the axes show, in their scale. All of it if null. */
+  x?: Range | null;
+  y?: Range | null;
+  pin?: Pin | null;
+};
+type Drag = { x: number; y: number; xx: Range; yy: Range; end?: [number, number] };
+type ExportOptions = {
+  pub: boolean;
+  mm: number;
+  dpi: number;
+  scale: number;
+  caption: string;
+  legend?: string;
+  clear?: boolean;
+  error?: string;
+};
+/** In the scale of the axes, then the index in the series and its y there. */
+type Point = readonly [x: number, y: number, index: number, value: number];
+
+export function useView<T extends object>(key: string, initial: T): readonly [T, (patch: Partial<T>) => void] {
+  const [v, set] = state((): T => {
     try {
-      return initialScienceView(key) ?? JSON.parse(localStorage.getItem("view:" + key) || "null") ?? initial;
+      // Only this hook writes under the key.
+      const saved = initialScienceView(key) ?? JSON.parse(localStorage.getItem("view:" + key) || "null");
+      return (saved as T | null) ?? initial;
     } catch {
       return initial;
     }
@@ -17,8 +76,8 @@ export function useView(key: string, initial: any) {
   React.useLayoutEffect(() => registerScienceView(key, () => v), [key, v]);
   return [
     v,
-    (patch: any) =>
-      set((prev: any) => {
+    patch =>
+      set(prev => {
         const n = { ...prev, ...patch };
         try {
           localStorage.setItem("view:" + key, JSON.stringify(n));
@@ -27,9 +86,17 @@ export function useView(key: string, initial: any) {
         }
         return n;
       }),
-  ] as const;
+  ];
 }
-export function Frame({ children, t, name, tools, viewKey }: { t: Translate; [prop: string]: any }) {
+type FrameProps = {
+  t: Translate;
+  name: string;
+  tools?: React.ReactNode;
+  /** Keeps whether it is full, for the history of the window. */
+  viewKey?: string;
+  children: React.ReactNode;
+};
+export function Frame({ children, t, name, tools, viewKey }: FrameProps) {
   const key = "full:" + viewKey;
   const [full, toggle] = state(() => !!(viewKey && initialScienceView(key)));
   React.useLayoutEffect(() => (viewKey ? registerScienceView(key, () => full) : undefined), [viewKey, full]);
@@ -67,12 +134,21 @@ export function Plot({
   exportRows,
 }: {
   t: Translate;
-  [prop: string]: any;
+  data: PlotData;
+  /** Its view is kept under this key. */
+  identity: string;
+  source: PlotSource;
+  /** Goes to the row of a point. `id` is the number of the row, if `nearest` has found it. */
+  go?: (index: number, id?: Row[number]) => unknown;
+  nearest?: Nearest | null;
+  onRange?: (x?: Range) => unknown;
+  /** Exports all rows. Without this the export as CSV has the points of the plot. */
+  exportRows?: () => Promise<void>;
 }) {
-  const [v, set] = useView(identity, { hidden: [], style: "line", bars: true, res: true });
-  const [tip, hover] = state<any>(null),
-    [drag, start] = state<any>(null),
-    [options, edit] = state<any>(null);
+  const [v, set] = useView<PlotView>(identity, { hidden: [], style: "line", bars: true, res: true });
+  const [tip, hover] = state<Pin | null>(null),
+    [drag, start] = state<Drag | null>(null),
+    [options, edit] = state<ExportOptions | null>(null);
   const ref = useRef<SVGSVGElement>(null);
   React.useEffect(() => {
     const svg = ref.current;
@@ -95,15 +171,18 @@ export function Plot({
     iy = (y: number) => (v.logY ? 10 ** y : y);
   const items = useMemo(
     () =>
-      data.series.map((s: any, i: number) => {
+      data.series.map((s, i) => {
         const r = s.role === "residual";
-        const points = s.x.map((x: number, j: number) => {
-          let y = s.y[j];
-          if (r && v.std && y != null && data.series[0].yErr?.[j] > 0) y /= data.series[0].yErr[j];
-          if (x == null || y == null || !Number.isFinite(X(x)) || (!r && !Number.isFinite(Y(y)))) return null;
-          return [X(x), r ? y : Y(y), j];
+        const points = s.x.map((x, j): Point | null => {
+          const value = s.y[j];
+          let y = value;
+          const sigma = data.series[0].yErr?.[j];
+          if (r && v.std && y != null && sigma && sigma > 0) y /= sigma;
+          if (x == null || value == null || y == null || !Number.isFinite(X(x)) || (!r && !Number.isFinite(Y(y))))
+            return null;
+          return [X(x), r ? y : Y(y), j, value];
         });
-        return { s, i, r, points, valid: points.filter(Boolean) };
+        return { s, i, r, points, valid: points.filter(p => p !== null) };
       }),
     [data, v.logX, v.logY, v.std],
   );
@@ -119,10 +198,10 @@ export function Plot({
         visible
           .filter(o => !o.r)
           .flatMap(({ s, valid }) =>
-            valid.flatMap(([, y, j]) => [
+            valid.flatMap(([, y, j, value]) => [
               y,
-              Y(s.yLow?.[j] ?? s.y[j] - (s.yErr?.[j] || 0)),
-              Y(s.yHigh?.[j] ?? s.y[j] + (s.yErr?.[j] || 0)),
+              Y(s.yLow?.[j] ?? value - (s.yErr?.[j] || 0)),
+              Y(s.yHigh?.[j] ?? value + (s.yErr?.[j] || 0)),
             ]),
           ),
       );
@@ -134,23 +213,23 @@ export function Plot({
   const w = width - 86,
     h = Math.min(440, Math.max(172, width * 0.49)),
     H = h + 68 + (hasR ? 100 : 0);
-  const sx = x => 64 + ((x - xa) * w) / (xb - xa),
-    sy = (y, r = false) => (r ? h + 76 - (31 * y) / rr : 18 + h - ((y - ya) * h) / (yb - ya));
-  const zoom = (k, u = 0.5, l = 0.5) => {
-    const z = (a, b, m) => [a + (b - a) * m * (1 - k), b - (b - a) * (1 - m) * (1 - k)];
+  const sx = (x: number) => 64 + ((x - xa) * w) / (xb - xa),
+    sy = (y: number, r = false) => (r ? h + 76 - (31 * y) / rr : 18 + h - ((y - ya) * h) / (yb - ya));
+  const zoom = (k: number, u = 0.5, l = 0.5) => {
+    const z = (a: number, b: number, m: number): Range => [a + (b - a) * m * (1 - k), b - (b - a) * (1 - m) * (1 - k)];
     if (k < 1 && Math.min(xb - xa, yb - ya) < 1e-20) return;
     set({ x: v.axis === "y" ? [xa, xb] : z(xa, xb, u), y: v.axis === "x" ? [ya, yb] : z(ya, yb, l) });
   };
   React.useEffect(() => {
     if (!onRange) return;
-    const timer = setTimeout(() => onRange(v.x?.map(ix)), 250);
+    const timer = setTimeout(() => onRange(v.x ? [ix(v.x[0]), ix(v.x[1])] : undefined), 250);
     return () => clearTimeout(timer);
   }, [JSON.stringify(v.x)]);
-  const coords = e => {
+  const coords = (e: React.MouseEvent<SVGSVGElement>): [number, number] => {
     const b = e.currentTarget.getBoundingClientRect();
     return [((e.clientX - b.left) * width) / b.width, ((e.clientY - b.top) * H) / b.height];
   };
-  function move(e) {
+  function move(e: React.PointerEvent<SVGSVGElement>) {
     const [x, y] = coords(e);
     if (drag) {
       if (v.box) {
@@ -159,11 +238,11 @@ export function Plot({
       }
       const dx = ((drag.x - x) * (xb - xa)) / w,
         dy = ((y - drag.y) * (yb - ya)) / h;
-      set({ x: drag.xx.map(a => a + dx), y: drag.yy.map(a => a + dy) });
+      set({ x: [drag.xx[0] + dx, drag.xx[1] + dx], y: [drag.yy[0] + dy, drag.yy[1] + dy] });
       return;
     }
     if (v.pin) return;
-    let best: any = null,
+    let best: Pin | null = null,
       min = Infinity;
     for (const o of visible)
       for (const [u, b, j] of o.valid) {
@@ -183,10 +262,9 @@ export function Plot({
     hover(best);
   }
   const pin = v.pin || tip,
-    s = data.series[pin?.i],
-    j = pin?.j;
-  const point = s && items[pin.i].points[j];
-  const [exact, locate] = state<any>(null);
+    s = pin ? data.series[pin.i] : undefined;
+  const point = pin && s && items[pin.i].points[pin.j];
+  const [exact, locate] = state<Row | null>(null);
   React.useEffect(() => {
     let ok = true;
     locate(null);
@@ -206,8 +284,8 @@ export function Plot({
       clearTimeout(timer);
     };
   }, [pin?.at, pin?.nearY, pin?.i, identity]);
-  const px = exact?.[1] ?? s?.x[j],
-    py = exact?.[pin?.i + 2] ?? s?.y[j];
+  const px = pin ? (exact?.[1] ?? s?.x[pin.j]) : undefined,
+    py = pin ? (exact?.[pin.i + 2] ?? s?.y[pin.j]) : undefined;
   const desk = React.useContext(Context);
   React.useEffect(() => {
     if (desk?.current && v.pin && s)
@@ -217,14 +295,14 @@ export function Plot({
         [data.yAxis.label + " [" + data.yAxis.unit + "]"]: py,
       });
   }, [v.pin, px, py]);
-  const title = (ax: any) => ax.label + " [" + ax.unit + "]";
+  const title = (ax: PlotData["xAxis"]) => ax.label + " [" + ax.unit + "]";
   const id = React.useId().replace(/:/g, "");
   const { curves, count } = useMemo(() => {
     let count = 0;
     const curves = visible.map(({ s, i, points, r }) => {
       const color = colors[i % colors.length];
-      const blocks: any[] = [];
-      let current: any[] = [];
+      const blocks: Point[][] = [];
+      let current: Point[] = [];
       for (const p of points) {
         if (!p) {
           if (current.length) blocks.push(current);
@@ -250,11 +328,11 @@ export function Plot({
             const bars =
               r || !v.bars
                 ? []
-                : pts.flatMap(([x, y, j]) => {
+                : pts.flatMap(([x, , j, value]) => {
                     const a = s.yErr?.[j],
-                      l = s.yLow?.[j] ?? (a == null ? null : s.y[j] - a),
-                      u = s.yHigh?.[j] ?? (a == null ? null : s.y[j] + a);
-                    return l == null || !Number.isFinite(Y(u))
+                      l = s.yLow?.[j] ?? (a == null ? null : value - a),
+                      u = s.yHigh?.[j] ?? (a == null ? null : value + a);
+                    return l == null || u == null || !Number.isFinite(Y(u))
                       ? []
                       : [[sx(x), Number.isFinite(Y(l)) ? sy(Y(l)) : h + 18, sy(Y(u))]];
                   });
@@ -294,8 +372,8 @@ export function Plot({
                 {source.A && pts.length > 0 && (
                   <circle
                     data-testid={"compare-end-marker-" + (i ? "right" : "left")}
-                    cx={sx(pts.at(-1)[0])}
-                    cy={sy(pts.at(-1)[1])}
+                    cx={sx(pts[pts.length - 1][0])}
+                    cy={sy(pts[pts.length - 1][1])}
                     r={3}
                     fill={color}
                   />
@@ -344,11 +422,13 @@ export function Plot({
       onPointerUp={e => {
         if (!drag) return;
         const [x, y] = coords(e);
+        const xOf = (x: number) => xa + ((x - 64) * (xb - xa)) / w;
+        const yOf = (y: number) => yb - ((y - 18) * (yb - ya)) / h;
         if (Math.hypot(x - drag.x, y - drag.y) < 4) set({ pin: v.pin ? null : tip });
         else if (v.box && Math.min(Math.abs(x - drag.x), Math.abs(y - drag.y)) > 3)
           set({
-            x: [x, drag.x].sort((a, b) => a - b).map(x => xa + ((x - 64) * (xb - xa)) / w),
-            y: [y, drag.y].sort((a, b) => b - a).map(y => yb - ((y - 18) * (yb - ya)) / h),
+            x: [xOf(Math.min(x, drag.x)), xOf(Math.max(x, drag.x))],
+            y: [yOf(Math.max(y, drag.y)), yOf(Math.min(y, drag.y))],
           });
         start(null);
       }}
@@ -392,7 +472,7 @@ export function Plot({
         {title(data.xAxis)}
       </text>
       {curves}
-      {point && (
+      {point && pin && (
         <path
           data-cursor=""
           stroke="currentColor"
@@ -418,9 +498,10 @@ export function Plot({
         s.x.map((x, j) => [JSON.stringify(s.id), x, s.y[j], s.yErr?.[j], s.yLow?.[j], s.yHigh?.[j]].join(",")),
       )
       .join("\r\n");
-  async function output(format) {
+  async function output(format: "svg" | "png" | "pdf" | "csv", options: ExportOptions) {
     const pub = options.pub;
-    const node = ref.current.cloneNode(true) as SVGSVGElement;
+    const shown = ref.current!;
+    const node = shown.cloneNode(true) as SVGSVGElement;
     node.querySelectorAll("[data-cursor]").forEach(n => n.remove());
     const W = pub ? Math.round((options.mm * options.dpi) / 25.4) : Math.round(width * options.scale),
       height = H + 56 + (options.legend === "none" ? 0 : visible.length * 15),
@@ -430,7 +511,7 @@ export function Plot({
     node.setAttribute("width", String(W));
     node.setAttribute("height", String(B));
     node.setAttribute("viewBox", "0 0 " + width + " " + height);
-    node.style.color = pub ? "#162132" : getComputedStyle(ref.current).color;
+    node.style.color = pub ? "#162132" : getComputedStyle(shown).color;
     node.style.background = options.clear
       ? "transparent"
       : pub
@@ -443,7 +524,7 @@ export function Plot({
     const lines = [
       options.caption,
       ...legend.map(o => o.s.label),
-      source?.attemptId || source?.datasetId || "",
+      sourceLine(source),
       (source?.warning || "") + " " + count + " / " + nTotal + (count < nTotal ? " · " + t("plot.subsetShown") : ""),
     ];
     lines.forEach((l, i) => {
@@ -461,12 +542,14 @@ export function Plot({
     let blob = new Blob([new XMLSerializer().serializeToString(node)], { type: "image/svg+xml" });
     if (format === "pdf") {
       const mm = pub ? Number(options.mm) : (width * 25.4) / 96;
-      const bridge = (window as any).adeptDesktop;
+      const bridge = window.adeptDesktop;
       if (!bridge?.plotPdf) {
         const frame = document.createElement("iframe");
         frame.style.cssText = "position:fixed;left:-10000px;border:0";
         document.body.append(frame);
-        const doc = frame.contentDocument;
+        // It is a page of this window, so both are there.
+        const doc = frame.contentDocument!,
+          printed = frame.contentWindow!;
         const style = doc.createElement("style");
         style.textContent =
           "@page{size:" +
@@ -476,8 +559,8 @@ export function Plot({
           "mm;margin:0}body{margin:0}svg{display:block;width:100vw;height:100vh;print-color-adjust:exact}";
         doc.head.append(style);
         doc.body.append(node);
-        frame.contentWindow.onafterprint = () => frame.remove();
-        frame.contentWindow.print();
+        printed.onafterprint = () => frame.remove();
+        printed.print();
         return;
       }
       const bytes = await bridge.plotPdf(await blob.text(), mm, (mm * height) / width);
@@ -490,7 +573,7 @@ export function Plot({
       const canvas = document.createElement("canvas");
       canvas.width = W;
       canvas.height = B;
-      canvas.getContext("2d").drawImage(im, 0, 0);
+      canvas.getContext("2d")!.drawImage(im, 0, 0);
       blob = await new Promise<Blob>((ok, fail) => canvas.toBlob(b => (b ? ok(b) : fail(Error(t("plot.pngFailed"))))));
     }
     if (format === "csv") {
@@ -507,7 +590,7 @@ export function Plot({
       file,
       sha256: await sha(blob),
     };
-    const desktop = (window as any).adeptDesktop;
+    const desktop = window.adeptDesktop;
     if (desktop?.saveFigure) {
       const result = await desktop.saveFigure(format, new Uint8Array(await blob.arrayBuffer()), metadata);
       if (result === "exists") throw Error(t("plot.fileExists"));
@@ -519,7 +602,7 @@ export function Plot({
     save(file + ".provenance.json", new Blob([JSON.stringify(metadata, null, 2)]));
   }
   // `label` names a toggle whose face is only a symbol (UX-03).
-  const button = (k, l, label?: string) => (
+  const button = (k: "box" | "bars" | "band" | "res" | "std", l: string, label?: string) => (
     <button aria-pressed={!!v[k]} aria-label={label} title={label} onClick={() => set({ [k]: !v[k] })}>
       {l}
     </button>
@@ -553,14 +636,19 @@ export function Plot({
           ))}
         </select>
         {button("box", "▧", t("plot.boxZoom"))}
-        {["X", "Y"].map(k => (
+        {(
+          [
+            ["x", "logX", "X"],
+            ["y", "logY", "Y"],
+          ] as const
+        ).map(([k, log, name]) => (
           <button
             key={k}
-            disabled={!v["log" + k] && !data.series.some(s => s[k.toLowerCase()].some(x => x > 0))}
-            aria-pressed={!!v["log" + k]}
-            onClick={() => set({ ["log" + k]: !v["log" + k], x: null, y: null })}
+            disabled={!v[log] && !data.series.some(s => s[k].some(x => x !== null && x > 0))}
+            aria-pressed={!!v[log]}
+            onClick={() => set({ [log]: !v[log], x: null, y: null })}
           >
-            log {k}
+            log {name}
           </button>
         ))}
         <select aria-label={t("plot.lineStyle")} value={v.style} onChange={e => set({ style: e.target.value })}>
@@ -602,7 +690,7 @@ export function Plot({
         {count} / {visible.reduce((n, o) => n + (data.total || o.s.x.length), 0)} ·{" "}
         {t("plot.excludedCount", { count: excluded })} {source?.warning}
       </small>
-      {point && (
+      {point && pin && s && (
         <div className="sc-row">
           <code>
             {s.label} · {px} {data.xAxis.unit} · {py} {data.yAxis.unit}
@@ -617,7 +705,7 @@ export function Plot({
           >
             ⧉
           </button>
-          {go && <button onClick={() => go(j, exact?.[0])}>↗ {t("plot.goToRow")}</button>}
+          {go && <button onClick={() => go(pin.j, exact?.[0])}>↗ {t("plot.goToRow")}</button>}
         </div>
       )}
       {options && (
@@ -666,11 +754,11 @@ export function Plot({
             <option value="top">{t("plot.legendTop")}</option>
             <option value="none">{t("plot.legendNone")}</option>
           </select>
-          {["svg", "png", "pdf", "csv"].map(f => (
+          {(["svg", "png", "pdf", "csv"] as const).map(f => (
             <button
               data-testid={"plot-export-" + f}
               key={f}
-              onClick={() => output(f).catch(e => edit({ ...options, error: e.message }))}
+              onClick={() => output(f, options).catch(e => edit({ ...options, error: errorText(e) }))}
             >
               {f.toUpperCase()}
             </button>

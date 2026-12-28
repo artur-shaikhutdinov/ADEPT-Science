@@ -1,4 +1,10 @@
-type Rpc = (method: string, params: object) => Promise<any>;
+import type { RpcMethod, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
+import type { Params } from "./dispatcher.ts";
+
+/** The methods that calculate something on a table. */
+export type TableMethod =
+  "table.query" | "table.statistics" | "plot.query" | "calibration.preview" | "science.calibration.run";
+type Rpc = <M extends RpcMethod>(method: M, params: Params<M>) => Promise<RpcResultOf<M>>;
 
 /**
  * The calculation on a table that a view waits for. The window names each one itself, so that it can be cancelled before
@@ -7,7 +13,7 @@ type Rpc = (method: string, params: object) => Promise<any>;
 export class NamedOperation {
   private last?: { rpc: Rpc; token: string };
 
-  run(rpc: Rpc, method: string, params: object): Promise<any> {
+  run<M extends TableMethod>(rpc: Rpc, method: M, params: Params<M>): Promise<RpcResultOf<M>> {
     const token = crypto.randomUUID();
     this.last = { rpc, token };
     return rpc(method, { ...params, operationKey: token });

@@ -26,6 +26,8 @@
         "packages/harness-conformance/**/*.ts",
         "apps/desktop/**/*.ts",
         "apps/server/**/*.ts",
+        "apps/web/**/*.ts",
+        "apps/web/**/*.tsx",
         "src/**/*.ts",
         "scripts/**/*.ts",
         "scripts/**/*.mjs"
@@ -33,12 +35,6 @@
       "rules": {
         "no-empty": "error",
         "typescript/no-explicit-any": "error"
-      }
-    },
-    {
-      "files": ["apps/web/**/*.ts", "apps/web/**/*.tsx"],
-      "rules": {
-        "no-empty": "error"
       }
     }
   ],

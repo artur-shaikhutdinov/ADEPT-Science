@@ -1,3 +1,8 @@
+import type { TypedArtifactKind } from "../../../../packages/contracts/src/browser.ts";
+import type { Params } from "./dispatcher.ts";
+
+export type ComparisonQuery = Params<"graph.compare.v2">["query"];
+
 export type ScientificObjectKind =
   | "dataset"
   | "dataset_revision"
@@ -258,29 +263,39 @@ export function captureScienceViews() {
 export function restoreScienceViews(values?: Record<string, unknown>) {
   restored = values ?? {};
 }
-export function initialScienceView(key: string) {
-  return restored[key] as any;
+/** What `read` of `registerScienceView` gave for this key. It may come from another version of the window. */
+export function initialScienceView(key: string): unknown {
+  return restored[key];
 }
 
-export type WorkspaceRef = {
-  projectId: string;
-  digest: string;
-  label: string;
-  kind: string;
-  attemptId?: string;
-  artifactId?: string;
-  inputRevision?: string;
-  datasetId?: string;
-  revision?: number;
-  schemaDigest?: string;
-};
+type Named = { projectId: string; digest: string; label: string };
+type NoArtifact = { attemptId?: undefined; inputRevision?: undefined };
+type NoDataset = { datasetId?: undefined; revision?: undefined; schemaDigest?: undefined };
+export type ArtifactRef = Named & {
+  kind: TypedArtifactKind;
+  attemptId: string;
+  artifactId: string;
+  inputRevision: string;
+} & NoDataset;
+export type DatasetRef = Named & {
+  kind: "table";
+  datasetId: string;
+  revision: number;
+  schemaDigest: string;
+  artifactId?: undefined;
+} & NoArtifact;
+/** `digest` and `artifactId` are both the ID of the manuscript. */
+export type ManuscriptRef = Named & { kind: "manuscript"; artifactId: string } & NoArtifact & NoDataset;
+/** What a tab of the workspace shows, and what can be compared: a result or a revision of a dataset. */
+export type WorkspaceRef = ArtifactRef | DatasetRef | ManuscriptRef;
 export type WorkspaceTab = {
   key: string;
   left: WorkspaceRef;
-  right?: WorkspaceRef;
+  right?: WorkspaceRef | null;
   pin?: boolean;
   compare?: boolean;
-  thread?: string;
+  thread?: string | null;
   anchor?: { id?: string; top: number; offset: number };
-  params?: any;
+  /** How the rows of the two sides belong together, as the user has chosen. */
+  params?: ComparisonQuery;
 };

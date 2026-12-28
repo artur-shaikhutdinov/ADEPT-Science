@@ -1,5 +1,6 @@
 import type {
   Failure,
+  HostInfo,
   RpcEvtFrame,
   RpcFrame,
   RpcMeta,
@@ -23,7 +24,7 @@ export class ClientRpcError extends Error {
 export class WsTransportClient {
   private ws: WebSocket | null = null;
   private nextId = 0;
-  private pending = new Map<string, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  private pending = new Map<string, { ok: (v: unknown) => void; fail: (e: Error) => void }>();
   private eventListeners = new Set<(ev: RpcEvtFrame) => void>();
   private statusListeners = new Set<(state: ConnectionState, reason?: string) => void>();
   private reconnectListeners = new Set<() => void>();
@@ -87,7 +88,7 @@ export class WsTransportClient {
     }
   }
 
-  async connect(): Promise<any> {
+  async connect(): Promise<HostInfo> {
     if (this.stopped) throw new Error("Transport client stopped");
     this.clearTimers();
     this.setStatus(this.connectAttempt === 0 ? "connecting" : "reconnecting");
@@ -101,14 +102,14 @@ export class WsTransportClient {
 
       ws.addEventListener("open", async () => {
         try {
-          const hello: any = await this.send("host.hello", {
+          const hello = (await this.send("host.hello", {
             protocolVersion: 1,
             token: this.token,
             clientKind: this.clientKind,
             clientVersion: "0.0.1",
             locale: this.locale,
-          });
-          // Any program can say yes. A host has a new port, token and ID after each start, so the one of this window has
+          })) as HostInfo;
+          // Any program can say yes, also without an answer like that. A host has a new port, token and ID after each start, so the one of this window has
           // ended, and connecting again would only give its token away again.
           if (this.hostId && hello?.hostId !== this.hostId) {
             this.stopped = true;

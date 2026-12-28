@@ -1,6 +1,7 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { RpcResultOf } from "../../../packages/contracts/src/index.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { useAgents } from "./store/agents.ts";
 import { setAlert } from "./store/banners.ts";
@@ -63,7 +64,7 @@ function AppInner() {
   const { projects, sampleOpening } = useProjectList();
   const { activeProjectId, activeThreadId, activeThread } = useOpenProject();
   const { summary } = useProjectData(useShallow(shownResults));
-  const [notebook, setNotebook] = React.useState<unknown[]>([]);
+  const [notebook, setNotebook] = React.useState<RpcResultOf<"project.notebook">>([]);
   const {
     inbox,
     setInbox,
@@ -405,7 +406,7 @@ function AppInner() {
             railOpen={rightRailOpen}
             setRailOpen={setRightRailOpen}
             back={tid => {
-              if (tid !== activeThreadId) showChat(activeProjectId, tid);
+              if (activeProjectId && tid !== activeThreadId) showChat(activeProjectId, tid);
             }}
             openGallery={(kind: "gallery" | "manuscript" = "gallery") => commands.projects.openGallery(kind)}
           >

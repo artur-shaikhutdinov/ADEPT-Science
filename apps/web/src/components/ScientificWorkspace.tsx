@@ -6,16 +6,95 @@ import { comparisonMarkdown } from "../../../../packages/contracts/src/compariso
 import React, { useState, useEffect, useContext, useMemo } from "react";
 import { FieldLocale, Viewer, Fields, ReviewInfo, useLoad } from "./ArtifactViewer.tsx";
 import { Table, artifact, EvidenceData } from "./DataTableViewer/Workbench.tsx";
-import { Plot, useView } from "./ScientificPlot/Plot.tsx";
+import { Plot, useView, type PlotData } from "./ScientificPlot/Plot.tsx";
+import { operationProgress } from "../lib/operationProgress.ts";
+import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
-import type { Translate } from "../i18n/index.ts";
+import type { Locale, Translate } from "../i18n/index.ts";
+import { requestsOf, type Send } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
+import type { WsTransportClient } from "../transport/client.ts";
+import type {
+  AttemptEvidence,
+  HostProjectListItem,
+  InboxItem,
+  RpcResultOf,
+} from "../../../../packages/contracts/src/index.ts";
+import type {
+  DatasetColumn,
+  DatasetDescriptor,
+  ScientificPlotPayload,
+  TypedArtifactRef,
+} from "../../../../packages/contracts/src/browser.ts";
 import "./desk.css";
 
-import type { WorkspaceRef as Ref, WorkspaceTab as Tab } from "../lib/scientificSelection.ts";
+import type {
+  ComparisonQuery,
+  ScientificSelection,
+  ScientificSelectionManager,
+  WorkspaceRef as Ref,
+  WorkspaceTab as Tab,
+} from "../lib/scientificSelection.ts";
 type State = { tabs: Tab[]; active: string };
-export const Context = React.createContext<any>(null);
-function displayName(t: Translate, item?: Ref) {
+type SampleKind = "gallery" | "manuscript";
+type DeskProps = {
+  /** Null while no project is open. */
+  pid: string | null;
+  tid: string | null;
+  /** Null until the first connection. */
+  client: WsTransportClient | null;
+  projects: HostProjectListItem[];
+  locale: Locale;
+  openGallery: (kind?: SampleKind) => unknown;
+  manager: ScientificSelectionManager;
+  epoch: number;
+  openAttempt: (attemptId: string) => void;
+};
+type DeskProviderProps = DeskProps & {
+  /** A manuscript that the desk has to open. */
+  paperTask: InboxItem | null;
+  clearPaperTask: () => void;
+  children: React.ReactNode;
+  /** Shows a chat of this project. */
+  back: (threadId: string) => void;
+  /** What Back, Forward or another view wants on the desk. */
+  restore: { target: ScientificSelection; keepThread?: boolean } | null;
+  historyBack: () => void;
+  historyForward: () => void;
+  onHistoryChange: () => void;
+  railOpen: boolean;
+  setRailOpen: (open: boolean) => void;
+};
+export type DeskValue = DeskProps & {
+  open: (left: Ref, compare?: boolean) => void;
+  /** Undefined while the chat is on the screen. */
+  current: Tab | undefined;
+  patch: (change: Partial<Tab>) => void;
+  state: State;
+  /** The tab that was closed last. */
+  closed: Tab | undefined;
+  set: React.Dispatch<React.SetStateAction<State>>;
+  close: (tab: Tab) => void;
+  chat: (push?: boolean, keepThread?: boolean) => void;
+  t: Translate;
+  msg: string;
+  error: (message: string) => void;
+  navigate: (key: string, next?: Tab) => void;
+  openResult: (attemptId: string) => Promise<void>;
+  history: (forward?: boolean) => void;
+  /** The point of a plot or the cell of a table that the inspector shows. */
+  point: Record<string, unknown> | null;
+  inspect: (point: Record<string, unknown> | null) => void;
+};
+/** Null outside the desk. */
+export const Context = React.createContext<DeskValue | null>(null);
+function useDesk(): DeskValue {
+  const desk = useContext(Context);
+  if (!desk) throw Error("There is no DeskProvider");
+  return desk;
+}
+function displayName(t: Translate, item?: Ref | null) {
   if (!item) return "";
   if (item.kind === "manuscript") return item.label;
   const id = item.attemptId ?? t("common.rev", { rev: item.revision! });
@@ -32,7 +111,7 @@ const keyOf = (a: Ref) =>
     a.schemaDigest,
     a.digest,
   ]);
-const fromData = (projectId, d): Ref => ({
+const fromData = (projectId: string, d: DatasetDescriptor): Ref => ({
   projectId,
   kind: "table",
   datasetId: d.datasetId,
@@ -41,7 +120,7 @@ const fromData = (projectId, d): Ref => ({
   digest: d.digest,
   label: d.label,
 });
-const fromArtifact = (projectId, ev, a): Ref => ({
+const fromArtifact = (projectId: string, ev: AttemptEvidence, a: TypedArtifactRef): Ref => ({
   projectId,
   kind: a.kind,
   attemptId: ev.manifest.attempt.attemptId,
@@ -50,13 +129,7 @@ const fromArtifact = (projectId, ev, a): Ref => ({
   digest: a.digest,
   label: a.label,
 });
-const wrap =
-  (client, pid) =>
-  (method, params = {}) =>
-    client.request(method, params, {
-      projectId: pid,
-      requestId: crypto.randomUUID(),
-    });
+
 const stream = () => document.querySelector<HTMLElement>('[data-testid="turn-stream"]');
 function capture() {
   const el = stream(),
@@ -73,7 +146,7 @@ function capture() {
 }
 function readState(key: string): State {
   try {
-    const x = JSON.parse(localStorage.getItem(key));
+    const x = JSON.parse(localStorage.getItem(key) ?? "null") as State | null;
     if (
       Array.isArray(x?.tabs) &&
       x.tabs.length <= 20 &&
@@ -105,7 +178,7 @@ export function DeskProvider({
   railOpen,
   setRailOpen,
   openAttempt,
-}: any) {
+}: DeskProviderProps) {
   const storage = "adept.scientificWorkspace.v2:" + pid;
   const [state, set] = useState(() => readState(storage)),
     [closed, remember] = useState<Tab>();
@@ -119,7 +192,7 @@ export function DeskProvider({
     [pid],
   );
   const restoreRail = React.useRef(false);
-  const [point, inspect] = useState(null);
+  const [point, inspect] = useState<DeskValue["point"]>(null);
   const [msg, error] = useState("");
   const { tabs, active } = state;
   const current = tabs.find(x => x.key === active);
@@ -131,7 +204,7 @@ export function DeskProvider({
       // The open tabs last as long as the window.
     }
   }, [state, storage]);
-  const patch = change =>
+  const patch = (change: Partial<Tab>) =>
     set(old => ({
       ...old,
       tabs: old.tabs.map(a => (a.key === active ? { ...a, ...change } : a)),
@@ -139,7 +212,7 @@ export function DeskProvider({
   React.useLayoutEffect(() => {
     if (mounted.current) return;
     mounted.current = true;
-    if (!current || restore?.target === manager.getCurrent()) return;
+    if (!current || !pid || restore?.target === manager.getCurrent()) return;
     manager.select({
       projectId: pid,
       threadId: current.thread ?? tid,
@@ -163,13 +236,13 @@ export function DeskProvider({
   }, []);
   const history = (forward = false) => (forward ? historyForward() : historyBack());
   const navigate = (key: string, next = tabs.find(tab => tab.key === key)) => {
-    if (key !== active) {
+    if (key !== active && pid) {
       if (next && window.innerWidth < 1280 && railOpen) {
         restoreRail.current = true;
         setRailOpen(false);
       }
       request.current++;
-      const compact = {
+      const compact: ScientificSelection = {
         projectId: pid,
         threadId: tid,
         objectKind: "thread",
@@ -209,7 +282,7 @@ export function DeskProvider({
   }, [current]);
   React.useLayoutEffect(() => {
     const target = restore?.target;
-    if (target?.projectId !== pid || manager.getCurrent()?.workspaceTabId !== target.workspaceTabId) return;
+    if (!target || target.projectId !== pid || manager.getCurrent()?.workspaceTabId !== target.workspaceTabId) return;
     request.current++;
     const tab = target.workspaceTab;
     if (!tab) {
@@ -227,7 +300,7 @@ export function DeskProvider({
     if (ownResults(useProjectData.getState()) !== pid) return;
     const token = ++request.current;
     try {
-      const { items } = await wrap(client, pid)("graph.artifacts.list", {
+      const { items } = await requestsOf(client, pid)("graph.artifacts.list", {
         attemptId,
       });
       if (token !== request.current) return;
@@ -235,7 +308,7 @@ export function DeskProvider({
       if (!item) throw Error(t("stand.noArtifact"));
       open(item);
     } catch (e) {
-      if (token === request.current) error(e.message);
+      if (token === request.current) error(errorText(e));
     }
   }
   useEffect(() => {
@@ -276,7 +349,7 @@ export function DeskProvider({
     set({ active: key, tabs: tab ? tabs : [...tabs, added] });
   }
   useEffect(() => {
-    if (!paperTask || paperTask.projectId !== pid || !paperTask.targetObjectId) return;
+    if (!pid || !paperTask || paperTask.projectId !== pid || !paperTask.targetObjectId) return;
     const id = paperTask.targetObjectId;
     open({ projectId: pid, kind: "manuscript", digest: id, artifactId: id, label: paperTask.summary });
     clearPaperTask();
@@ -288,7 +361,7 @@ export function DeskProvider({
       if (adjacent) navigate(adjacent.key, adjacent);
       else chat();
     }
-    manager.forgetWorkspaceTab(pid, tab.key);
+    if (pid) manager.forgetWorkspaceTab(pid, tab.key);
     onHistoryChange();
     requestAnimationFrame(() => {
       const selected = document.querySelector<HTMLButtonElement>('.desk-tabs button[aria-pressed="true"]');
@@ -358,8 +431,9 @@ export function DeskProvider({
     </Context.Provider>
   );
 }
-export function GalleryButton({ disabled, kind = "gallery", opening = false, title = undefined }) {
-  const { openGallery, t } = useContext(Context);
+type GalleryButtonProps = { disabled?: boolean; kind?: SampleKind; opening?: boolean; title?: string };
+export function GalleryButton({ disabled, kind = "gallery", opening = false, title }: GalleryButtonProps) {
+  const { openGallery, t } = useDesk();
   return (
     <button
       data-testid={"open-" + kind}
@@ -379,14 +453,16 @@ export function GalleryButton({ disabled, kind = "gallery", opening = false, tit
     </button>
   );
 }
-export function OpenData({ d }) {
-  const { pid, open, t } = useContext(Context);
-  return <button onClick={() => open(fromData(pid, d))}>↖ {t("stand.Openincenter")}</button>;
+export function OpenData({ d }: { d: DatasetDescriptor }) {
+  const { pid, open, t } = useDesk();
+  return <button onClick={() => pid && open(fromData(pid, d))}>↖ {t("stand.Openincenter")}</button>;
 }
-export function Compact({ ev, onOpen }) {
-  const { pid, open, client, t, locale } = useContext(Context);
+type CompactProps = { ev: RpcResultOf<"graph.evidence.get">; onOpen: (attemptId: string) => void };
+export function Compact({ ev, onOpen }: CompactProps) {
+  const { pid, open, client, t, locale } = useDesk();
+  const rpc = requestsOf(client, pid);
   const list = ev.manifest.artifacts,
-    [view, setView] = useView(
+    [view, setView] = useView<{ id?: string }>(
       JSON.stringify(["compact", pid, ev.manifest.attempt.attemptId, ev.manifest.attempt.inputRevision]),
       {},
     );
@@ -397,7 +473,7 @@ export function Compact({ ev, onOpen }) {
     list.find(x => x.kind === "figure") ??
     list.find(x => x.kind === "table") ??
     list[0];
-  if (!a) return null;
+  if (!a || !pid) return null;
   const ref = fromArtifact(pid, ev, a);
   return (
     <div className="desk sci">
@@ -416,12 +492,12 @@ export function Compact({ ev, onOpen }) {
           {t("stand.Compare")}
         </button>
       </div>
-      {ev.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
+      {!!ev.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
       {["figure", "table"].includes(a.kind) ? (
         <EvidenceData
           key={id}
           {...{
-            client,
+            rpc,
             pid,
             locale,
             ev,
@@ -432,13 +508,13 @@ export function Compact({ ev, onOpen }) {
           warning={ev.staleExplanation || ev.manifest.checks.some(c => !c.passed) ? "⚠" : ""}
         />
       ) : (
-        <Viewer compact key={id} rpc={wrap(client, pid)} {...{ a, ev, client, pid, locale, t, onOpen }} />
+        <Viewer compact key={id} {...{ rpc, a, ev, pid, locale, t, onOpen }} />
       )}
-      <ReviewInfo ev={ev} t={t} rpc={wrap(client, pid)} />
+      <ReviewInfo ev={ev} t={t} rpc={rpc} />
     </div>
   );
 }
-function TabStrip({ children, t, active }: { children: React.ReactNode; t: (id: string) => string; active: string }) {
+function TabStrip({ children, t, active }: { children: React.ReactNode; t: Translate; active: string }) {
   const holder = React.useRef<HTMLDivElement>(null);
   const viewport = React.useRef<HTMLDivElement>(null);
   const track = React.useRef<HTMLDivElement>(null);
@@ -554,13 +630,29 @@ function TabStrip({ children, t, active }: { children: React.ReactNode; t: (id: 
   );
 }
 
-export function Desk({ children }) {
-  const { current, state, closed, set, patch, chat, close, t, open, msg, error, navigate, manager, epoch, history } =
-    useContext(Context);
+export function Desk({ children }: { children: React.ReactNode }) {
+  const desk = useDesk();
+  const {
+    pid,
+    client,
+    current,
+    state,
+    closed,
+    set,
+    chat,
+    close,
+    t,
+    open,
+    msg,
+    error,
+    navigate,
+    manager,
+    epoch,
+    history,
+  } = desk;
   const { tabs } = state;
-  const paperDesk = useContext(Context);
-  const { inspect } = paperDesk;
-  const inspectCell = (cell, row) =>
+  const { inspect } = desk;
+  const inspectCell = (cell: HTMLTableCellElement, row: HTMLTableRowElement | null) =>
     inspect({
       row: row?.cells[0]?.innerText,
       column: cell.cellIndex,
@@ -681,9 +773,11 @@ export function Desk({ children }) {
               </button>
               <button
                 onClick={() => {
-                  tabs
-                    .filter(a => !a.pin && a !== current)
-                    .forEach(a => manager.forgetWorkspaceTab(manager.getCurrent()?.projectId, a.key));
+                  const projectId = manager.getCurrent()?.projectId;
+                  if (projectId)
+                    tabs
+                      .filter(a => !a.pin && a !== current)
+                      .forEach(a => manager.forgetWorkspaceTab(projectId, a.key));
                   set({
                     ...state,
                     tabs: tabs.filter(a => a.pin || a === current),
@@ -707,9 +801,10 @@ export function Desk({ children }) {
             }}
           >
             {current.left.kind === "manuscript" ? (
-              <Editor key={current.left.digest} desk={paperDesk} />
+              pid &&
+              client && <Editor key={current.left.digest} id={current.left.digest} desk={{ ...desk, pid, client }} />
             ) : current.compare ? (
-              <Comparison />
+              <Comparison tab={current} />
             ) : (
               <Resource item={current.left} />
             )}
@@ -719,23 +814,25 @@ export function Desk({ children }) {
     </div>
   );
 }
+type Loaded = RpcResultOf<"dataset.get"> | RpcResultOf<"graph.evidence.get">;
+/** The dataset, or the evidence of the result. */
+const load = (rpc: Send, item: Ref): Promise<Loaded> =>
+  item.datasetId ? rpc("dataset.get", { source: item }) : rpc("graph.evidence.get", { attemptId: item.attemptId! });
 function Resource({ item }: { item: Ref }) {
-  const { client, t, locale, openAttempt } = useContext(Context),
+  const { client, t, locale, openAttempt } = useDesk(),
     pid = item.projectId,
-    rpc = wrap(client, pid);
-  const { value, waiting } = useLoad<any>(keyOf(item), () =>
-    item.datasetId ? rpc("dataset.get", { source: item }) : rpc("graph.evidence.get", { attemptId: item.attemptId }),
-  );
+    rpc = requestsOf(client, pid);
+  const { value, waiting } = useLoad(keyOf(item), () => load(rpc, item));
   if (!value) return waiting;
-  if (item.datasetId) return <Table {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }} />;
+  if (!("manifest" in value)) return <Table {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }} />;
   const a = value.manifest.artifacts.find(x => x.artifactId === item.artifactId && x.digest === item.digest);
   if (!a || value.manifest.attempt.inputRevision !== item.inputRevision) return <strong>ARTIFACT_NOT_FOUND</strong>;
   return (
     <>
       <h3>{displayName(t, item)}</h3>
-      {value.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
+      {!!value.manifest.metadata?.educational && <strong>{t("stand.Teachingexample")}</strong>}
       {value.staleExplanation && <Fields data={{ stale: value.staleExplanation }} />}
-      <Viewer key={keyOf(item)} {...{ a, client, pid, t, rpc, locale, ev: value, onOpen: openAttempt }} />
+      <Viewer key={keyOf(item)} {...{ a, pid, t, rpc, locale, ev: value, onOpen: openAttempt }} />
       <ReviewInfo ev={value} rpc={rpc} t={t} />
       <details>
         <summary>SHA-256 · JSON</summary>
@@ -744,15 +841,16 @@ function Resource({ item }: { item: Ref }) {
     </>
   );
 }
-function Picker({ side, item, select }: any) {
-  const { client, projects, t, pid } = useContext(Context);
+type PickerProps = { side: "A" | "B"; item?: Ref | null; select: (item: Ref | null) => void };
+function Picker({ side, item, select }: PickerProps) {
+  const { client, projects, t, pid } = useDesk();
   const [filter, search] = useState("");
-  const [id, set] = useState(item?.projectId ?? pid);
+  const [id, set] = useState(item?.projectId ?? pid ?? "");
   useEffect(() => {
     if (item) set(item.projectId);
   }, [item]);
   const { value, waiting } = useLoad<Ref[]>(id + JSON.stringify(projects.map(p => p.projectId)), async () => {
-    const rpc = wrap(client, id),
+    const rpc = requestsOf(client, id),
       all: Ref[] = [];
     for (;;) {
       const page = await rpc("graph.artifacts.list", { offset: all.length });
@@ -792,7 +890,7 @@ function Picker({ side, item, select }: any) {
             aria-label={t(side === "A" ? "stand.artifactA" : "stand.artifactB")}
             data-testid={"pick-" + side}
             value={item ? keyOf(item) : ""}
-            onChange={e => select(value.find(a => keyOf(a) === e.target.value))}
+            onChange={e => select(value.find(a => keyOf(a) === e.target.value) ?? null)}
           >
             <option value="">{t("stand.Select")}</option>
             {value.map(a => (
@@ -809,11 +907,12 @@ function Picker({ side, item, select }: any) {
     </section>
   );
 }
-function Comparison() {
-  const { current, patch, t } = useContext(Context);
-  const [left, set] = useState(current.left);
-  const [right, choose] = useState(current.right);
+function Comparison({ tab }: { tab: Tab }) {
+  const { patch, t } = useDesk();
+  const [left, set] = useState<Ref | null>(tab.left);
+  const [right, choose] = useState(tab.right);
   const swap = () => {
+    if (!left || !right) return;
     set(right);
     choose(left);
     patch({ left: right, right: left, params: null });
@@ -856,29 +955,53 @@ function Comparison() {
     </>
   );
 }
-async function sideData(client, ref) {
-  const rpc = wrap(client, ref.projectId);
+type Side = TypedArtifactRef | (RpcResultOf<"dataset.get"> & { kind: "table" });
+type Figure = Extract<TypedArtifactRef, { kind: "figure" }>;
+type Pair<T> = [T, T];
+type ColumnPair = NonNullable<NonNullable<ComparisonQuery>["time"]>;
+/** Only for a side that is a result, or a part of one. */
+const partOf = (ref: Ref, digest: string) => ({ attemptId: ref.attemptId!, artifactId: ref.artifactId!, digest });
+async function sideData(client: WsTransportClient | null, ref: Ref): Promise<Side> {
+  const rpc = requestsOf(client, ref.projectId);
   if (ref.datasetId) return { ...(await rpc("dataset.get", { source: ref })), kind: "table" };
-  const { artifact: a } = await rpc("graph.artifact.describe", ref);
+  const { artifact: a } = await rpc("graph.artifact.describe", partOf(ref, ref.digest));
   return a;
 }
-function SeriesColumns({ sides, refs, apply, params, t, client }) {
-  const index = sides.findIndex(s => s.kind === "figure");
-  const figure = sides[index];
-  const columns = sides[1 - index].columns.filter(c => ["integer", "number"].includes(c.type));
+type ComparisonProps = {
+  /** How the rows belong together so far. */
+  params: ComparisonQuery;
+  /** Compares again with these. */
+  apply: (params: ComparisonQuery) => void;
+  t: Translate;
+};
+type SeriesColumnsProps = ComparisonProps & {
+  figure: Figure;
+  figureRef: Ref;
+  /** Of the table on the other side. */
+  columns: DatasetColumn[];
+  client: WsTransportClient | null;
+};
+function SeriesColumns({ figure, figureRef, columns: all, apply, params, t, client }: SeriesColumnsProps) {
+  const columns = all.filter(c => ["integer", "number"].includes(c.type));
   const [seriesId, select] = useState(params?.seriesId ?? "");
   const [x, setX] = useState(params?.x ?? "");
   const [y, setY] = useState(params?.y ?? "");
   const [confirmed, confirm] = useState(false);
-  const { value, waiting } = useLoad<any>(figure.seriesDigest, async () => {
+  const { value, waiting } = useLoad(figure.seriesDigest ?? "", async () => {
     if (!figure.seriesDigest) return [];
-    const ref = refs[index];
-    const raw = await artifact(wrap(client, ref.projectId), { ...ref, digest: figure.seriesDigest }, t, "series");
-    return (typeof raw === "string" ? JSON.parse(raw) : raw).series.map(({ id, label }) => ({ id, label }));
+    const rpc = requestsOf(client, figureRef.projectId);
+    const { series } = await artifact(rpc, partOf(figureRef, figure.seriesDigest), t, "series");
+    return series.map(({ id, label }) => ({ id, label }));
   });
   if (!value) return waiting;
-  if (!value.length || columns.length < 2) return <p>{t("stand.Nocompatiblenumericalaxes")}</p>;
-  const axis = (name, spec, selected, set) => (
+  if (!value.length || columns.length < 2 || !figure.xAxis || !figure.yAxis)
+    return <p>{t("stand.Nocompatiblenumericalaxes")}</p>;
+  const axis = (
+    name: string,
+    spec: NonNullable<Figure["xAxis"]>,
+    selected: string,
+    set: (columnId: string) => void,
+  ) => (
     <label>
       {name} · {spec.label} [{spec.unit}]
       <select
@@ -933,19 +1056,18 @@ function SeriesColumns({ sides, refs, apply, params, t, client }) {
     </fieldset>
   );
 }
-function TableOptions({ sides, apply, params, t }) {
-  const [a, b] = sides.map(s => s.columns);
-  const [keys, change] = useState(params?.keys ?? [[a[0].id, b[0].id]]);
-  const [time, when] = useState(params?.time ?? null);
+function TableOptions({ a, b, apply, params, t }: ComparisonProps & { a: DatasetColumn[]; b: DatasetColumn[] }) {
+  const [keys, change] = useState<ColumnPair[]>(params?.keys ?? [[a[0].id, b[0].id]]);
+  const [time, when] = useState<ColumnPair | null>(params?.time ?? null);
   const [opts, update] = useState(params ?? {});
-  const [columns, mapColumns] = useState(params?.columns ?? null);
-  function pair(k, onChange) {
+  const [columns, mapColumns] = useState<ColumnPair[] | null>(params?.columns ?? null);
+  function pair(k: ColumnPair, onChange: (pair: ColumnPair) => void) {
     return [a, b].map((cols, i) => (
       <select
         key={i}
         aria-label={t(i ? "stand.columnB" : "stand.columnA")}
-        value={k[i]}
-        onChange={e => onChange(k.map((v, j) => (j === i ? e.target.value : v)))}
+        value={i ? k[1] : k[0]}
+        onChange={e => onChange(i ? [k[0], e.target.value] : [e.target.value, k[1]])}
       >
         {cols.map(c => (
           <option value={c.id} key={c.id}>
@@ -988,7 +1110,7 @@ function TableOptions({ sides, apply, params, t }) {
       )}
       {time && (
         <div className="sc-row">
-          {["a", "b"].map(id => (
+          {(["a", "b"] as const).map(id => (
             <label key={id}>
               {id.toUpperCase()} UTC ± min{" "}
               <input
@@ -1010,11 +1132,11 @@ function TableOptions({ sides, apply, params, t }) {
         <summary>{t("stand.Columnmapping")}</summary>
         {(columns ?? []).map((c, i) => (
           <div key={i} className="sc-row">
-            {pair(c, v => mapColumns(columns.map((x, j) => (i === j ? v : x))))}
+            {pair(c, v => mapColumns((columns ?? []).map((x, j) => (i === j ? v : x))))}
             <button
               aria-label={t("stand.removeColumnPair")}
               title={t("stand.removeColumnPair")}
-              onClick={() => mapColumns(columns.filter((_, j) => j !== i))}
+              onClick={() => mapColumns((columns ?? []).filter((_, j) => j !== i))}
             >
               −
             </button>
@@ -1030,7 +1152,7 @@ function TableOptions({ sides, apply, params, t }) {
         <button onClick={() => mapColumns(null)}>{t("stand.Automatic")}</button>
       </details>
       <div className="sc-row">
-        {["atol", "rtol", ...(time ? ["seconds", "offsetSeconds"] : [])].map(k => (
+        {(["atol", "rtol", ...(time ? (["seconds", "offsetSeconds"] as const) : [])] as const).map(k => (
           <label key={k}>
             {k}{" "}
             <input
@@ -1053,18 +1175,18 @@ function TableOptions({ sides, apply, params, t }) {
     </section>
   );
 }
-function Report({ refs }) {
-  const { client, pid, t, locale, current, patch } = useContext(Context);
-  const rpc = wrap(client, pid);
-  const [params, update] = useState(current.params),
+function Report({ refs }: { refs: Pair<Ref> }) {
+  const { client, pid, t, locale, current, patch } = useDesk();
+  const rpc = requestsOf(client, pid);
+  const [params, update] = useState(current?.params),
     [confirmed, confirm] = useState(false);
   const [generation, refresh] = useState(0);
   const [reset, change] = useState(0);
   const key = JSON.stringify([refs, params, confirmed, generation, reset]);
   // A name of its own for each comparison: another window may compare the same two, and must not be stopped with this one.
   const operationKey = useMemo(() => crypto.randomUUID(), [key]);
-  const { value, waiting } = useLoad<any>(key, async () => {
-    const sides = await Promise.all(refs.map(r => sideData(client, r)));
+  const { value, waiting } = useLoad(key, async () => {
+    const sides = await Promise.all([sideData(client, refs[0]), sideData(client, refs[1])]);
     const report = await rpc("graph.compare.v2", {
       refs,
       query: params,
@@ -1079,7 +1201,7 @@ function Report({ refs }) {
     const timer = setInterval(
       () =>
         rpc("data.operation.get", { token: operationKey })
-          .then(job => updateProgress(job.state + " · " + job.rows))
+          .then(job => updateProgress(operationProgress(job)))
           // It is asked again in half a second.
           .catch(() => {}),
       500,
@@ -1122,12 +1244,15 @@ function Report({ refs }) {
   const { sides, report } = value,
     [a, b] = sides;
   const same = a.kind === b.kind;
-  const apply = q => {
+  const figure = a.kind === "figure" ? a : b.kind === "figure" ? b : null;
+  const table = a.kind === "table" ? a : b.kind === "table" ? b : null;
+  const apply = (q: ComparisonQuery) => {
     update(q);
     patch({ params: q });
   };
   const result = describe(a, b, report.allowed);
   const exportReport = async () => {
+    if (!pid) return;
     // Recheck both projects without running a second table join.
     const latest = await rpc("graph.compare.v2", { refs, confirmed });
     if (latest.reason === "open_blocking_objections") throw Error(t("inspector.compareObjection"));
@@ -1143,7 +1268,7 @@ function Report({ refs }) {
     };
     const json = JSON.stringify(data, null, 2);
     const md = comparisonMarkdown(data, locale);
-    const desktop = (window as any).adeptDesktop;
+    const desktop = window.adeptDesktop;
     if (desktop?.saveComparison) setNotice(await desktop.saveComparison(pid, md, json, csv ? token : null));
     else {
       save("comparison.md", new Blob([md]));
@@ -1153,13 +1278,15 @@ function Report({ refs }) {
   return (
     <>
       <div className="sc-row">
-        {token && (window as any).adeptDesktop && (
+        {token && window.adeptDesktop && (
           <label>
             <input type="checkbox" checked={csv} onChange={() => full(!csv)} /> CSV
           </label>
         )}
         {notice}
-        <button onClick={() => exportReport().catch(e => setNotice(e.message))}>{t("stand.Report")} · MD + JSON</button>
+        <button onClick={() => exportReport().catch(e => setNotice(errorText(e)))}>
+          {t("stand.Report")} · MD + JSON
+        </button>
         {(report.table || report.quantity?.unitsCompatible) && (
           <button
             onClick={async () => {
@@ -1167,7 +1294,7 @@ function Report({ refs }) {
                 const snapshot = await rpc("comparison.snapshot.create", { refs, query: params, confirmed });
                 setNotice(t("stand.snapshotSaved") + " · " + snapshot.snapshotId.slice(0, 12));
               } catch (e) {
-                setNotice(e.message);
+                setNotice(errorText(e));
               }
             }}
           >
@@ -1193,11 +1320,17 @@ function Report({ refs }) {
           )}
         </>
       )}
-      {report.allowed && [a.kind, b.kind].includes("table") && [a.kind, b.kind].includes("figure") && (
-        <SeriesColumns {...{ sides, refs, apply, params, t, client }} />
+      {report.allowed && table && figure && (
+        <SeriesColumns
+          {...{ figure, apply, params, t, client }}
+          columns={table.columns}
+          figureRef={refs[figure === a ? 0 : 1]}
+        />
       )}
-      {same && a.kind === "table" && report.allowed && <TableOptions {...{ sides, params, apply, t }} />}
-      {token && <Rows key={token} {...{ rpc, t, apply, params, table: report.table }} />}
+      {a.kind === "table" && b.kind === "table" && report.allowed && (
+        <TableOptions a={a.columns} b={b.columns} {...{ params, apply, t }} />
+      )}
+      {token && report.table && <Rows key={token} {...{ rpc, t, apply, params, token, table: report.table }} />}
       {same && ["figure", "metrics"].includes(a.kind) && report.allowed && (
         <Overlay {...{ sides, refs, t, client, rpc }} />
       )}
@@ -1207,7 +1340,7 @@ function Report({ refs }) {
         {refs.map((r, i) => (
           <section key={keyOf(r)}>
             <strong>{"AB"[i]}</strong>
-            {report.statuses[i] && <Fields data={report.statuses[i]} />}
+            {report.statuses[i] && <Fields data={{ ...report.statuses[i] }} />}
             <details>
               <summary>{t("stand.Viewresult")}</summary>
               <Deferred item={r} />
@@ -1218,28 +1351,28 @@ function Report({ refs }) {
     </>
   );
 }
-function Deferred({ item }) {
+function Deferred({ item }: { item: Ref }) {
   const ref = React.useRef<HTMLDivElement>(null),
     [show, set] = useState(false);
   useEffect(() => {
-    const e = ref.current.closest("details"),
+    const e = ref.current!.closest("details")!,
       f = () => set(e.open);
     e.addEventListener("toggle", f);
     return () => e.removeEventListener("toggle", f);
   }, []);
   return <div ref={ref}>{show && <Resource item={item} />}</div>;
 }
-function describe(a, b, allowed) {
+type Description = Record<string, unknown> & { metrics?: Record<string, unknown>[] };
+function describe(a: Side, b: Side, allowed: boolean): Description {
   const base = {
     kindA: a.kind,
     kindB: b.kind,
     identical: a.digest === b.digest,
   };
-  if (a.kind !== b.kind) return base;
-  if (a.kind === "metrics") {
+  if (a.kind === "metrics" && b.kind === "metrics") {
     const sameSplit = a.splitDigest === b.splitDigest;
-    const rows = Object.entries<any>(a.definitions ?? {}).map(([k, d]) => {
-      const matches = Object.entries<any>(b.definitions ?? {}).filter(
+    const rows = Object.entries(a.definitions ?? {}).map(([k, d]) => {
+      const matches = Object.entries(b.definitions ?? {}).filter(
         ([, m]) => m.id === d.id && m.split === d.split && d.unit === m.unit,
       );
       if (matches.length !== 1 || !allowed) return { id: d.id, comparable: false };
@@ -1269,7 +1402,7 @@ function describe(a, b, allowed) {
       hyperparameters: [a.hyperparameters, b.hyperparameters],
     };
   }
-  if (a.kind === "proof")
+  if (a.kind === "proof" && b.kind === "proof")
     return {
       ...base,
       theorem: [a.theorem, b.theorem],
@@ -1280,17 +1413,23 @@ function describe(a, b, allowed) {
       native_decide: [a.usesNativeDecide, b.usesNativeDecide],
       source: [a.sourceDigest, b.sourceDigest],
     };
-  if (a.kind === "table") return { ...base, schemaA: a.columns, schemaB: b.columns };
+  if (a.kind === "table" && b.kind === "table") return { ...base, schemaA: a.columns, schemaB: b.columns };
+  if (a.kind !== b.kind) return base;
   return {
     ...base,
     bytes: [a.bytes, b.bytes],
-    mediaType: [a.mediaType, b.mediaType],
+    mediaType: [a, b].map(side => ("mediaType" in side ? side.mediaType : undefined)),
   };
 }
-function Rows({ table, t, rpc, apply, params }) {
+type RowsProps = ComparisonProps & {
+  table: NonNullable<RpcResultOf<"graph.compare.v2">["table"]>;
+  token: string;
+  rpc: Send;
+};
+function Rows({ table, token, t, rpc, apply, params }: RowsProps) {
   const [offset, page] = useState(0);
-  const { value, waiting } = useLoad<any>(String(offset), () =>
-    offset ? rpc("comparison.page", { token: table.token, offset }) : Promise.resolve(table.rows),
+  const { value, waiting } = useLoad(String(offset), () =>
+    offset ? rpc("comparison.page", { token, offset }) : Promise.resolve(table.rows),
   );
   const [a, setA] = useState(""),
     [b, setB] = useState("");
@@ -1299,7 +1438,7 @@ function Rows({ table, t, rpc, apply, params }) {
       <div data-testid="matched-rows" data-count={table.counts.matched ?? 0}>
         <Fields data={table.counts} />
       </div>
-      {params.time && (
+      {params?.time && (
         <div className="sc-row">
           <input type="number" placeholder={t("stand.rowA")} value={a} onChange={e => setA(e.target.value)} />
           <input type="number" placeholder={t("stand.rowB")} value={b} onChange={e => setB(e.target.value)} />
@@ -1355,19 +1494,16 @@ function Rows({ table, t, rpc, apply, params }) {
     </>
   );
 }
-function Overlay({ sides, refs, t, client, rpc }) {
-  const { value, waiting } = useLoad<any>(JSON.stringify(refs), async () => {
+type SidesProps = { sides: Side[]; refs: Pair<Ref>; client: WsTransportClient | null };
+function Overlay({ sides, refs, t, client, rpc }: SidesProps & { t: Translate; rpc: Send }) {
+  const { value, waiting } = useLoad(JSON.stringify(refs), async (): Promise<PlotData | null> => {
     const [a, b] = await Promise.all(
-      sides.map(async (s, i) => {
-        const digest = s.seriesDigest || s.curvesDigest;
-        if (!digest) return null;
-        const raw = await artifact(
-          wrap(client, refs[i].projectId),
-          { ...refs[i], digest },
-          t,
-          s.seriesDigest ? "series" : "curves",
-        );
-        return typeof raw === "string" ? JSON.parse(raw) : raw;
+      sides.map(async (s, i): Promise<ScientificPlotPayload | null> => {
+        const read = requestsOf(client, refs[i].projectId);
+        if (s.kind === "figure" && s.seriesDigest) return artifact(read, partOf(refs[i], s.seriesDigest), t, "series");
+        if (s.kind === "metrics" && s.curvesDigest)
+          return plotOf(await artifact(read, partOf(refs[i], s.curvesDigest), t, "curves"));
+        return null;
       }),
     );
     if (!a || !b || a.xAxis.semanticId !== b.xAxis.semanticId || a.yAxis.semanticId !== b.yAxis.semanticId) return null;
@@ -1377,7 +1513,8 @@ function Overlay({ sides, refs, t, client, rpc }) {
     });
     if (!cv) return null;
     const [x, y] = cv,
-      convert = (xs, c) => xs?.map(n => (n == null ? null : n * c.scale + c.offset));
+      convert = <L extends (number | null)[] | null | undefined>(xs: L, c: { scale: number; offset: number }) =>
+        xs?.map(n => (n == null ? null : n * c.scale + c.offset));
     return {
       ...a,
       title: "A ↔ B",
@@ -1408,14 +1545,11 @@ function Overlay({ sides, refs, t, client, rpc }) {
   );
 }
 
-export function ContextInspector() {
-  const { current, t, point, client, projects, chat, open } = useContext(Context);
+export function ContextInspector({ tab: current }: { tab: Tab }) {
+  const { t, point, client, projects, chat, open } = useDesk();
   const [side, select] = useState(0);
   const item: Ref = side && current.right ? current.right : current.left;
-  const rpc = wrap(client, item.projectId);
-  const { value, waiting } = useLoad<any>(keyOf(item), () =>
-    item.datasetId ? rpc("dataset.get", { source: item }) : rpc("graph.evidence.get", { attemptId: item.attemptId }),
-  );
+  const { value, waiting } = useLoad(keyOf(item), () => load(requestsOf(client, item.projectId), item));
   return (
     <div className="desk sci">
       <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
@@ -1447,7 +1581,7 @@ export function ContextInspector() {
       {!current.compare && <button onClick={() => open(item, true)}>{t("stand.Compare")}</button>}
       {!value ? (
         waiting
-      ) : item.datasetId ? (
+      ) : !("manifest" in value) ? (
         <Fields data={{ columns: value.columns, rows: value.rowCount }} />
       ) : (
         <>
@@ -1468,23 +1602,24 @@ export function ContextInspector() {
   );
 }
 
-function TextDiff({ refs, sides, client }) {
-  const { t } = useContext(Context);
-  const { value, waiting } = useLoad<any>(JSON.stringify(refs), async () => {
+/** Where the two texts differ: the number of a line or the path in the JSON, and what each side has there. */
+type Change = [place: string | number, a?: string, b?: string];
+type Tree = Record<string, unknown>;
+function TextDiff({ refs, sides, client }: SidesProps) {
+  const { t } = useDesk();
+  const { value, waiting } = useLoad(JSON.stringify(refs), async () => {
     const [a, b] = await Promise.all(
-      sides.map((s, i) =>
-        artifact(
-          wrap(client, refs[i].projectId),
-          { ...refs[i], digest: s.sourceDigest || s.digest },
-          t,
-          s.kind === "proof" ? "source" : "content",
-        ),
-      ),
+      sides.map((s, i) => {
+        const proof = s.kind === "proof";
+        const part = partOf(refs[i], proof ? s.sourceDigest : s.digest);
+        return artifact(requestsOf(client, refs[i].projectId), part, t, proof ? "source" : "content");
+      }),
     );
-    if (sides.some(x => x.display === "download")) return [];
-    const changes = [];
-    if (sides.every(x => x.display === "json")) {
-      function walk(x, y, path, depth) {
+    const displays = sides.map(s => (s.kind === "custom" ? s.display : null));
+    if (displays.includes("download")) return [];
+    const changes: Change[] = [];
+    if (displays.every(display => display === "json")) {
+      function walk(x: unknown, y: unknown, path: string, depth: number) {
         if (changes.length >= 1000 || Object.is(x, y)) return;
         if (
           depth < 40 &&
@@ -1496,8 +1631,8 @@ function TextDiff({ refs, sides, client }) {
         ) {
           for (const k of new Set([...Object.keys(x), ...Object.keys(y)]))
             walk(
-              Object.hasOwn(x, k) ? x[k] : undefined,
-              Object.hasOwn(y, k) ? y[k] : undefined,
+              Object.hasOwn(x, k) ? (x as Tree)[k] : undefined,
+              Object.hasOwn(y, k) ? (y as Tree)[k] : undefined,
               path + "/" + k.replaceAll("~", "~0").replaceAll("/", "~1"),
               depth + 1,
             );

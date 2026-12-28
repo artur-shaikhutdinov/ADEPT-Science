@@ -135,7 +135,7 @@ export function provenance(trace: CellExecution[], id: string) {
   const prior = trace.slice(0, end).filter(e => e.epoch === result.epoch);
   const chain = result.predecessors?.map(p => prior.find(e => e.executionId === p));
   if (!chain || chain.some(e => !e || !e.revision)) return { status: "unknown" as const };
-  return { status: "observed" as const, execution: result, predecessors: chain };
+  return { status: "observed" as const, execution: result, predecessors: chain.filter(e => e !== undefined) };
 }
 
 const idText = z.string().trim().min(1).max(256);

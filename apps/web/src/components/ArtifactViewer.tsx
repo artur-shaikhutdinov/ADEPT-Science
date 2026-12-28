@@ -1,10 +1,14 @@
 import React, { useState, useEffect } from "react";
-import { artifact, Table, EvidenceData } from "./DataTableViewer/Workbench.tsx";
+import { artifact, Table, EvidenceData, type TextPart } from "./DataTableViewer/Workbench.tsx";
 import { Plot } from "./ScientificPlot/Plot.tsx";
 import { RichMessageBody } from "./RichMessageBody.tsx";
-import { scientificPlotSchema, type TypedArtifactRef } from "../../../../packages/contracts/src/browser.ts";
+import { type TypedArtifactRef, type UncertaintyReport } from "../../../../packages/contracts/src/browser.ts";
+import type { AttemptEvidence, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
+import type { Send } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
+import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
-import { translate } from "../i18n/index.ts";
+import { translate, type Locale, type Translate } from "../i18n/index.ts";
 
 export function useLoad<T>(key: string, read: () => Promise<T>) {
   const [s, set] = useState<{ key: string; value?: T; error?: string }>();
@@ -70,7 +74,7 @@ export function Fields({ data }: { data: Record<string, unknown> }) {
     </dl>
   );
 }
-function TextView({ raw, display, t }: any) {
+function TextView({ raw, display, t }: { raw: string; display?: string; t: Translate }) {
   const [original, set] = useState(false),
     [search, find] = useState(""),
     [page, jump] = useState(0);
@@ -78,7 +82,7 @@ function TextView({ raw, display, t }: any) {
     () =>
       raw
         .split("\n")
-        .map((l, i) => [i + 1, l])
+        .map((l, i): [number, string] => [i + 1, l])
         .filter(([, l]) => !search || l.includes(search)),
     [raw, search],
   );
@@ -130,7 +134,7 @@ function TextView({ raw, display, t }: any) {
     </>
   );
 }
-function JsonPreview({ raw }) {
+function JsonPreview({ raw }: { raw: string }) {
   try {
     const obj = JSON.parse(raw);
     return obj && typeof obj === "object" ? <Fields data={obj} /> : <pre>{raw}</pre>;
@@ -138,26 +142,46 @@ function JsonPreview({ raw }) {
     return <pre>{raw}</pre>;
   }
 }
-function Part({ rpc, source, part, digest, render, t }: any) {
+type PartProps = {
+  rpc: Send;
+  source: { attemptId: string; artifactId: string };
+  part: TextPart;
+  digest: string;
+  render: (raw: string) => React.ReactNode;
+  t: Translate;
+};
+function Part({ rpc, source, part, digest, render, t }: PartProps) {
   const { value, waiting } = useLoad(JSON.stringify([source, part, digest]), () =>
     artifact(rpc, { ...source, digest }, t, part),
   );
   return value === undefined ? waiting : render(value);
 }
-export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = false }: any) {
+type ViewerProps = {
+  a: TypedArtifactRef;
+  ev: AttemptEvidence;
+  rpc: Send;
+  pid: string;
+  t: Translate;
+  locale: Locale;
+  onOpen: (attemptId: string) => void;
+  compact?: boolean;
+};
+export function Viewer({ a, ev, rpc, pid, t, locale, onOpen, compact = false }: ViewerProps) {
   const source = {
     projectId: pid,
     attemptId: ev.manifest.attempt.attemptId,
     artifactId: a.artifactId,
     digest: a.digest,
   };
-  const read = (part, digest, render) => <Part {...{ part, digest, rpc, source, render, t }} />;
-  switch ((a as TypedArtifactRef).kind) {
+  const read = (part: TextPart, digest: string, render: PartProps["render"]) => (
+    <Part {...{ part, digest, rpc, source, render, t }} />
+  );
+  switch (a.kind) {
     case "figure":
       return (
         <>
           <EvidenceData
-            {...{ client, pid, locale, ev, onOpen }}
+            {...{ rpc, pid, locale, ev, onOpen }}
             selected={a.artifactId}
             warning={ev.staleExplanation || ev.manifest.checks.some(c => !c.passed) ? "⚠" : ""}
           />
@@ -214,7 +238,7 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
             <details open={!compact}>
               <summary>{t("stand.Uncertaintybudget")}</summary>
               {read("budget", a.uncertaintyBudgetDigest, raw => {
-                const b = JSON.parse(raw);
+                const b = JSON.parse(raw) as Partial<UncertaintyReport>;
                 return (
                   <>
                     <div className="sc-scroll">
@@ -301,7 +325,7 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
             const d = a.definitions?.[k];
             return (
               <p key={k}>
-                {k} {d?.split} {{ maximize: "↑", minimize: "↓" }[d?.direction]}{" "}
+                {k} {d?.split} {d && { maximize: "↑", minimize: "↓", neutral: undefined }[d.direction]}{" "}
                 <b>
                   {String(v)} {d?.unit}
                 </b>
@@ -318,9 +342,9 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
           />
           {a.curvesDigest &&
             read("curves", a.curvesDigest, raw => {
-              const plot = scientificPlotSchema.safeParse(JSON.parse(raw));
-              return plot.success ? (
-                <Plot data={plot.data} t={t} source={source} identity={JSON.stringify(source)} />
+              const plot = plotOf(raw);
+              return plot ? (
+                <Plot data={plot} t={t} source={source} identity={JSON.stringify(source)} />
               ) : (
                 <pre>{raw.slice(0, 2000)}</pre>
               );
@@ -337,9 +361,16 @@ export function Viewer({ a, ev, rpc, pid, t, locale, client, onOpen, compact = f
       );
   }
 }
-function DatasetRef({ a, rpc, pid, t, onOpen }) {
+type DatasetRefProps = {
+  a: Extract<TypedArtifactRef, { kind: "dataset_ref" }> & { attemptId: string };
+  rpc: Send;
+  pid: string;
+  t: Translate;
+  onOpen: (attemptId: string) => void;
+};
+function DatasetRef({ a, rpc, pid, t, onOpen }: DatasetRefProps) {
   const [msg, set] = useState(""),
-    [d, show] = useState<any>();
+    [d, show] = useState<RpcResultOf<"dataset.get">>();
   const source = { ...a.dataset, digest: a.digest };
   return (
     <>
@@ -367,7 +398,7 @@ function DatasetRef({ a, rpc, pid, t, onOpen }) {
               });
             set("✓ SHA-256");
           } catch (e) {
-            set(e.message);
+            set(errorText(e));
           }
         }}
       >
@@ -378,8 +409,10 @@ function DatasetRef({ a, rpc, pid, t, onOpen }) {
     </>
   );
 }
-export function ReviewInfo({ ev, rpc, t }: any) {
-  const [result, set] = useState(null),
+type ReviewInfoProps = { ev: RpcResultOf<"graph.evidence.get">; rpc: Send; t: Translate };
+export function ReviewInfo({ ev, rpc, t }: ReviewInfoProps) {
+  /** The record of the rerun, or a text: that it runs, or why it has failed. */
+  const [result, set] = useState<RpcResultOf<"project.rerunVerify"> | string | null>(null),
     m = ev.manifest;
   return (
     <>
@@ -417,7 +450,7 @@ export function ReviewInfo({ ev, rpc, t }: any) {
                   }),
                 );
               } catch (e) {
-                set(e.message);
+                set(errorText(e));
               }
             }}
           >

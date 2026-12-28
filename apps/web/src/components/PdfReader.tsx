@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy, PDFDocumentLoadingTask, RenderTask } from "pdfjs-dist";
 import type { Translate } from "../i18n/index.ts";
+import { errorText } from "../lib/errorText.ts";
 import { pdfError } from "../lib/pdfError.ts";
 
 const clean = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -139,8 +140,8 @@ export function PdfReader({
         }
       }
       show(t("paper.pdfNotFound"));
-    } catch (e: any) {
-      if (id === generation.current) fail(e.message);
+    } catch (e) {
+      if (id === generation.current) fail(errorText(e));
     } finally {
       if (id === generation.current) busy(false);
     }

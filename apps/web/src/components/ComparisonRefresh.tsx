@@ -1,23 +1,26 @@
 import React, { useState } from "react";
+import type { RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import type { Translate } from "../i18n/index.ts";
+import type { Send } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
 import { snapshotSourceState } from "../lib/paperLabels.ts";
 
-type Snapshot = { snapshotId: string; report: any };
-type Side = { state: string; ref?: { attemptId: string; artifactId: string; digest: string } };
+type Snapshot = RpcResultOf<"comparison.snapshot.get">;
+type Side = RpcResultOf<"comparison.snapshot.sources">["sides"][number];
 type Props = {
   id: string;
   t: Translate;
-  rpc: (method: string, p: any) => Promise<any>;
+  rpc: Send;
   replace: (from: string, to: string, mode: "comparison" | "comparison-current", freeze?: boolean) => number;
 };
 function description(s: Snapshot, t: Translate) {
   const r = s.report;
   return (
-    r.refs.map((ref: any) => ref.attemptId || ref.datasetId).join(" ↔ ") +
+    [r.refs[0], r.refs[1]].map(ref => ("attemptId" in ref ? ref.attemptId : ref.datasetId)).join(" ↔ ") +
     " · " +
     (r.quantity
-      ? "Δ = " + r.quantity.delta + " " + (r.quantity.deltaUnit ?? "")
-      : t("snapshot.changedRows") + " · " + r.table.counts.changedRows) +
+      ? "Δ = " + String(r.quantity.delta) + " " + String(r.quantity.deltaUnit ?? "")
+      : t("snapshot.changedRows") + " · " + r.table?.counts.changedRows) +
     " · " +
     s.snapshotId.slice(0, 12)
   );
@@ -34,14 +37,16 @@ export function ComparisonRefresh({ id, t, rpc, replace }: Props) {
     notify("");
     try {
       await action();
-    } catch (e: any) {
-      notify(e.message);
+    } catch (e) {
+      notify(errorText(e));
       show(undefined);
     } finally {
       lock(false);
     }
   };
-  const ready = check?.sides.every(s => s.ref);
+  const [a, b] = (check?.sides ?? []).map(s => s.ref);
+  /** Both sides have a result that can be compared now. */
+  const refs: [NonNullable<typeof a>, NonNullable<typeof a>] | null = a && b ? [a, b] : null;
   const changed = check?.sides.some(s => s.state !== "current");
   return (
     <div style={{ width: "100%", overflowWrap: "anywhere" }}>
@@ -65,15 +70,15 @@ export function ComparisonRefresh({ id, t, rpc, replace }: Props) {
               {s.ref && " → " + s.ref.attemptId + " · " + s.ref.artifactId + " · " + s.ref.digest.slice(0, 12)}
             </div>
           ))}
-          {!ready && <p>{t("snapshot.noReplacement")}</p>}
-          {ready && changed && !check.next && (
+          {!refs && <p>{t("snapshot.noReplacement")}</p>}
+          {refs && changed && !check.next && (
             <button
               disabled={busy}
               onClick={() =>
                 run(async () => {
                   const { query, confirmed } = check.old.report;
                   const next = await rpc("comparison.snapshot.create", {
-                    refs: check.sides.map(s => s.ref),
+                    refs,
                     confirmed,
                     query,
                   });

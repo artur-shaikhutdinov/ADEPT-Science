@@ -1292,10 +1292,10 @@ test("the desktop app gives the window the code and the details of a failure, an
   assert.deepEqual(calls, [["p", "sync.apply", { planId: PLAN }]]);
   // The user has closed the dialog.
   work = async () => null;
-  assert.equal(await desktopLibrary("p", "attach"), null);
+  assert.equal(await desktopLibrary("p", "attach", { citationId: "c", expectedRevision: 1 }), null);
 
   const failed = () =>
-    desktopLibrary("p", "status").then(
+    desktopLibrary("p", "status", {}).then(
       () => assert.fail("must fail"),
       (error: unknown) => (assert.ok(error instanceof ClientRpcError), [error.message, error.failure]),
     );

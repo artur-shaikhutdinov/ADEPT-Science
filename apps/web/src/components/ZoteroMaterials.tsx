@@ -1,21 +1,31 @@
 import React, { useState } from "react";
+import type { RpcResultOf, ZoteroPlan } from "../../../../packages/contracts/src/index.ts";
 import type { Translate } from "../i18n/index.ts";
+import type { LibraryCall, ZoteroConnection } from "../lib/zoteroBatch.ts";
 
-type Child = { key: string; version: number; summary: string };
-type Page = { items: Child[]; next: number | null; server: string };
+/** A plan, with what the panel says about it. */
+export type ShownPlan = ZoteroPlan & {
+  direction: "import" | "send";
+  /** Left out for a source. */
+  kind?: "collection" | "note" | "annotation";
+  /** Of a note or a highlight. `child` is empty for a new one. */
+  parent?: string;
+  citationId?: string;
+  child?: string;
+};
 type Props = {
   t: Translate;
   kind: "note" | "annotation";
   parent: string;
   citationId: string;
-  connection: { channel: string; library: string };
-  call: (action: string, p: object) => Promise<any>;
+  connection: ZoteroConnection;
+  call: LibraryCall;
   run: (action: () => Promise<void>) => Promise<void>;
-  show: (plan: unknown) => void;
+  show: (plan: ShownPlan) => void;
 };
 
 export function ZoteroMaterials({ t, kind, parent, citationId, connection, call, run, show }: Props) {
-  const [page, setPage] = useState<Page>();
+  const [page, setPage] = useState<RpcResultOf<"zotero.material.list">>();
   const [selected, select] = useState("");
   const [text, edit] = useState("");
   const notes = kind === "note";

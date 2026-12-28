@@ -1,19 +1,53 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
-import { translate, type Translate } from "../../i18n/index.ts";
+import { translate, type Locale, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
 import { dataError } from "../../lib/dataError.ts";
 import { pickDataset, saveDataset } from "../../lib/desktopLibrary.ts";
 import { NamedOperation } from "../../lib/namedOperation.ts";
+import type { TableMethod } from "../../lib/namedOperation.ts";
+import { optionOf } from "../../lib/optionOf.ts";
+import type { PlotSource } from "../../lib/plot/plotSource.ts";
+import { errorText } from "../../lib/errorText.ts";
+import { requestsOf, type Params, type Send } from "../../lib/dispatcher.ts";
 import { initialScienceView, registerScienceView } from "../../lib/scientificSelection.ts";
-import { Plot, Frame, useView } from "../ScientificPlot/Plot.tsx";
-import { scientificPlotSchema } from "../../../../../packages/contracts/src/browser.ts";
+import type { WsTransportClient } from "../../transport/client.ts";
+import { Plot, Frame, useView, type Nearest, type PlotData, type Range, type Row } from "../ScientificPlot/Plot.tsx";
+import {
+  scientificPlotSchema,
+  type ArtifactContent,
+  type CalibrationReport,
+  type DataOperation,
+  type DatasetColumn,
+  type DatasetDescriptor,
+  type ScientificPlotPayload,
+  type TypedArtifactRef,
+} from "../../../../../packages/contracts/src/browser.ts";
+import type { AttemptEvidence, RpcResultOf } from "../../../../../packages/contracts/src/index.ts";
 const desktop = () => window.adeptDesktop;
-export async function artifact(rpc, s, t: Translate, part = "series") {
+
+export type TextPart = "content" | "generator" | "budget" | "source" | "curves";
+type ReadPart = (method: "graph.artifact.get", params: Params<"graph.artifact.get">) => Promise<ArtifactContent>;
+/** With the digest of the part that is read. */
+type PartRef = { attemptId: string; artifactId: string; digest: string; mediaType?: string };
+/** The data of a figure. Any other part is a text, and an image one with its address. */
+export async function artifact(
+  rpc: ReadPart,
+  s: PartRef,
+  t: Translate,
+  part?: "series",
+): Promise<ScientificPlotPayload>;
+export async function artifact(rpc: ReadPart, s: PartRef, t: Translate, part: TextPart): Promise<string>;
+export async function artifact(
+  rpc: ReadPart,
+  s: PartRef,
+  t: Translate,
+  part = "series",
+): Promise<string | ScientificPlotPayload> {
   const chunks: Uint8Array[] = [];
-  let offset = 0,
-    length;
+  let offset: number | null = 0,
+    length: number | undefined;
   do {
-    const res = await rpc("graph.artifact.get", {
+    const res: ArtifactContent = await rpc("graph.artifact.get", {
       attemptId: s.attemptId,
       artifactId: s.artifactId,
       part,
@@ -26,9 +60,9 @@ export async function artifact(rpc, s, t: Translate, part = "series") {
       throw Error(t("data.artifactMismatch"));
     chunks.push(Uint8Array.from(atob(res.data), c => c.charCodeAt(0)));
     offset = res.nextOffset;
-    length = Math.min(8 * 1024 * 1024, res.totalBytes - offset);
+    length = Math.min(8 * 1024 * 1024, res.totalBytes - (offset ?? 0));
   } while (offset !== null);
-  if (part === "content" && ["image/png", "image/jpeg", "image/webp"].includes(s.mediaType))
+  if (part === "content" && ["image/png", "image/jpeg", "image/webp"].includes(s.mediaType ?? ""))
     return new Promise<string>((resolve, reject) => {
       const f = new FileReader();
       f.onload = () => resolve(String(f.result));
@@ -38,8 +72,49 @@ export async function artifact(rpc, s, t: Translate, part = "series") {
   const raw = await new Blob(chunks as BlobPart[]).text();
   return part === "series" ? scientificPlotSchema.parse(JSON.parse(raw)) : raw;
 }
-function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: any }) {
-  const [s, change] = useState<any>({
+/** The answers of the user so far, and what the host has read from the file. */
+type ImportState = {
+  step: number;
+  format: string;
+  separator: string;
+  encoding: "utf8" | "cp1251";
+  header: boolean;
+  decimal: "." | ",";
+  /** The texts for no value, between bars. */
+  missing: string;
+  packaged: boolean;
+  busy?: boolean;
+  error?: string;
+  /** Only in a browser. */
+  file?: File;
+  /** These two from step 1 on. */
+  token?: string;
+  label?: string;
+  /** From step 2 on. */
+  columns?: DatasetColumn[];
+  rows?: unknown[][];
+  origin?: string;
+  author?: string;
+  method?: string;
+  license?: string;
+};
+const COLUMN_TYPES = ["number", "integer", "boolean", "string", "datetime"] as const;
+function Importer({
+  rpc,
+  t,
+  pid,
+  done,
+  prior,
+}: {
+  rpc: Send;
+  t: Translate;
+  pid: string;
+  /** Without a dataset if the user has cancelled. */
+  done: (dataset?: DatasetDescriptor) => void;
+  /** The import is a new revision of this one. */
+  prior: DatasetDescriptor | null;
+}) {
+  const [s, change] = useState<ImportState>({
     step: 0,
     format: "csv",
     separator: ",",
@@ -50,7 +125,8 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
     packaged: true,
   });
   const stopped = useRef(false);
-  const set = p => change(a => ({ ...a, ...p }));
+  const set = (p: Partial<ImportState>) => change(a => ({ ...a, ...p }));
+  const { columns = [], rows = [] } = s;
   const opts = {
     format: s.format,
     separator: s.separator,
@@ -63,12 +139,11 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
     set({ busy: true, error: "" });
     try {
       if (!s.step) {
-        let chosen;
+        let chosen: { token: string; name: string } | null;
         if (desktop()?.pickDataset) chosen = await pickDataset(pid);
         else {
           if (!s.file) throw Error(t("data.selectFile"));
-          chosen = await rpc("dataset.import.begin", {});
-          chosen.name = s.file.name;
+          chosen = { ...(await rpc("dataset.import.begin", {})), name: s.file.name };
           set({ token: chosen.token });
           for (let offset = 0; offset < s.file.size; offset += 1048576) {
             if (stopped.current) {
@@ -83,7 +158,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
           }
         }
         if (!chosen) return;
-        const format = chosen.name.split(".").pop().toLowerCase();
+        const format = chosen.name.split(".").pop()!.toLowerCase();
         set({
           token: chosen.token,
           label: chosen.name,
@@ -92,19 +167,19 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
           step: 1,
         });
       } else if (s.step === 1) {
-        const res = await rpc("dataset.import.preview", { token: s.token, options: opts });
+        const res = await rpc("dataset.import.preview", { token: s.token!, options: opts });
         set({ ...res, step: 2 });
       } else if (s.step === 2) set({ step: 3 });
       else {
         const row = await rpc("dataset.import.commit", {
           options: opts,
-          token: s.token,
+          token: s.token!,
           label: s.label,
           origin: s.origin,
           author: s.author,
           method: s.method,
           license: s.license,
-          columns: s.columns,
+          columns,
           packaged: s.packaged,
           datasetId: prior?.datasetId,
           expectedRevision: prior?.revision,
@@ -112,12 +187,12 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
         if (!stopped.current) done(row);
       }
     } catch (e) {
-      set({ error: e.message });
+      set({ error: errorText(e) });
     } finally {
       set({ busy: false });
     }
   }
-  const entry = (k, l) => (
+  const entry = (k: "missing" | "label" | "origin" | "author" | "method" | "license", l: string) => (
     <label>
       {l}
       <input value={s[k] || ""} onChange={e => set({ [k]: e.target.value })} />
@@ -132,17 +207,19 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
             {t("data.copyIntoProject")}
           </label>
         ) : (
-          <input type="file" accept=".csv,.tsv,.json" onChange={e => set({ file: e.target.files[0] })} />
+          <input type="file" accept=".csv,.tsv,.json" onChange={e => set({ file: e.target.files?.[0] })} />
         ))}
       {s.step === 1 && (
         <div className="sc-row">
           {s.label}
-          {[
-            { k: "format", name: t("data.format"), vals: ["csv", "tsv", "json"] },
-            { k: "separator", name: t("data.separator"), vals: [",", ";", "\t"] },
-            { k: "encoding", name: t("data.encoding"), vals: ["utf8", "cp1251"] },
-            { k: "decimal", name: t("data.decimal"), vals: [".", ","] },
-          ].map(({ k, name, vals }) => (
+          {(
+            [
+              { k: "format", name: t("data.format"), vals: ["csv", "tsv", "json"] },
+              { k: "separator", name: t("data.separator"), vals: [",", ";", "\t"] },
+              { k: "encoding", name: t("data.encoding"), vals: ["utf8", "cp1251"] },
+              { k: "decimal", name: t("data.decimal"), vals: [".", ","] },
+            ] as const
+          ).map(({ k, name, vals }) => (
             <label key={k}>
               {name}
               <select value={s[k]} onChange={e => set({ [k]: e.target.value })}>
@@ -165,9 +242,9 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
         <div className="sc-scroll">
           <table>
             <tbody>
-              {s.columns.map((c, i) => {
-                const update = patch =>
-                  set({ columns: s.columns.map((col, j) => (i === j ? { ...c, ...patch } : col)) });
+              {columns.map((c, i) => {
+                const update = (patch: Partial<DatasetColumn>) =>
+                  set({ columns: columns.map((col, j) => (i === j ? { ...c, ...patch } : col)) });
                 return (
                   <tr key={i}>
                     <td>{c.label}</td>
@@ -175,7 +252,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
                       <select
                         aria-label={t("data.columnType")}
                         value={c.type}
-                        onChange={e => update({ type: e.target.value })}
+                        onChange={e => update({ type: optionOf(COLUMN_TYPES, e.target.value) })}
                       >
                         <option value="number">{t("data.typeNumber")}</option>
                         <option value="integer">{t("data.typeInteger")}</option>
@@ -185,7 +262,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
                       </select>
                     </td>
                     <td>
-                      {["unit", "semanticId"].map(k => (
+                      {(["unit", "semanticId"] as const).map(k => (
                         <input
                           key={k}
                           placeholder={t(k === "unit" ? "data.unit" : "data.semanticId")}
@@ -211,7 +288,7 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
           </table>
           <table>
             <tbody>
-              {s.rows.map((r, i) => (
+              {rows.map((r, i) => (
                 <tr key={i}>
                   {r.map((x, j) => (
                     <td key={j}>{String(x)}</td>
@@ -257,12 +334,20 @@ function Importer({ rpc, t, pid, done, prior }: { t: Translate; [prop: string]: 
   );
 }
 
-export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
+const isDataset = (table: RpcResultOf<"dataset.get">): table is DatasetDescriptor => table.datasetId !== undefined;
+type CatalogProps = {
+  client: WsTransportClient;
+  pid: string;
+  locale: Locale;
+  /** Counts how often the user has asked for an import. */
+  trigger: number;
+  onOpen: (attemptId: string) => void;
+};
+export function Catalog({ client, pid, locale, trigger, onOpen }: CatalogProps) {
   const t: Translate = (key, vars) => translate(locale, key, vars);
-  const rpc = (method, params = {}) =>
-    client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
-  const [list, show] = useState([]),
-    [active, select] = useState<any>(null),
+  const rpc = requestsOf(client, pid);
+  const [list, show] = useState<DatasetDescriptor[]>([]),
+    [active, select] = useState<DatasetDescriptor | null>(null),
     [error, fail] = useState("");
   const catalogKey = "catalog:" + pid;
   React.useLayoutEffect(
@@ -273,24 +358,26 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     [catalogKey, active],
   );
   useEffect(() => {
-    const source = initialScienceView(catalogKey);
+    // What the view above has given.
+    const source = initialScienceView(catalogKey) as Params<"dataset.get">["source"] | null;
     let valid = true;
     if (source)
       rpc("dataset.get", { source })
         .then(d => {
-          if (valid) select(d);
+          if (valid && isDataset(d)) select(d);
         })
         .catch(e => {
-          if (valid) fail(e.message);
+          if (valid) fail(errorText(e));
         });
     return () => {
       valid = false;
     };
   }, [catalogKey]);
-  const [adding, add] = useState<any>(false);
-  const [versions, setVersions] = useState<any[]>([]);
+  /** True for a new dataset, else the one that gets a new revision. */
+  const [adding, add] = useState<boolean | DatasetDescriptor>(false);
+  const [versions, setVersions] = useState<DatasetDescriptor[]>([]);
   const [verified, setVerified] = useState("");
-  const [activity, setActivity] = useState<any>(null);
+  const [activity, setActivity] = useState<DataOperation | null>(null);
   useEffect(() => {
     let current = true;
     setVerified("");
@@ -301,7 +388,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
           if (current) setVersions(items);
         })
         .catch(e => {
-          if (current) fail(e.message);
+          if (current) fail(errorText(e));
         });
     return () => {
       current = false;
@@ -309,7 +396,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
   }, [active]);
   useEffect(() => {
     let current = true,
-      timer;
+      timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
       try {
         const job = await rpc("data.operation.get");
@@ -320,7 +407,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
         if (current) timer = setTimeout(poll, 1000);
       }
     }
-    poll();
+    void poll();
     return () => {
       current = false;
       clearTimeout(timer);
@@ -330,7 +417,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
   function refresh() {
     rpc("dataset.list")
       .then(show)
-      .catch(e => fail(e.message));
+      .catch(e => fail(errorText(e)));
   }
   useEffect(() => {
     refresh();
@@ -343,7 +430,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
         <select
           aria-label={t("data.dataset")}
           value={active?.datasetId || ""}
-          onChange={e => select(list.find(d => d.datasetId === e.target.value))}
+          onChange={e => select(list.find(d => d.datasetId === e.target.value) ?? null)}
         >
           <option value="">— {list.length}</option>
           {list.map(d => (
@@ -359,7 +446,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
               <select
                 aria-label={t("data.revision")}
                 value={active.revision}
-                onChange={e => select(versions.find(d => d.revision === Number(e.target.value)))}
+                onChange={e => select(versions.find(d => d.revision === Number(e.target.value)) ?? null)}
               >
                 {versions.map(d => (
                   <option key={d.revision} value={d.revision}>
@@ -410,7 +497,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
               </button>
             )}
             <OpenData d={active} />
-            <button onClick={() => add(list.find(d => d.datasetId === active.datasetId))}>
+            <button onClick={() => add(list.find(d => d.datasetId === active.datasetId) ?? false)}>
               + {t("data.newRevision")}
             </button>
             <button aria-label={t("data.closeDataset")} title={t("data.closeDataset")} onClick={() => select(null)}>
@@ -454,11 +541,57 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: any) {
     </div>
   );
 }
-export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop: string]: any }) {
+/** What the user has chosen for a table. Its columns are IDs. All of it goes with every request. */
+type TableView = {
+  /** Undefined without a column of numbers. */
+  x?: string;
+  y?: string;
+  sigma?: string;
+  low?: string;
+  high?: string;
+  /** More lines for the plot. */
+  more?: string[];
+  offset: number;
+  search: string;
+  filters: NonNullable<Params<"table.query">["filters"]>;
+  any?: boolean;
+  sort: { id: string; desc: boolean }[];
+  hidden: string[];
+  model: Params<"calibration.preview">["model"];
+  /** Shows the numbers with all digits. */
+  full?: boolean;
+  /** The plot has the points in the order of the rows. */
+  original?: boolean;
+  /** These three are for the export as CSV. */
+  safe?: boolean;
+  bom?: boolean;
+  sep?: string;
+};
+const OPERATORS = ["=", "!=", ">", ">=", "<", "<=", "null", "present"] as const;
+const MODELS = ["linear", "quadratic", "power", "exponential"] as const;
+/** The first and the last row, the first and the last column. */
+type Bounds = [number, number, number, number];
+/** The last answer of each method. */
+type TableState = { [M in TableMethod]?: RpcResultOf<M> } & { busy?: boolean; error?: string };
+/** A column of the answer to a request for a plot. Only columns of numbers can be chosen for one. */
+const samples = (rows: Row[], column: number) =>
+  rows.map(row => {
+    const value = row[column];
+    return typeof value === "number" ? value : null;
+  });
+type TableProps = {
+  d: Pick<DatasetDescriptor, "label" | "digest" | "rowCount" | "columns">;
+  source: Params<"table.query">["source"];
+  t: Translate;
+  rpc: Send;
+  pid: string;
+  onOpen: (attemptId: string) => void;
+};
+export function Table({ d, source, t, rpc, pid, onOpen }: TableProps) {
   const cols = d.columns,
     nums = cols.filter(c => ["number", "integer"].includes(c.type));
   const key = pid + JSON.stringify(source);
-  const [q, set] = useView(key, {
+  const [q, set] = useView<TableView>(key, {
     x: nums[0]?.id,
     y: nums[1]?.id || nums[0]?.id,
     offset: 0,
@@ -469,20 +602,23 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     model: "linear",
   });
   const plotKey = "chart:" + key;
-  const restorePlot = useRef(initialScienceView(plotKey));
-  const [state, update] = useState<any>({}),
+  const restorePlot = useRef(!!initialScienceView(plotKey));
+  const [state, update] = useState<TableState>({}),
     seq = useRef(0);
   const [operation] = useState(() => new NamedOperation());
-  const patch = part => update(v => ({ ...v, ...part }));
+  const patch = (part: TableState) => update(v => ({ ...v, ...part }));
   const body = { ...q, source };
+  const lines = q.y === undefined ? [] : [q.y, ...(q.more || [])];
+  /** Null without a column of numbers. Then there are no buttons for a plot or a fit. */
+  const axes = q.x === undefined || q.y === undefined ? null : { ...body, x: q.x, y: q.y };
   const scroller = useRef<HTMLDivElement>(null);
-  const scrollTimer = useRef<any>(null);
+  const scrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragging = useRef(false);
-  const [range, selectRange] = useState<number[] | null>(null);
+  const [range, selectRange] = useState<Bounds | null>(null);
   const [scope, setScope] = useState("all");
   const [xmin, setMin] = useState(""),
     [xmax, setMax] = useState("");
-  const bounds = range && [
+  const bounds: Bounds | null = range && [
     Math.min(range[0], range[2]),
     Math.max(range[0], range[2]),
     Math.min(range[1], range[3]),
@@ -499,16 +635,19 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
       window.removeEventListener("pointerup", stop);
     };
   }, []);
-  const initialRow = useRef(initialScienceView("row:" + key) ?? (Number(localStorage.getItem("row:" + key)) || 0));
+  const savedRow = initialScienceView("row:" + key);
+  const initialRow = useRef(typeof savedRow === "number" ? savedRow : Number(localStorage.getItem("row:" + key)) || 0);
   const anchorRow = useRef(initialRow.current);
   React.useLayoutEffect(() => registerScienceView("row:" + key, () => anchorRow.current), [key]);
+  /** The row to show with the next page. */
   const programmatic = useRef<number | null>(initialRow.current);
   const viewport = useRef(0);
   function jump(index: number) {
     programmatic.current = index;
-    void call("table.query", { offset: Math.max(0, index - 40) });
+    void call("table.query", { ...body, offset: Math.max(0, index - 40) });
   }
   function seek(e: React.UIEvent<HTMLDivElement>) {
+    if (!page) return;
     const el = e.currentTarget;
     const top = el.scrollTop;
     viewport.current = top;
@@ -535,14 +674,15 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     }
   }
   const selected = cols.filter(c => !q.hidden.includes(c.id));
-  async function call(method, extra = {}) {
+  /** Shows the answer, unless a later call has begun. `use` gets it too. */
+  async function call<M extends TableMethod>(method: M, params: Params<M>, use?: (value: RpcResultOf<M>) => void) {
     const token = ++seq.current;
     patch({ busy: true, error: "" });
     try {
-      const value = await operation.run(rpc, method, { ...body, ...extra });
+      const value = await operation.run(rpc, method, params);
       if (token === seq.current) {
         patch({ [method]: value });
-        if (method === "science.calibration.run") onOpen(value.attemptId);
+        use?.(value);
       }
     } catch (e) {
       if (token === seq.current) patch({ error: dataError(t, e) });
@@ -557,10 +697,10 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     initialRow.current = 0;
     programmatic.current = index;
     const timer = setTimeout(async () => {
-      await call("table.query", { offset: Math.max(0, index - 40) });
+      await call("table.query", { ...body, offset: Math.max(0, index - 40) });
       if (restorePlot.current) {
         restorePlot.current = false;
-        await call("plot.query", { ys: [q.y, ...(q.more || [])] });
+        if (axes) await call("plot.query", { ...axes, ys: lines });
       }
     }, 80);
     return () => {
@@ -569,9 +709,11 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     };
   }, [JSON.stringify(q)]);
   const page = state["table.query"],
-    plot = state["plot.query"];
+    plot = state["plot.query"],
+    statistics = state["table.statistics"],
+    selection = state["calibration.preview"];
   React.useLayoutEffect(() => registerScienceView(plotKey, () => !!plot), [plotKey, plot]);
-  const choose = (k, l, optional = false) => (
+  const choose = (k: "x" | "y" | "sigma" | "low" | "high", l: string, optional = false) => (
     <label key={k}>
       {l}
       <select value={q[k] || ""} onChange={e => set({ [k]: e.target.value })}>
@@ -584,8 +726,9 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
       </select>
     </label>
   );
-  const axis = k => {
-    const c = cols.find(c => c.id === k);
+  const axis = (k: string) => {
+    // The view is kept for the digest of the table, so it names only columns that are there.
+    const c = cols.find(c => c.id === k)!;
     return { label: c.label, unit: c.unit || "1", semanticId: c.semanticId || c.id };
   };
   const scale = Math.min(32, 8000000 / Math.max(1, page?.total || 1));
@@ -599,10 +742,12 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
       programmatic.current = null;
     }
   }, [page]);
-  const go = rowId => {
+  const go = (rowId: number) => {
     programmatic.current = null;
-    return call("table.query", { rowId });
+    return call("table.query", { ...body, rowId });
   };
+  const nearest: Nearest = (at, pickY, location) =>
+    rpc("plot.nearest", { ...axes!, ...location, at, pickY, ys: lines });
   const rangeCols = bounds ? selected.slice(bounds[2], bounds[3] + 1) : selected;
   async function copySelection() {
     if (!bounds) return;
@@ -633,7 +778,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
       }
       await navigator.clipboard.writeText(lines.join("\n"));
     } catch (e) {
-      patch({ error: e.message });
+      patch({ error: errorText(e) });
     }
   }
   const exportRows = async (rawBytes = false) => {
@@ -649,7 +794,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
     try {
       await saveDataset(pid, {
         ...(scope === "all" || rawBytes ? { source } : body),
-        ...(scope === "cells" && bounds ? { rowRange: bounds.slice(0, 2) } : {}),
+        ...(scope === "cells" && bounds ? { rowRange: [bounds[0], bounds[1]] } : {}),
         ...(scope === "x" ? { xRange: [Number(xmin), Number(xmax)] } : {}),
         rawBytes: rawBytes === true,
         columns: (scope === "cells" ? rangeCols : selected).map(c => c.id),
@@ -675,12 +820,13 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
           + {t("data.addFilter")}
         </button>
         <button onClick={() => set({ full: !q.full })}>{q.full ? "1.23" : "1.23456…"}</button>
-        <button disabled={state.busy} onClick={() => call("table.statistics")}>
+        <button disabled={state.busy} onClick={() => call("table.statistics", body)}>
           {t("data.statistics")}
         </button>
       </div>
       {q.filters.map((f, i) => {
-        const updateF = val => set({ offset: 0, filters: q.filters.map((x, j) => (i === j ? { ...x, ...val } : x)) });
+        const updateF = (val: Partial<TableView["filters"][number]>) =>
+          set({ offset: 0, filters: q.filters.map((x, j) => (i === j ? { ...x, ...val } : x)) });
         return (
           <div className="sc-row" key={i}>
             <select aria-label={t("data.filterColumn")} value={f.id} onChange={e => updateF({ id: e.target.value })}>
@@ -690,8 +836,12 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
                 </option>
               ))}
             </select>
-            <select aria-label={t("data.filterOperator")} value={f.op} onChange={e => updateF({ op: e.target.value })}>
-              {["=", "!=", ">", ">=", "<", "<=", "null", "present"].map(x => (
+            <select
+              aria-label={t("data.filterOperator")}
+              value={f.op}
+              onChange={e => updateF({ op: optionOf(OPERATORS, e.target.value) })}
+            >
+              {OPERATORS.map(x => (
                 <option key={x} value={x}>
                   {x === "null" ? t("data.opNull") : x === "present" ? t("data.opPresent") : x}
                 </option>
@@ -699,7 +849,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
             </select>
             <input
               aria-label={t("data.filterValue")}
-              value={f.value}
+              value={f.value == null ? undefined : String(f.value)}
               onChange={e => updateF({ value: e.target.value })}
             />
             <button
@@ -772,7 +922,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
               <tbody>
                 {above > 0 && <tr aria-hidden="true" style={{ height: above }} />}
                 {page.rows.map((r, i) => (
-                  <tr key={r[0]} aria-rowindex={page.offset + i + 2}>
+                  <tr key={Number(r[0])} aria-rowindex={page.offset + i + 2}>
                     <td onClick={() => selectRange([page.offset + i, 0, page.offset + i, selected.length - 1])}>
                       {r[0]}
                     </td>
@@ -828,7 +978,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
               placeholder="#"
               type="number"
               onKeyDown={e => {
-                if (e.key === "Enter") go(+e.currentTarget.value);
+                if (e.key === "Enter") void go(+e.currentTarget.value);
               }}
             />
             {bounds && (
@@ -842,7 +992,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
           </div>
         </>
       )}
-      {state["table.statistics"] && (
+      {statistics && (
         <div className="sc-scroll">
           <table aria-label={t("data.statistics")}>
             <thead>
@@ -867,14 +1017,14 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
             </thead>
             <tbody>
               {nums
-                .filter(c => state["table.statistics"][c.id])
+                .filter(c => statistics[c.id])
                 .map(c => (
                   <tr key={c.id}>
                     <td>
                       {c.label} {c.unit}
                     </td>
                     {["N", "n", "missing", "min", "Q1", "median", "Q3", "max", "mean", "s", "sigma"].map(k => {
-                      const x = state["table.statistics"][c.id][k];
+                      const x = statistics[c.id][k];
                       return (
                         <td key={k} title={String(x ?? "—")}>
                           {x == null ? "—" : Number(x.toPrecision(9))}
@@ -887,13 +1037,13 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
           </table>
         </div>
       )}
-      {nums.length > 0 && (
+      {nums.length > 0 && axes && (
         <>
           <div className="sc-row">
             {choose("x", "X")}
             {choose("y", "Y")}
             {choose("sigma", "±σ", true)}
-            <button disabled={state.busy} onClick={() => call("plot.query", { ys: [q.y, ...(q.more || [])] })}>
+            <button disabled={state.busy} onClick={() => call("plot.query", { ...axes, ys: lines })}>
               {t("data.buildPlot")}
             </button>
           </div>
@@ -929,28 +1079,23 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
               source={body}
               exportRows={exportRows}
               onRange={xRange => {
-                if (xRange || plot.ranged) call("plot.query", { xRange, ys: [q.y, ...(q.more || [])] });
+                if (xRange || plot.ranged) void call("plot.query", { ...axes, xRange, ys: lines });
               }}
-              nearest={
-                plot.rows.length < plot.total
-                  ? (at, pickY, location) =>
-                      rpc("plot.nearest", { ...body, ...location, at, pickY, ys: [q.y, ...(q.more || [])] })
-                  : null
-              }
-              go={(j, id) => go(id ?? plot.rows[j][0])}
+              nearest={plot.rows.length < plot.total ? nearest : null}
+              go={(j, id) => go(Number(id ?? plot.rows[j][0]))}
               data={{
                 title: d.label,
                 total: plot.total,
-                xAxis: axis(q.x),
-                yAxis: axis(q.y),
-                series: [q.y, ...(q.more || [])].map((k, i) => ({
+                xAxis: axis(axes.x),
+                yAxis: axis(axes.y),
+                series: lines.map((k, i) => ({
                   id: k,
                   label: axis(k).label,
-                  x: plot.rows.map(r => r[1]),
-                  y: plot.rows.map(r => r[i + 2]),
-                  yErr: q.sigma ? plot.rows.map(r => r[plot.fields.indexOf(q.sigma) + 1]) : null,
-                  yLow: q.low ? plot.rows.map(r => r[plot.fields.indexOf(q.low) + 1]) : null,
-                  yHigh: q.high ? plot.rows.map(r => r[plot.fields.indexOf(q.high) + 1]) : null,
+                  x: samples(plot.rows, 1),
+                  y: samples(plot.rows, i + 2),
+                  yErr: q.sigma ? samples(plot.rows, plot.fields.indexOf(q.sigma) + 1) : null,
+                  yLow: q.low ? samples(plot.rows, plot.fields.indexOf(q.low) + 1) : null,
+                  yHigh: q.high ? samples(plot.rows, plot.fields.indexOf(q.high) + 1) : null,
                 })),
               }}
             />
@@ -961,27 +1106,31 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
               <select
                 aria-label={t("data.calibrationModel")}
                 value={q.model}
-                onChange={e => set({ model: e.target.value })}
+                onChange={e => set({ model: optionOf(MODELS, e.target.value) })}
               >
-                {["linear", "quadratic", "power", "exponential"].map((k, i) => (
+                {MODELS.map((k, i) => (
                   <option value={k} key={k}>
                     {["ax + b", "ax² + bx + c", "axᵇ", "a exp(bx)"][i]}
                   </option>
                 ))}
               </select>
-              <button disabled={state.busy} onClick={() => call("calibration.preview")}>
+              <button disabled={state.busy} onClick={() => call("calibration.preview", axes)}>
                 {t("data.previewSelection")}
               </button>
-              {state["calibration.preview"] && (
+              {selection && (
                 <>
                   <span>
                     {t("data.calibrationCounts", {
-                      valid: state["calibration.preview"].valid,
-                      total: state["calibration.preview"].total,
-                      excluded: state["calibration.preview"].excluded,
+                      valid: selection.valid,
+                      total: selection.total,
+                      excluded: selection.excluded,
                     })}
                   </span>
-                  <button className="primary" disabled={state.busy} onClick={() => call("science.calibration.run")}>
+                  <button
+                    className="primary"
+                    disabled={state.busy}
+                    onClick={() => call("science.calibration.run", axes, ({ attemptId }) => onOpen(attemptId))}
+                  >
                     {t("data.runFit")}
                   </button>
                 </>
@@ -1006,7 +1155,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
             <input aria-label={t("data.csvXMax")} type="number" value={xmax} onChange={e => setMax(e.target.value)} />
           </div>
         )}
-        {["safe", "bom"].map((k, i) => (
+        {(["safe", "bom"] as const).map((k, i) => (
           <label key={k}>
             <input type="checkbox" checked={q[k] ?? k === "safe"} onChange={e => set({ [k]: e.target.checked })} />
             {[t("data.csvSafe"), "BOM"][i]}
@@ -1025,8 +1174,18 @@ export function Table({ d, source, t, rpc, pid, onOpen }: { t: Translate; [prop:
   );
 }
 
-function ObservationPlot({ data, observations, rpc, source, t, ...props }: { t: Translate; [prop: string]: any }) {
-  const [slice, display] = useState<any>(null);
+type ObservationPlotProps = {
+  data: PlotData;
+  /** The table that the figure was drawn from. */
+  observations: { artifactId: string; digest: string };
+  rpc: Send;
+  source: PlotSource & { attemptId: string };
+  t: Translate;
+  identity: string;
+  exportRows: () => Promise<void>;
+};
+function ObservationPlot({ data, observations, rpc, source, t, ...props }: ObservationPlotProps) {
+  const [slice, display] = useState<PlotData | null>(null);
   const [error, fail] = useState("");
   const epoch = useRef(0);
   const fields = data.series.map(s => (s.id === "data" ? "y" : s.id));
@@ -1043,7 +1202,7 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: { t: 
     },
     [],
   );
-  const range = async xRange => {
+  const range = async (xRange?: Range) => {
     const seq = ++epoch.current;
     fail("");
     if (!xRange) {
@@ -1062,13 +1221,13 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: { t: 
         total,
         series: data.series.map((s, i) => ({
           ...s,
-          x: rows.map(r => r[1]),
-          y: rows.map(r => r[i + 2]),
-          yErr: s.yErr ? rows.map(r => r.at(-1)) : undefined,
+          x: samples(rows, 1),
+          y: samples(rows, i + 2),
+          yErr: s.yErr ? samples(rows, rows[0].length - 1) : undefined,
         })),
       });
     } catch (e) {
-      if (seq === epoch.current) fail(e.message);
+      if (seq === epoch.current) fail(errorText(e));
     }
   };
   return (
@@ -1086,38 +1245,69 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: { t: 
   );
 }
 
-export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selected, initialId, onSelect }: any) {
+type EvidenceDataProps = {
+  rpc: Send;
+  pid: string;
+  locale: Locale;
+  ev: AttemptEvidence;
+  onOpen: (attemptId: string) => void;
+  /** Goes with an exported figure. */
+  warning: string;
+  /** Only this artifact, without the buttons for the others. */
+  selected?: string;
+  /** The one that is shown. `onSelect` gets the choice of the user. */
+  initialId?: string;
+  onSelect?: (artifactId: string) => void;
+};
+type ShownArtifact = Extract<TypedArtifactRef, { kind: "figure" | "table" }>;
+const isShown = (a: TypedArtifactRef): a is ShownArtifact => a.kind === "figure" || a.kind === "table";
+export function EvidenceData({
+  rpc,
+  pid,
+  locale,
+  ev,
+  onOpen,
+  warning,
+  selected,
+  initialId,
+  onSelect,
+}: EvidenceDataProps) {
   const t: Translate = (key, vars) => translate(locale, key, vars);
   const attemptId = ev.manifest.attempt.attemptId;
-  const rpc = (method, params = {}) =>
-    client.request(method, params, { projectId: pid, requestId: crypto.randomUUID() });
   const [exportError, setExportError] = useState("");
-  const artifacts = ev.manifest.artifacts.filter(a => ["figure", "table"].includes(a.kind));
-  const [v, set] = useView(JSON.stringify(["artifact", pid, attemptId, ev.manifest.attempt.inputRevision]), {});
-  const a = artifacts.find(a => a.artifactId === (selected ?? initialId ?? v.id)) || artifacts[0];
+  const artifacts = ev.manifest.artifacts.filter(isShown);
+  const [v, set] = useView<{ id?: string; original?: boolean; retry?: number }>(
+    JSON.stringify(["artifact", pid, attemptId, ev.manifest.attempt.inputRevision]),
+    {},
+  );
+  const a: ShownArtifact | undefined =
+    artifacts.find(a => a.artifactId === (selected ?? initialId ?? v.id)) || artifacts[0];
+  const seriesDigest = a?.kind === "figure" ? a.seriesDigest : undefined;
   const source = {
     projectId: pid,
     attemptId,
-    artifactId: a?.artifactId,
-    digest: v.original ? a?.digest : a?.seriesDigest || a?.digest,
+    artifactId: a?.artifactId ?? "",
+    digest: (v.original ? a?.digest : seriesDigest || a?.digest) ?? "",
     warning,
   };
-  const [value, show] = useState<any>({});
+  /** A picture as text or with its address, or the data of a figure. */
+  const [value, show] = useState<{ digest?: string; data?: string | ScientificPlotPayload; error?: string }>({});
   useEffect(() => {
     let ok = true;
     if (a?.kind === "figure") {
-      const original = v.original || !a.seriesDigest;
       const inline = ev.artifactPayloads[a.artifactId];
-      const get =
-        original && inline
-          ? Promise.resolve(inline)
-          : artifact(rpc, { ...source, mediaType: a.mediaType }, t, original ? "content" : "series");
+      const get: Promise<string | ScientificPlotPayload> =
+        !v.original && seriesDigest
+          ? artifact(rpc, source, t)
+          : typeof inline === "string" && inline
+            ? Promise.resolve(inline)
+            : artifact(rpc, { ...source, mediaType: a.mediaType }, t, "content");
       get
         .then(data => {
           if (ok) show({ digest: source.digest, data });
         })
         .catch(e => {
-          if (ok) show({ digest: source.digest, error: e.message });
+          if (ok) show({ digest: source.digest, error: errorText(e) });
         });
     }
     return () => {
@@ -1125,10 +1315,12 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
     };
   }, [source.digest, v.retry]);
   if (!a) return null;
-  const report = ev.manifest.metadata?.report;
+  // The host writes it with the result of a calibration.
+  const report = ev.manifest.metadata?.report as CalibrationReport | undefined;
   const observations = artifacts.find(x => x.artifactId === a.metadata?.tableId);
-  const Chart = observations && a.metadata?.total > 2000 ? ObservationPlot : Plot;
+  const total = typeof a.metadata?.total === "number" ? a.metadata.total : undefined;
   const exportFull = async () => {
+    if (!observations) return;
     try {
       if (!desktop()?.saveDataset) throw Error(t("data.exportTableNeedsDesktop"));
       await saveDataset(pid, {
@@ -1157,7 +1349,7 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
               {x.kind === "figure" ? "∿" : "▦"} {x.label}
             </button>
           ))}
-        {a.seriesDigest && <button onClick={() => set({ original: true })}>SVG</button>}
+        {seriesDigest && <button onClick={() => set({ original: true })}>SVG</button>}
       </div>
       {a.kind === "table" ? (
         <Table key={a.digest} {...{ source, pid, rpc, t, onOpen }} d={a} />
@@ -1174,13 +1366,21 @@ export function EvidenceData({ client, pid, locale, ev, onOpen, warning, selecte
               : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(value.data)
           }
         />
-      ) : (
-        <Chart
+      ) : !value.data ? null : observations && total !== undefined && total > 2000 ? (
+        <ObservationPlot
           rpc={rpc}
           observations={observations}
+          exportRows={exportFull}
+          key={source.digest}
+          data={{ ...value.data, total }}
+          identity={JSON.stringify(source)}
+          {...{ source, t }}
+        />
+      ) : (
+        <Plot
           exportRows={observations ? exportFull : undefined}
           key={source.digest}
-          data={{ ...value.data, total: a.metadata?.total }}
+          data={{ ...value.data, total }}
           identity={JSON.stringify(source)}
           {...{ source, t }}
         />

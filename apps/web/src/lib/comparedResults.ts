@@ -71,14 +71,15 @@ export async function readCompared(
   client: Client,
   projectId: string,
   { leftId, rightId }: ComparedPair,
-  readPlot: (figure: { attemptId: string; artifactId: string; digest?: string }) => Promise<ScientificPlot>,
+  readPlot: (figure: { attemptId: string; artifactId: string; digest: string }) => Promise<ScientificPlot>,
 ): Promise<ComparedResults> {
   const evidenceOf = async (attemptId: string): Promise<ComparedEvidence> => {
     const evidence = await client.request("graph.evidence.get", { attemptId }, { projectId });
     const figure = evidence.manifest.artifacts.find(a => a.kind === "figure" && a.origin === "numeric");
-    if (!figure) return evidence;
+    // A figure from numbers always has them.
+    const digest = figure && "seriesDigest" in figure ? figure.seriesDigest : undefined;
+    if (!figure || !digest) return evidence;
     const { artifactId } = figure;
-    const digest = "seriesDigest" in figure ? figure.seriesDigest : undefined;
     return { ...evidence, plot: await readPlot({ attemptId, artifactId, digest }) };
   };
   const [comparison, left, right] = await Promise.all([

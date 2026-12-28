@@ -18,7 +18,7 @@ async function windows(t: TestContext) {
     refs.e = seedDataset(p, "e", XY, CSV + "5,10\n");
   });
   const { d: source } = refs;
-  return { ...host, refs, source, fit: { source, x: "x", y: "y", model: "linear" } };
+  return { ...host, refs, source, fit: { source, x: "x", y: "y", model: "linear" as const } };
 }
 const outcome = (answer: Promise<unknown>) =>
   answer.then(
@@ -63,14 +63,16 @@ test("the Cancel button of a table stops nothing that another window has started
 
 test("a cancel goes to the project in which the calculation was started", async () => {
   const sent: unknown[] = [];
-  const rpc = (project: string) => async (method: string, params: object) => void sent.push([project, method, params]);
+  const source = { datasetId: "d" };
+  const rpc = (project: string) => async (method: string, params: object) =>
+    void sent.push([project, method, params]) as never;
   const operation = new NamedOperation();
-  await operation.run(rpc("A"), "table.query", { offset: 1 });
+  await operation.run(rpc("A"), "table.query", { source, offset: 1 });
   await operation.cancel();
   const [[, , { operationKey, ...query }]] = sent as [[string, string, Record<string, unknown>]];
-  assert.deepEqual(query, { offset: 1 });
+  assert.deepEqual(query, { source, offset: 1 });
   assert.deepEqual(sent[1], ["A", "data.operation.cancel", { token: operationKey }]);
-  await operation.run(rpc("B"), "table.query", {});
+  await operation.run(rpc("B"), "table.query", { source });
   assert.notEqual((sent[2] as [string, string, { operationKey: string }])[2].operationKey, operationKey);
 });
 

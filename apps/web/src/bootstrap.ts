@@ -1,5 +1,12 @@
 import type { DesktopAnswer } from "../../../packages/contracts/src/browser.ts";
+import type {
+  HostConfig,
+  HostConfigPatch,
+  KeychainDeleteResult,
+  KeychainSetResult,
+} from "../../../packages/contracts/src/index.ts";
 import type { ApprovalClick, ApprovalNotices, ApprovalTarget } from "./lib/approvalNotice.ts";
+import type { LibraryAction, LibraryParams, LibraryResult } from "./lib/desktopLibrary.ts";
 
 export type BootstrapConfig = {
   wsUrl: string;
@@ -18,9 +25,23 @@ declare global {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
       /** Use the functions of `lib/desktopLibrary.ts` for these three, which throw the failure. */
-      library?: (projectId: string, action: string, params: object) => Promise<DesktopAnswer<any>>;
+      library?: <A extends LibraryAction>(
+        projectId: string,
+        action: A,
+        params: LibraryParams<A>,
+      ) => Promise<DesktopAnswer<LibraryResult<A>>>;
       pickDataset?: (projectId: string) => Promise<DesktopAnswer<{ token: string; name: string } | null>>;
       saveDataset?: (projectId: string, query: object) => Promise<DesktopAnswer>;
+      /** Asks where to save the figure, and writes where it comes from beside it. "extension": the name has another one. */
+      saveFigure?: (
+        format: "pdf" | "png" | "svg" | "csv",
+        bytes: Uint8Array,
+        metadata: object,
+      ) => Promise<"saved" | "exists" | "extension" | "cancelled">;
+      /** The size is in millimetres. */
+      plotPdf?: (svg: string, width: number, height: number) => Promise<Uint8Array<ArrayBuffer>>;
+      /** With a token also the table of the changed rows. Empty if the dialog was closed. */
+      saveComparison?: (projectId: string, markdown: string, json: string, token?: string | null) => Promise<"" | "✓">;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
       /** All approvals that wait now: the notifications of the others go. */
@@ -30,9 +51,9 @@ declare global {
       onApprovalOpen?: (open: (target: ApprovalTarget) => void) => () => void;
       onApprovalDecide?: (decide: (click: ApprovalClick) => void) => () => void;
       onScreenLocked?: (locked: (value: boolean) => void) => () => void;
-      setSecret?: (envRef: string, value: string) => Promise<any>;
-      deleteSecret?: (envRef: string) => Promise<any>;
-      updateSecurityPolicy?: (patch: unknown, expectedRevision?: number) => Promise<any>;
+      setSecret?: (envRef: string, value: string) => Promise<KeychainSetResult>;
+      deleteSecret?: (envRef: string) => Promise<KeychainDeleteResult>;
+      updateSecurityPolicy?: (patch: HostConfigPatch, expectedRevision?: number) => Promise<HostConfig>;
       finishTrial?: (report: unknown) => Promise<void>;
     };
     frameComplete?: boolean;

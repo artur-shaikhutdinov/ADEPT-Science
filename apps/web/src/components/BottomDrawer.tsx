@@ -1,5 +1,6 @@
 import React from "react";
 import { ChevronDown, ChevronUp, Radio, ScrollText, Terminal } from "lucide-react";
+import type { WireRecord } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import type { LogState } from "../lib/logJob.ts";
@@ -29,7 +30,7 @@ type Props = {
   onCloseTerminal: () => void;
   onSendTerminal: (cmd: string) => void;
   onResizeTerminal: (cols: number, rows: number) => void;
-  wireRecords: any[];
+  wireRecords: WireRecord[];
   runOutputs: RunOutput[];
   logState: LogState;
   showBenchControls?: boolean;
@@ -179,7 +180,7 @@ export function BottomDrawer(props: Props) {
                 ? t("drawer.wireEmpty")
                 : props.wireRecords
                     .slice(-80)
-                    .map(r => `[#${r.seq} ${r.direction}] ${JSON.stringify(r.packet ?? r.payload ?? r)}`)
+                    .map(r => `[#${r.seq} ${r.direction}] ${JSON.stringify(r.packet ?? r)}`)
                     .join("\n")}
             </pre>
           )}

@@ -141,14 +141,20 @@ export type ResourceComparison = {
   evidence?: ({ binding: ManuscriptBinding; eligibility: string; educational: boolean } | null)[];
 };
 /** A report as a snapshot keeps it: the first 100 differences instead of the token. */
-export type StoredComparison = Omit<ResourceComparison, "table" | "refs"> & {
+export type StoredComparison = Omit<ResourceComparison, "table" | "refs" | "query"> & {
   refs: ComparisonSnapshotInput["refs"];
+  query?: ComparisonSnapshotInput["query"];
   algorithm: string;
   direction: string;
   confirmed: boolean;
   table?: { counts: Record<string, number>; first100: Record<string, unknown>[] };
 };
 export type ComparisonSnapshot = { snapshotId: string; report: StoredComparison };
+/** Only results have a newer one to follow, so `ref` never names a dataset. */
+export type SnapshotSource = {
+  state: string;
+  ref?: Extract<ComparisonSnapshotInput["refs"][0], { attemptId: string }>;
+};
 
 export const comparisonMethods = {
   "graph.compare.v2": compareResources,
@@ -193,7 +199,7 @@ export const comparisonMethods = {
     errors: [...readsSnapshot],
   }),
   /** Whether each side is still what the snapshot has, and `ref` to compare it again. */
-  "comparison.snapshot.sources": returns<{ sides: { state: string; ref?: Record<string, unknown> }[] }>()({
+  "comparison.snapshot.sources": returns<{ sides: SnapshotSource[] }>()({
     params: namesSnapshot,
     errors: [...readsSnapshot],
   }),

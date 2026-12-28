@@ -8,6 +8,7 @@ import {
   type ReviewObjection,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import type { ComparedEvidence } from "../lib/comparedResults.ts";
 import {
   alignChecksForComparison,
   deriveScientificStatuses,
@@ -55,30 +56,42 @@ type Props = {
   rightAttemptId: string;
   mode: "overlay" | "side-by-side";
   comparison: ComparisonReport | null;
-  leftEvidence: any;
-  rightEvidence: any;
+  leftEvidence: ComparedEvidence | null;
+  rightEvidence: ComparedEvidence | null;
   onChangeLeft: (id: string) => void;
   onChangeRight: (id: string) => void;
   onChangeMode: (mode: "overlay" | "side-by-side") => void;
 };
 
-function trajectory(attemptId: string, ev: any) {
+/** The curve of the data in the figure of a result, if it has one. */
+function curveOf(ev: ComparedEvidence | null) {
+  const series = ev?.plot?.series.find(s => s.role === "data");
+  return ev?.plot && series ? { plot: ev.plot, attempt: ev.manifest.attempt, series } : null;
+}
+
+function trajectory(attemptId: string, ev: ComparedEvidence | null) {
   if (ev?.manifest?.attempt?.attemptId !== attemptId) return null;
   const plot = scientificPlotSchema.safeParse(ev.plot);
   if (plot.success) {
     const s = plot.data.series.find(s => s.role === "data");
-    if (!s || s.y.includes(null)) return null;
+    if (!s) return null;
+    const ys = s.y.filter(y => y !== null);
+    if (ys.length < s.y.length) return null;
     return {
       attemptId,
-      points: s.x.map((t, i) => ({ t, x: s.y[i] })),
-      maxT: s.x.at(-1),
-      maxAbsX: s.y.reduce((m, y) => Math.max(m, Math.abs(y)), 1e-12),
+      points: s.x.map((t, i) => ({ t, x: ys[i] })),
+      maxT: s.x[s.x.length - 1],
+      maxAbsX: ys.reduce((m, y) => Math.max(m, Math.abs(y)), 1e-12),
       unitX: plot.data.yAxis.unit,
       unitT: plot.data.xAxis.unit,
     };
   }
-  return ev.manifest.artifacts.some(a => a.origin === "historical") ? parseOscillatorSvg(attemptId, ev.svg) : null;
+  return ev.manifest.artifacts.some(a => a.kind === "figure" && a.origin === "historical")
+    ? parseOscillatorSvg(attemptId, svgOf(ev))
+    : null;
 }
+
+const svgOf = (ev: ComparedEvidence | null) => (typeof ev?.svg === "string" ? ev.svg : null);
 
 export function ComparisonPanel(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
@@ -103,6 +116,9 @@ export function ComparisonPanel(props: Props) {
     [props.rightAttemptId, props.rightEvidence],
   );
   const overlayModel = React.useMemo(() => buildOverlaySvgModel(leftParsed, rightParsed), [leftParsed, rightParsed]);
+
+  const leftCurve = curveOf(props.leftEvidence);
+  const rightCurve = curveOf(props.rightEvidence);
 
   const leftEntry = validAttempts.find(s => s.attempt.id === props.leftAttemptId);
   const rightEntry = validAttempts.find(s => s.attempt.id === props.rightAttemptId);
@@ -387,25 +403,23 @@ export function ComparisonPanel(props: Props) {
           )}
 
           {props.mode === "overlay" ? (
-            bothDistinctValid &&
-            props.leftEvidence?.plot?.series.some(s => s.role === "data") &&
-            props.rightEvidence?.plot?.series.some(s => s.role === "data") ? (
+            bothDistinctValid && leftCurve && rightCurve ? (
               <div data-testid="compare-svg-overlay">
                 <Plot
                   t={t}
-                  identity={JSON.stringify([props.leftEvidence.manifest.attempt, props.rightEvidence.manifest.attempt])}
+                  identity={JSON.stringify([leftCurve.attempt, rightCurve.attempt])}
                   source={{
-                    A: props.leftEvidence.manifest.attempt,
-                    B: props.rightEvidence.manifest.attempt,
-                    conversion: props.rightEvidence.plot.conversion,
+                    A: leftCurve.attempt,
+                    B: rightCurve.attempt,
+                    conversion: rightCurve.plot.conversion,
                   }}
                   data={{
-                    ...props.leftEvidence.plot,
+                    ...leftCurve.plot,
                     title: props.leftAttemptId + " / " + props.rightAttemptId,
-                    series: [props.leftEvidence, props.rightEvidence].map(ev => ({
-                      ...ev.plot.series.find(s => s.role === "data"),
-                      id: ev.manifest.attempt.attemptId,
-                      label: ev.manifest.attempt.attemptId,
+                    series: [leftCurve, rightCurve].map(({ series, attempt }) => ({
+                      ...series,
+                      id: attempt.attemptId,
+                      label: attempt.attemptId,
                     })),
                   }}
                 />
@@ -483,16 +497,16 @@ export function ComparisonPanel(props: Props) {
           ) : (
             <div className="compare-grid">
               {[
-                { id: props.leftAttemptId, ev: props.leftEvidence },
-                { id: props.rightAttemptId, ev: props.rightEvidence },
+                { id: props.leftAttemptId, svg: svgOf(props.leftEvidence) },
+                { id: props.rightAttemptId, svg: svgOf(props.rightEvidence) },
               ].map(side => (
                 <div key={side.id} className="compare-box">
                   <strong className="mono">{side.id}</strong>
-                  {side.ev?.svg ? (
+                  {side.svg ? (
                     <img
                       alt={side.id}
                       style={{ width: "100%", marginTop: 6, background: "#fff", borderRadius: 4 }}
-                      src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(side.ev.svg)}
+                      src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(side.svg)}
                     />
                   ) : (
                     <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
