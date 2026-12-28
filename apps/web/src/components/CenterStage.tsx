@@ -35,6 +35,7 @@ import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
 import type { HarnessProbeSummary } from "./SettingsView.tsx";
 import { SampleOpenStatus } from "./SampleOpenStatus.tsx";
+import { projectBaseName, SAMPLE_NAMES } from "../lib/projectDisplay.ts";
 import type { SampleOpening } from "../lib/sampleProgress.ts";
 import { TURN_ERROR_HINTS } from "../lib/startError.ts";
 import { InlineApprovals } from "./InlineApproval.tsx";
@@ -128,11 +129,6 @@ type Props = {
 
 /** How many host recents the welcome screen lists. */
 const RECENT_LIMIT = 8;
-
-function baseName(p: string): string {
-  const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts.at(-1) || p;
-}
 
 export function CenterStage(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
@@ -354,7 +350,7 @@ export function CenterStage(props: Props) {
                           data-available={r.available ? "true" : "false"}
                         >
                           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {baseName(r.root)}
+                            {r.sampleKind ? t(SAMPLE_NAMES[r.sampleKind]) : projectBaseName(r.root)}
                           </span>
                           <span className={`pill ${r.isOpen ? "mono" : r.available ? "" : "warn"}`}>{status}</span>
                         </button>
@@ -389,7 +385,7 @@ export function CenterStage(props: Props) {
                         strokeWidth="1.9"
                       />
                     </svg>
-                    <strong>{t("welcome.sampleOscillatorTitle")}</strong>
+                    <strong>{t(SAMPLE_NAMES.oscillator)}</strong>
                     <p>{t("welcome.sampleOscillatorDesc")}</p>
                     <button
                       disabled={oscillatorButton.disabled}
@@ -419,7 +415,7 @@ export function CenterStage(props: Props) {
                     <span className="accent-icon" aria-hidden="true">
                       Σ
                     </span>
-                    <strong>{t("stand.ScientificWorkbench")}</strong>
+                    <strong>{t(SAMPLE_NAMES.gallery)}</strong>
                     <p>{t("welcome.galleryDesc")}</p>
                     <GalleryButton {...sampleButton("gallery")} />
                     {openingKind === "gallery" && props.sampleOpening && (
@@ -434,7 +430,7 @@ export function CenterStage(props: Props) {
                     <span className="accent-icon" aria-hidden="true">
                       ▤
                     </span>
-                    <strong>{t("welcome.paperTitle")}</strong>
+                    <strong>{t(SAMPLE_NAMES.manuscript)}</strong>
                     <p>{t("welcome.paperDesc")}</p>
                     <GalleryButton kind="manuscript" {...sampleButton("manuscript")} />
                     {openingKind === "manuscript" && props.sampleOpening && (

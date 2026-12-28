@@ -307,7 +307,7 @@ function AppInner() {
   };
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
-  const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
+  const projectLabel = activeProject ? formatProjectDisplayName(t, activeProject.root, projects) : "";
 
   return (
     <div className={`shell ${panels.dragging ? "is-resizing" : ""}`}>

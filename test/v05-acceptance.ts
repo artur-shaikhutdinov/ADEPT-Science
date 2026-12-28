@@ -546,6 +546,8 @@ try {
           s => s.connection === (locale === "ru" ? "Подключено" : "Connected") && s.canAccept,
           "main screen with R2 " + at,
         );
+        const sampleName = locale === "ru" ? "Осциллятор и калибровка" : "Oscillator and calibration";
+        assert.ok(shown.projectNames.includes(sampleName), `sample by its name (FUN-05): ${shown.projectNames}`);
         assert.equal(shown.leftRailOverlay, width < 1280, "sidebar over the center only at medium width " + at);
         assert.ok(Math.abs(shown.inspectorWidth - 420) <= 1, `inspector at its default width: ${shown.inspectorWidth}`);
         const unnamed = await win.run("a11yScan");

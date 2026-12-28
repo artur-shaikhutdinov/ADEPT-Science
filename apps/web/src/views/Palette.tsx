@@ -101,7 +101,7 @@ export function Palette({ commands, preferences, openImport }: Props) {
     ...projects.map(p => ({
       id: `proj-${p.projectId}`,
       group: "projects" as const,
-      label: formatProjectDisplayName(p.root, projects),
+      label: formatProjectDisplayName(t, p.root, projects),
       hint: `seq ${p.sequence}`,
       run: () => void commands.projects.open(p.projectId),
     })),

@@ -15,6 +15,7 @@ import {
   type ReproducibilitySpec,
   type ReproducibilityVerification,
   type ResultManifestV2Check,
+  type SampleKind,
   type SandboxReport,
   type StaleExplanation,
   type VerificationCheck,
@@ -91,6 +92,8 @@ export type JournalVerifyResult = {
 export type HostProjectListItem = {
   projectId: string;
   root: string;
+  /** Only of a tutorial project that the host has made. A window calls it by a name of its own, not by its folder. */
+  sampleKind?: SampleKind;
   linkedManuscriptLab: boolean;
   sequence: number;
   activeRuns: boolean;

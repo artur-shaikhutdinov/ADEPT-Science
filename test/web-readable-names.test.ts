@@ -5,7 +5,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { buildSync } from "esbuild";
 import type { Locale, Translate } from "../apps/web/src/i18n/index.ts";
+import type { SampleKind } from "../packages/contracts/src/browser.ts";
 import { chatTitle } from "../apps/web/src/lib/chatTitle.ts";
+import { formatProjectDisplayName } from "../apps/web/src/lib/projectDisplay.ts";
 
 type Parts = {
   body: (props: { t: Translate; text: string }) => string;
@@ -57,6 +59,23 @@ test("a link of an answer has a readable label, and its markup in the tooltip", 
     labels("ru").map(([label]) => label),
     ["Запуск R2", "Запуск CAL1", "Утверждение period", "Привязка oscillator.period"],
   );
+});
+
+test("a tutorial project has the name of its card everywhere, and any other one that of its folder (FUN-05)", () => {
+  const samples = path.join("C:\\host", "samples");
+  const project = (root: string, sampleKind?: SampleKind) => ({ projectId: root, root, sampleKind });
+  const projects = [
+    project(`${samples}\\oscillator`, "oscillator"),
+    project(`${samples}\\scientific-artifact-gallery`, "gallery"),
+    project(`${samples}\\linked-manuscript-lab`, "manuscript"),
+    // A folder of the user, which only has the same name.
+    project("C:\\work\\oscillator"),
+    project("C:\\work\\damping"),
+  ];
+  const names = (locale: Locale) => projects.map(p => formatProjectDisplayName(inLanguage(locale), p.root, projects));
+  const own = ["work/oscillator", "damping"];
+  assert.deepEqual(names("en"), ["Oscillator and calibration", "Scientific Workbench", "Linked manuscript", ...own]);
+  assert.deepEqual(names("ru"), ["Осциллятор и калибровка", "Исследовательский стенд", "Связанная рукопись", ...own]);
 });
 
 test("the first chat of a project has a name in both languages, and a name of the user is never changed", () => {

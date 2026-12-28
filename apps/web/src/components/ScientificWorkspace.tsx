@@ -10,6 +10,7 @@ import { Plot, useView, type PlotData } from "./ScientificPlot/Plot.tsx";
 import { operationProgress } from "../lib/operationProgress.ts";
 import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
+import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
 import { requestsOf, type Send } from "../lib/dispatcher.ts";
@@ -880,7 +881,7 @@ function Picker({ side, item, select }: PickerProps) {
         >
           {projects.map(p => (
             <option key={p.projectId} value={p.projectId}>
-              {p.root.split(/[\\/]/).pop()} · {p.projectId.slice(0, 7)}
+              {formatProjectDisplayName(t, p.root, projects)} · {p.projectId.slice(0, 7)}
             </option>
           ))}
         </select>
@@ -1549,6 +1550,7 @@ export function ContextInspector({ tab: current }: { tab: Tab }) {
   const { t, point, client, projects, chat, open } = useDesk();
   const [side, select] = useState(0);
   const item: Ref = side && current.right ? current.right : current.left;
+  const itemProject = projects.find(p => p.projectId === item.projectId);
   const { value, waiting } = useLoad(keyOf(item), () => load(requestsOf(client, item.projectId), item));
   return (
     <div className="desk sci">
@@ -1564,11 +1566,7 @@ export function ContextInspector({ tab: current }: { tab: Tab }) {
       )}
       <h3>{item.label}</h3>
       <small>
-        {projects
-          .find(p => p.projectId === item.projectId)
-          ?.root.split(/[\\/]/)
-          .pop()}{" "}
-        · {item.projectId.slice(0, 8)}
+        {itemProject && formatProjectDisplayName(t, itemProject.root, projects)} · {item.projectId.slice(0, 8)}
       </small>
       {point && <Fields data={point} />}
       <Fields

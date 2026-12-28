@@ -486,6 +486,9 @@ function controls(action, payload) {
     projectRows: [...document.querySelectorAll('[data-testid^="project-item-"]')].map(el =>
       el.dataset.testid.slice("project-item-".length),
     ),
+    projectNames: [...document.querySelectorAll('[data-testid^="project-select-"] .thread-title')].map(
+      el => el.textContent,
+    ),
     recentProjects: [...document.querySelectorAll('[data-testid^="recent-project-"]')].map(el => ({
       id: el.dataset.testid.slice("recent-project-".length),
       open: el.dataset.open === "true",

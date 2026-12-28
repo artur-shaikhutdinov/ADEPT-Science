@@ -467,6 +467,9 @@ test("host.sample.open: the folder and the answer of each kind", async t => {
     const expected = seed(dir, { schema: 1, kind: dir });
     assert.deepEqual(await send("host.sample.open", { kind }), expected);
     assert.deepEqual(await send("host.sample.open", { kind: ` ${kind} ` }), expected);
+    // FUN-05: its folder and marker are those of older versions, and the list says which sample it is.
+    const { projects } = await send("host.projects.list", {});
+    assert.equal(projects.find((p: { root: string }) => p.root === expected.root)?.sampleKind, kind);
   }
   // An oscillator of the first schema has no calibration and gets none.
   const oscillator = seed("oscillator", { schema: 1, kind: "oscillator" }, project => {

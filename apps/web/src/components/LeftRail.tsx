@@ -24,6 +24,7 @@ import {
   type InboxItem,
   type ProposedPlan,
   type ResearchThread,
+  type SampleKind,
   type ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
@@ -36,6 +37,7 @@ import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 export type ProjectSummaryItem = {
   projectId: string;
   root: string;
+  sampleKind?: SampleKind;
   sequence: number;
   pendingInboxCount: number;
   trusted?: boolean;
@@ -174,7 +176,7 @@ export function LeftRail(props: Props) {
             </div>
           </div>
           {props.projects.map(p => {
-            const name = formatProjectDisplayName(p.root, props.projects);
+            const name = formatProjectDisplayName(t, p.root, props.projects);
             const closeLabel = t("rail.closeProject", { name });
             return (
               <div
@@ -367,7 +369,7 @@ export function LeftRail(props: Props) {
               };
               const projObj = props.projects.find(p => p.projectId === item.projectId);
               const projBadge = projObj
-                ? formatProjectDisplayName(projObj.root, props.projects)
+                ? formatProjectDisplayName(t, projObj.root, props.projects)
                 : item.projectId.slice(0, 8);
               const priority =
                 item.priority ??
