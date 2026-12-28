@@ -309,6 +309,8 @@
   "center.approvalRequiredHint": "The agent gets its keys only with an approval for the program that is installed now. Check it in Settings → Credentials & Keychain and retry.",
   "center.agentDisabledHint": "An agent that is switched off is not started. Switch it on in Settings → Harnesses & Models and retry.",
   "center.modelNotFoundHint": "This model is unavailable for your current account or CLI configuration. Switch to another model and retry.",
+  "center.noResultToReview": "No attempt of this project has a result yet, so there is nothing to review.",
+  "center.attemptWithoutResult": "Attempt {attempt} has no result, so there is nothing to review. Choose another attempt.",
   "center.runSampleFirstError": "Open the oscillator sample or run a calculation first to generate an attempt to review.",
   "center.autoFallbackNotice": "Default model {from} was unavailable; switched to verified model {to}.",
   "center.textMissingNow": "The first {count} characters of this answer are not shown here. The whole answer appears when the turn ends.",

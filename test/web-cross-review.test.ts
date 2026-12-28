@@ -7,7 +7,10 @@ import { app, chatsOf, data, fakeHost, itemsOf, openTwoProjects, settled, text }
 // The review of an attempt by another agent, without React (R4, #64).
 
 const banners = () => useBanners.getState();
-const attempts = [{ id: "R1", bindingId: "own" }, { id: "R2" }];
+const attempts = [
+  { id: "R1", bindingId: "own", artifactDigest: "d1" },
+  { id: "R2", artifactDigest: "d2" },
+];
 
 beforeEach(() => {
   openTwoProjects();
@@ -40,6 +43,29 @@ test("without an attempt the window says so, and with those of the project befor
   data().change("B", { summary: { projectId: "B", attempts: [] } as never });
   await openCrossReview(host.dispatch, text);
   assert.deepEqual([host.sent.length, banners().alert?.text], [0, "center.runSampleFirstError"]);
+});
+
+test("an attempt without a result is never reviewed, and no other in place of the chosen one (#206)", async () => {
+  const host = fakeHost();
+  const show = (list: object[]) =>
+    data().change("A", { summary: { projectId: "A", bindingId: "b", attempts: list } as never });
+  show([...attempts, { id: "R3" }]);
+  void openCrossReview(host.dispatch, text);
+  assert.equal((await host.next("review.packet.preview")).params.attempt, "R2");
+
+  const refused = async (message: string, wanted?: string) => {
+    useBanners.setState({ alert: null });
+    await openCrossReview(host.dispatch, text, wanted);
+    await settled();
+    assert.deepEqual([host.sent.length, banners().alert], [0, { projectId: "A", text: message }]);
+  };
+  const chosen = text("center.attemptWithoutResult", { attempt: "R3" });
+  await refused(chosen, "R3");
+  data().change("A", { selectedAttemptId: "R3" });
+  await refused(chosen);
+  data().change("A", { selectedAttemptId: null });
+  show([{ id: "R3" }]);
+  await refused("center.noResultToReview");
 });
 
 /** The user has confirmed the review of R2 in project A. */

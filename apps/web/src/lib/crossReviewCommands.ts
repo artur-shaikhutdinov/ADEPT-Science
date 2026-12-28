@@ -7,7 +7,10 @@ import { useAppStore } from "../store/useAppStore.ts";
 import type { Command, Dispatcher } from "./dispatcher.ts";
 import { startError } from "./startError.ts";
 
-/** Opens the dialog for the review of an attempt by another agent: this one, the one that is selected, or the last. */
+/**
+ * Opens the dialog for the review of an attempt by another agent: this one, the one that is selected, or the last that has
+ * a result. Without a result there is nothing to review.
+ */
 export async function openCrossReview(dispatch: Dispatcher["dispatch"], t: Translate, wanted?: string): Promise<void> {
   const data = useProjectData.getState();
   const projectId = data.activeProjectId;
@@ -15,9 +18,14 @@ export async function openCrossReview(dispatch: Dispatcher["dispatch"], t: Trans
   if (!projectId || (summary && summary.projectId !== projectId)) return;
   const attempts = summary?.attempts ?? [];
   const candidateId = wanted ?? openData(data).selectedAttemptId;
-  const attempt = attempts.find(a => a.id === candidateId) ?? attempts.at(-1);
+  const attempt = attempts.find(a => a.id === candidateId) ?? attempts.findLast(a => a.artifactDigest);
   if (!attempt) {
-    setAlert(t("center.runSampleFirstError"), projectId);
+    setAlert(t(attempts.length ? "center.noResultToReview" : "center.runSampleFirstError"), projectId);
+    return;
+  }
+  // The user has chosen this one, so no other is reviewed in its place.
+  if (!attempt.artifactDigest) {
+    setAlert(t("center.attemptWithoutResult", { attempt: attempt.id }), projectId);
     return;
   }
   const bindingId = attempt.bindingId ?? summary?.bindingId ?? "oscillator.period";
