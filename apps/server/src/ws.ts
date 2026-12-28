@@ -296,7 +296,7 @@ export type WsHandshake = { origin: string | undefined; host: string | undefined
 
 export function createLoopbackWsServer(
   onConnect: (peer: WsPeer, handshake: WsHandshake) => void,
-  opts: { staticWebDir?: string } = {},
+  opts: { staticWebDir?: string; port?: number } = {},
 ): Promise<{ server: http.Server; port: number; url: string; httpUrl: string }> {
   return new Promise((resolve, reject) => {
     const webRoot = opts.staticWebDir ? path.resolve(opts.staticWebDir) : null;
@@ -357,8 +357,12 @@ export function createLoopbackWsServer(
       onConnect(peer, { origin: req.headers.origin, host: req.headers.host });
     });
 
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.on("error", error => {
+      if (!opts.port || port) return reject(error);
+      opts = { ...opts, port: 0 };
+      server.listen(0, "127.0.0.1");
+    });
+    server.on("listening", () => {
       const addr = server.address();
       if (!addr || typeof addr === "string") {
         reject(Error("Failed to bind loopback WebSocket server"));
@@ -372,5 +376,6 @@ export function createLoopbackWsServer(
         httpUrl: `http://127.0.0.1:${port}`,
       });
     });
+    server.listen(opts.port ?? 0, "127.0.0.1");
   });
 }

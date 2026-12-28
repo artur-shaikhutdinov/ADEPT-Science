@@ -1,7 +1,7 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
+import { nextHost, resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { useAgents } from "./store/agents.ts";
 import { setAlert } from "./store/banners.ts";
 import { showChat } from "./store/chats.ts";
@@ -190,6 +190,7 @@ function AppInner() {
           hostId: cfg.hostId,
           clientKind: cfg.clientKind,
           locale,
+          ...(window.adeptDesktop?.nextHost ? { nextHost } : {}),
         });
         clientRef.current = client;
 
@@ -201,6 +202,7 @@ function AppInner() {
             hostOrder.connectionLost();
             composer.hostLost();
           }
+          if (st === "hostStarting") registry.hostEnded();
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
@@ -376,6 +378,7 @@ function AppInner() {
             connection={connection}
             connectionError={connectionError}
             dismissNarrowHint={sidePanels.dismissHint}
+            onStartHost={() => void clientRef.current?.startHost()}
           />
 
           <DeskProvider

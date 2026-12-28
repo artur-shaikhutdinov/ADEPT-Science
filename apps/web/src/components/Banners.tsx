@@ -15,10 +15,18 @@ type Props = {
   connection: ConnectionState;
   connectionError: string;
   dismissNarrowHint: () => void;
+  onStartHost: () => void;
 };
 
 /** Everything that the window says above the workspace. */
-export function Banners({ locale, activeProjectId, connection, connectionError, dismissNarrowHint }: Props) {
+export function Banners({
+  locale,
+  activeProjectId,
+  connection,
+  connectionError,
+  dismissNarrowHint,
+  onStartHost,
+}: Props) {
   const t = useTranslate(locale);
   const { alert, notice } = useBanners();
   const { restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
@@ -48,7 +56,20 @@ export function Banners({ locale, activeProjectId, connection, connectionError, 
           {t("status.foreignHost")}
         </div>
       )}
-      {connectionError && (
+      {connection === "hostStarting" && (
+        <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="host-starting">
+          {t("status.hostStarting")}
+        </div>
+      )}
+      {connection === "hostFailed" && (
+        <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }} data-testid="host-failed">
+          <span>{t("status.hostFailed", { reason: connectionError })}</span>
+          <button type="button" onClick={onStartHost} data-testid="host-start">
+            {t("status.startHost")}
+          </button>
+        </div>
+      )}
+      {connectionError && connection !== "hostFailed" && (
         <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }}>
           {t("status.reconnecting")} · {connectionError}
         </div>

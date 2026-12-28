@@ -68,6 +68,12 @@ export class ThreadSessionRegistry {
     return this.sessionByKey.delete(key);
   }
 
+  /** The host has ended, and its sessions with it. The next message of a chat takes them up in the next host. */
+  hostEnded(): void {
+    this.sessionByKey.clear();
+    this.unaware.clear();
+  }
+
   hasSessions(projectId: string, threadId: string): boolean {
     const prefix = `${projectId}::${threadId}::`;
     return [...this.sessionByKey.keys()].some(k => k.startsWith(prefix));

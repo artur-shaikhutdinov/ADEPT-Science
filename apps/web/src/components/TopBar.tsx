@@ -27,12 +27,12 @@ export function TopBar(props: Props) {
   const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
   const mod = isMac ? "⌘" : "Ctrl+";
 
-  const statusPillClass =
-    props.connection === "connected" ? "ok" : props.connection === "reconnecting" ? "warn" : "danger";
+  const reconnecting = props.connection === "reconnecting" || props.connection === "hostStarting";
+  const statusPillClass = props.connection === "connected" ? "ok" : reconnecting ? "warn" : "danger";
   const statusLabel =
     props.connection === "connected"
       ? t("status.connected")
-      : props.connection === "reconnecting"
+      : reconnecting
         ? t("status.reconnecting")
         : props.connection === "connecting"
           ? t("status.connecting")

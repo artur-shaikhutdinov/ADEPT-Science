@@ -1429,7 +1429,7 @@ export function SettingsView(props: Props) {
                       <span>
                         {props.connection === "connected"
                           ? t("status.connected")
-                          : props.connection === "reconnecting"
+                          : props.connection === "reconnecting" || props.connection === "hostStarting"
                             ? t("status.reconnecting")
                             : t("status.disconnected")}
                       </span>

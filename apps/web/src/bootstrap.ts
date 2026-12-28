@@ -23,6 +23,8 @@ declare global {
   interface Window {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
+      /** Starts a host in place of one that has failed. Use `nextHost()`. */
+      nextHost?: (failedHostId: string, byUser: boolean) => Promise<DesktopAnswer<void>>;
       pickProject: () => Promise<string | null>;
       /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */
       library?: <A extends LibraryAction>(
@@ -62,6 +64,13 @@ declare global {
     };
     frameComplete?: boolean;
   }
+}
+
+/** Starts a host in place of one that has failed, and returns where it is. Only the desktop app can do that. */
+export async function nextHost(failedHostId: string, byUser: boolean): Promise<BootstrapConfig> {
+  const answer = await window.adeptDesktop!.nextHost!(failedHostId, byUser);
+  if (!answer.ok) throw new Error(answer.failure.message);
+  return await window.adeptDesktop!.bootstrap();
 }
 
 const SESSION_KEY = "adept.web.bootstrap.v1";

@@ -34,6 +34,7 @@ import {
   PRODUCT_NAME,
 } from "./approval-notice.ts";
 import { answerOf } from "./desktop-answer.ts";
+import { HostConnection } from "./host-connection.ts";
 import { hostFailureText } from "./host-failure.ts";
 import { portableShortcut } from "./portable-shortcut.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
@@ -108,7 +109,8 @@ async function withLocalHostIpc<T>(fn: (client: HostClient) => Promise<T>): Prom
 }
 
 let win: BrowserWindow | null = null;
-let bootstrapPromise: Promise<{
+
+type HostBootstrap = {
   wsUrl: string;
   token: string;
   hostId?: string;
@@ -116,9 +118,12 @@ let bootstrapPromise: Promise<{
   clientKind: "desktop";
   platform: string;
   probeMode?: string;
-}> | null = null;
+};
 
-async function resolveHostBootstrap() {
+/** The page of the window can connect only to this port, see `appProtocolResponse()`. */
+let pagePort = 0;
+
+async function resolveHostBootstrap(last?: HostBootstrap): Promise<HostBootstrap> {
   if (process.env.ADEPT_WS_URL && process.env.ADEPT_HOST_TOKEN) {
     return {
       wsUrl: process.env.ADEPT_WS_URL,
@@ -129,7 +134,7 @@ async function resolveHostBootstrap() {
       ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
     };
   }
-  const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR);
+  const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR, undefined, undefined, last && wsPortOf(last.wsUrl));
   resolvedHostDir = hostDir;
   const info = readHostConnectionInfo(hostDir);
   return {
@@ -143,10 +148,26 @@ async function resolveHostBootstrap() {
   };
 }
 
+const hostConnection = new HostConnection(resolveHostBootstrap);
+
 ipcMain.handle("desktop:bootstrap", async event => {
   assertTrustedSender(event, "bootstrap");
-  bootstrapPromise ??= resolveHostBootstrap();
-  return await bootstrapPromise;
+  return await hostConnection.current();
+});
+
+/** Only starts the host. The window gets its address and token as at the start, from `desktop:bootstrap`. */
+ipcMain.handle("desktop:next-host", async (event, failedHostId: unknown, byUser: unknown) => {
+  assertTrustedSender(event, "next host");
+  return await answerOf(async () => {
+    await hostConnection.next(String(failedHostId), byUser === true);
+    const port = wsPortOf((await hostConnection.current()).wsUrl);
+    if (port === pagePort) return;
+    // Another program has the port, or another client has started the host. The page has to be loaded for the new one.
+    pagePort = port;
+    win?.webContents.reload();
+    // The page that has asked goes away. It gets no answer, so it does not try a port that it cannot reach.
+    await new Promise(() => {});
+  });
 });
 
 let savingFigure = false;
@@ -475,15 +496,14 @@ app
     if (process.platform !== "darwin") {
       Menu.setApplicationMenu(null);
     }
-    bootstrapPromise = resolveHostBootstrap();
-    const boot = await bootstrapPromise.catch(error => {
+    const boot = await hostConnection.current().catch(error => {
       // Who started the app with a click sees neither the console nor the exit code.
       const { title, content } = hostFailureText(error, resolveHostDir());
       dialog.showErrorBox(title, content);
       throw error;
     });
-    const wsPort = wsPortOf(boot.wsUrl);
-    protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, wsPort));
+    pagePort = wsPortOf(boot.wsUrl);
+    protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, pagePort));
     const migration = await migrateLegacyStorage(webRoot, app.getPath("userData"));
     if (migration.error) {
       console.error("Storage migration from file:// failed, retrying next start:", migration.error);
