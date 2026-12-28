@@ -345,7 +345,7 @@ test("a recent project is selected if it is open, and else opened again without 
   const { projects, log, held, waiting, release } = theWindow();
   const recent = (more: object) => ({ available: true, projectId: "A", root: "A", ...more }) as HostRecentProject;
   await projects.openRecent(recent({ available: false }));
-  assert.deepEqual(log, []);
+  assert.deepEqual([...log], []);
   await projects.openRecent(recent({ isOpen: true }));
   assert.ok(!log.some(l => l.startsWith("host.projects.open")));
   held.add("host.projects.open");

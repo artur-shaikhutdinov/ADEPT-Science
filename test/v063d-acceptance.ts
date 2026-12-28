@@ -11,10 +11,10 @@ let failed = true;
 try {
   const sample = await hostCall(host, "host.sample.open", { kind: "gallery" });
   const id = sample.projectId;
-  const rpc = (m, p = {}) => hostCall(host, m, p, id);
+  const rpc = (m: any, p = {}) => hostCall(host, m, p, id);
   const { items } = await rpc("graph.artifacts.list");
-  assert.equal(new Set(items.map(a => a.kind)).size, 7);
-  const at = name => items.find(a => a.attemptId === name);
+  assert.equal(new Set(items.map((a: any) => a.kind)).size, 7);
+  const at = (name: any) => items.find((a: any) => a.attemptId === name);
   for (const [a, b, query] of [
     ["GUM1", "GUM2", null],
     ["TABLE1", "TABLE2", { keys: [["id", "id"]] }],
@@ -33,7 +33,7 @@ try {
     /distinct resources/,
   );
   const mixed = { seriesId: "x", x: "time", y: "x", confirmAxes: true };
-  const figure = items.find(a => a.attemptId === "FIG1" && a.kind === "figure");
+  const figure = items.find((a: any) => a.attemptId === "FIG1" && a.kind === "figure");
   for (const refs of [
     [figure, at("TABLE1")],
     [at("TABLE1"), figure],
@@ -56,9 +56,9 @@ try {
     kind: "oscillator",
   });
   const remote = (await hostCall(host, "graph.artifacts.list", { attemptId: "R2" }, other.projectId)).items.find(
-    x => x.kind === "quantity",
+    (x: any) => x.kind === "quantity",
   );
-  const pair = [remote, items.find(a => a.attemptId === "FIG1" && a.kind === "quantity")];
+  const pair = [remote, items.find((a: any) => a.attemptId === "FIG1" && a.kind === "quantity")];
   const cross = await rpc("graph.compare.v2", { refs: pair });
   assert(Math.abs(cross.quantity.delta - (2 - (2 * Math.PI) / 3)) < 1e-8);
   await assert.rejects(
@@ -84,10 +84,10 @@ try {
       );
       assert(wave);
       assert.deepEqual(
-        tutorials.map(t => t.action),
+        tutorials.map((t: any) => t.action),
         ["btn-open-sample-project", "open-gallery", "open-manuscript"],
       );
-      assert(tutorials.every(t => t.overflow <= 1 && t.textWidth >= t.width - 40));
+      assert(tutorials.every((t: any) => t.overflow <= 1 && t.textWidth >= t.width - 40));
     }
     await win.run("click", "open-center-LEAN1");
     await win.state(s => s.desk?.includes("identity"), "direct proof");

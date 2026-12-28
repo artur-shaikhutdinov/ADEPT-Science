@@ -554,7 +554,7 @@ function seedTwoBindings(project: Project) {
     attempt: { attemptId: "M1", inputRevision: target, source, environment },
     sourceDigest: source,
     environmentDigest: environment,
-    execution: { ...like.execution, sourceDigest: source, environmentDigest: environment },
+    execution: { ...like.execution!, sourceDigest: source, environmentDigest: environment },
     reproducibility: { ...like.reproducibility, environmentDigest: environment },
   });
 }

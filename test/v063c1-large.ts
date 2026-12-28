@@ -40,7 +40,7 @@ try {
   }
   assert.equal(fs.statSync(file).size, size * 1024 ** 3);
 
-  let win,
+  let win: Awaited<ReturnType<typeof desktop>> | undefined,
     baseline = 0,
     peak = 0;
   async function start() {
@@ -52,21 +52,21 @@ try {
       wsUrl: info.wsUrl,
       token: info.token,
     });
-    await win.state(s => s.cards >= 4, "sample");
-    baseline = (await win.run("rendererMemory")).kib;
+    await win!.state(s => s.cards >= 4, "sample");
+    baseline = (await win!.run("rendererMemory")).kib;
   }
   async function stop() {
     await win?.close();
-    win = null;
+    win = undefined;
     await hostCall(hostDir, "host.shutdown");
     await pause(1500);
   }
-  const wait = async (name, pred) => {
+  const wait = async (name: any, pred: any) => {
     const t = Date.now();
     let q;
     for (let i = 0; i < 540; i++) {
-      q = await win.run("read");
-      if (i % 5 === 0 || pred(q)) peak = Math.max(peak, (await win.run("rendererMemory")).kib - baseline);
+      q = await win!.run("read");
+      if (i % 5 === 0 || pred(q)) peak = Math.max(peak, (await win!.run("rendererMemory")).kib - baseline);
       if (pred(q)) {
         console.log(name, Date.now() - t, q.rowStart, q.cards);
         return q;
@@ -77,40 +77,40 @@ try {
     }
     throw Error("Timeout " + name + q.scienceShort);
   };
-  const click = async label => {
-    await win.run("sci", label);
+  const click = async (label: any) => {
+    await win!.run("sci", label);
     await pause(350);
   };
   await start();
   try {
-    let s = await win.run("read");
+    let s = await win!.run("read");
     if (!s.datasets?.includes(label)) {
       for (const k of ["＋ Import", "Choose file", "Next", "Next", "Import"]) await click(k);
-      await wait("index", s => Number(s.rowStart) > 0);
+      await wait("index", (s: any) => Number(s.rowStart) > 0);
       await stop();
       await start();
     }
-    await wait("list", s => s.datasets?.includes(label));
-    await win.run("chooseQA", label);
-    await wait("reopen", s => Number(s.rowStart) > 0);
-    await win.run("jumpQA", 0.75);
-    await wait("virtual", s => Number(s.rowStart) > size * 500000);
+    await wait("list", (s: any) => s.datasets?.includes(label));
+    await win!.run("chooseQA", label);
+    await wait("reopen", (s: any) => Number(s.rowStart) > 0);
+    await win!.run("jumpQA", 0.75);
+    await wait("virtual", (s: any) => Number(s.rowStart) > size * 500000);
     await click("Statistics");
-    await wait("stats", s => s.qaStats);
+    await wait("stats", (s: any) => s.qaStats);
     await click("Plot");
-    await wait("plot", s => s.charts > 0);
-    if ((await win.run("read")).cards === 4) {
+    await wait("plot", (s: any) => s.charts > 0);
+    if ((await win!.run("read")).cards === 4) {
       await click("Run calibration");
       await click("Preview selection");
-      await wait("preview", s => s.scienceShort?.includes("Run fit"));
+      await wait("preview", (s: any) => s.scienceShort?.includes("Run fit"));
       await click("Run fit");
       const startCancel = Date.now();
       await click("… Cancel");
-      await wait("cancelled", s => !s.busySci);
+      await wait("cancelled", (s: any) => !s.busySci);
       assert.ok(Date.now() - startCancel <= 2000);
-      assert.equal((await win.run("read")).cards, 4);
+      assert.equal((await win!.run("read")).cards, 4);
       await click("Run fit");
-      await wait("fit", s => s.cards === 5);
+      await wait("fit", (s: any) => s.cards === 5);
     }
   } finally {
     await stop();
@@ -118,7 +118,7 @@ try {
   console.log("renderer peak delta KiB (sampled)", peak);
   const p = new Project(root);
   try {
-    const id = [...p.results.keys()].find(k => k.startsWith("CAL-"));
+    const id = [...p.results.keys()].find(k => k.startsWith("CAL-"))!;
     const result = p.results.get(id)!;
     const art: any = result.artifacts.find(a => a.artifactId === "observations");
     console.log("observations", art.rowCount, art.blocks?.length);

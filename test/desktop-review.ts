@@ -459,7 +459,7 @@ try {
     assert.equal(s.confirmEnabled, false, "a reason is required");
     await screen().run("sendKey", "Escape");
     await screen().state(s => !s.decisionConfirm && s.focused === "review-withdraw-R3", "back on the button");
-    assert.deepEqual(sent, []);
+    assert.deepEqual([...sent], []);
 
     // The request never arrives. After a restart of the window it is offered again, and is the same one.
     await screen().run("click", "review-withdraw-R3");

@@ -1,11 +1,11 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Project } from "../packages/storage/src/index.ts";
 import { dataRpc, sampleCalibration, rerunCalibration, moveSnapshot } from "../apps/server/src/data.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-function fixture(t) {
+function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-test-"));
   const root = path.join(dir, "project");
   const p = new Project(root);

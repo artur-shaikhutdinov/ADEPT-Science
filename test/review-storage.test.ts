@@ -42,7 +42,7 @@ test("review compares the observed binding and target independently of unrelated
     const archive = path.join(root, "portable.json");
     p.archive(archive);
     const data = JSON.parse(fs.readFileSync(archive, "utf8"));
-    const legacy = data.events.map(({ type, data, requestId, seq, fingerprint }) => ({
+    const legacy = data.events.map(({ type, data, requestId, seq, fingerprint }: any) => ({
       schema: 1,
       type,
       data,
@@ -57,7 +57,7 @@ test("review compares the observed binding and target independently of unrelated
     try {
       assert.deepEqual(
         old.events.map(e => e.requestId),
-        legacy.map(e => e.requestId),
+        legacy.map((e: any) => e.requestId),
       );
       const receipt = old.review({ ...cmd, projectId: old.projectId });
       assert.equal(receipt.seq, 5);

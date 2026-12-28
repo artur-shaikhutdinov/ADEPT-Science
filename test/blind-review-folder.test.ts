@@ -296,7 +296,7 @@ test("sweepAgentFolders deletes only the old folders of agents", async t => {
   if (process.getuid) {
     // Of another user.
     const mine = process.getuid();
-    const uid = t.mock.method(process, "getuid", () => mine + 1);
+    const uid = t.mock.method(process as { getuid: () => number }, "getuid", () => mine + 1);
     await sweepAgentFolders(now + 25 * hour);
     uid.mock.restore();
     assert.deepEqual(files(), all);

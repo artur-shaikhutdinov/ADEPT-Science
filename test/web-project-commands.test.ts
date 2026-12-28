@@ -35,7 +35,7 @@ test("what is typed goes only to the terminal of the open project, and not while
     await sendToTerminal(client, projectId, terminalId, "x");
     await resizeTerminal(client, projectId, terminalId, { cols: 1, rows: 1 });
   }
-  assert.deepEqual(sent, []);
+  assert.deepEqual([...sent], []);
   void sendToTerminal(client, "A", "a", "x");
   void resizeTerminal(client, "A", "a", { cols: 80, rows: 24 });
   assert.deepEqual(

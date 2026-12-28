@@ -39,22 +39,22 @@ try {
   const { client } = await HostClient.connect({ hostDir: host, transport: "ipc", clientKind: "test" });
   try {
     const { items } = await hostCall(host, "graph.artifacts.list", {}, id);
-    const refs = ["TABLE1", "TABLE2"].map(name => items.find(item => item.attemptId === name));
-    const query = { keys: [["id", "id"]] };
+    const refs = ["TABLE1", "TABLE2"].map(name => items.find((item: any) => item.attemptId === name)) as [any, any];
+    const query = { keys: [["id", "id"] as [string, string]] };
     const create = () =>
       client.request("comparison.snapshot.create", { refs, query }, { projectId: id, requestId: "comparison-e2e" });
     const snapshot = await create();
-    assert.equal(snapshot.report.table.counts.changedRows, 1);
-    assert.equal("token" in snapshot.report.table, false);
+    assert.equal(snapshot.report.table!.counts.changedRows, 1);
+    assert.equal("token" in snapshot.report.table!, false);
     assert.equal((await create()).snapshotId, snapshot.snapshotId);
     const { snapshotId } = snapshot;
     assert.equal((await hostCall(host, "comparison.snapshot.verify", { snapshotId }, id)).integrity, "verified");
     const checked = await hostCall(host, "comparison.snapshot.sources", { snapshotId }, id);
     assert.deepEqual(
-      checked.sides.map(side => side.state),
+      checked.sides.map((side: any) => side.state),
       ["candidate_pending", "candidate_pending"],
     );
-    assert.ok(checked.sides.every(side => !side.ref));
+    assert.ok(checked.sides.every((side: any) => !side.ref));
     const manuscriptId = "snapshot-test";
     await client.request(
       "manuscript.document.create",
@@ -64,7 +64,7 @@ try {
     const view = await hostCall(host, "manuscript.document.get", { manuscriptId }, id);
     assert.match(view.rendered, /Historical A.B snapshot/);
     assert.equal(view.allowed, false);
-    assert.ok(view.issues.some(i => i.code === "UNACCEPTED_RESULT"));
+    assert.ok(view.issues.some((i: any) => i.code === "UNACCEPTED_RESULT"));
     const src = path.join(dir, "comparison-transfer"),
       dest = path.join(dir, "comparison-copy");
     await hostCall(host, "project.exportDirectory", { dest: src }, id);
@@ -125,17 +125,17 @@ try {
   const affected = impact.affected.map((s: { id: string }) => s.id);
   assert.ok(affected.includes("artifact:R1:period"));
   assert.equal(affected.filter((id: string) => id.startsWith("paper:manuscript_fragment:")).length, 1);
-  const affectedPaper = impact.affected.find(s => s.id.startsWith("paper:manuscript_fragment:"));
-  assert.deepEqual([affectedPaper.parent, ...affectedPaper.additional.map(e => e.parent)].sort(), [
+  const affectedPaper = impact.affected.find((s: any) => s.id.startsWith("paper:manuscript_fragment:"));
+  assert.deepEqual([affectedPaper.parent, ...affectedPaper.additional.map((e: any) => e.parent)].sort(), [
     "artifact:R1:period",
     "artifact:R1:trajectory",
     "artifact:R1:trajectory_samples",
   ]);
   assert.ok(!affected.some((id: string) => id.includes("CAL1")));
   assert.equal(doc.bindings.length, 3);
-  assert.ok(doc.issues.some(x => x.code === "UNREAD_SOURCE"));
+  assert.ok(doc.issues.some((x: any) => x.code === "UNREAD_SOURCE"));
   assert.equal((await hostCall(host, "host.sample.open", { kind: "manuscript" })).projectId, lab.projectId);
-  const rpc = (m, p = {}) => hostCall(host, m, p, id);
+  const rpc = (m: any, p = {}) => hostCall(host, m, p, id);
   const info = readHostConnectionInfo(host)!;
   const lockedPdf = path.join(dir, "locked.pdf");
   fs.writeFileSync(lockedPdf, pdfFixture(true));
@@ -169,8 +169,8 @@ try {
     await win.state(s => s.paperEditor?.includes("rev 2"), "save");
     const list = await rpc("manuscript.document.list");
     assert.equal(list.length, 2);
-    assert.equal(list.find(d => d.manuscriptId === "snapshot-test")?.revision, 1);
-    assert.equal(list.find(d => d.manuscriptId !== "snapshot-test")?.revision, 2);
+    assert.equal(list.find((d: any) => d.manuscriptId === "snapshot-test")?.revision, 1);
+    assert.equal(list.find((d: any) => d.manuscriptId !== "snapshot-test")?.revision, 2);
     console.log("PASS editor open, save and host readback");
     // One attachment button: the library has no other source yet.
     await win.run("click", "paper-attachments");
@@ -181,7 +181,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal((await win.state(s => s.pdfError, "protected PDF")).pdfError, "Password-protected PDF");
     console.log("PASS password-protected PDF names the reason");
-    const target = list.find(d => d.manuscriptId !== "snapshot-test");
+    const target = list.find((d: any) => d.manuscriptId !== "snapshot-test");
     const manuscriptId = target.manuscriptId;
     const base = await rpc("manuscript.document.get", { manuscriptId });
     const draft = await rpc("manuscript.draft.get", { manuscriptId });
@@ -363,7 +363,7 @@ try {
     inboxClient.onStream(subscription.streamId, ev => {
       tasks = groups((ev.payload as { items: InboxItem[] }).items);
     });
-    const expectTasks = async (...expected) => {
+    const expectTasks = async (...expected: string[]) => {
       const deadline = Date.now() + 1000;
       while (JSON.stringify(tasks) !== JSON.stringify(expected) && Date.now() < deadline)
         await new Promise(resolve => setTimeout(resolve, 20));
@@ -393,7 +393,7 @@ try {
     await editor.state(s => s.paperBindings.includes("candidate_pending"), "pending R2");
     const r2 = await labCall("graph.evidence.get", { attemptId: "R2" });
     assert.equal(r2.manifest.attempt.inputRevision, target);
-    assert.ok(r2.verifications.every(v => v.passed));
+    assert.ok(r2.verifications.every((v: any) => v.passed));
     await assert.rejects(command("proposeUpdate", { key: "period" }));
     await editor.run("click", "lab-review");
     await editor.state(s => s.canAccept, "review R2");
@@ -414,7 +414,7 @@ try {
     await expectTasks();
     console.log("PASS live manuscript inbox stale, replacement, proposal and resolution");
     const updated = await read();
-    assert.ok(updated.allowed && updated.bindings.every(b => b.attemptId === "R2"));
+    assert.ok(updated.allowed && updated.bindings.every((b: any) => b.attemptId === "R2"));
     const second = await command("export", { dest: out2, includePdf });
     if (includePdf) {
       assert.match(first.hashes["manuscript.pdf"], /^[a-f0-9]{64}$/);

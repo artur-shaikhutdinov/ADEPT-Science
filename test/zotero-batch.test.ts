@@ -96,7 +96,7 @@ test("Lost acknowledgement stops a Zotero batch and retains its receipt ID, canc
     item => completed.push(item),
     controller.signal,
   );
-  assert.deepEqual(pending, ["0"]);
+  assert.deepEqual([...pending], ["0"]);
   assert.equal(completed.length, 1);
   assert.equal(completed[0].uncertain, true);
   await applyBatch(

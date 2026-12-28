@@ -78,12 +78,15 @@ test("BibTeX, stable source ID, explicit reading and citation update [US-021][US
   const exported = call("citation.exportBibTeX", {});
   const imported = call("citation.import.preview", { text: exported });
   assert.equal(imported.length, 2);
-  assert.equal(imported.find(r => r.citeKey === "other").journal, "Measurements");
-  assert.equal(imported.find(r => r.citeKey === "other").arxiv, "2401.01234");
-  const extra = imported.find(r => r.citeKey === "other");
+  assert.equal(imported.find((r: any) => r.citeKey === "other").journal, "Measurements");
+  assert.equal(imported.find((r: any) => r.citeKey === "other").arxiv, "2401.01234");
+  const extra = imported.find((r: any) => r.citeKey === "other");
   call("citation.update", { citationId: "other", expectedRevision: 1, source: extra });
   const second = call("citation.exportBibTeX", {});
-  assert.equal(call("citation.import.preview", { text: second }).find(r => r.citeKey === "other").arxiv, extra.arxiv);
+  assert.equal(
+    call("citation.import.preview", { text: second }).find((r: any) => r.citeKey === "other").arxiv,
+    extra.arxiv,
+  );
   p.verify();
 });
 

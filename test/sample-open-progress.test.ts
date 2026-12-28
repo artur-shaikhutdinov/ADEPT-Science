@@ -118,7 +118,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       offElsewhere();
 
       assert.equal(opened.alreadyInitialized, false);
-      assert.equal(opened.summary.attempts.length, 4);
+      assert.equal(opened.summary!.attempts.length, 4);
       assert.deepEqual(stages(ca.frames), OSCILLATOR_STAGES);
       for (const f of ca.frames) {
         assert.equal(f.topic, SAMPLE_PROGRESS_TOPIC);
@@ -130,7 +130,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       // preparing and R1 may share the starting length (a fresh project has no events before R1).
       assert.ok(seq[0] <= seq[1], `sequence ${seq.join(",")} starts in order`);
       for (let i = 2; i < seq.length; i++) assert.ok(seq[i] > seq[i - 1], `sequence ${seq.join(",")} increases`);
-      assert.ok(seq[seq.length - 1] <= opened.sequence);
+      assert.ok(seq[seq.length - 1] <= opened.sequence!);
 
       // The joiner gets the frame that was current when it joined (with its real sequence), then every later one.
       assert.ok(cb.frames.length >= 1, "the joiner sees at least the current stage");
@@ -138,7 +138,7 @@ test("UX-01: oscillator open streams its stages to the caller only, a joiner get
       assert.ok(start >= 3, "joined at R2 or CAL1: " + stages(cb.frames).join(", "));
       assert.deepEqual(payloads(cb.frames), payloads(ca.frames).slice(start));
       assert.equal(second.projectId, opened.projectId);
-      assert.equal(second.summary.attempts.length, 4, "the joiner is not handed a partial summary");
+      assert.equal(second.summary!.attempts.length, 4, "the joiner is not handed a partial summary");
       // Only the callers that asked hear anything: the other connection gets its own frames, never the first caller's.
       assert.deepEqual(
         elsewhere.map(f => f.streamId),

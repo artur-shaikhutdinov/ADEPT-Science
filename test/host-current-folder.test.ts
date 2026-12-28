@@ -75,7 +75,7 @@ async function daemonIn(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   t.after(() => client.close());
   const { projectId } = await client.request("host.projects.open", { root });
   const call: Client["call"] = (method, params = {}): Promise<RpcResult> =>
-    client.request(method, params as Record<string, unknown>, { projectId });
+    client.requestByName(method, params as Record<string, unknown>, { projectId });
   const ran = () => fs.readdirSync(folder).filter(name => name.endsWith(".ran"));
   /** What a new terminal of the user prints for `command`, up to the line END. */
   const terminal = async (command: string) => {

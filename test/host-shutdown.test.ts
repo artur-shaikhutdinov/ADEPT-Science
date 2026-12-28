@@ -297,9 +297,13 @@ function readAttempt(root: string, attemptId: string) {
 function ignoreSignals() {
   const sent: [string, boolean][] = [];
   type Target = { terminateTree: (run: { attemptId: string }, force?: boolean) => void };
-  const stub = mock.method(ScriptSupervisor.prototype as unknown as Target, "terminateTree", (run, force = false) => {
-    sent.push([run.attemptId, force]);
-  });
+  const stub = mock.method(
+    ScriptSupervisor.prototype as unknown as Target,
+    "terminateTree",
+    (run: { attemptId: string }, force = false) => {
+      sent.push([run.attemptId, force]);
+    },
+  );
   return { sent, restore: () => stub.mock.restore() };
 }
 
@@ -359,7 +363,7 @@ test("runs that do not end hold close() for one limit, and the next host marks t
   const roots = ["A", "B"].map(name => path.join(base, name));
   const server = new HostServer(hostDir);
   let signals: ReturnType<typeof ignoreSignals> | undefined;
-  const runs = [];
+  const runs: Awaited<ReturnType<typeof startSleepingRun>>[] = [];
   try {
     await server.listen();
     for (const root of roots) runs.push(await startSleepingRun(server, root, "run-" + path.basename(root)));

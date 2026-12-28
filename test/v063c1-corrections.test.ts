@@ -1,11 +1,11 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Project } from "../packages/storage/src/index.ts";
 import { dataRpc, recoverDataStaging } from "../apps/server/src/data.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-function fixture(t) {
+function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-test-"));
   const root = path.join(dir, "project");
   const p = new Project(root);
@@ -61,7 +61,7 @@ test("cancel import and calibration, round-trip block references and reject dama
   const art: any = p.results.get(attemptId)!.artifacts.find(a => a.artifactId === "observations");
   assert.ok(art.blocks.length > 1);
   assert.equal(
-    art.blocks.reduce((n, b) => n + b.rows, 0),
+    art.blocks.reduce((n: any, b: any) => n + b.rows, 0),
     70000,
   );
   const ref = { attemptId, artifactId: art.artifactId, digest: art.digest };
@@ -108,7 +108,7 @@ test("spatial sample preserves separated gaps and nearest chooses by both coordi
   const q = { source, x: "c0", y: "c1", original: true };
   const { rows } = await call("plot.query", q);
   assert.deepEqual(
-    rows.filter(r => r[2] == null).map(r => r[0]),
+    rows.filter((r: any) => r[2] == null).map((r: any) => r[0]),
     [2, 5],
   );
   const nearest = await call("plot.nearest", { ...q, at: 3, nearY: 10003, spanX: 50, spanY: 11000 });

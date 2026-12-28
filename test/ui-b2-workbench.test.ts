@@ -56,8 +56,8 @@ test("PR-B2 P1: Strict ACP model provenance (reject-me, mismatch-me, unconfirmed
         profileCredentialGrants: {
           "acp:mock-prov": {
             envRefs: ["ADEPT_TEST_SECRET_KEY"],
-            executableDigest: credentialGrant?.executableDigest,
-            argumentsDigest: credentialGrant?.argumentsDigest,
+            executableDigest: credentialGrant!.executableDigest,
+            argumentsDigest: credentialGrant!.argumentsDigest,
             grantedAt: new Date().toISOString(),
           },
         },

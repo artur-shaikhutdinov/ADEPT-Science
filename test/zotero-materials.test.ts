@@ -64,7 +64,7 @@ test("Zotero selected notes and highlights survive transfer without reading appr
   const apply = (plan: any) => rpc("sync.apply", { planId: plan.planId });
   const list = await rpc("material.list", { connection, parent: "ITEMTEST", kind: "note" });
   assert.deepEqual(
-    list.items.map(i => i.key),
+    list.items.map((i: any) => i.key),
     ["NOTETEST"],
   );
   const base = { connection, citationId, direction: "import", server: list.server };
