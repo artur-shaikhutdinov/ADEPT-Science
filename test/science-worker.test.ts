@@ -224,6 +224,48 @@ test("numericCompare: an empty list is refused, and the worker is not asked", as
   assert.equal((await worker.numericCompare({ left: [0], right: 0 })).passed, true);
 });
 
+test("units audit: it passes only if it has checked something, and an agent can see the difference", async () => {
+  const worker = new ScienceWorkerClient();
+  const audits = [
+    ["", "nothing_to_check", 0],
+    ["# only a comment\n", "nothing_to_check", 0],
+    ["x = 1\ny = x + 2\n", "nothing_to_check", 0],
+    // A quantity with a unit, but no operation of which the audit could judge both sides.
+    ["length_m = 2.0\n", "nothing_to_check", 0],
+    ["a = length_m + 3\nb = length_m - offset\n", "nothing_to_check", 0],
+    // Pint has units, and the audit does not read them.
+    ["import pint\nu = pint.UnitRegistry()\nx = 2 * u.meter + 3 * u.second\n", "nothing_to_check", 0],
+    ["a = length_m + width_m\n", "passed", 1],
+    ["area = length_m * width_m\nv = length_m / t\nz = a + b\n", "passed", 2],
+    ["a = length_m + time_s\n", "failed", 1],
+    ["import math\na = math.exp(length_m)\n", "failed", 1],
+    ["a = temp_c * 2\n", "failed", 1],
+    ["a = (", "failed", 0],
+  ] as const;
+  const found = await Promise.all(audits.map(([source]) => worker.auditUnits({ source })));
+  for (const [i, [source, status, checkedOperations]] of audits.entries()) {
+    assert.deepEqual(
+      [found[i].status, found[i].checkedOperations, found[i].passed],
+      [status, checkedOperations, status === "passed"],
+      source,
+    );
+    assert.equal(found[i].errorCount > 0, status === "failed", source);
+  }
+
+  const client = new Client({ name: "test", version: "0" });
+  const [here, there] = InMemoryTransport.createLinkedPair();
+  await Promise.all([createScienceMcpServer(worker).connect(there), client.connect(here)]);
+  try {
+    const tool = (await client.listTools()).tools.find(({ name }) => name === "adept_metrology_audit_units");
+    assert.match(tool?.description ?? "", /nothing_to_check is not a pass/);
+    const answer = await client.callTool({ name: "adept_metrology_audit_units", arguments: { source: "" } });
+    const { passed, status } = JSON.parse((answer.content as { text: string }[])[0].text);
+    assert.deepEqual([passed, status], [false, "nothing_to_check"]);
+  } finally {
+    await client.close();
+  }
+});
+
 test("runOscillatorWorkflow is idempotent on legacy V-05 journals without Request identity conflict for R1/target", async t => {
   const fs = await import("node:fs");
   const os = await import("node:os");

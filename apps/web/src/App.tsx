@@ -1,7 +1,7 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
+import { nextHost, resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { useAgents } from "./store/agents.ts";
 import { setAlert } from "./store/banners.ts";
 import { showChat } from "./store/chats.ts";
@@ -12,7 +12,8 @@ import { loadProjectList, useProjectList } from "./store/projectList.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { WsTransportClient, type ConnectionState } from "./transport/client.ts";
 import { Banners } from "./components/Banners.tsx";
-import { logError } from "./lib/logError.ts";
+import { errorText } from "./lib/errorText.ts";
+import { isConnectionLost, logError } from "./lib/logError.ts";
 import { formatProjectDisplayName } from "./lib/projectDisplay.ts";
 import { DecisionHoldLayer } from "./components/DecisionConfirm.tsx";
 import { SampleProgressAnnounce } from "./components/SampleOpenStatus.tsx";
@@ -190,6 +191,7 @@ function AppInner() {
           hostId: cfg.hostId,
           clientKind: cfg.clientKind,
           locale,
+          ...(window.adeptDesktop?.nextHost ? { nextHost } : {}),
         });
         clientRef.current = client;
 
@@ -201,6 +203,7 @@ function AppInner() {
             hostOrder.connectionLost();
             composer.hostLost();
           }
+          if (st === "hostStarting") registry.hostEnded();
           setConnectionError(st === "connected" ? "" : reason || "");
         });
 
@@ -214,10 +217,10 @@ function AppInner() {
           settings: agents.applyConfig,
           projectChanged: (pid, sequence) => {
             changeProject(pid, { sequence });
-            void commands.refreshResults(pid);
+            void commands.updateResults(pid);
             void decisions.refreshOutbox(pid);
-            void refreshApprovals(pid);
           },
+          approvalsChanged: pid => void refreshApprovals(pid),
           savedChat: (projectId, threadId) => client.request("thread.history", { threadId }, { projectId }),
           settleTurns: chats.settleTurns,
           showText: chats.showTurn,
@@ -249,6 +252,10 @@ function AppInner() {
             agents.loadAgents(client),
             agents.loadKeychain(client).catch(err => logError("The keys were not read", err)),
             agents.loadDiagnostics(client).catch(err => logError("The checks of the agents were not read", err)),
+            client
+              .request("host.info")
+              .then(({ hostDir }) => useAgents.setState({ hostDir }))
+              .catch(err => logError("The folder of the host was not read", err)),
           ]);
           if (!mounted) return;
           if (hostOrder.takesInbox(inboxSub, connection)) setInbox(inboxSub.items);
@@ -273,11 +280,15 @@ function AppInner() {
           }
           if (targetProjectId) {
             await commands.projects.open(targetProjectId);
+            // One may have been decided between the loss of the connection and the new subscription.
+            if (mounted) await refreshApprovals(targetProjectId);
           }
         };
 
         client.onReconnect(() => {
-          void syncAfterConnect();
+          syncAfterConnect().catch(err => {
+            if (!isConnectionLost(err)) setAlert(errorText(t, err), null);
+          });
         });
 
         await client.connect();
@@ -286,7 +297,7 @@ function AppInner() {
       } catch (err) {
         if (!mounted || clientRef.current?.getState() === "foreignHost") return;
         setConnection("reconnecting");
-        setConnectionError((err as Error).message);
+        setConnectionError(errorText(t, err));
       }
     }
 
@@ -376,6 +387,7 @@ function AppInner() {
             connection={connection}
             connectionError={connectionError}
             dismissNarrowHint={sidePanels.dismissHint}
+            onStartHost={() => void clientRef.current?.startHost()}
           />
 
           <DeskProvider

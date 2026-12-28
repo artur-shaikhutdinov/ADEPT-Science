@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import {
   createAsyncGitRunner,
+  isInside,
   type AsyncGitRunner,
   type GitRunnerOptions,
 } from "../../../packages/execution/src/index.ts";
@@ -18,11 +19,6 @@ const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "v
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_LIST_ENTRIES = 500;
 
-function isInsideBase(base: string, candidate: string): boolean {
-  const rel = path.relative(base, candidate);
-  return !rel.startsWith("..") && !path.isAbsolute(rel);
-}
-
 function resolveRealAncestor(target: string): string {
   let cur = target;
   while (!fs.existsSync(cur)) {
@@ -38,11 +34,11 @@ function safeResolveInProject(root: string, relPath = ""): string {
   const base = fs.existsSync(resolvedBase) ? fs.realpathSync(resolvedBase) : resolvedBase;
   const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   const target = cleaned ? path.resolve(base, cleaned) : base;
-  if (!isInsideBase(base, target)) {
+  if (!isInside(base, target)) {
     throw new ServiceError("INVALID_REQUEST", "Path escapes project root: " + relPath);
   }
   const realTarget = fs.existsSync(target) ? fs.realpathSync(target) : resolveRealAncestor(target);
-  if (!isInsideBase(base, realTarget)) {
+  if (!isInside(base, realTarget)) {
     throw new ServiceError("INVALID_REQUEST", "Symlink escapes project root: " + relPath);
   }
   return fs.existsSync(target) ? realTarget : target;
@@ -64,7 +60,7 @@ export function resolveWorkspaceFolder(root: string, dir: string): string {
   } catch {
     throw refused("Folder not found");
   }
-  if (!isInsideBase(base, folder)) throw refused("Folder escapes project root");
+  if (!isInside(base, folder)) throw refused("Folder escapes project root");
   if (!isFolder) throw refused("Not a directory");
   return folder;
 }

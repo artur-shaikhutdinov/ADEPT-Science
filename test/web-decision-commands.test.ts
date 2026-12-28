@@ -19,7 +19,7 @@ const summaryOf = (projectId: string) =>
 beforeEach(async () => {
   openTwoProjects();
   app().setBusy(false);
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
   useDecisions.setState(useDecisions.getInitialState(), true);
   data().change("A", { summary: summaryOf("A"), graph: { projectId: "A" } as never });
 });
@@ -81,16 +81,34 @@ async function until(done: () => boolean) {
 
 test("a rejection needs a reason, and takes the one that was typed for this result", async t => {
   const { host, decisions } = theWindow(t);
-  setReason("R1", "of another one");
+  setReason("A", "R1", "of another one");
   assert.equal(decisions.decide("R2", "Rejected", "x"), false);
   assert.equal(held(), null);
-  setReason("R2", " units ");
+  setReason("A", "R2", " units ");
   assert.equal(decisions.decide("R2", "Rejected", "x"), true);
   decisions.sendNow();
   const { params, ok } = await host.next("review.submit");
   assert.equal(params.reason, "units");
   ok({ ...receipt, decision: "Rejected" });
   await until(() => !app().busy);
+});
+
+test("a reason stays in its project, also for a result with the same ID (#206)", async t => {
+  const { host, decisions } = theWindow(t);
+  setReason("A", "R2", "typed in A");
+  setWithdrawReason("A", "R2", "typed in A too");
+  data().openProject("B");
+  data().change("B", { summary: summaryOf("B"), graph: { projectId: "B" } as never });
+  assert.equal(decisions.decide("R2", "Rejected", "x"), false, "B has no reason yet");
+  setReason("B", "R2", "typed in B");
+  assert.equal(decisions.decide("R2", "Rejected", "x"), true);
+  decisions.sendNow();
+  const { params, meta, ok } = await host.next("review.submit");
+  assert.deepEqual([params.reason, meta.projectId], ["typed in B", "B"]);
+  ok({ ...receipt, decision: "Rejected" });
+  await until(() => !app().busy);
+  const { reasons, withdrawReasons } = useDecisions.getState();
+  assert.deepEqual([reasons.A.R2, withdrawReasons.A.R2, reasons.B.R2], ["typed in A", "typed in A too", ""]);
 });
 
 /** R1 is accepted and published, R3 is rejected. */
@@ -107,10 +125,10 @@ const decided = (projectId: string) => {
 test("a withdrawal is sent at once and once, with its own reason (#110)", async t => {
   const { host, refreshed, decisions } = theWindow(t);
   data().change("A", { summary: decided("A") });
-  setReason("R1", "of a rejection");
+  setReason("A", "R1", "of a rejection");
   assert.equal(decisions.withdraw("R1"), false, "it needs a reason");
-  setWithdrawReason("R1", " wrong solver ");
-  setWithdrawReason("R2", "nothing to withdraw");
+  setWithdrawReason("A", "R1", " wrong solver ");
+  setWithdrawReason("A", "R2", "nothing to withdraw");
   assert.equal(decisions.withdraw("R2"), false);
   assert.equal(decisions.withdraw("R1"), true);
   assert.equal(decisions.withdraw("R1"), false, "it is being sent");
@@ -132,14 +150,14 @@ test("a withdrawal is sent at once and once, with its own reason (#110)", async 
   assert.equal(notice()?.text, text("inspector.withdrawalLine", { candidate: "R1", actor: "me", seq: 8 }));
   assert.deepEqual(refreshed, ["A", "inbox"]);
   const { reasons, withdrawReasons } = useDecisions.getState();
-  assert.deepEqual([reasons.R1, withdrawReasons.R1], ["", ""], "the next decision starts without a reason");
-  assert.equal(withdrawReasons.R2, "nothing to withdraw");
+  assert.deepEqual([reasons.A.R1, withdrawReasons.A.R1], ["", ""], "the next decision starts without a reason");
+  assert.equal(withdrawReasons.A.R2, "nothing to withdraw");
 });
 
 test("nothing is withdrawn during a hold, or while the results are of the project before (#110)", t => {
   const { host, decisions } = theWindow(t);
   data().change("A", { summary: decided("A") });
-  setWithdrawReason("R3", "right file");
+  setWithdrawReason("A", "R3", "right file");
   decisions.decide("R2", "Accepted", "x");
   assert.equal(decisions.withdraw("R3"), false);
   decisions.undo();
@@ -153,7 +171,7 @@ test("nothing is withdrawn during a hold, or while the results are of the projec
 test("a withdrawal whose answer was lost is asked for, in its project (#110)", async t => {
   const { host, decisions } = theWindow(t);
   data().change("A", { summary: decided("A") });
-  setWithdrawReason("R3", "right file");
+  setWithdrawReason("A", "R3", "right file");
   decisions.withdraw("R3");
   const sent = await host.next("review.withdraw");
   data().openProject("B");
@@ -248,7 +266,11 @@ test("a decision that has begun goes on in its project, and says there what beca
   const review = { ...receipt, decision: "Rejected" };
   fail(new ClientRpcError({ version: 1, code: "REVIEW_CONFLICT", message: "too late", details: { review } } as never));
   await until(() => !app().busy);
-  assert.deepEqual(alert(), { projectId: "A", text: `REVIEW_CONFLICT · too late · ${receiptText("Rejected")}` });
+  const conflict = {
+    projectId: "A",
+    text: `decision.notRecorded (REVIEW_CONFLICT · too late) · ${receiptText("Rejected")}`,
+  };
+  assert.deepEqual([alert(), useBanners.getState().waiting], [null, [conflict]]);
   assert.deepEqual(refreshed, []);
 });
 

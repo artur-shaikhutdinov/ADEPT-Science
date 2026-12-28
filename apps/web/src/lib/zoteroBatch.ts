@@ -9,7 +9,7 @@ import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
 import type { LibraryParams, LibraryResult, ZoteroAction } from "./desktopLibrary.ts";
 import type { Params } from "./dispatcher.ts";
-import { errorText } from "./errorText.ts";
+import { ErrorInWords, failureText } from "./errorText.ts";
 
 export type BatchItem = {
   source: ZoteroRecord;
@@ -67,15 +67,18 @@ const STOPS_BATCH: ReadonlySet<FailureCode | undefined> = new Set<FailureCode>([
   "TRANSPORT_ERROR",
 ]);
 
-/** The error with a message in the language of the window, if there is one for it. Its code and details stay. */
+/** The message of an error that `call` has put into the language of the window. */
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** The error with its message in the language of the window. Its code and details stay. */
 export function inWords(t: Translate, e: unknown): unknown {
+  if (!(e instanceof ClientRpcError)) return e;
+  const say = (text?: string) => new ErrorInWords({ ...e.failure, message: failureText(t, e.failure, text) });
   const key = changedRecord(e);
-  if (key) return new ClientRpcError({ ...(e as ClientRpcError).failure, message: t("zotero.recordChanged", { key }) });
+  if (key) return say(t("zotero.recordChanged", { key }));
   const zotero = unreachable(e);
-  if (!zotero) return e;
+  if (!zotero) return say();
   const web = zotero.zotero === "web";
-  const text = zotero.sent ? "zotero.noAnswer" : web ? "zotero.webUnreachable" : "zotero.desktopUnreachable";
-  return new ClientRpcError({ ...(e as ClientRpcError).failure, message: t(text) });
+  return say(t(zotero.sent ? "zotero.noAnswer" : web ? "zotero.webUnreachable" : "zotero.desktopUnreachable"));
 }
 
 // Previews never imply permission to apply, including for non-conflicting rows.
@@ -103,7 +106,7 @@ export async function previewBatch(
       }
       changed({ source, direction, plan });
     } catch (e) {
-      changed({ source, direction, error: errorText(e) });
+      changed({ source, direction, error: messageOf(e) });
     }
   }
 }
@@ -130,7 +133,7 @@ export async function applyBatch(
       // An earlier write of this source can be the one that is open. Then this plan has written nothing.
       const open = nothingWritten(e) ? null : (planToCheck(e) ?? planId);
       if (open !== planId) pending(open);
-      changed({ ...row, decision: false, error: errorText(e), uncertain: open === planId });
+      changed({ ...row, decision: false, error: messageOf(e), uncertain: open === planId });
       if (open || STOPS_BATCH.has(codeOf(e))) break;
     }
   }

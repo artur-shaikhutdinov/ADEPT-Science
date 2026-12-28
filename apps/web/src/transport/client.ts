@@ -1,3 +1,4 @@
+import { WS_HOST_FAILED } from "../../../../packages/contracts/src/browser.ts";
 import type {
   Failure,
   HostInfo,
@@ -9,8 +10,21 @@ import type {
   RpcResultOf,
 } from "../../../../packages/contracts/src/index.ts";
 
-/** `foreignHost`: another program answers at the address of the host. The client has stopped and does not try again. */
-export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected" | "foreignHost";
+/**
+ * `foreignHost`: another program answers at the address of the host. The client has stopped and does not try again.
+ * `hostStarting`: the host has ended after an error, and the desktop app starts the next one. `hostFailed`: that did not
+ * help, and the client waits for `startHost()`.
+ */
+export type ConnectionState =
+  "connecting" | "connected" | "reconnecting" | "disconnected" | "foreignHost" | "hostStarting" | "hostFailed";
+
+type HostAddress = { wsUrl: string; token: string; hostId?: string };
+type ClientOptions = HostAddress & {
+  clientKind: "desktop" | "web";
+  locale?: string;
+  /** Starts the next host after one that has failed. Without it the client connects to the same address again. */
+  nextHost?: (failedHostId: string, byUser: boolean) => Promise<HostAddress>;
+};
 
 export class ClientRpcError extends Error {
   readonly failure: Failure;
@@ -38,18 +52,18 @@ export class WsTransportClient {
    */
   private authenticated = false;
   private state: ConnectionState = "connecting";
-  private readonly wsUrl: string;
-  private readonly token: string;
-  private readonly hostId?: string;
+  private address: HostAddress;
+  private readonly nextHost?: ClientOptions["nextHost"];
+  /** The host was started for this client and has not answered it yet. If it is gone by then, it has failed again. */
+  private untried = false;
   private readonly clientKind: "desktop" | "web";
   private locale: string;
   private connectAttempt = 0;
 
   /** Without `hostId` the client believes each program that takes the token. */
-  constructor(opts: { wsUrl: string; token: string; hostId?: string; clientKind: "desktop" | "web"; locale?: string }) {
-    this.wsUrl = opts.wsUrl;
-    this.token = opts.token;
-    this.hostId = opts.hostId;
+  constructor(opts: ClientOptions) {
+    this.address = opts;
+    this.nextHost = opts.nextHost;
     this.clientKind = opts.clientKind;
     this.locale = opts.locale ?? "en";
   }
@@ -95,7 +109,7 @@ export class WsTransportClient {
     this.connectAttempt++;
 
     return await new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.wsUrl);
+      const ws = new WebSocket(this.address.wsUrl);
       this.ws = ws;
       this.authenticated = false;
       let settled = false;
@@ -104,14 +118,14 @@ export class WsTransportClient {
         try {
           const hello = (await this.send("host.hello", {
             protocolVersion: 1,
-            token: this.token,
+            token: this.address.token,
             clientKind: this.clientKind,
             clientVersion: "0.0.1",
             locale: this.locale,
           })) as HostInfo;
           // Any program can say yes, also without an answer like that. A host has a new port, token and ID after each start, so the one of this window has
           // ended, and connecting again would only give its token away again.
-          if (this.hostId && hello?.hostId !== this.hostId) {
+          if (this.address.hostId && hello?.hostId !== this.address.hostId) {
             this.stopped = true;
             this.setStatus("foreignHost");
             throw new ClientRpcError({
@@ -121,6 +135,7 @@ export class WsTransportClient {
             });
           }
           settled = true;
+          this.untried = false;
           if (this.ws === ws) this.authenticated = true;
           this.setStatus("connected");
           this.startPing();
@@ -157,7 +172,7 @@ export class WsTransportClient {
         }
       });
 
-      ws.addEventListener("close", () => {
+      ws.addEventListener("close", ({ code }) => {
         if (this.ws === ws) this.authenticated = false;
         this.clearPing();
         this.failPending(
@@ -167,7 +182,9 @@ export class WsTransportClient {
             message: "Host WebSocket closed",
           }),
         );
-        if (!this.stopped) {
+        if (!this.stopped && (code === WS_HOST_FAILED || this.untried) && this.nextHost && this.address.hostId) {
+          void this.startHost(false);
+        } else if (!this.stopped) {
           this.setStatus("reconnecting", "Connection closed");
           this.scheduleReconnect();
         } else if (this.state !== "foreignHost") {
@@ -175,6 +192,23 @@ export class WsTransportClient {
         }
       });
     });
+  }
+
+  /** The host has ended after an error: asks for the next one and connects to it. A click may try again in `hostFailed`. */
+  async startHost(byUser = true): Promise<void> {
+    const { hostId } = this.address;
+    if (this.stopped || !this.nextHost || !hostId || (byUser && this.state !== "hostFailed")) return;
+    this.setStatus("hostStarting");
+    this.untried = false;
+    try {
+      this.address = await this.nextHost(hostId, byUser);
+      this.untried = true;
+    } catch (err) {
+      if (!this.stopped) this.setStatus("hostFailed", err instanceof Error ? err.message : String(err));
+      return;
+    }
+    // If this fails, the close of the socket says what comes next.
+    if (!this.stopped) await this.connect().catch(() => {});
   }
 
   private startPing() {

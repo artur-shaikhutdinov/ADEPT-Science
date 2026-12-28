@@ -274,7 +274,7 @@ test("Legacy fragments open without writing and migrate atomically with their or
   assert.equal(saved.revision, 1);
   assert.equal(saved.rendered, both.rendered);
   assert.deepEqual(
-    saved.importedFragments.map(f => f.fragmentId),
+    saved.importedFragments.map((f: any) => f.fragmentId),
     ["old-period", "old-figure"],
   );
   assert.equal(saved.allowed, true);

@@ -1,7 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
-  // With `strict` the tests have 140 errors: mostly params without a type, and values that a test expects to be there.
-  "compilerOptions": { "strict": false },
   "include": ["**/*.ts"],
   "references": [
     { "path": "../packages/contracts" },

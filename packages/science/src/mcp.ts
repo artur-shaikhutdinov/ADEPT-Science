@@ -209,7 +209,10 @@ export function createScienceMcpServer(worker = new ScienceWorkerClient()) {
     "adept_metrology_audit_units",
     {
       description:
-        "Static AST dimensional audit of Python scientific source code, distinguishing hard errors from warnings.",
+        "Static AST dimensional audit of Python scientific source code, distinguishing hard errors from warnings. " +
+        "It knows units only by the endings of names, such as length_m or time_s, and checks +, -, *, / and functions " +
+        "directly on such names. checkedOperations says how many it found. The status nothing_to_check is not a pass: " +
+        "the audit says nothing about that source.",
       inputSchema: z.strictObject({
         source: z.string(),
       }),

@@ -1,3 +1,4 @@
+// @story US-108
 // An agent that has ended answers nothing, so its turn must end too: at once, with the reason, and in the journal. A full
 // test run once stood still for hours, because an agent had ended between the start of its session and the first prompt.
 import { test } from "node:test";
@@ -8,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { HarnessProfile, HarnessTransportKind, NormalizedTurnEvent } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { HarnessManager, type ProfileStore } from "../packages/harness/src/index.ts";
 import { AcpTransport } from "../packages/harness/src/transports/acp.ts";
 import { CodexAppServerTransport } from "../packages/harness/src/transports/codex.ts";
@@ -149,8 +150,9 @@ for (const kind of ["acp", "codex"] as const) {
   test(`${kind}: a turn ends with its agent, also if a process that the agent has started goes on`, async t => {
     const { run } = await startTransport(t, kind);
     const { outcome, error, text } = await run("child");
-    const alive = isProcessAlive(Number(text));
-    if (alive) process.kill(Number(text));
+    const child = new WatchedProcess(Number(text));
+    const alive = child.runs;
+    child.kill();
     assert.deepEqual([outcome, error, alive], ["failed", closed, true]);
   });
 
@@ -298,7 +300,7 @@ test("stream-json: a turn whose agent cannot be started ends as failed, also in 
   const sessionId = await start(cwd);
   fs.rmdirSync(cwd);
   const { outcome, error, errorCode } = await send(sessionId, "t1");
-  // The window says with the other code that the next agent does not remember the chat. Here nothing was lost.
+  // The window says with the other code that the next agent may not remember the chat. Here nothing was lost.
   assert.deepEqual([outcome, errorCode === "AGENT_GONE"], ["failed", false]);
   assert.match(error!, /^The agent could not be started: spawn .*ENOENT/);
   assert.deepEqual(ends(), [["t1", "failed", error]]);

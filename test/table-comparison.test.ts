@@ -1,4 +1,5 @@
-import { test } from "node:test";
+// @story US-061, US-084
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -6,14 +7,14 @@ import path from "node:path";
 import { Project } from "../packages/storage/src/index.ts";
 import { dataRpc, compareTables } from "../apps/server/src/data.ts";
 
-async function pair(t, left, right, units = ["m", "m"]) {
+async function pair(t: TestContext, left: string[], right: string[], units: (string | undefined)[] = ["m", "m"]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-time-"));
   const ps = [new Project(path.join(dir, "a")), new Project(path.join(dir, "b"))];
   t.after(() => {
     ps.forEach(p => p.close());
     fs.rmSync(dir, { force: true, recursive: true, maxRetries: 5 });
   });
-  const refs = [];
+  const refs: any[] = [];
   for (const [i, rows] of [left, right].entries()) {
     const file = path.join(dir, i + ".csv");
     fs.writeFileSync(file, "id,t,x\n" + rows.join("\n") + "\n");

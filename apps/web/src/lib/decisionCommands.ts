@@ -9,6 +9,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import { receiptText } from "./decisionText.ts";
 import type { Command, Dispatcher } from "./dispatcher.ts";
+import { errorText, failureText } from "./errorText.ts";
 import { buildDecisionEntry, buildWithdrawalEntry, DecisionHold, SerialReviewSender } from "./reviewDecision.ts";
 
 export type DecisionCommands = ReturnType<typeof createDecisionCommands>;
@@ -26,7 +27,7 @@ export function createDecisionCommands(to: {
   let sending = false;
 
   const committed = (projectId: string, receipt: Receipt) => {
-    forgetReasons(receipt.candidate);
+    forgetReasons(projectId, receipt.candidate);
     setNotice(receiptText(t, receipt), projectId);
   };
 
@@ -44,10 +45,13 @@ export function createDecisionCommands(to: {
             committed(projectId, receipt);
             await Promise.all([refreshResults(projectId), refreshInbox()]);
           },
-          refused: (code, message, winning) =>
-            setAlert(`${code} · ${message}${winning?.decision ? " · " + receiptText(t, winning) : ""}`, projectId),
+          refused: (code, message, winning) => {
+            const conflict = code === "REVIEW_CONFLICT" ? t("decision.notRecorded") : undefined;
+            const text = failureText(t, { code, message }, conflict);
+            setAlert(winning?.decision ? `${text} · ${receiptText(t, winning)}` : text, projectId);
+          },
           needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
-          unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
+          unknown: err => setAlert(t("notice.reviewStatusCheck", { message: errorText(t, err) }), projectId),
         });
       } finally {
         sending = false;
@@ -89,7 +93,7 @@ export function createDecisionCommands(to: {
     decide: (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
       const summary = ownSummary();
       if (!summary) return false;
-      const reason = useDecisions.getState().reasons[candidate];
+      const reason = useDecisions.getState().reasons[summary.projectId]?.[candidate];
       const entry = buildDecisionEntry(summary, candidate, decision, reason, crypto.randomUUID(), new Date());
       if (!entry) return false;
       useDecisions.setState({ returnFocusTo });
@@ -103,7 +107,7 @@ export function createDecisionCommands(to: {
     withdraw: (candidate: string): boolean => {
       const summary = ownSummary();
       if (!summary || hold.current || sender.sending) return false;
-      const reason = useDecisions.getState().withdrawReasons[candidate];
+      const reason = useDecisions.getState().withdrawReasons[summary.projectId]?.[candidate];
       const entry = buildWithdrawalEntry(summary, candidate, reason, crypto.randomUUID(), new Date());
       if (!entry) return false;
       void sender.submit(entry);

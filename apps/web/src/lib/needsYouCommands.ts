@@ -10,6 +10,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import type { ApprovalClick, ApprovalTarget } from "./approvalNotice.ts";
 import type { Dispatcher } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import type { layoutOf } from "./layout.ts";
 import type { NavigationCommands } from "./navigationCommands.ts";
 
@@ -21,9 +22,12 @@ export function createNeedsYouCommands(to: {
   client: () => Pick<WsTransportClient, "request"> | null;
   t: Translate;
   navigation: Pick<NavigationCommands, "loadEvidence">;
-  /** `selectProject` also finishes a sample that became ready in the background. */
-  openProject: (projectId: string) => Promise<void>;
-  selectProject: (projectId: string) => Promise<void>;
+  /**
+   * `selectProject` also finishes a sample that became ready in the background. Both resolve with false if the project
+   * could not be opened. The user knows that already.
+   */
+  openProject: (projectId: string) => Promise<boolean>;
+  selectProject: (projectId: string) => Promise<boolean>;
   refreshInbox: () => Promise<void>;
   refreshApprovals: (projectId: string) => Promise<void>;
   layout: () => ReturnType<typeof layoutOf>;
@@ -49,7 +53,7 @@ export function createNeedsYouCommands(to: {
     let failed: string | null = null;
     await to.dispatch(
       ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
-      { project: projectId, error: err => (failed = (err as Error).message) },
+      { project: projectId, error: err => (failed = errorText(t, err)) },
     );
     void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => endDeciding(key));
     return failed;
@@ -68,7 +72,7 @@ export function createNeedsYouCommands(to: {
       if (openProjectId() !== projectId || (threadId && !showChat(projectId, threadId))) {
         const list = await loadProjectList(client);
         if (!list.projects.some(p => p.projectId === projectId)) return;
-        await to.selectProject(projectId);
+        if (!(await to.selectProject(projectId))) return;
         // The user chose another project while this one was loading.
         if (openProjectId() !== projectId) return;
       }
@@ -93,7 +97,7 @@ export function createNeedsYouCommands(to: {
       await refreshApprovals(projectId);
       to.revealApproval();
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
     }
   };
 
@@ -114,7 +118,7 @@ export function createNeedsYouCommands(to: {
     inspect: async (item: InboxItem) => {
       const targetTab = item.targetTab ?? (item.kind === "objection" ? "graph" : "evidence");
       if (item.projectId !== openProjectId()) {
-        await to.openProject(item.projectId);
+        if (!(await to.openProject(item.projectId))) return;
         // The user chose another project while this one was loading.
         if (item.projectId !== openProjectId()) return;
       }

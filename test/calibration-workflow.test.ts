@@ -1,4 +1,5 @@
-import test from "node:test";
+// @story US-064
+import test, { type TestContext } from "node:test";
 import { paperAssets } from "../apps/server/src/paperAssets.ts";
 import { snapshotEvidence } from "../apps/server/src/paper.ts";
 import assert from "node:assert/strict";
@@ -7,7 +8,7 @@ import { dataRpc, sampleCalibration, rerunCalibration, moveSnapshot } from "../a
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-function fixture(t) {
+function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-test-"));
   const root = path.join(dir, "project");
   const p = new Project(root);
@@ -36,14 +37,14 @@ test("CAL1 weighted SciPy, QR, repeat, version invalidation", async t => {
   );
   assert.match(assets, /6\/101 rows/);
   assert.match(assets, /\\line\(1,0\)\{2\}/);
-  const a: any = p.results.get("CAL1").metadata.report;
+  const a: any = p.results.get("CAL1")!.metadata!.report;
   const b = (await call("science.calibration.run", spec)).report;
   assert.equal(a.n, 101);
   for (const [i, row] of a.covariance.entries())
     for (const [j, value] of row.entries())
       assert.ok(Math.abs(b.covariance[i][j] - value) <= 1e-12 + 1e-6 * Math.abs(value));
 
-  a.parameters.forEach((v, i) => assert.ok(Math.abs(v - b.parameters[i]) < 1e-10 + 1e-7 * Math.abs(v)));
+  a.parameters.forEach((v: any, i: any) => assert.ok(Math.abs(v - b.parameters[i]) < 1e-10 + 1e-7 * Math.abs(v)));
   assert.ok((await rerunCalibration(p, "CAL1", "verify")).passed);
   const file = path.join(dir, "changed.csv");
   fs.writeFileSync(file, "x,y\n1,2\n2,4\n");

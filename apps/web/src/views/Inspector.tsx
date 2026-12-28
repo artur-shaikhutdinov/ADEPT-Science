@@ -14,6 +14,7 @@ import type { WsTransportClient } from "../transport/client.ts";
 
 const { change: changeProject } = useProjectData.getState();
 const { setRightRailOpen } = useAppStore.getState();
+const NO_REASONS = {};
 
 type Props = {
   commands: WindowCommands;
@@ -43,6 +44,8 @@ export function Inspector({ commands, client, locale, connected, importSignal, q
   const view = useNavigation();
   const inspectorTab = useAppStore(s => s.inspectorTab);
   const busy = useAppStore(s => s.busy);
+  // The reasons belong to the results on the screen, which may still be those of the project before.
+  const resultsOf = summary?.projectId ?? "";
 
   return (
     <RightInspector
@@ -101,7 +104,7 @@ export function Inspector({ commands, client, locale, connected, importSignal, q
       onDismissConflict={() => activeProjectId && changeProject(activeProjectId, { reviewConflict: null })}
       onRefreshState={() => {
         const projectId = openProjectId();
-        if (projectId) void commands.refreshResults(projectId);
+        if (projectId) void commands.updateResults(projectId);
       }}
       summary={summary}
       graph={graph}
@@ -109,10 +112,10 @@ export function Inspector({ commands, client, locale, connected, importSignal, q
       evidence={evidence}
       filter={view.filter}
       onChangeFilter={filter => navigation.adjust({ filter })}
-      reasons={reasons}
-      onChangeReason={setReason}
-      withdrawReasons={withdrawReasons}
-      onChangeWithdrawReason={setWithdrawReason}
+      reasons={reasons[resultsOf] ?? NO_REASONS}
+      onChangeReason={(candidate, reason) => setReason(resultsOf, candidate, reason)}
+      withdrawReasons={withdrawReasons[resultsOf] ?? NO_REASONS}
+      onChangeWithdrawReason={(candidate, reason) => setWithdrawReason(resultsOf, candidate, reason)}
       busy={busy}
       connected={connected}
       outbox={outbox}

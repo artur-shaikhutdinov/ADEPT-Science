@@ -922,6 +922,11 @@ export function RightInspector(props: Props) {
                     <ShieldAlert size={12} />
                     {t("trust.gitUnavailableBadge")}
                   </span>
+                ) : gitSurface.repoState === "unknown" ? (
+                  <span className="pill" data-testid="git-unknown-pill">
+                    <GitBranch size={12} />
+                    {t("inspector.gitNotReadYet")}
+                  </span>
                 ) : (
                   <span className="pill warn" data-testid="git-not-repo-pill">
                     <GitBranch size={12} />
@@ -1012,7 +1017,7 @@ export function RightInspector(props: Props) {
               <div className="compare-box muted" style={{ fontSize: 12 }} data-testid="git-unavailable-hint">
                 {t("trust.gitUnavailableHint", { reason: gitSurface.unavailableReason ?? "" })}
               </div>
-            ) : gitSurface.repoState !== "git" ? (
+            ) : gitSurface.repoState === "unknown" ? null : gitSurface.repoState !== "git" ? (
               <div className="compare-box muted" style={{ fontSize: 12 }} data-testid="git-not-repo-hint">
                 {t("inspector.gitNotRepoHint")}
               </div>

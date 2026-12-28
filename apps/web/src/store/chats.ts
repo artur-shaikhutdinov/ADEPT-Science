@@ -7,6 +7,7 @@ import type {
 import type { Translate } from "../i18n/index.ts";
 import { chatTitle } from "../lib/chatTitle.ts";
 import { quiet, type Command, type Dispatcher } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
 import { savedChange, withLostAnswer, withRunningCard, withRunningItems } from "../lib/runningTurn.ts";
 import type { ActiveTurnRecord, ThreadSessionRegistry } from "../lib/sessionRegistry.ts";
 import { useProjectData } from "./projectData.ts";
@@ -59,7 +60,7 @@ export function createChats({
     if (change) {
       void dispatch(({ send }) => send("thread.update", { threadId: tid, ...change }), {
         project: projectId,
-        error: err => t("center.threadSaveFailed", { message: (err as Error).message }),
+        error: err => t("center.threadSaveFailed", { message: errorText(t, err) }),
       });
     }
   };

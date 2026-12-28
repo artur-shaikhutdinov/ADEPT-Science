@@ -21,9 +21,18 @@ type Message = Pick<
 export const sessionKeyOf = (projectId: string, threadId: string, agent: TurnAgent) =>
   makeSessionKey(projectId, threadId, agent.profileId, agent.model, agent.permissionMode);
 
-const startSession = async ({ send }: Command, { profileId, model, permissionMode }: TurnAgent) => {
-  const params = { profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
-  return (await send("harness.session.start", params)).sessionId;
+/** The session of the chat with this agent, which may still run, or a new one. */
+const startSession = async (
+  { send }: Command,
+  registry: ThreadSessionRegistry,
+  threadId: string,
+  { profileId, model, permissionMode }: TurnAgent,
+) => {
+  const params = { threadId, profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
+  const { sessionId, origin, effectiveTransport } = await send("harness.session.start", params);
+  // An agent that is started anew for each turn never knows the one before.
+  if (origin === "new" || effectiveTransport === "stream-json") registry.unaware.add(sessionId);
+  return { sessionId, isNew: origin !== "live" };
 };
 
 /**
@@ -48,7 +57,7 @@ export async function sendTurn(
       registry.refileThread(projectId, threadId, sessions);
     }
     const key = sessionKeyOf(projectId, threadId, agent);
-    sessionId = registry.getSession(key) ?? (await startSession(command, agent));
+    sessionId = registry.getSession(key) ?? (await startSession(command, registry, threadId, agent)).sessionId;
     registry.setSession(key, sessionId);
   }
   begins(sessionId);
@@ -78,7 +87,8 @@ export class PlanSessionConflict extends Error {}
  * decided with the click. `agent` is what the composer showed at that moment, and has to be the agent, the model and the
  * permission mode of the plan. A chat with an active turn, or one that is archived, does not get the plan.
  *
- * As long as the plan waits on the host, its card does too, so the user can approve again after an error.
+ * The card shows the plan as the host has it, so after an error the user can approve it again. That also goes for one that
+ * is approved but has not run.
  */
 export async function approvePlan(
   command: Command,
@@ -102,8 +112,10 @@ export async function approvePlan(
       ({ plans }) => ({ plan: plans.find(pl => pl.planId === planId) }),
       () => null,
     );
+  /** The session that was started only for this plan. */
+  let started: string | undefined;
   try {
-    checkChat();
+    const chatId = checkChat();
     // A renderer restart clears the local registry, but the host may still own the original transport.
     const { sessions } = await send("harness.session.list");
     const source = sessions.find(session => session.sessionId === plan.sessionId);
@@ -115,7 +127,12 @@ export async function approvePlan(
       source.activeTurnId
     )
       throw new PlanSessionConflict();
-    const sessionId = source.live ? source.sessionId : await startSession(command, agent);
+    let { sessionId } = source;
+    if (!source.live) {
+      const session = await startSession(command, registry, chatId, agent);
+      sessionId = session.sessionId;
+      if (session.isNew) started = sessionId;
+    }
     checkChat();
     const approved = await send("harness.plan.approve", {
       planId,
@@ -125,22 +142,26 @@ export async function approvePlan(
     }).catch(async err => {
       // The host may have approved it before the answer was lost, or somebody else has changed it.
       const latest = await planOnHost();
-      // Without an answer the card stays as it is: the host does not approve a plan twice.
-      if (latest) show(latest.plan && latest.plan.status !== "approved" ? latest.plan : { status: "aborted" });
+      // Without an answer the card stays as it is.
+      if (latest) show(latest.plan ?? { status: "aborted" });
       throw err;
     });
     try {
       if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
       // A message may have been sent in the chat meanwhile.
-      const chatId = checkChat();
+      checkChat();
       registry.setSession(sessionKeyOf(projectId, chatId, agent), sessionId);
+      started = undefined;
       show({ ...approved, status: "executing" });
       await run(approved);
+    } finally {
+      // Its turn may have been refused, and then it is still approved.
       show((await planOnHost())?.plan ?? approved);
-    } catch (err) {
-      show({ status: "aborted" });
-      throw err;
     }
+  } catch (err) {
+    // Nobody would use it: the chat does not know it.
+    if (started) await send("harness.session.close", { sessionId: started }).catch(() => {});
+    throw err;
   } finally {
     registry.runningPlans.delete(planId);
   }

@@ -77,6 +77,8 @@ type Props = {
   searchOpen: boolean;
   searchQuery: string;
   sendingTurn: boolean;
+  /** A message of the composer is on its way to the running turn, or waits for the agent to start. */
+  followUp?: "starting" | "sending";
   busy: boolean;
   /** UX-01 (#80): the tutorial sample being opened; disables the other tutorial Open buttons, not the rest. */
   sampleOpening?: SampleOpening | null;
@@ -733,7 +735,7 @@ export function CenterStage(props: Props) {
                         </details>
                       )}
 
-                      {item.plan.status === "pending" && editingPlanId !== item.plan.planId && (
+                      {["pending", "approved"].includes(item.plan.status) && editingPlanId !== item.plan.planId && (
                         <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                           <button
                             type="button"
@@ -742,7 +744,7 @@ export function CenterStage(props: Props) {
                             data-testid={`plan-approve-${item.plan.planId}`}
                           >
                             <CheckCircle2 size={12} />
-                            <span>{t("plan.approveAndExecute")}</span>
+                            <span>{t(item.plan.status === "approved" ? "plan.run" : "plan.approveAndExecute")}</span>
                           </button>
                           <button
                             type="button"
@@ -955,6 +957,7 @@ export function CenterStage(props: Props) {
         bindingId={props.bindingId}
         workspaceFiles={props.workspaceFiles}
         sendingTurn={props.sendingTurn}
+        followUp={props.followUp}
         busy={props.busy}
         sampleOpening={Boolean(props.sampleOpening)}
         connected={props.connected}

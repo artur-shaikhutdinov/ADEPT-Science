@@ -27,6 +27,43 @@ type PushFrame = {
   [T in keyof PushPayloads]: Omit<RpcEvtFrame, "topic" | "payload"> & { topic: T; payload: PushPayloads[T] | null };
 }[keyof PushPayloads];
 
+/**
+ * The events that leave the approvals of a project as they are. Any other one may change them, also one that this window does
+ * not know.
+ */
+const LEAVES_APPROVALS: ReadonlySet<string> = new Set([
+  "TargetChanged",
+  "BindingTargetChanged",
+  "RunRequested",
+  "AttemptChunkCommitted",
+  "AttemptTerminal",
+  "ResultCommitted",
+  "ReproducibilityVerified",
+  "VerificationRecorded",
+  "AdversarialReviewRecorded",
+  "ObjectionDecided",
+  "EpistemicNodeRecorded",
+  "GraphNodeUpserted",
+  "GraphEdgeAdded",
+  "Accepted",
+  "Rejected",
+  "BindingDecisionWithdrawn",
+  "DatasetRegistered",
+  "DatasetRevisionAdded",
+  "ManuscriptCreated",
+  "ManuscriptRevisionCommitted",
+  "ManuscriptArchived",
+  "ManuscriptRestored",
+  "ManuscriptUpdateProposed",
+  "ManuscriptUpdateDecided",
+  "CitationRevisionRecorded",
+  "CitationReadingConfirmed",
+  "ComparisonSnapshotCreated",
+  "PublicationExported",
+  "ResearchBranchCreated",
+  "LibraryAttachmentRegistered",
+]);
+
 type StartedTurn = Parameters<ThreadSessionRegistry["startTurn"]>[1];
 
 export type EventTargets = {
@@ -42,6 +79,8 @@ export type EventTargets = {
   settings: (config: HostConfig) => void;
   /** The journal of the open project has a new event: what was read from the project is out of date. */
   projectChanged: (projectId: string, sequence: number) => void;
+  /** The approvals of the open project may have changed. */
+  approvalsChanged: (projectId: string) => void;
   /** Asks the host for a chat as it is saved. */
   savedChat: (projectId: string, threadId: string) => Promise<ResearchThread>;
   settleTurns: (projectId: string, threads: ResearchThread[]) => void;
@@ -76,6 +115,7 @@ export function createEventRouter(to: EventTargets): (frame: RpcEvtFrame) => voi
     const pid = to.activeProject();
     if (!pid || event.projectId !== pid) return;
     to.projectChanged(pid, seq ?? event.seq ?? 0);
+    if (!LEAVES_APPROVALS.has(event.type)) to.approvalsChanged(pid);
     if (event.type === "TurnCompleted") {
       const { sessionId, turnId } = event.data as { sessionId: string; turnId: string };
       // The host has saved the answer by the time it gets this request.

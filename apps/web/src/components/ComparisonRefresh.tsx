@@ -38,7 +38,7 @@ export function ComparisonRefresh({ id, t, rpc, replace }: Props) {
     try {
       await action();
     } catch (e) {
-      notify(errorText(e));
+      notify(errorText(t, e));
       show(undefined);
     } finally {
       lock(false);

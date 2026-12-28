@@ -108,7 +108,7 @@ export function ZoteroPanel({ projectId, t, sources, reload, lookup }: Props) {
       const open = planToCheck(e);
       if (open) keepPending(open);
       if (changedRecord(e)) clearPending();
-      fail(errorText(e));
+      fail(errorText(t, e));
     } finally {
       lock(false);
     }

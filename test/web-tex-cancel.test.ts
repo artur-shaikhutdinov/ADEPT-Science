@@ -10,6 +10,7 @@ import { buildSync } from "esbuild";
 import type { PaperFolderExport as Export } from "../apps/web/src/components/PaperFolderExport.tsx";
 import type { Locale, translate as Translate } from "../apps/web/src/i18n/index.ts";
 import { startTexRun, TexCancelled } from "../apps/web/src/lib/texRun.ts";
+import { runTex, useTexRuns } from "../apps/web/src/store/texRuns.ts";
 import { compiled, engine } from "./tex-stub.ts";
 
 registerHooks({
@@ -87,6 +88,27 @@ test("if the cancel itself fails, the click reports it, the run goes on, and the
   await assert.rejects(run.cancel(), /No connection/);
   await run.cancel();
   await assert.rejects(run.result, TexCancelled);
+});
+
+test("the window knows the run of a project until it ends, whatever view is shown (#206)", async () => {
+  const runs = () => useTexRuns.getState();
+  const work = Promise.withResolvers<string>();
+  let asked = 0;
+  const cancelRun = async () => {
+    asked++;
+    work.reject(new Error("TeX cancelled"));
+    return { cancelled: true };
+  };
+  const first = runTex("A", { manuscriptId: "m", for: "draft" }, cancelRun, () => work.promise);
+  const other = Promise.withResolvers<string>();
+  const second = runTex("B", { manuscriptId: "m", for: "preview" }, never, () => other.promise);
+  assert.deepEqual([runs().A.manuscriptId, runs().A.for, runs().B.for], ["m", "draft", "preview"]);
+  // A view that is shown later has the same way to cancel it.
+  await Promise.all([assert.rejects(first, TexCancelled), runs().A.cancel()]);
+  assert.deepEqual([asked, Object.keys(runs())], [1, ["B"]]);
+  other.resolve("pdf");
+  assert.equal(await second, "pdf");
+  assert.deepEqual(runs(), {});
 });
 
 for (const moment of ["while the user still chooses the folder", "while TeX works"])

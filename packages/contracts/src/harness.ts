@@ -76,7 +76,18 @@ export type SessionRecord = {
   capabilities: HarnessCapabilities;
   cliVersion: string | null;
   bridgeVersion: string | null;
+  /** The chat that the session is for: the one of its start, else of its first turn that has one. Absent for a reviewer. */
+  threadId?: string;
+  /** What the agent calls its conversation, once it has got a message of the chat. With it the agent can go on later. */
+  agentSessionId?: string;
 };
+
+/**
+ * An agent session ID from an agent or a journal. The project can come from somebody else, and the agent may make a file
+ * name of the ID.
+ */
+export const agentSessionIdOf = (raw: unknown): string | undefined =>
+  typeof raw === "string" && /^[\w:-][\w:.-]{0,199}$/.test(raw) && !raw.includes("..") ? raw : undefined;
 
 /** A message between the host and an agent, as the wire log of the session keeps it: without secrets. */
 export type WireRecord = {

@@ -20,8 +20,8 @@ const list = (names: string) => names.trim().split(/\s+/);
 const NEEDS_PROJECT = list(`
   host.projects.close host.projects.trust.set
   harness.approval.list harness.approval.decide harness.plan.list harness.plan.approve harness.plan.reject
-  harness.plan.revise harness.session.start harness.session.list harness.turn.send harness.turn.queue
-  harness.turn.steer harness.turn.unqueue harness.turn.interrupt harness.turn.cancel harness.lease.acquire harness.lease.release
+  harness.plan.revise harness.session.start harness.session.list harness.session.close harness.turn.send
+  harness.turn.queue harness.turn.steer harness.turn.unqueue harness.turn.interrupt harness.turn.cancel harness.lease.acquire harness.lease.release
   harness.events.subscribe harness.wire.read harness.wire.subscribe harness.live.probe
   review.submit review.withdraw review.record review.packet.preview review.dispatch review.objection.decide
   exec.run.start exec.run.status exec.run.logs exec.run.cancel exec.sandbox.probe

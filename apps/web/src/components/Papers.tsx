@@ -34,7 +34,10 @@ import "./papers.css";
 import { bindingStatus, manuscriptAction, manuscriptIssue } from "../lib/paperLabels.ts";
 import { desktopLibrary } from "../lib/desktopLibrary.ts";
 import { libraryPage } from "../lib/libraryPage.ts";
-import { startTexRun, TexCancelled } from "../lib/texRun.ts";
+import { TexCancelled } from "../lib/texRun.ts";
+import { setAlert, setNotice } from "../store/banners.ts";
+import { openProjectId } from "../store/projectData.ts";
+import { runTex, useTexRuns } from "../store/texRuns.ts";
 import { PaperFolderExport } from "./PaperFolderExport.tsx";
 import { PdfReader } from "./PdfReader.tsx";
 import { PaperConflict } from "./PaperConflict.tsx";
@@ -78,7 +81,7 @@ export function Papers({ desk: d }: { desk: OpenDesk }) {
   const refresh = () =>
     rpc("manuscript.document.list")
       .then(set)
-      .catch(e => error(errorText(e)));
+      .catch(e => error(errorText(t, e)));
   useEffect(() => {
     void refresh();
     const stop = d.client.onEvent(ev => {
@@ -114,7 +117,7 @@ export function Papers({ desk: d }: { desk: OpenDesk }) {
       await refresh();
       openDoc(d, manuscriptId, label);
     } catch (e) {
-      error(errorText(e));
+      error(errorText(t, e));
     }
   }
   const a = d.current?.left;
@@ -184,7 +187,7 @@ export function Papers({ desk: d }: { desk: OpenDesk }) {
                   else await rpc("manuscript.document.archive", head);
                   await refresh();
                 } catch (err) {
-                  error(errorText(err));
+                  error(errorText(t, err));
                 }
               }}
             >
@@ -223,7 +226,7 @@ export function Papers({ desk: d }: { desk: OpenDesk }) {
                     });
                     openDoc(d, v.manuscriptId, v.title);
                   } catch (e) {
-                    error(errorText(e));
+                    error(errorText(t, e));
                   }
                 }}
               >
@@ -303,27 +306,31 @@ const Preview = React.memo(function Preview({ source }: { source: string }) {
 /** Why the offline build is unavailable. The host's own reason is technical English; it is shown in the title. */
 const texUnavailable = (reason?: string) =>
   reason?.includes("configuration directory") ? "paper.texConfigDenied" : "paper.texUnavailable";
+/** Opens the part with the cancel button of a run that goes on, when the view of its manuscript is shown again. */
+const showsRun = (running: boolean) => (el: HTMLDetailsElement | null) => {
+  if (el && running) el.open = true;
+};
 function PaperPdf({
   projectId,
   v,
   rpc,
   locale,
   dirty,
-  onCompiling,
 }: {
   v: ManuscriptView;
   rpc: Send;
   locale: Locale;
   dirty: boolean;
   projectId: string;
-  onCompiling: (compiling: boolean) => void;
 }) {
   const t = useTranslate(locale);
   const [status, setStatus] = useState<TexStatus>(),
     [working, start] = useState(""),
     [failure, report] = useState(""),
-    [run, setRun] = useState<{ cancel: () => Promise<void> }>(),
     [pdf, setPdf] = useState<{ url: string; bytes: Uint8Array; revision: number; mode: string }>();
+  const run = useTexRuns(runs => runs[projectId]);
+  const compiling = run?.for === "preview" && run.manuscriptId === v.manuscriptId;
+  const [box] = useState(() => showsRun(compiling));
   useEffect(
     () => () => {
       if (pdf) URL.revokeObjectURL(pdf.url);
@@ -338,13 +345,12 @@ function PaperPdf({
         setStatus(await rpc("tex.status"));
         return;
       }
-      const compiling = startTexRun(
+      const result = await runTex(
+        projectId,
+        { manuscriptId: v.manuscriptId, for: "preview" },
         () => rpc("tex.cancel"),
         () => rpc("tex.compile", { ...meta(v), mode }),
       );
-      setRun(compiling);
-      onCompiling(true);
-      const result = await compiling.result;
       const bytes = Uint8Array.from(atob(result.pdf), x => x.charCodeAt(0));
       const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), n =>
         n.toString(16).padStart(2, "0"),
@@ -357,15 +363,13 @@ function PaperPdf({
         mode,
       });
     } catch (e) {
-      report(e instanceof TexCancelled ? t("paper.pdfCancelled") : errorText(e));
+      report(e instanceof TexCancelled ? t("paper.pdfCancelled") : errorText(t, e));
     } finally {
       start("");
-      setRun(undefined);
-      if (mode !== "status") onCompiling(false);
     }
   }
   return (
-    <details className="paper-pdf">
+    <details className="paper-pdf" ref={box}>
       <summary data-testid="paper-pdf-toggle">PDF · Tectonic</summary>
       <div className="p-actions">
         <button data-testid="paper-pdf-status" disabled={!!working} onClick={() => perform("status")}>
@@ -381,15 +385,17 @@ function PaperPdf({
             <button
               key={mode}
               data-testid={"paper-pdf-" + mode}
-              disabled={!!working || dirty || (mode === "final" && !v.allowed)}
+              disabled={!!working || !!run || dirty || (mode === "final" && !v.allowed)}
               onClick={() => perform(mode)}
             >
               {[t("paper.draftPdf"), t("paper.finalPdf")][i]}
             </button>
           ))}
         {working === "status" && <span role="status">{t("paper.checking")}</span>}
-        {run && (
-          <button onClick={() => run.cancel().catch(e => report(errorText(e)))}>{t("common.cancelOperation")}</button>
+        {compiling && (
+          <button data-testid="paper-pdf-cancel" onClick={() => run.cancel().catch(e => report(errorText(t, e)))}>
+            {t("common.cancelOperation")}
+          </button>
         )}
         {failure && <span role="alert">{failure}</span>}
         {pdf && (
@@ -419,8 +425,15 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
     [err, error] = useState(""),
     [busy, lock] = useState(false),
     [history, versions] = useState<RpcResultOf<"manuscript.revision.list">>([]);
-  const [previewing, setPreviewing] = useState(false);
-  const [exporting, setExporting] = useState<{ group: string; cancel: () => Promise<void> }>();
+  const texRun = useTexRuns(runs => runs[d.pid]);
+  /** The export that makes a PDF of this manuscript. */
+  const exporting = texRun?.manuscriptId === id && texRun.for !== "preview" ? texRun : undefined;
+  const [sourceBox] = useState(() => showsRun(!!exporting));
+  const onScreen = useRef(false);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => void (onScreen.current = false);
+  }, []);
   const [merge, compare] = useState<
     React.ComponentProps<typeof PaperConflict>["snapshot"] & { remote: ManuscriptView }
   >();
@@ -444,7 +457,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
     edit(s);
   };
   useEffect(() => {
-    load().catch(e => error(errorText(e)));
+    load().catch(e => error(errorText(t, e)));
   }, [id]);
   useEffect(() => {
     if (!v) return;
@@ -465,7 +478,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
             edit(snapshot.text);
           } else if (!busy) error(t("paper.newRevisionAvailable"));
         } catch (e) {
-          if (!disposed) error(errorText(e));
+          if (!disposed) error(errorText(t, e));
         }
       }, 100);
     });
@@ -490,7 +503,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
       })
       .catch(e => {
         dirty.current = true;
-        error(errorText(e));
+        error(errorText(t, e));
       });
   }
   useEffect(() => {
@@ -624,7 +637,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
       if (latest.current !== s) throw Error(t("paper.editsChangedDuringSave"));
       await load();
     } catch (e) {
-      error(errorText(e));
+      error(errorText(t, e));
     } finally {
       lock(false);
     }
@@ -653,17 +666,21 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
   async function publish(group: Mode, includePdf: boolean) {
     if (!v) return;
     const save = () => desktopLibrary(d.pid, "publish", { ...meta(v), mode: group, includePdf });
+    /** The user may have left this view while the export was running. */
+    const tell = (message: string, show: typeof setNotice) => {
+      if (onScreen.current) error(message);
+      else if (openProjectId() === d.pid) show(message, d.pid);
+    };
     lock(true);
     error("");
     try {
-      const run = includePdf ? startTexRun(() => rpc("tex.cancel"), save) : undefined;
-      if (run) setExporting({ group, cancel: run.cancel });
-      const receipt = await (run?.result ?? save());
-      if (receipt) error(t("paper.published", { id: receipt.publicationId.slice(0, 12) }));
+      const what = { manuscriptId: id, for: group };
+      const receipt = await (includePdf ? runTex(d.pid, what, () => rpc("tex.cancel"), save) : save());
+      if (receipt) tell(t("paper.published", { id: receipt.publicationId.slice(0, 12) }), setNotice);
     } catch (e) {
-      error(e instanceof TexCancelled ? t("paper.exportCancelled") : errorText(e));
+      if (e instanceof TexCancelled) tell(t("paper.exportCancelled"), setNotice);
+      else tell(errorText(t, e), setAlert);
     } finally {
-      setExporting(undefined);
       lock(false);
     }
   }
@@ -694,7 +711,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
       compare(undefined);
       error("");
     } catch (e) {
-      error(errorText(e));
+      error(errorText(t, e));
     } finally {
       lock(false);
     }
@@ -743,9 +760,8 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
           locale={d.locale}
           rpc={rpc}
           dirty={v.revision === 0 || text !== v.text || busy}
-          onCompiling={setPreviewing}
         />
-        <details>
+        <details ref={sourceBox}>
           <summary>{t("paper.downloadSource")}</summary>
           {MODES.map(group => (
             <div key={group} className="p-actions">
@@ -754,10 +770,10 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
                 <PaperFolderExport
                   t={t}
                   disabled={!v.revision || busy || text !== v.text || (group === "final" && !v.allowed)}
-                  texBusy={previewing}
+                  texBusy={!!texRun}
                   cancel={
-                    exporting?.group === group
-                      ? () => void exporting.cancel().catch(e => error(errorText(e)))
+                    exporting?.for === group
+                      ? () => void exporting.cancel().catch(e => error(errorText(t, e)))
                       : undefined
                   }
                   publish={includePdf => void publish(group, includePdf)}
@@ -854,7 +870,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
                       stiffnessNm: 9,
                     });
                   } catch (e) {
-                    error(errorText(e));
+                    error(errorText(t, e));
                   } finally {
                     lock(false);
                   }
@@ -876,7 +892,7 @@ export function Editor({ desk: d, id }: { desk: OpenDesk; id: string }) {
                       updateTarget: false,
                     });
                   } catch (e) {
-                    error(errorText(e));
+                    error(errorText(t, e));
                   } finally {
                     lock(false);
                   }

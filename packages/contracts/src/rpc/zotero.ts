@@ -175,7 +175,7 @@ export const zoteroMethods = {
     params: z.strictObject({
       ...zoteroPlan,
       requestId,
-      /** Overwrites fields that both sides have changed. */
+      /** Overwrites the fields in conflict. Without it a plan with such fields fails with `ZoteroConflicts`. */
       resolveConflicts: flag("resolveConflicts"),
     }),
     errors: [...changesPaper, "ATTEMPT_ACTIVE", "ATTEMPT_UNCERTAIN", "KEYCHAIN_UNAVAILABLE", ...asksZotero],

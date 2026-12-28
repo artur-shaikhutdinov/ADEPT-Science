@@ -4,6 +4,12 @@ export type GraphMode = "overview" | "result" | "manuscript" | "hypotheses" | "h
 export type GraphView = { mode: GraphMode; rootId?: string };
 type Scope = Exclude<GraphMode, "overview" | "impact">;
 
+/** The graph as it is shown: the host knows a project by its ID only, so its node gets the name that the window gives it. */
+export function withProjectNames(graph: GraphSnapshot, nameOf: (projectId: string) => string | undefined) {
+  const nodes = graph.nodes.map(n => (n.kind === "project" ? { ...n, label: nameOf(n.label) ?? n.label } : n));
+  return { ...graph, nodes };
+}
+
 export function graphRoots(graph: GraphSnapshot, mode: GraphMode) {
   const revisions = new Set<string>();
   const replaced = new Set<string>();

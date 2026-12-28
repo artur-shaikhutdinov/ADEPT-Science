@@ -81,6 +81,7 @@ export function harnessHandlers(host: HarnessHost) {
         return await rt.harness.startSession({
           sessionId: p.sessionId ?? undefined,
           requestId: p.requestId ?? undefined,
+          ...(p.threadId ? { threadId: p.threadId } : {}),
           profileId: p.profileId,
           model: p.model ?? null,
           permissionMode: p.permissionMode ?? undefined,
@@ -95,6 +96,8 @@ export function harnessHandlers(host: HarnessHost) {
         const rt = host.requireProject(projectId);
         return { sessions: rt.harness.listSessions() };
       },
+      "harness.session.close": ({ projectId, sessionId }) =>
+        host.requireProject(projectId).harness.closeIdleSession(sessionId),
       "harness.turn.send": async (p, { conn }) => {
         const rt = host.requireProject(p.projectId);
         const { agentLang, manuscriptLang } = p;

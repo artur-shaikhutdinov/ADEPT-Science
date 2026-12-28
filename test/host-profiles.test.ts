@@ -1,3 +1,4 @@
+// @story US-105, US-107
 // What the profiles of the agents, their diagnostics and their models must keep while they move out of `host.ts` (R3, #63):
 // `harness.catalog.list`, `harness.profile.*`, `harness.diagnostics.list`, `harness.conformance.run`, `harness.live.probe`
 // and `harness.models.*`. Which login and which home folder count, in which order a request is refused, what is recorded,
@@ -19,7 +20,7 @@ import type {
   HostConfig,
   ServiceError,
 } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { resolveMockAgentScript } from "../packages/harness-conformance/src/index.ts";
 import {
   AcpTransport,
@@ -484,26 +485,26 @@ test("harness.live.probe: one supervised turn in the name of the client, and wha
   assert.deepEqual(await diagnostics(), recordedLast);
 });
 
-/** The process IDs of the agents that start from now on. */
-function agentPids(t: TestContext) {
-  const pids: number[] = [];
+/** The agents that start from now on. */
+function startedAgents(t: TestContext) {
+  const agents: WatchedProcess[] = [];
   const { start } = AcpTransport.prototype;
   t.mock.method(
     AcpTransport.prototype,
     "start",
     async function (this: AcpTransport, ...args: Parameters<typeof start>) {
       const started = await start.apply(this, args);
-      pids.push((this as unknown as { child: ChildProcess }).child.pid!);
+      agents.push(new WatchedProcess((this as unknown as { child: ChildProcess }).child.pid!));
       return started;
     },
   );
-  return pids;
+  return agents;
 }
 
 test("harness.live.probe: the agent has ended when the answer comes, however the probe went", async t => {
   const { projectId, harness, call, refused, register, diagnostics, journal } = await profilesHost(t);
   const { id: profileId } = await register("acp:mine");
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   const timers = timersOf(t, 45_000);
   // The prompt of a probe is always the same, so a directive for the mock agent is put in here.
   let directive = "";
@@ -531,7 +532,7 @@ test("harness.live.probe: the agent has ended when the answer comes, however the
       async () => {
         const answer = outcomeOf(probe());
         await until("the turn starts", () => open()?.activeTurnId);
-        process.kill(pids.at(-1)!, "SIGKILL");
+        agents.at(-1)!.kill();
         return answer;
       },
       "failed",
@@ -555,8 +556,8 @@ test("harness.live.probe: the agent has ended when the answer comes, however the
     assert.deepEqual(await run(), answer, label);
     const { liveVerified, liveError } = (await diagnostics())[profileId];
     if (answer === timedOut) assert.deepEqual([liveVerified, liveError], [false, timedOut[1]], label);
-    assert.equal(pids.length, index + 1, label);
-    assert.equal(isProcessAlive(pids[index]), false, label);
+    assert.equal(agents.length, index + 1, label);
+    assert.equal(agents[index].runs, false, label);
     assert.equal(open(), undefined, label);
     assert.equal(timers.running(), 0, label);
     assert.equal(harness.listApprovals().filter(a => !a.decision).length, 0, label);
@@ -639,14 +640,14 @@ test("close() during a live probe: its agent ends first, and nothing is recorded
   await call("harness.live.probe", { profileId }, projectId);
   const recorded = (await diagnostics())[profileId];
   assert.equal(recorded.liveVerified, true);
-  const pids = agentPids(t);
+  const agents = startedAgents(t);
   const { sendTurn } = harness;
   t.mock.method(harness, "sendTurn", ((input: Parameters<typeof sendTurn>[0]) =>
     sendTurn.call(harness, { ...input, prompt: "[SLOW]" })) as never);
   const answer = assert.rejects(call("harness.live.probe", { profileId }, projectId), /connection closed/);
   await until("the turn starts", () => harness.listSessions().some(s => s.activeTurnId));
   await server.close();
-  assert.equal(isProcessAlive(pids[0]), false);
+  assert.equal(agents[0].runs, false);
   await answer;
   const { records } = JSON.parse(fs.readFileSync(path.join(base, "host", "harness-diagnostics.json"), "utf8"));
   assert.deepEqual([records[profileId].liveVerified, records[profileId].liveAt], [true, recorded.liveAt]);

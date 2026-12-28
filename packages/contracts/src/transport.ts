@@ -4,6 +4,12 @@ import type { Failure } from "./failures.ts";
 
 export const PROTOCOL_VERSION = 1 as const;
 
+/**
+ * The host closes its WebSockets with this code when it ends because of an error that nobody has caught. Only then may a
+ * window ask for a new host: after any other end, somebody may have stopped the host on purpose.
+ */
+export const WS_HOST_FAILED = 4500;
+
 export type RpcReqFrame = {
   kind: "req";
   id: string;

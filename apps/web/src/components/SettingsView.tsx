@@ -42,6 +42,7 @@ import {
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { visibleText } from "../lib/approvals.ts";
+import { errorText } from "../lib/errorText.ts";
 import { grantProblemKey } from "../lib/startError.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
@@ -68,6 +69,7 @@ type Props = {
   probeMap: Record<string, HarnessProbeSummary>;
   modelsByProfile?: Record<string, HarnessModelsResult>;
   diagnosticsByProfile?: Record<string, HarnessDiagnosticRecord | null>;
+  hostDir?: string | null;
   hostConfig?: HostConfig | null;
   hostConfigProblem?: HostConfigProblem | null;
   keychainStatus?: KeychainStatus | null;
@@ -203,6 +205,9 @@ export function SettingsView(props: Props) {
     });
   }, [props.harnesses, props.probeMap, harnessQuery, harnessFilter]);
 
+  const { hostDir } = props;
+  const logFile = hostDir && `${hostDir}${hostDir.includes("\\") ? "\\" : "/"}host.log`;
+
   const handleCopyCommand = async (cmd: string) => {
     setSaveError("");
     try {
@@ -221,7 +226,7 @@ export function SettingsView(props: Props) {
     try {
       await saving;
     } catch (err) {
-      setSaveError((err as Error).message);
+      setSaveError(errorText(t, err));
     }
   };
 
@@ -239,7 +244,7 @@ export function SettingsView(props: Props) {
       setSecretFeedback({ kind: "ok", text: `${envRef}: ${t("settings.authSourceKeychain")}` });
       setEditingSecretRef(null);
     } catch (err) {
-      setSecretFeedback({ kind: "warn", text: (err as Error).message });
+      setSecretFeedback({ kind: "warn", text: errorText(t, err) });
       setEditingSecretRef(null);
     } finally {
       setSecretInput("");
@@ -259,7 +264,7 @@ export function SettingsView(props: Props) {
         setSecretFeedback({ kind: "ok", text: `${envRef}: ${t("settings.secretDelete")}` });
       }
     } catch (err) {
-      setSecretFeedback({ kind: "warn", text: (err as Error).message });
+      setSecretFeedback({ kind: "warn", text: errorText(t, err) });
     } finally {
       setSecretBusy(false);
     }
@@ -1429,12 +1434,33 @@ export function SettingsView(props: Props) {
                       <span>
                         {props.connection === "connected"
                           ? t("status.connected")
-                          : props.connection === "reconnecting"
+                          : props.connection === "reconnecting" || props.connection === "hostStarting"
                             ? t("status.reconnecting")
                             : t("status.disconnected")}
                       </span>
                     </span>
                   </div>
+                  {logFile && (
+                    <div className="settings-row" data-testid="settings-host-log">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="settings-row-title">{t("settings.hostLog")}</div>
+                        <div className="settings-row-desc">{t("settings.hostLogDesc")}</div>
+                        <div className="mono" style={{ fontSize: 11.5, overflowWrap: "anywhere", userSelect: "text" }}>
+                          {logFile}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => void handleCopyCommand(logFile)}
+                        data-testid="settings-host-log-copy"
+                      >
+                        {copiedCmd === logFile ? <Check size={11} /> : <Copy size={11} />}
+                        <span>{copiedCmd === logFile ? t("settings.copied") : t("settings.copyPath")}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </>
             )}

@@ -1,3 +1,4 @@
+// @story US-120, US-122
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -77,7 +78,7 @@ test("harness.approval.list: thread, request time, decision, actor and time of e
   assert.equal(p.threadId, "thread-a");
   assert.equal(p.permissionMode, "supervised");
   assert.equal(p.decision, undefined);
-  assert.ok(Number.isFinite(Date.parse(p.requestedAt)), "requestedAt");
+  assert.ok(Number.isFinite(Date.parse(p.requestedAt!)), "requestedAt");
 
   const other = await client.request("harness.approval.list", { threadId: "thread-b" }, { projectId });
   assert.deepEqual(other.approvals, []);
@@ -92,7 +93,7 @@ test("harness.approval.list: thread, request time, decision, actor and time of e
   const [d] = decided.approvals;
   assert.equal(d.decision, "deny");
   assert.equal(d.decidedBy, os.userInfo().username);
-  assert.ok(Date.parse(d.decidedAt) >= Date.parse(d.requestedAt), "decidedAt after requestedAt");
+  assert.ok(Date.parse(d.decidedAt!) >= Date.parse(d.requestedAt!), "decidedAt after requestedAt");
   const after = await client.request("host.inbox.list");
   assert.ok(!after.items.some((i: { kind: string }) => i.kind === "approval"), "Needs You is empty");
 
@@ -159,6 +160,6 @@ test("a request that the host answers by itself is never listed as waiting", asy
   await client.request("harness.approval.decide", { approvalId, decision: "allow-once" }, { projectId });
   await turn;
   assert.deepEqual(lists.at(-1), []);
-  const decided = (await client.request("harness.approval.list", {}, { projectId })).approvals.at(-1);
+  const decided = (await client.request("harness.approval.list", {}, { projectId })).approvals.at(-1)!;
   assert.deepEqual([decided.approvalId, decided.decision, decided.automatic], [approvalId, "allow-once", undefined]);
 });

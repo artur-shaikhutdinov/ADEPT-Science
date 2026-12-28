@@ -35,7 +35,7 @@ test("what is typed goes only to the terminal of the open project, and not while
     await sendToTerminal(client, projectId, terminalId, "x");
     await resizeTerminal(client, projectId, terminalId, { cols: 1, rows: 1 });
   }
-  assert.deepEqual(sent, []);
+  assert.deepEqual([...sent], []);
   void sendToTerminal(client, "A", "a", "x");
   void resizeTerminal(client, "A", "a", { cols: 80, rows: 24 });
   assert.deepEqual(
@@ -79,7 +79,7 @@ function decisionOf(host: ReturnType<typeof fakeHost>, more: object = {}) {
           committed,
           refused: tell("refused"),
           needsReason: tell("needsReason"),
-          unknown: tell("unknown"),
+          unknown: err => void news.push(["unknown", (err as Error).message]),
         }),
       { project: "A" },
     );

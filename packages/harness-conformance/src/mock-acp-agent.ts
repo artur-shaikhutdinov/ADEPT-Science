@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { keepMemory, readMemory } from "./mock-memory.ts";
 import { field, parseWireLine } from "./mock-wire.ts";
 
 // Deterministic mock ACP v1 agent for conformance tests across all platforms.
@@ -14,7 +15,9 @@ let activePromptRpcId: number | string | null = null;
 let stubbornNoCancel = false;
 let receivedMcpServers: unknown[] = [];
 let rememberedTag: string | null = null;
-const processSessionId = `acp-sess-${randomUUID().slice(0, 8)}`;
+let processSessionId = `acp-sess-${randomUUID().slice(0, 8)}`;
+/** Without it the agent does not say that it can load a session. */
+const canLoad = !process.argv.includes("--no-load");
 let pendingPerm = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
@@ -49,9 +52,26 @@ createInterface({ input: process.stdin }).on("line", line => {
       result: {
         protocolVersion: 1,
         agentInfo: { name: "mock-acp-agent", version: "1.0.0" },
-        agentCapabilities: { loadSession: true },
+        ...(canLoad ? { agentCapabilities: { loadSession: true } } : {}),
       },
     });
+    return;
+  }
+
+  if (msg.method === "session/load") {
+    if (process.argv.includes("--broken-load")) process.exit(3);
+    const wanted = String(field(msg.params, "sessionId"));
+    const known = readMemory(wanted);
+    if (known === undefined || !canLoad) {
+      send({ id: msg.id, error: { code: -32002, message: "Resource not found: " + wanted } });
+      return;
+    }
+    const servers = field(msg.params, "mcpServers");
+    receivedMcpServers = Array.isArray(servers) ? servers : [];
+    processSessionId = wanted;
+    rememberedTag = known;
+    sendChunk(wanted, "[an earlier answer]");
+    send({ id: msg.id, result: null });
     return;
   }
 
@@ -122,6 +142,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     const memSetMatch = prompt.match(/\[MEM_SET:([A-Za-z0-9_-]+)\]/);
     if (memSetMatch) {
       rememberedTag = memSetMatch[1];
+      keepMemory(processSessionId, rememberedTag);
       sendChunk(sessionId, "OK");
       activePromptRpcId = null;
       send({ id: msg.id, result: { stopReason: "end_turn" } });

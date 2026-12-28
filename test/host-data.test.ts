@@ -1,3 +1,4 @@
+// @story US-050, US-051
 // The tables and plots of a project (R3, #63): `dataset.*`, `table.*`, `plot.*`, `data.*`, `science.calibration.run` and
 // `calibration.preview`. Which client may name a path of the computer, what an unknown name answers, which request ID gets into the journal, and that a refused request leaves nothing behind. What the methods calculate is in
 // scientific-*.test.ts, calibration-workflow.test.ts and v063c1-corrections.test.ts.
@@ -86,6 +87,9 @@ async function shown(request: () => Promise<unknown>) {
   }
 }
 
+/** What the window says about a request that the host does not accept, without a text of its own. */
+const said = (message: string) => `hostError.INVALID_REQUEST (INVALID_REQUEST · ${message})`;
+
 test("only the local client may name a path of this computer, and the project is looked for before that", async t => {
   let packaged = {};
   let external = {};
@@ -128,8 +132,9 @@ test("only the local client may name a path of this computer, and the project is
   ]);
   const relink = (params: object) => shown(() => ipc.call("dataset.relink", params));
   assert.equal(await relink({ source: external, file: other }), "data.relinkOtherFile");
-  assert.equal(await relink({ source: packaged, file: other }), "Cannot relink");
-  assert.equal(await shown(() => ipc.call("dataset.verify", { source: external })), "data.externalMissing");
+  assert.equal(await relink({ source: packaged, file: other }), said("Cannot relink"));
+  const missing = "data.externalMissing (EXTERNAL_DATA_MISSING · Relink dataset)";
+  assert.equal(await shown(() => ipc.call("dataset.verify", { source: external })), missing);
   assert.deepEqual(await ipc.refused("dataset.relink", { source: packaged, file: other }), [
     "INVALID_REQUEST",
     "Cannot relink",
@@ -297,7 +302,7 @@ test("data.export: it writes the table and its provenance or neither, and never 
     assert.equal(await shownFor({ dest }), `data.exportFileExists {"file":"${path.basename(taken[0])}"}`);
     empty();
   }
-  assert.equal(await shownFor({}), "Local output required");
+  assert.equal(await shownFor({}), said("Local output required"));
   // The raw bytes have no provenance file, so one that is there does not matter.
   fs.writeFileSync(beside, "of the user");
   await ipc.call("data.export", { source, dest, rawBytes: true });
@@ -523,6 +528,94 @@ test("an unknown column is named before Python starts, and a calibration leaves 
   assert.equal((await ws.call("table.query", view)).total, 4);
   assert.equal((await ws.call("plot.query", { ...xy, y: "Y", ys: ["y"] })).total, 4);
   assert.ok((await ipc.call("data.export", { ...view, dest, rawBytes: true, columns: ["Y"] })).digest);
+});
+
+test("a calibration over a column of text is refused before Python starts, and the error names the column", async t => {
+  const { ipc, ws, written, project, calculated } = await calibrationHost(t);
+  const column = (id: string, type: "number" | "string" | "datetime" | "boolean", label = id) => ({
+    id,
+    label,
+    type,
+    nullable: false,
+  });
+  // The numbers of `n` could be read from the text, as a fit has done until now.
+  const columns = [
+    column("x", "number"),
+    column("y", "number"),
+    column("n", "string"),
+    column("c3", "string", "Sensor name"),
+    column("at", "datetime"),
+    column("ok", "boolean"),
+  ];
+  const day = (n: number) => `2026-01-0${n}`;
+  const source = seedDataset(
+    project,
+    "text",
+    columns,
+    ["x,y,n,Sensor name,at,ok", ...[1, 2, 3, 4].map(n => [n, 2 * n + (n % 2), n, "s" + n, day(n), n % 2])].join("\n"),
+  );
+  const fit = { source, x: "x", y: "y", model: "linear" };
+  const before = written();
+  for (const { name, refused } of [ipc, ws])
+    for (const method of [RUN, "calibration.preview"])
+      for (const [params, message] of [
+        [{ x: "c3" }, 'x is the column "Sensor name" (c3) of the type string'],
+        [{ y: "c3" }, 'y is the column "Sensor name" (c3) of the type string'],
+        [{ sigma: "c3" }, 'sigma is the column "Sensor name" (c3) of the type string'],
+        [{ y: "n" }, 'y is the column "n" of the type string'],
+        [{ x: "at" }, 'x is the column "at" of the type datetime'],
+      ] as const)
+        assert.deepEqual(
+          await refused(method, { ...fit, ...params }, { requestId: "text" }),
+          ["INVALID_REQUEST", `${message}, and a calibration needs numbers`],
+          `${method} ${name}`,
+        );
+  assert.deepEqual([written(), calculated()], [before, 0]);
+  assert.equal((await ws.call(RUN, { ...fit, y: "ok" }, { requestId: "text" })).report.n, 4);
+});
+
+test("a run over a column of text that an older version made can be repeated", async t => {
+  const { ws, project, calculated } = await calibrationHost(t);
+  const columns = ["x", "n"].map(id => ({ id, label: id, type: "number" as const, nullable: false }));
+  const source = seedDataset(project, "old", columns, "x,n\n1,2\n2,4\n3,7\n");
+  const { attemptId } = await ws.call(RUN, { source, x: "x", y: "n", model: "linear" }, { requestId: "old" });
+  // The same run, as if the column had been declared as text.
+  const registered = project.events.find(e => e.data.nodeId === "ep:dataset:old:1")!;
+  (registered.data.data as { columns: { type: string }[] }).columns[1].type = "string";
+  assert.equal((await ws.call(RERUN, { attemptId }, { requestId: "again" })).passed, true);
+  assert.equal(calculated(), 2);
+});
+
+test("the check of the units says for which columns it has assumed a unit", async t => {
+  const { ws, project } = await calibrationHost(t);
+  const observed = async (units: [string?, string?, string?], label = "Voltage") => {
+    const id = "u" + project.events.length;
+    const columns = units.map((unit, i) => ({
+      id: "xys"[i],
+      label: i ? "xys"[i] : label,
+      type: "number" as const,
+      nullable: false,
+      ...(unit ? { unit } : {}),
+    }));
+    const rows = ["x,y,s", "1,2,1", "2,4,1", "3,7,1", "4,8,1"].map(row => row.split(",").slice(0, units.length));
+    const source = seedDataset(project, id, columns, rows.join("\n"));
+    const fit = { source, x: "x", y: "y", model: "linear", ...(units.length > 2 ? { sigma: "s" } : {}) };
+    const { attemptId } = await ws.call(RUN, fit, { requestId: id });
+    const check = project.results.get(attemptId)!.checks.find(({ name }) => name === "Units")!;
+    assert.equal(check.passed, true);
+    return check.observed;
+  };
+  assert.equal(await observed(["V", "K"]), "V, K");
+  assert.equal(await observed(["V", "K", "K"]), "V, K, K");
+  // Somebody has said that it is dimensionless.
+  assert.equal(await observed(["1", "K"]), "1, K");
+  assert.equal(await observed([undefined, "K"]), '1 (assumed: "Voltage" has no unit), K');
+  assert.equal(
+    await observed([undefined, undefined, undefined]),
+    '1 (assumed: "Voltage" has no unit), 1 (assumed: "y" has no unit), 1 (assumed: "s" has no unit)',
+  );
+  // The longest name of a column.
+  assert.match(String(await observed([undefined, "K"], "V".repeat(256))), /^1 \(assumed: "V{256}" has no unit\), K$/);
 });
 
 test("science.calibration.run: equal requests at the same time are calculated once", async t => {

@@ -15,6 +15,7 @@ export const LAYER_PRIORITY = {
 export type LayerEntry = {
   id: string;
   priority: number;
+  /** Returns false if this Escape is not for the layer: the next one below gets it then. */
   onEscape: () => boolean | void;
   focusOrigin?: (() => void) | null;
 };
@@ -52,14 +53,11 @@ export class LayerStackManager {
   }
 
   /**
-   * Dispatches Escape strictly to the highest-priority (and most recently opened) layer.
+   * Dispatches Escape to the highest-priority (and most recently opened) layer that takes it.
    * Returns true if a layer handled Escape.
    */
   handleEscape(): boolean {
-    const top = this.top();
-    if (!top) return false;
-    const res = top.onEscape();
-    return res !== false;
+    return this.entries.toReversed().some(layer => layer.onEscape() !== false);
   }
 }
 

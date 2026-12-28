@@ -1,3 +1,4 @@
+// @story US-022, US-090
 // The params of the methods of the library, of Zotero and of the manuscripts (R3, #63): what the window, the desktop app,
 // the CLI (also its commands that take JSON) and the tests send, and odd input. A row is one request and its outcome: a
 // part of the answer, or the failure code. What the methods do with good params is in host-library.test.ts,
@@ -1387,10 +1388,18 @@ test("zotero.sync.apply: conflicts are only overwritten if the client says true"
       ["null", conflicting({ resolveConflicts: null }), conflict],
       ["true as text", conflicting({ resolveConflicts: "true" }), refused],
       ["a misspelled field", conflicting({ resolveConflict: true }), refused],
-      ["true", conflicting({ resolveConflicts: true }), "7"],
     ],
     c => c.version,
   );
+  // The refusal names the fields, and the same plan can then be applied on purpose, also with the same request ID.
+  const { planId } = await conflicting()();
+  const apply = (more: object = {}) =>
+    ipc.call("zotero.sync.apply", { planId, ...more }, { requestId: `zotero-${planId}` });
+  await assert.rejects(apply(), (err: ServiceError) => {
+    assert.deepEqual(err.failure.details, { conflicts: ["doi"] });
+    return true;
+  });
+  assert.equal((await apply({ resolveConflicts: true })).version, "7");
 });
 
 test("zotero.connect: a wrong key is refused before it is used, and no answer repeats it", async t => {

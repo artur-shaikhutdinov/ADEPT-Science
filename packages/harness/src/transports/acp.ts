@@ -202,7 +202,7 @@ export class AcpTransport implements HarnessTransportHandle {
       settleFailedMessage(message, error, this.pending, packet => this.refuse(packet));
     });
 
-    await this.request("initialize", {
+    const agent = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
       clientInfo: { name: "adept-science", version: "0.0.1" },
@@ -214,8 +214,20 @@ export class AcpTransport implements HarnessTransportHandle {
       args: s.args,
       env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
     }));
-    const session = await this.request("session/new", { cwd, mcpServers });
-    this.remoteSessionId = textOf(field(session, "sessionId") || randomUUID());
+    let session: unknown;
+    const resumeId = field(agent, "agentCapabilities", "loadSession") === true ? options?.resumeThreadId : undefined;
+    let resumed = false;
+    if (resumeId) {
+      try {
+        // Before its answer the agent repeats the whole conversation. No turn runs, so nothing of it is shown again.
+        session = await this.request("session/load", { sessionId: resumeId, cwd, mcpServers });
+        resumed = true;
+      } catch {
+        // The agent does not have it any more. The result says that this is a new one.
+      }
+    }
+    if (!resumed) session = await this.request("session/new", { cwd, mcpServers });
+    this.remoteSessionId = textOf((resumed ? resumeId : field(session, "sessionId")) || randomUUID());
     const initialReported = extractAcpModelId(session);
     let resolvedModel: string | null = initialReported;
     let modelSelectionVerified = Boolean(!model && initialReported);
@@ -241,6 +253,7 @@ export class AcpTransport implements HarnessTransportHandle {
         modelVerificationReason = `session/set_config_option failed: ${(err as Error).message}`;
         return {
           remoteSessionId: this.remoteSessionId,
+          ...(resumed ? { resumed } : {}),
           requestedModel: model,
           resolvedModel,
           modelSelectionVerified,
@@ -276,6 +289,7 @@ export class AcpTransport implements HarnessTransportHandle {
 
     return {
       remoteSessionId: this.remoteSessionId,
+      ...(resumed ? { resumed } : {}),
       requestedModel: model,
       resolvedModel,
       modelSelectionVerified,

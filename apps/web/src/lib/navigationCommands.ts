@@ -22,7 +22,8 @@ export type NavigationCommands = ReturnType<typeof createNavigationCommands>;
 /** The inspector, what is selected in it, and Back and Forward. */
 export function createNavigationCommands(to: {
   dispatch: Dispatcher["dispatch"];
-  openProject: (projectId: string) => Promise<void>;
+  /** Resolves with false if it could not be opened. The user knows that already. */
+  openProject: (projectId: string) => Promise<boolean>;
   page: NavigationPage;
 }) {
   const { page } = to;
@@ -67,7 +68,7 @@ export function createNavigationCommands(to: {
     if (!sel) return;
     historyChanged();
     if (sel.projectId !== openProjectId()) {
-      await to.openProject(sel.projectId);
+      if (!(await to.openProject(sel.projectId))) return;
       // The user chose another project while this one was loading.
       if (sel.projectId !== openProjectId()) return;
     }

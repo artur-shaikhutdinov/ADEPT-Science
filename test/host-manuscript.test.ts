@@ -384,7 +384,7 @@ test("a PDF is exported with its document: compiled once for each request ID, an
   assert.deepEqual(await exportPdf(), ["INVALID_REQUEST", "requestId required"]);
   assert.deepEqual(await exportPdf({}, "source"), reused);
   assert.deepEqual(await exportPdf({ expectedRevision: 2 }, "export"), conflict);
-  assert.deepEqual(compiled, []);
+  assert.deepEqual([...compiled], []);
   // Refused after the engine.
   const folder = ["INVALID_REQUEST", "Choose a new directory outside project storage"];
   assert.deepEqual(await exportPdf({ dest: base }, "export"), folder);

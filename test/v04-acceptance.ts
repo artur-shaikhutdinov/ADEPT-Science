@@ -57,16 +57,16 @@ async function main() {
       { attemptId: "R1", stiffnessNm: 4 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR1.manifest.artifacts.find(a => a.kind === "quantity").value - Math.PI) < 1e-12);
-    assert.equal(evR1.verifications.length, 3);
+    assert.ok(Math.abs(evR1.manifest.artifacts.find(a => a.kind === "quantity")!.value! - Math.PI) < 1e-12);
+    assert.equal(evR1.verifications!.length, 3);
     assert.equal(
-      evR1.verifications.every((v: any) => v.passed),
+      evR1.verifications!.every((v: any) => v.passed),
       true,
     );
     checks.push({
       name: "oscillator-R1-k4-pi",
       passed: true,
-      detail: `period=${evR1.manifest.artifacts.find(a => a.kind === "quantity").value}`,
+      detail: `period=${evR1.manifest.artifacts.find(a => a.kind === "quantity")!.value!}`,
     });
 
     const recR1 = await wsClient.request(
@@ -91,11 +91,11 @@ async function main() {
       { attemptId: "R2", stiffnessNm: 9 },
       { projectId: pid },
     );
-    assert.ok(Math.abs(evR2.manifest.artifacts.find(a => a.kind === "quantity").value - (2 * Math.PI) / 3) < 1e-12);
+    assert.ok(Math.abs(evR2.manifest.artifacts.find(a => a.kind === "quantity")!.value! - (2 * Math.PI) / 3) < 1e-12);
     checks.push({
       name: "oscillator-R2-k9-2pi-over-3",
       passed: true,
-      detail: `period=${evR2.manifest.artifacts.find(a => a.kind === "quantity").value}`,
+      detail: `period=${evR2.manifest.artifacts.find(a => a.kind === "quantity")!.value!}`,
     });
 
     // 3. Run unit-error candidate for k=9 (without changing target) -> Pint SI units + ODE fail -> blocks normal acceptance!
@@ -104,7 +104,7 @@ async function main() {
       { attemptId: "unit-error", stiffnessNm: 9, seedUnitError: true, updateTarget: false },
       { projectId: pid },
     );
-    const pintCheck = evBad.verifications.find((v: any) => v.engine === "units");
+    const pintCheck = evBad.verifications!.find((v: any) => v.engine === "units")!;
     assert.equal(pintCheck.passed, false);
 
     let unitBlocked = false;
@@ -167,7 +167,7 @@ async function main() {
         reviewerProfileId: "codex",
         verdict: "request-changes",
         summary: "Confirm k=9 N/m boundary tolerance",
-        evidenceDigests: [evR2.manifest.artifacts.find((a: any) => a.kind === "figure").digest],
+        evidenceDigests: [evR2.manifest.artifacts.find((a: any) => a.kind === "figure")!.digest],
         objections: [
           {
             objectionId: "obj-v04-1",
@@ -263,8 +263,8 @@ async function main() {
         ".adept",
         "objects",
         "sha256",
-        evR2.manifest.artifacts.find((a: any) => a.kind === "figure").digest.slice(0, 2),
-        evR2.manifest.artifacts.find((a: any) => a.kind === "figure").digest,
+        evR2.manifest.artifacts.find((a: any) => a.kind === "figure")!.digest.slice(0, 2),
+        evR2.manifest.artifacts.find((a: any) => a.kind === "figure")!.digest,
       ),
     );
     assert.equal(segExists, true);

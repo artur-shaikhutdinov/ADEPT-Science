@@ -45,6 +45,37 @@ for line in sys.stdin:
 `;
 
 /**
+ * Lets the units audit say what it has checked. The worker answers `passed: true` for a source in which it found nothing
+ * to check, and its file cannot change: see above. An operation counts if the audit has compared its operands: a sum or a
+ * difference of two names with a unit, a product or a quotient with one, and a function that it refused.
+ */
+const AUDIT_UNITS = `
+import ast, sys
+with open(sys.argv[1], encoding='utf-8') as file:
+    worker = {'__name__': 'science_worker'}
+    exec(compile(file.read(), sys.argv[1], 'exec'), worker)
+audit = worker['action_metrology_audit_units']
+def has_unit(node):
+    return isinstance(node, ast.Name) and worker['_infer_var_dim'](node.id) is not None
+def is_checked(node):
+    if not isinstance(node, ast.BinOp):
+        return False
+    units = [has_unit(node.left), has_unit(node.right)]
+    return isinstance(node.op, (ast.Add, ast.Sub)) and all(units) or isinstance(node.op, (ast.Mult, ast.Div)) and any(units)
+def audit_units(params):
+    result = audit(params)
+    codes = [finding['code'] for finding in result['findings']]
+    checked = codes.count('DIMENSIONED_TRANSCENDENTAL_ARG')
+    if 'SYNTAX_ERROR' not in codes:
+        checked += sum(map(is_checked, ast.walk(ast.parse(params['source']))))
+    status = 'failed' if result['errorCount'] else 'passed' if checked else 'nothing_to_check'
+    result['passed'] = status == 'passed'
+    return {'status': status, 'checkedOperations': checked, **result}
+worker['ACTIONS']['metrology.audit_units'] = audit_units
+worker['main']()
+`;
+
+/**
  * Runs each of the files once in one process, with a line of the input for each. So `science_worker.py` states the versions
  * of the very process in which the file after it calculates, and neither of them has to change: see above.
  */
@@ -70,11 +101,13 @@ export class ScienceWorkerClient {
   /**
    * Runs an action in a Python process of its own. `before` gets the versions which that very process has loaded. The
    * action starts when it returns, and not at all if it throws: the journal can name the environment before the run.
+   * `program` is Python that runs the worker, whose path is its argument. Without one the worker runs as it is.
    */
   async call<T = Record<string, unknown>>(
     action: string,
     params: Record<string, unknown> = {},
     before?: (environment: ScienceEnvironment) => void,
+    program = before && REQUEST_PER_LINE,
   ): Promise<T> {
     const source = fs.readFileSync(this.workerPath, "utf8");
     const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
@@ -92,16 +125,12 @@ export class ScienceWorkerClient {
         }
       }
     }
-    const proc = runExecFile(
-      this.pythonBin,
-      ["-I", "-X", "utf8", ...(before ? ["-c", REQUEST_PER_LINE] : []), cachedPath],
-      {
-        encoding: "utf8",
-        timeout: this.timeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      },
-    );
+    const proc = runExecFile(this.pythonBin, ["-I", "-X", "utf8", ...(program ? ["-c", program] : []), cachedPath], {
+      encoding: "utf8",
+      timeout: this.timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
     // A worker that ends early closes the pipe. `proc` then fails with its exit code and output.
     proc.child.stdin?.on("error", () => {});
     const request = JSON.stringify({ action, params }) + "\n";
@@ -238,7 +267,7 @@ export class ScienceWorkerClient {
   }
 
   auditUnits(params: { source: string }) {
-    return this.call<UnitAuditResult>("metrology.audit_units", params);
+    return this.call<UnitAuditResult>("metrology.audit_units", params, undefined, AUDIT_UNITS);
   }
 
   verifyStatisticalEquivalence(params: {

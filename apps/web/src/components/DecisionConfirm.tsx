@@ -234,8 +234,18 @@ function DecisionHoldBar(props: HoldProps) {
   const remaining = () => Math.max(0, Math.ceil((props.held.deadline - Date.now()) / 1000));
   const [seconds, setSeconds] = React.useState(remaining);
   const undoRef = React.useRef<HTMLButtonElement>(null);
+  const barRef = React.useRef<HTMLElement>(null);
   const { entry } = props.held;
   const textId = `decision-hold-text-${entry.requestId}`;
+
+  // Escape means "back out": while the focus is here it undoes the decision, rather than close what is open below and leave
+  // the timer running. Elsewhere it is for what the user has gone on to.
+  const { POPOVER: priority } = LAYER_PRIORITY;
+  const onEscape = () => {
+    if (!barRef.current?.contains(document.activeElement)) return false;
+    props.onUndo();
+  };
+  useLayer({ id: "decision-hold", active: true, priority, onEscape, restoreFocus: false });
 
   React.useEffect(() => {
     setSeconds(remaining());
@@ -249,18 +259,12 @@ function DecisionHoldBar(props: HoldProps) {
 
   return (
     <section
+      ref={barRef}
       className="banner warn decision-hold"
       aria-label={t("decision.holdLabel")}
       data-testid="decision-hold"
       data-decision={entry.decision}
       data-candidate={entry.candidate}
-      onKeyDown={e => {
-        // Escape means "back out": undo the decision rather than let a layer close and leave the timer running.
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          props.onUndo();
-        }
-      }}
     >
       <span className="row" style={{ flex: 1, minWidth: 0 }}>
         {/* The countdown is not a live region: the layer announces the hold once when it starts. */}

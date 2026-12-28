@@ -31,14 +31,14 @@ beforeEach(() => {
 function theWindow() {
   const host = fakeHost();
   const page = { top: 0, wide: 1400, calls: [] as string[] };
-  const opened: { projectId: string; ready: () => void }[] = [];
+  const opened: { projectId: string; ready: (loaded?: boolean) => void }[] = [];
   const navigation = createNavigationCommands({
     dispatch: host.dispatch,
     openProject: projectId => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const ready = () => {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const ready = (loaded = true) => {
         data().openProject(projectId);
-        resolve();
+        resolve(loaded);
       };
       opened.push({ projectId, ready });
       return promise;
@@ -127,6 +127,18 @@ test("Back opens the project of the step first, unless the user goes elsewhere m
   data().openProject("A");
   await settled();
   assert.deepEqual([app().inspectorTab, host.sent.length], ["evidence", 0]);
+});
+
+test("Back shows nothing of a project that cannot be opened (#206)", async () => {
+  const { navigation, opened, evidence, host } = theWindow();
+  void navigation.loadEvidence("A", "R1");
+  await evidence("R1");
+  data().openProject("B");
+  navigation.selectTab("notebook");
+  navigation.back();
+  opened[0].ready(false);
+  await settled();
+  assert.deepEqual([app().inspectorTab, host.sent.length], ["notebook", 0]);
 });
 
 for (const [where, go, calls] of [

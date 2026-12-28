@@ -53,7 +53,12 @@ export async function dataHost(t: TestContext, seed: (project: Project) => void 
   return { ...host, project, written, ipc: await connect("ipc"), ws: await connect("ws") };
 }
 
-export type Column = { id: string; type?: "number" | "string"; unit?: string; semanticId?: string };
+export type Column = {
+  id: string;
+  type?: "number" | "string" | "datetime" | "boolean";
+  unit?: string;
+  semanticId?: string;
+};
 
 const tableColumns = (columns: Column[]) =>
   columns.map(column => ({ label: column.id, type: "number" as const, nullable: false, ...column }));

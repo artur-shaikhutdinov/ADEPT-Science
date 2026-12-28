@@ -1,5 +1,7 @@
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
+import { randomUUID } from "node:crypto";
+import { keepMemory, readMemory } from "./mock-memory.ts";
 import { field, parseWireLine } from "./mock-wire.ts";
 
 // Deterministic mock Codex app-server for conformance tests across all platforms.
@@ -10,6 +12,11 @@ if (process.argv.includes("--version")) {
 
 let nextReqId = 2000;
 let activeTimer: NodeJS.Timeout | null = null;
+/** The turn of `[STUBBORN_SLOW]` runs: Codex does not even answer that it should stop. */
+let stubborn = false;
+/** The thread, if Codex keeps it. */
+let keptThread: string | null = null;
+let rememberedTag: string | null = null;
 let pendingApproval = new Map<number, (result: unknown) => void>();
 
 function send(msg: Record<string, unknown>) {
@@ -72,11 +79,23 @@ createInterface({ input: process.stdin }).on("line", line => {
       });
       return;
     }
-    send({ id: msg.id, result: { thread: { id: "thread-mock-1" } } });
+    keptThread = field(msg.params, "ephemeral") === false ? `thread-kept-${randomUUID()}` : null;
+    if (keptThread) keepMemory(keptThread, null);
+    send({ id: msg.id, result: { thread: { id: keptThread ?? "thread-mock-1" } } });
     return;
   }
 
   if (msg.method === "thread/resume") {
+    const wanted = String(field(msg.params, "threadId"));
+    if (wanted.startsWith("thread-kept-")) {
+      const known = readMemory(wanted);
+      if (known === undefined) {
+        send({ id: msg.id, error: { code: -32600, message: "no rollout found for thread id " + wanted } });
+        return;
+      }
+      keptThread = wanted;
+      rememberedTag = known;
+    }
     send({
       id: msg.id,
       result: { thread: { id: String(field(msg.params, "threadId") || "thread-resumed-1") }, resumed: true },
@@ -85,6 +104,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   }
 
   if (msg.method === "turn/interrupt") {
+    if (stubborn) return;
     if (activeTimer) {
       clearInterval(activeTimer);
       activeTimer = null;
@@ -99,6 +119,8 @@ createInterface({ input: process.stdin }).on("line", line => {
     const prompt = String(field(msg.params, "input", 0, "text") || "");
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: "turn/started", params: { turn: { id: turnId } } });
+    stubborn = prompt.includes("[STUBBORN_SLOW]");
+    if (stubborn) return;
 
     if (prompt.includes("[APPROVAL]")) {
       const reqId = ++nextReqId;
@@ -144,6 +166,18 @@ createInterface({ input: process.stdin }).on("line", line => {
       });
       return;
     }
+
+    const answer = (delta: string) => {
+      send({ method: "item/agentMessage/delta", params: { delta } });
+      send({ method: "turn/completed", params: { turn: { id: turnId, status: "completed" } } });
+    };
+    const memSetMatch = prompt.match(/\[MEM_SET:([A-Za-z0-9_-]+)\]/);
+    if (memSetMatch) {
+      rememberedTag = memSetMatch[1];
+      if (keptThread) keepMemory(keptThread, rememberedTag);
+      return answer("OK");
+    }
+    if (prompt.includes("[MEM_GET]")) return answer(rememberedTag ?? "NONE");
 
     if (prompt.includes("[SLOW]")) {
       let tick = 0;

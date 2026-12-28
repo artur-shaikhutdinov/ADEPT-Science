@@ -1,3 +1,4 @@
+// @story US-122, US-127
 // The ID of a session is the name of its wire log, and a client may choose it: no ID may lead out of the folder of the
 // wire logs, on any OS, for writing or for reading.
 import { test, type TestContext } from "node:test";

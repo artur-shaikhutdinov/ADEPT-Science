@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ProposedPlan, ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
+import type { ResearchThread, ThreadMessageItem } from "../../../../packages/contracts/src/browser.ts";
 import type { DrawerTab } from "../components/BottomDrawer.tsx";
 import type { InspectorTab } from "../components/RightInspector.tsx";
 import type { SettingsTab } from "../components/SettingsView.tsx";
@@ -14,7 +14,6 @@ export type ProjectUiSlice = {
   activeThreadId: string | null;
   draftStash: string[];
   promptHistory: string[];
-  plans: ProposedPlan[];
   activeStreamIds: string[];
   undoArchived: { threadId: string; title: string; prevTriage: ResearchThread["triage"] } | null;
 };
@@ -61,7 +60,6 @@ function emptySlice(): ProjectUiSlice {
     activeThreadId: null,
     draftStash: [],
     promptHistory: [],
-    plans: [],
     activeStreamIds: [],
     undoArchived: null,
   };
@@ -83,6 +81,11 @@ type AppUiState = {
   busy: boolean;
   /** The turns that are running, by chat (`makeThreadKey`). */
   activeTurns: Record<string, ActiveTurnRecord>;
+  /**
+   * The chats (`makeThreadKey`) with a message by queue or steer that the host does not have yet: it waits for the agent to
+   * start, or for the answer of the host. Until then its text stays in the composer.
+   */
+  followUps: Record<string, "starting" | "sending">;
   threadSearchOpen: boolean;
   threadSearchQuery: string;
   /** False when the browser did not take the text of the composer: it is lost with the window. */
@@ -100,6 +103,7 @@ type AppUiState = {
   setPaletteOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setCustomAcpModalOpen: (v: boolean) => void;
   setBusy: (busy: boolean) => void;
+  setFollowUp: (chatKey: string, state: "starting" | "sending" | null) => void;
   setThreadSearchOpen: (v: boolean | ((p: boolean) => boolean)) => void;
   setThreadSearchQuery: (q: string) => void;
   setDraftsSaved: (saved: boolean) => void;
@@ -130,7 +134,6 @@ type AppUiState = {
   stashDraft: (projectId: string, draft: string) => void;
   popDraft: (projectId: string, index: number) => string;
   pushPromptHistory: (projectId: string, prompt: string) => void;
-  upsertPlan: (projectId: string, plan: ProposedPlan) => void;
   setUndoArchived: (projectId: string, info: ProjectUiSlice["undoArchived"]) => void;
 };
 
@@ -188,6 +191,7 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   customAcpModalOpen: false,
   busy: false,
   activeTurns: {},
+  followUps: {},
   threadSearchOpen: false,
   threadSearchQuery: "",
   draftsSaved: true,
@@ -204,6 +208,10 @@ export const useAppStore = create<AppUiState>((set, get) => ({
   setPaletteOpen: v => set(s => ({ paletteOpen: typeof v === "function" ? v(s.paletteOpen) : v })),
   setCustomAcpModalOpen: customAcpModalOpen => set({ customAcpModalOpen }),
   setBusy: busy => set({ busy }),
+  setFollowUp: (chatKey, state) =>
+    set(({ followUps: { [chatKey]: _, ...others } }) => ({
+      followUps: state ? { ...others, [chatKey]: state } : others,
+    })),
   setThreadSearchOpen: v => set(s => ({ threadSearchOpen: typeof v === "function" ? v(s.threadSearchOpen) : v })),
   setThreadSearchQuery: threadSearchQuery => set({ threadSearchQuery }),
   setDraftsSaved: draftsSaved => set({ draftsSaved }),
@@ -351,19 +359,6 @@ export const useAppStore = create<AppUiState>((set, get) => ({
         byProject: {
           ...s.byProject,
           [projectId]: { ...prev, promptHistory: [trimmed, ...filtered].slice(0, 40) },
-        },
-      };
-    }),
-
-  upsertPlan: (projectId, plan) =>
-    set(s => {
-      const prev = s.byProject[projectId] ?? emptySlice();
-      const idx = prev.plans.findIndex(p => p.planId === plan.planId);
-      const plans = idx >= 0 ? prev.plans.map(p => (p.planId === plan.planId ? plan : p)) : [plan, ...prev.plans];
-      return {
-        byProject: {
-          ...s.byProject,
-          [projectId]: { ...prev, plans },
         },
       };
     }),

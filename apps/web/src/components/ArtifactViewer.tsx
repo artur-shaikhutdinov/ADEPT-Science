@@ -10,8 +10,8 @@ import { plotOf } from "../lib/plot/plotOf.ts";
 import { save } from "../lib/plot/sample.ts";
 import { translate, type Locale, type Translate } from "../i18n/index.ts";
 
-export function useLoad<T>(key: string, read: () => Promise<T>) {
-  const [s, set] = useState<{ key: string; value?: T; error?: string }>();
+export function useLoad<T>(t: Translate, key: string, read: () => Promise<T>) {
+  const [s, set] = useState<{ key: string; value?: T; error?: unknown }>();
   const [retry, again] = useState(0);
   useEffect(() => {
     let ok = true;
@@ -23,7 +23,7 @@ export function useLoad<T>(key: string, read: () => Promise<T>) {
           if (ok) set({ key, value });
         },
         e => {
-          if (ok) set({ key, error: String(e.message || e) });
+          if (ok) set({ key, error: e });
         },
       );
     return () => {
@@ -35,7 +35,7 @@ export function useLoad<T>(key: string, read: () => Promise<T>) {
     waiting:
       s?.key === key && s.error ? (
         <button role="alert" onClick={() => again(retry + 1)}>
-          {s.error} ↻
+          {errorText(t, s.error)} ↻
         </button>
       ) : (
         <span>…</span>
@@ -151,7 +151,7 @@ type PartProps = {
   t: Translate;
 };
 function Part({ rpc, source, part, digest, render, t }: PartProps) {
-  const { value, waiting } = useLoad(JSON.stringify([source, part, digest]), () =>
+  const { value, waiting } = useLoad(t, JSON.stringify([source, part, digest]), () =>
     artifact(rpc, { ...source, digest }, t, part),
   );
   return value === undefined ? waiting : render(value);
@@ -398,7 +398,7 @@ function DatasetRef({ a, rpc, pid, t, onOpen }: DatasetRefProps) {
               });
             set("✓ SHA-256");
           } catch (e) {
-            set(errorText(e));
+            set(errorText(t, e));
           }
         }}
       >
@@ -450,7 +450,7 @@ export function ReviewInfo({ ev, rpc, t }: ReviewInfoProps) {
                   }),
                 );
               } catch (e) {
-                set(errorText(e));
+                set(errorText(t, e));
               }
             }}
           >

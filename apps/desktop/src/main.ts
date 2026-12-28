@@ -16,7 +16,12 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ServiceError, type HostConfigPatch, type RpcParamsOf } from "../../../packages/contracts/src/index.ts";
+import {
+  ServiceError,
+  type FileProblem,
+  type HostConfigPatch,
+  type RpcParamsOf,
+} from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo, resolveHostDir } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
@@ -29,6 +34,7 @@ import {
   PRODUCT_NAME,
 } from "./approval-notice.ts";
 import { answerOf } from "./desktop-answer.ts";
+import { HostConnection } from "./host-connection.ts";
 import { hostFailureText } from "./host-failure.ts";
 import { portableShortcut } from "./portable-shortcut.ts";
 import { migrateLegacyStorage } from "./storage-migration.ts";
@@ -74,7 +80,6 @@ const webRoot = fileURLToPath(new URL("./web/", import.meta.url));
 // The one document allowed to call the privileged IPC handlers.
 const pageUrl = APP_ENTRY_URL;
 const preload = fileURLToPath(new URL("./preload.cjs", import.meta.url));
-const probe = process.env.ADEPT_PROBE_FILE;
 
 let resolvedHostDir: string | null = process.env.ADEPT_HOST_DIR ? path.resolve(process.env.ADEPT_HOST_DIR) : null;
 
@@ -103,12 +108,9 @@ async function withLocalHostIpc<T>(fn: (client: HostClient) => Promise<T>): Prom
   }
 }
 
-function stage(name: string) {
-  if (probe) fs.appendFileSync(probe + ".stage", name + "\n");
-}
-
 let win: BrowserWindow | null = null;
-let bootstrapPromise: Promise<{
+
+type HostBootstrap = {
   wsUrl: string;
   token: string;
   hostId?: string;
@@ -116,9 +118,12 @@ let bootstrapPromise: Promise<{
   clientKind: "desktop";
   platform: string;
   probeMode?: string;
-}> | null = null;
+};
 
-async function resolveHostBootstrap() {
+/** The page of the window can connect only to this port, see `appProtocolResponse()`. */
+let pagePort = 0;
+
+async function resolveHostBootstrap(last?: HostBootstrap): Promise<HostBootstrap> {
   if (process.env.ADEPT_WS_URL && process.env.ADEPT_HOST_TOKEN) {
     return {
       wsUrl: process.env.ADEPT_WS_URL,
@@ -129,7 +134,7 @@ async function resolveHostBootstrap() {
       ...(process.env.ADEPT_PROBE_MODE ? { probeMode: process.env.ADEPT_PROBE_MODE } : {}),
     };
   }
-  const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR);
+  const hostDir = await ensureHost(process.env.ADEPT_HOST_DIR, undefined, undefined, last && wsPortOf(last.wsUrl));
   resolvedHostDir = hostDir;
   const info = readHostConnectionInfo(hostDir);
   return {
@@ -143,10 +148,26 @@ async function resolveHostBootstrap() {
   };
 }
 
+const hostConnection = new HostConnection(resolveHostBootstrap);
+
 ipcMain.handle("desktop:bootstrap", async event => {
   assertTrustedSender(event, "bootstrap");
-  bootstrapPromise ??= resolveHostBootstrap();
-  return await bootstrapPromise;
+  return await hostConnection.current();
+});
+
+/** Only starts the host. The window gets its address and token as at the start, from `desktop:bootstrap`. */
+ipcMain.handle("desktop:next-host", async (event, failedHostId: unknown, byUser: unknown) => {
+  assertTrustedSender(event, "next host");
+  return await answerOf(async () => {
+    await hostConnection.next(String(failedHostId), byUser === true);
+    const port = wsPortOf((await hostConnection.current()).wsUrl);
+    if (port === pagePort) return;
+    // Another program has the port, or another client has started the host. The page has to be loaded for the new one.
+    pagePort = port;
+    win?.webContents.reload();
+    // The page that has asked goes away. It gets no answer, so it does not try a port that it cannot reach.
+    await new Promise(() => {});
+  });
 });
 
 let savingFigure = false;
@@ -235,8 +256,11 @@ ipcMain.handle("desktop:plot-pdf", async (event, svg: string, width: number, hei
     paper.destroy();
   }
 });
-ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string, json: string, token?: string) => {
+ipcMain.handle("desktop:comparison", (event, projectId: string, md: string, json: string, token?: string) => {
   assertTrustedSender(event, "comparison");
+  return answerOf(() => saveComparison(projectId, md, json, token));
+});
+async function saveComparison(projectId: string, md: string, json: string, token?: string) {
   if (typeof md !== "string" || typeof json !== "string" || md.length + json.length > 16 * 1024 * 1024)
     throw Error("Invalid report");
   const { filePath, canceled } = await dialog.showSaveDialog(win!, {
@@ -266,9 +290,17 @@ ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string
     return "✓";
   } catch (e) {
     await Promise.all(created.map(f => fs.promises.rm(f, { force: true })));
+    // The host says the same about the table.
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      const details: FileProblem = {
+        fileProblem: "exists",
+        file: path.basename(base) + [".md", ".json"][created.length],
+      };
+      throw new ServiceError("INVALID_REQUEST", "File exists: " + details.file, details);
+    }
     throw e;
   }
-});
+}
 ipcMain.handle("desktop:library", (event, projectId: string, action: string, params: Record<string, unknown>) => {
   assertTrustedSender(event, "library");
   return answerOf(() => callLibrary(projectId, action, params));
@@ -454,47 +486,27 @@ ipcMain.handle("desktop:update-security-policy", async (event, patch: unknown, e
   );
 });
 
-ipcMain.handle("desktop:trial-end", async (event, data) => {
-  if (!probe) throw Error("No active trial");
-  assertTrustedSender(event, "trial-end");
-  stage("Trial completed");
-  const metrics = app.getAppMetrics().map(({ type, memory }) => ({ type, kib: memory.workingSetSize }));
-  fs.writeFileSync(probe, JSON.stringify({ ...(data as object), metrics }));
-  for (let i = 0; i < 300 && !fs.existsSync(probe + ".ack"); i++) {
-    await new Promise(r => setTimeout(r, 20));
-  }
-  stage("Observer acknowledged");
-  setImmediate(() => win?.close());
-});
-
 // Closing the window exits only the thin UI shell; apps/server stays alive in background.
 app.on("window-all-closed", () => app.quit());
 
 app
   .whenReady()
   .then(async () => {
-    stage("Electron ready");
     nativeTheme.themeSource = "dark";
     if (process.platform !== "darwin") {
       Menu.setApplicationMenu(null);
     }
-    bootstrapPromise = resolveHostBootstrap();
-    const boot = await bootstrapPromise.catch(error => {
-      // Who started the app with a click sees neither the console nor the exit code. A probe has no user to close the box.
-      if (!probe) {
-        const { title, content } = hostFailureText(error, resolveHostDir());
-        dialog.showErrorBox(title, content);
-      }
+    const boot = await hostConnection.current().catch(error => {
+      // Who started the app with a click sees neither the console nor the exit code.
+      const { title, content } = hostFailureText(error, resolveHostDir());
+      dialog.showErrorBox(title, content);
       throw error;
     });
-    const wsPort = wsPortOf(boot.wsUrl);
-    protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, wsPort));
+    pagePort = wsPortOf(boot.wsUrl);
+    protocol.handle(APP_SCHEME, request => appProtocolResponse(webRoot, request, pagePort));
     const migration = await migrateLegacyStorage(webRoot, app.getPath("userData"));
     if (migration.error) {
       console.error("Storage migration from file:// failed, retrying next start:", migration.error);
-      stage("Storage migration failed");
-    } else if (migration.result) {
-      stage("Storage migrated " + JSON.stringify(migration.result));
     }
 
     win = new BrowserWindow({
@@ -521,20 +533,11 @@ app
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.once("closed", () => {
-      if (probe) fs.writeFileSync(probe + ".closed", "");
       win = null;
     });
-    win.webContents.on("render-process-gone", (_event, details) => stage("Renderer exited " + details.reason));
-    win.webContents.on("preload-error", (_event, _file, error) => stage("Preload error " + error.message));
     await win.loadURL(APP_ENTRY_URL);
-    stage("Web workbench loaded");
-    if (probe) {
-      win.show();
-      win.focus();
-    }
   })
   .catch(error => {
-    if (probe) fs.writeFileSync(probe, JSON.stringify({ error: String(error) }));
     console.error(error);
     app.exit(1);
   });

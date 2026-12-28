@@ -26,6 +26,7 @@ function theWindow() {
   const dispatcher = createDispatcher({
     client: () => host.client,
     openProject: openProjectId,
+    t: text,
     showError: (message, projectId) => void host.errors.push([message, projectId]),
   });
   const commands = createAgentCommands({

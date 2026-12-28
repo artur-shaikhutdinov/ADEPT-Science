@@ -4,6 +4,7 @@ import type { Locale } from "../i18n/index.ts";
 import { formatRootName, restoreSkipReason } from "../lib/projectFailures.ts";
 import { isShown, setAlert, setNotice, useBanners } from "../store/banners.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "../store/outbox.ts";
+import { SAMPLE_NAMES } from "../lib/projectDisplay.ts";
 import { dismissRestoreNotice, useProjectList } from "../store/projectList.ts";
 import { openData, useProjectData } from "../store/projectData.ts";
 import { useAppStore } from "../store/useAppStore.ts";
@@ -15,17 +16,30 @@ type Props = {
   connection: ConnectionState;
   connectionError: string;
   dismissNarrowHint: () => void;
+  onStartHost: () => void;
 };
 
 /** Everything that the window says above the workspace. */
-export function Banners({ locale, activeProjectId, connection, connectionError, dismissNarrowHint }: Props) {
+export function Banners({
+  locale,
+  activeProjectId,
+  connection,
+  connectionError,
+  dismissNarrowHint,
+  onStartHost,
+}: Props) {
   const t = useTranslate(locale);
   const { alert, notice } = useBanners();
-  const { restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
+  const { recent, restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
+  /** The list of recent projects says which of them are samples. One that is not in it any more has the name of its folder. */
+  const nameOf = ({ projectId, root }: { projectId: string; root: string }) => {
+    const kind = recent.find(p => p.projectId === projectId && p.root === root)?.sampleKind;
+    return kind ? t(SAMPLE_NAMES[kind]) : formatRootName(root);
+  };
   const chatsNotSaved = useProjectData(s => openData(s).chatsNotSaved);
   const narrowHint = useAppStore(s => s.narrowHint);
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
-  const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
+  const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage, getOutboxStorage);
 
   return (
     <>
@@ -48,7 +62,20 @@ export function Banners({ locale, activeProjectId, connection, connectionError, 
           {t("status.foreignHost")}
         </div>
       )}
-      {connectionError && (
+      {connection === "hostStarting" && (
+        <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="host-starting">
+          {t("status.hostStarting")}
+        </div>
+      )}
+      {connection === "hostFailed" && (
+        <div role="alert" className="banner alert" style={{ margin: "6px 12px 0" }} data-testid="host-failed">
+          <span>{t("status.hostFailed", { reason: connectionError })}</span>
+          <button type="button" onClick={onStartHost} data-testid="host-start">
+            {t("status.startHost")}
+          </button>
+        </div>
+      )}
+      {connectionError && connection !== "hostFailed" && (
         <div role="status" className="banner warn" style={{ margin: "6px 12px 0" }}>
           {t("status.reconnecting")} · {connectionError}
         </div>
@@ -75,7 +102,7 @@ export function Banners({ locale, activeProjectId, connection, connectionError, 
                 <ul style={{ margin: "4px 0", paddingLeft: 18 }}>
                   {restoreReport.skipped.map(s => (
                     <li key={s.projectId} title={s.root} data-testid="restore-notice-item">
-                      <span className="mono">{formatRootName(s.root)}</span> — {restoreSkipReason(t, s)}
+                      <span className="mono">{nameOf(s)}</span> — {restoreSkipReason(t, s)}
                     </li>
                   ))}
                 </ul>

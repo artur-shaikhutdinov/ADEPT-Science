@@ -141,7 +141,7 @@ export function PdfReader({
       }
       show(t("paper.pdfNotFound"));
     } catch (e) {
-      if (id === generation.current) fail(errorText(e));
+      if (id === generation.current) fail(errorText(t, e));
     } finally {
       if (id === generation.current) busy(false);
     }

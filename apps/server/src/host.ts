@@ -39,6 +39,7 @@ import {
   type SampleProjectKind,
   type TerminalDataEvent,
   type WireRecord,
+  WS_HOST_FAILED,
 } from "../../../packages/contracts/src/index.ts";
 import { comparisonHandlers } from "./handlers/comparison.ts";
 import { dataHandlers } from "./handlers/data.ts";
@@ -60,6 +61,7 @@ import { zoteroHandlers } from "./handlers/zotero.ts";
 import type { RpcParams } from "./rpc-params.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
 import {
+  isInside,
   loadRunKey,
   ScriptSupervisor,
   type GitRunnerOptions,
@@ -102,6 +104,8 @@ export type HostServerOptions = {
   allowTestDirective?: boolean;
   /** Optional OS git sandbox probe override (tests, #53). */
   gitSandboxProbe?: () => GitSandboxProbeResult;
+  /** The port of the WebSocket. If it is taken, or not given, the host takes any that is free. */
+  wsPort?: number;
 };
 
 /**
@@ -378,6 +382,7 @@ export class HostServer {
   async listen(): Promise<{ ipcEndpoint: string; wsUrl: string; httpUrl: string; wsPort: number; hostId: string }> {
     const ws = await createLoopbackWsServer(peer => this.attachWsClient(peer), {
       staticWebDir: this.options.staticWebDir,
+      port: this.options.wsPort,
     });
     this.wsServer = ws.server;
     this.wsUrl = ws.url;
@@ -449,6 +454,11 @@ export class HostServer {
     } catch (error) {
       console.error("The socket of the host is gone and could not be opened again: " + (error as Error).message);
     }
+  }
+
+  /** What must not stand in the log: the key of the host, and those that its agents have got. */
+  secrets(): string[] {
+    return [this.token, ...[...this.projects.values()].flatMap(rt => rt.harness.secrets())];
   }
 
   /** Whether closing the host would break something off. */
@@ -882,10 +892,7 @@ export class HostServer {
       let trustedWorkspace = false;
       if (this.trust.isTrusted(resolved, project.projectId)) {
         try {
-          const base = fs.realpathSync(resolved);
-          const target = fs.realpathSync(path.resolve(wsRoot));
-          const rel = path.relative(base, target);
-          trustedWorkspace = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+          trustedWorkspace = isInside(fs.realpathSync(resolved), fs.realpathSync(path.resolve(wsRoot)));
         } catch {
           // If realpath fails, fail closed to sandboxed git.
         }
@@ -978,12 +985,11 @@ export class HostServer {
     const unsubHarnessEvent = harness.onEvent(tellEventSubs);
     const streams = new StreamHub(project.dir);
     const unsubHarnessWire = harness.onWire(rec => {
-      streams.append(`wire-${rec.sessionId}`, JSON.stringify(rec) + "\n");
       for (const fn of harnessWireSubs.values()) {
         try {
           fn(rec);
         } catch {
-          // A subscriber that throws must not stop the others; the record is already in the wire stream.
+          // A subscriber that throws must not stop the others; the record is already in the wire log of the session.
         }
       }
     });
@@ -1149,19 +1155,22 @@ export class HostServer {
     return await this.callMapped(req.method, { conn, req });
   }
 
-  /** Stops the host. Every call returns the same promise, which ends when the lock is released. */
-  close(): Promise<void> {
-    return (this.closing ??= this.stop());
+  /**
+   * Stops the host. Every call returns the same promise, which ends when the lock is released. With `failed` the windows
+   * hear that the host ends because of an error.
+   */
+  close(failed = false): Promise<void> {
+    return (this.closing ??= this.stop(failed));
   }
 
-  private async stop() {
+  private async stop(failed: boolean) {
     this.closed = true;
     clearInterval(this.socketCheck);
     // No new connection from here on; the servers have closed when the last connection has ended.
     const serversClosed = [this.ipcServer, this.wsServer].map(
       server => new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve())),
     );
-    for (const c of [...this.clients]) c.close();
+    for (const c of [...this.clients]) c.close(failed ? WS_HOST_FAILED : undefined);
     this.clients.clear();
     // The last output and the outcome of a run go into the journal, so the runs end while the projects are open.
     const deadline = performance.now() + HOST_STOP_LIMIT_MS;
@@ -1180,13 +1189,14 @@ export class HostServer {
       rt.unsubTerminalData();
       rt.terminals.closeAll();
       // Whatever fails here, the other projects and the lock come next. The process exits then, which frees all files.
-      const failed = (error: unknown) => logFailure("PROJECT_NOT_CLOSED", `${rt.root} at the end of the host`, error);
-      await rt.harness.closeAll().catch(failed);
-      await rt.streams.close().catch(failed);
+      const notClosed = (error: unknown) =>
+        logFailure("PROJECT_NOT_CLOSED", `${rt.root} at the end of the host`, error);
+      await rt.harness.closeAll().catch(notClosed);
+      await rt.streams.close().catch(notClosed);
       try {
         rt.project.close();
       } catch (error) {
-        failed(error);
+        notClosed(error);
       }
     }
     this.projects.clear();

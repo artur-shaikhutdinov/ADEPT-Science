@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtFile } from "../../../packages/contracts/src/index.ts";
-import { sweepAgentFolders } from "../../../packages/harness/src/index.ts";
+import { scrubString, sweepAgentFolders } from "../../../packages/harness/src/index.ts";
 import { ignoreCurrentFolder } from "./current-folder.ts";
 import { DAEMON_EXIT } from "./daemon-exit.ts";
 import { HostServer, resolveHostDir } from "./host.ts";
@@ -23,11 +23,11 @@ const started = new Promise<void>(resolve => {
 });
 
 /** Ends the process, but not before the host has stopped: a run that does not end would keep the process alive. */
-async function stopAndExit() {
+async function stopAndExit(failed = false) {
   // A host that is still starting would open its ports after close().
   await started;
   try {
-    await server?.close();
+    await server?.close(failed);
   } catch (error) {
     console.error("Host stopped with an error: " + (error as Error).message);
     process.exit(DAEMON_EXIT.failed);
@@ -36,15 +36,41 @@ async function stopAndExit() {
 }
 
 let stopping = false;
+/** The stop runs once, whatever asks for it. */
+function stopOnce(failed = false) {
+  if (stopping) return;
+  stopping = true;
+  void stopAndExit(failed);
+}
+
+/** For the whole stop after an error: 5 s for the runs, and then the agents. */
+const FAILED_STOP_LIMIT_MS = 10_000;
+/** Of one error in the log: its message can be a whole text that somebody could not read. */
+const LOGGED_ERROR_LIMIT = 10_000;
+let hasFailed = false;
+/**
+ * An error that nobody has caught, also a rejected promise. The state of the host may be wrong, so it does not go on; the
+ * next client starts a new one from the journal. It stops in order, so that the turns and the runs get their end there.
+ */
+process.on("uncaughtException", (error: unknown, origin) => {
+  const text = (error instanceof Error && error.stack) || String(error);
+  const scrubbed = scrubString(text, server?.secrets()).slice(0, LOGGED_ERROR_LIMIT);
+  console.error(`${new Date().toISOString()} HOST_FAILED ${origin}: ${scrubbed}`);
+  if (hasFailed) return;
+  hasFailed = true;
+  process.exitCode ??= DAEMON_EXIT.failed;
+  // What went wrong may also keep the stop from its end.
+  setTimeout(() => process.exit(), FAILED_STOP_LIMIT_MS);
+  stopOnce(true);
+});
+
 let stopSignals = 0;
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   process.on(signal, () => {
     // With a second one the user does not want to wait any longer. SIGHUP does not count: systemd sends it together with
     // the SIGTERM when a login session ends, and the two can arrive in any order.
     if (signal !== "SIGHUP" && ++stopSignals > 1) process.exit(DAEMON_EXIT.failed);
-    if (stopping) return;
-    stopping = true;
-    void stopAndExit();
+    stopOnce();
   });
 }
 
@@ -55,6 +81,7 @@ try {
     {
       staticWebDir: resolveStaticWebDir(),
       daemonEntry: fileURLToPath(import.meta.url),
+      wsPort: Number(process.argv[3]) || undefined,
     },
   );
   // FUN-03: reopen remembered projects while the host lock is held and before any client can connect.

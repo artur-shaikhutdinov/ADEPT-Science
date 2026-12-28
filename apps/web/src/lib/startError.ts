@@ -1,6 +1,7 @@
 import type { CredentialGrantProblem, UnsafeStart } from "../../../../packages/contracts/src/browser.ts";
 import type { MessageKey, Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
+import { errorText } from "./errorText.ts";
 
 /** Why a custom agent does not get its keys. */
 export const grantProblemKey: Record<CredentialGrantProblem, MessageKey> = {
@@ -38,5 +39,5 @@ export function startError(t: Translate, error: unknown): string {
     const text = grant.grantProblem === "executable-unchecked" ? "center.grantImpossible" : "center.grantNeeded";
     return t(text, { agent: grant.profileId ?? "", reason: t(problem) });
   }
-  return (error as Error).message;
+  return errorText(t, error);
 }

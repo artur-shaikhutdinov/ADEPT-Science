@@ -14,6 +14,8 @@ import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
 import { requestsOf, type Send } from "../lib/dispatcher.ts";
+import { dataError } from "../lib/dataError.ts";
+import { saveComparison } from "../lib/desktopLibrary.ts";
 import { errorText } from "../lib/errorText.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import type {
@@ -309,7 +311,7 @@ export function DeskProvider({
       if (!item) throw Error(t("stand.noArtifact"));
       open(item);
     } catch (e) {
-      if (token === request.current) error(errorText(e));
+      if (token === request.current) error(errorText(t, e));
     }
   }
   useEffect(() => {
@@ -823,7 +825,7 @@ function Resource({ item }: { item: Ref }) {
   const { client, t, locale, openAttempt } = useDesk(),
     pid = item.projectId,
     rpc = requestsOf(client, pid);
-  const { value, waiting } = useLoad(keyOf(item), () => load(rpc, item));
+  const { value, waiting } = useLoad(t, keyOf(item), () => load(rpc, item));
   if (!value) return waiting;
   if (!("manifest" in value)) return <Table {...{ d: value, source: item, t, rpc, pid, onOpen: openAttempt }} />;
   const a = value.manifest.artifacts.find(x => x.artifactId === item.artifactId && x.digest === item.digest);
@@ -850,7 +852,7 @@ function Picker({ side, item, select }: PickerProps) {
   useEffect(() => {
     if (item) set(item.projectId);
   }, [item]);
-  const { value, waiting } = useLoad<Ref[]>(id + JSON.stringify(projects.map(p => p.projectId)), async () => {
+  const { value, waiting } = useLoad<Ref[]>(t, id + JSON.stringify(projects.map(p => p.projectId)), async () => {
     const rpc = requestsOf(client, id),
       all: Ref[] = [];
     for (;;) {
@@ -988,7 +990,7 @@ function SeriesColumns({ figure, figureRef, columns: all, apply, params, t, clie
   const [x, setX] = useState(params?.x ?? "");
   const [y, setY] = useState(params?.y ?? "");
   const [confirmed, confirm] = useState(false);
-  const { value, waiting } = useLoad(figure.seriesDigest ?? "", async () => {
+  const { value, waiting } = useLoad(t, figure.seriesDigest ?? "", async () => {
     if (!figure.seriesDigest) return [];
     const rpc = requestsOf(client, figureRef.projectId);
     const { series } = await artifact(rpc, partOf(figureRef, figure.seriesDigest), t, "series");
@@ -1186,7 +1188,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
   const key = JSON.stringify([refs, params, confirmed, generation, reset]);
   // A name of its own for each comparison: another window may compare the same two, and must not be stopped with this one.
   const operationKey = useMemo(() => crypto.randomUUID(), [key]);
-  const { value, waiting } = useLoad(key, async () => {
+  const { value, waiting } = useLoad(t, key, async () => {
     const sides = await Promise.all([sideData(client, refs[0]), sideData(client, refs[1])]);
     const report = await rpc("graph.compare.v2", {
       refs,
@@ -1269,8 +1271,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
     };
     const json = JSON.stringify(data, null, 2);
     const md = comparisonMarkdown(data, locale);
-    const desktop = window.adeptDesktop;
-    if (desktop?.saveComparison) setNotice(await desktop.saveComparison(pid, md, json, csv ? token : null));
+    if (window.adeptDesktop?.saveComparison) setNotice(await saveComparison(pid, md, json, csv ? token : null));
     else {
       save("comparison.md", new Blob([md]));
       save("comparison.json", new Blob([json]));
@@ -1285,7 +1286,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
           </label>
         )}
         {notice}
-        <button onClick={() => exportReport().catch(e => setNotice(errorText(e)))}>
+        <button onClick={() => exportReport().catch(e => setNotice(dataError(t, e)))}>
           {t("stand.Report")} · MD + JSON
         </button>
         {(report.table || report.quantity?.unitsCompatible) && (
@@ -1295,7 +1296,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
                 const snapshot = await rpc("comparison.snapshot.create", { refs, query: params, confirmed });
                 setNotice(t("stand.snapshotSaved") + " · " + snapshot.snapshotId.slice(0, 12));
               } catch (e) {
-                setNotice(errorText(e));
+                setNotice(errorText(t, e));
               }
             }}
           >
@@ -1429,7 +1430,7 @@ type RowsProps = ComparisonProps & {
 };
 function Rows({ table, token, t, rpc, apply, params }: RowsProps) {
   const [offset, page] = useState(0);
-  const { value, waiting } = useLoad(String(offset), () =>
+  const { value, waiting } = useLoad(t, String(offset), () =>
     offset ? rpc("comparison.page", { token, offset }) : Promise.resolve(table.rows),
   );
   const [a, setA] = useState(""),
@@ -1497,7 +1498,7 @@ function Rows({ table, token, t, rpc, apply, params }: RowsProps) {
 }
 type SidesProps = { sides: Side[]; refs: Pair<Ref>; client: WsTransportClient | null };
 function Overlay({ sides, refs, t, client, rpc }: SidesProps & { t: Translate; rpc: Send }) {
-  const { value, waiting } = useLoad(JSON.stringify(refs), async (): Promise<PlotData | null> => {
+  const { value, waiting } = useLoad(t, JSON.stringify(refs), async (): Promise<PlotData | null> => {
     const [a, b] = await Promise.all(
       sides.map(async (s, i): Promise<ScientificPlotPayload | null> => {
         const read = requestsOf(client, refs[i].projectId);
@@ -1551,7 +1552,7 @@ export function ContextInspector({ tab: current }: { tab: Tab }) {
   const [side, select] = useState(0);
   const item: Ref = side && current.right ? current.right : current.left;
   const itemProject = projects.find(p => p.projectId === item.projectId);
-  const { value, waiting } = useLoad(keyOf(item), () => load(requestsOf(client, item.projectId), item));
+  const { value, waiting } = useLoad(t, keyOf(item), () => load(requestsOf(client, item.projectId), item));
   return (
     <div className="desk sci">
       <button onClick={() => chat()}>← {t("stand.Backtochat")}</button>
@@ -1605,7 +1606,7 @@ type Change = [place: string | number, a?: string, b?: string];
 type Tree = Record<string, unknown>;
 function TextDiff({ refs, sides, client }: SidesProps) {
   const { t } = useDesk();
-  const { value, waiting } = useLoad(JSON.stringify(refs), async () => {
+  const { value, waiting } = useLoad(t, JSON.stringify(refs), async () => {
     const [a, b] = await Promise.all(
       sides.map((s, i) => {
         const proof = s.kind === "proof";

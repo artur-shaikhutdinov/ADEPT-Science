@@ -1,4 +1,5 @@
 export { endsWithin } from "./ends-within.ts";
+export { isInside } from "./inside.ts";
 export {
   assertFullPath,
   captureFrozenSnapshot,

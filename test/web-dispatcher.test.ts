@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDispatcher, quiet } from "../apps/web/src/lib/dispatcher.ts";
+import { text } from "./web-command-fixture.ts";
 
 // The commands of the window (R4, #64). The host is a fake that answers when the test says so.
 
@@ -19,7 +20,8 @@ function windowOf(projectId: string | null) {
   const to = {
     client: () => w.client,
     openProject: () => w.open,
-    showError: (text: string, project?: string) => void errors.push([text, project]),
+    t: text,
+    showError: (message: string, project?: string) => void errors.push([message, project]),
   };
   return Object.assign(w, createDispatcher(to));
 }

@@ -1,3 +1,4 @@
+// @story US-105
 // The agent that is asked for its models ends before the answer counts, and the answer comes once, whatever the agent does.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";

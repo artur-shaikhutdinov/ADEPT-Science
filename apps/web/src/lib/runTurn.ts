@@ -7,9 +7,10 @@ import { openProjectId } from "../store/projectData.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { ClientRpcError } from "../transport/client.ts";
 import type { Command } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import { answerCardId, type ActiveTurnRecord, type ThreadSessionRegistry } from "./sessionRegistry.ts";
 import { startError } from "./startError.ts";
-import { withEndedTurn, withFailedTurn, withSentTurn, type SentTurn } from "./turnCards.ts";
+import { withEndedTurn, withFailedTurn, withNewAgent, withSentTurn, type SentTurn } from "./turnCards.ts";
 import { sendTurn, sessionKeyOf, type TurnAgent } from "./turns.ts";
 
 /** What the user has asked for, with what the window knew at that moment. */
@@ -59,12 +60,14 @@ export async function runTurn(
   if (openProjectId() === projectId && activeThreadId === threadId) setAlert("");
   chats.changeItems(projectId, threadId, prev => withSentTurn(prev, turn));
 
+  const { promise: begun, resolve: setBegun } = Promise.withResolvers<string | null>();
   // Mark thread active immediately (even while session.start is in flight)
   const activeTurn: ActiveTurnRecord = {
     projectId,
     threadId,
     cardId: answerCardId(turnId),
     sessionId: registry.getSession(sessionKeyOf(projectId, threadId, agent)) ?? "",
+    begun,
     startedAt,
     profileId,
     turnId,
@@ -87,8 +90,12 @@ export async function runTurn(
     };
     const begins = (sessionId: string) => {
       activeTurn.sessionId = sessionId;
+      if (registry.unaware.delete(sessionId))
+        chats.changeItems(projectId, threadId, prev => withNewAgent(prev, turnId, t));
       showTurns();
       sent = true;
+      // `sendTurn` goes on at once, so the host gets this turn before a message that waits for it.
+      setBegun(sessionId);
     };
     const result = await sendTurn(command, registry, threadId, agent, message, begins, request.approved);
     const elapsedMs = Date.now() - startedAt;
@@ -109,6 +116,7 @@ export async function runTurn(
     chats.changeItems(projectId, threadId, prev => withFailedTurn(prev, turn, text, Date.now() - startedAt));
     return;
   } finally {
+    setBegun(null);
     if (activeTurn.awaited) {
       registry.clearActiveTurn(projectId, threadId);
       // The host may have started the next one from the queue before its answer came here.
@@ -122,7 +130,7 @@ export async function runTurn(
     await refreshResults(projectId).catch(err => {
       // Without a connection the window says so, and reads them again when it has one.
       if (err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") return;
-      setAlert(t("center.resultsNotRead", { message: (err as Error).message }), projectId);
+      setAlert(t("center.resultsNotRead", { message: errorText(t, err) }), projectId);
     });
   }
   void refreshInbox();

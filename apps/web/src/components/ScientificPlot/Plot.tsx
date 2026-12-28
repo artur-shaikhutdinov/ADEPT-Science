@@ -758,7 +758,7 @@ export function Plot({
             <button
               data-testid={"plot-export-" + f}
               key={f}
-              onClick={() => output(f, options).catch(e => edit({ ...options, error: errorText(e) }))}
+              onClick={() => output(f, options).catch(e => edit({ ...options, error: errorText(t, e) }))}
             >
               {f.toUpperCase()}
             </button>

@@ -1,3 +1,4 @@
+// @story US-011, US-108, US-110
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -56,7 +57,7 @@ test("V-05.1 PR-D: MCP auto-inject, PLAYBOOK, plan_gate, queue/steer/stop_unconf
     { sessionId: sess.sessionId, prompt: "[CHECK_MCP]" },
     { projectId: pid },
   );
-  assert.match(mcpCheck.text, /MCP_COUNT=1:adept-science/);
+  assert.match(mcpCheck.text!, /MCP_COUNT=1:adept-science/);
 
   // 2. Server plan_gate (ProposedPlan + approve)
   const events: any[] = [];

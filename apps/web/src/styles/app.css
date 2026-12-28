@@ -342,6 +342,15 @@ html[data-desktop="darwin"] .topbar {
   border-color: transparent;
 }
 
+/* What a check has observed can be long, for example the units of a calibration. */
+[data-testid="evidence-checks"] .pill {
+  flex-shrink: 0;
+  max-width: 70%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-md);
+}
+
 .status-dot {
   width: 7px;
   height: 7px;

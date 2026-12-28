@@ -23,7 +23,7 @@ beforeEach(() => {
   useNavigation.setState(useNavigation.getInitialState(), true);
   useProjectList.setState(useProjectList.getInitialState(), true);
   useAppStore.setState({ byProject: {}, inspectorTab: "evidence", rightRailOpen: false });
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
 });
 
 /** The host answers by itself, except the methods in `held`: those wait for `release`. */
@@ -62,6 +62,7 @@ function theWindow() {
   const dispatcher = createDispatcher({
     client: () => client,
     openProject: openProjectId,
+    t: text,
     showError: (message, projectId) => useBanners.setState({ alert: { text: message, projectId: projectId ?? null } }),
   });
   const { chats, registry } = chatsOf(dispatcher);
@@ -289,6 +290,33 @@ test("the open Diff tab asks for the files of the project that comes, once", asy
   assert.equal(log.filter(l => l === "workspace.files.list A").length, 1);
 });
 
+test("a project that cannot be loaded says so, and nothing is thrown (#206)", async () => {
+  const { projects, held, release } = theWindow();
+  useProjectList.setState({ projects: [{ projectId: "A", root: "C:\\work\\alpha" }] as never });
+  held.add("journal.subscribe");
+  const failing = async (failure: Error, go: () => Promise<unknown>, meanwhile = () => {}) => {
+    const done = go();
+    await settled();
+    meanwhile();
+    await release("journal.subscribe", failure);
+    return [await done, banners().alert];
+  };
+  const gone = new ClientRpcError({ version: 1, code: "SERVICE_ERROR", message: "disk" });
+  const said = { projectId: "A", text: text("notice.projectNotOpened", { name: "alpha", message: "disk" }) };
+  assert.deepEqual(await failing(gone, () => projects.open("A")), [false, said]);
+  useBanners.setState(useBanners.getInitialState(), true);
+  assert.deepEqual(await failing(gone, () => projects.select("A")), [false, said]);
+
+  useBanners.setState(useBanners.getInitialState(), true);
+  const lost = new ClientRpcError({ version: 1, code: "TRANSPORT_ERROR", message: "lost" });
+  assert.deepEqual(await failing(lost, () => projects.open("A")), [false, null], "the next connection opens it");
+  const elsewhere = () => data().openProject("B");
+  assert.deepEqual(await failing(gone, () => projects.open("A"), elsewhere), [false, null]);
+
+  held.delete("journal.subscribe");
+  assert.equal(await projects.open("A"), true);
+});
+
 test("a folder is opened as a project, and a refusal is explained", async () => {
   const { projects, folder, decisions, held, release, log } = theWindow();
   await projects.openFolder();
@@ -317,7 +345,7 @@ test("a recent project is selected if it is open, and else opened again without 
   const { projects, log, held, waiting, release } = theWindow();
   const recent = (more: object) => ({ available: true, projectId: "A", root: "A", ...more }) as HostRecentProject;
   await projects.openRecent(recent({ available: false }));
-  assert.deepEqual(log, []);
+  assert.deepEqual([...log], []);
   await projects.openRecent(recent({ isOpen: true }));
   assert.ok(!log.some(l => l.startsWith("host.projects.open")));
   held.add("host.projects.open");

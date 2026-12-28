@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { createGitRunner, type GitRunner, type GitRunnerOptions } from "./git.ts";
+import { isInside } from "./inside.ts";
 import {
   normalizeLogicalPath,
   ServiceError,
@@ -24,11 +25,6 @@ export function assertFullPath(name: string, value: string) {
   if (isFullPath(value)) return;
   const rule = process.platform === "win32" ? "an absolute path with a drive or a network share" : "an absolute path";
   throw new ServiceError("INVALID_REQUEST", `${name} must be ${rule}`);
-}
-
-function isWithin(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 function readGitMeta(git: GitRunner): {
@@ -86,14 +82,14 @@ function freezeOneFile(
 ): FrozenFileEntry {
   const logicalPath = normalizeLogicalPath(rawPath);
   const fullPath = path.resolve(realWorkspace, logicalPath);
-  if (!isWithin(realWorkspace, fullPath)) {
+  if (!isInside(realWorkspace, fullPath)) {
     throw new ServiceError("SANDBOX_DENIED", "Input path escapes workspace root: " + rawPath);
   }
   if (!fs.existsSync(fullPath)) {
     throw new ServiceError("INVALID_REQUEST", "File does not exist: " + logicalPath);
   }
   const realFile = fs.realpathSync(fullPath);
-  if (!isWithin(realWorkspace, realFile)) {
+  if (!isInside(realWorkspace, realFile)) {
     throw new ServiceError("SANDBOX_DENIED", "Symlink target escapes workspace root: " + logicalPath);
   }
   const stat = fs.statSync(realFile);
@@ -141,7 +137,7 @@ export function materializeSnapshot(
   const writeReadOnly = (entry: FrozenFileEntry) => {
     const logical = normalizeLogicalPath(entry.logicalPath);
     const dest = path.resolve(inputDir, logical);
-    if (!isWithin(path.resolve(inputDir), dest)) {
+    if (!isInside(path.resolve(inputDir), dest)) {
       throw new ServiceError("SANDBOX_DENIED", "Frozen entry escapes attempt input directory");
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });

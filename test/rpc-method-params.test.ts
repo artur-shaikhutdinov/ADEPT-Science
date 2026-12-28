@@ -1,3 +1,4 @@
+// @story US-113, US-120
 // The params of the methods in the RPC method map (R2, #62). The first tests pin the outcome of what the web client, the
 // CLI and older clients send, and of odd input: a row is one request and its outcome, "ok" or the failure code. The table
 // at the end shows for every method in the map that invalid params are refused before any side effect.
@@ -963,6 +964,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["profile", { ...valid, profileId: ["acp:mock"] }, /profileId is required/],
       ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
       ["sessionId", { ...valid, sessionId: 5 }, /sessionId must be a string/],
+      ["threadId", { ...valid, threadId: 5 }, /threadId must be a string/],
       ["model", { ...valid, model: 5 }, /model must be a string/],
       [
         "permissionMode",
@@ -986,6 +988,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ];
   },
   "harness.session.list": onlyProjectRows,
+  "harness.session.close": sessionRows,
   "thread.list": context => [
     ...onlyProjectRows(context),
     ["includeArchived", { projectId: context.projectId, includeArchived: "no" }, /includeArchived must be a boolean/],

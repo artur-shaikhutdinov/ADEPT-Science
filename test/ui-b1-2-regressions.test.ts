@@ -114,7 +114,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
       { sessionId: s1.sessionId, prompt: "[MEM_SET:LIMA-7385-Q]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
     );
-    assert.equal(r1.text.trim(), "OK");
+    assert.equal(r1.text!.trim(), "OK");
 
     // Session 2 (Thread 2 in same project) must NOT see LIMA-7385-Q
     const r2 = await client.request(
@@ -122,7 +122,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
       { sessionId: s2.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
     );
-    assert.equal(r2.text.trim(), "NONE");
+    assert.equal(r2.text!.trim(), "NONE");
 
     // Session 3 (Project 2) must NOT see LIMA-7385-Q
     const r3 = await client.request(
@@ -130,7 +130,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
       { sessionId: s3.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p2.projectId },
     );
-    assert.equal(r3.text.trim(), "NONE");
+    assert.equal(r3.text!.trim(), "NONE");
 
     // Returning to Session 1 (Thread 1) still remembers LIMA-7385-Q
     const r1Again = await client.request(
@@ -138,7 +138,7 @@ test("PR-B1.2 P0: Independent harness sessions have isolated memory (LIMA-7385-Q
       { sessionId: s1.sessionId, prompt: "[MEM_GET]", mode: "research", awaitCompletion: true },
       { projectId: p1.projectId },
     );
-    assert.equal(r1Again.text.trim(), "LIMA-7385-Q");
+    assert.equal(r1Again.text!.trim(), "LIMA-7385-Q");
   } finally {
     try {
       await client.request("host.shutdown");

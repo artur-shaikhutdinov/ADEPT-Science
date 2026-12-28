@@ -1,3 +1,4 @@
+// @story US-108
 // A chat while its turn runs: what is saved and when, so that a window can be closed, loaded again or away in the
 // meantime. The host is a real one with the mock agent; the window is the code of `apps/web` that decides what it sends.
 import { test, type TestContext } from "node:test";
@@ -309,7 +310,7 @@ test("a window that subscribes during a turn has its whole text once, whenever t
   const first = await connect();
   const window = chatWindow(projectId, threadId);
   window.load(await messages());
-  window.take((await first.subscribe()).runningTurns);
+  window.take((await first.subscribe()).runningTurns!);
   run.say("away: 𝜔₀ ");
   await settle(first.client);
   first.events.forEach(window.onEvent);
@@ -331,7 +332,7 @@ test("a window that subscribes during a turn has its whole text once, whenever t
   });
   const subscribed = again.subscribe();
   run.say("before ");
-  const { runningTurns: caught } = await subscribed;
+  const caught = (await subscribed).runningTurns!;
   run.say("after ");
   await settle(again.client);
   assert.deepEqual(
@@ -613,11 +614,11 @@ test("the window sends the languages with a queued and a steered message, as wit
     /^\[ADEPT Language Policy: Отвечай [^]*manuscript\/LaTeX text in English[^]*\]\n\nQueued$/,
   );
   const steered = { ...session, prompt: "Steered", agentLang: "en", manuscriptLang: "ru" } as const;
-  const answer = sendFollowUp(client, "steer", projectId, steered);
+  // The host answers when it has the message, and not at the end of the turn: until then the text is in the composer.
+  await sendFollowUp(client, "steer", projectId, steered);
   const third = await next(3);
   assert.match(third.prompt, /^\[ADEPT Language Policy: Reply [^]*рукописи и LaTeX на русском[^]*\]\n\nSteered$/);
   third.end();
-  assert.equal(((await answer) as { outcome: string }).outcome, "completed");
   // The chat has what the user wrote.
   assert.deepEqual(
     said(await messages()).filter(text => text.startsWith("user")),
@@ -685,7 +686,7 @@ test("a message that was removed from the queue is never sent, and every window 
   const { queueId: _, enqueuedAt: __, pinnedModel: ___, ...first } = queuedTurns[0];
   assert.deepEqual(first, { sessionId, threadId, turnId: "one", profileId: AGENT, prompt: "Text one", mode: "plan" });
   assert.deepEqual(names(queuedTurns), ["one", "two", "three"]);
-  assert.deepEqual(names((await later.subscribe({ sessionId: "other" })).queuedTurns), []);
+  assert.deepEqual(names((await later.subscribe({ sessionId: "other" })).queuedTurns!), []);
   await changes();
 
   const before = journal().length;
@@ -909,7 +910,7 @@ test("a window shows a turn from the queue as it runs, also when it starts befor
   // A window that comes back while its own chat still has the old messages.
   await call("harness.turn.queue", { sessionId, turnId: "d", prompt: "d", awaitCompletion: false });
   const d = await running("d");
-  watcher.take((await subscribe()).runningTurns);
+  watcher.take((await subscribe()).runningTurns!);
   watcher.settle(await messages());
   assert.deepEqual(said(watcher.items()).slice(-2), ["user: d", "thinking: "]);
   d.end();

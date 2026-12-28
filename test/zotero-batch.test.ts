@@ -96,7 +96,7 @@ test("Lost acknowledgement stops a Zotero batch and retains its receipt ID, canc
     item => completed.push(item),
     controller.signal,
   );
-  assert.deepEqual(pending, ["0"]);
+  assert.deepEqual([...pending], ["0"]);
   assert.equal(completed.length, 1);
   assert.equal(completed[0].uncertain, true);
   await applyBatch(
@@ -206,6 +206,7 @@ test("the window says in its language that Zotero does not answer, and keeps the
         const said = say(locale, error);
         assert.ok(said instanceof ClientRpcError);
         assert.match(said.message, text);
+        assert.ok(said.message.endsWith(`(${code} · Zotero did not answer (ECONNRESET))`), said.message);
         assert.deepEqual(said.failure, { ...error.failure, message: said.message });
       }
     }
@@ -220,6 +221,10 @@ test("the window says in its language that Zotero does not answer, and keeps the
     assert.equal(changedRecord(said), "ABCD2345");
   }
   // The host itself is lost, or this is not about Zotero at all.
-  for (const other of [failure("TRANSPORT_ERROR"), failure("REVIEW_CONFLICT", "x", { version: 8 }), Error("x"), "x"])
-    assert.equal(say("ru", other), other);
+  for (const [other, text] of [
+    [failure("TRANSPORT_ERROR"), /^Нет связи с хостом\. \(TRANSPORT_ERROR · /],
+    [failure("REVIEW_CONFLICT", "x", { version: 8 }), /^За это время что-то изменилось.* \(REVIEW_CONFLICT · x\)$/],
+  ] as const)
+    assert.match((say("ru", other) as Error).message, text);
+  for (const other of [Error("x"), "x"]) assert.equal(say("ru", other), other);
 });

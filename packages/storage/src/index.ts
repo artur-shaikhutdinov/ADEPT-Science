@@ -77,10 +77,10 @@ const DEFAULT_SEGMENT_MAX_BYTES = 16 * 1024 * 1024;
  * The format of `snapshot-head.json`. A build that opens a project from it does not look at the events in it again, so an
  * older build would take over a state made by events that it does not know, instead of refusing the project with
  * PROJECT_TOO_NEW. Another format makes it replay the journal. So this changes with every new event type or event schema,
- * with the shape of ProjectState, and when the same events give another state. The formats before were "v063b" and, with
- * `BindingDecisionWithdrawn` (#110), "v063b-withdrawn".
+ * with the shape of ProjectState, and when the same events give another state. The formats before were "v063b", with
+ * `BindingDecisionWithdrawn` (#110) "v063b-withdrawn", and "v063b-reaccepted". Since #206 a session has its chat.
  */
-const CHECKPOINT_SCHEMA = "v063b-reaccepted";
+const CHECKPOINT_SCHEMA = "v063b-chat-sessions";
 
 const SEGMENT_FILE_RE = /^seg-(\d{6})\.ndjson$/;
 

@@ -23,8 +23,10 @@ declare global {
   interface Window {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
+      /** Starts a host in place of one that has failed. Use `nextHost()`. */
+      nextHost?: (failedHostId: string, byUser: boolean) => Promise<DesktopAnswer<void>>;
       pickProject: () => Promise<string | null>;
-      /** Use the functions of `lib/desktopLibrary.ts` for these three, which throw the failure. */
+      /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */
       library?: <A extends LibraryAction>(
         projectId: string,
         action: A,
@@ -32,6 +34,13 @@ declare global {
       ) => Promise<DesktopAnswer<LibraryResult<A>>>;
       pickDataset?: (projectId: string) => Promise<DesktopAnswer<{ token: string; name: string } | null>>;
       saveDataset?: (projectId: string, query: object) => Promise<DesktopAnswer>;
+      /** With a token also the table of the changed rows. Empty if the dialog was closed. */
+      saveComparison?: (
+        projectId: string,
+        markdown: string,
+        json: string,
+        token?: string | null,
+      ) => Promise<DesktopAnswer<"" | "✓">>;
       /** Asks where to save the figure, and writes where it comes from beside it. "extension": the name has another one. */
       saveFigure?: (
         format: "pdf" | "png" | "svg" | "csv",
@@ -40,8 +49,6 @@ declare global {
       ) => Promise<"saved" | "exists" | "extension" | "cancelled">;
       /** The size is in millimetres. */
       plotPdf?: (svg: string, width: number, height: number) => Promise<Uint8Array<ArrayBuffer>>;
-      /** With a token also the table of the changed rows. Empty if the dialog was closed. */
-      saveComparison?: (projectId: string, markdown: string, json: string, token?: string | null) => Promise<"" | "✓">;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
       /** All approvals that wait now: the notifications of the others go. */
@@ -54,10 +61,16 @@ declare global {
       setSecret?: (envRef: string, value: string) => Promise<KeychainSetResult>;
       deleteSecret?: (envRef: string) => Promise<KeychainDeleteResult>;
       updateSecurityPolicy?: (patch: HostConfigPatch, expectedRevision?: number) => Promise<HostConfig>;
-      finishTrial?: (report: unknown) => Promise<void>;
     };
     frameComplete?: boolean;
   }
+}
+
+/** Starts a host in place of one that has failed, and returns where it is. Only the desktop app can do that. */
+export async function nextHost(failedHostId: string, byUser: boolean): Promise<BootstrapConfig> {
+  const answer = await window.adeptDesktop!.nextHost!(failedHostId, byUser);
+  if (!answer.ok) throw new Error(answer.failure.message);
+  return await window.adeptDesktop!.bootstrap();
 }
 
 const SESSION_KEY = "adept.web.bootstrap.v1";

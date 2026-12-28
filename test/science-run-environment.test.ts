@@ -107,7 +107,7 @@ test("without the versions nothing is recorded; a run that fails stays in the jo
   const run = () => runOscillatorWorkflow(project, { attemptId: "R1", stiffnessNm: 4 }, worker);
   say("fail-environment");
   await assert.rejects(run(), /Science worker 'oscillator\.solve' failed: [^]*ValueError: No environment/);
-  assert.deepEqual(project.events, []);
+  assert.deepEqual([...project.events], []);
   assert.deepEqual(log(), ["start", "environment"]);
 
   fs.rmSync(path.join(path.dirname(worker.workerPath), "fail-environment"));

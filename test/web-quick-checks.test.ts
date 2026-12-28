@@ -9,7 +9,7 @@ import { app, chatsOf, data, fakeHost, itemsOf, openTwoProjects, settled, text }
 beforeEach(() => {
   openTwoProjects();
   app().setBusy(false);
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
 });
 
 test("the cards go to the chat of the click, in the project of the click", async () => {

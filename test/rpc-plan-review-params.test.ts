@@ -1,3 +1,4 @@
+// @story US-011, US-070
 // The params of the plan gate and review methods (R2 step 2, #62): what the web client, its review outbox and the CLI
 // send, and odd input. A row is one request and its outcome, "ok" or the failure code.
 import { test } from "node:test";
@@ -84,7 +85,7 @@ test("harness.plan.approve: plan, expected revision and digest, session, reason"
     ["empty session means the plan's session", { planId: "p6", sessionId: "" }, meta, "REVIEW_CONFLICT"],
     ["another revision", { planId: "p6", sessionId, expectedRevision: 2 }, meta, "REVIEW_CONFLICT"],
     ["another digest", { planId: "p6", sessionId, expectedDigest: "x" }, meta, "REVIEW_CONFLICT"],
-    ["approved before", { planId: "p0", sessionId }, meta, "REVIEW_CONFLICT"],
+    ["approved before, but it has not run", { planId: "p0", sessionId }, meta, "ok"],
     ["approved before, wrong reason", { planId: "p0", sessionId, reason: 5 }, meta, "INVALID_REQUEST"],
     ["no plan", { sessionId }, meta, "INVALID_REQUEST"],
     ["unknown plan", { planId: "zz", sessionId }, meta, "INVALID_REQUEST"],

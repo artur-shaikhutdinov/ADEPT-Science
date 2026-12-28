@@ -1,4 +1,5 @@
-// The daemon stops cleanly when it gets a signal, and at its start it deletes what a crashed one has left.
+// The daemon stops cleanly when it gets a signal and after an error that nobody has caught, and at its start it deletes what
+// a crashed one has left.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,7 +11,9 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DAEMON_EXIT } from "../apps/server/src/daemon-exit.ts";
 import { ensureHost, HostClient, HostServer } from "../apps/server/src/index.ts";
-import { isProcessAlive, probeSandbox } from "../packages/execution/src/index.ts";
+import { probeSandbox } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
+import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 
 type TestContext = { after: (fn: () => unknown) => void; skip: (reason: string) => void };
@@ -38,7 +41,8 @@ function startDaemon(t: TestContext, preload?: string, env: NodeJS.ProcessEnv = 
   });
   let stderr = "";
   daemon.stderr.on("data", chunk => (stderr += chunk));
-  const exited = once(daemon, "exit").then(([code, signal]) => ({ code, signal }));
+  // Not "exit": the end of its log may come after that.
+  const exited = once(daemon, "close").then(([code, signal]) => ({ code, signal }));
   t.after(async () => {
     daemon.kill("SIGKILL");
     await exited;
@@ -61,7 +65,7 @@ async function connect(hostDir: string) {
 }
 
 /** Starts a run that prints one line and then sleeps; returns its PID once the host has the line. */
-async function startSleepingRun(hostDir: string, root: string): Promise<number> {
+async function startSleepingRun(hostDir: string, root: string): Promise<WatchedProcess> {
   const client = await connect(hostDir);
   const { projectId } = await client.request("host.projects.open", { root });
   fs.writeFileSync(path.join(root, "sleep.py"), "import time\nprint('STARTED', flush=True)\ntime.sleep(30)\n");
@@ -77,7 +81,7 @@ async function startSleepingRun(hostDir: string, root: string): Promise<number> 
     (await client.request("exec.run.logs", { attemptId: "run-1" }, { projectId })).text.includes("STARTED"),
   );
   client.close();
-  return pid;
+  return new WatchedProcess(pid);
 }
 
 /** Opens and closes a host and the project: both must be free. */
@@ -96,10 +100,10 @@ for (const signals of [["SIGTERM"], ["SIGINT"], ["SIGHUP"], ["SIGTERM", "SIGHUP"
     if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
     const { base, hostDir, daemon, exited, stderr } = startDaemon(t);
     const root = path.join(base, "proj");
-    const pid = await startSleepingRun(hostDir, root);
+    const run = await startSleepingRun(hostDir, root);
     for (const signal of signals) daemon.kill(signal);
     assert.deepEqual(await exited, { code: DAEMON_EXIT.stopped, signal: null }, stderr());
-    assert.equal(isProcessAlive(pid), false, "the run ended before the daemon did");
+    assert.equal(run.runs, false, "the run ended before the daemon did");
 
     await openNextHost(hostDir, root);
     const project = new Project(root);
@@ -146,7 +150,7 @@ test("a stuck run does not keep the daemon alive, and a client gets the next hos
   if (probeSandbox().driver === "none") return t.skip("no OS sandbox on this host");
   const { base, hostDir, daemon, exited, stderr } = startDaemon(t, stuckRuns(t));
   const root = path.join(base, "proj");
-  const pid = await startSleepingRun(hostDir, root);
+  const run = await startSleepingRun(hostDir, root);
   daemon.kill("SIGHUP");
   await until("the daemon stops listening", () => connectFails(hostDir));
   // The first SIGTERM after a SIGHUP does not cut the stop short.
@@ -162,12 +166,12 @@ test("a stuck run does not keep the daemon alive, and a client gets the next hos
     const { projectId } = await client.request("host.projects.open", { root });
     const { lifecycle } = await client.request("exec.run.status", { attemptId: "run-1" }, { projectId });
     assert.equal(lifecycle, "unknown");
-    await until("the stuck run ends", () => !isProcessAlive(pid));
+    assert.ok(await run.ends(), "the stuck run ends");
   } finally {
-    const { pid: nextPid } = await client.request("host.ping");
+    const daemon = new WatchedProcess((await client.request("host.ping")).pid);
     client.close();
-    process.kill(nextPid, "SIGTERM");
-    await until("the next daemon ends", () => !isProcessAlive(nextPid));
+    process.kill(daemon.pid, "SIGTERM");
+    assert.ok(await daemon.ends(), "the next daemon ends");
   }
 });
 
@@ -207,4 +211,118 @@ test("the daemon deletes the old folders of blind reviewers from the temporary f
   (await connect(hostDir)).close();
   await until("the old folder is deleted", () => !fs.existsSync(old));
   assert.ok(fs.existsSync(other));
+});
+
+/** A module that runs `then` in the daemon once the test has made the file `trigger` in the folder of the host. */
+function onTrigger(t: TestContext, then: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adept-daemon-error-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "trigger.mjs");
+  fs.writeFileSync(
+    file,
+    `import fs from "node:fs";
+import path from "node:path";
+const hostDir = process.argv[2];
+const timer = setInterval(() => {
+  if (!fs.existsSync(path.join(hostDir, "trigger"))) return;
+  clearInterval(timer);
+  ${then}
+}, 20);
+timer.unref();
+`,
+  );
+  return file;
+}
+
+const FAILURES = [
+  ["an error that nobody has caught", "uncaughtException", "throw error;"],
+  ["a promise that nobody has caught", "unhandledRejection", "void Promise.reject(error);"],
+];
+for (const [what, origin, fail] of FAILURES) {
+  test(`${what} is in the log without the keys, the daemon stops in order, and a client gets the next one`, async t => {
+    const key = "key-of-the-agent-12345";
+    const preload = onTrigger(
+      t,
+      `const token = fs.readFileSync(path.join(hostDir, "session.key"), "utf8").trim();
+  const error = new Error("Broken with " + token + " and ${key}");
+  // Another one while the host stops: a timer could come after the end of a quick stop.
+  setImmediate(() => { throw new Error("The second one"); });
+  ${fail}`,
+    );
+    const { base, hostDir, exited, stderr } = startDaemon(t, preload, { FAILING_AGENT_KEY: key });
+    const root = path.join(base, "proj");
+    const client = await connect(hostDir);
+    const { projectId } = await client.request("host.projects.open", { root });
+    const token = fs.readFileSync(path.join(hostDir, "session.key"), "utf8").trim();
+    const profile = {
+      id: "acp:mock",
+      name: "Mock",
+      executable: process.execPath,
+      arguments: [MOCK_ACP_SCRIPT],
+      envRefs: ["FAILING_AGENT_KEY"],
+    };
+    await client.requestByName("harness.profile.register", { profile });
+    const probe = await client.requestByName("harness.profile.probe", { profileId: profile.id, checkVersion: false });
+    const { executableDigest, argumentsDigest } = probe.credentialGrant;
+    const grant = { envRefs: profile.envRefs, executableDigest, argumentsDigest, grantedAt: new Date().toISOString() };
+    await client.requestByName("host.config.update", {
+      patch: { profileCredentialGrants: { [profile.id]: grant } },
+    });
+    const { sessionId } = await client.request(
+      "harness.session.start",
+      { profileId: profile.id, allowUnverifiedAuth: true },
+      { projectId },
+    );
+    const { turnId } = await client.request(
+      "harness.turn.send",
+      { sessionId, prompt: "[SLOW] count", awaitCompletion: false },
+      { projectId },
+    );
+    fs.writeFileSync(path.join(hostDir, "trigger"), "");
+    assert.deepEqual(await exited, { code: DAEMON_EXIT.failed, signal: null }, stderr());
+    client.close();
+    const lines = stderr().split(/\r?\n/);
+    const failures = lines.filter(line => line.includes(" HOST_FAILED "));
+    assert.equal(failures.length, 2, stderr());
+    assert.match(
+      failures[0],
+      new RegExp(`^\\S+Z HOST_FAILED ${origin}: Error: Broken with \\[REDACTED\\] and \\[REDACTED\\]$`),
+    );
+    assert.match(failures[1], /The second one/);
+    assert.match(stderr(), /\n +at .*trigger\.mjs/, "with the stack");
+    for (const secret of [token, key]) assert.ok(!stderr().includes(secret));
+
+    // The journal has the end of the turn already: no other host has opened the project yet.
+    const project = new Project(root);
+    const outcome = project.turns.get(turnId)?.outcome;
+    project.close();
+    assert.equal(outcome, "failed");
+
+    await ensureHost(hostDir);
+    const next = await connect(hostDir);
+    const daemon = new WatchedProcess((await next.request("host.ping")).pid);
+    await next.request("host.shutdown");
+    next.close();
+    assert.ok(await daemon.ends(), "the next daemon ends");
+  });
+}
+
+test("a daemon that cannot stop after an error ends after a while", async t => {
+  const host = new URL("../apps/server/src/host.ts", import.meta.url).href;
+  // Its clock for the long wait is faster, and nothing closes any more.
+  const preload = onTrigger(
+    t,
+    `const { setTimeout: wait } = globalThis;
+  globalThis.setTimeout = (fn, ms, ...args) => wait(fn, ms === 10_000 ? 500 : ms, ...args);
+  import(${JSON.stringify(host)}).then(({ HostServer }) => {
+    HostServer.prototype.close = () => new Promise(() => {});
+    setInterval(() => {}, 1000);
+    throw new Error("Broken");
+  });`,
+  );
+  const { hostDir, exited, stderr } = startDaemon(t, preload);
+  (await connect(hostDir)).close();
+  fs.writeFileSync(path.join(hostDir, "trigger"), "");
+  assert.deepEqual(await exited, { code: DAEMON_EXIT.failed, signal: null }, stderr());
+  assert.match(stderr(), / HOST_FAILED unhandledRejection: Error: Broken/);
 });

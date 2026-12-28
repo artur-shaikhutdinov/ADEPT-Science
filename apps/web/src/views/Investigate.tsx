@@ -41,6 +41,9 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
   const wasInProject = useProjectData(s => s.before.summary !== null);
   const { harnesses, probeMap, modelsByProfile, loadingProfileId, hostConfig, reviewerHarness } = useAgents();
   const activeTurnsByThread = useAppStore(s => s.activeTurns);
+  const followUp = useAppStore(s =>
+    activeProjectId && activeThreadId ? s.followUps[makeThreadKey(activeProjectId, activeThreadId)] : undefined,
+  );
   const busy = useAppStore(s => s.busy);
   const threadSearchOpen = useAppStore(s => s.threadSearchOpen);
   const threadSearchQuery = useAppStore(s => s.threadSearchQuery);
@@ -84,7 +87,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
       agentName: harnesses.find(h => h.id === composer.selectedHarness)?.name ?? composer.selectedHarness,
       models: modelsByProfile[composer.selectedHarness],
       prompt: composer.prompt,
-      clearPrompt: () => composer.setPrompt(""),
+      clearDraft: composer.clearDraft,
       mode: composer.mode,
       agreePlanFirst: composer.agreePlanFirst,
       agentLang,
@@ -131,6 +134,7 @@ export function Investigate({ commands, preferences, composer, connected, inbox,
       sendingTurn={Boolean(
         activeProjectId && activeThreadId && activeTurnsByThread[makeThreadKey(activeProjectId, activeThreadId)],
       )}
+      followUp={followUp}
       busy={busy}
       sampleOpening={sampleOpening}
       connected={connected}

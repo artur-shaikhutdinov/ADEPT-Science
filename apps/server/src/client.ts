@@ -333,11 +333,15 @@ function openHostLog(dir: string): number | "ignore" {
   }
 }
 
-/** Returns the folder of a host that answers, and starts one if none does. The limits are for tests. */
+/**
+ * Returns the folder of a host that answers, and starts one if none does. The limits are for tests. A host that is started
+ * takes `wsPort` if it is free: a window can connect only to the port that its page was loaded for.
+ */
 export async function ensureHost(
   hostDir?: string,
   firstAnswerMs = FIRST_ANSWER_MS,
   startupLimitMs = STARTUP_LIMIT_MS,
+  wsPort?: number,
 ): Promise<string> {
   const dir = resolveHostDir(hostDir);
   fs.mkdirSync(dir, { recursive: true });
@@ -391,7 +395,7 @@ export async function ensureHost(
   const startDaemon = () => {
     retryAt = Infinity;
     const log = openHostLog(dir);
-    const child = spawn(process.execPath, [expectedEntry, dir], {
+    const child = spawn(process.execPath, [expectedEntry, dir, ...(wsPort ? [String(wsPort)] : [])], {
       detached: true,
       stdio: ["ignore", "ignore", log, "ipc"],
       windowsHide: true,

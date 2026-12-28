@@ -17,7 +17,7 @@ beforeEach(() => {
   openTwoProjects();
   useNavigation.setState(useNavigation.getInitialState(), true);
   useDecidingApprovals.setState({ keys: new Set() });
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
   app().setViewMode("workspace");
   app().setInspectorTab("evidence");
   app().setLeftRailOpen(true);
@@ -27,12 +27,12 @@ beforeEach(() => {
 function theWindow({ width = 1400, connected = true } = {}) {
   const host = fakeHost();
   const calls: string[] = [];
-  const opens: { projectId: string; ready: () => void }[] = [];
+  const opens: { projectId: string; ready: (loaded?: boolean) => void }[] = [];
   const open = (projectId: string) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const ready = () => {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const ready = (loaded = true) => {
       data().openProject(projectId);
-      resolve();
+      resolve(loaded);
     };
     opens.push({ projectId, ready });
     return promise;
@@ -183,6 +183,12 @@ test("something in Needs You is shown in its project, where it can be decided", 
   data().openProject("B");
   await late;
   assert.deepEqual([calls, data().of("A").selectedAttemptId], [[], null]);
+
+  app().setInspectorTab("diff");
+  const failed = needsYou.inspect(item({ projectId: "A", targetAttemptId: "R3" }));
+  opens[2].ready(false);
+  await failed;
+  assert.deepEqual([calls, app().inspectorTab], [[], "diff"], "nothing of a project that cannot be opened (#206)");
 });
 
 test("the panels cover the canvas only in a window that is too small for them", () => {

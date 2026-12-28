@@ -10,6 +10,7 @@ function subscribe(channel: string, use: (value: unknown) => void) {
 
 contextBridge.exposeInMainWorld("adeptDesktop", {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
+  nextHost: (failedHostId: string, byUser: boolean) => ipcRenderer.invoke("desktop:next-host", failedHostId, byUser),
   saveFigure: (format: string, bytes: Uint8Array, metadata: unknown) =>
     ipcRenderer.invoke("desktop:save-figure", format, bytes, metadata),
   plotPdf: (svg: string, width: number, height: number) => ipcRenderer.invoke("desktop:plot-pdf", svg, width, height),
@@ -31,5 +32,4 @@ contextBridge.exposeInMainWorld("adeptDesktop", {
   deleteSecret: (envRef: string) => ipcRenderer.invoke("desktop:secret-delete", envRef),
   updateSecurityPolicy: (patch: unknown, expectedRevision?: number) =>
     ipcRenderer.invoke("desktop:update-security-policy", patch, expectedRevision),
-  finishTrial: (report: unknown) => ipcRenderer.invoke("desktop:trial-end", report),
 });

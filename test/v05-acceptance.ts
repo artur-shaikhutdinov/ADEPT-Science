@@ -177,6 +177,8 @@ try {
 
     // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify REAL agent KaTeX rendering (no synthetic wantsFormula).
     await win.run("click", "model-picker-trigger");
+    const picker = await win.state(s => s.modelPickerOpen, "the model picker");
+    assert.equal(picker.pickerHasSpeeds, false, "no speeds unless the agent has some for the chosen model (#206)");
     // UX-07: an agent that is not installed is named before anything is sent, and the way to another one is a click.
     await win.run("click", "provider-tab-acp:absent");
     await win.run("click", "model-option-acp:absent-default");

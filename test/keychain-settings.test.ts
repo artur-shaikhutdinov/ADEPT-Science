@@ -332,7 +332,7 @@ test("V-06.2: HostServer RPC security boundary (WS UNAUTHORIZED vs IPC), config 
     assert.ok(delRes.fallbackWarning && delRes.fallbackWarning.includes("KIMI_API_KEY"));
 
     const diagAfter = await ipc.request("harness.diagnostics.list");
-    assert.equal(diagAfter.diagnostics.kimi.stale, true);
+    assert.equal(diagAfter.diagnostics.kimi!.stale, true);
 
     // 7. Permission ceiling enforcement & active session downgrade
     await ipc.request("harness.profile.register", {

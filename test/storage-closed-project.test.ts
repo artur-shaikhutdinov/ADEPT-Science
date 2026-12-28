@@ -8,7 +8,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { ServiceError } from "../packages/contracts/src/index.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 import { HarnessManager, ProfileStore } from "../packages/harness/src/index.ts";
 import { MOCK_ACP_SCRIPT } from "../packages/harness-conformance/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
@@ -111,19 +111,23 @@ await import(${JSON.stringify(pathToFileURL(MOCK_ACP_SCRIPT).href)});\n`,
   const harness = new HarnessManager(project, profiles);
   const start = () =>
     harness.startSession({ profileId: "acp:mock", permissionMode: "supervised", allowUnverifiedAuth: true });
-  return { harness, start, agentPid: () => Number(fs.readFileSync(pidFile, "utf8")) };
+  return {
+    harness,
+    start,
+    agent: () => new WatchedProcess(Number(fs.readFileSync(pidFile, "utf8")), fs.statSync(pidFile).mtimeMs),
+  };
 }
 
 test("an agent that starts while its project closes is stopped", async t => {
   const { open } = tempProject(t);
   const project = open();
-  const { start, agentPid } = mockHarness(project);
+  const { start, agent } = mockHarness(project);
   const session = start();
   project.close();
   await assert.rejects(session, notOpen);
-  const pid = agentPid();
-  const alive = isProcessAlive(pid);
-  if (alive) process.kill(pid);
+  const started = agent();
+  const alive = started.runs;
+  started.kill();
   assert.equal(alive, false);
 });
 

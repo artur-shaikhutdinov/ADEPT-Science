@@ -11,7 +11,9 @@ import { useAppStore } from "../store/useAppStore.ts";
 import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
 import type { DecisionCommands } from "./decisionCommands.ts";
 import { quiet, type Dispatcher, type HostCommand } from "./dispatcher.ts";
-import { logError } from "./logError.ts";
+import { errorText } from "./errorText.ts";
+import { isConnectionLost, logError } from "./logError.ts";
+import { formatProjectDisplayName } from "./projectDisplay.ts";
 import { openFailureText } from "./projectFailures.ts";
 import { newProgressId, parseSampleProgress, type SampleOpening } from "./sampleProgress.ts";
 import type { ThreadSessionRegistry } from "./sessionRegistry.ts";
@@ -36,12 +38,13 @@ export function createProjectCommands(
 
   // Counts project loads. A newer load makes the earlier one stale, also when both are for the same project.
   let lastLoad = 0;
-  const open = async (projectId: string) => {
+  /** Rejects if the project cannot be loaded. */
+  const load = async (projectId: string) => {
     decisions.dropForSwitch(projectId);
     const client = to.client();
     if (!client) return;
-    const load = ++lastLoad;
-    const stale = () => lastLoad !== load;
+    const current = ++lastLoad;
+    const stale = () => lastLoad !== current;
     const prevPid = openProjectId();
     if (prevPid) {
       const prevSubs = useAppStore.getState().getSlice(prevPid).activeStreamIds;
@@ -112,7 +115,7 @@ export function createProjectCommands(
     );
     const listed = client.request("thread.list", {}, { projectId }).then(
       res => ({ threads: res.threads, failed: null }),
-      err => ({ threads: null, failed: (err as Error).message }),
+      err => ({ threads: null, failed: errorText(t, err) }),
     );
     const showThreads = async () => {
       const [{ threads, failed }] = await Promise.all([listed, subscribed]);
@@ -131,17 +134,39 @@ export function createProjectCommands(
     ]);
   };
 
+  /**
+   * Shows a project of the list. Resolves with false if it could not be loaded: the user knows that then, unless they have
+   * chosen another project meanwhile, or the connection is lost and the next one loads it.
+   */
+  const open = async (projectId: string): Promise<boolean> => {
+    try {
+      await load(projectId);
+      return true;
+    } catch (err) {
+      if (openProjectId() !== projectId || isConnectionLost(err)) logError("The project was not opened", err);
+      else {
+        const { projects } = useProjectList.getState();
+        const root = projects.find(p => p.projectId === projectId)?.root;
+        const name = root ? formatProjectDisplayName(t, root, projects) : projectId;
+        setAlert(t("notice.projectNotOpened", { name, message: errorText(t, err) }), projectId);
+      }
+      return false;
+    }
+  };
+
   // UX-01 (#80): samples that became ready while the user was elsewhere. Selecting one (rail, recent list or the notice)
   // runs the rest of its open, e.g. the oscillator's guided card, instead of a bare subscribe.
   const pendingSampleLoads = new Map<string, (projectId: string) => Promise<void>>();
-  const select = async (projectId: string) => {
+  const select = async (projectId: string): Promise<boolean> => {
     const pending = pendingSampleLoads.get(projectId);
     if (!pending) return open(projectId);
     pendingSampleLoads.delete(projectId);
     try {
       await pending(projectId);
+      return true;
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
+      return false;
     }
   };
 
@@ -150,7 +175,7 @@ export function createProjectCommands(
     const picked = await to.pickFolder();
     if (!picked) return;
     decisions.dropForSwitch(null);
-    await dispatchHost(async ({ send }) => open((await send("host.projects.open", { root: picked })).projectId), {
+    await dispatchHost(async ({ send }) => load((await send("host.projects.open", { root: picked })).projectId), {
       error: err => openFailureText(t, err, picked),
     });
   };
@@ -186,7 +211,7 @@ export function createProjectCommands(
     const { root, projectId: expectedProjectId } = entry;
     const reopen = async ({ send }: HostCommand) => {
       const opened = await send("host.projects.open", { root, mustExist: true, expectedProjectId });
-      await open(opened.projectId);
+      await load(opened.projectId);
     };
     const error = (err: unknown) => {
       void refreshProjectList();
@@ -201,7 +226,7 @@ export function createProjectCommands(
     if (!client) return;
     const isBusy = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
     const closed = await dispatchHost(({ send }) => send("host.projects.close", { projectId }).then(() => true), {
-      error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
+      error: err => (isBusy(err) ? t("notice.projectBusy") : errorText(t, err)),
     });
     if (!closed) return;
     decisions.dropForClosed(projectId);
@@ -228,12 +253,12 @@ export function createProjectCommands(
     useProjectList.setState(({ sampleOpening }) => ({ sampleOpening: sampleOpening && change(sampleOpening) }));
   /**
    * UX-01 (#80): opens a tutorial sample with progress on its card. One at a time; a second click does nothing. Only the
-   * host.sample.open result means ready: progress frames just update the stage text. `load` brings it into the window,
+   * host.sample.open result means ready: progress frames just update the stage text. `show` brings it into the window,
    * unless the user opened another project or has a review decision on hold by then (both stay usable while it opens):
-   * then the sample is only listed and `load` waits until the user selects it. A held decision is dropped only by the
-   * switch itself (`open` inside `load`), never by the click, since the open may end without a switch.
+   * then the sample is only listed and `show` waits until the user selects it. A held decision is dropped only by the
+   * switch itself (`load` inside `show`), never by the click, since the open may end without a switch.
    */
-  const openSample = async (kind: SampleKind, load: (projectId: string) => Promise<void>) => {
+  const openSample = async (kind: SampleKind, show: (projectId: string) => Promise<void>) => {
     const client = to.client();
     if (!client || useProjectList.getState().sampleOpening) return;
     const progressId = newProgressId();
@@ -249,7 +274,7 @@ export function createProjectCommands(
       off();
       const switchedAway = openProjectId() !== startedIn && openProjectId() !== opened.projectId;
       if (switchedAway || decisions.isHolding()) {
-        pendingSampleLoads.set(opened.projectId, load);
+        pendingSampleLoads.set(opened.projectId, show);
         await loadProjectList(client);
         setNotice(t("welcome.sampleReadyBackground"), null, {
           label: t("welcome.sampleOpenNow"),
@@ -263,9 +288,9 @@ export function createProjectCommands(
       }
       pendingSampleLoads.delete(opened.projectId);
       setSampleOpening(prev => ({ ...prev, loading: true }));
-      await load(opened.projectId);
+      await show(opened.projectId);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
     } finally {
       off();
       useProjectList.setState({ sampleOpening: null });
@@ -274,14 +299,14 @@ export function createProjectCommands(
 
   const openGallery = (kind: "gallery" | "manuscript") =>
     openSample(kind, async projectId => {
-      await open(projectId);
+      await load(projectId);
       await refreshResults(projectId);
       useAppStore.getState().setRightRailOpen(true);
     });
 
   const openOscillator = () =>
     openSample("oscillator", async projectId => {
-      await open(projectId);
+      await load(projectId);
       await Promise.all([refreshResults(projectId), refreshInbox()]);
       const sampleSlice = useAppStore.getState().getSlice(projectId);
       const sampleThreadId = sampleSlice.activeThreadId;

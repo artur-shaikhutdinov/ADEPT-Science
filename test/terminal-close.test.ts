@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { TerminalManager } from "../apps/server/src/terminal.ts";
-import { isProcessAlive } from "../packages/execution/src/index.ts";
+import { WatchedProcess } from "./watched-process.ts";
 
 const until = async (what: string, ready: () => boolean) => {
   for (let i = 0; !ready(); i++) {
@@ -24,14 +24,15 @@ test("a closed terminal ends its processes, and nothing is ended by an old PID",
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 60 });
   });
   const { terminalId, pid } = terminals.open();
+  const shell = new WatchedProcess(pid);
   fs.writeFileSync(
     path.join(dir, "child.mjs"),
     `import fs from "node:fs"; fs.writeFileSync("tmp", String(process.pid)); fs.renameSync("tmp", "pid"); setInterval(() => {}, 1000);`,
   );
   terminals.input(terminalId, `"${process.execPath}" child.mjs\n`);
   await until("The program starts", () => fs.existsSync(path.join(dir, "pid")));
-  const child = Number(fs.readFileSync(path.join(dir, "pid"), "utf8"));
-  assert.ok(isProcessAlive(child));
+  const child = new WatchedProcess(Number(fs.readFileSync(path.join(dir, "pid"), "utf8")));
+  assert.ok(child.runs);
 
   const real = process.kill.bind(process);
   const late: [number, unknown][] = [];
@@ -49,7 +50,7 @@ test("a closed terminal ends its processes, and nothing is ended by an old PID",
   }) as typeof setTimeout);
   assert.deepEqual(terminals.close(terminalId), { closed: true });
   if (process.platform === "win32") {
-    await until("The shell and the program end", () => !isProcessAlive(pid) && !isProcessAlive(child));
+    assert.ok((await shell.ends()) && (await child.ends()), "The shell and the program end");
     await pause(50);
     assert.deepEqual([waits.length, late], [0, []]);
   } else {
@@ -57,6 +58,6 @@ test("a closed terminal ends its processes, and nothing is ended by an old PID",
     assert.ok(late.every(([id]) => id === pid));
     t.mock.restoreAll();
     terminals.closeAll();
-    for (const id of [pid, child]) if (isProcessAlive(id)) process.kill(id, "SIGKILL");
+    for (const left of [shell, child]) left.kill();
   }
 });

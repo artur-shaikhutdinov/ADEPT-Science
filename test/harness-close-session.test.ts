@@ -1,3 +1,4 @@
+// @story US-108
 // closeSession of the harness manager: the end of one session, whatever its agent is doing.
 import { test } from "node:test";
 import assert from "node:assert/strict";

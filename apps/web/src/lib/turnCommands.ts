@@ -5,7 +5,9 @@ import { openProjectId, useProjectData } from "../store/projectData.ts";
 import { createChat } from "../store/projectCommands.ts";
 import { chatOfPlan, useAppStore } from "../store/useAppStore.ts";
 import { quiet, type Command, type Dispatcher } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import { sendFollowUp } from "./followUp.ts";
+import { makeThreadKey } from "./sessionRegistry.ts";
 import { runTurn, type TurnRequest, type TurnWindow } from "./runTurn.ts";
 import { approvePlan, PlanSessionConflict, sessionKeyOf, type TurnAgent } from "./turns.ts";
 
@@ -13,7 +15,8 @@ import { approvePlan, PlanSessionConflict, sessionKeyOf, type TurnAgent } from "
 export type ComposerState = Omit<TurnRequest, "text" | "approved"> & {
   agent: TurnAgent;
   prompt: string;
-  clearPrompt: () => void;
+  /** Takes a text that was sent out of the draft of its chat, whichever is open by now, unless the user has changed it. */
+  clearDraft: (projectId: string, threadId: string | null, sent: string) => void;
 };
 
 /**
@@ -22,37 +25,46 @@ export type ComposerState = Omit<TurnRequest, "text" | "approved"> & {
  */
 export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispatch"] }, composer: ComposerState) {
   const { dispatch, registry, chats, t, refreshInbox } = window;
-  const { agent, prompt, clearPrompt, ...request } = composer;
+  const { agent, prompt, clearDraft, ...request } = composer;
+
+  const shownChat = () => {
+    const projectId = openProjectId();
+    const threadId = projectId && useAppStore.getState().getSlice(projectId).activeThreadId;
+    return projectId && threadId ? { projectId, threadId, key: makeThreadKey(projectId, threadId) } : null;
+  };
 
   /** The session of the running turn, else the one that the chat has with the agent of the composer. */
   const shownSession = (): string | null => {
-    const pid = openProjectId();
-    if (!pid) return null;
-    const tid = useAppStore.getState().getSlice(pid).activeThreadId;
-    if (!tid) return null;
-    const activeTurn = registry.getActiveTurn(pid, tid);
+    const chat = shownChat();
+    if (!chat) return null;
+    const { projectId, threadId } = chat;
+    const activeTurn = registry.getActiveTurn(projectId, threadId);
     if (activeTurn?.sessionId) return activeTurn.sessionId;
-    return registry.getSession(sessionKeyOf(pid, tid, agent)) ?? null;
+    return registry.getSession(sessionKeyOf(projectId, threadId, agent)) ?? null;
   };
 
   const executeTurn = (command: Command, threadId: string, turn: Pick<TurnRequest, "text" | "mode" | "approved">) =>
     runTurn(command, threadId, agent, { ...request, ...turn }, window);
 
   /** Runs a turn in the chat that is shown, or in a new one if there is none. */
-  const runShownChat = (text: string, mode: ComposerMode, clearDraft: boolean) =>
+  const runShownChat = (text: string, mode: ComposerMode, fromComposer: boolean) =>
     dispatch(async command => {
       if (!text.trim()) return;
-      const { threads, activeThreadId } = useAppStore.getState().getSlice(command.projectId);
+      const { projectId } = command;
+      const { threads, activeThreadId } = useAppStore.getState().getSlice(projectId);
       const threadId = activeThreadId ?? threads[0]?.threadId ?? (await createChat(command, t("threads.new")));
-      if (clearDraft) clearPrompt();
+      // The draft of the project without a chat, if this one is new.
+      if (fromComposer) clearDraft(projectId, activeThreadId, text);
       await executeTurn(command, threadId, { text, mode });
     });
 
   return {
-    send: () => {
+    send: async () => {
+      // The text is still in the composer because the host is about to get it.
+      if (useAppStore.getState().followUps[shownChat()?.key ?? ""]) return;
       const pid = openProjectId();
       if (pid && prompt.trim()) useAppStore.getState().pushPromptHistory(pid, prompt);
-      return runShownChat(prompt, request.mode, true);
+      await runShownChat(prompt, request.mode, true);
     },
 
     retry: ({ prompt, mode }: NonNullable<ThreadMessageItem["retryContext"]>) => runShownChat(prompt, mode, false),
@@ -62,18 +74,30 @@ export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispat
       if (sessionId) await dispatch(({ send }) => send("harness.turn.cancel", { sessionId }), quiet);
     },
 
-    /** A message for the turn that is running in the chat that is shown. */
+    /**
+     * A message for the turn that is running in the chat that is shown. If its agent is still starting, the message waits
+     * for that. The composer keeps the text until the host has it, and also if the agent cannot be started.
+     */
     followUp: async (how: "queue" | "steer") => {
-      const sessionId = shownSession();
       const text = prompt.trim();
-      if (!sessionId || !text) return;
-      await dispatch(({ client, projectId }) => {
-        useAppStore.getState().pushPromptHistory(projectId, text);
-        clearPrompt();
-        const { mode, agentLang, manuscriptLang } = request;
-        const message = { sessionId, prompt: text, mode, agentLang, manuscriptLang };
-        return sendFollowUp(client, how, projectId, message);
-      });
+      const chat = shownChat();
+      const { followUps, setFollowUp, pushPromptHistory } = useAppStore.getState();
+      if (!text || !chat || followUps[chat.key]) return;
+      const { projectId, threadId, key } = chat;
+      const begun = registry.getActiveTurn(projectId, threadId)?.begun;
+      const shown = shownSession();
+      if (!begun && !shown) return;
+      const { mode, agentLang, manuscriptLang } = request;
+      const send = async ({ client }: Command) => {
+        if (begun) setFollowUp(key, "starting");
+        const sessionId = begun ? await begun : shown;
+        if (!sessionId) return;
+        setFollowUp(key, "sending");
+        await sendFollowUp(client, how, projectId, { sessionId, prompt: text, mode, agentLang, manuscriptLang });
+        pushPromptHistory(projectId, text);
+        clearDraft(projectId, threadId, prompt);
+      };
+      await dispatch(send, { project: projectId }).finally(() => setFollowUp(key, null));
     },
 
     /** Takes a message out of the queue, unless the agent has got it by now: only the host knows. */
@@ -106,7 +130,7 @@ export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispat
         });
       };
       return dispatch(approve, {
-        error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
+        error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : errorText(t, err)),
       });
     },
 

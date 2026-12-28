@@ -339,9 +339,9 @@ export function sourceKind(ref: unknown): "artifact" | "dataset" {
   return artifact ? "artifact" : "dataset";
 }
 /**
- * Refuses a column that the table does not have. The worker finds it too, but only at work: it says "x is not in list", and
- * a calibration has a failed run in the journal by then. A column that the method does not read is not looked at, because
- * the window sends its whole view with every request.
+ * Refuses a column that the table does not have, and for a calibration also one of text. The worker finds both too, but only
+ * at work: it says "x is not in list", and a calibration has a failed run in the journal by then. A column that the method
+ * does not read is not looked at, because the window sends its whole view with every request.
  */
 function checkColumns(d: TableSource, method: string, q: RpcParams) {
   const known = new Set(d.columns.map(c => c.id));
@@ -365,6 +365,14 @@ function checkColumns(d: TableSource, method: string, q: RpcParams) {
   if (!plots && method !== "calibration.preview" && method !== "science.calibration.run") return;
   one("x");
   one("sigma");
+  // A run that an older version has made of numbers in a column of text can still be repeated.
+  if (!plots && !q.rerun)
+    for (const field of ["x", "y", "sigma"]) {
+      const c = d.columns.find(c => c.id === q[field]);
+      if (c?.type !== "string" && c?.type !== "datetime") continue;
+      const name = c.label === c.id ? `"${c.id}"` : `"${c.label}" (${c.id})`;
+      invalid(`${field} is the column ${name} of the type ${c.type}, and a calibration needs numbers`);
+    }
   // With `ys`, a plot reads `y` only to find the line that is meant.
   if (!plots || !q.ys?.length || (method === "plot.nearest" && !q.pickY)) one("y");
   if (plots) {
@@ -780,7 +788,10 @@ async function calibration(
   };
   checkFree();
   const sourceDigest = p.put(fs.readFileSync(script));
-  const units = [q.x, q.y, q.sigma].filter(Boolean).map(k => d.columns.find(c => c.id === k)?.unit || "1");
+  const fitted = [q.x, q.y, q.sigma]
+    .filter(Boolean)
+    .map(k => d.columns.find(c => c.id === k) ?? invalid("Unknown column"));
+  const units = fitted.map(c => c.unit || "1");
   const out = path.join(p.dir, uid() + ".csv");
   const bindingId = calibrationBinding([d.datasetId || d.digest, q.x, q.y, q.model]);
   const target = p.json(calibrationInputs(q));
@@ -1003,7 +1014,8 @@ async function calibration(
         {
           name: "Units",
           criterion: "Pint parsing and sigma compatibility",
-          observed: units.join(", "),
+          // A column without a unit counts as dimensionless, and nobody has said that it is.
+          observed: fitted.map(c => c.unit || `1 (assumed: "${c.label}" has no unit)`).join(", "),
           passed: units.length >= 2,
           engine: "units",
         },
@@ -1204,10 +1216,11 @@ export async function compareTables(
     const offset = q.offset ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0) invalid("Invalid page");
     if (method === "comparison.page") return run(owner, { action: "differences", db: prior.db, query: { offset } });
+    if (fs.existsSync(q.dest)) inTheWay(q.dest);
     const tmp = q.dest + "." + uid() + ".part";
     try {
       await run(owner, { action: "differences", db: prior.db, query: { offset: 0, safe: q.safe !== false }, out: tmp });
-      await fp.link(tmp, q.dest);
+      await placeNew([[tmp, q.dest]]);
       return true;
     } finally {
       await fp.rm(tmp, { force: true });

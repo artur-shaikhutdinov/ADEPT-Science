@@ -335,7 +335,27 @@ try {
       s => s.decisionHold === null && s.canAccept && s.focused === "review-reject-R2",
       "decision undone and focus back on Reject",
     );
-    // Past the end of both holds, nothing was sent and the journal did not move.
+    // In a narrow window the inspector covers the canvas. Escape takes the decision back and leaves the panel open (#206).
+    const { rightRailVisible } = await screen().run("setContentSize", [900, 740]);
+    if (!rightRailVisible) await screen().run("click", "toggle-right-rail");
+    await screen().state(s => s.rightRailVisible && s.canAccept, "the inspector as an overlay");
+    await screen().run("acceptHold");
+    await screen().state(s => s.focused === "decision-hold-undo", "Undo has focus over the panel");
+    await screen().run("sendKey", "Escape");
+    s = await screen().state(s => s.decisionHold === null, "Escape undoes the decision");
+    assert.equal(s.rightRailVisible, true, "the panel stays");
+    // Once the user has gone on to something else, Escape is for that.
+    await screen().run("acceptHold");
+    await screen().state(s => s.focused === "decision-hold-undo", "held again");
+    await screen().run("focus", "attempt-filter-input");
+    await screen().run("sendKey", "Escape");
+    s = await screen().state(s => !s.rightRailVisible, "Escape closes the panel");
+    assert.ok(s.decisionHold, "the decision is still held");
+    await screen().run("click", "decision-hold-undo");
+    await screen().run("setContentSize", [1440, 900]);
+    if (!(await screen().run("read")).rightRailVisible) await screen().run("click", "toggle-right-rail");
+    await screen().state(s => s.rightRailVisible && s.canAccept, "the wide window again");
+    // Past the end of all holds, nothing was sent and the journal did not move.
     await new Promise(resolve => setTimeout(resolve, 11_000));
     assert.equal(submits, 0, "Undo sends nothing");
     assert.equal((await cli(hostDir, projectDir, "inspect")).value.sequence, 19);
@@ -439,7 +459,7 @@ try {
     assert.equal(s.confirmEnabled, false, "a reason is required");
     await screen().run("sendKey", "Escape");
     await screen().state(s => !s.decisionConfirm && s.focused === "review-withdraw-R3", "back on the button");
-    assert.deepEqual(sent, []);
+    assert.deepEqual([...sent], []);
 
     // The request never arrives. After a restart of the window it is offered again, and is the same one.
     await screen().run("click", "review-withdraw-R3");

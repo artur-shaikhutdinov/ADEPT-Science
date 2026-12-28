@@ -183,7 +183,7 @@ test("HostServer manages multiple projects concurrently over IPC and WebSocket w
       awaitCompletion: true,
     });
     assert.equal(bigTurn.outcome, "completed");
-    assert.ok(bigTurn.text.includes("CONFORMANCE_OK"));
+    assert.ok(bigTurn.text!.includes("CONFORMANCE_OK"));
 
     // Verify WS journal subscriber received all pushed events strictly in sequence with zero duplicates.
     await waitForCondition(() => pushedEvents.length >= 3);

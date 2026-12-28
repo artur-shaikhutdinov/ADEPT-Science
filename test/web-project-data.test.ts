@@ -114,6 +114,7 @@ test("B1: with an attempt R2 in two projects, no late answer or event of one sho
       data().change(projectId, { sequence });
       void readResults(client, projectId, async () => {});
     },
+    approvalsChanged: () => {},
     savedChat: () => new Promise(() => {}),
     settleTurns: () => {},
     chatsSaving: () => {},
@@ -281,7 +282,7 @@ test("a command about a result of the project before is not sent", async () => {
     readComparison(client, "B", noPlot),
   ];
   await settled();
-  assert.deepEqual(sent, []);
+  assert.deepEqual([...sent], []);
   assert.deepEqual(await Promise.all(refused), [false, false, undefined, undefined]);
   assert.deepEqual([open().compared.leftId, open().packet, data().of("A").packet], ["", null, null]);
 

@@ -1,3 +1,4 @@
+// @story US-083, US-113
 // The params of the inbox, `project.*`, `journal.*`, `host.sample.open`, `jobs.*`, `workspace.*`, `terminal.*` and
 // `stream.*` (R3, #63): what the window, the CLI and the tests send, and odd input. A row is one request and its outcome,
 // "ok" or the failure code; where a method starts something, the row says what that gets instead. What these methods do
@@ -581,7 +582,7 @@ test("terminal.subscribe and stream.subscribe: which events come, and nothing st
     assert.equal(await outcome("terminal.subscribe", params, meta), "INVALID_REQUEST");
   assert.deepEqual([runtime.terminalSubs.size, cleanups()], [0, 0]);
 
-  // `stream.*`: the host keeps the raw messages of an agent under `wire-` and the ID of the session.
+  // `stream.*`: older hosts kept the raw messages of an agent under `wire-` and the ID of the session.
   const id = "wire-s1";
   runtime.streams.append(id, "abc");
   const { subscriptionId, ...first } = await web.send("stream.subscribe", { streamId: id }, meta);

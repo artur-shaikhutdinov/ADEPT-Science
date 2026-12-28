@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { isInside } from "../../../packages/execution/src/inside.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /** Largest WebSocket message accepted from an authenticated client. */
@@ -45,8 +46,7 @@ export function resolveStaticFile(webRoot: string, rawPath: string): StaticFileL
   if (rel.includes("\0")) return { status: 404 };
   const root = path.resolve(webRoot);
   const full = path.resolve(root, rel);
-  const inside = path.relative(root, full);
-  if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return { status: 404 };
+  if (!isInside(root, full)) return { status: 404 };
   try {
     if (!fs.statSync(full).isFile()) return { status: 404 };
   } catch {
@@ -296,7 +296,7 @@ export type WsHandshake = { origin: string | undefined; host: string | undefined
 
 export function createLoopbackWsServer(
   onConnect: (peer: WsPeer, handshake: WsHandshake) => void,
-  opts: { staticWebDir?: string } = {},
+  opts: { staticWebDir?: string; port?: number } = {},
 ): Promise<{ server: http.Server; port: number; url: string; httpUrl: string }> {
   return new Promise((resolve, reject) => {
     const webRoot = opts.staticWebDir ? path.resolve(opts.staticWebDir) : null;
@@ -357,8 +357,12 @@ export function createLoopbackWsServer(
       onConnect(peer, { origin: req.headers.origin, host: req.headers.host });
     });
 
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.on("error", error => {
+      if (!opts.port || port) return reject(error);
+      opts = { ...opts, port: 0 };
+      server.listen(0, "127.0.0.1");
+    });
+    server.on("listening", () => {
       const addr = server.address();
       if (!addr || typeof addr === "string") {
         reject(Error("Failed to bind loopback WebSocket server"));
@@ -372,5 +376,6 @@ export function createLoopbackWsServer(
         httpUrl: `http://127.0.0.1:${port}`,
       });
     });
+    server.listen(opts.port ?? 0, "127.0.0.1");
   });
 }

@@ -462,6 +462,7 @@ function controls(action, payload) {
     needsYouCount: Number(byId("needs-you-count")?.textContent?.trim() ?? -1),
     hasSendButton: Boolean(byId("composer-send")),
     modelPickerOpen: Boolean(byId("model-picker-popover")),
+    pickerHasSpeeds: Boolean(byId("picker-speed")),
     modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
     harnessLayout: [...document.querySelectorAll(".harness-summary")].map(row => {
       const box = row.getBoundingClientRect();

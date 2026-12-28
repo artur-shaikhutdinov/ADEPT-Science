@@ -65,7 +65,7 @@ test("Zotero queue persists unconfirmed versions, isolates instances and reports
   service = create();
   const next = await scan();
   assert.deepEqual(
-    next.items.map(i => i.key),
+    next.items.map((i: any) => i.key),
     ["BBBBBBBB"],
   );
   assert.deepEqual(seen, ["full", "7", "7"]);

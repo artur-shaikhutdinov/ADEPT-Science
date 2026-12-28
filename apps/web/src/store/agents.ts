@@ -19,6 +19,7 @@ type Agents = {
   loadingProfileId: string | null;
   /** The agent that is being checked. */
   runningDiagnosticId: string | null;
+  hostDir: string | null;
   hostConfig: HostConfig | null;
   hostConfigProblem: HostConfigProblem | null;
   keychainStatus: KeychainStatus | null;
@@ -37,6 +38,7 @@ export const useAgents = create<Agents>(() => ({
   conformanceErrorByProfile: {},
   loadingProfileId: null,
   runningDiagnosticId: null,
+  hostDir: null,
   hostConfig: null,
   hostConfigProblem: null,
   keychainStatus: null,

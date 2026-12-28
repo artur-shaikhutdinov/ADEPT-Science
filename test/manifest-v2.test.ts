@@ -728,7 +728,7 @@ test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guar
       "bad_temp = temp_c * 2",
     ].join("\n"),
   });
-  assert.equal(auditBad.passed, false);
+  assert.deepEqual([auditBad.passed, auditBad.status], [false, "failed"]);
   assert.ok(auditBad.errorCount >= 3);
   assert.ok(auditBad.warningCount >= 1);
   assert.ok(auditBad.findings.some(f => f.severity === "error" && f.code === "INCOMPATIBLE_UNIT_ADDITION"));
@@ -739,7 +739,8 @@ test("V-06.1 JCGM 100/101 Metrology Engine: correlated GUM vs MC, near-zero guar
   const auditWarnOnly = await worker.auditUnits({
     source: "g = 9.81\n",
   });
-  assert.equal(auditWarnOnly.passed, true);
+  // No name here has a unit, so there is a warning and nothing that was checked.
+  assert.deepEqual([auditWarnOnly.passed, auditWarnOnly.status], [false, "nothing_to_check"]);
   assert.equal(auditWarnOnly.errorCount, 0);
   assert.equal(auditWarnOnly.warningCount, 1);
 });

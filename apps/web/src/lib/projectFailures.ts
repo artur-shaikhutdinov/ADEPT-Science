@@ -1,6 +1,7 @@
 import type { HostRestoreReport } from "../../../../packages/contracts/src/browser.ts";
 import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError } from "../transport/client.ts";
+import { errorText } from "./errorText.ts";
 
 const isTooNew = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "PROJECT_TOO_NEW";
 /** The link for which the host refused a project, or null if that was not the reason. */
@@ -21,7 +22,7 @@ export function openFailureText(t: Translate, err: unknown, root: string): strin
   const name = formatRootName(root);
   if (isTooNew(err)) return t("notice.projectTooNew", { name });
   const link = linkOf(err);
-  return link === null ? (err as Error).message : t("notice.projectHasLink", { name, link });
+  return link === null ? errorText(t, err) : t("notice.projectHasLink", { name, link });
 }
 
 /** Why a project was not opened again when the host started. */

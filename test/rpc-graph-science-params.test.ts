@@ -1,3 +1,4 @@
+// @story US-030, US-061, US-084
 // The params of `graph.*`, `science.*`, `project.evidence` and `project.rerunVerify` (R3, #63): what the window, the CLI and
 // the tests send, and odd input. A row is one request and its outcome, "ok" or the failure code. Where a method calculates,
 // the row says what the science worker gets instead: the test answers for it, so no Python is needed.
@@ -343,6 +344,8 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       units({ massKg: null }, "INVALID_REQUEST"),
       units({ massKg: "abc" }, "INVALID_REQUEST"),
       units({ ...convert, value: undefined }, "INVALID_REQUEST"),
+      units({ ...convert, fromUnit: "", toUnit: "" }, "INVALID_REQUEST"),
+      units({ ...convert, toUnit: " " }, "INVALID_REQUEST"),
       units({ ...convert, mode: undefined }, "INVALID_REQUEST"),
       units({ ...convert, massKg: 1 }, "INVALID_REQUEST"),
       units({ trajectoryUnit: 5 }, "INVALID_REQUEST"),

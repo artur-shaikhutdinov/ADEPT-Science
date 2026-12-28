@@ -53,6 +53,7 @@ export function Settings({ agents, preferences, connection, ...props }: Props) {
       probeMap={host.probeMap}
       modelsByProfile={host.modelsByProfile}
       diagnosticsByProfile={host.diagnosticsByProfile}
+      hostDir={host.hostDir}
       hostConfig={host.hostConfig}
       hostConfigProblem={host.hostConfigProblem}
       keychainStatus={host.keychainStatus}

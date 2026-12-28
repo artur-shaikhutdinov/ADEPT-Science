@@ -234,17 +234,19 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
         s = null;
       }
     }
+    const resumed = Boolean(s);
     if (!s) {
       s = await this.request("thread/start", {
         cwd,
         sandbox: policy.sandbox,
         approvalPolicy: policy.approvalPolicy,
-        ephemeral: true,
+        // Codex cannot go on with an ephemeral one. It keeps the others in its own folder.
+        ephemeral: !options?.keepThread,
         ...(model ? { model } : {}),
       });
     }
     this.threadMode = permissionMode;
-    this.threadId = textOf(field(s, "thread", "id") || options?.resumeThreadId || randomUUID());
+    this.threadId = textOf(field(s, "thread", "id") || (resumed && options?.resumeThreadId) || randomUUID());
     const reported = textOf(field(s, "model") || field(s, "thread", "model") || "").trim() || null;
     this.resolvedModel = reported || "";
     let modelSelectionVerified = false;
@@ -268,6 +270,7 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
 
     return {
       remoteSessionId: this.threadId,
+      ...(resumed ? { resumed } : {}),
       requestedModel: model,
       resolvedModel: reported,
       modelSelectionVerified,
@@ -492,18 +495,13 @@ export class CodexAppServerTransport implements HarnessTransportHandle {
     }
   }
 
+  /** Only asks for it, like the other transports: Codex may never answer, and the caller has a limit for the end of the turn. */
   async cancelTurn(_turnId: string): Promise<void> {
     this.cancelledTurn = true;
-    if (this.activeRemoteTurnId) {
-      try {
-        await this.request("turn/interrupt", {
-          threadId: this.threadId,
-          turnId: this.activeRemoteTurnId,
-        });
-      } catch {
-        // The turn may already be over; cancelTurn's caller only needs a best-effort interrupt.
-      }
-    }
+    if (!this.activeRemoteTurnId) return;
+    this.request("turn/interrupt", { threadId: this.threadId, turnId: this.activeRemoteTurnId }).catch(() => {
+      // The turn may already be over.
+    });
   }
 
   async close(): Promise<void> {

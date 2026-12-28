@@ -17,7 +17,7 @@
     // with values or parameter properties).
     "erasableSyntaxOnly": true,
 
-    // Every project is strict. Only the tests are not there yet and say so in their own tsconfig.json.
+    // Every project is strict, the tests too.
     "strict": true,
 
     // Build mode (`tsc -b`) needs composite projects, and a referenced project may not disable emit (TS6310).

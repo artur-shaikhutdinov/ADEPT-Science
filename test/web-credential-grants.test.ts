@@ -209,7 +209,20 @@ test("a start that lacks the approval says in the language of the window why, an
       assert.equal(shown.includes(t("settings.tabCredentials")), grantProblem !== "executable-unchecked", shown);
     }
     for (const details of [undefined, null, {}, { grantProblem: "from a newer host" }]) {
-      assert.equal(startError(t, error(details)), "as the host says");
+      const shown = startError(t, error(details));
+      assert.equal(shown, `${t("hostError.APPROVAL_REQUIRED")} (APPROVAL_REQUIRED · as the host says)`);
     }
   }
+});
+
+test("the settings name the log file of the host, once the host has said where it is (#206)", () => {
+  const props = {
+    ...{ locale: "ru", activeTab: "shortcuts", connection: "connected", harnesses: [], probeMap: {} },
+    ...{ onBack: () => {}, onSelectTab: () => {} },
+  };
+  assert.ok(!draw(props).html.includes("host.log"));
+  assert.ok(
+    draw({ ...props, hostDir: "C:\\Users\\me\\.adept\\host" }).html.includes("C:\\Users\\me\\.adept\\host\\host.log"),
+  );
+  assert.ok(draw({ ...props, hostDir: "/home/me/.adept/host" }).html.includes(">/home/me/.adept/host/host.log<"));
 });

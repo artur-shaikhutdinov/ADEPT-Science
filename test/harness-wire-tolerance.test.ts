@@ -1,3 +1,4 @@
+// @story US-107
 // R1 (#61): pins how the harness reads odd vendor CLI output (missing fields, null, wrong types, arrays instead of
 // objects) before its parsers lose `any`. The expected values are what the parsers did before that change, except
 // where a comment says otherwise.

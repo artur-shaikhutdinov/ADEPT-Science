@@ -1,3 +1,4 @@
+// @story US-050, US-113
 // The params of the data and comparison methods (R3, #63): what the window, the CLI (`adept data PROJECT METHOD JSON`) and
 // the tests send, and odd input. A row is one request and its outcome: a part of the answer, or the failure code. What the
 // methods do with good params is in host-data.test.ts and host-comparison.test.ts.

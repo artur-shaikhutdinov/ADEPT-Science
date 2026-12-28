@@ -67,6 +67,15 @@ test("LayerStackManager closes highest-priority layer first and restores focusOr
   assert.deepEqual(closed, ["picker", "palette", "drawer"]);
   assert.equal(focusRestored, 1);
   assert.equal(mgr.handleEscape(), false);
+
+  // A layer that returns false leaves the Escape to the one below, and nothing is handled if no layer takes it (#206).
+  const asked: string[] = [];
+  mgr.push({ id: "panel", priority: LAYER_PRIORITY.DRAWER, onEscape: () => void asked.push("panel") });
+  mgr.push({ id: "hold", priority: LAYER_PRIORITY.POPOVER, onEscape: () => asked.push("hold") === 0 });
+  assert.equal(mgr.handleEscape(), true);
+  assert.deepEqual(asked, ["hold", "panel"]);
+  mgr.remove("panel");
+  assert.equal(mgr.handleEscape(), false);
 });
 
 test("DraftStore isolates drafts across projectId::threadId and survives reload", () => {
@@ -82,7 +91,9 @@ test("DraftStore isolates drafts across projectId::threadId and survives reload"
   assert.equal(store2.get("proj-a", "thread-2"), "Inspect unit-error");
   assert.equal(store2.get("proj-b", "thread-1"), "Separate project draft");
 
-  store2.clear("proj-a", "thread-1");
+  store2.clear("proj-a", "thread-1", "Derive T for k=4");
+  store2.clear("proj-a", "thread-2", "A text that was sent before the user wrote this one");
+  store2.flush();
   const store3 = new DraftStore(storage);
   assert.equal(store3.get("proj-a", "thread-1"), "");
   assert.equal(store3.get("proj-a", "thread-2"), "Inspect unit-error");

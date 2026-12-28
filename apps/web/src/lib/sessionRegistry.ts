@@ -5,7 +5,10 @@ export type ActiveTurnRecord = {
   projectId: string;
   threadId: string;
   cardId: string;
+  /** Until `begun` the last one that is known, or empty: the turn may still get another. */
   sessionId: string;
+  /** For a turn of this window: the session that gets it, or null if the agent could not be started. */
+  begun?: Promise<string | null>;
   startedAt: number;
   profileId: string;
   turnId: string;
@@ -50,6 +53,8 @@ export class ThreadSessionRegistry {
   private nextTurns: ActiveTurnRecord[] = [];
   /** The plans that this window is approving or running, so that a second click does nothing. */
   readonly runningPlans = new Set<string>();
+  /** Sessions that this window has started and whose agent knows nothing of the chat. The first message says so. */
+  readonly unaware = new Set<string>();
 
   getSession(key: string): string | undefined {
     return this.sessionByKey.get(key);
@@ -61,6 +66,12 @@ export class ThreadSessionRegistry {
 
   deleteSession(key: string): boolean {
     return this.sessionByKey.delete(key);
+  }
+
+  /** The host has ended, and its sessions with it. The next message of a chat takes them up in the next host. */
+  hostEnded(): void {
+    this.sessionByKey.clear();
+    this.unaware.clear();
   }
 
   hasSessions(projectId: string, threadId: string): boolean {
