@@ -16,6 +16,7 @@ export * from "./results.ts";
 export * from "./review.ts";
 export * from "./science.ts";
 export * from "./settings.ts";
+export * from "./skills.ts";
 export * from "./threads.ts";
 export * from "./transport.ts";
 export * from "./turns.ts";

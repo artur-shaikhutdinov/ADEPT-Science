@@ -1,5 +1,6 @@
 // The files, git state and terminals of an open project: `workspace.*`, `terminal.*`.
 import { randomUUID } from "node:crypto";
+import { listProjectSkills } from "../skills.ts";
 import type { TerminalDataEvent } from "../../../../packages/contracts/src/index.ts";
 import type { GitSandboxProbeResult } from "../../../../packages/execution/src/index.ts";
 import { getGitStatus, getTurnDiff, listWorkspaceFiles, readWorkspaceFile } from "../workspace.ts";
@@ -16,6 +17,7 @@ export function workspaceHandlers(host: WorkspaceHost) {
   });
   return {
     mapped: {
+      "skill.list": ({ projectId }) => listProjectSkills(host.requireProject(projectId).root),
       "workspace.files.list": ({ projectId, dir }) => {
         const rt = host.requireProject(projectId);
         return { files: listWorkspaceFiles(rt.root, dir ?? "") };

@@ -1,0 +1,32 @@
+import { z } from "zod";
+import { sha256Schema } from "./primitives.ts";
+
+export const skillIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/);
+const items = z.array(z.string().trim().min(1).max(128)).max(64);
+export const skillManifestSchema = z.strictObject({
+  schema: z.literal(1),
+  skillId: skillIdSchema,
+  version: z
+    .string()
+    .regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/)
+    .max(64),
+  title: z.string().trim().min(1).max(160),
+  inputs: items,
+  outputs: items,
+  dependencies: items,
+  permissions: z.array(z.enum(["read-inputs", "write-outputs", "run-python", "run-lean", "run-julia", "run-r"])).max(6),
+  distribution: z.enum(["reference", "copy-permitted"]).default("reference"),
+});
+export type SkillManifest = z.infer<typeof skillManifestSchema>;
+export const skillPinSchema = z.strictObject({
+  sourceId: z.string().min(1).max(160),
+  skillId: skillIdSchema,
+  version: skillManifestSchema.shape.version,
+  digest: sha256Schema,
+});
+export type SkillPin = z.infer<typeof skillPinSchema>;
+export type SkillRevision = SkillPin & {
+  manifest: SkillManifest;
+  files: { path: string; digest: string; size: number }[];
+};
+export type SkillCatalog = { skills: SkillRevision[]; issues: { name: string; reason: string }[] };

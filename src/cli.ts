@@ -669,6 +669,12 @@ async function runCommand(cmd: string, args: string[]) {
         const opened = await openProject(client, root);
         return await client.request("project.rerunVerify", { attemptId }, { projectId: opened.projectId });
       }
+      case "skill": {
+        if (args[0] !== "list" || !args[1] || args.length !== 2)
+          throw new ServiceError("INVALID_REQUEST", "adept skill list PROJECT");
+        const { projectId } = await openProject(client, args[1]);
+        return await client.request("skill.list", {}, { projectId });
+      }
       case "notebook": {
         return await client.request("project.notebook");
       }

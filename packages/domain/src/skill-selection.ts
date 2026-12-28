@@ -1,0 +1,56 @@
+import type { SkillPin, SkillRevision } from "../../contracts/src/browser.ts";
+
+export interface SkillPolicy {
+  priority: readonly string[];
+  mandatory?: SkillPin;
+  allowCopy: boolean;
+}
+export type SkillSelection =
+  | { state: "missing" | "pinned-unavailable" | "policy-conflict" | "ambiguous" }
+  | { state: "choose"; choices: SkillRevision[] }
+  | { state: "confirm" | "pinned"; revision: SkillRevision };
+
+export function sameRevision(a: SkillPin, b: SkillPin) {
+  return a.sourceId === b.sourceId && a.skillId === b.skillId && a.version === b.version && a.digest === b.digest;
+}
+
+// Selection never authorizes execution. Trust and distribution are separate decisions.
+export function selectSkill(
+  skillId: string,
+  catalog: readonly SkillRevision[],
+  policy: SkillPolicy,
+  pin?: SkillPin,
+): SkillSelection {
+  const candidates = catalog.filter(s => s.skillId === skillId);
+  if (
+    (policy.mandatory && policy.mandatory.skillId !== skillId) ||
+    (pin && pin.skillId !== skillId) ||
+    (policy.mandatory && pin && !sameRevision(policy.mandatory, pin))
+  )
+    return { state: "policy-conflict" };
+  const required = policy.mandatory ?? pin;
+  if (required) {
+    const matches = candidates.filter(s => sameRevision(s, required));
+    if (!matches.length) return { state: "pinned-unavailable" };
+    if (matches.length !== 1) return { state: "ambiguous" };
+    return { state: pin ? "pinned" : "confirm", revision: matches[0] };
+  }
+  if (!candidates.length) return { state: "missing" };
+  for (const source of policy.priority) {
+    const matches = candidates.filter(s => s.sourceId === source);
+    if (matches.length > 1) return { state: "choose", choices: matches };
+    if (matches.length === 1) return { state: "confirm", revision: matches[0] };
+  }
+  return candidates.length === 1
+    ? { state: "confirm", revision: candidates[0] }
+    : { state: "choose", choices: candidates };
+}
+
+export function allowSkillCopy(revision: SkillRevision, policy: SkillPolicy, consent?: SkillPin) {
+  return (
+    policy.allowCopy &&
+    revision.manifest.distribution === "copy-permitted" &&
+    !!consent &&
+    sameRevision(consent, revision)
+  );
+}

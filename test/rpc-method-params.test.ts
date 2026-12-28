@@ -1305,6 +1305,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
     ["a path that is a number", { projectId, path: 5 }, /File path is required/],
   ],
   "workspace.git.status": onlyProjectRows,
+  "skill.list": onlyProjectRows,
   "workspace.diff.turn": ({ projectId }) => [
     ["params are a string", "x", /params must be an object/, { projectId }],
     ["no project", {}, /projectId is required/],

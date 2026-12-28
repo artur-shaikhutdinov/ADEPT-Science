@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  SkillCatalog,
   TerminalReplay,
   TerminalSessionInfo,
   WorkspaceDiffResult,
@@ -13,6 +14,10 @@ import { returns, optional, text, requiredText, numeric, projectId, unsubscribe 
 const terminalId = z.string({ error: "terminalId is required" });
 
 export const workspaceMethods = {
+  "skill.list": returns<SkillCatalog>()({
+    params: z.strictObject({ projectId }),
+    errors: ["PROJECT_NOT_OPEN"],
+  }),
   /** At most 500 entries. The host refuses a path that leads out of the project, also through a link. */
   "workspace.files.list": returns<{ files: WorkspaceFileEntry[] }>()({
     params: z.object({
