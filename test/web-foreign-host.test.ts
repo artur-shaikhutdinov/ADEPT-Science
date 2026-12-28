@@ -88,7 +88,14 @@ test("another program at the address of the host gets only the hello, and the wi
     program.hostId = "mine";
     await window.client.connect();
     program.hostId = other;
-    program.seen.length = window.events.length = 0;
+    program.seen.length = 0;
+    // The last event of the own host may come after `connect()`, but not after the end of its connection.
+    let ended = false;
+    window.client.onStatus(state => {
+      if (state !== "reconnecting" || ended) return;
+      ended = true;
+      window.events.length = 0;
+    });
     const before = program.connections;
     program.drop();
     await until(() => window.client.getState() === "foreignHost", "the window sees another host");
