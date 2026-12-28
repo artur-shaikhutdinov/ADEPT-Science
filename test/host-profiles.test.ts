@@ -1,3 +1,4 @@
+// @story US-105, US-107
 // What the profiles of the agents, their diagnostics and their models must keep while they move out of `host.ts` (R3, #63):
 // `harness.catalog.list`, `harness.profile.*`, `harness.diagnostics.list`, `harness.conformance.run`, `harness.live.probe`
 // and `harness.models.*`. Which login and which home folder count, in which order a request is refused, what is recorded,

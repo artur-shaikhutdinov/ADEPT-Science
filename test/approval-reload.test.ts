@@ -1,3 +1,4 @@
+// @story US-120
 // An approval that waits: who may answer it, what ends it without an answer, and that it goes on waiting while its window
 // is loaded again, has lost the connection or is closed. The host is a real one with the mock agent.
 import { test, type TestContext } from "node:test";

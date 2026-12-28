@@ -1,3 +1,4 @@
+// @story US-042, US-126
 // The params of the script run methods (R2 step 3, #62): what the CLI and the packaged host test send, and odd input. A
 // row is one request and its outcome, "ok" or the failure code.
 import { test } from "node:test";

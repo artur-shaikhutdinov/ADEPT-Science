@@ -1,3 +1,4 @@
+// @story US-126, US-127
 // The approval of the keys of a custom agent holds for the content of its program. These are the programs that make this
 // hard: big ones such as `node.exe`, one that cannot be checked at all, and one that is replaced without a trace.
 import { test, type TestContext } from "node:test";

@@ -1,3 +1,4 @@
+// @story US-113
 // The methods of the host itself, `host.ping`, `host.info` and `host.shutdown` (R3, #63): what every client may ask them,
 // also one of another version, which starts or stops the host with them (`ensureHost` in client.ts).
 import { test, type TestContext } from "node:test";

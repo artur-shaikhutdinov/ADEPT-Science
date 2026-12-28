@@ -1,3 +1,4 @@
+// @story US-113, US-120
 // What `adept harness-turn PROJECT JSON` refuses itself: a permission mode for a session that is there, and a field that it
 // does not know. Neither gets to the host, so only the CLI can say that it would not count.
 import { test } from "node:test";

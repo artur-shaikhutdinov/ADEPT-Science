@@ -1,3 +1,4 @@
+// @story US-108, US-120
 // How the harness manager ends a turn and an approval: cancelTurn and the revocations of the host.
 import { test } from "node:test";
 import assert from "node:assert/strict";

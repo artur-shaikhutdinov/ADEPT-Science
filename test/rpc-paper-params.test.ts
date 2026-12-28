@@ -1,3 +1,4 @@
+// @story US-022, US-090
 // The params of the methods of the library, of Zotero and of the manuscripts (R3, #63): what the window, the desktop app,
 // the CLI (also its commands that take JSON) and the tests send, and odd input. A row is one request and its outcome: a
 // part of the answer, or the failure code. What the methods do with good params is in host-library.test.ts,

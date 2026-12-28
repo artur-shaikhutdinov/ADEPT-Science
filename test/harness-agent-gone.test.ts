@@ -1,3 +1,4 @@
+// @story US-108
 // An agent that has ended answers nothing, so its turn must end too: at once, with the reason, and in the journal. A full
 // test run once stood still for hours, because an agent had ended between the start of its session and the first prompt.
 import { test } from "node:test";

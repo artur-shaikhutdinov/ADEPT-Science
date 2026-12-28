@@ -1,3 +1,4 @@
+// @story US-107, US-127
 // A message of an agent with a field of the wrong type, or one that cannot be handled at all, must not end the host.
 import { test } from "node:test";
 import assert from "node:assert/strict";

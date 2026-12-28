@@ -1,3 +1,4 @@
+// @story US-108, US-120
 // The params of `harness.session.*`, `harness.turn.*`, `harness.lease.*`, `harness.wire.*` and `thread.*` (R3, #63): what
 // the window, the CLI and the tests send, and odd input. A row is one request and its outcome, "ok" or the failure code;
 // where the params decide about rights, the row says what the session or the turn was allowed to do. What reaches the

@@ -1,3 +1,4 @@
+// @story US-108, US-120
 // What the sessions and turns of the agents must keep while they move out of `host.ts` (R3, #63): `harness.approval.*`,
 // `harness.plan.*`, `harness.session.*`, `harness.turn.*`, `harness.lease.*`, `harness.events.subscribe` and
 // `harness.wire.*`. Which params reach the harness manager and in which form, in whose name, who gets the lease, which

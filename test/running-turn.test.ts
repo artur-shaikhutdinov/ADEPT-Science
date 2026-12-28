@@ -1,3 +1,4 @@
+// @story US-108
 // A chat while its turn runs: what is saved and when, so that a window can be closed, loaded again or away in the
 // meantime. The host is a real one with the mock agent; the window is the code of `apps/web` that decides what it sends.
 import { test, type TestContext } from "node:test";

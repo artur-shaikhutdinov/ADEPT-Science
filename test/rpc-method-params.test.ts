@@ -1,3 +1,4 @@
+// @story US-113, US-120
 // The params of the methods in the RPC method map (R2, #62). The first tests pin the outcome of what the web client, the
 // CLI and older clients send, and of odd input: a row is one request and its outcome, "ok" or the failure code. The table
 // at the end shows for every method in the map that invalid params are refused before any side effect.

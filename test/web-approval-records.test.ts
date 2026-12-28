@@ -1,3 +1,4 @@
+// @story US-120
 // The approval cards and records as the chat draws them, without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";

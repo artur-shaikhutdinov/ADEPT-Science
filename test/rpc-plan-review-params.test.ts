@@ -1,3 +1,4 @@
+// @story US-011, US-070
 // The params of the plan gate and review methods (R2 step 2, #62): what the web client, its review outbox and the CLI
 // send, and odd input. A row is one request and its outcome, "ok" or the failure code.
 import { test } from "node:test";

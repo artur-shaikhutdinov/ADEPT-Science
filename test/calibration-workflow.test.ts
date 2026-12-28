@@ -1,3 +1,4 @@
+// @story US-064
 import test, { type TestContext } from "node:test";
 import { paperAssets } from "../apps/server/src/paperAssets.ts";
 import { snapshotEvidence } from "../apps/server/src/paper.ts";

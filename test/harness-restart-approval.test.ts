@@ -1,3 +1,4 @@
+// @story US-104, US-126
 // An agent that is started again within a session gets its keys only if they are still approved, for the program that is
 // there now. One that was switched off in the settings is not started again at all. Neither ends an agent that runs.
 import { test } from "node:test";

@@ -1,3 +1,4 @@
+// @story US-084
 // What the comparison of two resources must keep (R3, #63): `comparison.*` and
 // `graph.compare.v2`. What it refuses and in which order, what the report says, which client may write a file, when a
 // snapshot is answered from the journal, and that its table is given back in every case. How two tables are compared is in
