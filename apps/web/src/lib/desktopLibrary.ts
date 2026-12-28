@@ -49,3 +49,8 @@ export async function pickDataset(projectId: string) {
 export async function saveDataset(projectId: string, query: object) {
   return resultOf(await window.adeptDesktop!.saveDataset!(projectId, query));
 }
+
+/** Saves the report of a comparison, with a token also the table of its changed rows. Empty if the dialog was closed. */
+export async function saveComparison(projectId: string, markdown: string, json: string, token?: string | null) {
+  return resultOf(await window.adeptDesktop!.saveComparison!(projectId, markdown, json, token));
+}

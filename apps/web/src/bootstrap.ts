@@ -24,7 +24,7 @@ declare global {
     adeptDesktop?: {
       bootstrap: () => Promise<BootstrapConfig>;
       pickProject: () => Promise<string | null>;
-      /** Use the functions of `lib/desktopLibrary.ts` for these three, which throw the failure. */
+      /** Use the functions of `lib/desktopLibrary.ts` for these four, which throw the failure. */
       library?: <A extends LibraryAction>(
         projectId: string,
         action: A,
@@ -32,6 +32,13 @@ declare global {
       ) => Promise<DesktopAnswer<LibraryResult<A>>>;
       pickDataset?: (projectId: string) => Promise<DesktopAnswer<{ token: string; name: string } | null>>;
       saveDataset?: (projectId: string, query: object) => Promise<DesktopAnswer>;
+      /** With a token also the table of the changed rows. Empty if the dialog was closed. */
+      saveComparison?: (
+        projectId: string,
+        markdown: string,
+        json: string,
+        token?: string | null,
+      ) => Promise<DesktopAnswer<"" | "✓">>;
       /** Asks where to save the figure, and writes where it comes from beside it. "extension": the name has another one. */
       saveFigure?: (
         format: "pdf" | "png" | "svg" | "csv",
@@ -40,8 +47,6 @@ declare global {
       ) => Promise<"saved" | "exists" | "extension" | "cancelled">;
       /** The size is in millimetres. */
       plotPdf?: (svg: string, width: number, height: number) => Promise<Uint8Array<ArrayBuffer>>;
-      /** With a token also the table of the changed rows. Empty if the dialog was closed. */
-      saveComparison?: (projectId: string, markdown: string, json: string, token?: string | null) => Promise<"" | "✓">;
       setTitleBarTheme?: (theme: "dark" | "light") => Promise<void>;
       approvalNotice?: (notices: ApprovalNotices) => Promise<void>;
       /** All approvals that wait now: the notifications of the others go. */

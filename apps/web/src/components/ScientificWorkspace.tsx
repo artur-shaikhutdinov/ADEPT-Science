@@ -14,6 +14,8 @@ import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 import { useTranslate } from "../hooks/useTranslate.ts";
 import type { Locale, Translate } from "../i18n/index.ts";
 import { requestsOf, type Send } from "../lib/dispatcher.ts";
+import { dataError } from "../lib/dataError.ts";
+import { saveComparison } from "../lib/desktopLibrary.ts";
 import { errorText } from "../lib/errorText.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import type {
@@ -1269,8 +1271,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
     };
     const json = JSON.stringify(data, null, 2);
     const md = comparisonMarkdown(data, locale);
-    const desktop = window.adeptDesktop;
-    if (desktop?.saveComparison) setNotice(await desktop.saveComparison(pid, md, json, csv ? token : null));
+    if (window.adeptDesktop?.saveComparison) setNotice(await saveComparison(pid, md, json, csv ? token : null));
     else {
       save("comparison.md", new Blob([md]));
       save("comparison.json", new Blob([json]));
@@ -1285,7 +1286,7 @@ function Report({ refs }: { refs: Pair<Ref> }) {
           </label>
         )}
         {notice}
-        <button onClick={() => exportReport().catch(e => setNotice(errorText(e)))}>
+        <button onClick={() => exportReport().catch(e => setNotice(dataError(t, e)))}>
           {t("stand.Report")} · MD + JSON
         </button>
         {(report.table || report.quantity?.unitsCompatible) && (

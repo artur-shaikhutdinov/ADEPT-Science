@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { hasActiveData, prepareComparison } from "../apps/server/src/data.ts";
 import { refreshComparisonSide, snapshotEvidence } from "../apps/server/src/paper.ts";
+import type { ServiceError } from "../packages/contracts/src/index.ts";
 import { ScienceWorkerClient } from "../packages/science/src/index.ts";
 import { Project } from "../packages/storage/src/index.ts";
 import { dataHost, figure, quantity, seedDataset, seedResult, table } from "./data-fixture.ts";
@@ -383,6 +384,36 @@ test("two tables: the prepared comparison is read by both clients, written by th
   assert.equal(fs.existsSync(dest), false);
   assert.equal(await ipc.call("comparison.export", { token, dest }), true);
   assert.equal(fs.readFileSync(dest, "utf8").trim().split("\n").length, 20000); // the header, and all rows but t = 0
+
+  // A file of the user is never replaced, also if it comes while the export works, and in a folder without hard links.
+  const inTheWay = ["INVALID_REQUEST", "File exists: differences.csv"];
+  const table = fs.readFileSync(dest, "utf8");
+  const folder = () => fs.readdirSync(base).filter(name => name.startsWith("differences"));
+  fs.writeFileSync(dest, "of the user");
+  assert.deepEqual(await ipc.refused("comparison.export", { token, dest }), inTheWay);
+  // The window shows its own text for these details, as for the export of a dataset.
+  await assert.rejects(ipc.call("comparison.export", { token, dest }), ({ failure }: ServiceError) => {
+    assert.deepEqual(failure.details, { fileProblem: "exists", file: "differences.csv" });
+    return true;
+  });
+  assert.deepEqual([fs.readFileSync(dest, "utf8"), folder()], ["of the user", ["differences.csv"]]);
+  const { link } = fs.promises;
+  for (const links of [true, false]) {
+    let late = true;
+    const mock = t.mock.method(fs.promises, "link", async (from: string, to: string) => {
+      if (late) fs.writeFileSync(dest, "of the user");
+      late = false;
+      if (!links) throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" });
+      return link(from, to);
+    });
+    fs.rmSync(dest);
+    assert.deepEqual(await ipc.refused("comparison.export", { token, dest }), inTheWay, `links: ${links}`);
+    assert.deepEqual([fs.readFileSync(dest, "utf8"), folder()], ["of the user", ["differences.csv"]]);
+    fs.rmSync(dest);
+    assert.equal(await ipc.call("comparison.export", { token, dest }), true, `links: ${links}`);
+    assert.deepEqual([fs.readFileSync(dest, "utf8") === table, folder()], [true, ["differences.csv"]]);
+    mock.mock.restore();
+  }
 
   // comparison.cancel is data.operation.cancel: it names what has run last.
   const last = await ws.call("data.operation.get");

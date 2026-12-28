@@ -16,7 +16,12 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ServiceError, type HostConfigPatch, type RpcParamsOf } from "../../../packages/contracts/src/index.ts";
+import {
+  ServiceError,
+  type FileProblem,
+  type HostConfigPatch,
+  type RpcParamsOf,
+} from "../../../packages/contracts/src/index.ts";
 import { ensureHost, HostClient, readHostConnectionInfo, resolveHostDir } from "../../server/src/index.ts";
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES, appProtocolResponse, wsPortOf } from "./app-protocol.ts";
 import {
@@ -235,8 +240,11 @@ ipcMain.handle("desktop:plot-pdf", async (event, svg: string, width: number, hei
     paper.destroy();
   }
 });
-ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string, json: string, token?: string) => {
+ipcMain.handle("desktop:comparison", (event, projectId: string, md: string, json: string, token?: string) => {
   assertTrustedSender(event, "comparison");
+  return answerOf(() => saveComparison(projectId, md, json, token));
+});
+async function saveComparison(projectId: string, md: string, json: string, token?: string) {
   if (typeof md !== "string" || typeof json !== "string" || md.length + json.length > 16 * 1024 * 1024)
     throw Error("Invalid report");
   const { filePath, canceled } = await dialog.showSaveDialog(win!, {
@@ -266,9 +274,17 @@ ipcMain.handle("desktop:comparison", async (event, projectId: string, md: string
     return "✓";
   } catch (e) {
     await Promise.all(created.map(f => fs.promises.rm(f, { force: true })));
+    // The host says the same about the table.
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      const details: FileProblem = {
+        fileProblem: "exists",
+        file: path.basename(base) + [".md", ".json"][created.length],
+      };
+      throw new ServiceError("INVALID_REQUEST", "File exists: " + details.file, details);
+    }
     throw e;
   }
-});
+}
 ipcMain.handle("desktop:library", (event, projectId: string, action: string, params: Record<string, unknown>) => {
   assertTrustedSender(event, "library");
   return answerOf(() => callLibrary(projectId, action, params));

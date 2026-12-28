@@ -1216,10 +1216,11 @@ export async function compareTables(
     const offset = q.offset ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0) invalid("Invalid page");
     if (method === "comparison.page") return run(owner, { action: "differences", db: prior.db, query: { offset } });
+    if (fs.existsSync(q.dest)) inTheWay(q.dest);
     const tmp = q.dest + "." + uid() + ".part";
     try {
       await run(owner, { action: "differences", db: prior.db, query: { offset: 0, safe: q.safe !== false }, out: tmp });
-      await fp.link(tmp, q.dest);
+      await placeNew([[tmp, q.dest]]);
       return true;
     } finally {
       await fp.rm(tmp, { force: true });
