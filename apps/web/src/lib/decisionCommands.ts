@@ -26,7 +26,7 @@ export function createDecisionCommands(to: {
   let sending = false;
 
   const committed = (projectId: string, receipt: Receipt) => {
-    forgetReasons(receipt.candidate);
+    forgetReasons(projectId, receipt.candidate);
     setNotice(receiptText(t, receipt), projectId);
   };
 
@@ -89,7 +89,7 @@ export function createDecisionCommands(to: {
     decide: (candidate: string, decision: Decision, returnFocusTo: string): boolean => {
       const summary = ownSummary();
       if (!summary) return false;
-      const reason = useDecisions.getState().reasons[candidate];
+      const reason = useDecisions.getState().reasons[summary.projectId]?.[candidate];
       const entry = buildDecisionEntry(summary, candidate, decision, reason, crypto.randomUUID(), new Date());
       if (!entry) return false;
       useDecisions.setState({ returnFocusTo });
@@ -103,7 +103,7 @@ export function createDecisionCommands(to: {
     withdraw: (candidate: string): boolean => {
       const summary = ownSummary();
       if (!summary || hold.current || sender.sending) return false;
-      const reason = useDecisions.getState().withdrawReasons[candidate];
+      const reason = useDecisions.getState().withdrawReasons[summary.projectId]?.[candidate];
       const entry = buildWithdrawalEntry(summary, candidate, reason, crypto.randomUUID(), new Date());
       if (!entry) return false;
       void sender.submit(entry);
