@@ -5,7 +5,7 @@ import { RightInspector } from "../components/RightInspector.tsx";
 import type { Locale } from "../i18n/index.ts";
 import { openCrossReview } from "../lib/crossReviewCommands.ts";
 import type { WindowCommands } from "../lib/windowCommands.ts";
-import { setReason, useDecisions } from "../store/decisions.ts";
+import { setReason, setWithdrawReason, useDecisions } from "../store/decisions.ts";
 import { selection, useNavigation } from "../store/navigation.ts";
 import { openData, openProjectId, ownResults, shownResults, useProjectData } from "../store/projectData.ts";
 import { useProjectList } from "../store/projectList.ts";
@@ -41,7 +41,7 @@ export function Inspector({ commands, client, locale, connected, notebook, impor
   const trusted = useProjectList(s => s.projects.find(p => p.projectId === activeProjectId)?.trusted);
   const { summary, graph } = useProjectData(useShallow(shownResults));
   const resultsAreOwn = useProjectData(ownResults) !== null;
-  const { reasons, held: heldDecision } = useDecisions();
+  const { reasons, withdrawReasons, held: heldDecision } = useDecisions();
   const view = useNavigation();
   const inspectorTab = useAppStore(s => s.inspectorTab);
   const busy = useAppStore(s => s.busy);
@@ -113,10 +113,13 @@ export function Inspector({ commands, client, locale, connected, notebook, impor
       onChangeFilter={filter => navigation.adjust({ filter })}
       reasons={reasons}
       onChangeReason={setReason}
+      withdrawReasons={withdrawReasons}
+      onChangeWithdrawReason={setWithdrawReason}
       busy={busy}
       connected={connected}
       outbox={outbox}
       onDecideReview={decisions.decide}
+      onWithdrawDecision={decisions.withdraw}
       heldDecision={heldDecision}
       onRetryOutbox={decisions.retry}
       onLoadEvidence={id => void navigation.loadEvidence(summary?.projectId, id)}

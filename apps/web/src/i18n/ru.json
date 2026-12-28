@@ -757,6 +757,7 @@
   "decision.withdrawUnbinds": "Привязка {bindingId} останется без принятого результата. Сейчас опубликовано: {attempt} · {value}",
   "decision.withdrawStales": "Перестанет быть действительным до обновления:",
   "decision.withdrawStalesNothing": "Ни один действующий документ или фрагмент не ссылается на этот результат.",
+  "decision.withdrawStalesUnknown": "Граф ещё загружается, поэтому пока неизвестно, что перестанет быть действительным.",
   "decision.withdrawMoreDocuments": "и ещё {count}",
   "decision.withdrawOthers": "Другие записи графа, которые устареют: {count}",
   "decision.withdrawReopens": "После этого {candidate} можно рассмотреть снова. Решение останется в истории.",

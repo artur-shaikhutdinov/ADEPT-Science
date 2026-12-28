@@ -1,7 +1,10 @@
 import React from "react";
 import { CheckCircle2, RotateCcw, Send, X } from "lucide-react";
-import type { Decision } from "../../../../packages/contracts/src/browser.ts";
+import type { DecisionStatus, GraphSnapshot } from "../../../../packages/contracts/src/browser.ts";
+import { withdrawalImpact } from "../../../../packages/domain/src/impact.ts";
+import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { translate, type Locale, type MessageKey } from "../i18n/index.ts";
+import { decisionLine } from "../lib/decisionText.ts";
 import {
   acceptPreview,
   DECISION_HOLD_MS,
@@ -32,8 +35,10 @@ function formatValue(locale: Locale, v: ValuePreview): string {
 type ConfirmProps = {
   locale: Locale;
   summary: ReviewSummaryLike;
+  /** For what depends on an accepted result. Null while it is not known. */
+  graph: GraphSnapshot | null;
   candidate: string;
-  decision: Decision;
+  decision: DecisionStatus;
   reason: string;
   onChangeReason: (reason: string) => void;
   /** False while the host is unreachable, a decision is held or the outbox is not empty. */
@@ -42,22 +47,96 @@ type ConfirmProps = {
   onCancel: () => void;
 };
 
+const TEXTS = {
+  Accepted: { title: "decision.confirmAcceptTitle", confirm: "decision.confirmAccept" },
+  Rejected: { title: "decision.confirmRejectTitle", confirm: "decision.confirmReject" },
+  Withdrawn: { title: "decision.confirmWithdrawTitle", confirm: "decision.confirmWithdraw" },
+} as const;
+
+/** The documents that are named in the confirm step. The graph view shows the others. */
+const DOCUMENTS_SHOWN = 8;
+
+/** What the withdrawal of the decision in force changes (#110). */
+function WithdrawalImpact({ locale, summary, graph, candidate }: Omit<ConfirmProps, "decision">) {
+  const t = (k: MessageKey, v?: Record<string, string | number>) => translate(locale, k, v);
+  const attempt = summary.attempts.find(a => a.id === candidate);
+  const { bindingId, current } = acceptPreview(summary, candidate);
+  const accepted = attempt?.review === "Accepted";
+  const stale = React.useMemo(() => {
+    if (!accepted || !graph) return [];
+    const nodes = new Map(graph.nodes.map(n => [n.id, n]));
+    const affected = withdrawalImpact(nodes, graph.edges, bindingId, candidate).map(step => nodes.get(step.id)!);
+    return affected.filter(n => n.freshness !== "stale");
+  }, [accepted, graph, bindingId, candidate]);
+  const documents = stale.filter(n => n.kind === "manuscript_fragment" || n.kind === "publication");
+  const others = stale.length - documents.length;
+
+  return (
+    <>
+      {attempt?.receipt && <div className="muted mono">{decisionLine(t, attempt.receipt, locale)}</div>}
+      {accepted && (
+        <>
+          <div>
+            {t("decision.withdrawUnbinds", {
+              bindingId,
+              attempt: candidate,
+              value: current ? formatValue(locale, current) : "",
+            })}
+          </div>
+          <div>
+            {t(
+              !graph
+                ? "decision.withdrawStalesUnknown"
+                : documents.length
+                  ? "decision.withdrawStales"
+                  : "decision.withdrawStalesNothing",
+            )}
+          </div>
+          {documents.length > 0 && (
+            <ul data-testid="decision-withdraw-documents">
+              {documents.slice(0, DOCUMENTS_SHOWN).map(n => (
+                <li key={n.id}>{n.label}</li>
+              ))}
+              {documents.length > DOCUMENTS_SHOWN && (
+                <li>{t("decision.withdrawMoreDocuments", { count: documents.length - DOCUMENTS_SHOWN })}</li>
+              )}
+            </ul>
+          )}
+          {others > 0 && <div>{t("decision.withdrawOthers", { count: others })}</div>}
+        </>
+      )}
+      <div>{t("decision.withdrawReopens", { candidate })}</div>
+    </>
+  );
+}
+
 /**
  * FUN-02 (#79): the confirm step shared by the attempt card and the sticky "Selected result" bar. Reject needs a
- * reason; Accept shows the binding, the value it replaces and the new value before anything is held or sent.
+ * reason; Accept shows the binding, the value it replaces and the new value before anything is held or sent. To withdraw a
+ * decision (#110) needs a reason too, and shows what it changes.
  */
 export function DecisionConfirm(props: ConfirmProps) {
   const t = (k: MessageKey, v?: Record<string, string | number>) => translate(props.locale, k, v);
-  const reject = props.decision === "Rejected";
-  const problem = reject ? reasonProblem(props.reason) : null;
-  const preview = reject ? null : acceptPreview(props.summary, props.candidate);
+  const { decision, candidate } = props;
+  const reject = decision === "Rejected";
+  const withdraw = decision === "Withdrawn";
+  const texts = TEXTS[decision];
+  const problem = decision === "Accepted" ? null : reasonProblem(props.reason);
+  const preview = decision === "Accepted" ? acceptPreview(props.summary, candidate) : null;
+  // An acceptance is not withdrawn before its consequences can be shown.
+  const accepted = props.summary.attempts.find(a => a.id === candidate)?.review === "Accepted";
+  const impactUnknown = withdraw && accepted && !props.graph;
   const reasonRef = React.useRef<HTMLTextAreaElement>(null);
   const cancelRef = React.useRef<HTMLButtonElement>(null);
   const hintId = `decision-reason-hint-${props.candidate}`;
-  const previewId = `decision-accept-preview-${props.candidate}`;
+  const previewId = reject ? undefined : `decision-preview-${props.candidate}`;
 
-  // Reject starts in the reason field. Accept starts on Cancel, never on the button that publishes, so a repeated or
-  // held Enter cannot confirm before the preview has been read.
+  // Reject starts in the reason field. Accept and Withdraw start on Cancel, never on the button that acts, so a repeated
+  // or held Enter cannot confirm before the preview has been read.
+  // Escape closes the question, not the drawer or the panel around it.
+  const { CONFIRM: priority } = LAYER_PRIORITY;
+  useLayer({ id: "decision-confirm", active: true, priority, onEscape: props.onCancel, restoreFocus: false });
+
   React.useEffect(() => {
     (reject ? reasonRef.current : cancelRef.current)?.focus();
   }, [reject]);
@@ -65,23 +144,18 @@ export function DecisionConfirm(props: ConfirmProps) {
   return (
     <section
       className="decision-confirm"
-      aria-label={t(reject ? "decision.confirmRejectTitle" : "decision.confirmAcceptTitle", {
-        candidate: props.candidate,
-      })}
-      aria-describedby={preview ? previewId : undefined}
+      aria-label={t(texts.title, { candidate })}
+      aria-describedby={previewId}
       data-testid="decision-confirm"
       data-decision={props.decision}
       data-candidate={props.candidate}
-      onKeyDown={e => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          props.onCancel();
-        }
-      }}
     >
-      <strong>
-        {t(reject ? "decision.confirmRejectTitle" : "decision.confirmAcceptTitle", { candidate: props.candidate })}
-      </strong>
+      <strong>{t(texts.title, { candidate })}</strong>
+      {withdraw && (
+        <div id={previewId} className="decision-withdraw-impact" data-testid="decision-withdraw-impact">
+          <WithdrawalImpact {...props} />
+        </div>
+      )}
       {preview && (
         <div id={previewId} className="mono" style={{ fontSize: 11.5 }} data-testid="decision-accept-preview">
           <div>{t("decision.binding", { bindingId: preview.bindingId })}</div>
@@ -101,7 +175,7 @@ export function DecisionConfirm(props: ConfirmProps) {
           </div>
         </div>
       )}
-      {reject && (
+      {(reject || withdraw) && (
         <>
           <textarea
             ref={reasonRef}
@@ -110,8 +184,8 @@ export function DecisionConfirm(props: ConfirmProps) {
             aria-required="true"
             aria-invalid={problem !== null}
             aria-describedby={hintId}
-            aria-label={t("decision.reasonLabel", { candidate: props.candidate })}
-            placeholder={t("inspector.reasonPlaceholder")}
+            aria-label={t(withdraw ? "decision.withdrawReasonLabel" : "decision.reasonLabel", { candidate })}
+            placeholder={t(withdraw ? "decision.withdrawReasonPlaceholder" : "inspector.reasonPlaceholder")}
             maxLength={REVIEW_REASON_MAX}
             value={props.reason}
             onChange={e => props.onChangeReason(e.target.value)}
@@ -121,7 +195,7 @@ export function DecisionConfirm(props: ConfirmProps) {
             {problem === "tooLong"
               ? t("decision.reasonTooLong", { max: REVIEW_REASON_MAX })
               : problem === "empty"
-                ? t("decision.reasonRequired")
+                ? t(withdraw ? "decision.withdrawReasonRequired" : "decision.reasonRequired")
                 : ""}
           </div>
         </>
@@ -129,14 +203,14 @@ export function DecisionConfirm(props: ConfirmProps) {
       <div className="row">
         <button
           type="button"
-          className={reject ? "danger" : "primary"}
-          aria-describedby={preview ? previewId : undefined}
-          disabled={!props.canConfirm || problem !== null}
+          className={decision === "Accepted" ? "primary" : "danger"}
+          aria-describedby={previewId}
+          disabled={!props.canConfirm || impactUnknown || problem !== null}
           onClick={props.onConfirm}
           data-testid="decision-confirm-submit"
         >
-          {reject ? null : <CheckCircle2 size={12} />}
-          {t(reject ? "decision.confirmReject" : "decision.confirmAccept")}
+          {decision === "Accepted" && <CheckCircle2 size={12} />}
+          {t(texts.confirm)}
         </button>
         <button ref={cancelRef} type="button" className="ghost" onClick={props.onCancel} data-testid="decision-cancel">
           <X size={12} />

@@ -36,6 +36,7 @@ import type {
 import type { ProjectSummary, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import type { ComparedEvidence } from "../lib/comparedResults.ts";
+import { decisionLine, outboxText, receiptText, retryText } from "../lib/decisionText.ts";
 import { deriveGitSurfaceState, parseUnifiedDiff } from "../lib/diffParser.ts";
 import { requestsOf } from "../lib/dispatcher.ts";
 import type { GraphViewportState } from "../lib/scientificSelection.ts";
@@ -47,7 +48,7 @@ import {
 import type { WsTransportClient } from "../transport/client.ts";
 import { ComparisonPanel } from "./ComparisonPanel.tsx";
 import { DecisionConfirm, focusDecisionControl } from "./DecisionConfirm.tsx";
-import { awaitsDecision, type HeldDecision } from "../lib/reviewDecision.ts";
+import { openDecisions, type HeldDecision } from "../lib/reviewDecision.ts";
 import { ProvenanceGraph, type GraphDepth } from "./ProvenanceGraph.tsx";
 
 export type InspectorTab = "evidence" | "manuscript" | "diff" | "graph" | "notebook";
@@ -111,6 +112,9 @@ type Props = {
   onChangeFilter: (v: string) => void;
   reasons: Record<string, string>;
   onChangeReason: (attemptId: string, reason: string) => void;
+  /** Why a decision is withdrawn (#110). */
+  withdrawReasons: Record<string, string>;
+  onChangeWithdrawReason: (attemptId: string, reason: string) => void;
   busy: boolean;
   connected: boolean;
   outbox: ClientOutboxEntry[];
@@ -119,6 +123,8 @@ type Props = {
    * `returnFocusTo` is the data-testid of the button that opened the confirm step, for focus after the hold.
    */
   onDecideReview: (candidate: string, decision: Decision, returnFocusTo: string) => boolean;
+  /** Called when the user confirms the withdrawal of a decision (#110); returns false if it was not taken. */
+  onWithdrawDecision: (candidate: string) => boolean;
   /** FUN-02: the confirmed decision in its 10 s hold (its Undo bar is rendered by App, outside this rail). */
   heldDecision: HeldDecision | null;
   onRetryOutbox: (entry: ClientOutboxEntry) => void;
@@ -187,24 +193,12 @@ function localizeVerdict(locale: Locale, verdict: string): string {
   return verdict;
 }
 
-function formatReceipt(locale: Locale, r: Receipt): string {
-  const vars = {
-    candidate: r.candidate,
-    decision: localizeReviewStatus(locale, r.decision).toLowerCase(),
-    actor: r.actor ?? "unknown",
-    seq: r.seq,
-  };
-  // FUN-02: who, when and why. Receipts of events written without a time keep the line without one.
-  const ts = r.at ? Date.parse(r.at) : NaN;
-  return Number.isFinite(ts)
-    ? translate(locale, "inspector.receiptLineAt", { ...vars, time: new Date(ts).toLocaleString(locale) })
-    : translate(locale, "inspector.receiptLine", vars);
-}
+type ConfirmTarget = { candidate: string; decision: DecisionStatus; place: "card" | "sticky" };
 
-type ConfirmTarget = { candidate: string; decision: Decision; place: "card" | "sticky" };
+const VERBS = { Accepted: "accept", Rejected: "reject", Withdrawn: "withdraw" } as const;
 
 function triggerTestId(t: ConfirmTarget): string {
-  const verb = t.decision === "Accepted" ? "accept" : "reject";
+  const verb = VERBS[t.decision];
   return t.place === "card" ? `review-${verb}-${t.candidate}` : `selected-${verb}-${t.candidate}`;
 }
 
@@ -247,6 +241,11 @@ function StatusBadges4({ locale, st }: { locale: Locale; st: DerivedScientificSt
       >
         {t("inspector.dimDecision")}: {localizeReviewStatus(locale, st.decision.status)}
       </span>
+      {st.decision.withdrawn && (
+        <span className="pill warn" title={t("inspector.withdrawnHint")} data-testid={`withdrawn-${st.attemptId}`}>
+          {t("inspector.statusWithdrawn")}
+        </span>
+      )}
       <span
         className={`pill ${st.publication.status === "published" ? "ok" : ""}`}
         title={t("inspector.dimPublication")}
@@ -316,9 +315,14 @@ export function RightInspector(props: Props) {
     props.connected && !props.busy && props.outbox.length === 0 && !props.heldDecision && props.resultsAreOwn;
   const confirmingAttempt = confirming ? attempts.find(a => a.id === confirming.candidate) : undefined;
   const confirmOpen = Boolean(
-    confirming && props.summary && confirmingAttempt && awaitsDecision(confirmingAttempt.review),
+    confirming && confirmingAttempt && openDecisions(confirmingAttempt).includes(confirming.decision),
   );
-  const openConfirm = (candidate: string, decision: Decision, place: ConfirmTarget["place"]) =>
+  const isConfirming = (candidate: string, decision: DecisionStatus, place: ConfirmTarget["place"]) =>
+    confirmOpen &&
+    confirming?.candidate === candidate &&
+    confirming.decision === decision &&
+    confirming.place === place;
+  const openConfirm = (candidate: string, decision: DecisionStatus, place: ConfirmTarget["place"]) =>
     setConfirming(prev =>
       prev && prev.candidate === candidate && prev.decision === decision && prev.place === place
         ? null
@@ -329,13 +333,24 @@ export function RightInspector(props: Props) {
       <DecisionConfirm
         locale={props.locale}
         summary={props.summary}
+        graph={props.graph}
         candidate={candidate}
         decision={confirming.decision}
-        reason={props.reasons[candidate] ?? ""}
-        onChangeReason={value => props.onChangeReason(candidate, value)}
+        reason={(confirming.decision === "Withdrawn" ? props.withdrawReasons : props.reasons)[candidate] ?? ""}
+        onChangeReason={value =>
+          (confirming.decision === "Withdrawn" ? props.onChangeWithdrawReason : props.onChangeReason)(candidate, value)
+        }
         canConfirm={canDecide}
         onConfirm={() => {
-          if (props.onDecideReview(candidate, confirming.decision, triggerTestId(confirming))) setConfirming(null);
+          const { decision } = confirming;
+          const trigger = triggerTestId(confirming);
+          if (decision !== "Withdrawn") {
+            if (props.onDecideReview(candidate, decision, trigger)) setConfirming(null);
+          } else if (props.onWithdrawDecision(candidate)) {
+            setConfirming(null);
+            // Its button goes away with the decision, so this is the card.
+            focusDecisionControl(null, candidate);
+          }
         }}
         onCancel={() => {
           const trigger = triggerTestId(confirming);
@@ -490,41 +505,44 @@ export function RightInspector(props: Props) {
               {selectedDerived && evidenceAttemptId && (
                 <>
                   <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                    {selectedDerived.decision.status === "pending" && (
-                      <>
-                        <button
-                          type="button"
-                          className="ok"
-                          disabled={!canDecide || !selectedDerived.canAccept}
-                          aria-expanded={
-                            confirmOpen &&
-                            confirming?.place === "sticky" &&
-                            confirming.candidate === evidenceAttemptId &&
-                            confirming.decision === "Accepted"
-                          }
-                          onClick={() => openConfirm(evidenceAttemptId, "Accepted", "sticky")}
-                          data-testid={`selected-accept-${evidenceAttemptId}`}
-                          style={{ fontSize: 11.5, padding: "4px 9px" }}
-                        >
-                          <span>{t("inspector.acceptResult")}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={!canDecide}
-                          aria-expanded={
-                            confirmOpen &&
-                            confirming?.place === "sticky" &&
-                            confirming.candidate === evidenceAttemptId &&
-                            confirming.decision === "Rejected"
-                          }
-                          onClick={() => openConfirm(evidenceAttemptId, "Rejected", "sticky")}
-                          data-testid={`selected-reject-${evidenceAttemptId}`}
-                          style={{ fontSize: 11.5, padding: "4px 9px" }}
-                        >
-                          <span>{t("inspector.rejectResult")}</span>
-                        </button>
-                      </>
+                    {selectedDerived.decision.open.includes("Accepted") && (
+                      <button
+                        type="button"
+                        className="ok"
+                        disabled={!canDecide || !selectedDerived.canAccept}
+                        aria-expanded={isConfirming(evidenceAttemptId, "Accepted", "sticky")}
+                        onClick={() => openConfirm(evidenceAttemptId, "Accepted", "sticky")}
+                        data-testid={`selected-accept-${evidenceAttemptId}`}
+                        style={{ fontSize: 11.5, padding: "4px 9px" }}
+                      >
+                        <span>{t("inspector.acceptResult")}</span>
+                      </button>
+                    )}
+                    {selectedDerived.decision.open.includes("Rejected") && (
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={!canDecide}
+                        aria-expanded={isConfirming(evidenceAttemptId, "Rejected", "sticky")}
+                        onClick={() => openConfirm(evidenceAttemptId, "Rejected", "sticky")}
+                        data-testid={`selected-reject-${evidenceAttemptId}`}
+                        style={{ fontSize: 11.5, padding: "4px 9px" }}
+                      >
+                        <span>{t("inspector.rejectResult")}</span>
+                      </button>
+                    )}
+                    {selectedDerived.decision.open.includes("Withdrawn") && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        disabled={!canDecide}
+                        aria-expanded={isConfirming(evidenceAttemptId, "Withdrawn", "sticky")}
+                        onClick={() => openConfirm(evidenceAttemptId, "Withdrawn", "sticky")}
+                        data-testid={`selected-withdraw-${evidenceAttemptId}`}
+                        style={{ fontSize: 11.5, padding: "4px 9px" }}
+                      >
+                        <span>{t("inspector.withdrawDecision")}</span>
+                      </button>
                     )}
                     <button
                       type="button"
@@ -554,8 +572,8 @@ export function RightInspector(props: Props) {
                       </button>
                     )}
                   </div>
-                  {selectedDerived.decision.status === "pending" && renderConfirm("sticky", evidenceAttemptId)}
-                  {selectedDerived.decision.status === "pending" &&
+                  {renderConfirm("sticky", evidenceAttemptId)}
+                  {selectedDerived.decision.open.includes("Accepted") &&
                     selectedDerived.acceptBlockers.filter(b => b !== "already_decided").length > 0 && (
                       <div className="muted" style={{ fontSize: 11 }} data-testid="selected-blocked-reasons">
                         {t("inspector.acceptBlockedBy", {
@@ -593,14 +611,16 @@ export function RightInspector(props: Props) {
               </button>
             </div>
             <div style={{ fontSize: 12 }}>
-              {t("inspector.conflictBody", {
-                attempted: localizeReviewStatus(props.locale, props.reviewConflict.attemptedDecision),
-                candidate: props.reviewConflict.candidate,
-              })}
+              {props.reviewConflict.attemptedDecision === "Withdrawn"
+                ? t("inspector.conflictWithdrawal", { candidate: props.reviewConflict.candidate })
+                : t("inspector.conflictBody", {
+                    attempted: localizeReviewStatus(props.locale, props.reviewConflict.attemptedDecision),
+                    candidate: props.reviewConflict.candidate,
+                  })}
             </div>
             {props.reviewConflict.winningReceipt && (
               <div className="mono" style={{ fontSize: 11.5 }}>
-                {formatReceipt(props.locale, props.reviewConflict.winningReceipt)}
+                {receiptText(t, props.reviewConflict.winningReceipt, props.locale)}
               </div>
             )}
             <div className="row">
@@ -624,20 +644,14 @@ export function RightInspector(props: Props) {
               <strong>{t("inspector.pendingReview")}</strong>
               {props.outbox.map(entry => (
                 <div key={entry.requestId} className="row-between">
-                  <span>
-                    {t("inspector.noReceipt", {
-                      decision: localizeReviewStatus(props.locale, entry.decision).toLowerCase(),
-                      candidate: entry.candidate,
-                      requestId: entry.requestId,
-                    })}
-                  </span>
+                  <span>{outboxText(t, entry)}</span>
                   <button
                     disabled={props.busy || !props.connected}
                     onClick={() => props.onRetryOutbox(entry)}
                     data-testid="outbox-retry"
                   >
                     <RotateCcw size={12} />
-                    {t("inspector.retryOriginal")}
+                    {retryText(t, entry)}
                   </button>
                 </div>
               ))}
@@ -744,6 +758,7 @@ export function RightInspector(props: Props) {
                 {matches.map(r => {
                   const derived = deriveScientificStatuses(r, objections, bindingId);
                   const isSelected = props.selectedAttemptId === r.id || evidenceAttemptId === r.id;
+                  const history = r.decisionHistory ?? (r.receipt ? [r.receipt] : []);
                   const nonDecidedBlockers = derived.acceptBlockers.filter(b => b !== "already_decided");
                   return (
                     <article
@@ -786,7 +801,7 @@ export function RightInspector(props: Props) {
                       </p>
                       <StatusBadges4 locale={props.locale} st={derived} />
 
-                      {derived.decision.status === "pending" && nonDecidedBlockers.length > 0 && (
+                      {derived.decision.open.includes("Accepted") && nonDecidedBlockers.length > 0 && (
                         <div className="muted" style={{ fontSize: 11 }} data-testid={`blocked-reasons-${r.id}`}>
                           {t("inspector.acceptBlockedBy", {
                             reasons: nonDecidedBlockers.map(b => localizeBlocker(props.locale, b)).join(", "),
@@ -794,25 +809,30 @@ export function RightInspector(props: Props) {
                         </div>
                       )}
 
-                      {r.receipt && (
-                        <div className="muted mono" style={{ fontSize: 11 }} data-testid={`receipt-${r.id}`}>
-                          {formatReceipt(props.locale, r.receipt)}
-                          {r.receipt.reason ? ` · ${t("inspector.receiptReason", { reason: r.receipt.reason })}` : ""}
-                        </div>
+                      {history.length > 0 && (
+                        <ol
+                          className="decision-history muted mono"
+                          aria-label={t("inspector.decisionHistory", { candidate: r.id })}
+                          data-testid={`decision-history-${r.id}`}
+                        >
+                          {history.map(entry => (
+                            <li
+                              key={entry.eventId}
+                              data-testid={entry.eventId === r.receipt?.eventId ? `receipt-${r.id}` : undefined}
+                            >
+                              {decisionLine(t, entry, props.locale)}
+                            </li>
+                          ))}
+                        </ol>
                       )}
 
-                      {derived.decision.status === "pending" && (
+                      {derived.decision.open.length > 0 && (
                         <div className="row">
                           {derived.canAccept && (
                             <button
                               className="primary"
                               disabled={!canDecide}
-                              aria-expanded={
-                                confirmOpen &&
-                                confirming?.place === "card" &&
-                                confirming.candidate === r.id &&
-                                confirming.decision === "Accepted"
-                              }
+                              aria-expanded={isConfirming(r.id, "Accepted", "card")}
                               onClick={() => openConfirm(r.id, "Accepted", "card")}
                               data-testid={`review-accept-${r.id}`}
                             >
@@ -820,23 +840,30 @@ export function RightInspector(props: Props) {
                               {t("inspector.acceptResult")}
                             </button>
                           )}
-                          <button
-                            className="danger"
-                            disabled={!canDecide}
-                            aria-expanded={
-                              confirmOpen &&
-                              confirming?.place === "card" &&
-                              confirming.candidate === r.id &&
-                              confirming.decision === "Rejected"
-                            }
-                            onClick={() => openConfirm(r.id, "Rejected", "card")}
-                            data-testid={`review-reject-${r.id}`}
-                          >
-                            {t("inspector.rejectResult")}
-                          </button>
+                          {derived.decision.open.includes("Rejected") && (
+                            <button
+                              className="danger"
+                              disabled={!canDecide}
+                              aria-expanded={isConfirming(r.id, "Rejected", "card")}
+                              onClick={() => openConfirm(r.id, "Rejected", "card")}
+                              data-testid={`review-reject-${r.id}`}
+                            >
+                              {t("inspector.rejectResult")}
+                            </button>
+                          )}
+                          {derived.decision.open.includes("Withdrawn") && (
+                            <button
+                              disabled={!canDecide}
+                              aria-expanded={isConfirming(r.id, "Withdrawn", "card")}
+                              onClick={() => openConfirm(r.id, "Withdrawn", "card")}
+                              data-testid={`review-withdraw-${r.id}`}
+                            >
+                              {t("inspector.withdrawDecision")}
+                            </button>
+                          )}
                         </div>
                       )}
-                      {derived.decision.status === "pending" && renderConfirm("card", r.id)}
+                      {renderConfirm("card", r.id)}
                     </article>
                   );
                 })}

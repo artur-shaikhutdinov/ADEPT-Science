@@ -2318,6 +2318,32 @@ html[data-desktop="darwin"] .settings-topbar {
   gap: 6px;
 }
 
+.decision-history {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* A single decision reads as a line, not as a list. */
+.decision-history:has(> li:only-child) {
+  padding-left: 0;
+  list-style: none;
+}
+
+.decision-withdraw-impact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.decision-withdraw-impact ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
 .decision-confirm textarea {
   width: 100%;
   resize: vertical;
