@@ -387,6 +387,7 @@
   "inspector.gitDetached": "Detached HEAD",
   "inspector.gitDirty": "{count} changed",
   "inspector.gitClean": "Clean",
+  "inspector.gitNotReadYet": "Git status not read yet",
   "inspector.gitNotRepoHint": "This workspace directory is not initialized as a Git repository. File browsing remains available below.",
   "inspector.objectionReasonPlaceholder": "Required reason for disposition…",
   "inspector.objectionResolvedAttemptPlaceholder": "Fixing attempt ID (optional)",

@@ -387,6 +387,7 @@
   "inspector.gitDetached": "Отсоединённый HEAD",
   "inspector.gitDirty": "Изменено: {count}",
   "inspector.gitClean": "Чисто",
+  "inspector.gitNotReadYet": "Состояние Git ещё не прочитано",
   "inspector.gitNotRepoHint": "Этот каталог проекта не является Git-репозиторием. Просмотр файлов рабочего пространства доступен ниже.",
   "inspector.objectionReasonPlaceholder": "Обязательная причина снятия/решения…",
   "inspector.objectionResolvedAttemptPlaceholder": "ID исправляющей попытки (опц.)",

@@ -57,6 +57,18 @@ test("The manuscripts wait for a project and a connection", () => {
   }
 });
 
+test("The Diff tab says what the project is only after the host has answered (#206)", () => {
+  const diff = (gitStatus: object | null) =>
+    inspector({ locale: "en" }, { locale: "en", tab: "diff", filter: "", outbox: [], workspaceFiles: [], gitStatus });
+  const notRead = diff(null);
+  assert.match(notRead, /Git status not read yet/);
+  assert.doesNotMatch(notRead, /Not a Git repository|not initialized as a Git repository|git-diff-view/);
+  const plainFolder = diff({ isGitRepo: false, branch: null, entries: [] });
+  assert.match(plainFolder, /Not a Git repository/);
+  assert.match(plainFolder, /not initialized as a Git repository/);
+  assert.doesNotMatch(plainFolder, /not read yet/);
+});
+
 test("The progress of a comparison has a number only when the host has one", () => {
   assert.equal(operationProgress({ state: "idle" }), "idle");
   assert.equal(operationProgress({ state: "running", rows: 0 }), "running · 0");
