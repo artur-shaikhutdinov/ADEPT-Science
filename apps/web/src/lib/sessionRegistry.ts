@@ -5,7 +5,10 @@ export type ActiveTurnRecord = {
   projectId: string;
   threadId: string;
   cardId: string;
+  /** Until `begun` the last one that is known, or empty: the turn may still get another. */
   sessionId: string;
+  /** For a turn of this window: the session that gets it, or null if the agent could not be started. */
+  begun?: Promise<string | null>;
   startedAt: number;
   profileId: string;
   turnId: string;

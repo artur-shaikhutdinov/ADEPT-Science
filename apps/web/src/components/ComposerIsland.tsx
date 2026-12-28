@@ -52,6 +52,7 @@ type Props = {
   bindingId: string;
   workspaceFiles: WorkspaceFileEntry[];
   sendingTurn: boolean;
+  followUp?: "starting" | "sending";
   busy: boolean;
   /** UX-01 (#80): a tutorial sample is opening, so the isolated oscillator run waits for it. */
   sampleOpening?: boolean;
@@ -268,6 +269,12 @@ export function ComposerIsland(props: Props) {
           }}
         />
 
+        {props.followUp === "starting" && (
+          <div className="muted" role="status" style={{ fontSize: 11 }} data-testid="follow-up-waits">
+            {t("composer.followUpWaits")}
+          </div>
+        )}
+
         {!draftsSaved && props.prompt && (
           <div className="muted" role="status" style={{ fontSize: 11 }} data-testid="draft-not-saved">
             {t("composer.draftNotSaved")}
@@ -447,7 +454,7 @@ export function ComposerIsland(props: Props) {
                 <button
                   type="button"
                   className="ghost"
-                  disabled={!props.prompt.trim()}
+                  disabled={!props.prompt.trim() || Boolean(props.followUp)}
                   onClick={props.onQueueTurn}
                   data-testid="composer-queue"
                 >
@@ -457,7 +464,7 @@ export function ComposerIsland(props: Props) {
                 <button
                   type="button"
                   className="primary"
-                  disabled={!props.prompt.trim()}
+                  disabled={!props.prompt.trim() || Boolean(props.followUp)}
                   onClick={props.onSteerTurn}
                   data-testid="composer-steer"
                 >
@@ -473,7 +480,7 @@ export function ComposerIsland(props: Props) {
               <button
                 type="button"
                 className="primary"
-                disabled={!props.connected || !props.prompt.trim()}
+                disabled={!props.connected || !props.prompt.trim() || Boolean(props.followUp)}
                 onClick={props.onSendTurn}
                 data-testid="composer-send"
               >

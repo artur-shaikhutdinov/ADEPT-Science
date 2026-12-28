@@ -613,11 +613,11 @@ test("the window sends the languages with a queued and a steered message, as wit
     /^\[ADEPT Language Policy: Отвечай [^]*manuscript\/LaTeX text in English[^]*\]\n\nQueued$/,
   );
   const steered = { ...session, prompt: "Steered", agentLang: "en", manuscriptLang: "ru" } as const;
-  const answer = sendFollowUp(client, "steer", projectId, steered);
+  // The host answers when it has the message, and not at the end of the turn: until then the text is in the composer.
+  await sendFollowUp(client, "steer", projectId, steered);
   const third = await next(3);
   assert.match(third.prompt, /^\[ADEPT Language Policy: Reply [^]*рукописи и LaTeX на русском[^]*\]\n\nSteered$/);
   third.end();
-  assert.equal(((await answer) as { outcome: string }).outcome, "completed");
   // The chat has what the user wrote.
   assert.deepEqual(
     said(await messages()).filter(text => text.startsWith("user")),

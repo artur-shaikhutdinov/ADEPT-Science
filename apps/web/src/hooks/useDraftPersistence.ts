@@ -63,9 +63,10 @@ export class DraftStore {
     }
   }
 
-  clear(projectId: string | null, threadId: string | null): void {
-    this.map.delete(draftEntityKey(projectId, threadId));
-    this.flush();
+  /** Not if the draft is another text by now. */
+  clear(projectId: string | null, threadId: string | null, sent: string): void {
+    const key = draftEntityKey(projectId, threadId);
+    if (this.map.get(key) === sent) this.map.delete(key);
   }
 
   /** Returns whether the drafts are saved. */
@@ -88,7 +89,7 @@ export function useDraftPersistence(
   projectId: string | null,
   threadId: string | null,
   prompt: string,
-  setPrompt: (next: string) => void,
+  setPrompt: React.Dispatch<React.SetStateAction<string>>,
 ) {
   const storeRef = React.useRef<DraftStore | null>(null);
   if (!storeRef.current) {
@@ -148,10 +149,13 @@ export function useDraftPersistence(
     return () => window.removeEventListener("beforeunload", onUnload);
   }, [projectId, threadId]);
 
-  return React.useMemo(
-    () => ({
-      clearCurrentDraft: () => storeRef.current!.clear(projectId, threadId),
-    }),
-    [projectId, threadId],
-  );
+  return {
+    /** Takes a text that was sent out of the draft of its chat, whichever is open by now, unless the user has changed it. */
+    clearDraft: (sentProjectId: string, sentThreadId: string | null, sent: string) => {
+      storeRef.current!.clear(sentProjectId, sentThreadId, sent);
+      flush();
+      if (prevKeyRef.current === draftEntityKey(sentProjectId, sentThreadId))
+        setPrompt(prev => (prev === sent ? "" : prev));
+    },
+  };
 }

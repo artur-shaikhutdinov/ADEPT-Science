@@ -45,7 +45,7 @@ export function useComposer(activeProjectId: string | null, activeThreadId: stri
   const [prompt, setPrompt] = React.useState("");
   const [modelPickerSeq, setModelPickerSeq] = React.useState(0);
 
-  useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
+  const { clearDraft } = useDraftPersistence(activeProjectId, activeThreadId, prompt, setPrompt);
 
   // Per-thread harness & model persistence across thread switches and restarts
   React.useEffect(() => {
@@ -119,6 +119,7 @@ export function useComposer(activeProjectId: string | null, activeThreadId: stri
     hostLost: () => setComposerPermission(withoutHost),
     prompt,
     setPrompt,
+    clearDraft,
     stashDraft: () => {
       const pid = openProjectId();
       if (!pid || !prompt.trim()) return;

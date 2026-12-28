@@ -185,6 +185,7 @@
   "welcome.verifyStoreDesc": "Audit SHA-256 CAS objects and segmented event journal.",
   "composer.queue": "Queue",
   "composer.steer": "Steer",
+  "composer.followUpWaits": "The agent is still starting. Your message goes to it as soon as it is ready.",
   "composer.stashDraft": "Stash (Ctrl+S)",
   "composer.stashedCount": "Stashed drafts: {count}",
   "composer.draftNotSaved": "This draft is not saved: the storage of the browser is full or switched off. It is lost with the window.",

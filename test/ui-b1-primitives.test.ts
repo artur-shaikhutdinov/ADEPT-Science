@@ -82,7 +82,9 @@ test("DraftStore isolates drafts across projectId::threadId and survives reload"
   assert.equal(store2.get("proj-a", "thread-2"), "Inspect unit-error");
   assert.equal(store2.get("proj-b", "thread-1"), "Separate project draft");
 
-  store2.clear("proj-a", "thread-1");
+  store2.clear("proj-a", "thread-1", "Derive T for k=4");
+  store2.clear("proj-a", "thread-2", "A text that was sent before the user wrote this one");
+  store2.flush();
   const store3 = new DraftStore(storage);
   assert.equal(store3.get("proj-a", "thread-1"), "");
   assert.equal(store3.get("proj-a", "thread-2"), "Inspect unit-error");

@@ -59,12 +59,14 @@ export async function runTurn(
   if (openProjectId() === projectId && activeThreadId === threadId) setAlert("");
   chats.changeItems(projectId, threadId, prev => withSentTurn(prev, turn));
 
+  const { promise: begun, resolve: setBegun } = Promise.withResolvers<string | null>();
   // Mark thread active immediately (even while session.start is in flight)
   const activeTurn: ActiveTurnRecord = {
     projectId,
     threadId,
     cardId: answerCardId(turnId),
     sessionId: registry.getSession(sessionKeyOf(projectId, threadId, agent)) ?? "",
+    begun,
     startedAt,
     profileId,
     turnId,
@@ -91,6 +93,8 @@ export async function runTurn(
         chats.changeItems(projectId, threadId, prev => withNewAgent(prev, turnId, t));
       showTurns();
       sent = true;
+      // `sendTurn` goes on at once, so the host gets this turn before a message that waits for it.
+      setBegun(sessionId);
     };
     const result = await sendTurn(command, registry, threadId, agent, message, begins, request.approved);
     const elapsedMs = Date.now() - startedAt;
@@ -111,6 +115,7 @@ export async function runTurn(
     chats.changeItems(projectId, threadId, prev => withFailedTurn(prev, turn, text, Date.now() - startedAt));
     return;
   } finally {
+    setBegun(null);
     if (activeTurn.awaited) {
       registry.clearActiveTurn(projectId, threadId);
       // The host may have started the next one from the queue before its answer came here.

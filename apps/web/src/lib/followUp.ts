@@ -10,10 +10,10 @@ export type FollowUp = {
   manuscriptLang: Locale;
 };
 
-/** `queue`: after the running turn. `steer`: instead of it. */
+/** `queue`: after the running turn. `steer`: instead of it. The answer comes when the host has the message. */
 export const sendFollowUp = (
   client: Pick<WsTransportClient, "request">,
   how: "queue" | "steer",
   projectId: string,
   message: FollowUp,
-) => client.request(`harness.turn.${how}`, message, { projectId });
+) => client.request(`harness.turn.${how}`, { ...message, awaitCompletion: false }, { projectId });

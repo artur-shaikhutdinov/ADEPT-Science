@@ -20,6 +20,8 @@ import {
 
 const CHAT = "chat of A";
 const agent: TurnAgent = { profileId: "codex", model: "m1", permissionMode: "supervised" };
+/** The text goes out of the draft of the chat that it was sent in. */
+const cleared = (threadId = CHAT) => `clear A/${threadId}:  Do it `;
 const languages = { agentLang: "en", manuscriptLang: "ru" } as const;
 
 beforeEach(openTwoProjects);
@@ -43,7 +45,7 @@ function composer(more: Partial<ComposerState> = {}) {
       agent,
       agentName: "Codex",
       prompt: " Do it ",
-      clearPrompt: () => void calls.push("clear"),
+      clearDraft: (projectId, threadId, sent) => void calls.push(`clear ${projectId}/${threadId}: ${sent}`),
       mode: "plan",
       agreePlanFirst: false,
       ...languages,
@@ -66,7 +68,7 @@ test("a message goes to the chat that is shown, is remembered, and empties the c
   const [started] = await w.requests();
   assert.deepEqual([started.method, started.meta], ["harness.session.start", { projectId: "A" }]);
   assert.deepEqual([itemsOf("A", "other")?.length, itemsOf("A", CHAT)?.length], [2, 0]);
-  assert.deepEqual([app().getSlice("A").promptHistory, w.calls], [["Do it"], ["clear"]]);
+  assert.deepEqual([app().getSlice("A").promptHistory, w.calls], [["Do it"], [cleared("other")]]);
   started.ok({ sessionId: "s" });
   const turn = (await w.requests())[1];
   assert.deepEqual([turn.params.threadId, turn.params.prompt, turn.params.mode], ["other", "Do it", "plan"]);
@@ -80,7 +82,7 @@ test("without a chat a message gets a new one, and the composer keeps the text u
   assert.deepEqual([created.method, created.params, w.calls], ["thread.create", { title: "threads.new" }, []]);
   created.ok(chat("new"));
   await settled();
-  assert.deepEqual([itemsOf("A", "new")?.length, w.calls], [2, ["clear"]]);
+  assert.deepEqual([itemsOf("A", "new")?.length, w.calls], [2, [cleared("null")]]);
 });
 
 test("if no chat can be made, the text stays in the composer", async () => {
@@ -134,17 +136,66 @@ test("without a running turn the session of the composer's agent is meant, and w
   assert.equal(w.sent.length, 1);
 });
 
+const waits = () => Object.values(app().followUps);
+
 for (const how of ["queue", "steer"] as const) {
-  test(`a message to ${how} goes to the running turn, and empties the composer`, async () => {
+  test(`a message to ${how} goes to the running turn, and leaves the composer when the host has it`, async () => {
     const w = composer();
     await w.commands.followUp(how);
     assert.deepEqual([w.sent, w.calls], [[], []], "no session");
     w.registry.setActiveTurn(runningTurn("A", CHAT));
     void w.commands.followUp(how);
-    const [{ method, params, meta }] = await w.requests();
+    void w.commands.followUp(how);
+    void w.commands.send();
+    const all = await w.requests();
+    assert.equal(all.length, 1, "one click counts");
+    const [{ method, params, meta, ok }] = all;
     assert.deepEqual([method, meta], [`harness.turn.${how}`, { projectId: "A" }]);
-    assert.deepEqual(params, { sessionId: "s", prompt: "Do it", mode: "plan", ...languages });
-    assert.deepEqual([w.calls, app().getSlice("A").promptHistory], [["clear"], ["Do it"]]);
+    const message = { sessionId: "s", prompt: "Do it", mode: "plan", ...languages };
+    assert.deepEqual(params, { ...message, awaitCompletion: false });
+    assert.deepEqual([w.calls, app().getSlice("A").promptHistory, waits()], [[], [], ["sending"]]);
+    data().openProject("B");
+    ok({ status: "queued" });
+    await settled();
+    assert.deepEqual([w.calls, app().getSlice("A").promptHistory, waits()], [[cleared()], ["Do it"], []]);
+  });
+
+  test(`a message to ${how} that the host refuses stays in the composer, and the window says why`, async () => {
+    const w = composer();
+    w.registry.setActiveTurn(runningTurn("A", CHAT));
+    void w.commands.followUp(how);
+    (await w.requests())[0].fail(new Error("no"));
+    await settled();
+    assert.deepEqual([w.calls, w.errors, waits()], [[], [["no", "A"]], []]);
+  });
+
+  test(`a message to ${how} waits for an agent that is still starting, and comes after the first one`, async () => {
+    const w = composer();
+    void w.commands.send();
+    // The composer may show another agent by now.
+    w.registry.setSession(sessionKeyOf("A", CHAT, agent), "of another turn");
+    w.calls.length = 0;
+    void w.commands.followUp(how);
+    void w.commands.followUp(how);
+    const [started, ...early] = await w.requests();
+    assert.deepEqual([early, w.calls, waits()], [[], [], ["starting"]]);
+    started.ok({ sessionId: "new" });
+    const [, first, second, ...more] = await w.requests();
+    assert.deepEqual([first.method, second.method, more], ["harness.turn.send", `harness.turn.${how}`, []]);
+    assert.deepEqual([first.params.sessionId, second.params.sessionId], ["new", "new"]);
+    second.ok({ status: "queued" });
+    await settled();
+    assert.deepEqual([w.calls, waits()], [[cleared()], []]);
+  });
+
+  test(`a message to ${how} stays in the composer if the agent cannot be started`, async () => {
+    const w = composer();
+    void w.commands.send();
+    w.calls.length = 0;
+    void w.commands.followUp(how);
+    (await w.requests())[0].fail(new Error("no agent"));
+    const all = await w.requests();
+    assert.deepEqual([all.length, w.calls, waits()], [1, [], []]);
   });
 }
 

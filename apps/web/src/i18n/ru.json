@@ -185,6 +185,7 @@
   "welcome.verifyStoreDesc": "Аудит SHA-256 объектов CAS и сегментированного журнала событий.",
   "composer.queue": "В очередь",
   "composer.steer": "Перенаправить",
+  "composer.followUpWaits": "Агент ещё запускается. Сообщение уйдёт ему, как только он будет готов.",
   "composer.stashDraft": "Отложить (Ctrl+S)",
   "composer.stashedCount": "Черновики: {count}",
   "composer.draftNotSaved": "Черновик не сохранён: хранилище браузера заполнено или отключено. Он пропадёт вместе с окном.",

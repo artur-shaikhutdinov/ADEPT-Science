@@ -77,6 +77,8 @@ type Props = {
   searchOpen: boolean;
   searchQuery: string;
   sendingTurn: boolean;
+  /** A message of the composer is on its way to the running turn, or waits for the agent to start. */
+  followUp?: "starting" | "sending";
   busy: boolean;
   /** UX-01 (#80): the tutorial sample being opened; disables the other tutorial Open buttons, not the rest. */
   sampleOpening?: SampleOpening | null;
@@ -955,6 +957,7 @@ export function CenterStage(props: Props) {
         bindingId={props.bindingId}
         workspaceFiles={props.workspaceFiles}
         sendingTurn={props.sendingTurn}
+        followUp={props.followUp}
         busy={props.busy}
         sampleOpening={Boolean(props.sampleOpening)}
         connected={props.connected}
