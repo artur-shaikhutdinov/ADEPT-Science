@@ -1,7 +1,7 @@
 import { OpenData } from "../ScientificWorkspace.tsx";
 import { translate, type Locale, type Translate } from "../../i18n/index.ts";
 import React, { useEffect, useState, useRef } from "react";
-import { dataError } from "../../lib/dataError.ts";
+import { dataError, importError } from "../../lib/dataError.ts";
 import { pickDataset, saveDataset } from "../../lib/desktopLibrary.ts";
 import { NamedOperation } from "../../lib/namedOperation.ts";
 import type { TableMethod } from "../../lib/namedOperation.ts";
@@ -187,7 +187,7 @@ function Importer({
         if (!stopped.current) done(row);
       }
     } catch (e) {
-      set({ error: errorText(e) });
+      set({ error: importError(t, e) });
     } finally {
       set({ busy: false });
     }
@@ -367,7 +367,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: CatalogProps) 
           if (valid && isDataset(d)) select(d);
         })
         .catch(e => {
-          if (valid) fail(errorText(e));
+          if (valid) fail(errorText(t, e));
         });
     return () => {
       valid = false;
@@ -388,7 +388,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: CatalogProps) 
           if (current) setVersions(items);
         })
         .catch(e => {
-          if (current) fail(errorText(e));
+          if (current) fail(errorText(t, e));
         });
     return () => {
       current = false;
@@ -417,7 +417,7 @@ export function Catalog({ client, pid, locale, trigger, onOpen }: CatalogProps) 
   function refresh() {
     rpc("dataset.list")
       .then(show)
-      .catch(e => fail(errorText(e)));
+      .catch(e => fail(errorText(t, e)));
   }
   useEffect(() => {
     refresh();
@@ -778,7 +778,7 @@ export function Table({ d, source, t, rpc, pid, onOpen }: TableProps) {
       }
       await navigator.clipboard.writeText(lines.join("\n"));
     } catch (e) {
-      patch({ error: errorText(e) });
+      patch({ error: errorText(t, e) });
     }
   }
   const exportRows = async (rawBytes = false) => {
@@ -1227,7 +1227,7 @@ function ObservationPlot({ data, observations, rpc, source, t, ...props }: Obser
         })),
       });
     } catch (e) {
-      if (seq === epoch.current) fail(errorText(e));
+      if (seq === epoch.current) fail(errorText(t, e));
     }
   };
   return (
@@ -1307,7 +1307,7 @@ export function EvidenceData({
           if (ok) show({ digest: source.digest, data });
         })
         .catch(e => {
-          if (ok) show({ digest: source.digest, error: errorText(e) });
+          if (ok) show({ digest: source.digest, error: errorText(t, e) });
         });
     }
     return () => {

@@ -27,7 +27,7 @@ test("a decision that cannot be saved in the outbox is not sent", async () => {
       committed: wrong,
       refused: wrong,
       needsReason: wrong,
-      unknown: message => void news.push(message),
+      unknown: err => void news.push((err as Error).message),
     }),
   );
   assert.deepEqual([sent, news], [[], ["disk full"]]);

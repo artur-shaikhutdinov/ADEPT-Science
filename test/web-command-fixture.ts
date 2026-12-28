@@ -31,6 +31,7 @@ export function fakeHost() {
   const { dispatch } = createDispatcher({
     client: () => client,
     openProject: openProjectId,
+    t: text,
     showError: (text, projectId) => void errors.push([text, projectId]),
   });
   /** The next request, which has to be this one. */

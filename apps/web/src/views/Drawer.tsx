@@ -4,7 +4,9 @@ import type { useLogJob } from "../hooks/useLogJob.ts";
 import type { Preferences } from "../hooks/usePreferences.ts";
 import type { useResizablePanels } from "../hooks/useResizablePanels.ts";
 import type { useRunOutput } from "../hooks/useRunOutput.ts";
+import { translate } from "../i18n/index.ts";
 import { quiet, type Dispatcher } from "../lib/dispatcher.ts";
+import { errorText } from "../lib/errorText.ts";
 import { setAlert } from "../store/banners.ts";
 import { openData, useProjectData } from "../store/projectData.ts";
 import { closeTerminal, openTerminal, resizeTerminal, sendToTerminal } from "../store/projectQueries.ts";
@@ -26,6 +28,7 @@ type Props = {
 /** The panel at the bottom: the terminal, what the agents have sent, and what the runs have printed. */
 export function Drawer({ dispatch, preferences, panels, isShort, isNarrow, runOutputs, logJob, probeMode }: Props) {
   const { locale, theme } = preferences;
+  const showError = (err: unknown) => setAlert(errorText((key, vars) => translate(locale, key, vars), err));
   const { logState, startLogJob, cancelLogJob } = logJob;
   const { wire, terminal } = useProjectData(openData);
   const { terminalId } = terminal;
@@ -79,8 +82,8 @@ export function Drawer({ dispatch, preferences, panels, isShort, isNarrow, runOu
       runOutputs={runOutputs}
       logState={logState}
       showBenchControls={probeMode}
-      onRunLoad={() => void startLogJob().catch(err => setAlert((err as Error).message))}
-      onCancelLoad={() => void cancelLogJob().catch(err => setAlert((err as Error).message))}
+      onRunLoad={() => void startLogJob().catch(showError)}
+      onCancelLoad={() => void cancelLogJob().catch(showError)}
     />
   );
 }

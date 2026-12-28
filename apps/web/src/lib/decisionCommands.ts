@@ -9,6 +9,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import { receiptText } from "./decisionText.ts";
 import type { Command, Dispatcher } from "./dispatcher.ts";
+import { errorText, failureText } from "./errorText.ts";
 import { buildDecisionEntry, buildWithdrawalEntry, DecisionHold, SerialReviewSender } from "./reviewDecision.ts";
 
 export type DecisionCommands = ReturnType<typeof createDecisionCommands>;
@@ -44,10 +45,13 @@ export function createDecisionCommands(to: {
             committed(projectId, receipt);
             await Promise.all([refreshResults(projectId), refreshInbox()]);
           },
-          refused: (code, message, winning) =>
-            setAlert(`${code} · ${message}${winning?.decision ? " · " + receiptText(t, winning) : ""}`, projectId),
+          refused: (code, message, winning) => {
+            const conflict = code === "REVIEW_CONFLICT" ? t("decision.notRecorded") : undefined;
+            const text = failureText(t, { code, message }, conflict);
+            setAlert(winning?.decision ? `${text} · ${receiptText(t, winning)}` : text, projectId);
+          },
           needsReason: () => setAlert(t("decision.legacyRejectCleared", { candidate, requestId }), projectId),
-          unknown: message => setAlert(t("notice.reviewStatusCheck", { message }), projectId),
+          unknown: err => setAlert(t("notice.reviewStatusCheck", { message: errorText(t, err) }), projectId),
         });
       } finally {
         sending = false;

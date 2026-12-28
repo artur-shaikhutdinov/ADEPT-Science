@@ -156,7 +156,13 @@ test("the results are read again if the project is still open", async () => {
 });
 
 for (const [code, alert] of [
-  ["CORRUPT_STORE", { projectId: "A", text: text("center.resultsNotRead", { message: "CORRUPT_STORE!" }) }],
+  [
+    "CORRUPT_STORE",
+    {
+      projectId: "A",
+      text: text("center.resultsNotRead", { message: "hostError.CORRUPT_STORE (CORRUPT_STORE · CORRUPT_STORE!)" }),
+    },
+  ],
   // The window says that it has no connection, and reads all again when it has one.
   ["TRANSPORT_ERROR", null],
 ] as const) {
@@ -287,8 +293,9 @@ test("if it is lost before that, the turn has not begun", async () => {
   (await w.next("harness.session.start")).fail(failure("TRANSPORT_ERROR"));
   await w.done;
   const { status, errorMessage, retryContext } = w.answer()!;
-  assert.deepEqual([status, errorMessage, retryContext?.prompt], ["error", "TRANSPORT_ERROR!", "Do it"]);
-  assert.deepEqual(useBanners.getState().waiting, [{ projectId: "A", text: "TRANSPORT_ERROR!" }]);
+  const lost = "hostError.TRANSPORT_ERROR (TRANSPORT_ERROR · TRANSPORT_ERROR!)";
+  assert.deepEqual([status, errorMessage, retryContext?.prompt], ["error", lost, "Do it"]);
+  assert.deepEqual(useBanners.getState().waiting, [{ projectId: "A", text: lost }]);
   assert.equal(w.registry.getActiveTurn("A", CHAT), undefined);
 });
 

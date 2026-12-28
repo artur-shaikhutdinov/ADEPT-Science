@@ -12,6 +12,7 @@ import type { HarnessProbeSummary } from "../components/SettingsView.tsx";
 import { agentName, useAgents } from "../store/agents.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import { quiet, type Command, type Dispatcher, type HostCommand } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import { AnswerOrder, type HostStateOrder } from "./hostState.ts";
 import { logError } from "./logError.ts";
 import { startError } from "./startError.ts";
@@ -116,7 +117,7 @@ export function createAgentCommands(
     };
     void dispatchHost(load, {
       error: err => {
-        const msg = (err as Error)?.message || "Model discovery failed";
+        const msg = errorText(t, err);
         setAgents(({ modelsByProfile: shown }) => ({
           modelsByProfile: {
             ...shown,
@@ -257,7 +258,7 @@ export function createAgentCommands(
         showDiagnostic(profileId, (await send("harness.conformance.run", { profileId })).diagnostic);
       };
       const error = (err: unknown) => {
-        const msg = (err as Error).message;
+        const msg = errorText(t, err);
         setAgents(({ conformanceErrorByProfile: shown }) => ({
           conformanceErrorByProfile: { ...shown, [profileId]: msg },
         }));

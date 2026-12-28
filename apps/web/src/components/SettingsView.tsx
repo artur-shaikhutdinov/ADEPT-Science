@@ -42,6 +42,7 @@ import {
 import type { ConnectionState } from "../transport/client.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { visibleText } from "../lib/approvals.ts";
+import { errorText } from "../lib/errorText.ts";
 import { grantProblemKey } from "../lib/startError.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 
@@ -221,7 +222,7 @@ export function SettingsView(props: Props) {
     try {
       await saving;
     } catch (err) {
-      setSaveError((err as Error).message);
+      setSaveError(errorText(t, err));
     }
   };
 
@@ -239,7 +240,7 @@ export function SettingsView(props: Props) {
       setSecretFeedback({ kind: "ok", text: `${envRef}: ${t("settings.authSourceKeychain")}` });
       setEditingSecretRef(null);
     } catch (err) {
-      setSecretFeedback({ kind: "warn", text: (err as Error).message });
+      setSecretFeedback({ kind: "warn", text: errorText(t, err) });
       setEditingSecretRef(null);
     } finally {
       setSecretInput("");
@@ -259,7 +260,7 @@ export function SettingsView(props: Props) {
         setSecretFeedback({ kind: "ok", text: `${envRef}: ${t("settings.secretDelete")}` });
       }
     } catch (err) {
-      setSecretFeedback({ kind: "warn", text: (err as Error).message });
+      setSecretFeedback({ kind: "warn", text: errorText(t, err) });
     } finally {
       setSecretBusy(false);
     }

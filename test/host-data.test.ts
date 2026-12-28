@@ -86,6 +86,9 @@ async function shown(request: () => Promise<unknown>) {
   }
 }
 
+/** What the window says about a request that the host does not accept, without a text of its own. */
+const said = (message: string) => `hostError.INVALID_REQUEST (INVALID_REQUEST · ${message})`;
+
 test("only the local client may name a path of this computer, and the project is looked for before that", async t => {
   let packaged = {};
   let external = {};
@@ -128,8 +131,9 @@ test("only the local client may name a path of this computer, and the project is
   ]);
   const relink = (params: object) => shown(() => ipc.call("dataset.relink", params));
   assert.equal(await relink({ source: external, file: other }), "data.relinkOtherFile");
-  assert.equal(await relink({ source: packaged, file: other }), "Cannot relink");
-  assert.equal(await shown(() => ipc.call("dataset.verify", { source: external })), "data.externalMissing");
+  assert.equal(await relink({ source: packaged, file: other }), said("Cannot relink"));
+  const missing = "data.externalMissing (EXTERNAL_DATA_MISSING · Relink dataset)";
+  assert.equal(await shown(() => ipc.call("dataset.verify", { source: external })), missing);
   assert.deepEqual(await ipc.refused("dataset.relink", { source: packaged, file: other }), [
     "INVALID_REQUEST",
     "Cannot relink",
@@ -297,7 +301,7 @@ test("data.export: it writes the table and its provenance or neither, and never 
     assert.equal(await shownFor({ dest }), `data.exportFileExists {"file":"${path.basename(taken[0])}"}`);
     empty();
   }
-  assert.equal(await shownFor({}), "Local output required");
+  assert.equal(await shownFor({}), said("Local output required"));
   // The raw bytes have no provenance file, so one that is there does not matter.
   fs.writeFileSync(beside, "of the user");
   await ipc.call("data.export", { source, dest, rawBytes: true });

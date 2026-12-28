@@ -1,4 +1,4 @@
-import type { ClientOutboxEntry, Receipt } from "../../../../packages/contracts/src/index.ts";
+import type { ClientOutboxEntry, FailureCode, Receipt } from "../../../../packages/contracts/src/index.ts";
 import type { Command } from "../lib/dispatcher.ts";
 import { logError } from "../lib/logError.ts";
 import { isLegacyReasonlessReject } from "../lib/reviewDecision.ts";
@@ -45,10 +45,10 @@ const TERMINAL_CONFLICT_CODES = new Set([
 type DecisionNews = {
   committed: (receipt: Receipt) => Promise<unknown>;
   /** `winning`: the decision that the host has instead, if it says so. */
-  refused: (code: string, message: string, winning: Receipt | null | undefined) => void;
+  refused: (code: FailureCode, message: string, winning: Receipt | null | undefined) => void;
   needsReason: () => void;
   /** The entry stays in the outbox, since the host may have committed it. */
-  unknown: (message: string) => void;
+  unknown: (error: unknown) => void;
 };
 
 /**
@@ -89,7 +89,7 @@ export async function sendDecision(
   } catch (err) {
     const { message } = err as Error;
     const code = err instanceof ClientRpcError ? err.failure.code : "TRANSPORT_ERROR";
-    if (!TERMINAL_CONFLICT_CODES.has(code)) return news.unknown(message);
+    if (!TERMINAL_CONFLICT_CODES.has(code)) return news.unknown(err);
     await clearOutboxEntry(projectId, requestId);
     await showOutbox();
     if (code === "INVALID_REQUEST" && isLegacyReasonlessReject(entry)) {

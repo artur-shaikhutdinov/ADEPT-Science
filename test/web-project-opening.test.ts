@@ -62,6 +62,7 @@ function theWindow() {
   const dispatcher = createDispatcher({
     client: () => client,
     openProject: openProjectId,
+    t: text,
     showError: (message, projectId) => useBanners.setState({ alert: { text: message, projectId: projectId ?? null } }),
   });
   const { chats, registry } = chatsOf(dispatcher);

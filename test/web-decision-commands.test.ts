@@ -266,7 +266,10 @@ test("a decision that has begun goes on in its project, and says there what beca
   const review = { ...receipt, decision: "Rejected" };
   fail(new ClientRpcError({ version: 1, code: "REVIEW_CONFLICT", message: "too late", details: { review } } as never));
   await until(() => !app().busy);
-  const conflict = { projectId: "A", text: `REVIEW_CONFLICT · too late · ${receiptText("Rejected")}` };
+  const conflict = {
+    projectId: "A",
+    text: `decision.notRecorded (REVIEW_CONFLICT · too late) · ${receiptText("Rejected")}`,
+  };
   assert.deepEqual([alert(), useBanners.getState().waiting], [null, [conflict]]);
   assert.deepEqual(refreshed, []);
 });

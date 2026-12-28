@@ -334,14 +334,10 @@ test("the window says in its language why an agent was not started", () => {
     );
     assert.equal(t(TURN_ERROR_HINTS.get("HARNESS_UNAVAILABLE")!), off);
     assert.equal(new Set([...TURN_ERROR_HINTS.values()].map(key => t(key))).size, TURN_ERROR_HINTS.size);
-    for (const other of [
-      error(),
-      error(null),
-      error({ disabled: false }),
-      error({ cliPath: "x" }),
-      new Error("as the host says"),
-    ]) {
-      assert.equal(startError(t, other), "as the host says");
+    for (const other of [error(), error(null), error({ disabled: false }), error({ cliPath: "x" })]) {
+      const code = "HARNESS_UNAVAILABLE";
+      assert.equal(startError(t, other), `${t("hostError." + code)} (${code} · as the host says)`);
     }
+    assert.equal(startError(t, new Error("as the host says")), "as the host says");
   }
 });

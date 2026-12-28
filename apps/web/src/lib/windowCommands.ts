@@ -40,7 +40,7 @@ export function createWindowCommands(to: {
   configChanged: (config: HostConfig) => void;
 }) {
   const { client, t, page } = to;
-  const dispatcher = createDispatcher({ client, openProject: openProjectId, showError: setAlert });
+  const dispatcher = createDispatcher({ client, openProject: openProjectId, t, showError: setAlert });
   const { dispatch } = dispatcher;
   const hostOrder = new HostStateOrder();
   const registry = new ThreadSessionRegistry();
@@ -54,7 +54,7 @@ export function createWindowCommands(to: {
   const updateResults = (projectId: string) =>
     refreshResults(projectId).catch(err => {
       if (openProjectId() !== projectId || isConnectionLost(err)) return logError("The results were not read", err);
-      setAlert(t("center.resultsNotRead", { message: errorText(err) }), projectId);
+      setAlert(t("center.resultsNotRead", { message: errorText(t, err) }), projectId);
     });
   const refreshWorkspace = () => dispatch(({ client, projectId }) => readWorkspace(client, projectId), quiet);
   const refreshInbox = async () => {

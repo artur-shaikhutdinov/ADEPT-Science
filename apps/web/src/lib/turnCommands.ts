@@ -5,6 +5,7 @@ import { openProjectId, useProjectData } from "../store/projectData.ts";
 import { createChat } from "../store/projectCommands.ts";
 import { chatOfPlan, useAppStore } from "../store/useAppStore.ts";
 import { quiet, type Command, type Dispatcher } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import { sendFollowUp } from "./followUp.ts";
 import { makeThreadKey } from "./sessionRegistry.ts";
 import { runTurn, type TurnRequest, type TurnWindow } from "./runTurn.ts";
@@ -129,7 +130,7 @@ export function turnCommands(window: TurnWindow & { dispatch: Dispatcher["dispat
         });
       };
       return dispatch(approve, {
-        error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : (err as Error).message),
+        error: err => (err instanceof PlanSessionConflict ? t("plan.sessionConflict") : errorText(t, err)),
       });
     },
 

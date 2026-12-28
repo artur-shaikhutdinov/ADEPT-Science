@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react";
 import type { HarnessProfile } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { errorText } from "../lib/errorText.ts";
 
 const ACP_ID_REGEX = /^acp:[a-z0-9][a-z0-9-]{1,47}$/;
 
@@ -66,7 +67,7 @@ export function CustomAcpModal({ locale, open, editingProfile, onClose, onSubmit
       });
       onClose();
     } catch (err) {
-      setError((err as Error).message || String(err));
+      setError(errorText(t, err));
     } finally {
       setSubmitting(false);
     }

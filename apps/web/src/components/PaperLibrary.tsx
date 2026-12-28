@@ -37,7 +37,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
       const page = await rpc("library.attachment.materials", { citationId, start });
       listMaterials(prev => ({ ...prev, [citationId]: page }));
     } catch (e) {
-      report(errorText(e));
+      report(errorText(t, e));
     }
   }
   const [files, listFiles] = useState<Record<string, LibraryAttachment[] | undefined>>({});
@@ -63,7 +63,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
     try {
       show(await rpc("citation.verify", { citationId: c.citationId, expectedRevision: c.revision, provider }));
     } catch (e) {
-      report(errorText(e));
+      report(errorText(t, e));
     } finally {
       checking("");
     }
@@ -85,7 +85,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
     librarySize(response.librarySize);
   };
   useEffect(() => {
-    const timer = setTimeout(() => load().catch(e => report(errorText(e))), search ? 80 : 0);
+    const timer = setTimeout(() => load().catch(e => report(errorText(t, e))), search ? 80 : 0);
     return () => {
       clearTimeout(timer);
       generation.current++;
@@ -96,7 +96,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
       report("");
       await work();
     } catch (e) {
-      report(errorText(e));
+      report(errorText(t, e));
     }
   };
   const create = (source: Params<"citation.create">["source"]) =>
@@ -128,7 +128,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
           if (e.currentTarget.open)
             rpc("comparison.snapshot.list")
               .then(listSnapshots)
-              .catch(e => report(errorText(e)));
+              .catch(e => report(errorText(t, e)));
         }}
       >
         <summary>{t("paper.abComparisons")}</summary>
@@ -155,7 +155,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
                   a.click();
                   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
                 } catch (e) {
-                  report(errorText(e));
+                  report(errorText(t, e));
                 }
               }}
             >
@@ -176,7 +176,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
             a.click();
             setTimeout(() => URL.revokeObjectURL(a.href), 1000);
           } catch (e) {
-            report(errorText(e));
+            report(errorText(t, e));
           }
         }}
       >
@@ -313,7 +313,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
                         ],
                       }));
                   } catch (e) {
-                    report(errorText(e));
+                    report(errorText(t, e));
                   }
                 }}
               >
@@ -330,7 +330,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
                   listFiles(prev => ({ ...prev, [c.citationId]: items }));
                   await loadMaterials(c.citationId);
                 } catch (e) {
-                  report(errorText(e));
+                  report(errorText(t, e));
                 }
               }}
             >
@@ -389,7 +389,7 @@ export function PaperLibrary({ projectId, t, locale, rpc, insert, refresh, repla
                       throw Error(t("paper.pdfDigestMismatch"));
                     openPdf({ citationId: c.citationId, digest: pdfDigest, bytes: out });
                   } catch (e) {
-                    report(errorText(e));
+                    report(errorText(t, e));
                   }
                 }}
               >

@@ -115,7 +115,7 @@ export function createProjectCommands(
     );
     const listed = client.request("thread.list", {}, { projectId }).then(
       res => ({ threads: res.threads, failed: null }),
-      err => ({ threads: null, failed: (err as Error).message }),
+      err => ({ threads: null, failed: errorText(t, err) }),
     );
     const showThreads = async () => {
       const [{ threads, failed }] = await Promise.all([listed, subscribed]);
@@ -148,7 +148,7 @@ export function createProjectCommands(
         const { projects } = useProjectList.getState();
         const root = projects.find(p => p.projectId === projectId)?.root;
         const name = root ? formatProjectDisplayName(t, root, projects) : projectId;
-        setAlert(t("notice.projectNotOpened", { name, message: errorText(err) }), projectId);
+        setAlert(t("notice.projectNotOpened", { name, message: errorText(t, err) }), projectId);
       }
       return false;
     }
@@ -165,7 +165,7 @@ export function createProjectCommands(
       await pending(projectId);
       return true;
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
       return false;
     }
   };
@@ -226,7 +226,7 @@ export function createProjectCommands(
     if (!client) return;
     const isBusy = (err: unknown) => err instanceof ClientRpcError && err.failure.code === "ATTEMPT_ACTIVE";
     const closed = await dispatchHost(({ send }) => send("host.projects.close", { projectId }).then(() => true), {
-      error: err => (isBusy(err) ? t("notice.projectBusy") : (err as Error).message),
+      error: err => (isBusy(err) ? t("notice.projectBusy") : errorText(t, err)),
     });
     if (!closed) return;
     decisions.dropForClosed(projectId);
@@ -290,7 +290,7 @@ export function createProjectCommands(
       setSampleOpening(prev => ({ ...prev, loading: true }));
       await show(opened.projectId);
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
     } finally {
       off();
       useProjectList.setState({ sampleOpening: null });

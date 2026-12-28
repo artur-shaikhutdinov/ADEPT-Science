@@ -79,7 +79,7 @@ function decisionOf(host: ReturnType<typeof fakeHost>, more: object = {}) {
           committed,
           refused: tell("refused"),
           needsReason: tell("needsReason"),
-          unknown: tell("unknown"),
+          unknown: err => void news.push(["unknown", (err as Error).message]),
         }),
       { project: "A" },
     );

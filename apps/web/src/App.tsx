@@ -283,7 +283,7 @@ function AppInner() {
 
         client.onReconnect(() => {
           syncAfterConnect().catch(err => {
-            if (!isConnectionLost(err)) setAlert(errorText(err), null);
+            if (!isConnectionLost(err)) setAlert(errorText(t, err), null);
           });
         });
 
@@ -293,7 +293,7 @@ function AppInner() {
       } catch (err) {
         if (!mounted || clientRef.current?.getState() === "foreignHost") return;
         setConnection("reconnecting");
-        setConnectionError((err as Error).message);
+        setConnectionError(errorText(t, err));
       }
     }
 

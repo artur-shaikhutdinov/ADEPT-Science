@@ -10,6 +10,7 @@ import { useAppStore } from "../store/useAppStore.ts";
 import type { WsTransportClient } from "../transport/client.ts";
 import type { ApprovalClick, ApprovalTarget } from "./approvalNotice.ts";
 import type { Dispatcher } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import type { layoutOf } from "./layout.ts";
 import type { NavigationCommands } from "./navigationCommands.ts";
 
@@ -52,7 +53,7 @@ export function createNeedsYouCommands(to: {
     let failed: string | null = null;
     await to.dispatch(
       ({ send }) => send("harness.approval.decide", { approvalId, decision, ...(reason ? { reason } : {}) }),
-      { project: projectId, error: err => (failed = (err as Error).message) },
+      { project: projectId, error: err => (failed = errorText(t, err)) },
     );
     void Promise.all([refreshInbox(), refreshApprovals(projectId)]).finally(() => endDeciding(key));
     return failed;
@@ -96,7 +97,7 @@ export function createNeedsYouCommands(to: {
       await refreshApprovals(projectId);
       to.revealApproval();
     } catch (err) {
-      setAlert((err as Error).message);
+      setAlert(errorText(t, err));
     }
   };
 

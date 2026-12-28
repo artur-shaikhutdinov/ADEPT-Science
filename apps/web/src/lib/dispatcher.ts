@@ -1,5 +1,7 @@
 import type { RpcMeta, RpcMethod, RpcRequestArgs, RpcResultOf } from "../../../../packages/contracts/src/index.ts";
+import type { Translate } from "../i18n/index.ts";
 import { ClientRpcError, type WsTransportClient } from "../transport/client.ts";
+import { errorText } from "./errorText.ts";
 import { logError } from "./logError.ts";
 
 type Client = Pick<WsTransportClient, "request">;
@@ -23,7 +25,7 @@ export type HostCommand = { client: Client; send: Send };
 export type Command = HostCommand & { projectId: string };
 
 type Options = {
-  /** What to say about an error, or null for nothing. Without this, its message. */
+  /** What to say about an error, or null for nothing. Without this, `errorText`. */
   error?: (err: unknown) => string | null;
 };
 
@@ -66,6 +68,7 @@ export const requestsOf =
 export function createDispatcher(to: {
   client: () => Client | null;
   openProject: () => string | null;
+  t: Translate;
   /** Without a project: in the one that is open now. */
   showError: (text: string, projectId?: string) => void;
 }) {
@@ -73,7 +76,7 @@ export function createDispatcher(to: {
     try {
       return await work();
     } catch (err) {
-      const text = error ? error(err) : (err as Error).message;
+      const text = error ? error(err) : errorText(to.t, err);
       if (text) to.showError(text, projectId);
       return undefined;
     }

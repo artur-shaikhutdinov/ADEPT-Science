@@ -209,7 +209,8 @@ test("a start that lacks the approval says in the language of the window why, an
       assert.equal(shown.includes(t("settings.tabCredentials")), grantProblem !== "executable-unchecked", shown);
     }
     for (const details of [undefined, null, {}, { grantProblem: "from a newer host" }]) {
-      assert.equal(startError(t, error(details)), "as the host says");
+      const shown = startError(t, error(details));
+      assert.equal(shown, `${t("hostError.APPROVAL_REQUIRED")} (APPROVAL_REQUIRED · as the host says)`);
     }
   }
 });

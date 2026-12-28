@@ -40,7 +40,10 @@ test("results that cannot be read again are said in their project, and nothing i
   await update("TRANSPORT_ERROR");
   assert.equal(alert(), null, "the window says already that the connection is lost");
   await update("CORRUPT_STORE");
-  assert.deepEqual(alert(), { projectId: "A", text: text("center.resultsNotRead", { message: "why" }) });
+  assert.deepEqual(alert(), {
+    projectId: "A",
+    text: text("center.resultsNotRead", { message: "hostError.CORRUPT_STORE (CORRUPT_STORE · why)" }),
+  });
   useBanners.setState(useBanners.getInitialState(), true);
   await update("CORRUPT_STORE", () => data().openProject("B"));
   const { waiting } = useBanners.getState();

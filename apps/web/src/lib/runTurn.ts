@@ -7,6 +7,7 @@ import { openProjectId } from "../store/projectData.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { ClientRpcError } from "../transport/client.ts";
 import type { Command } from "./dispatcher.ts";
+import { errorText } from "./errorText.ts";
 import { answerCardId, type ActiveTurnRecord, type ThreadSessionRegistry } from "./sessionRegistry.ts";
 import { startError } from "./startError.ts";
 import { withEndedTurn, withFailedTurn, withNewAgent, withSentTurn, type SentTurn } from "./turnCards.ts";
@@ -129,7 +130,7 @@ export async function runTurn(
     await refreshResults(projectId).catch(err => {
       // Without a connection the window says so, and reads them again when it has one.
       if (err instanceof ClientRpcError && err.failure.code === "TRANSPORT_ERROR") return;
-      setAlert(t("center.resultsNotRead", { message: (err as Error).message }), projectId);
+      setAlert(t("center.resultsNotRead", { message: errorText(t, err) }), projectId);
     });
   }
   void refreshInbox();
