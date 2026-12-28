@@ -355,6 +355,7 @@ function controls(action, payload) {
     leftRailToggleLabel: byId("toggle-left-rail")?.getAttribute("aria-label") ?? "",
     leftRailVisible: Boolean(byId("left-rail")),
     rightRailVisible: Boolean(byId("right-inspector")),
+    narrowPanelsHint: Boolean(byId("narrow-panels-hint")),
     // Below 1280 px with the inspector open, the sidebar lies over the center with a backdrop.
     leftRailOverlay: Boolean(byId("left-rail")?.matches(".pane-overlay-left, .pane-fullscreen-left")),
     wireTabText: byId("drawer-tab-wire")?.textContent?.trim() ?? "",
@@ -417,10 +418,13 @@ function controls(action, payload) {
     hasReviewModal: Boolean(byId("review-dispatch-modal")),
     reviewCanConfirm: byId("btn-confirm-cross-review")?.disabled === false,
     reviewHarness: byId("review-modal-harness-select")?.value,
+    agentWarning: byId("agent-not-installed")?.textContent ?? "",
+    modelWarnings: document.querySelectorAll('[data-testid="model-provenance-badge"].warn').length,
+    modelDetails: document.querySelectorAll('[data-testid="model-provenance-details"]').length,
     hasFilterEmpty: Boolean(byId("filter-empty-state")),
     hasCompareOverlay: Boolean(byId("compare-svg-overlay")),
     hasNotGitPill: Boolean(byId("git-not-repo-pill")),
-    hasNotebookBadge: Boolean(byId("notebook-sample-badge")),
+    notebookEmpty: byId("notebook-empty")?.textContent ?? "",
     hasGraphFullscreen: Boolean(byId("graph-fullscreen-modal")),
     inspectorText: document.querySelector(".inspector")?.textContent ?? "",
     hasSelectedActions: Boolean(byId("selected-result-actions")),
@@ -457,6 +461,7 @@ function controls(action, payload) {
     planDiffCount: document.querySelectorAll('[data-testid^="plan-revision-diff-"]').length,
     needsYouCount: Number(byId("needs-you-count")?.textContent?.trim() ?? -1),
     hasSendButton: Boolean(byId("composer-send")),
+    modelPickerOpen: Boolean(byId("model-picker-popover")),
     modelPickerText: byId("model-picker-trigger")?.textContent?.trim() ?? "",
     harnessLayout: [...document.querySelectorAll(".harness-summary")].map(row => {
       const box = row.getBoundingClientRect();
@@ -480,6 +485,9 @@ function controls(action, payload) {
     // FUN-03: Projects panel rows, welcome recents and the restore notice.
     projectRows: [...document.querySelectorAll('[data-testid^="project-item-"]')].map(el =>
       el.dataset.testid.slice("project-item-".length),
+    ),
+    projectNames: [...document.querySelectorAll('[data-testid^="project-select-"] .thread-title')].map(
+      el => el.textContent,
     ),
     recentProjects: [...document.querySelectorAll('[data-testid^="recent-project-"]')].map(el => ({
       id: el.dataset.testid.slice("recent-project-".length),

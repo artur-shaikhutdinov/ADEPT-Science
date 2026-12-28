@@ -144,7 +144,7 @@ export function approvalNotices(
   t: Translate,
   items: readonly InboxItem[],
   told: readonly InboxItem[],
-  projects: Array<{ projectId: string; root: string }>,
+  projects: Parameters<typeof formatProjectDisplayName>[2],
 ): ApprovalNotices | null {
   if (!items.length) return null;
   const rest = items.slice(MAX_NOTICES);
@@ -152,7 +152,7 @@ export function approvalNotices(
     notices: items.slice(0, MAX_NOTICES).map(item => {
       const approval = inboxApproval(item);
       const { approvalId, toolName, toolKind, summary, permissionMode } = approval;
-      const project = clip(formatProjectDisplayName(item.projectRoot, projects));
+      const project = clip(formatProjectDisplayName(t, item.projectRoot, projects));
       return {
         id: item.id,
         projectId: item.projectId,

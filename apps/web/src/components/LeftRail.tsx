@@ -24,9 +24,11 @@ import {
   type InboxItem,
   type ProposedPlan,
   type ResearchThread,
+  type SampleKind,
   type ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
+import { chatTitle } from "../lib/chatTitle.ts";
 import { inboxApprovalId, toolKindText } from "../lib/approvals.ts";
 import { outboxText, retryText } from "../lib/decisionText.ts";
 import { PermissionList } from "./PermissionList.tsx";
@@ -35,6 +37,7 @@ import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 export type ProjectSummaryItem = {
   projectId: string;
   root: string;
+  sampleKind?: SampleKind;
   sequence: number;
   pendingInboxCount: number;
   trusted?: boolean;
@@ -173,7 +176,7 @@ export function LeftRail(props: Props) {
             </div>
           </div>
           {props.projects.map(p => {
-            const name = formatProjectDisplayName(p.root, props.projects);
+            const name = formatProjectDisplayName(t, p.root, props.projects);
             const closeLabel = t("rail.closeProject", { name });
             return (
               <div
@@ -254,7 +257,7 @@ export function LeftRail(props: Props) {
                       className="ghost thread-select-btn"
                       onClick={() => props.onSelectThread(th.threadId)}
                     >
-                      <span className="thread-title">{th.title}</span>
+                      <span className="thread-title">{chatTitle(t, th)}</span>
                       <span className="muted mono" style={{ fontSize: 10.5 }}>
                         {th.items.length}
                       </span>
@@ -366,7 +369,7 @@ export function LeftRail(props: Props) {
               };
               const projObj = props.projects.find(p => p.projectId === item.projectId);
               const projBadge = projObj
-                ? formatProjectDisplayName(projObj.root, props.projects)
+                ? formatProjectDisplayName(t, projObj.root, props.projects)
                 : item.projectId.slice(0, 8);
               const priority =
                 item.priority ??

@@ -54,6 +54,8 @@ export type HarnessProbeSummary = {
   activeSource?: AuthSourceKind;
   cliVersion?: string | null;
   credentialGrant?: CredentialGrantCheck;
+  /** False: the program of the agent, or the bridge that it needs, was not found, so that no turn can start. */
+  canStart: boolean;
 };
 
 type Props = {

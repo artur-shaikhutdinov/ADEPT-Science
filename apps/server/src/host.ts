@@ -719,16 +719,20 @@ export class HostServer {
   }
 
   private listProjectsSummary() {
-    return [...this.projects.values()].map(rt => ({
-      projectId: rt.projectId,
-      root: rt.root,
-      linkedManuscriptLab: rt.root === path.join(this.hostDir, "samples", "linked-manuscript-lab"),
-      sequence: rt.project.events.length,
-      activeRuns: rt.supervisor.hasActive(),
-      activeTurns: rt.harness.hasActiveTurns(),
-      pendingInboxCount: this.inboxFor(rt).length,
-      trusted: rt.trusted,
-    }));
+    return [...this.projects.values()].map(rt => {
+      const sampleKind = this.sampleKindOf(rt.root);
+      return {
+        projectId: rt.projectId,
+        root: rt.root,
+        ...(sampleKind ? { sampleKind } : {}),
+        linkedManuscriptLab: rt.root === path.join(this.hostDir, "samples", "linked-manuscript-lab"),
+        sequence: rt.project.events.length,
+        activeRuns: rt.supervisor.hasActive(),
+        activeTurns: rt.harness.hasActiveTurns(),
+        pendingInboxCount: this.inboxFor(rt).length,
+        trusted: rt.trusted,
+      };
+    });
   }
 
   private listInbox(): InboxItem[] {

@@ -5,6 +5,7 @@ import type {
   ThreadTriageBucket,
 } from "../../../../packages/contracts/src/browser.ts";
 import type { Translate } from "../i18n/index.ts";
+import { chatTitle } from "../lib/chatTitle.ts";
 import { quiet, type Command, type Dispatcher } from "../lib/dispatcher.ts";
 import { savedChange, withLostAnswer, withRunningCard, withRunningItems } from "../lib/runningTurn.ts";
 import type { ActiveTurnRecord, ThreadSessionRegistry } from "../lib/sessionRegistry.ts";
@@ -127,14 +128,14 @@ export function createChats({
   /** For each project, since the user can go to another one meanwhile. */
   const undoTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const archive = async ({ projectId, send }: Command, chat: ResearchThread) => {
-    const { threadId, title, triage: prevTriage } = chat;
+    const { threadId, triage: prevTriage } = chat;
     await send("thread.archive", { threadId });
     registry.deleteByThread(projectId, threadId);
     showTurns();
     const { getSlice, setProjectThreads, setUndoArchived } = useAppStore.getState();
     const next = getSlice(projectId).threads.filter(x => x.threadId !== threadId);
     setProjectThreads(projectId, next);
-    setUndoArchived(projectId, { threadId, title, prevTriage });
+    setUndoArchived(projectId, { threadId, title: chatTitle(t, chat), prevTriage });
     clearTimeout(undoTimers.get(projectId));
     undoTimers.set(
       projectId,

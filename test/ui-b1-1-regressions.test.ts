@@ -174,12 +174,13 @@ test("PR-B1.1 P0-2: Cross-project Needs You uses globally unique IDs and disambi
   fs.writeFileSync(path.join(projBDir, ".adept", "sample-project.json"), testMarker, "utf8");
 
   // Verify basename disambiguation helper
+  const t = (key: string) => key;
   const summaryList = [
     { projectId: "pA", root: projADir, sequence: 1, pendingInboxCount: 2 },
     { projectId: "pB", root: projBDir, sequence: 1, pendingInboxCount: 2 },
   ];
-  assert.equal(formatProjectDisplayName(projADir, summaryList), "labA/research");
-  assert.equal(formatProjectDisplayName(projBDir, summaryList), "labB/research");
+  assert.equal(formatProjectDisplayName(t, projADir, summaryList), "labA/research");
+  assert.equal(formatProjectDisplayName(t, projBDir, summaryList), "labB/research");
 
   await ensureHost(hostDir);
   const { client } = await HostClient.connect({ hostDir, transport: "ipc", clientKind: "test" });

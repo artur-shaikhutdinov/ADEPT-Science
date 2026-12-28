@@ -1,7 +1,6 @@
 import { DeskProvider, Desk } from "./components/ScientificWorkspace.tsx";
 import React from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { RpcResultOf } from "../../../packages/contracts/src/index.ts";
 import { resolveBootstrap, type BootstrapConfig } from "./bootstrap.ts";
 import { useAgents } from "./store/agents.ts";
 import { setAlert } from "./store/banners.ts";
@@ -30,7 +29,9 @@ import { useResizablePanels } from "./hooks/useResizablePanels.ts";
 import { useRunOutput } from "./hooks/useRunOutput.ts";
 import { useShortcuts } from "./hooks/useShortcuts.ts";
 import { useTranslate } from "./hooks/useTranslate.ts";
+import { chatTitle } from "./lib/chatTitle.ts";
 import { layoutOf } from "./lib/layout.ts";
+import { createSidePanels } from "./lib/sidePanels.ts";
 import { createEventRouter } from "./lib/eventRouter.ts";
 import { Drawer } from "./views/Drawer.tsx";
 import { Inspector } from "./views/Inspector.tsx";
@@ -64,7 +65,6 @@ function AppInner() {
   const { projects, sampleOpening } = useProjectList();
   const { activeProjectId, activeThreadId, activeThread } = useOpenProject();
   const { summary } = useProjectData(useShallow(shownResults));
-  const [notebook, setNotebook] = React.useState<RpcResultOf<"project.notebook">>([]);
   const {
     inbox,
     setInbox,
@@ -100,17 +100,12 @@ function AppInner() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layoutOf(viewport.w, viewport.h, rightRailOpen);
+  const layout = layoutOf(viewport.w, viewport.h, rightRailOpen);
+  const { isNarrow, isShort, leftIsOverlay, rightIsOverlay } = layout;
 
-  // On initial narrow load, avoid covering the canvas with both overlays at once.
-  const prevNarrowRef = React.useRef(isNarrow);
-  React.useEffect(() => {
-    if (isNarrow && !prevNarrowRef.current) {
-      setLeftRailOpen(false);
-      setRightRailOpen(false);
-    }
-    prevNarrowRef.current = isNarrow;
-  }, [isNarrow]);
+  // Before the paint, so that no overlay covers the canvas for a moment.
+  const [sidePanels] = React.useState(createSidePanels);
+  React.useLayoutEffect(() => sidePanels.follow(layout), [isNarrow, leftIsOverlay, leftRailOpen, rightRailOpen]);
 
   const panels = useResizablePanels(
     viewport.w,
@@ -238,12 +233,8 @@ function AppInner() {
 
         const syncAfterConnect = async () => {
           const { connection } = hostOrder;
-          const [inboxSub, nb, cfgSub] = await Promise.all([
+          const [inboxSub, cfgSub] = await Promise.all([
             client.request("host.inbox.subscribe"),
-            client.request("project.notebook").catch(err => {
-              logError("The notebook was not read", err);
-              return [];
-            }),
             client
               .request("host.config.subscribe")
               .then(sub => {
@@ -264,7 +255,6 @@ function AppInner() {
           await agents.takeFirstSettings(client, cfgSub, connection);
 
           composer.keepKnownAgent(useAgents.getState().harnesses);
-          setNotebook(nb ?? []);
 
           let targetProjectId = openProjectId();
           if (!targetProjectId && cfg.initialProject) {
@@ -317,7 +307,7 @@ function AppInner() {
   };
 
   const activeProject = projects.find(p => p.projectId === activeProjectId);
-  const projectLabel = activeProject ? formatProjectDisplayName(activeProject.root, projects) : "";
+  const projectLabel = activeProject ? formatProjectDisplayName(t, activeProject.root, projects) : "";
 
   return (
     <div className={`shell ${panels.dragging ? "is-resizing" : ""}`}>
@@ -345,7 +335,7 @@ function AppInner() {
             locale={locale}
             connection={connection}
             projectName={projectLabel}
-            threadTitle={activeThread?.title ?? ""}
+            threadTitle={activeThread ? chatTitle(t, activeThread) : ""}
             sequence={summary?.sequence ?? null}
             leftRailOpen={leftRailOpen}
             rightRailOpen={rightRailOpen}
@@ -385,6 +375,7 @@ function AppInner() {
             activeProjectId={activeProjectId}
             connection={connection}
             connectionError={connectionError}
+            dismissNarrowHint={sidePanels.dismissHint}
           />
 
           <DeskProvider
@@ -454,7 +445,6 @@ function AppInner() {
                     client={clientRef.current}
                     locale={locale}
                     connected={connection === "connected"}
-                    notebook={notebook}
                     importSignal={importSignal}
                     width={panels.sizes.right}
                     rightIsOverlay={rightIsOverlay}

@@ -126,6 +126,7 @@ export class ThreadStore {
         threadId: `thread-${randomUUID().slice(0, 10)}`,
         projectId: this.projectId,
         title: "Research Session",
+        titleIsDefault: true,
         triage: "active",
         items: lost ? [lost] : [],
         createdAt: now,
@@ -202,6 +203,7 @@ export class ThreadStore {
     if (!found) throw new ServiceError("INVALID_REQUEST", "Unknown threadId: " + threadId);
     if (typeof patch.title === "string" && patch.title.trim()) {
       found.title = patch.title.trim().slice(0, 140);
+      delete found.titleIsDefault;
     }
     if (patch.triage && VALID_BUCKETS.has(patch.triage)) {
       found.triage = patch.triage;

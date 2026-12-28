@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { CommandPalette, type PaletteAction } from "../components/CommandPalette.tsx";
 import type { Preferences } from "../hooks/usePreferences.ts";
+import { chatTitle } from "../lib/chatTitle.ts";
 import { quiet } from "../lib/dispatcher.ts";
 import { formatProjectDisplayName } from "../lib/projectDisplay.ts";
 import type { WindowCommands } from "../lib/windowCommands.ts";
@@ -100,14 +101,14 @@ export function Palette({ commands, preferences, openImport }: Props) {
     ...projects.map(p => ({
       id: `proj-${p.projectId}`,
       group: "projects" as const,
-      label: formatProjectDisplayName(p.root, projects),
+      label: formatProjectDisplayName(t, p.root, projects),
       hint: `seq ${p.sequence}`,
       run: () => void commands.projects.open(p.projectId),
     })),
     ...projectThreads.map(th => ({
       id: `thread-${th.threadId}`,
       group: "threads" as const,
-      label: th.title,
+      label: chatTitle(t, th),
       hint: th.triage,
       run: () => {
         const pid = openProjectId();

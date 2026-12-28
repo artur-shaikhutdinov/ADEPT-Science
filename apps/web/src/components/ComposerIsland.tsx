@@ -20,6 +20,7 @@ import type {
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
 import { useAppStore } from "../store/useAppStore.ts";
+import type { HarnessProbeSummary } from "./SettingsView.tsx";
 import { ModelPicker, type ReasoningEffort, type SpeedMode } from "./ModelPicker.tsx";
 
 export type ComposerMode = "plan" | "research" | "review";
@@ -30,7 +31,7 @@ type Props = {
   locale: Locale;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   harnesses: HarnessProfile[];
-  probeMap: Record<string, { cliStatus: string; authStatus: string }>;
+  probeMap: Record<string, HarnessProbeSummary>;
   modelsByProfile: Record<string, HarnessModelsResult>;
   loadingProfileId: string | null;
   selectedHarness: string;
@@ -56,6 +57,7 @@ type Props = {
   sampleOpening?: boolean;
   connected: boolean;
   openModelPickerSeq?: number;
+  onSwitchModel: () => void;
   onLoadModels: (profileId: string, refresh?: boolean) => void;
   onSelectModel: (harnessId: string, modelPin: string) => void;
   onSelectReviewerHarness: (id: string) => void;
@@ -170,6 +172,10 @@ export function ComposerIsland(props: Props) {
 
   const activeHarnessName = props.harnesses.find(h => h.id === props.selectedHarness)?.name ?? props.selectedHarness;
 
+  const probe = props.probeMap[props.selectedHarness];
+  // An agent that was not checked yet gets no warning: the host says why, if it cannot start it.
+  const cannotStart = probe?.canStart === false ? probe.cliStatus : null;
+
   const activeOptionId =
     suggestions.length > 0 ? `composer-opt-${Math.min(activeSuggestionIdx, suggestions.length - 1)}` : undefined;
 
@@ -265,6 +271,19 @@ export function ComposerIsland(props: Props) {
         {!draftsSaved && props.prompt && (
           <div className="muted" role="status" style={{ fontSize: 11 }} data-testid="draft-not-saved">
             {t("composer.draftNotSaved")}
+          </div>
+        )}
+
+        {cannotStart && (
+          <div className="banner warn" role="status" data-testid="agent-not-installed">
+            <span>
+              {t(cannotStart === "missing" ? "composer.agentNotInstalled" : "composer.agentNoBridge", {
+                agent: activeHarnessName,
+              })}
+            </span>
+            <button type="button" onClick={props.onSwitchModel} data-testid="agent-not-installed-switch">
+              {t("composer.chooseAgent")}
+            </button>
           </div>
         )}
 

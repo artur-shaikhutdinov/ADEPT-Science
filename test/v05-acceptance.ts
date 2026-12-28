@@ -95,6 +95,10 @@ try {
         tier: "tier-1",
       },
     });
+    // UX-07: an agent whose program is not on this computer.
+    await client.request("harness.profile.register", {
+      profile: { id: "acp:absent", name: "Absent ACP", executable: "adept-no-such-agent", arguments: [], envRefs: [] },
+    });
     // Pre-existing git repos open untrusted (#53); trust this fixture so Diff & Files works even if OS git sandbox is unavailable.
     const openedFixture = await client.request("host.projects.open", { root: projectDir });
     await client.request("host.projects.trust.set", { projectId: openedFixture.projectId, trusted: true });
@@ -173,8 +177,17 @@ try {
 
     // 2. Request derivation via T3-style ModelPicker + Composer using mock ACP harness and verify REAL agent KaTeX rendering (no synthetic wantsFormula).
     await win.run("click", "model-picker-trigger");
+    // UX-07: an agent that is not installed is named before anything is sent, and the way to another one is a click.
+    await win.run("click", "provider-tab-acp:absent");
+    await win.run("click", "model-option-acp:absent-default");
+    await win.state(
+      s => s.agentWarning.startsWith("Absent ACP is not installed"),
+      "warning before the message is sent",
+    );
+    await win.run("click", "agent-not-installed-switch");
     await win.run("click", "provider-tab-acp:mock-author");
     await win.run("click", "model-option-acp:mock-author-default");
+    await win.state(s => !s.agentWarning, "no warning for an installed agent");
     await win.run("type", { id: "composer-input", value: "[DERIVE_MATH] Derive the damped oscillator quasi-period" });
     await win.run("click", "composer-send");
     const turnState = await win.state(
@@ -266,7 +279,10 @@ try {
     const wide = await win.run("read");
     await win.run("setContentSize", [960, 860]);
     // Crossing the breakpoint closes the rails in a React effect after resize.
-    await win.state(s => s.viewportWidth === 960 && !s.leftRailVisible, "sidebar closed at 960 px");
+    await win.state(
+      s => s.viewportWidth === 960 && !s.leftRailVisible && !s.rightRailVisible && s.narrowPanelsHint,
+      "both panels closed at 960 px, with a hint (UX-06)",
+    );
     await win.run("type", { id: "composer-input", value: "[APPROVAL] Deny from the chat card" });
     await win.run("click", "composer-send");
     const narrowAsk = await win.state(
@@ -286,15 +302,23 @@ try {
         !s.alert,
       "Deny from the chat card reached the agent",
     );
+    assert.ok(deniedState.modelDetails >= 2, "each reply keeps the details of its model");
+    assert.equal(deniedState.modelWarnings, 1, "the model is unconfirmed: said once, not on every reply (UX-08)");
     await win.run("click", "toggle-left-rail");
-    await win.state(s => s.leftRailVisible && s.approvalCount === 0, "Needs You agrees: nothing pending");
+    await win.state(
+      s => s.leftRailVisible && s.approvalCount === 0 && !s.narrowPanelsHint,
+      "Needs You agrees: nothing pending",
+    );
     record("inline-approval-960", {
       viewportWidth: deniedState.viewportWidth,
       badge: narrowAsk.railApprovalBadge,
       denied: deniedState.streamText.includes("DENIED_BY_CLIENT"),
     });
     await win.run("setContentSize", [wide.viewportWidth, 860]);
-    await win.state(s => s.viewportWidth === wide.viewportWidth, "window back to its width");
+    await win.state(
+      s => s.viewportWidth === wide.viewportWidth && s.rightRailVisible === wide.rightRailVisible,
+      "window back to its width, and the inspector as it was (UX-06)",
+    );
     for (const [visible, toggle, key] of [
       [wide.leftRailVisible, "toggle-left-rail", "leftRailVisible"],
       [wide.rightRailVisible, "toggle-right-rail", "rightRailVisible"],
@@ -335,6 +359,7 @@ try {
       "oscillator R1/R2/unit-error committed in isolated sample",
       OSCILLATOR_SAMPLE,
     );
+    assert.equal((await win.run("read")).modelPickerOpen, false, "the picker of another project stays closed (UX-07)");
     // Verify original user research project was NOT polluted by the oscillator sample.
     const userOpened = await hostCall(hostDir, "host.projects.open", { root: projectDir });
     const userInspect = await hostCall(hostDir, "project.inspect", {}, userOpened.projectId);
@@ -418,7 +443,7 @@ try {
       wireTab: reviewState.wireTabText,
     });
 
-    // 5c. Verify PR-B2 ProvenanceGraph fullscreen modal + Esc, non-Git Diff pill, and Notebook sample badge
+    // 5c. Verify PR-B2 ProvenanceGraph fullscreen modal + Esc, non-Git Diff pill, and the empty Notebook Trace
     await win.run("click", "graph-fullscreen-btn");
     await win.state(s => s.hasGraphFullscreen, "ProvenanceGraph fullscreen modal opened");
     await win.run("key", "Escape");
@@ -430,10 +455,13 @@ try {
       "non-Git sample dir shows Not a Git repository without Working tree is clean",
     );
     await win.run("click", "tab-notebook");
-    const nbState = await win.state(s => s.hasNotebookBadge, "Notebook Trace displays sample fixture badge");
+    // FUN-04: this project has no notebook, so the tab says so and shows nothing of the fixture that ships with the app.
+    const nbState = await win.state(s => s.notebookEmpty, "Notebook Trace is empty");
+    assert.match(nbState.notebookEmpty, /^No notebook trace/);
+    assert.doesNotMatch(nbState.inspectorText, /k=9|k=4|fixture/i);
     record("pr-b2-graph-diff-notebook", {
       nonGitSeparated: nonGitDiff.hasNotGitPill,
-      notebookBadge: nbState.hasNotebookBadge,
+      notebookEmpty: nbState.notebookEmpty,
     });
 
     // 6. Verify <= 2 selections from figure to producing script & checks, plus PR-B2.1 checks (3/3, sticky bar, SVG markers, R9 empty filter, DOM paint latency, zoom 100/150/200%).
@@ -518,6 +546,8 @@ try {
           s => s.connection === (locale === "ru" ? "Подключено" : "Connected") && s.canAccept,
           "main screen with R2 " + at,
         );
+        const sampleName = locale === "ru" ? "Осциллятор и калибровка" : "Oscillator and calibration";
+        assert.ok(shown.projectNames.includes(sampleName), `sample by its name (FUN-05): ${shown.projectNames}`);
         assert.equal(shown.leftRailOverlay, width < 1280, "sidebar over the center only at medium width " + at);
         assert.ok(Math.abs(shown.inspectorWidth - 420) <= 1, `inspector at its default width: ${shown.inspectorWidth}`);
         const unnamed = await win.run("a11yScan");

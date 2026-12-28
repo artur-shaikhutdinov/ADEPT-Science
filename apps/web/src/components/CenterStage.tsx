@@ -21,6 +21,7 @@ import type {
   HarnessModelsResult,
   HarnessProfile,
   HostRecentProject,
+  ModelProvenance,
   PermissionMode,
   QueuedTurnItem,
   SampleKind,
@@ -29,9 +30,12 @@ import type {
 } from "../../../../packages/contracts/src/browser.ts";
 import { translate, type Locale } from "../i18n/index.ts";
 import { LAYER_PRIORITY, useLayer } from "../hooks/useLayerStack.ts";
+import { repeatedModelWarnings } from "../lib/turnCards.ts";
 import { placeApprovals, type ApprovalView } from "../lib/approvals.ts";
 import { ComposerIsland, type ComposerMode } from "./ComposerIsland.tsx";
+import type { HarnessProbeSummary } from "./SettingsView.tsx";
 import { SampleOpenStatus } from "./SampleOpenStatus.tsx";
+import { projectBaseName, SAMPLE_NAMES } from "../lib/projectDisplay.ts";
 import type { SampleOpening } from "../lib/sampleProgress.ts";
 import { TURN_ERROR_HINTS } from "../lib/startError.ts";
 import { InlineApprovals } from "./InlineApproval.tsx";
@@ -50,7 +54,7 @@ type Props = {
   recentProjects: HostRecentProject[];
   activeProjectId: string | null;
   harnesses: HarnessProfile[];
-  probeMap: Record<string, { cliStatus: string; authStatus: string }>;
+  probeMap: Record<string, HarnessProbeSummary>;
   modelsByProfile: Record<string, HarnessModelsResult>;
   loadingProfileId: string | null;
   selectedHarness: string;
@@ -125,11 +129,6 @@ type Props = {
 
 /** How many host recents the welcome screen lists. */
 const RECENT_LIMIT = 8;
-
-function baseName(p: string): string {
-  const parts = p.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts.at(-1) || p;
-}
 
 export function CenterStage(props: Props) {
   const t = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate(props.locale, k, v);
@@ -247,6 +246,9 @@ export function CenterStage(props: Props) {
   const resolveMeta = (it: WorkbenchItem) =>
     it.metaKey ? t(it.metaKey as Parameters<typeof translate>[1], it.metaParams) : it.meta;
 
+  const modelStatus = ({ verified }: ModelProvenance) =>
+    verified ? t("center.modelVerified") : t("center.modelUnverified");
+
   const searchQ = props.searchQuery.trim().toLowerCase();
   const visibleItems = searchQ
     ? props.items.filter(it => {
@@ -260,6 +262,7 @@ export function CenterStage(props: Props) {
         );
       })
     : props.items;
+  const saidAlready = repeatedModelWarnings(visibleItems);
   const visibleWaiting = searchQ
     ? props.waiting.filter(it => it.prompt.toLowerCase().includes(searchQ))
     : props.waiting;
@@ -347,7 +350,7 @@ export function CenterStage(props: Props) {
                           data-available={r.available ? "true" : "false"}
                         >
                           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {baseName(r.root)}
+                            {r.sampleKind ? t(SAMPLE_NAMES[r.sampleKind]) : projectBaseName(r.root)}
                           </span>
                           <span className={`pill ${r.isOpen ? "mono" : r.available ? "" : "warn"}`}>{status}</span>
                         </button>
@@ -382,7 +385,7 @@ export function CenterStage(props: Props) {
                         strokeWidth="1.9"
                       />
                     </svg>
-                    <strong>{t("welcome.sampleOscillatorTitle")}</strong>
+                    <strong>{t(SAMPLE_NAMES.oscillator)}</strong>
                     <p>{t("welcome.sampleOscillatorDesc")}</p>
                     <button
                       disabled={oscillatorButton.disabled}
@@ -412,7 +415,7 @@ export function CenterStage(props: Props) {
                     <span className="accent-icon" aria-hidden="true">
                       Σ
                     </span>
-                    <strong>{t("stand.ScientificWorkbench")}</strong>
+                    <strong>{t(SAMPLE_NAMES.gallery)}</strong>
                     <p>{t("welcome.galleryDesc")}</p>
                     <GalleryButton {...sampleButton("gallery")} />
                     {openingKind === "gallery" && props.sampleOpening && (
@@ -427,7 +430,7 @@ export function CenterStage(props: Props) {
                     <span className="accent-icon" aria-hidden="true">
                       ▤
                     </span>
-                    <strong>{t("welcome.paperTitle")}</strong>
+                    <strong>{t(SAMPLE_NAMES.manuscript)}</strong>
                     <p>{t("welcome.paperDesc")}</p>
                     <GalleryButton kind="manuscript" {...sampleButton("manuscript")} />
                     {openingKind === "manuscript" && props.sampleOpening && (
@@ -541,13 +544,10 @@ export function CenterStage(props: Props) {
                           <span>{item.passed ? t("center.passed") : t("center.failed")}</span>
                         </span>
                       )}
-                      {item.modelProvenance && (
+                      {item.modelProvenance && !saidAlready.has(item.id) && (
                         <span
                           className={`pill ${item.modelProvenance.verified ? "ok" : "warn"}`}
-                          title={
-                            item.modelProvenance.warning ||
-                            (item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified"))
-                          }
+                          title={item.modelProvenance.warning || modelStatus(item.modelProvenance)}
                           data-testid="model-provenance-badge"
                         >
                           {item.modelProvenance.verified ? "✓" : "⚠"}
@@ -559,9 +559,12 @@ export function CenterStage(props: Props) {
                   {item.modelProvenance && (
                     <details className="provenance-details" data-testid="model-provenance-details">
                       <summary>
-                        {t("center.modelProvenanceDetails")}:{" "}
-                        {item.modelProvenance.verified ? t("center.modelVerified") : t("center.modelUnverified")}
+                        {t("center.modelProvenanceDetails")}
+                        {!saidAlready.has(item.id) && `: ${modelStatus(item.modelProvenance)}`}
                       </summary>
+                      {saidAlready.has(item.id) && (
+                        <div style={{ paddingTop: 3 }}>{modelStatus(item.modelProvenance)}</div>
+                      )}
                       <div className="mono" style={{ paddingTop: 3 }}>
                         {t("center.provenanceRequested")}: {item.modelProvenance.requestedModel || t("picker.default")}{" "}
                         · {t("center.provenanceResolved")}: {item.modelProvenance.resolvedModel || "—"}
@@ -725,7 +728,7 @@ export function CenterStage(props: Props) {
                             {t("plan.rawAgentResponse")}
                           </summary>
                           <div style={{ marginTop: 6 }}>
-                            <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
+                            <RichMessageBody t={t} text={displayBody} onOpenEvidence={props.onOpenEvidence} />
                           </div>
                         </details>
                       )}
@@ -781,7 +784,7 @@ export function CenterStage(props: Props) {
                       ) : null}
                       {displayBody && (
                         <div>
-                          <RichMessageBody text={displayBody} onOpenEvidence={props.onOpenEvidence} />
+                          <RichMessageBody t={t} text={displayBody} onOpenEvidence={props.onOpenEvidence} />
                           {item.status === "streaming" && <span className="stream-cursor">▍</span>}
                         </div>
                       )}
@@ -842,9 +845,10 @@ export function CenterStage(props: Props) {
                               type="button"
                               className={`pill ${liveAttempt?.published ? "ok" : "accent"}`}
                               onClick={() => props.onOpenEvidence(ref)}
+                              title={`<run:${ref}/>`}
                               data-testid={`pill-run-${ref}`}
                             >
-                              <span>{`<run:${ref}/>`}</span>
+                              <span>{t("ref.run", { id: ref })}</span>
                               {liveTag && <span className="muted">· {liveTag}</span>}
                             </button>
                           );
@@ -955,6 +959,7 @@ export function CenterStage(props: Props) {
         sampleOpening={Boolean(props.sampleOpening)}
         connected={props.connected}
         openModelPickerSeq={props.openModelPickerSeq}
+        onSwitchModel={props.onSwitchModel}
         onLoadModels={props.onLoadModels}
         onSelectModel={props.onSelectModel}
         onSelectReviewerHarness={props.onSelectReviewerHarness}

@@ -293,3 +293,32 @@ test("the user's own agent is registered without keys, as an experimental one", 
   await done;
   assert.deepEqual([agents().harnesses, agents().editingAcpProfile], [[profile], null]);
 });
+
+test("UX-07: an agent that the host could not start is known before a message is sent", async () => {
+  const { host, commands } = theWindow();
+  const check = async (...found: object[]) => {
+    commands.probe();
+    const { params, ok } = await host.next("harness.profile.probe");
+    assert.deepEqual(params, { checkVersion: false }, "nothing is started");
+    ok({ results: found });
+    await settled();
+    return Object.entries(agents().probeMap).map(([id, p]) => [id, p.cliStatus, p.canStart]);
+  };
+  const codex = { profileId: "codex", cliStatus: "found", effectiveTransport: "codex-app-server" };
+  const noBridge = { profileId: "claude", cliStatus: "found", bridgeStatus: "missing", effectiveTransport: null };
+  const gone = { profileId: "acp:gone", cliStatus: "missing", effectiveTransport: null };
+  assert.deepEqual(await check(codex, noBridge, gone), [
+    ["codex", "found", true],
+    ["claude", "found", false],
+    ["acp:gone", "missing", false],
+  ]);
+  // The user has installed it.
+  assert.deepEqual(await check({ ...gone, cliStatus: "found", effectiveTransport: "acp" }), [
+    ["acp:gone", "found", true],
+  ]);
+
+  commands.probe();
+  (await host.next("harness.profile.probe")).fail(new Error("no answer"));
+  await settled();
+  assert.deepEqual([agents().probeMap["acp:gone"].canStart, host.errors], [true, []], "a failed check says nothing");
+});

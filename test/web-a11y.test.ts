@@ -139,6 +139,16 @@ test("UX-03: the focus source is keyboard until a pointer press, and is taken wh
   assert.equal(root.dataset.focus, "pointer", "stopped");
 });
 
+test("FUN-04: the window does not show the notebook trace that ships with the app as if it were of the project", () => {
+  const asks = fs
+    .readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter(file => /\.tsx?$/.test(file))
+    .filter(file => /project\.notebook|fixtures\//.test(fs.readFileSync(path.join(src, file), "utf8")));
+  assert.deepEqual(asks, []);
+  const inspector = fs.readFileSync(path.join(src, "components/RightInspector.tsx"), "utf8");
+  assert.match(inspector, /props\.tab === "notebook" && \(\s*<section [^>]*data-testid="notebook-empty"/);
+});
+
 test("UX-04: inspector tabs take their accessible name from the visible label, not a longer aria-label", () => {
   const inspector = fs.readFileSync(path.join(src, "components/RightInspector.tsx"), "utf8");
   for (const tab of ["evidence", "manuscript", "diff", "graph", "notebook"]) {

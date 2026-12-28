@@ -6,6 +6,7 @@ import { isShown, setAlert, setNotice, useBanners } from "../store/banners.ts";
 import { getOutboxStorage, subscribeOutboxStorage } from "../store/outbox.ts";
 import { dismissRestoreNotice, useProjectList } from "../store/projectList.ts";
 import { openData, useProjectData } from "../store/projectData.ts";
+import { useAppStore } from "../store/useAppStore.ts";
 import type { ConnectionState } from "../transport/client.ts";
 
 type Props = {
@@ -13,14 +14,16 @@ type Props = {
   activeProjectId: string | null;
   connection: ConnectionState;
   connectionError: string;
+  dismissNarrowHint: () => void;
 };
 
 /** Everything that the window says above the workspace. */
-export function Banners({ locale, activeProjectId, connection, connectionError }: Props) {
+export function Banners({ locale, activeProjectId, connection, connectionError, dismissNarrowHint }: Props) {
   const t = useTranslate(locale);
   const { alert, notice } = useBanners();
   const { restore: restoreReport, dismissedRestoreAt, registryError } = useProjectList();
   const chatsNotSaved = useProjectData(s => openData(s).chatsNotSaved);
+  const narrowHint = useAppStore(s => s.narrowHint);
   // Read on every render and subscribed before any effect runs, so a fallback is never missed.
   const outboxStorage = React.useSyncExternalStore(subscribeOutboxStorage, getOutboxStorage);
 
@@ -99,6 +102,21 @@ export function Banners({ locale, activeProjectId, connection, connectionError }
       {chatsNotSaved !== null && (
         <div role="alert" className="banner warn" style={{ margin: "6px 12px 0" }} data-testid="chats-not-saved">
           {t("center.chatsNotSaved", { reason: chatsNotSaved })}
+        </div>
+      )}
+      {narrowHint && (
+        <div role="status" className="banner status" style={{ margin: "6px 12px 0" }} data-testid="narrow-panels-hint">
+          <span>{t("panels.narrowHint")}</span>
+          <button
+            type="button"
+            className="ghost"
+            aria-label={t("a11y.dismiss")}
+            title={t("a11y.dismiss")}
+            onClick={dismissNarrowHint}
+            data-testid="narrow-panels-hint-dismiss"
+          >
+            ×
+          </button>
         </div>
       )}
       {isShown(notice, activeProjectId) && (

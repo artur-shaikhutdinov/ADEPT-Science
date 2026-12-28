@@ -1,6 +1,5 @@
 import type React from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { RpcResultOf } from "../../../../packages/contracts/src/index.ts";
 import { RightInspector } from "../components/RightInspector.tsx";
 import type { Locale } from "../i18n/index.ts";
 import { openCrossReview } from "../lib/crossReviewCommands.ts";
@@ -21,7 +20,6 @@ type Props = {
   client: WsTransportClient | null;
   locale: Locale;
   connected: boolean;
-  notebook: RpcResultOf<"project.notebook">;
   importSignal: number;
   width: number;
   rightIsOverlay: boolean;
@@ -32,7 +30,7 @@ type Props = {
 };
 
 /** The right panel: evidence, comparison, graph, review decisions and the files of the project. */
-export function Inspector({ commands, client, locale, connected, notebook, importSignal, quote, ...panel }: Props) {
+export function Inspector({ commands, client, locale, connected, importSignal, quote, ...panel }: Props) {
   const { width, rightIsOverlay, isNarrow, scrollRef } = panel;
   const { decisions, dispatch, navigation, t } = commands;
   const activeProjectId = useProjectData(s => s.activeProjectId);
@@ -135,7 +133,6 @@ export function Inspector({ commands, client, locale, connected, notebook, impor
       onSetProjectTrust={async trusted => {
         await commands.projects.setTrust(trusted);
       }}
-      notebook={notebook}
       onRefreshWorkspace={() => void commands.refreshWorkspace()}
       onInsertDiffComment={(filePath, lineNum, lineText, meta) => {
         const tag = meta ? ` (${meta.revision}, ${meta.side} L${lineNum})` : ` L${lineNum}`;

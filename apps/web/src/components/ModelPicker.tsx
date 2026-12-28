@@ -107,11 +107,13 @@ export function ModelPicker(props: Props) {
     setPopoverStyle({ position: "fixed", left, top, width, maxHeight, zIndex: 900 });
   }, []);
 
+  // Another project has a new picker. It must not open for a request that the one before it has answered.
+  const answeredRequest = React.useRef(props.openRequestSeq);
   React.useEffect(() => {
-    if (props.openRequestSeq && props.openRequestSeq > 0) {
-      setProviderTab(props.selectedHarness || "favorites");
-      setOpen(true);
-    }
+    if (props.openRequestSeq === answeredRequest.current) return;
+    answeredRequest.current = props.openRequestSeq;
+    setProviderTab(props.selectedHarness || "favorites");
+    setOpen(true);
   }, [props.openRequestSeq]);
 
   React.useEffect(() => {
@@ -465,7 +467,7 @@ export function ModelPicker(props: Props) {
                     type="button"
                     className="picker-reason-btn"
                     disabled
-                    title={t("picker.v06OptionsNote")}
+                    title={t("picker.optionsNote")}
                     data-testid={`reasoning-${eff}`}
                   >
                     <span>{effortLabel(props.locale, eff)}</span>
@@ -488,12 +490,12 @@ export function ModelPicker(props: Props) {
                     {t("picker.contextBadge", { k: Math.round(activeChoice.contextWindow / 1000) })}
                   </div>
                 )}
-                <div className="picker-hint">{t("picker.v06OptionsNote")}</div>
+                <div className="picker-hint">{t("picker.optionsNote")}</div>
               </div>
             </div>
 
             <div className="model-picker-footer" data-testid="model-picker-footer">
-              <div className="lang-group" title={t("picker.v06OptionsNote")}>
+              <div className="lang-group" title={t("picker.optionsNote")}>
                 <button type="button" className="active" disabled>
                   <span>{t("picker.speedStandard")}</span>
                 </button>
