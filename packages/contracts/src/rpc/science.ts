@@ -142,10 +142,10 @@ export const scienceMethods = {
           ? refuseFields(p, oscillatorUnits, "oscillator", ctx)
           : refuseFields(p, ["value", "fromUnit", "toUnit"], "convert", ctx),
       )
-      .refine(
-        p => p.mode !== "convert" || (p.value !== undefined && p.fromUnit !== undefined && p.toUnit !== undefined),
-        { error: "value, fromUnit and toUnit are required" },
-      ),
+      // For Pint an empty unit is dimensionless: two of them would pass, and no unit was checked.
+      .refine(p => p.mode !== "convert" || (p.value !== undefined && p.fromUnit?.trim() && p.toUnit?.trim()), {
+        error: "value, fromUnit and toUnit are required",
+      }),
     errors: [],
   }),
   /** The handler asks for the `requestId`, which the other methods may leave out. */

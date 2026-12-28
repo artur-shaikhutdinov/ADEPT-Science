@@ -343,6 +343,8 @@ test("science.units.check and science.metrology.*: what the worker gets", async 
       units({ massKg: null }, "INVALID_REQUEST"),
       units({ massKg: "abc" }, "INVALID_REQUEST"),
       units({ ...convert, value: undefined }, "INVALID_REQUEST"),
+      units({ ...convert, fromUnit: "", toUnit: "" }, "INVALID_REQUEST"),
+      units({ ...convert, toUnit: " " }, "INVALID_REQUEST"),
       units({ ...convert, mode: undefined }, "INVALID_REQUEST"),
       units({ ...convert, massKg: 1 }, "INVALID_REQUEST"),
       units({ trajectoryUnit: 5 }, "INVALID_REQUEST"),
