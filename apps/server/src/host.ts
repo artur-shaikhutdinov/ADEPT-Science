@@ -452,6 +452,11 @@ export class HostServer {
     }
   }
 
+  /** What must not stand in the log: the key of the host, and those that its agents have got. */
+  secrets(): string[] {
+    return [this.token, ...[...this.projects.values()].flatMap(rt => rt.harness.secrets())];
+  }
+
   /** Whether closing the host would break something off. */
   private hasActiveWork() {
     return [...this.projects.values()].some(

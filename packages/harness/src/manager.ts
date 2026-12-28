@@ -729,6 +729,11 @@ export class HarnessManager {
     return false;
   }
 
+  /** The keys that the agents of the live sessions have got: they must not stand in a log. */
+  secrets(): string[] {
+    return [...this.sessions.values()].flatMap(live => live.secretValues);
+  }
+
   /** The live mode is below the recorded one only when the lowering could not be written to the journal. */
   private currentMode(session: SessionRecord): PermissionMode {
     const live = this.sessions.get(session.sessionId);
