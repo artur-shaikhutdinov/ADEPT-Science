@@ -76,23 +76,37 @@ worker['main']()
 `;
 
 /**
- * Returns `r2: None` for constant `y` (`ss_tot == 0`) instead of `1.0`. Stands here rather than in `science_worker.py`
- * because the digest of that file is the `sourceDigest` of every recorded run: see above.
+ * Returns `r2: None` for constant `y` (including float-rounding cases like `[2.2]*7`), strips misleading `R2=` from the
+ * SVG when `r2` is `None`, and replaces non-finite uncertainties/covariance/chi2 values with `None` so strict JSON
+ * serialization never fails on degenerate fits. Stands here rather than in `science_worker.py` because the digest of
+ * that file is the `sourceDigest` of every recorded run: see above.
  */
 const CALIBRATION_FIT = `
-import sys
+import math, re, sys
 with open(sys.argv[1], encoding='utf-8') as file:
     worker = {'__name__': 'science_worker'}
     exec(compile(file.read(), sys.argv[1], 'exec'), worker)
 fit = worker['action_metrology_calibration_fit']
+def finite_or_none(value):
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 def calibration_fit(params):
     result = fit(params)
-    ys = params.get('y') or []
-    if ys:
-        mean_y = sum(ys) / len(ys)
-        ss_tot = sum((float(v) - mean_y) ** 2 for v in ys)
-        if ss_tot == 0.0:
-            result['r2'] = None
+    ys = [float(v) for v in (params.get('y') or [])]
+    is_constant_y = bool(ys) and min(ys) == max(ys)
+    ss_tot = sum((v - sum(ys) / len(ys)) ** 2 for v in ys) if ys else 0.0
+    r2 = result.get('r2')
+    if is_constant_y or (ys and ss_tot == 0.0) or not (isinstance(r2, (int, float)) and math.isfinite(r2)):
+        result['r2'] = None
+    if result['r2'] is None and isinstance(result.get('svg'), str):
+        result['svg'] = re.sub(r', R2=[^,<]+', '', result['svg'])
+    if isinstance(result.get('uncertainties'), dict):
+        result['uncertainties'] = {k: finite_or_none(v) for k, v in result['uncertainties'].items()}
+    if isinstance(result.get('covarianceMatrix'), list):
+        result['covarianceMatrix'] = [[finite_or_none(v) for v in row] for row in result['covarianceMatrix']]
+    if result.get('chi2') is not None:
+        result['chi2'] = finite_or_none(result['chi2'])
+    if result.get('reducedChi2') is not None:
+        result['reducedChi2'] = finite_or_none(result['reducedChi2'])
     return result
 worker['ACTIONS']['metrology.calibration_fit'] = calibration_fit
 worker['main']()

@@ -206,8 +206,8 @@ export const CALIBRATION_MODELS = ["linear", "quadratic", "power", "exponential"
 export type CalibrationFitResult = {
   model: string;
   parameters: Record<string, number>;
-  uncertainties: Record<string, number>;
-  covarianceMatrix: number[][];
+  uncertainties: Record<string, number | null>;
+  covarianceMatrix: Array<Array<number | null>>;
   chi2: number;
   dof: number;
   reducedChi2: number | null;
