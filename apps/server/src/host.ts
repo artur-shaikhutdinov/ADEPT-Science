@@ -60,6 +60,7 @@ import { zoteroHandlers } from "./handlers/zotero.ts";
 import type { RpcParams } from "./rpc-params.ts";
 import { Project } from "../../../packages/storage/src/index.ts";
 import {
+  isInside,
   loadRunKey,
   ScriptSupervisor,
   type GitRunnerOptions,
@@ -882,10 +883,7 @@ export class HostServer {
       let trustedWorkspace = false;
       if (this.trust.isTrusted(resolved, project.projectId)) {
         try {
-          const base = fs.realpathSync(resolved);
-          const target = fs.realpathSync(path.resolve(wsRoot));
-          const rel = path.relative(base, target);
-          trustedWorkspace = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+          trustedWorkspace = isInside(fs.realpathSync(resolved), fs.realpathSync(path.resolve(wsRoot)));
         } catch {
           // If realpath fails, fail closed to sandboxed git.
         }

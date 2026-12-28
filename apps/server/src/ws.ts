@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { isInside } from "../../../packages/execution/src/inside.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /** Largest WebSocket message accepted from an authenticated client. */
@@ -45,8 +46,7 @@ export function resolveStaticFile(webRoot: string, rawPath: string): StaticFileL
   if (rel.includes("\0")) return { status: 404 };
   const root = path.resolve(webRoot);
   const full = path.resolve(root, rel);
-  const inside = path.relative(root, full);
-  if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return { status: 404 };
+  if (!isInside(root, full)) return { status: 404 };
   try {
     if (!fs.statSync(full).isFile()) return { status: 404 };
   } catch {

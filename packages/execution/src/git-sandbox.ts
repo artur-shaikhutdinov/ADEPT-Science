@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { isInside } from "./inside.ts";
 import { probeLinuxSandbox } from "./sandbox-linux.ts";
 import { probeMacosSandbox } from "./sandbox-macos.ts";
 import { findInPath, probeWindowsSandbox } from "./sandbox-win.ts";
@@ -130,17 +131,12 @@ function isBroadMountRoot(dir: string): boolean {
   );
 }
 
-function isPathWithin(parent: string, child: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
 function collapseNestedDirs(dirs: string[]): string[] {
   const unique = [...new Set(dirs.map(realOrAbs))];
   unique.sort((a, b) => a.length - b.length);
   const kept: string[] = [];
   for (const candidate of unique) {
-    if (kept.some(existing => isPathWithin(existing, candidate))) continue;
+    if (kept.some(existing => isInside(existing, candidate))) continue;
     kept.push(candidate);
   }
   return kept;
