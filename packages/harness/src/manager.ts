@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  agentSessionIdOf,
   canonical,
   DEFAULT_PERMISSION_MODE,
   digest,
@@ -27,6 +28,7 @@ import {
   type ProposedPlanRevision,
   type ProposedPlanStep,
   type QueuedTurnItem,
+  type RpcResultOf,
   type RunningTurn,
   type ThreadLease,
   type ToolKind,
@@ -71,7 +73,13 @@ type ActiveTurn = {
   text: TurnText;
 };
 
+/** The answer to the client that has asked for a session. */
+export type StartedSession = RpcResultOf<"harness.session.start">;
+
 type LiveSession = {
+  /** As it was at the start of the session. */
+  started: StartedSession;
+  hadTurn: boolean;
   threadId?: string;
   sessionId: string;
   remoteSessionId: string;
@@ -151,6 +159,8 @@ function assertSessionId(sessionId: unknown): asserts sessionId is string {
 
 export type StartSessionInput = {
   sessionId?: string;
+  /** The chat that the session is for. It may get one that it has already. */
+  threadId?: string;
   requestId?: string;
   profileId: string;
   model?: string | null;
@@ -507,6 +517,8 @@ export class HarnessManager {
   private readonly onTurnEnded: ((turn: EndedTurn) => void) | null;
   private readonly wireDir: string;
   private readonly sessions = new Map<string, LiveSession>();
+  /** The sessions that are being started for a chat, by chat, agent, model and mode. */
+  private readonly startingChats = new Map<string, Promise<StartedSession>>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly plans = new Map<string, ProposedPlan>();
   private readonly leases = new Map<string, Map<string, ThreadLease>>();
@@ -797,7 +809,7 @@ export class HarnessManager {
   }
 
   listSessions() {
-    return [...this.project.sessions.values()].map(s => ({
+    return [...this.project.sessions.values()].map(({ agentSessionId: _, ...s }) => ({
       ...s,
       permissionMode: this.currentMode(s),
       // One that is being closed takes no more turns.
@@ -815,9 +827,13 @@ export class HarnessManager {
     });
   }
 
-  async startSession(input: StartSessionInput) {
+  async startSession(input: StartSessionInput): Promise<StartedSession> {
     this.project.assertHealthy();
-    if (!input.isBlindReview) return this.launchSession(input, null);
+    if (!input.isBlindReview) {
+      const { threadId, sessionId, parentSessionId, cwd, resumeThreadId } = input;
+      const isOfChat = threadId && !sessionId && !parentSessionId && !cwd && !resumeThreadId;
+      return isOfChat ? this.sessionOfChat({ ...input, threadId }) : this.launchSession(input, null);
+    }
     const folder = createReviewFolder(this.project.root);
     try {
       return await this.launchSession(input, folder);
@@ -827,14 +843,83 @@ export class HarnessManager {
     }
   }
 
-  /** With a `reviewFolder` the agent is a blind reviewer: it works there, and nothing that it gets names the project. */
-  private async launchSession(input: StartSessionInput, reviewFolder: AgentFolder | null) {
-    const profile = this.profiles.get(input.profileId);
-    if (!profile) {
-      throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + input.profileId);
+  /**
+   * The session of a chat with this agent, model and mode: the one that still runs, else a new one. That goes on with the
+   * conversation of the last one if its agent can do so. A window that is loaded again knows none of its sessions, and a host
+   * that is started again has none, so the journal says which session is of the chat.
+   */
+  private async sessionOfChat(input: StartSessionInput & { threadId: string }): Promise<StartedSession> {
+    const { threadId, profileId } = input;
+    const model = input.model?.trim() || null;
+    const { profile, policy } = this.enabledProfile(profileId);
+    const permissionMode = validatePermissionMode(input.permissionMode ?? this.defaultMode(null, policy));
+    const key = JSON.stringify([threadId, profileId, model, permissionMode]);
+    // The window may have been loaded again while its session was starting.
+    for (let starting; (starting = this.startingChats.get(key));) await starting;
+
+    // A child has the limit of its parent, and a lowered session is one of its lower mode.
+    const ofChat = [...this.project.sessions.values()].filter(
+      session =>
+        session.threadId === threadId &&
+        session.profileId === profileId &&
+        session.model === model &&
+        !session.parentSessionId &&
+        this.currentMode(session) === permissionMode,
+    );
+    const live = ofChat
+      .map(({ sessionId }) => this.sessions.get(sessionId))
+      .findLast(
+        session =>
+          session &&
+          !session.closing &&
+          !session.transport.gone &&
+          !session.reviewFolder &&
+          session.profile === profile &&
+          session.cwd === path.resolve(this.project.root),
+      );
+    if (live) {
+      // As for a new one: since its start the ceiling may have been lowered, or the approval of a key revoked.
+      if (policy) enforcePermissionCeiling(policy.maxPermissionCeiling, live.permissionMode);
+      live.agentEnv();
+      if (input.ownerClientId) this.acquireLease(live.sessionId, input.ownerClientId);
+      return {
+        ...live.started,
+        origin: live.hadTurn ? "live" : live.started.origin,
+        permissionMode: live.permissionMode,
+        model: live.effectiveModel ?? live.model,
+        modelSelectionVerified: live.modelSelectionVerified,
+      };
     }
+
+    const last = ofChat.findLast(session => session.agentSessionId && !this.sessions.has(session.sessionId));
+    const started = this.launchSession({ ...input, permissionMode }, null, last);
+    this.startingChats.set(key, started);
+    try {
+      return await started;
+    } finally {
+      this.startingChats.delete(key);
+    }
+  }
+
+  private enabledProfile(profileId: string) {
+    const profile = this.profiles.get(profileId);
+    if (!profile) throw new ServiceError("HARNESS_UNAVAILABLE", "Unknown harness profile: " + profileId);
     const policy = this.getPolicy ? this.getPolicy() : null;
     assertEnabled(profile, policy);
+    return { profile, policy };
+  }
+
+  /**
+   * With a `reviewFolder` the agent is a blind reviewer: it works there, and nothing that it gets names the project. `before`
+   * is the session whose conversation the agent goes on with, if it can.
+   */
+  private async launchSession(
+    input: StartSessionInput,
+    reviewFolder: AgentFolder | null,
+    before?: SessionRecord,
+  ): Promise<StartedSession> {
+    const { profile, policy } = this.enabledProfile(input.profileId);
+    const threadId = reviewFolder ? undefined : input.threadId;
     // The ID may come from a client as any JSON. Only these mean that there is none; `wireFile` checks all others.
     const none = input.sessionId === undefined || input.sessionId === null || input.sessionId === "";
     const sessionId = none ? randomUUID() : input.sessionId!;
@@ -913,6 +998,10 @@ export class HarnessManager {
     limitWireFolder(this.wireDir, this.sessions.keys());
     if (!fs.existsSync(wirePath)) fs.writeFileSync(wirePath, "");
     const wireSeqRef = { seq: 0 };
+    // The ID means something only to the program that has made it.
+    let resumeId =
+      input.resumeThreadId ||
+      (before?.effectiveTransport === probe.effectiveTransport ? agentSessionIdOf(before.agentSessionId) : undefined);
 
     const createAndStartTransport = async (overrideModel: string | null, strictPin = false, env = agentEnv()) => {
       const live = this.sessions.get(sessionId);
@@ -933,7 +1022,13 @@ export class HarnessManager {
         const started = await tr.start(cwd, overrideModel, mode, {
           mcpServers: mcp.servers,
           ...(mcp.configPath ? { mcpConfigPath: mcp.configPath } : {}),
-          ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
+          // One that is restarted goes on with what it has got by now.
+          ...(threadId && live
+            ? { resumeThreadId: live.remoteSessionId }
+            : resumeId
+              ? { resumeThreadId: resumeId }
+              : {}),
+          keepThread: Boolean(threadId),
           strictModelPin: strictPin,
           onWire: (dir, pkt) =>
             this.appendWireRaw(sessionId, wirePath, wireSeqRef, secretValues, "session-init", dir, pkt),
@@ -951,6 +1046,7 @@ export class HarnessManager {
         return {
           transport: tr,
           remoteSessionId: started.remoteSessionId,
+          resumed: Boolean(started.resumed),
           requestedModel: started.requestedModel ?? overrideModel,
           resolvedModel: started.resolvedModel ?? null,
           modelSelectionVerified: Boolean(started.modelSelectionVerified),
@@ -962,7 +1058,13 @@ export class HarnessManager {
       }
     };
 
-    const initial = await createAndStartTransport(requestedModel, manualModelPin, firstEnv);
+    const initial = await createAndStartTransport(requestedModel, manualModelPin, firstEnv).catch(err => {
+      // Without the old conversation, in case that is what ends the agent: else the chat would never get one again.
+      if (!before || !resumeId || err instanceof ServiceError) throw err;
+      logFailure("SESSION_NOT_RESUMED", `Session ${before.sessionId} of chat ${threadId}`, err);
+      resumeId = undefined;
+      return createAndStartTransport(requestedModel, manualModelPin);
+    });
     const transport = initial.transport;
     const remoteSessionId = initial.remoteSessionId;
     try {
@@ -978,8 +1080,28 @@ export class HarnessManager {
     const effectiveModel = verifiedResolved || configuredFallback || null;
     const model = manualModelPin ? input.model!.trim() : null;
 
+    const started: StartedSession = {
+      sessionId,
+      origin: initial.resumed ? "resumed" : "new",
+      seq: 0,
+      profileId: profile.id,
+      model: effectiveModel ?? model,
+      requestedModel: manualModelPin ? model : requestedModel,
+      resolvedModel: verifiedResolved,
+      modelSelectionVerified: initial.modelSelectionVerified,
+      ...(initial.modelVerificationReason ? { modelVerificationReason: initial.modelVerificationReason } : {}),
+      permissionMode,
+      effectiveTransport: probe.effectiveTransport,
+      capabilities: probe.capabilities,
+      degradedControls: probe.degradedControls,
+      cliVersion: probe.cliVersion,
+      bridgeVersion: probe.bridgeVersion,
+    };
     const live: LiveSession = {
       sessionId,
+      started,
+      hadTurn: false,
+      ...(threadId ? { threadId } : {}),
       remoteSessionId,
       profile,
       model,
@@ -1029,6 +1151,8 @@ export class HarnessManager {
           capabilities: probe.capabilities,
           cliVersion: probe.cliVersion,
           bridgeVersion: probe.bridgeVersion,
+          ...(threadId ? { threadId } : {}),
+          ...(before && initial.resumed ? { resumedSessionId: before.sessionId } : {}),
         },
       });
     } catch (err) {
@@ -1047,22 +1171,8 @@ export class HarnessManager {
       permissionMode,
     });
 
-    return {
-      sessionId,
-      seq: event.seq,
-      profileId: profile.id,
-      model: effectiveModel ?? model,
-      requestedModel: live.requestedModel,
-      resolvedModel: verifiedResolved,
-      modelSelectionVerified: live.modelSelectionVerified,
-      ...(live.modelVerificationReason ? { modelVerificationReason: live.modelVerificationReason } : {}),
-      permissionMode,
-      effectiveTransport: probe.effectiveTransport,
-      capabilities: probe.capabilities,
-      degradedControls: probe.degradedControls,
-      cliVersion: probe.cliVersion,
-      bridgeVersion: probe.bridgeVersion,
-    };
+    started.seq = event.seq;
+    return { ...started };
   }
 
   /** The session for a new turn. */
@@ -1162,6 +1272,8 @@ export class HarnessManager {
       });
     }
 
+    const turnThreadId = input.threadId ?? live.threadId;
+    const agentSessionId = live.remoteSessionId;
     // Domain validates MODEL_PIN_VIOLATION before launching turn.
     this.project.commit({
       requestId,
@@ -1171,12 +1283,14 @@ export class HarnessManager {
         turnId,
         promptDigest,
         pinnedModel,
+        // A chat never takes up the session of a blind reviewer, whoever sends it a message.
+        ...(turnThreadId && !live.reviewFolder ? { threadId: turnThreadId, agentSessionId } : {}),
       },
     });
 
     limitWireLog(live.wirePath);
     live.activeTurnId = turnId;
-    const turnThreadId = input.threadId ?? live.threadId;
+    live.hadTurn = true;
     const turn: ActiveTurn = {
       turnId,
       threadId: turnThreadId ?? null,
@@ -1427,6 +1541,10 @@ export class HarnessManager {
               wireStreamId: live.sessionId,
               ...(result.usage ? { usage: result.usage } : {}),
               ...(result.error ? { error: result.error } : {}),
+              // It was started again for another model.
+              ...(turnThreadId && !live.reviewFolder && live.remoteSessionId !== agentSessionId
+                ? { agentSessionId: live.remoteSessionId }
+                : {}),
             },
           });
         }

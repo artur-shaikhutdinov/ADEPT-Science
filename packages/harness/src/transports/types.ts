@@ -16,7 +16,10 @@ import { batchFileCommand, isBatchFile, systemProgram } from "./batch-file.ts";
 export type TransportStartOptions = {
   mcpServers?: McpServerConfig[];
   mcpConfigPath?: string;
+  /** A conversation of the agent, to go on with. If that does not work, it starts a new one. */
   resumeThreadId?: string;
+  /** The conversation is one that the agent may have to go on with later, so it must not forget it. */
+  keepThread?: boolean;
   onWire?: (direction: "in" | "out", packet: unknown) => void;
   strictModelPin?: boolean;
 };
@@ -71,6 +74,8 @@ export type TurnRunResult = {
 
 export type TransportStartResult = {
   remoteSessionId: string;
+  /** The agent goes on with the conversation of `resumeThreadId`. */
+  resumed?: boolean;
   requestedModel?: string | null;
   resolvedModel?: string | null;
   modelSelectionVerified?: boolean;

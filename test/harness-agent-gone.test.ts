@@ -298,7 +298,7 @@ test("stream-json: a turn whose agent cannot be started ends as failed, also in 
   const sessionId = await start(cwd);
   fs.rmdirSync(cwd);
   const { outcome, error, errorCode } = await send(sessionId, "t1");
-  // The window says with the other code that the next agent does not remember the chat. Here nothing was lost.
+  // The window says with the other code that the next agent may not remember the chat. Here nothing was lost.
   assert.deepEqual([outcome, errorCode === "AGENT_GONE"], ["failed", false]);
   assert.match(error!, /^The agent could not be started: spawn .*ENOENT/);
   assert.deepEqual(ends(), [["t1", "failed", error]]);

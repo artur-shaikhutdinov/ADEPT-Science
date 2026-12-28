@@ -4,6 +4,7 @@ import type {
   ThreadMessageItem,
 } from "../../../../packages/contracts/src/browser.ts";
 import type { RpcResultOf } from "../../../../packages/contracts/src/rpc.ts";
+import type { Translate } from "../i18n/index.ts";
 import { wholeAnswer } from "./runningTurn.ts";
 import { answerCardId } from "./sessionRegistry.ts";
 import type { TurnAgent } from "./turns.ts";
@@ -47,6 +48,28 @@ export const withSentTurn = (items: ThreadMessageItem[], turn: SentTurn): Thread
     },
   ];
 };
+
+const NEW_AGENT = "center.newAgentBody";
+
+/**
+ * The messages with a notice before this turn that its agent does not know the ones above. Not if there is no answer above, or
+ * if a notice says so already and nothing was answered since.
+ */
+export function withNewAgent(items: ThreadMessageItem[], turnId: string, t: Translate): ThreadMessageItem[] {
+  const at = items.findIndex(it => it.kind === "user" && it.turnId === turnId);
+  const before = items.slice(0, Math.max(0, at));
+  const unknown = before.slice(before.findLastIndex(it => it.bodyKey === NEW_AGENT) + 1);
+  if (!unknown.some(it => it.kind !== "user" && it.turnId && it.body.trim())) return items;
+  const notice: ThreadMessageItem = {
+    id: `new-agent-${turnId}`,
+    kind: "assistant",
+    title: t("center.newAgentTitle"),
+    titleKey: "center.newAgentTitle",
+    body: t(NEW_AGENT),
+    bodyKey: NEW_AGENT,
+  };
+  return [...before, notice, ...items.slice(at)];
+}
 
 /** Which model has answered. Undefined if the host does not say and none was chosen. */
 function provenanceOf({ agent, models }: SentTurn, result: TurnResult): ModelProvenance | undefined {

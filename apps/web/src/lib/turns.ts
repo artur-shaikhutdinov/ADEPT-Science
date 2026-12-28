@@ -21,9 +21,18 @@ type Message = Pick<
 export const sessionKeyOf = (projectId: string, threadId: string, agent: TurnAgent) =>
   makeSessionKey(projectId, threadId, agent.profileId, agent.model, agent.permissionMode);
 
-const startSession = async ({ send }: Command, { profileId, model, permissionMode }: TurnAgent) => {
-  const params = { profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
-  return (await send("harness.session.start", params)).sessionId;
+/** The session of the chat with this agent, which may still run, or a new one. */
+const startSession = async (
+  { send }: Command,
+  registry: ThreadSessionRegistry,
+  threadId: string,
+  { profileId, model, permissionMode }: TurnAgent,
+) => {
+  const params = { threadId, profileId, model: model || null, permissionMode, allowUnverifiedAuth: true };
+  const { sessionId, origin, effectiveTransport } = await send("harness.session.start", params);
+  // An agent that is started anew for each turn never knows the one before.
+  if (origin === "new" || effectiveTransport === "stream-json") registry.unaware.add(sessionId);
+  return { sessionId, isNew: origin !== "live" };
 };
 
 /**
@@ -48,7 +57,7 @@ export async function sendTurn(
       registry.refileThread(projectId, threadId, sessions);
     }
     const key = sessionKeyOf(projectId, threadId, agent);
-    sessionId = registry.getSession(key) ?? (await startSession(command, agent));
+    sessionId = registry.getSession(key) ?? (await startSession(command, registry, threadId, agent)).sessionId;
     registry.setSession(key, sessionId);
   }
   begins(sessionId);
@@ -106,7 +115,7 @@ export async function approvePlan(
   /** The session that was started only for this plan. */
   let started: string | undefined;
   try {
-    checkChat();
+    const chatId = checkChat();
     // A renderer restart clears the local registry, but the host may still own the original transport.
     const { sessions } = await send("harness.session.list");
     const source = sessions.find(session => session.sessionId === plan.sessionId);
@@ -118,7 +127,12 @@ export async function approvePlan(
       source.activeTurnId
     )
       throw new PlanSessionConflict();
-    const sessionId = source.live ? source.sessionId : (started = await startSession(command, agent));
+    let { sessionId } = source;
+    if (!source.live) {
+      const session = await startSession(command, registry, chatId, agent);
+      sessionId = session.sessionId;
+      if (session.isNew) started = sessionId;
+    }
     checkChat();
     const approved = await send("harness.plan.approve", {
       planId,
@@ -135,7 +149,7 @@ export async function approvePlan(
     try {
       if (approved.approvalScope?.sessionId !== sessionId) throw new PlanSessionConflict();
       // A message may have been sent in the chat meanwhile.
-      const chatId = checkChat();
+      checkChat();
       registry.setSession(sessionKeyOf(projectId, chatId, agent), sessionId);
       started = undefined;
       show({ ...approved, status: "executing" });

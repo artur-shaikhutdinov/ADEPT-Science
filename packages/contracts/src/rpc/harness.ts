@@ -103,6 +103,11 @@ const cancelTurn = returns<TurnCancelResult>()({
 
 export type SessionStartResult = {
   sessionId: string;
+  /**
+   * "live": the chat has had this session already, and the agent goes on. "resumed": the agent goes on with its conversation
+   * in an earlier session of the chat. "new": it knows nothing of the chat.
+   */
+  origin: "new" | "live" | "resumed";
   /** The journal event of the start. */
   seq: number;
   profileId: string;
@@ -122,7 +127,7 @@ export type SessionStartResult = {
 };
 
 /** A session in the journal, live or not. */
-export type SessionListItem = SessionRecord & { live: boolean; activeTurnId: string | null };
+export type SessionListItem = Omit<SessionRecord, "agentSessionId"> & { live: boolean; activeTurnId: string | null };
 
 /** What a turn has at its end. */
 type TurnEnd = {
@@ -256,6 +261,11 @@ export const harnessMethods = {
       /** Empty: the host picks the ID. */
       sessionId: optional(text("sessionId")),
       profileId,
+      /**
+       * The chat that the session is for. If it has a session with this agent, model and mode that still runs, that one is the
+       * answer. Empty means none. Not with a session ID, a parent, a folder or a thread of the agent: these ask for a new one.
+       */
+      threadId: optional(text("threadId")),
       /** Blank means the default of the agent. */
       model: optional(text("model")),
       /** Left out: the default of the settings, but never more than the parent has. */

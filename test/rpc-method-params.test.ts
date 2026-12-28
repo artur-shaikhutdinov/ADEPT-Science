@@ -963,6 +963,7 @@ const INVALID: Record<RpcMethod, (c: InvalidContext) => InvalidRow[]> = {
       ["profile", { ...valid, profileId: ["acp:mock"] }, /profileId is required/],
       ["requestId", { ...valid, requestId: 5 }, /requestId must be a string/],
       ["sessionId", { ...valid, sessionId: 5 }, /sessionId must be a string/],
+      ["threadId", { ...valid, threadId: 5 }, /threadId must be a string/],
       ["model", { ...valid, model: 5 }, /model must be a string/],
       [
         "permissionMode",

@@ -25,6 +25,7 @@ const codex = BUILTIN_HARNESS_PROFILES.find(p => p.id === "codex")!;
 const mock = (id: string, transport: "acp" | "codex-app-server", script: string): HarnessProfile => ({
   ...codex,
   id,
+  builtin: false,
   transport,
   executable: process.execPath,
   arguments: [script],

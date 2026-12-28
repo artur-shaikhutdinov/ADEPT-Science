@@ -1,4 +1,5 @@
 import {
+  agentSessionIdOf,
   publicationEvents,
   requestedPermissionsOf,
   approvalNarrowingOf,
@@ -35,6 +36,7 @@ import {
   type Receipt,
   type ResultManifest,
   type ReviewObjection,
+  type SessionRecord,
   type SandboxGrant,
   type SandboxReport,
   type TokenUsage,
@@ -44,6 +46,12 @@ import { propagateStaleFrom } from "./graph.ts";
 import { withdrawalImpact } from "./impact.ts";
 import { receiptFromEvent, withdrawalReceiptFromEvent } from "./review.ts";
 import type { JobRecord, ProjectState } from "./state.ts";
+
+/** Older journals do not have the ID, and then the agent of the session cannot go on with it. */
+function noteAgentSession(session: SessionRecord | undefined, raw: unknown) {
+  const agentSessionId = agentSessionIdOf(raw);
+  if (session && agentSessionId) session.agentSessionId = agentSessionId;
+}
 
 function ensureBinding(state: ProjectState, bId: string, label?: string): BindingState {
   let b = state.bindings.get(bId);
@@ -682,6 +690,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       capabilities: d.capabilities as HarnessCapabilities,
       cliVersion: typeof d.cliVersion === "string" ? d.cliVersion : null,
       bridgeVersion: typeof d.bridgeVersion === "string" ? d.bridgeVersion : null,
+      ...(typeof d.threadId === "string" && d.threadId ? { threadId: d.threadId } : {}),
     });
   } else if (e.type === "SessionPermissionLowered") {
     const session = state.sessions.get(String(d.sessionId));
@@ -694,6 +703,9 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       promptDigest: String(d.promptDigest),
       pinnedModel: typeof d.pinnedModel === "string" ? d.pinnedModel : null,
     });
+    const session = state.sessions.get(String(d.sessionId));
+    if (session && typeof d.threadId === "string" && d.threadId) session.threadId ??= d.threadId;
+    noteAgentSession(session, d.agentSessionId);
   } else if (e.type === "ApprovalRequested") {
     const approvalId = String(d.approvalId);
     const toolKind = toolKindOf(d.toolKind);
@@ -732,6 +744,7 @@ export function applyDomainEvent(state: ProjectState, e: EventRecord, resolvedMa
       if (typeof d.wireStreamId === "string") existing.wireStreamId = d.wireStreamId;
       if (d.usage) existing.usage = d.usage as TokenUsage;
       if (typeof d.error === "string") existing.error = d.error;
+      noteAgentSession(state.sessions.get(existing.sessionId), d.agentSessionId);
     }
   } else if (e.type === "PlanProposed") {
     const raw = d.plan as ProposedPlan;

@@ -125,7 +125,7 @@ test("a plan whose session has ended gets a new one with its own agent", async (
   (await w.next("harness.session.list")).ok({ sessions: [{ ...source, live: false }] });
   const started = await w.next("harness.session.start");
   data().openProject("B");
-  assert.deepEqual(started.params, { ...agent, allowUnverifiedAuth: true });
+  assert.deepEqual(started.params, { ...agent, threadId: CHAT, allowUnverifiedAuth: true });
   assert.deepEqual(started.meta, { projectId: "A" });
   started.ok({ sessionId: "new" });
   const asked = await w.next("harness.plan.approve");
@@ -278,13 +278,13 @@ test("a plan whose turn is refused is still approved on its card, and a second c
 
 test("a session that was started for a plan is closed if the plan does not run, and one that was there stays", async () => {
   /** Up to the point where the agent has started. */
-  const started = async () => {
+  const started = async (origin = "new") => {
     openTwoProjects();
     app().setProjectThreads("A", [chat(CHAT, [{ id: "plan-p", plan }]), chat("other")], CHAT);
     const w = approve();
     (await w.next("harness.session.list")).ok({ sessions: [{ ...source, live: false }] });
     const session = await w.next("harness.session.start");
-    return { w, answer: () => session.ok({ sessionId: "new" }) };
+    return { w, answer: () => session.ok({ sessionId: "new", origin }) };
   };
   const closed = async ({ next, done, sent }: Awaited<ReturnType<typeof started>>["w"], ok = true) => {
     const { params, meta, ...close } = await next("harness.session.close");
@@ -316,6 +316,14 @@ test("a session that was started for a plan is closed if the plan does not run, 
   asked.ok(approvedFor("new"));
   (await archived.w.next("harness.plan.list")).ok({ plans: [approvedFor("new")] });
   await closed(archived.w);
+
+  // The host had one for this chat already.
+  const taken = await started("live");
+  taken.answer();
+  (await taken.w.next("harness.plan.approve")).fail(failed);
+  (await taken.w.next("harness.plan.list")).ok({ plans: [plan] });
+  await taken.w.done;
+  assert.deepEqual([taken.w.errors, taken.w.sent], [[failed], []]);
 });
 
 test("a message goes to the session that the chat has with this agent, in the mode that the host reports", async () => {
@@ -327,7 +335,10 @@ test("a message goes to the session that the chat has with this agent, in the mo
   const first = say(CHAT);
   data().openProject("B");
   const started = await next("harness.session.start");
-  assert.deepEqual([started.params, started.meta], [{ ...agent, allowUnverifiedAuth: true }, { projectId: "A" }]);
+  assert.deepEqual(
+    [started.params, started.meta],
+    [{ ...agent, threadId: CHAT, allowUnverifiedAuth: true }, { projectId: "A" }],
+  );
   started.ok({ sessionId: "s" });
   const turn = await next("harness.turn.send");
   const { params, meta } = turn;
@@ -346,7 +357,8 @@ test("a message goes to the session that the chat has with this agent, in the mo
   registry.setSession(sessionKeyOf("A", "other", auto), "lowered");
   void say("other", auto);
   (await next("harness.session.list")).ok({ sessions: [{ sessionId: "lowered", permissionMode: "supervised" }] });
-  assert.deepEqual((await next("harness.session.start")).params, { ...auto, model: null, allowUnverifiedAuth: true });
+  const other = { ...auto, threadId: "other", model: null, allowUnverifiedAuth: true };
+  assert.deepEqual((await next("harness.session.start")).params, other);
   await settled();
   assert.deepEqual(sent, []);
 });

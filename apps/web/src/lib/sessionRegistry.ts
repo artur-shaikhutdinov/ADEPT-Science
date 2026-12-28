@@ -50,6 +50,8 @@ export class ThreadSessionRegistry {
   private nextTurns: ActiveTurnRecord[] = [];
   /** The plans that this window is approving or running, so that a second click does nothing. */
   readonly runningPlans = new Set<string>();
+  /** Sessions that this window has started and whose agent knows nothing of the chat. The first message says so. */
+  readonly unaware = new Set<string>();
 
   getSession(key: string): string | undefined {
     return this.sessionByKey.get(key);

@@ -9,7 +9,7 @@ import { ClientRpcError } from "../transport/client.ts";
 import type { Command } from "./dispatcher.ts";
 import { answerCardId, type ActiveTurnRecord, type ThreadSessionRegistry } from "./sessionRegistry.ts";
 import { startError } from "./startError.ts";
-import { withEndedTurn, withFailedTurn, withSentTurn, type SentTurn } from "./turnCards.ts";
+import { withEndedTurn, withFailedTurn, withNewAgent, withSentTurn, type SentTurn } from "./turnCards.ts";
 import { sendTurn, sessionKeyOf, type TurnAgent } from "./turns.ts";
 
 /** What the user has asked for, with what the window knew at that moment. */
@@ -87,6 +87,8 @@ export async function runTurn(
     };
     const begins = (sessionId: string) => {
       activeTurn.sessionId = sessionId;
+      if (registry.unaware.delete(sessionId))
+        chats.changeItems(projectId, threadId, prev => withNewAgent(prev, turnId, t));
       showTurns();
       sent = true;
     };

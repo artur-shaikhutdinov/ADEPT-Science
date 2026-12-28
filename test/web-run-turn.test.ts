@@ -415,3 +415,38 @@ test("the running turn of another chat stays", async () => {
   await w.done;
   assert.deepEqual(w.shown.at(-1), ["o"]);
 });
+
+test("a chat says once that its new agent does not know the messages above, and not without an answer or for the same one", async () => {
+  const notices = () => itemsOf("A", CHAT)!.filter(it => it.bodyKey === "center.newAgentBody");
+  /** A message to an agent that the host has to start, and its answer. */
+  const run = async (origin: string, body: string, effectiveTransport = "acp") => {
+    const w = await turn({ session: false });
+    const started = await w.next("harness.session.start");
+    assert.equal(started.params.threadId, CHAT);
+    started.ok({ sessionId: "new", origin, effectiveTransport });
+    await settled();
+    const saved = w.sent.filter(({ method }) => method === "thread.update").map(({ params }) => params.changed);
+    const sent = await w.next("harness.turn.send");
+    sent.ok({ turnId: sent.params.turnId, outcome: body ? "completed" : "failed", text: body });
+    await settled();
+    return { turnId: sent.params.turnId as string, saved };
+  };
+
+  await run("new", "");
+  assert.deepEqual(notices(), [], "there is nothing above that an agent has said");
+  await run("new", "T = 2π");
+  await run("resumed", "It knows them");
+  await run("live", "It knows them");
+  assert.deepEqual(notices(), []);
+
+  const { turnId, saved } = await run("new", "");
+  assert.deepEqual(saved.at(-1), [`new-agent-${turnId}`]);
+  const items = itemsOf("A", CHAT)!;
+  const at = items.findIndex(it => it.bodyKey === "center.newAgentBody");
+  assert.deepEqual([items[at].titleKey, items[at].turnId], ["center.newAgentTitle", undefined]);
+  assert.deepEqual([items[at + 1].kind, items[at + 1].turnId], ["user", turnId], "before the message");
+  await run("new", "Anew");
+  assert.equal(notices().length, 1, "it says so already");
+  await run("live", "Again", "stream-json");
+  assert.equal(notices().length, 2, "this agent never knows the turn before");
+});

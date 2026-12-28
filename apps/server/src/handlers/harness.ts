@@ -81,6 +81,7 @@ export function harnessHandlers(host: HarnessHost) {
         return await rt.harness.startSession({
           sessionId: p.sessionId ?? undefined,
           requestId: p.requestId ?? undefined,
+          ...(p.threadId ? { threadId: p.threadId } : {}),
           profileId: p.profileId,
           model: p.model ?? null,
           permissionMode: p.permissionMode ?? undefined,
