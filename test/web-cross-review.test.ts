@@ -16,7 +16,7 @@ beforeEach(() => {
   openTwoProjects();
   app().setBusy(false);
   app().setInspectorTab("evidence");
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
   data().change("A", { summary: { projectId: "A", bindingId: "of the project", attempts } as never });
 });
 

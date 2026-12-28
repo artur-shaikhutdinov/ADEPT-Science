@@ -288,7 +288,7 @@ test("if it is lost before that, the turn has not begun", async () => {
   await w.done;
   const { status, errorMessage, retryContext } = w.answer()!;
   assert.deepEqual([status, errorMessage, retryContext?.prompt], ["error", "TRANSPORT_ERROR!", "Do it"]);
-  assert.deepEqual(useBanners.getState().alert, { projectId: "A", text: "TRANSPORT_ERROR!" });
+  assert.deepEqual(useBanners.getState().waiting, [{ projectId: "A", text: "TRANSPORT_ERROR!" }]);
   assert.equal(w.registry.getActiveTurn("A", CHAT), undefined);
 });
 

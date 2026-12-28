@@ -19,7 +19,7 @@ const summaryOf = (projectId: string) =>
 beforeEach(async () => {
   openTwoProjects();
   app().setBusy(false);
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
   useDecisions.setState(useDecisions.getInitialState(), true);
   data().change("A", { summary: summaryOf("A"), graph: { projectId: "A" } as never });
 });
@@ -266,7 +266,8 @@ test("a decision that has begun goes on in its project, and says there what beca
   const review = { ...receipt, decision: "Rejected" };
   fail(new ClientRpcError({ version: 1, code: "REVIEW_CONFLICT", message: "too late", details: { review } } as never));
   await until(() => !app().busy);
-  assert.deepEqual(alert(), { projectId: "A", text: `REVIEW_CONFLICT · too late · ${receiptText("Rejected")}` });
+  const conflict = { projectId: "A", text: `REVIEW_CONFLICT · too late · ${receiptText("Rejected")}` };
+  assert.deepEqual([alert(), useBanners.getState().waiting], [null, [conflict]]);
   assert.deepEqual(refreshed, []);
 });
 

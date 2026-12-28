@@ -17,7 +17,7 @@ beforeEach(() => {
   openTwoProjects();
   useNavigation.setState(useNavigation.getInitialState(), true);
   useDecidingApprovals.setState({ keys: new Set() });
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
   app().setViewMode("workspace");
   app().setInspectorTab("evidence");
   app().setLeftRailOpen(true);

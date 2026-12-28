@@ -23,7 +23,7 @@ beforeEach(() => {
   useNavigation.setState(useNavigation.getInitialState(), true);
   useProjectList.setState(useProjectList.getInitialState(), true);
   useAppStore.setState({ byProject: {}, inspectorTab: "evidence", rightRailOpen: false });
-  useBanners.setState({ alert: null, notice: null });
+  useBanners.setState(useBanners.getInitialState(), true);
 });
 
 /** The host answers by itself, except the methods in `held`: those wait for `release`. */
